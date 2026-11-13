@@ -683,6 +683,16 @@ it('reopens a pre-feature session and injects the outside witness root into its 
   expect(originalPrivacy.privateRoots).not.toContain(privateRoot)
   await first.host.close()
   let stream: string | undefined
+  const exportLifetime = new AbortController()
+  const exportContext: import('@agnes/observability/contract').ObservabilityObservationContext = {
+    scope: {
+      signal: exportLifetime.signal,
+      destinationKey: 'd'.repeat(64),
+      authorizeSend: async (abort) => abort.throwIfAborted(),
+      beforeSend: () => !exportLifetime.signal.aborted,
+    },
+  }
+  cleanups.push(async () => exportLifetime.abort())
   const next = await createTestHost({
     dataDir: root,
     packages,
@@ -690,6 +700,20 @@ it('reopens a pre-feature session and injects the outside witness root into its 
     observer: {
       privateRoot,
       authorizeExport: async () => {},
+      canonicalExport: async (_id, { sourceCut }) => ({
+        cut: {
+          streamId: 'synthetic-stream',
+          turnId: 'a'.repeat(64),
+          turnStartSeq: 1,
+          sourceCut,
+          rulesDigest: 'b'.repeat(64),
+        },
+        projectionGeneration: 'synthetic-generation',
+        sourceProof: { throughSeq: sourceCut, integrityDigest: 'c'.repeat(64) },
+        destinationId: 'synthetic-exporter',
+        page: { entries: [] },
+        context: exportContext,
+      }),
       authorize: async () => ({ actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }),
       rules: () => rules,
       integrityAt: async () => 'a'.repeat(64),

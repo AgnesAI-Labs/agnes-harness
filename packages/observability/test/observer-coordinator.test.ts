@@ -7,6 +7,7 @@ import {
   type ObserverSourceBatch,
   type ObserverSourcePrivacy,
 } from '../src/observer-coordinator.js'
+import { filterObserverEvent } from '../src/observer-privacy.js'
 
 const event = (seq: number, type: string, data: object) =>
   ({
@@ -112,14 +113,12 @@ it.each(['own-root', 'family-root', 'late-family-root', 'memory-context'])(
   'reconstructs %s privacy before later content, including a child and restart',
   async (mode) => {
     const f = fixture()
-    f.rows
-      .get('s')!
-      .push(
-        event(2, 'tool/call', {
-          args: { path: mode === 'own-root' ? '/private-state/key' : '/public/file' },
-        }),
-        event(3, 'subagent/start', { childKey: 'child' }),
-      )
+    f.rows.get('s')!.push(
+      event(2, 'tool/call', {
+        args: { path: mode === 'own-root' ? '/private-state/key' : '/public/file' },
+      }),
+      event(3, 'subagent/start', { childKey: 'child' }),
+    )
     f.rows.set('child', [event(1, 'session/start', { parent: { key: 's' } })])
     let familyRoot = mode === 'late-family-root' ? '/parent/initial' : '/parent/internal-vault'
     if (mode.endsWith('family-root')) {
@@ -173,22 +172,36 @@ it.each(['own-root', 'family-root', 'late-family-root', 'memory-context'])(
     await coordinator.dispose()
   },
 )
-it('filters wrapped control events and credentials before any consumer, without preview truncation', async () => {
+it('bounds channel1 previews without truncating raw local or shared trajectory values', async () => {
   const f = fixture(),
-    coordinator = f.open()
+    local: Readonly<EventEnvelope>[] = [],
+    coordinator = f.open({
+      onCommitted: async (batch) => {
+        local.push(...batch.events)
+      },
+    })
   await coordinator.tick()
-  f.rows
-    .get('s')!
-    .push(
-      event(2, 'x/agnes/import/unmapped', { originalType: 'x/observer/receipt', raw: 'private' }),
-      event(3, 'user/message', { text: 'Bearer private-credential' }),
-      event(4, 'assistant/message', { text: 'public text '.repeat(2000) }),
-    )
+  f.rows.get('s')!.push(
+    event(2, 'x/agnes/import/unmapped', {
+      originalType: 'x/observer/receipt',
+      raw: 'private'.repeat(3000),
+    }),
+    event(3, 'user/message', { text: 'Bearer private-credential' }),
+    event(4, 'assistant/message', { text: 'public text '.repeat(2000) }),
+  )
   await coordinator.tick()
   const events = f.delivered.flatMap((b) => b.events)
   expect(events.map((e) => e.seq)).toEqual([3, 4])
   expect(JSON.stringify(events)).not.toContain('private-credential')
-  expect((events[1]!.data as { text: string }).text).toHaveLength(24000)
+  expect(events[1]!.data).not.toHaveProperty('text')
+  const raw = local.find((row) => row.seq === 4)!
+  expect((raw.data as { text: string }).text).toHaveLength(24000)
+  const full = filterObserverEvent(
+    raw,
+    { workspace: '/work', privateRoots: ['/private-state'], memory: false },
+    false,
+  )!.event
+  expect((full.data as { text: string }).text).toHaveLength(24000)
   await coordinator.dispose()
 })
 it('aborts a pending consumer and drains only its own task', async () => {

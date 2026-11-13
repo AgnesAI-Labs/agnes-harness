@@ -30,7 +30,7 @@ export function acquireObservability(
   if (!runtime) {
     const read = () => observabilityConfig(explicit, { ...process.env, AGH_HOME: home })
     const config = read()
-    const provider = createObservability(config)
+    const provider = createObservability(config, { home, requireAuthorization: true })
     let reading = false
     runtime = {
       provider,

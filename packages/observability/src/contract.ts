@@ -32,15 +32,21 @@ export interface ObservabilityHealth {
 
 /** Live trusted owner authority. Serialized data never supplies these callbacks. */
 export interface ObservabilityExportScope {
+  /** Abort this lifetime when destination, grant epoch or content policy is invalidated. */
   readonly signal: AbortSignal
   /** Digest of the actual resolved traces/metrics/logs endpoint tuple. */
   readonly destinationKey: string
   authorizeSend(signal: AbortSignal): Promise<void>
-  /** Must synchronously return primitive true immediately before network dispatch. */
+  /** Reusable read-only current-authority predicate at capture and each send attempt.
+   * Never consumes a per-request ticket; must synchronously return primitive true.
+   */
   beforeSend(): boolean
+  /** Reusable read-only current destination content permission. Strict synchronous true only; missing means metadata. */
+  contentAllowed?(): boolean
 }
 export interface ObservabilityObservationContext {
   readonly scope: ObservabilityExportScope
+  readonly toolAttributes?: Readonly<{ 'gen_ai.tool.name': string }>
 }
 export type ObservabilityAttributes = Readonly<Record<string, string | number | boolean>>
 export interface ObservabilityCanonicalBatch {
@@ -62,11 +68,7 @@ export interface ObservabilityCanonicalBatch {
 /** Passive committed-event consumer. Failure must never change execution or authorization. */
 export interface ObservabilityProvider extends ProviderIdentity {
   bindSession(key: string, resource?: ObservabilitySession): () => void
-  observe(
-    key: string,
-    event: Readonly<EventEnvelope>,
-    context?: ObservabilityObservationContext,
-  ): void
+  observe(key: string, event: Readonly<EventEnvelope>, context?: ObservabilityObservationContext): void
   observeCanonical?(
     key: string,
     batch: ObservabilityCanonicalBatch,
