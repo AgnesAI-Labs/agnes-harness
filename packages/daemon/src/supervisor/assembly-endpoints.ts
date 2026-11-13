@@ -529,6 +529,20 @@ function registerAdminEndpoints(
   } = state
   const { cx } = context
   registerDiagnostics(ep, {
+    usage: {
+      status: (input) => state.observer.usage.status(input),
+      page: (input) => state.observer.usage.page(input),
+      rebuild: (input, caller) =>
+        state.observer.rebuildUsage(
+          input,
+          () =>
+            context
+              .observerWriter(caller)
+              .rebuildLocal(input.sessionId, { expectedPolicyRevision: 0 }, caller.signal),
+          caller.signal,
+        ),
+      discard: (input, caller) => state.observer.discardUsage(input, caller.signal),
+    },
     authority:
       transport === 'unix'
         ? (effectivePackageAdmin?.unixAuthority ?? localPackageAdminAuthority())

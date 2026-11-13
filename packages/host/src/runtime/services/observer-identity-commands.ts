@@ -108,7 +108,13 @@ export async function enrollContinuation(
           }
         : {}),
     })
-    return { streamId, inheritedThrough, seq, revision: policy.revision }
+    await append('x/observer/local-admission', {
+      schemaVersion: 1,
+      rulesEventSeq: bound.seq,
+      identitySeq: seq,
+      rulesDigest: bound.digest,
+    })
+    return { streamId, inheritedThrough, seq: session.lastSeq, revision: policy.revision }
   })
   await deps.continuity.enroll(id, result.streamId, signal)
   await witness(id, result.seq, result.revision, signal)

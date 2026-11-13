@@ -26,3 +26,18 @@ export {
   type ObserverSourcePrivacy,
 } from './observer-coordinator.js'
 export { filterObserverEvent, requireObserverPrivacy } from './observer-privacy.js'
+export {
+  createUsageStorageBudget,
+  type UsageStorageAccount,
+  type UsageStorageBudget,
+} from './usage-budget.js'
+export { openUsageControl } from './usage-control.js'
+export { openUsageProjection, type UsageProjection } from './usage-projection.js'
+export {
+  openUsageStore,
+  type UsageOrigin,
+  type UsagePair,
+  type UsagePreparationCheckpoint,
+  type UsageStore,
+  type UsageStoreOptions,
+} from './usage-store.js'

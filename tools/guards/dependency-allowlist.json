@@ -127,6 +127,7 @@
   ],
   "@agnes/sdk": ["@agnes/protocol", "@agnes/system-node"],
   "@agnes/daemon": [
+    "@agnes/core-ledger",
     "@agnes/extension-api",
     "@agnes/protocol",
     "@agnes/base",

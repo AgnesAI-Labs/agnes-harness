@@ -500,3 +500,73 @@ describe('diagnostics.events', () => {
     ).toHaveProperty('error.data.code', 'SESSION_NOT_FOUND')
   })
 })
+
+it('exposes owner-only local usage pages and CAS mutations through closed RPCs', async () => {
+  const ep = new LocalEndpoint({ clock: Date.now, principalId: 'synthetic-owner' })
+  cleanups.push(() => ep.close())
+  ep.conn.initialized = true
+  ep.conn.authKind = 'local'
+  ep.conn.credentialKind = 'local'
+  let authority = localPackageAdminAuthority(),
+    readOnly = false,
+    revision = 0
+  const status = () => ({ state: 'active' as const, revision })
+  registerDiagnostics(ep, {
+    authority: (c) => authority(c),
+    readOnly: async () => readOnly,
+    requireSessionOwner: (_method, id) => {
+      if (id !== 'owned') throw rpcError('CAPABILITY_DENIED')
+    },
+    registry: {
+      get: () => undefined,
+      require: () => {
+        throw Error('no live session needed')
+      },
+    },
+    usage: {
+      status: async () => status(),
+      page: async () => ({ records: ['{}\n'], status: status() }),
+      rebuild: async (input: { expectedRevision: number }) => {
+        if (input.expectedRevision !== revision) throw Error('observerRevisionChanged')
+        revision++
+        return status()
+      },
+      discard: async () => status(),
+    },
+  })
+  const method = '_agnes/v1/admin.observer.'
+  expect(await call(ep, method + 'usagePage', { sessionId: 'owned', limit: 100 })).toMatchObject({
+    result: { records: ['{}\n'], status: { revision: 0 } },
+  })
+  expect(await call(ep, method + 'status', { sessionId: 'foreign' })).toHaveProperty(
+    'error.data.code',
+    'CAPABILITY_DENIED',
+  )
+  expect(await call(ep, method + 'usagePage', { sessionId: 'owned', limit: 101 })).toHaveProperty(
+    'error.data.code',
+    'RANGE',
+  )
+  expect(
+    await call(ep, method + 'rebuild', { sessionId: 'owned', expectedRevision: 0, rulesVersion: 'v1' }),
+  ).toHaveProperty('error')
+  authority = localPackageAdminAuthority(['packages.read'])
+  expect(await call(ep, method + 'status', { sessionId: 'owned' })).toHaveProperty('result')
+  expect(await call(ep, method + 'rebuild', { sessionId: 'owned', expectedRevision: 0 })).toHaveProperty(
+    'error.data.code',
+    'CAPABILITY_DENIED',
+  )
+  authority = localPackageAdminAuthority()
+  readOnly = true
+  expect(await call(ep, method + 'discard', { sessionId: 'owned', expectedRevision: 0 })).toHaveProperty(
+    'error.data.code',
+    'SEMANTIC_REJECTED',
+  )
+  readOnly = false
+  expect(await call(ep, method + 'rebuild', { sessionId: 'owned', expectedRevision: 0 })).toMatchObject({
+    result: { revision: 1 },
+  })
+  expect(await call(ep, method + 'rebuild', { sessionId: 'owned', expectedRevision: 0 })).toHaveProperty(
+    'error.data.code',
+    'SEMANTIC_REJECTED',
+  )
+})

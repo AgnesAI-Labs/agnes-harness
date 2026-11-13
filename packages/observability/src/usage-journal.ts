@@ -17,6 +17,7 @@ import {
   createPrivateDirectorySync,
   createPrivateFileSync,
   hasPrivateDaclSync,
+  renameWriteThrough,
   syncDirectory,
   windowsAppendPrivateFileSync,
   windowsOpenPrivateFileSync,
@@ -257,6 +258,39 @@ export class UsageSegments {
     this.files = this.files.filter((name) => join(this.directory, name) !== file)
     const last = this.files.at(-1)
     this.size = last ? readUsageFile(join(this.directory, last)).length : 0
+  }
+
+  /** Canonical derived bytes only; preparation and acceptance journals never call this. */
+  async rewrite(file: string, bytes: Uint8Array): Promise<void> {
+    this.signal?.throwIfAborted()
+    if (
+      this.prefix !== 'records' ||
+      !this.files.some((name) => join(this.directory, name) === file) ||
+      bytes.length > USAGE_SEGMENT_BYTES
+    )
+      throw usageFailure('usageRewriteInvalid')
+    this.reserve(bytes.length, this.control)
+    const temporary = join(this.directory, `.rewrite-${randomUUID()}`)
+    let failure: unknown
+    try {
+      await createUsageFile(temporary)
+      await appendUsageFile(temporary, bytes)
+      this.signal?.throwIfAborted()
+      await renameWriteThrough(temporary, file)
+      if (this.files.at(-1) === file.slice(this.directory.length + 1)) this.size = bytes.length
+    } catch (error) {
+      failure = error
+    }
+    try {
+      await removeUsageFile(temporary)
+    } catch (error) {
+      if (!isMissing(error))
+        failure = failure ? new AggregateError([failure, error], 'usageRewriteCleanupFailed') : error
+    }
+    if (failure) {
+      this.poisoned = true
+      throw failure
+    }
   }
 
   async append(bytes: Uint8Array): Promise<UsageLocation> {

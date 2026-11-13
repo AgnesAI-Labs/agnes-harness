@@ -33,6 +33,7 @@
     "harness/refine": "HarnessRefine",
     "subagent/cost": "SubagentCost",
     "x/observer/identity": "ObserverIdentity",
+    "x/observer/local-admission": "ObserverLocalAdmission",
     "x/observer/rules": "ObserverRulesEvent",
     "x/observer/rules-boundary": "ObserverRulesBoundary",
     "x/observer/rebuild-binding": "ObserverRebuildBinding",
@@ -4583,6 +4584,33 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "ObserverLocalAdmission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "rulesEventSeq",
+        "identitySeq",
+        "rulesDigest"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "rulesEventSeq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "identitySeq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rulesDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     },

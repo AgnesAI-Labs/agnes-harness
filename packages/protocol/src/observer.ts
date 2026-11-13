@@ -4,6 +4,7 @@ export type {
   ObserverCost,
   ObserverGrant,
   ObserverIdentity,
+  ObserverLocalAdmission,
   ObserverObservedUsage,
   ObserverPrepared,
   ObserverProjectionRules,

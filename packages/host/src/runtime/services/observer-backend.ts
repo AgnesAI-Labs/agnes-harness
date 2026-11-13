@@ -22,6 +22,7 @@ export function createObserverBackend(input: {
     events: readonly Readonly<EventEnvelope>[],
     privacy: Awaited<ReturnType<ObserverReadPort['privacy']>>,
     signal: AbortSignal,
+    metadata?: { sourceCut: number },
   ): Promise<void>
 }) {
   const source = normalizeObserverSource(input.raw, async (id, signal) => {
@@ -100,6 +101,36 @@ export function createObserverBackend(input: {
       }
       throw Error('observerSnapshotUnavailable')
     }
+    if (operation === 'retention.pin') {
+      const value = args as { fromSeq: number; toSeq: number; reasonId: string }
+      if (
+        !input.raw ||
+        !value ||
+        Object.keys(value).sort().join() !== 'fromSeq,reasonId,toSeq' ||
+        !Number.isSafeInteger(value.fromSeq) ||
+        value.fromSeq < 1 ||
+        !Number.isSafeInteger(value.toSeq) ||
+        value.toSeq < value.fromSeq ||
+        typeof value.reasonId !== 'string' ||
+        !/^usage:[a-f0-9]{64}$/.test(value.reasonId)
+      )
+        throw Error('observerSourceUnsupported')
+      await input.raw.pin({ sessionId: id, ...value }, signal)
+      return {}
+    }
+    if (operation === 'retention.release') {
+      const value = args as { reasonId: string }
+      if (
+        !input.raw ||
+        !value ||
+        Object.keys(value).join() !== 'reasonId' ||
+        typeof value.reasonId !== 'string' ||
+        !/^usage:[a-f0-9]{64}$/.test(value.reasonId)
+      )
+        throw Error('observerSourceUnsupported')
+      await input.raw.release(value.reasonId, signal)
+      return {}
+    }
     if (operation === 'head') {
       const session = input.kernel.get(id)
       if (!session) throw Error('observerWriterUnavailable')
@@ -115,6 +146,7 @@ export function createObserverBackend(input: {
     }
     if (operation === 'deliver') {
       const batch = args as {
+        toSeq: number
         events: readonly Readonly<EventEnvelope>[]
         privacy: Awaited<ReturnType<ObserverReadPort['privacy']>>
       }
@@ -136,6 +168,7 @@ export function createObserverBackend(input: {
           memory: privacy.memory || batch.privacy.memory,
         },
         signal,
+        { sourceCut: batch.toSeq },
       )
     }
     throw Error('observerSourceUnsupported')

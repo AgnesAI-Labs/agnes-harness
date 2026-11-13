@@ -18,6 +18,7 @@
     "vitest.config.ts"
   ],
   "references": [
+    { "path": "../core-ledger" },
     {
       "path": "../system-node"
     },

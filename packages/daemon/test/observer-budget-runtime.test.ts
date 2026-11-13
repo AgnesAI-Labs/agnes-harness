@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createTestHost } from '@agnes/host/testkit'
@@ -6,7 +6,7 @@ import { expect, it } from 'vitest'
 import { createSupervisorObserver } from '../src/supervisor/observer.js'
 
 it('holds the home page budget across actual Host generations, cancels the old page and refuses recursive writer work', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'observer-budget-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-budget-')))
   const signal = new AbortController().signal
   const first = await createTestHost({
     dataDir: join(root, 'data'),
@@ -52,6 +52,7 @@ it('holds the home page budget across actual Host generations, cancels the old p
       sessionOwnership: { resolve: () => ({ active: true }) },
       o: {
         config: { dataDir: join(root, 'data') },
+        observerContinuityRoot: join(root, 'outside-witness'),
         profile: { name: 'test' },
         profileDir: root,
         observerContext: async (_batch: unknown, abort: AbortSignal) => {
@@ -77,6 +78,7 @@ it('holds the home page budget across actual Host generations, cancels the old p
     runtime = createSupervisorObserver(state as never, pool as never, async () => {
       throw Error('no writer needed')
     })
+    await runtime.usage.status({ sessionId: 's' })
     runtime.start()
     await ready
     expect(recursive).toBe('observerRecursiveSource')

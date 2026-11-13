@@ -1,0 +1,234 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import {
+  type ObserverRecordOrigin,
+  openObserverSessionProjection,
+} from '@agnes/core-ledger/project/observer-projection'
+import { observerRecordBytes } from '@agnes/core-ledger/project/observer-usage'
+import type { ObserverBackendCommand, ObserverReadPort } from '@agnes/observability/contract'
+import {
+  createUsageStorageBudget,
+  openUsageControl,
+  openUsageProjection,
+  openUsageStore,
+  type UsageOrigin,
+} from '@agnes/observability/observer'
+import { jcs, type ObserverGrant, sha256Hex } from '@agnes/protocol'
+import type { RebuildSeed } from './observer-usage-scope.js'
+import { usagePreparationWitness } from './observer-usage-witness.js'
+export type UsageLocalStatus = {
+  revision: number
+  state: 'active' | 'blocked' | 'outOfScope' | 'discarded'
+  reason?: string
+  sourceRetention?: 'held' | 'released' | 'unknown'
+}
+export type Hold = {
+  sessionId: string
+  fromSeq: number
+  toSeq: number
+  reasonId: string
+  state: 'planned' | 'active' | 'releasing' | 'released'
+}
+export type SessionState = UsageLocalStatus & {
+  head?: number
+  scope?: boolean
+  grants?: boolean
+  hold?: string
+  released?: boolean
+}
+export type ObserverUsageOptions = {
+  home: string
+  profile: string
+  persistence?: string
+  privateRoot: string
+  read: ObserverReadPort
+  signal: AbortSignal
+  backend: ObserverBackendCommand
+  authority<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T>
+  current?(id: string): ObserverGrant | undefined
+}
+/** Default local producer. All source/writer work is outside page callbacks. */
+export function createUsageContext(options: ObserverUsageOptions) {
+  const generation = randomUUID(),
+    budget = createUsageStorageBudget(),
+    root = join(options.home, 'observability', 'usage')
+  const lifetime = new AbortController(),
+    signal = AbortSignal.any([lifetime.signal, options.signal])
+  let unavailable = false
+  let resources: Promise<Awaited<ReturnType<typeof open>>> | undefined
+  const key = (id: string) => sha256Hex(id)
+  const open = async () => {
+    const control = await openUsageControl({ directory: join(root, 'control'), budget, signal })
+    let projection: Awaited<ReturnType<typeof openUsageProjection>> | undefined
+    try {
+      projection = await openUsageProjection({ directory: join(root, 'projection'), budget, signal })
+      const index = projection
+      const origin = async (id: string) => index.get<ObserverRecordOrigin>(`origin/${id}`)
+      const pin = async (origin: UsageOrigin, id: string, caller: AbortSignal) => {
+        const full = await originFor(id)
+        if (!full) throw Error('observerOriginUnavailable')
+        await retain(
+          control,
+          {
+            sessionId: full.sessionId,
+            fromSeq: 1,
+            toSeq: origin.sourceCut,
+            reasonId: `usage:${sha256Hex(jcs([full.sessionId, id]))}`,
+            state: 'planned',
+          },
+          caller,
+        )
+      }
+      const originFor = origin
+      const store = await openUsageStore({
+        directory: join(root, 'records'),
+        budget,
+        signal,
+        encode: observerRecordBytes,
+        origin,
+        eligible: async (grant, base) => {
+          const full = await index.get<ObserverRecordOrigin>(
+            `turn-origin/${base.streamId}/${base.turnStartSeq}`,
+          )
+          if (!full || full.historical) return false
+          const current = options.current?.(full.sessionId)
+          return current ? jcs(current) === jcs(grant) : undefined
+        },
+        retainSource: pin,
+        preparation: usagePreparationWitness({
+          home: options.home,
+          profile: options.profile,
+          ...(options.persistence ? { persistence: options.persistence } : {}),
+          root: options.privateRoot,
+          control,
+          budget,
+        }),
+        retention: async (id) => {
+          const full = await origin(id)
+          if (!full) return
+          const proof = await index.get(`proof/${key(full.sessionId)}`)
+          const state = await control.get<SessionState>(`session/${key(full.sessionId)}`)
+          const created = await control.get<{ at: string }>(`created/${id}`)
+          if (proof && state?.grants === false && created)
+            return { state: 'neverAuthorized' as const, at: created.at }
+        },
+      })
+      return { control, index, store }
+    } catch (error) {
+      await projection?.close()
+      await control.close()
+      throw error
+    }
+  }
+  const ready = () => (resources ??= open())
+  const projector = async (id: string) => {
+    const { index } = await ready()
+    const rebuild = await index.get<RebuildSeed>(`seed/${key(id)}`)
+    return openObserverSessionProjection(
+      id,
+      index,
+      rebuild ? { rebuild, namespace: `binding-${rebuild.binding.seq}` } : {},
+    )
+  }
+  let mutation = Promise.resolve()
+  const mutate = <T>(work: () => Promise<T>) => {
+    const pending = mutation.then(work)
+    mutation = pending.then(
+      () => {},
+      () => {},
+    )
+    return pending
+  }
+  const requireRevision = async (id: string, expected: number) => {
+    const current = await status(id)
+    if (!Number.isSafeInteger(expected) || current.revision !== expected)
+      throw Error('observerRevisionChanged')
+    return current
+  }
+  const retain = async (
+    control: Awaited<ReturnType<typeof openUsageControl>>,
+    hold: Hold,
+    caller: AbortSignal,
+  ) => {
+    const previous = await control.get<Hold>(`hold/${hold.reasonId}`)
+    if (previous?.state === 'active') return
+    await control.set(`hold/${hold.reasonId}`, hold)
+    await options.authority(hold.sessionId, caller, (signal) =>
+      options.backend(
+        hold.sessionId,
+        'retention.pin',
+        { fromSeq: hold.fromSeq, toSeq: hold.toSeq, reasonId: hold.reasonId },
+        signal,
+      ),
+    )
+    await control.set(`hold/${hold.reasonId}`, { ...hold, state: 'active' })
+  }
+  const release = async (hold: Hold, caller: AbortSignal) => {
+    const { control } = await ready()
+    await control.set(`hold/${hold.reasonId}`, { ...hold, state: 'releasing' })
+    await options.authority(hold.sessionId, caller, (signal) =>
+      options.backend(hold.sessionId, 'retention.release', { reasonId: hold.reasonId }, signal),
+    )
+    await control.set(`hold/${hold.reasonId}`, { ...hold, state: 'released' })
+  }
+  const status = async (id: string): Promise<UsageLocalStatus> => {
+    const { control } = await ready(),
+      state = await control.get<SessionState>(`session/${key(id)}`)
+    if (unavailable)
+      return {
+        revision: state?.revision ?? 0,
+        state: 'blocked',
+        reason: 'observerSourceUnsupported',
+        sourceRetention: 'unknown',
+      }
+    return state
+      ? {
+          revision: state.revision,
+          state: state.state,
+          sourceRetention: state.released ? 'released' : state.scope ? 'held' : 'unknown',
+          ...(state.reason ? { reason: state.reason } : {}),
+        }
+      : { revision: 0, state: 'outOfScope' }
+  }
+  return {
+    options,
+    signal,
+    generation,
+    key,
+    ready,
+    projector,
+    mutate,
+    requireRevision,
+    retain,
+    release,
+    status,
+    sourceUnavailable(value: boolean) {
+      unavailable = value
+    },
+    async close() {
+      lifetime.abort()
+      await mutation
+      if (resources) {
+        const value = await resources.catch(() => undefined)
+        if (!value) return
+        await value.store.close()
+        await value.index.close()
+        await value.control.close()
+      }
+    },
+  }
+}
+export type UsageContext = ReturnType<typeof createUsageContext>
+
+export function usageFailureReason(error: unknown) {
+  return error instanceof Error &&
+    [
+      'storageBlocked',
+      'projectionRulesUnavailable',
+      'projectionConflict',
+      'observerSourceUnsupported',
+      'observerSourceOrder',
+    ].includes(error.message)
+    ? error.message
+    : 'observerProjectionUnavailable'
+}

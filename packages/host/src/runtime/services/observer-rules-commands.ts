@@ -10,11 +10,7 @@ export async function installRules(
 ) {
   const { deps, blocked, transact, witness } = context
   const input = observerInput(raw, ['rulesVersion'])
-  const resolved = deps.rules(input.rulesVersion)
-  if (!resolved || resolved.rulesVersion !== input.rulesVersion || !validateAgainst(RulesSchema, resolved).ok)
-    observerDenied('projectionRulesUnavailable')
-  const rules = structuredClone(resolved),
-    rulesDigest = sha256Hex(jcs(rules))
+  const { rules, rulesDigest } = resolveRules(context, input.rulesVersion)
   const result = await transact(
     id,
     signal,
@@ -101,4 +97,120 @@ export async function bindLocalRebuild(
     },
     { rulesDigest: input.rulesDigest, rebuild: true },
   )
+}
+
+function resolveRules(context: ObserverContext, version: string) {
+  const resolved = context.deps.rules(version)
+  if (!resolved || resolved.rulesVersion !== version || !validateAgainst(RulesSchema, resolved).ok)
+    observerDenied('projectionRulesUnavailable')
+  const rules = structuredClone(resolved)
+  return { rules, rulesDigest: sha256Hex(jcs(rules)) }
+}
+
+/** The same sole fact producer admits minimal original facts; no published-session lookup or witness. */
+export async function initializeLocal(
+  context: ObserverContext,
+  session: import('../lifecycle/host.js').HostSession,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!context.deps.localSourceSupported) return
+  try {
+    const { rules, rulesDigest } = resolveRules(context, 'v1')
+    await session.locked(async () => {
+      signal.throwIfAborted()
+      if (session.closingOrClosed || session.d.log.parent) return
+      const rulesEventSeq = session.lastSeq + 1,
+        identitySeq = rulesEventSeq + 1,
+        streamId = randomUUID()
+      const rows = [
+        session.ev('x/observer/rules', { rules, rulesDigest }, { ignorable: true }),
+        session.ev('x/observer/identity', { streamId, rulesDigest, rulesEventSeq }, { ignorable: true }),
+        session.ev(
+          'x/observer/local-admission',
+          { schemaVersion: 1, rulesEventSeq, identitySeq, rulesDigest },
+          { ignorable: true },
+        ),
+      ]
+      await session.append(rows, {
+        commitCheck: () => {
+          signal.throwIfAborted()
+          if (session.lastSeq !== rulesEventSeq - 1) observerDenied('observerWriterMoved')
+        },
+      })
+      context.blocked.add(session.key)
+      if (context.localAdmissions.size < 1024)
+        context.localAdmissions.set(session.key, { streamId, identitySeq })
+    }, signal)
+  } catch {
+    signal.throwIfAborted()
+    // Optional local recording cannot refuse conversation. No later current-rules retrofit is allowed.
+    await session
+      .diag('observer-local-admission-unavailable', { state: 'projectionRulesUnavailable' })
+      .catch(() => undefined)
+  }
+}
+
+/** Internal local owner operation: policy checked, no delivery admission or outside witness. */
+export async function rebuildLocal(
+  context: ObserverContext,
+  id: string,
+  raw: { expectedPolicyRevision: number },
+  signal: AbortSignal,
+) {
+  const input = observerInput(raw, ['expectedPolicyRevision'])
+  const fallback = resolveRules(context, 'v1')
+  return context.transact(
+    id,
+    signal,
+    async ({ session, facts, policy, append }) => {
+      context.revision(policy, input.expectedPolicyRevision)
+      const bound = facts.boundRules(),
+        existing = facts.rebuild()
+      const rulesEvent = bound
+        ? context.requireRules(facts, bound.digest)
+        : { seq: await append('x/observer/rules', fallback), data: fallback }
+      if (existing && existing.data.rulesDigest !== rulesEvent.data.rulesDigest)
+        observerDenied('observerRebuildAlreadyBound')
+      let streamId = facts.identity?.streamId
+      if (!streamId) {
+        if (facts.imported || session.d.log.parent) observerDenied('observerContinuationRequired')
+        streamId = randomUUID()
+        await append('x/observer/identity', {
+          streamId,
+          rulesDigest: rulesEvent.data.rulesDigest,
+          rulesEventSeq: rulesEvent.seq,
+        })
+      }
+      const data = { rulesDigest: rulesEvent.data.rulesDigest, fromSeq: 1, toSeq: session.lastSeq }
+      const binding = existing ?? { seq: await append('x/observer/rebuild-binding', data), data }
+      return { rulesEvent, binding, streamId }
+    },
+    { rulesDigest: fallback.rulesDigest, rebuild: true },
+  )
+}
+
+/** Only a live creation capability can enroll an initial witness; a replayed marker is insufficient. */
+export async function reconcileLocal(context: ObserverContext, id: string, signal: AbortSignal) {
+  const created = context.localAdmissions.get(id)
+  if (!created) return
+  const revision = await context.transact(id, signal, async ({ session, facts, policy }) => {
+    if (
+      session.d.log.parent ||
+      facts.imported ||
+      facts.identity?.streamId !== created.streamId ||
+      facts.identity.lineage
+    )
+      observerDenied('observerContinuationRequired')
+    return policy.revision
+  })
+  await context.deps.continuity.enroll(id, created.streamId, signal)
+  // enroll records the actual current head, including the original admission marker.
+  if ((await context.deps.continuity.inspect(id, signal)).state !== 'continuous')
+    observerDenied('observerContinuityUnavailable')
+  await context.transact(id, signal, async ({ facts, policy }) => {
+    if (facts.identity?.streamId !== created.streamId || policy.revision !== revision)
+      observerDenied('observerAuthorityChanged')
+  })
+  context.blocked.delete(id)
+  context.localAdmissions.delete(id)
 }

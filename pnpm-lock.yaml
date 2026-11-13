@@ -613,6 +613,9 @@ importers:
       '@agnes/base':
         specifier: workspace:*
         version: link:../base
+      '@agnes/core-ledger':
+        specifier: workspace:*
+        version: link:../core-ledger
       '@agnes/daemon-admin':
         specifier: workspace:*
         version: link:../daemon-admin

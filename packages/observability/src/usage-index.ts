@@ -300,6 +300,44 @@ export class UsageMetadataIndex {
       cursor = last
     }
   }
+  /** Inclusive indexed predecessor. Only bounded pages and ancestor references are retained. */
+  async floor<T>(prefix: string, at: string): Promise<[string, T] | undefined> {
+    let found = this.leaf(at)
+    while (found) {
+      await this.cooperate()
+      for (let i = found.page.rows.length - 1; i >= 0; i--) {
+        const row = found.page.rows[i]!
+        if (row[0] > at) continue
+        if (row[0] < prefix) return undefined
+        if (row[0].startsWith(prefix) && row[1] !== null) return row as [string, T]
+      }
+      const path = found.path
+      found = undefined
+      while (path.length) {
+        const parent = path.pop()!
+        if (!parent.child) continue
+        const page = this.read(parent.page),
+          child = parent.child - 1
+        let reference = page.rows[child]?.[1]
+        if (!this.isReference(reference)) throw usageFailure('usageIndexCorrupt')
+        path.push({ page: parent.page, child })
+        for (;;) {
+          const next = this.read(reference)
+          if (next.leaf) {
+            found = { id: reference, page: next, path }
+            break
+          }
+          const last = next.rows.length - 1
+          path.push({ page: reference, child: last })
+          if (path.length > 64) throw usageFailure('usageIndexCorrupt')
+          reference = next.rows[last]?.[1]
+          if (!this.isReference(reference)) throw usageFailure('usageIndexCorrupt')
+        }
+        break
+      }
+    }
+    return undefined
+  }
   async set(key: string, value: unknown, control = true): Promise<void> {
     await this.cooperate()
     let found = this.leaf(key)

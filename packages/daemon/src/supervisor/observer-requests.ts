@@ -1,0 +1,69 @@
+import type { AssemblyBase } from './assembly-options.js'
+import type { StoresState } from './assembly-stores.js'
+import type { createObserverContinuity } from './observer-continuity.js'
+import type { createObserverSourceBudget, ObserverWorkerOwner } from './observer-source-budget.js'
+import type { WorkerPool } from './worker-pool.js'
+export function createObserverRequests(input: {
+  state: AssemblyBase & StoresState
+  pool: WorkerPool
+  signal: AbortSignal
+  budget: ReturnType<typeof createObserverSourceBudget>
+  continuity: ReturnType<typeof createObserverContinuity>
+  notify(id: string): void
+  fence(id: string): void
+}) {
+  const { state, pool, signal, budget, continuity, notify, fence } = input
+  return async (
+    id: string,
+    raw: unknown,
+    workerSignal: AbortSignal,
+    origin: ObserverWorkerOwner,
+  ): Promise<unknown> => {
+    const caller = AbortSignal.any([signal, workerSignal])
+    caller.throwIfAborted()
+    const currentWorker = pool.businessWorker()
+    if (
+      !currentWorker ||
+      origin.link !== currentWorker.link ||
+      origin.generation !== currentWorker.generation
+    )
+      throw Error('observerOwnerChanged')
+    if (!raw || typeof raw !== 'object') throw Error('observerAuthorityDenied')
+    const { operation, input } = raw as { operation: string; input: Record<string, unknown> }
+    if (operation === 'notify') {
+      notify(id)
+      return {}
+    }
+    if (operation === 'fence') {
+      fence(id)
+      return {}
+    }
+    if (operation === 'workspace') return (await state.workspaceCatalog.restoreBinding(id)).canonicalRoot
+    const owner = state.sessionOwnership.resolve(id)
+    if (!owner?.active) throw Error('observerAuthorityDenied')
+    if (operation === 'export-admission') {
+      if (
+        !state.o.observerExportAuthority ||
+        !Array.isArray(input.seqs) ||
+        input.seqs.length > 64 ||
+        input.seqs.some((seq) => !Number.isSafeInteger(seq))
+      )
+        throw Error('observerGrantInactive')
+      return budget.callback(() => state.o.observerExportAuthority!(id, input.seqs as number[], caller))
+    }
+    if (operation === 'authorize') {
+      const credential = input?.credential as { kind?: string } | undefined
+      if (credential?.kind !== 'local') throw Error('observerAuthorityDenied')
+      return { revision: 0, telemetryDisabled: false, destinations: [] }
+    }
+    if (operation === 'continuity.inspect')
+      return budget.nested(id, origin, caller, () => continuity.inspect(id, caller))
+    if (operation === 'continuity.enroll' && typeof input.streamId === 'string')
+      return budget.nested(id, origin, caller, () => continuity.enroll(id, input.streamId as string, caller))
+    if (operation === 'continuity.witness')
+      return budget.nested(id, origin, caller, () =>
+        continuity.witness(id, input as Parameters<typeof continuity.witness>[1], caller),
+      )
+    throw Error('observerAuthorityDenied')
+  }
+}

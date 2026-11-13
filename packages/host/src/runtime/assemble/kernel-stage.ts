@@ -188,7 +188,9 @@ export async function createKernel(
         .filter((entry) => entry.kind === kind)
         .map(({ id, version, sourcePackage }) => Object.freeze({ id, version, sourcePackage })),
     )
+  const observerAdmission: { current?: (session: SessionImpl, signal: AbortSignal) => Promise<void> } = {}
   const kernel = Kernel.create({
+    sessionAdmission: (session, signal) => observerAdmission.current?.(session, signal) ?? Promise.resolve(),
     ...(deps.childRoles ? { childRoles: deps.childRoles } : {}),
     ...input.refinement.kernelOptions,
     ...(systemPromptProvider
@@ -333,5 +335,5 @@ export async function createKernel(
   ctx.live.kernel.set(kernel)
   rollback.push('kernel', () => kernel.close())
   input.refinement.bindKernel(kernel)
-  return { kernel, extensionSessions, compositionLease, systemPromptProvider, memory }
+  return { kernel, extensionSessions, compositionLease, systemPromptProvider, memory, observerAdmission }
 }

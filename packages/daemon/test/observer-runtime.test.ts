@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createTestHost } from '@agnes/host/testkit'
@@ -247,4 +247,226 @@ it('drops canceled snapshot replies and never closes an old lease through a repl
     'observerOwnerChanged',
   )
   expect(routed).toEqual(['old:snapshot.open', 'old:snapshot.close'])
+})
+
+it('materializes a first local turn discovered after completion through the actual Host source with no external authority', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-local-')))
+  const rules: ObserverProjectionRules = {
+    rulesVersion: 'v1',
+    schemaVersion: 1,
+    canonicalizationVersion: 'jcs-utf8-lf-v1',
+    accountingVersion: 'v1',
+    classificationVersion: 'v1',
+    timingVersion: 'v1',
+    redactionVersion: 'v1',
+    toolCategories: [],
+  }
+  let ownerWrite = false
+  const { host } = await createTestHost({
+    dataDir: join(root, 'home', 'data'),
+    workspaceRoot: root,
+    disableSessionTitle: true,
+    observer: {
+      privateRoot: join(root, 'witness'),
+      rules: (version) => (version === 'v1' ? rules : { ...rules, rulesVersion: version }),
+      authorize: async () => {
+        if (!ownerWrite) throw Error('no external authority')
+        return {
+          actor: { id: 'owner', org: 'synthetic', role: 'owner', deptPath: [], attrs: {} },
+          policy: { revision: 0, telemetryDisabled: false, destinations: [] },
+        }
+      },
+      continuity: {
+        inspect: async () => ({ state: 'continuityUnavailable' }),
+        enroll: async () => {
+          throw Error('no witness')
+        },
+        witness: async () => {
+          throw Error('no witness')
+        },
+      },
+      integrityAt: async () => {
+        throw Error('use actual source')
+      },
+      fenceRequests() {},
+    },
+  })
+  let runtime: ReturnType<typeof createSupervisorObserver> | undefined
+  const signal = new AbortController().signal
+  try {
+    const session = await host.createSession({ key: 'local', cwd: root })
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'hello' }],
+      actor: session.d.actor,
+      kind: 'prompt',
+    })
+    await session.run({ until: 'turn-end', signal })
+    const link = {
+      command: async (
+        _method: string,
+        params: {
+          id?: string
+          operation: Parameters<NonNullable<typeof host.observerBackend>>[1]
+          input: unknown
+        },
+      ) => host.observerBackend!(params.id, params.operation, params.input, signal),
+    }
+    const pool = { acquireSharedWorker: async () => link, businessWorker: () => ({ generation: 1, link }) }
+    const state = {
+      lock: { owner: { generation: 'test' } },
+      ownerHome: join(root, 'home'),
+      o: {
+        config: { dataDir: join(root, 'home', 'data') },
+        profile: { name: 'test' },
+        profileDir: join(root, 'home'),
+        observerContinuityRoot: join(root, 'witness'),
+      },
+    }
+    runtime = createSupervisorObserver(state as never, pool as never, async () => {
+      throw Error('must not acquire writer while projecting')
+    })
+    await runtime.reconcile()
+    const page = await runtime.usage.page({ sessionId: 'local', limit: 100 })
+    expect(page.records.length).toBeGreaterThan(0)
+    const parsed = JSON.parse(page.records[0]!)
+    expect(parsed.streamId).toBeTypeOf('string')
+    expect(page.records[0]!.endsWith('\n')).toBe(true)
+    const { observerRecordBytes } = await import('@agnes/core-ledger/project/observer-usage')
+    expect(page.records[0]).toBe(new TextDecoder().decode(observerRecordBytes(parsed)))
+    expect(page.status.state).toBe('active')
+    await runtime.dispose()
+    await rm(join(root, 'home', 'observability', 'usage', 'projection'), { recursive: true, force: true })
+    runtime = createSupervisorObserver(state as never, pool as never, async () => {
+      throw Error('projection must not acquire writer')
+    })
+    await runtime.reconcile()
+    expect((await runtime.usage.page({ sessionId: 'local' })).records).toEqual(page.records)
+    const legacy = await host.createSession({ key: 'legacy', cwd: root, skipBackgroundWriters: true })
+    await legacy.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'legacy' }],
+      actor: legacy.d.actor,
+      kind: 'prompt',
+    })
+    await legacy.run({ until: 'turn-end', signal })
+    await runtime.reconcile()
+    expect((await runtime.usage.page({ sessionId: 'legacy' })).status.state).toBe('outOfScope')
+    ownerWrite = true
+    const rebuild = () =>
+      host.observerCommand!(
+        'legacy',
+        'rebuildLocal',
+        { expectedPolicyRevision: 0 },
+        { credential: { kind: 'local' }, signal },
+      )
+    await expect(
+      runtime.usage.rebuild({ sessionId: 'legacy', expectedRevision: 1 }, rebuild, signal),
+    ).rejects.toThrow('observerRevisionChanged')
+    expect(
+      await runtime.usage.rebuild({ sessionId: 'legacy', expectedRevision: 0 }, rebuild, signal),
+    ).toMatchObject({ state: 'active', revision: 1 })
+    ownerWrite = false
+    const rebuilt = await runtime.usage.page({ sessionId: 'legacy' })
+    expect(rebuilt.records.length).toBeGreaterThan(0)
+    expect(await legacy.scan({ type: 'x/observer/grant', limit: 10 })).toEqual([])
+    expect(await runtime.usage.discard({ sessionId: 'local', expectedRevision: 0 }, signal)).toEqual({
+      state: 'discarded',
+      revision: 1,
+      sourceRetention: 'released',
+    })
+    expect((await runtime.usage.page({ sessionId: 'local' })).records).toEqual([])
+    expect((await runtime.usage.page({ sessionId: 'legacy' })).records).toEqual(rebuilt.records)
+    await runtime.dispose()
+    await rm(join(root, 'witness'), { recursive: true, force: true })
+    runtime = createSupervisorObserver(state as never, pool as never, async () => {
+      throw Error('local view must survive unavailable witness')
+    })
+    await runtime.reconcile()
+    expect((await runtime.usage.page({ sessionId: 'legacy' })).records).toEqual(rebuilt.records)
+    expect(await runtime.usage.discard({ sessionId: 'legacy', expectedRevision: 1 }, signal)).toMatchObject({
+      state: 'discarded',
+      revision: 2,
+      reason: 'observerRetentionUnknown',
+    })
+    ownerWrite = true
+    const unsupported = await host.createSession({ key: 'unsupported-rules', cwd: root })
+    const commandContext = { credential: { kind: 'local' }, signal }
+    const installed = (await host.observerCommand!(
+      'unsupported-rules',
+      'installRules',
+      { rulesVersion: 'future-v2' },
+      commandContext,
+    )) as { rulesDigest: string }
+    await host.observerCommand!(
+      'unsupported-rules',
+      'setRulesBoundary',
+      { rulesDigest: installed.rulesDigest, expectedPolicyRevision: 0 },
+      commandContext,
+    )
+    ownerWrite = false
+    await unsupported.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'still runs' }],
+      actor: unsupported.d.actor,
+      kind: 'prompt',
+    })
+    await unsupported.run({ until: 'turn-end', signal })
+    await runtime.reconcile()
+    expect(await runtime.usage.status({ sessionId: 'unsupported-rules' })).toMatchObject({
+      state: 'blocked',
+      reason: 'projectionRulesUnavailable',
+      sourceRetention: 'held',
+    })
+  } finally {
+    await runtime?.dispose()
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('reacquires a durable source hold after an interrupted release that already reached the provider', async () => {
+  const { createUsageContext } = await import('../src/supervisor/observer-usage-context.js')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-release-')))
+  const signal = new AbortController().signal,
+    holds = new Set<string>()
+  const options = {
+    home: root,
+    profile: 'test',
+    privateRoot: join(root, 'outside'),
+    signal,
+    read: {} as never,
+    authority: async <T>(_id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>) =>
+      work(signal),
+    backend: async (_id: string | undefined, operation: string, input: unknown) => {
+      const reason = (input as { reasonId: string }).reasonId
+      if (operation === 'retention.pin') {
+        holds.add(reason)
+        return {}
+      }
+      if (operation === 'retention.release') {
+        holds.delete(reason)
+        throw Error('reply lost after release')
+      }
+      throw Error('unexpected source access')
+    },
+  }
+  let context = createUsageContext(options)
+  const hold = {
+    sessionId: 'session',
+    fromSeq: 1,
+    toSeq: 4,
+    reasonId: `usage:${'a'.repeat(64)}`,
+    state: 'planned' as const,
+  }
+  try {
+    await context.retain((await context.ready()).control, hold, signal)
+    expect(holds.has(hold.reasonId)).toBe(true)
+    await expect(context.release(hold, signal)).rejects.toThrow('reply lost after release')
+    expect(holds.has(hold.reasonId)).toBe(false)
+    await context.close()
+    context = createUsageContext(options)
+    await context.retain((await context.ready()).control, hold, signal)
+    expect(holds.has(hold.reasonId)).toBe(true)
+  } finally {
+    await context.close()
+    await rm(root, { recursive: true, force: true })
+  }
 })

@@ -504,4 +504,112 @@ describe('canonical Observer turn usage', () => {
     expect(new TextDecoder().decode(bytes)).toBe(canonicalJson(first) + '\n')
     expect(api.observerRecordDigest(first)).toBe(sha256Hex(canonicalJson(first) + '\n'))
   })
+  it('persists every revision atomically through an injected index and preserves exact pure bytes', async () => {
+    let rows = new Map<string, unknown>()
+    let fail = false
+    const index = {
+      async get<T>(key: string): Promise<T | undefined> {
+        return structuredClone(rows.get(key)) as T | undefined
+      },
+      async set(key: string, value: unknown) {
+        if (fail && key.endsWith('/header')) throw Error('disk refused')
+        rows.set(key, structuredClone(value))
+      },
+      async next<T>(prefix: string, after = prefix): Promise<[string, T] | undefined> {
+        const key = [...rows.keys()]
+          .sort()
+          .find((key) => key.startsWith(prefix) && key > after && rows.get(key) !== null)
+        return key ? [key, structuredClone(rows.get(key)) as T] : undefined
+      },
+      async floor<T>(prefix: string, at: string): Promise<[string, T] | undefined> {
+        const key = [...rows.keys()]
+          .sort()
+          .reverse()
+          .find((key) => key.startsWith(prefix) && key <= at && rows.get(key) !== null)
+        return key ? [key, structuredClone(rows.get(key)) as T] : undefined
+      },
+      async transaction<T>(work: () => Promise<T>): Promise<T> {
+        const previous = structuredClone(rows)
+        try {
+          return await work()
+        } catch (error) {
+          rows = previous
+          throw error
+        }
+      },
+    }
+    const events = [
+      ...prefix(),
+      event(5, 'cost/ledger', cost('a')),
+      event(6, 'turn/end', { turn: 1, reason: 'completed' }),
+      event(7, 'cost/ledger', cost('adjust', { adjustment: { of: 5, delta: 1, reason: 'settled' } })),
+    ]
+    const open = () =>
+      projection.openObserverTurnProjection({ streamId: 'synthetic-stream', turnStartSeq: 4, rules }, index)
+    const owner = await open()
+    await owner.fold(events.slice(0, 5))
+    fail = true
+    await expect(owner.fold(events.slice(5, 6))).rejects.toThrow('disk refused')
+    fail = false
+    const reopened = await open()
+    const result = await reopened.fold(events.slice(5))
+    expect(result.map((record) => record.sourceCut)).toEqual([6, 7])
+    expect(result.map((record) => record.cost.credits)).toEqual([1, 2])
+    for (const record of result)
+      expect(projection.observerRecordBytes(record)).toEqual(
+        projection.observerRecordBytes(project(input(events, record.sourceCut))),
+      )
+    expect((await reopened.calls()).map((call) => call.cost.credits)).toEqual([2])
+    expect(await reopened.fold(events)).toEqual([])
+    const sessionOwner = projection.openObserverSessionProjection('session', index)
+    const scoped = [...events]
+    scoped[2] = event(3, 'x/observer/local-admission', {
+      schemaVersion: 1,
+      rulesEventSeq: 1,
+      identitySeq: 2,
+      rulesDigest,
+    })
+    await sessionOwner.fold(scoped)
+    const first = await sessionOwner.nextRecord()
+    const second = await sessionOwner.nextRecord(first!.key)
+    expect([first!.record.sourceCut, second!.record.sourceCut]).toEqual([6, 7])
+    expect(second!.record.cost.credits).toBe(2)
+    const changed = await sessionOwner.changedCalls(7)
+    expect(changed?.entries[0]?.call.cost.credits).toBe(2)
+    expect(changed?.entries[0]?.requestSeq).toBeNull()
+    expect((await sessionOwner.changedCalls(5))?.entries[0]?.call.cost.credits).toBe(1)
+    const linked = projection.openObserverSessionProjection('linked', index)
+    const linkedEvents = [
+      ...scoped.slice(0, 4),
+      event(5, 'step/start', { step: 1 }),
+      event(6, 'effect/intent', { effectId: 'linked', kind: 'inference' }),
+      { ...event(7, 'request/sent', {}), sourceEventSeqs: [6] },
+      event(8, 'cost/ledger', cost('linked')),
+      {
+        ...event(9, 'tool/call', { toolUseId: 'tool', definitionFingerprint: 'a'.repeat(64) }),
+        origin: 'model' as const,
+      },
+      { ...event(10, 'request/sent', {}), sourceEventSeqs: [6] },
+      { ...event(11, 'request/sent', {}), sourceEventSeqs: [6] },
+      event(12, 'effect/settled', { effectId: 'linked' }),
+      event(13, 'turn/end', { turn: 1, reason: 'completed' }),
+    ]
+    await linked.fold(linkedEvents)
+    expect((await linked.changedCalls(8))?.entries[0]).toMatchObject({
+      requestSeq: 7,
+      stepStartSeq: 5,
+      startedAt: linkedEvents[5]!.ts,
+      endedAt: null,
+    })
+    expect((await linked.changedCalls(10))?.entries[0]?.requestSeq).toBeNull()
+    expect((await linked.changedCalls(11))?.entries).toEqual([])
+    expect((await linked.changedCalls(12))?.entries[0]?.endedAt).toBe(linkedEvents[11]!.ts)
+    expect(await linked.toolProof(9)).toEqual({
+      callSeq: 9,
+      definitionFingerprint: 'a'.repeat(64),
+      version: 'sha256',
+    })
+    expect(await linked.toolProof(8)).toBeUndefined()
+    expect(await linked.hasOpenTurns()).toBe(false)
+  })
 })

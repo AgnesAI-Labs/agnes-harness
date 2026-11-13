@@ -19,7 +19,14 @@ export { observerDenied, observerInput } from './observer-writer.js'
 
 import { acknowledge, admitRequest, prepare } from './observer-delivery-commands.js'
 import { activate, enrollContinuation, revoke } from './observer-identity-commands.js'
-import { bindLocalRebuild, installRules, setRulesBoundary } from './observer-rules-commands.js'
+import {
+  bindLocalRebuild,
+  initializeLocal,
+  installRules,
+  rebuildLocal,
+  reconcileLocal,
+  setRulesBoundary,
+} from './observer-rules-commands.js'
 export type ObserverPolicy = Readonly<{
   revision: number
   telemetryDisabled: boolean
@@ -34,6 +41,7 @@ export type ObserverAuthorityDeps = {
   continuity: ObserverContinuityPort
   /** Backend-admitted original-byte source, supplied only by trusted executable composition. */
   source?: ObserverReadPort
+  localSourceSupported?: boolean
   integrityAt(id: string, seq: number, signal: AbortSignal): Promise<string>
   /** Synchronous sender-owner fence: invalidate admission before revoke can finish. */
   fenceRequests(id: string, channel: ObserverChannel, destinationId: string): void
@@ -46,6 +54,14 @@ export type ObserverAuthorityDeps = {
   ): boolean
 }
 export interface ObserverAuthority extends ObserverWriterPort {
+  reconcileLocal(id: string, signal: AbortSignal): Promise<void>
+  rebuildLocal(
+    id: string,
+    input: { expectedPolicyRevision: number },
+    signal: AbortSignal,
+  ): ReturnType<typeof rebuildLocal>
+  /** Unpublished new session capability, only available to trusted Host admission. */
+  initializeLocal(session: HostSession, signal: AbortSignal): Promise<void>
   /** Invoke request start synchronously inside the authorization boundary; await its result outside. */
   admitRequest<T>(
     id: string,
@@ -59,6 +75,9 @@ export function createObserverAuthority(deps: ObserverAuthorityDeps): ObserverAu
   const context = createObserverContext(deps)
   return queueObserverCommands(
     {
+      reconcileLocal: (id, signal) => reconcileLocal(context, id, signal),
+      rebuildLocal: (id, input, signal) => rebuildLocal(context, id, input, signal),
+      initializeLocal: (session, signal) => initializeLocal(context, session, signal),
       installRules: (id, raw, signal) => installRules(context, id, raw, signal),
       setRulesBoundary: (id, raw, signal) => setRulesBoundary(context, id, raw, signal),
       bindLocalRebuild: (id, raw, signal) => bindLocalRebuild(context, id, raw, signal),

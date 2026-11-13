@@ -1,4 +1,5 @@
 import type { ObserverTiming, Timing } from '@agnes/protocol'
+import { updatePublicTextHeap } from './public-text-heap.js'
 
 export type PublicTextSelectionState = {
   firstUnknownOrder: number | null
@@ -57,68 +58,40 @@ export type PublicTextIndex = {
 }
 export const createPublicTextIndex = (): PublicTextIndex => ({ heap: [], positions: {} })
 
-function position(state: PublicTextIndex, id: string, at: number): void {
-  Object.defineProperty(state.positions, id, {
-    value: at,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  })
-}
-function swap(state: PublicTextIndex, a: number, b: number): void {
-  const first = state.heap[a]
-  const second = state.heap[b]
-  if (!first || !second) throw new Error('observerTimingIndexInvalid')
-  state.heap[a] = second
-  state.heap[b] = first
-  position(state, first.id, b)
-  position(state, second.id, a)
-}
-function precedes(left: PublicTextCall | undefined, right: PublicTextCall | undefined): boolean {
-  if (!left) return false
-  if (!right) return true
-  return (
-    left.order < right.order ||
-    (left.order === right.order &&
-      left.timing?.publicText !== 'present' &&
-      right.timing?.publicText === 'present')
-  )
-}
-function repair(state: PublicTextIndex, at: number): void {
-  while (at > 0) {
-    const parent = Math.floor((at - 1) / 2)
-    if (!precedes(state.heap[at], state.heap[parent])) break
-    swap(state, parent, at)
-    at = parent
-  }
-  while (at * 2 + 1 < state.heap.length) {
-    const left = at * 2 + 1
-    const right = left + 1
-    const child = precedes(state.heap[right], state.heap[left]) ? right : left
-    if (!precedes(state.heap[child], state.heap[at])) break
-    swap(state, at, child)
-    at = child
-  }
-}
-
-/** Replace one invocation's evidence in O(log n); absent calls leave the candidate index. */
+/** Replace one invocation's evidence using the same bounded transition as persisted projection. */
 export function setPublicTextCall(state: PublicTextIndex, id: string, call?: PublicTextCall): void {
-  const at = Object.hasOwn(state.positions, id) ? state.positions[id] : undefined
-  if (!call || call.timing?.publicText === 'absent') {
-    if (at === undefined) return
-    const last = state.heap.pop()
-    delete state.positions[id]
-    if (last && at < state.heap.length) {
-      state.heap[at] = last
-      position(state, last.id, at)
-      repair(state, at)
+  const work = updatePublicTextHeap(id, call)
+  let step = work.next()
+  while (!step.done) {
+    const op = step.value
+    const parts = op.key.split('/')
+    const position = parts[1] === 'position'
+    const key = position ? parts.slice(2).join('/') : Number(parts[2])
+    if (op.operation === 'get') {
+      step = work.next(
+        op.key === 'timing/length'
+          ? state.heap.length
+          : position
+            ? Object.hasOwn(state.positions, key)
+              ? state.positions[key]
+              : undefined
+            : state.heap[Number(key)],
+      )
+    } else {
+      if (op.key === 'timing/length') state.heap.length = op.value as number
+      else if (position) {
+        if (op.value === null) delete state.positions[key]
+        else
+          Object.defineProperty(state.positions, key, {
+            value: op.value,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          })
+      } else if (op.value !== null) state.heap[Number(key)] = op.value as PublicTextIndex['heap'][number]
+      step = work.next()
     }
-    return
   }
-  const index = at ?? state.heap.length
-  state.heap[index] = { id, ...call }
-  position(state, id, index)
-  repair(state, index)
 }
 
 export function indexedPublicTextTiming(state: Readonly<PublicTextIndex>): ObserverTiming {

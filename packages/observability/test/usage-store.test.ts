@@ -774,3 +774,59 @@ it('cancels cooperating owner work before close releases its writer and publishe
     firstPreparedAt: '2026-11-01T00:00:00.000Z',
   })
 })
+
+it('shares canonical and transactional projection quota and rolls back interrupted event state', async () => {
+  const { createUsageStorageBudget, openUsageProjection } = await import('../src/observer.js')
+  const f = await fixture()
+  const budget = createUsageStorageBudget(16 * 1024 * 1024)
+  const index = await openUsageProjection({ directory: join(f.root, 'projection'), budget })
+  const store = await f.open({ budget })
+  try {
+    await index.transaction(async () => {
+      for (let i = 0; i < 70; i++) await index.set(`event/${String(i).padStart(3, '0')}`, { i })
+    })
+    expect(await index.floor('event/', 'event/035')).toEqual(['event/035', { i: 35 }])
+    await expect(
+      index.transaction(async () => {
+        await index.set('cursor', 70)
+        await index.set('event/070', { i: 70 })
+        throw Error('interrupted')
+      }),
+    ).rejects.toThrow('interrupted')
+    expect(await index.get('cursor')).toBeUndefined()
+    expect(await index.get('event/070')).toBeUndefined()
+    const occupied = budget.account('synthetic-other-channel-part')
+    occupied.replace(15 * 1024 * 1024 - budget.used - 64)
+    await expect(store.put(record())).rejects.toThrow('storageBlocked')
+    expect(await readFile(join(f.root, 'source-pins.jsonl'), 'utf8')).toContain(record().recordId)
+    occupied.replace(0)
+    await store.put(record())
+    expect(await store.read(record().recordId)).toEqual(observerRecordBytes(record()))
+    expect(await store.discard(record().recordId)).toBe(false)
+  } finally {
+    await index.close()
+    await store.close()
+  }
+})
+
+it('physically discards only verified never-authorized local bytes and preserves a neighboring prepared record', async () => {
+  const f = await fixture(),
+    store = await f.open({
+      retention: async () => ({ state: 'neverAuthorized', at: '2026-11-01T00:00:00.000Z' }),
+    })
+  const first = await store.put(record()),
+    second = await store.put(record(3))
+  await store.prepare(grant, [second])
+  expect(await store.discard(second.recordId)).toBe(false)
+  expect(await store.discard(first.recordId)).toBe(true)
+  await expect(store.read(first.recordId)).rejects.toThrow('usageRecordMissing')
+  expect(await store.read(second.recordId)).toEqual(observerRecordBytes(record(3)))
+  await store.close()
+  const orphan = join(f.options.directory, '.rewrite-00000000-0000-4000-8000-000000000000')
+  await writeFile(orphan, observerRecordBytes(record()), { mode: 0o600 })
+  const reopened = await f.open()
+  expect((await readdir(f.options.directory)).some((name) => name.startsWith('.rewrite-'))).toBe(false)
+  await expect(reopened.read(first.recordId)).rejects.toThrow('usageRecordMissing')
+  expect(await reopened.read(second.recordId)).toEqual(observerRecordBytes(record(3)))
+  expect(await reopened.prepare(grant, [second])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+})

@@ -6,6 +6,11 @@ import {
   ObserverGrant as GrantSchema,
   ObserverUsageRecord as RecordSchema,
 } from '@agnes/protocol/gen/session-v1'
+import {
+  createUsageStorageBudget,
+  type UsageStorageAccount,
+  type UsageStorageBudget,
+} from './usage-budget.js'
 import { UsageMetadataIndex } from './usage-index.js'
 import {
   appendUsageFile,
@@ -14,6 +19,7 @@ import {
   lockUsageDirectory,
   readUsageFile,
   readUsageLocation,
+  removeUsageFile,
   type UsageLocation,
   UsagePreparationJournal,
   type UsagePreparationWitness,
@@ -51,6 +57,8 @@ export interface UsageStoreOptions {
   ): Promise<{ state: 'accepted' | 'neverAuthorized'; at: string } | undefined>
   now?: () => Date
   quotaBytes?: number
+  /** Shared home/channel budget, including projection and outside checkpoint control bytes. */
+  budget?: UsageStorageBudget
 }
 export interface UsageStore {
   put(record: ObserverUsageRecord): Promise<UsagePair>
@@ -59,6 +67,9 @@ export interface UsageStore {
   prepare(grant: ObserverGrant, pairs: readonly UsagePair[]): Promise<{ firstPreparedAt: string }>
   /** Trusted owner-validated durable receipt subset; HTTP status alone is never acceptance. */
   accept(grant: ObserverGrant, pairs: readonly UsagePair[]): Promise<void>
+  /** Owner discard: unknown or ever-prepared records retain both bytes and source holds. */
+  discard(recordId: string): Promise<boolean>
+  maintain(): Promise<void>
   close(): Promise<void>
 }
 type UsageIndexEntry = UsagePair &
@@ -121,7 +132,13 @@ class FileUsageStore implements UsageStore {
   private closeWork: Promise<void> | undefined
   private failed = false
   private queued = Promise.resolve()
-  private used = 0
+  private readonly account: UsageStorageAccount
+  private get used() {
+    return this.account.used
+  }
+  private set used(bytes: number) {
+    this.account.replace(bytes)
+  }
   private readonly quota: number
   private lastObservedAt = 0
   private deliveryFailure: Error | undefined
@@ -135,7 +152,11 @@ class FileUsageStore implements UsageStore {
     private readonly signal: AbortSignal,
     private readonly unlock: () => void,
   ) {
-    this.quota = options.quotaBytes ?? 256 * 1024 * 1024
+    const budget = options.budget ?? createUsageStorageBudget(options.quotaBytes)
+    this.account = budget.account(options.directory)
+    this.quota = budget.quota
+    if (options.quotaBytes !== undefined && options.quotaBytes !== this.quota)
+      throw usageFailure('usageQuotaInvalid')
     if (!Number.isSafeInteger(this.quota) || this.quota < 16 * 1024 * 1024 || this.quota > 1024 * 1024 * 1024)
       throw usageFailure('usageQuotaInvalid')
     this.metadata = new UsageMetadataIndex(
@@ -191,8 +212,7 @@ class FileUsageStore implements UsageStore {
       this.held -= bytes
       return
     }
-    if (this.used + bytes > this.quota - (control ? 0 : 1024 * 1024)) throw usageFailure('storageBlocked')
-    this.used += bytes
+    this.account.reserve(bytes, control)
   }
   private entry = (id: string): UsageIndexEntry | undefined => this.metadata.get(`r|${id}`)
   private prepared = (grant: ObserverGrant, id: string): Prepared | undefined =>
@@ -264,6 +284,7 @@ class FileUsageStore implements UsageStore {
       this.used -= this.held
       this.held = 0
       this.accountingUnknown = true
+      this.account.quarantine()
       const failures = [error]
       try {
         await this.metadata.rollback()
@@ -335,6 +356,13 @@ class FileUsageStore implements UsageStore {
       await createUsageFile(format)
       await appendUsageFile(format, Buffer.from('{"version":1}\n'))
     }
+    for await (const name of usageNames(this.options.directory, this.signal)) {
+      if (!/^\.rewrite-[0-9a-f-]{36}$/.test(name)) continue
+      const path = join(this.options.directory, name)
+      readUsageFile(path) // Admit only a private owned temporary, never a canonical authority.
+      await removeUsageFile(path)
+    }
+    this.used = await this.measureBytes()
     await this.metadata.reset()
     try {
       await this.preparation.recover(async (input) => {
@@ -532,6 +560,57 @@ class FileUsageStore implements UsageStore {
       }
     })
   }
+  maintain = (): Promise<void> => this.run(() => this.retainExpired())
+  discard = (id: string): Promise<boolean> =>
+    this.run(async () => {
+      if (this.deliveryFailure) return false
+      const entry = this.entry(id)
+      if (!entry) return true
+      const evidence = await this.options.retention?.(id, this.signal)
+      if (evidence?.state !== 'neverAuthorized' || (await this.metadata.next(`p|${id}|`))) return false
+      const prefix = `o|${basename(entry.file)}|`,
+        parts: Uint8Array[] = [],
+        entries: UsageIndexEntry[] = []
+      let cursor: string | undefined,
+        offset = 0
+      for (;;) {
+        const next = await this.metadata.next<string>(prefix, cursor)
+        if (!next) break
+        cursor = next[0]
+        const original = this.entry(next[1])
+        if (!original) throw usageFailure('usageIndexCorrupt')
+        entries.push(original)
+        if (original.recordId !== id) {
+          const bytes = readUsageLocation(original)
+          if (usageDigest(bytes) !== original.digest) throw usageFailure('projectionConflict')
+          parts.push(bytes)
+        }
+      }
+      const bytes = Buffer.concat(parts)
+      try {
+        await this.indexed(
+          false,
+          bytes.length,
+          async () => {
+            for (const original of entries) {
+              await this.metadata.set(original.order, null)
+              await this.metadata.set(`r|${original.recordId}`, null)
+            }
+            for (const part of parts) {
+              const record = this.decode(part)
+              await this.remember(record, part, { file: entry.file, offset, length: part.length })
+              offset += part.length
+            }
+          },
+          () => this.segments.rewrite(entry.file, bytes),
+        )
+        this.used = await this.measureBytes()
+        return true
+      } catch (error) {
+        this.failed = true
+        throw error
+      }
+    })
   read = (id: string): Promise<Uint8Array> => {
     return this.run(async () => {
       const entry = this.entry(id)
