@@ -29,6 +29,12 @@ import { DDL } from './ddl.js'
 import { preparedStatement } from './prepared-statements.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
 import { syncCheckpointsToMedium } from './sqlite-durability.js'
+import { observerRead, observerSources } from './storage-observer-read.js'
+import {
+  assertObserverPinState,
+  initializeObserverPins,
+  observerRetention,
+} from './storage-observer-retention.js'
 import {
   assertDataDirVersion,
   checkDataDirBeforeOpen,
@@ -83,6 +89,7 @@ export type CrashReclaimStore = {
   ): { opState: { seq: number; data: unknown } | undefined; seq: number } | null
 }
 export interface SqliteStorage extends StorageAdapter, ChildControlStore {
+  readonly observer: NonNullable<StorageAdapter['observer']>
   readIntegrityFailure(key: string): Promise<{ seq?: number } | undefined>
   writeIntegrityFailure(key: string, failure: { seq?: number }): Promise<void>
   scanLean: NonNullable<StorageAdapter['scanLean']>
@@ -305,6 +312,7 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
   const tablesDir = opts.tablesDir ?? join(dirname(opts.file), 'tables')
   const owned = new Map<string, DatabaseSync>()
   let closed = false
+  const observerLifetime = new AbortController()
   const clock = opts.clock ?? (() => Date.now())
   // Another process (the artifact GC, a second daemon) may hold the write lock briefly: wait for it
   // instead of failing the commit. The wait is synchronous and blocks this thread for up to 5 s.
@@ -356,10 +364,8 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     releaseExpired: db.prepare(
       'DELETE FROM writer_claims WHERE session_key = ? AND run_id = ? AND until = ? AND until < ?',
     ),
-    deleteEvents: db.prepare('DELETE FROM events WHERE session_key = ?'),
     deleteRegisters: db.prepare('DELETE FROM registers WHERE session_key = ?'),
     deleteLease: db.prepare('DELETE FROM writer_claims WHERE session_key = ? AND run_id = ?'),
-    deleteSession: db.prepare('DELETE FROM sessions WHERE session_key = ?'),
     deleteVerifiedHead: db.prepare('DELETE FROM ledger_verified_head_v1 WHERE session_key = ?'),
   }
   const tx = <T>(fn: () => T): T => {
@@ -373,6 +379,8 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
       throw e
     }
   }
+
+  initializeObserverPins(db, tx)
 
   function assertLease(key: SessionKey, runId: string): void {
     const l = q.lease.get(key) as { run_id: string; until: number } | undefined
@@ -493,9 +501,14 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
   }
 
   const childControl = sqliteChildControl(db, tx, clock)
+  const { drain: drainObserver, ...observerReads } = observerRead(opts.file, observerLifetime.signal)
 
   return {
     file: opts.file,
+    observer: {
+      ...observerReads,
+      ...observerRetention(db, tx, (key, cut) => observerSources(db, key, cut)),
+    },
     ...childControl,
     ...verifiedHeadStore(db, parentOf),
     async clearWriterLease(key) {
@@ -609,11 +622,12 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     },
     async discardNewSession(key, runId, claim) {
       tx(() => {
+        assertObserverPinState(db)
         holdLease(key, runId, claim)
-        q.deleteEvents.run(key)
+        preparedStatement(db, 'DELETE FROM events WHERE session_key = ?').run(key)
         q.deleteRegisters.run(key)
         q.deleteLease.run(key, runId)
-        q.deleteSession.run(key)
+        preparedStatement(db, 'DELETE FROM sessions WHERE session_key = ?').run(key)
         q.deleteVerifiedHead.run(key)
       })
     },
@@ -679,9 +693,11 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     async close() {
       if (closed) return
       closed = true
+      observerLifetime.abort(new CoreError('E_CLOSED', 'Observer storage closed'))
       for (const d of owned.values()) d.close()
       owned.clear()
       db.close()
+      await drainObserver()
     },
     coreTableNames: () =>
       (

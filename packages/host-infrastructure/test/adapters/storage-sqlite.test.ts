@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { defaultIds, openTracked, projectUI, SessionLogImpl } from '@agnes/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ev } from '../../../host/test/adapters/events.js'
+import { OBSERVER_RETENTION_DDL } from '../../src/adapters/storage-observer-retention.js'
 import { createSqliteStorage, DDL, ownerFile, type SqliteStorage } from '../../src/adapters/storage-sqlite.js'
 
 describe('storage-sqlite', () => {
@@ -39,6 +40,9 @@ describe('storage-sqlite', () => {
       'events',
       'ledger_integrity_failure_v1',
       'ledger_verified_head_v1',
+      'observer_pin_meta_v1',
+      'observer_pin_sources_v1',
+      'observer_pins_v1',
       'registers',
       'sessions',
       'writer_claims',
@@ -49,7 +53,7 @@ describe('storage-sqlite', () => {
   it('creates sessions.db exactly as the DDL declares it, indexes included', () => {
     const raw = new DatabaseSync(s.file, { readOnly: true })
     const ddlOnly = new DatabaseSync(':memory:')
-    for (const ddl of DDL) ddlOnly.exec(ddl)
+    for (const ddl of [...DDL, ...OBSERVER_RETENTION_DDL]) ddlOnly.exec(ddl)
     const schema = (db: DatabaseSync) =>
       db
         .prepare(
@@ -81,6 +85,8 @@ describe('storage-sqlite', () => {
       'child_tasks_root',
       'child_workspaces_child',
       'events_type',
+      'observer_pin_sources_key_v1',
+      'observer_pins_session_v1',
     ])
     const plan = (sql: string, ...params: string[]) =>
       (raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>)

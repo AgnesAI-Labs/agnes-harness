@@ -1,8 +1,8 @@
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MemoryStorage } from '@agnes/core'
-import { describe } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { ev } from '../../../host/test/adapters/events.js'
 import { scanPageContract } from '../../../host/test/adapters/scan-page-contract.js'
 import {
@@ -52,4 +52,35 @@ describe('StorageAdapter contract', () => {
     },
     ev,
   )
+  it('keeps ordinary persistence usable when Observer refuses unprotected source bytes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agnes-observer-contract-'))
+    const storage = createSqliteStorage({ file: join(dir, 'sessions.db') })
+    try {
+      await storage.open('one', { writerRunId: 'writer', ttlMs: 60_000 })
+      const input = ev('x/test', { text: 'original bytes' })
+      await storage.commit('one', { expectedWriterRunId: 'writer', events: [input] })
+      await expect(
+        storage.observer.scanBounded(
+          'one',
+          {
+            fromSeq: 1,
+            toSeq: 1,
+            limit: 64,
+            maxBytes: 1024 * 1024,
+            maxEventBytes: 4 * 1024 * 1024,
+          },
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+      expect(await storage.scan('one', { fromSeq: 1, toSeq: 1 })).toEqual([{ ...input, seq: 1 }])
+      await storage.commit('one', {
+        expectedWriterRunId: 'writer',
+        events: [ev('x/test', { text: 'continued' })],
+      })
+      expect((await storage.scan('one', { fromSeq: 2, toSeq: 2 }))[0]?.seq).toBe(2)
+    } finally {
+      await storage.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

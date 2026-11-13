@@ -1,7 +1,9 @@
 import { mkdirSync } from 'node:fs'
 import { CoreError } from '@agnes/core'
 import { type PersistenceProvider, ProviderError } from '@agnes/extension-api'
+import { ProviderLifetime } from '@agnes/host-common/assemble/provider-lifetime'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
+import { observerWithLifetime } from './storage-observer-provider.js'
 import type { HostPersistence } from './storage-provider.js'
 import type { TableHandle } from './storage-sqlite.js'
 
@@ -87,10 +89,12 @@ export async function retainProcessStore(
       return table.schema()
     },
   })
+  const observerLifetime = new ProviderLifetime('persistence Observer reference', provider.id)
   const storage = entry.storage
   const sqlite = storage.sqlite
   const view = {
     ...storage,
+    ...(storage.observer ? { observer: observerWithLifetime(storage.observer, observerLifetime) } : {}),
     metadata: {
       namespace(owner: string, name: string) {
         assertOpen()
@@ -122,7 +126,7 @@ export async function retainProcessStore(
       : {}),
     close() {
       if (!closing) {
-        closing = Promise.resolve().then(async () => {
+        closing = observerLifetime.close().then(async () => {
           entry.references--
           if (entry.references === 0) {
             entry.closing = storage.close()

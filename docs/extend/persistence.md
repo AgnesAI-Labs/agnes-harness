@@ -53,3 +53,24 @@ or advance past it. Pins must participate in every supported source-deletion adm
 Observer support must leave source recording unavailable instead of falling back to presentation rows.
 The read, writer, retention and continuity contracts are exported from `@agnes/observability/observer`;
 they provide no second ledger writer or arbitrary append permission.
+
+The built-in SQLite provider supplies this port. It reads original stored columns through bounded
+16 KiB chunks in a separate read-only snapshot, counts the complete encoded envelope before allocating
+a row, and checks at most 64 levels of nesting and 65,536 JSON values before decoding. The root is
+at depth zero; object property names are not additional values. Integrity checks hash the entire
+prefix through each returned page, or the requested `integrityAt` cut, using each fork row's physical source owner. Missing evidence,
+recorded integrity failures and invalid ancestry refuse Observer reads without a presentation fallback.
+
+SQLite keeps source pins in additive private tables in the ledger database. Persistent mutation
+triggers mark pin state unverified; the owning synchronous transaction validates its affected binding
+and clears that marker before committing with full synchronization. An interrupted transaction rolls
+back both changes together. Unexpected pin mutations, unknown schemas or missing state refuse Observer
+and cleanup; they are never repaired to an empty pin set. Deletion triggers protect pinned physical
+prefixes and logical sessions, including cleanup by older format-compatible binaries. Closing a provider
+handle cancels and drains its reads but preserves durable pins. Deliberately removing this state or
+clearing its verification marker with external SQL is outside that protection.
+
+These source operations do not enable external delivery. The current implementation rehashes the
+prefix per request and keeps a WAL read snapshot until completion or cancellation. It yields between
+pages and after approximately 5 ms of cooperative work, but an individual SQLite call or bounded JSON
+parse is not interruptible. Source size bounds alone do not establish end-to-end throughput or latency.

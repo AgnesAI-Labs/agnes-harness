@@ -24,6 +24,7 @@ export const sqlitePersistenceProvider: PersistenceProvider = definePersistenceP
     reclaim: true,
     integrity: true,
     sqlite: true,
+    observer: true,
   },
   open(options) {
     options.signal?.throwIfAborted()
@@ -33,6 +34,7 @@ export const sqlitePersistenceProvider: PersistenceProvider = definePersistenceP
       ...(options.clock ? { clock: options.clock } : {}),
     })
     return {
+      observer: storage.observer,
       open: storage.open,
       commit: (key, tx) => storage.commit(key, tx as Parameters<StorageAdapter['commit']>[1]),
       renew: storage.renew,

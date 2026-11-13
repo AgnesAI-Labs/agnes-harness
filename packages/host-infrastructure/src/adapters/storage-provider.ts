@@ -20,6 +20,7 @@ import {
 import { ProviderLifetime } from '@agnes/host-common/assemble/provider-lifetime'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { retainProcessStore } from './storage-live.js'
+import { admittedObserver, observerWithLifetime } from './storage-observer-provider.js'
 import { sqlitePersistenceProvider } from './storage-sqlite-provider.js'
 
 export { sqlitePersistenceProvider } from './storage-sqlite-provider.js'
@@ -236,7 +237,9 @@ function bridge(
   const deleteVerifiedHead = store.deleteVerifiedHead?.bind(store)
   const integrityDigestAt = store.integrityDigestAt?.bind(store)
   const ledgerStats = store.ledgerStats?.bind(store)
+  const observer = admittedObserver(provider.capabilities.observer, store.observer)
   const ledger = {
+    ...(observer ? { observer } : {}),
     capabilities: provider.capabilities,
     ...(store.sqlite ? { sqlite: store.sqlite } : {}),
     metadata: store.metadata,
@@ -376,9 +379,14 @@ class PersistenceProviderRegistry extends ProviderRegistry<PersistenceProvider> 
               'ledgerStats',
             ])
             // Preserve optional provider methods and SQLite's extra host ports without inventing them.
+            const observer = admittedObserver(provider.capabilities.observer, store.observer)
+            const observerView = observer
+              ? observerWithLifetime(observer, instance, owner ? lifetime.signal : undefined)
+              : undefined
             const view = new Proxy(store, {
               get(target, key) {
                 if (key === 'close') return close
+                if (key === 'observer') return observerView
                 const value: unknown = Reflect.get(target, key, target)
                 if (typeof value !== 'function') return value
                 return (...args: unknown[]) => {
