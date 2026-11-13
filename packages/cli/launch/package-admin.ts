@@ -444,6 +444,61 @@ export function localPackageAdmin(
     (input) => client.request('_agnes/v1/admin.memory', input),
     (input) => client.request('_agnes/v1/admin.observability', input),
     (input) => client.request('_agnes/v1/admin.feedback', input),
+    async (operation, params) => {
+      await initialize()
+      switch (operation) {
+        case 'get':
+          return client.request(
+            '_agnes/v1/admin.observer.get',
+            params as import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.observer.get'>,
+          )
+        case 'configure':
+          return client.request(
+            '_agnes/v1/admin.observer.configure',
+            params as import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.observer.configure'>,
+          )
+        case 'activate':
+          return client.request(
+            '_agnes/v1/admin.observer.activate',
+            params as import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.observer.activate'>,
+          )
+        case 'revoke':
+          return client.request(
+            '_agnes/v1/admin.observer.revoke',
+            params as import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.observer.revoke'>,
+          )
+        case 'enrollContinuation':
+          return client.request(
+            '_agnes/v1/admin.observer.enrollContinuation',
+            params as import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.observer.enrollContinuation'>,
+          )
+        case 'enrollPolicy':
+          return client.request(
+            '_agnes/v1/admin.observer.enrollPolicy',
+            params as import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.observer.enrollPolicy'>,
+          )
+        case 'usagePage':
+          return client.request(
+            '_agnes/v1/admin.observer.usagePage',
+            params as import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.observer.usagePage'>,
+          )
+        case 'status':
+          return client.request(
+            '_agnes/v1/admin.observer.status',
+            params as import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.observer.status'>,
+          )
+        case 'rebuild':
+          return client.request(
+            '_agnes/v1/admin.observer.rebuild',
+            params as import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.observer.rebuild'>,
+          )
+        case 'discard':
+          return client.request(
+            '_agnes/v1/admin.observer.discard',
+            params as import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.observer.discard'>,
+          )
+      }
+    },
   )
   return {
     doctor: async () => {

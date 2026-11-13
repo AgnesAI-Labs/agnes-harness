@@ -59,7 +59,7 @@ export function consentCommand(p: ParsedArgs, deps: BootDeps): string {
         }
       }
     }
-    return `telemetry consent for ${profile}: ${tier} (takes effect for consumers on the next session)`
+    return `telemetry consent for ${profile}: ${tier} (takes effect for consumers on the next session). Observer permissions are managed independently in Settings.`
   }
   try {
     writeFileSync(temporary, `telemetry:\n  consent: ${to}\n`, {
@@ -73,5 +73,5 @@ export function consentCommand(p: ParsedArgs, deps: BootDeps): string {
     rmSync(temporary, { force: true })
   }
 
-  return `telemetry consent for ${profile}: ${tier} (takes effect for consumers on the next session)`
+  return `telemetry consent for ${profile}: ${tier} (takes effect for consumers on the next session). Observer permissions are managed independently in Settings.`
 }

@@ -131,3 +131,59 @@ it('validates diagnostic probes behind the same-origin boundary and keeps upstre
     body: { error: { data: { code: 'E_HOST_CLOSED', messageKey: 'appServer.errors.unavailable' } } },
   })
 })
+
+it('allowlists Observer owner and whole local usage operations behind exact origin, UTF-8 and body bounds', async () => {
+  const { observerAdmin } = await import('./observer-admin.js')
+  const forwarded: unknown[] = []
+  const handle = observerAdmin('http://127.0.0.1:4177', async (operation, input) => {
+    forwarded.push([operation, input])
+    if (operation === 'configure')
+      throw { rpc: rpcError('SEMANTIC_REJECTED', { reason: 'observerRevisionChanged' }) }
+    return { state: 'unknown' }
+  })
+  const send = async (body: unknown, headers: Record<string, string> = {}, url = '/api/observer') => {
+    const request = Readable.from([typeof body === 'string' ? body : JSON.stringify(body)]) as IncomingMessage
+    Object.assign(request, {
+      url,
+      method: 'POST',
+      headers: {
+        host: '127.0.0.1:4177',
+        origin: 'http://127.0.0.1:4177',
+        'content-type': 'application/json',
+        ...headers,
+      },
+    })
+    let status = 0,
+      text = ''
+    const response = {
+      writeHead: (code: number) => {
+        status = code
+      },
+      end: (value: string) => {
+        text = value
+      },
+    } as unknown as ServerResponse
+    const handled = await handle(request, response)
+    return { handled, status, body: text ? JSON.parse(text) : undefined }
+  }
+  expect((await send({ operation: 'get', params: {} })).status).toBe(200)
+  expect((await send({ operation: 'usagePage', params: { sessionId: 'owned', limit: 64 } })).status).toBe(200)
+  const cas = { expectedPolicyNamespaceId: 'a'.repeat(64), expectedPolicyRevision: 2 }
+  expect(
+    (await send({ operation: 'configure', params: { ...cas, channel: 'usage', enabled: false } })).body.error
+      .data.reason,
+  ).toBe('observerRevisionChanged')
+  for (const body of [
+    { operation: 'rawAppend', params: {} },
+    { operation: 'get', params: { secret: true } },
+    { operation: 'get', params: {}, capability: true },
+    ' '.repeat(65537),
+  ])
+    expect((await send(body)).status).toBe(400)
+  expect((await send({ operation: 'get', params: {} }, { origin: 'https://foreign.invalid' })).status).toBe(
+    403,
+  )
+  expect((await send({ operation: 'get', params: {} }, { 'content-type': 'text/plain' })).status).toBe(400)
+  expect((await send({ operation: 'get', params: {} }, {}, '/api/observer?probe=1')).status).toBe(403)
+  expect(forwarded).toHaveLength(3)
+})

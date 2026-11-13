@@ -570,3 +570,74 @@ it('exposes owner-only local usage pages and CAS mutations through closed RPCs',
     'SEMANTIC_REJECTED',
   )
 })
+
+it('fits a trusted legacy adapter only after the existing owner, readOnly and schema guards', async () => {
+  const endpoint = new LocalEndpoint({ clock: Date.now, principalId: 'synthetic-owner' })
+  Object.assign(endpoint.conn, { initialized: true, authKind: 'local', credentialKind: 'local' })
+  const inputs: unknown[] = []
+  let fail: string | undefined
+  let authority = localPackageAdminAuthority(),
+    readOnly = false
+  registerDiagnostics(endpoint, {
+    home: tempDataDir(),
+    authority: (context) => authority(context),
+    readOnly: async () => readOnly,
+    registry: {
+      get: () => undefined,
+      require: () => {
+        throw Error('must not start a session')
+      },
+    },
+    requireSessionOwner: () => {
+      throw Error('must not read a session')
+    },
+    observability: async (input) => {
+      inputs.push(input)
+      if (fail) throw Error(fail)
+      return {
+        settings: { enabled: false, endpoint: 'https://injected.example' },
+        health: { status: 'disabled', queued: 0, dropped: 0, failures: 0 },
+      }
+    },
+  })
+  try {
+    expect(await call(endpoint, '_agnes/v1/admin.observability', {})).toHaveProperty(
+      'result.settings.endpoint',
+      'https://injected.example',
+    )
+    readOnly = true
+    expect(
+      await call(endpoint, '_agnes/v1/admin.observability', { settings: { enabled: false } }),
+    ).toHaveProperty('error.data.reason', 'E_ADMIN_READ_ONLY')
+    expect(await call(endpoint, '_agnes/v1/admin.observability', { test: true })).toHaveProperty(
+      'error.data.reason',
+      'E_ADMIN_READ_ONLY',
+    )
+    authority = denyPackageAdminAuthority
+    expect(await call(endpoint, '_agnes/v1/admin.observability', {})).toHaveProperty(
+      'error.data.code',
+      'CAPABILITY_DENIED',
+    )
+    authority = localPackageAdminAuthority()
+    readOnly = false
+    expect(await call(endpoint, '_agnes/v1/admin.observability', { arbitrary: true })).toHaveProperty(
+      'error.code',
+      -32602,
+    )
+    expect(inputs).toEqual([{}])
+    fail = 'observerRevisionChanged'
+    expect(
+      await call(endpoint, '_agnes/v1/admin.observability', { settings: { enabled: false } }),
+    ).toHaveProperty('error.data.reason', 'observerRevisionChanged')
+    fail = '/private/secret'
+    const sanitized = await call(endpoint, '_agnes/v1/admin.observability', { settings: { enabled: false } })
+    expect(sanitized).toHaveProperty('error.data.reason', 'observerPolicyUnavailable')
+    expect(JSON.stringify(sanitized)).not.toContain('/private/secret')
+    expect(await call(endpoint, '_agnes/v1/admin.observer.get', {})).toHaveProperty(
+      'error.data.reason',
+      'observerPolicyUnavailable',
+    )
+  } finally {
+    await endpoint.close()
+  }
+})

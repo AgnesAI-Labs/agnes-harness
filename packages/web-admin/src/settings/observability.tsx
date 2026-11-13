@@ -43,7 +43,14 @@ const healthTone = (status: Health['status'] | undefined) =>
  * header secret references (one row each), the content policy and, one level deeper, the batch and
  * delivery limits. Every change saves itself; the status below can test the collector.
  */
-export function ObservabilityPanel({ canSave = true }: { canSave?: boolean }) {
+export function ObservabilityPanel({
+  canSave = true,
+  ownerReady = true,
+}: {
+  canSave?: boolean
+  ownerReady?: boolean
+}) {
+  canSave = canSave && ownerReady
   // Permission changes start a new autosave owner as well as a new read lifetime.
   return <ObservabilitySettingsPanel key={String(canSave)} canSave={canSave} />
 }

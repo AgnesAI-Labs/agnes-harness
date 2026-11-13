@@ -152,6 +152,16 @@ describe('methods (I1 set)', () => {
     expect(Object.keys(METHODS).sort()).toEqual(
       [
         '_agnes/v1/admin.feedback',
+        '_agnes/v1/admin.observer.get',
+        '_agnes/v1/admin.observer.configure',
+        '_agnes/v1/admin.observer.activate',
+        '_agnes/v1/admin.observer.revoke',
+        '_agnes/v1/admin.observer.enrollContinuation',
+        '_agnes/v1/admin.observer.enrollPolicy',
+        '_agnes/v1/admin.observer.usagePage',
+        '_agnes/v1/admin.observer.status',
+        '_agnes/v1/admin.observer.rebuild',
+        '_agnes/v1/admin.observer.discard',
         '_agnes/v1/admin.triggers',
         '_agnes/v1/agents.resolve',
         '_agnes/v1/applications.adopt',
@@ -391,7 +401,7 @@ describe('methods (I1 set)', () => {
         'session/update',
       ].sort(),
     )
-    expect(Object.keys(METHODS)).toHaveLength(237)
+    expect(Object.keys(METHODS)).toHaveLength(247)
     expect(METHODS['_agnes/v1/session.integrity']).toMatchObject({ kind: 'request', direction: 'c2s' })
     expect(METHODS['_agnes/v1/session.loading']).toMatchObject({ kind: 'notification', direction: 's2c' })
     expect(METHODS['_agnes/v1/session.loadingCancel']).toMatchObject({
@@ -1304,4 +1314,64 @@ describe('methods (I1 set)', () => {
       }).ok,
     ).toBe(true)
   })
+})
+
+it('closes owner observer methods around namespace CAS and an explicit denial-only setup challenge', () => {
+  const cas = { expectedPolicyNamespaceId: 'a'.repeat(64), expectedPolicyRevision: 7 }
+  const precondition = {
+    ownerInstanceId: 'b'.repeat(64),
+    bindingId: 'c'.repeat(64),
+    observedPolicyNamespaceId: null,
+    setupToken: 'd'.repeat(64),
+  }
+  const values = {
+    get: {},
+    configure: { ...cas, channel: 'usage', enabled: false },
+    activate: { ...cas, sessionId: 'owned', channel: 'trajectory', destinationId: 'approved' },
+    revoke: { ...cas, sessionId: 'owned', channel: 'usage', destinationId: 'approved' },
+    enrollContinuation: { ...cas, sessionId: 'owned', reason: 'restore' },
+    enrollPolicy: { mode: 'newNamespace', precondition, abandonPreviousObserverPermissions: true },
+  }
+  for (const [operation, input] of Object.entries(values)) {
+    const method = `_agnes/v1/admin.observer.${operation}` as keyof typeof METHODS
+    expect(Object.hasOwn(METHODS, method), operation).toBe(true)
+    expect(validateMethod(method, 'params', input)?.ok, operation).toBe(true)
+    expect(validateMethod(method, 'params', { ...input, capability: true })?.ok, operation).toBe(false)
+  }
+  expect(
+    validateMethod('_agnes/v1/admin.observer.configure', 'params', {
+      ...values.configure,
+      expectedPolicyNamespaceId: 'A'.repeat(64),
+    })?.ok,
+  ).toBe(false)
+  expect(
+    validateMethod('_agnes/v1/admin.observer.enrollPolicy', 'params', {
+      mode: 'firstSetup',
+      precondition,
+      abandonPreviousObserverPermissions: true,
+    })?.ok,
+  ).toBe(false)
+  expect(
+    validateMethod('_agnes/v1/admin.observer.enrollPolicy', 'params', { mode: 'newNamespace', precondition })
+      ?.ok,
+  ).toBe(false)
+  expect(
+    validateMethod('_agnes/v1/admin.observer.get', 'result', {
+      state: 'unknown',
+      reason: 'observerPolicyUnavailable',
+      readOnly: true,
+      telemetryDisabled: false,
+      restartRequired: false,
+    })?.ok,
+  ).toBe(true)
+  expect(
+    validateMethod('_agnes/v1/admin.observer.get', 'result', {
+      state: 'unknown',
+      reason: 'observerPolicyUnavailable',
+      revision: 0,
+      readOnly: true,
+      telemetryDisabled: false,
+      restartRequired: false,
+    })?.ok,
+  ).toBe(false)
 })

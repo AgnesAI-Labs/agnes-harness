@@ -25,8 +25,21 @@ describe('session-v1.json', () => {
   })
 
   it('x-agnes-data maps only known types to existing $defs', () => {
+    const reserved = [
+      'identity',
+      'local-admission',
+      'rules',
+      'rules-boundary',
+      'rebuild-binding',
+      'grant',
+      'revoke',
+      'prepared',
+      'receipt',
+      'child-origin',
+    ].map((name) => `x/observer/${name}`)
+    expect(Object.keys(doc['x-agnes-data']).sort()).toEqual([...EVENT_TYPES, ...reserved].sort())
     for (const [type, def] of Object.entries(doc['x-agnes-data'] as Record<string, string>)) {
-      expect(EVENT_TYPES).toContain(type)
+      expect([...EVENT_TYPES, ...reserved]).toContain(type)
       expect(doc.$defs[def], `$defs.${def}`).toBeDefined()
     }
   })
@@ -107,4 +120,18 @@ describe('session-v1.json', () => {
     const missingRequired = jobsItems.required.some((k) => !(k in illegalJob))
     expect(missingRequired).toBe(true)
   })
+})
+
+it('reserves closed bounded original child facts without exposing append or grant fields', () => {
+  expect(doc['x-agnes-data']['x/observer/child-origin']).toBe('ObserverChildOrigin')
+  const origin = doc.$defs.ObserverChildOrigin
+  expect(origin.additionalProperties).toBe(false)
+  expect(origin.properties.creationId.maxLength).toBe(512)
+  expect(
+    origin.properties.source.oneOf.map(
+      (branch: { additionalProperties: boolean }) => branch.additionalProperties,
+    ),
+  ).toEqual([false, false])
+  expect(origin.properties).not.toHaveProperty('policyRevision')
+  expect(origin.properties).not.toHaveProperty('parentSessionId')
 })

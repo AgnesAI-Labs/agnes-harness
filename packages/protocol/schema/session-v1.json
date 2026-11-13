@@ -40,7 +40,8 @@
     "x/observer/grant": "ObserverGrant",
     "x/observer/revoke": "ObserverRevoke",
     "x/observer/prepared": "ObserverPrepared",
-    "x/observer/receipt": "ObserverReceipt"
+    "x/observer/receipt": "ObserverReceipt",
+    "x/observer/child-origin": "ObserverChildOrigin"
   },
   "$ref": "#/$defs/EventEnvelope",
   "$defs": {
@@ -4590,12 +4591,7 @@
     "ObserverLocalAdmission": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "rulesEventSeq",
-        "identitySeq",
-        "rulesDigest"
-      ],
+      "required": ["schemaVersion", "rulesEventSeq", "identitySeq", "rulesDigest"],
       "properties": {
         "schemaVersion": {
           "const": 1
@@ -4682,6 +4678,125 @@
     "CreditObservation": {
       "const": "quote",
       "description": "Legacy quoted credits only; not an observed charge and never a completed budget settlement."
+    },
+    "ObserverChildOrigin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "childSessionId",
+        "creationId",
+        "parentLane",
+        "parentPhysicalTurn",
+        "parentTurnStartSeq",
+        "parentTurnStartedAt",
+        "parentStepStartSeq",
+        "parentSourceCut",
+        "parentSourceDigest",
+        "parentIntentRecordedAt",
+        "source"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "childSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "creationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "parentLane": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "parentPhysicalTurn": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "parentTurnStartSeq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "parentTurnStartedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "parentStepStartSeq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "parentSourceCut": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "parentSourceDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "parentIntentRecordedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "source": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "effectId", "intentSeq", "toolCallSeq"],
+              "properties": {
+                "kind": {
+                  "const": "tool"
+                },
+                "effectId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "intentSeq": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "toolCallSeq": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "invocationId", "intentSeq"],
+              "properties": {
+                "kind": {
+                  "const": "loop"
+                },
+                "invocationId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "intentSeq": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          ]
+        }
+      }
     }
   }
 }

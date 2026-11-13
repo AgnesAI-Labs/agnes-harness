@@ -29,6 +29,7 @@ import {
 } from '@agnes/protocol'
 import type { AdminObservabilityParams, AdminObservabilityResult } from '@agnes/protocol/gen/app-server'
 import type { SessionEntry } from '../sessions.js'
+import { type ObserverOwnerAdminPort, registerObserver } from './observer.js'
 import { type ObserverLocalUsagePort, registerObserverUsage } from './observer-usage.js'
 
 // Injected into the daemon bundle by cli/tools/build-local.ts and sea/build.mjs; absent from source runs.
@@ -130,6 +131,11 @@ async function runtimeTail(dataDir: string | undefined): Promise<Log> {
 export function registerDiagnostics(
   endpoint: LocalEndpoint,
   deps: {
+    observability?: (
+      input: AdminObservabilityParams,
+      context: CallContext,
+    ) => Promise<AdminObservabilityResult>
+    observer?: ObserverOwnerAdminPort
     usage?: ObserverLocalUsagePort
     authority: PackageAdminAuthorityResolver
     readOnly(context: CallContext): Promise<boolean>
@@ -151,6 +157,7 @@ export function registerDiagnostics(
   },
 ): void {
   registerObserverUsage(endpoint, deps)
+  registerObserver(endpoint, deps)
   endpoint.register('_agnes/v1/admin.observability', async (params, c) => {
     const input = params as AdminObservabilityParams
     requireLocalAdminAuthority(c, deps.authority, false)
@@ -159,9 +166,31 @@ export function registerDiagnostics(
     if ((input.settings || input.test) && (await deps.readOnly(c)))
       throw rpcError('SEMANTIC_REJECTED', { reason: 'E_ADMIN_READ_ONLY' })
     try {
-      const result = await administerObservability(input, deps.home)
+      const result = deps.observability
+        ? await deps.observability(input, c)
+        : await administerObservability(input, deps.home)
       return { ...result, ...(deps.exporterHealth ? await deps.exporterHealth() : {}) }
-    } catch {
+    } catch (error) {
+      if (deps.observability) {
+        const reasons = [
+          'observerPolicyUnknown',
+          'observerRevisionChanged',
+          'observerMutationPending',
+          'observerSetupChanged',
+          'storageBlocked',
+          'observerPolicyUnavailable',
+          'observerBindingUnsafe',
+          'observerFormatUnsupported',
+          'observerFenceUnavailable',
+          'receiverUnverified',
+        ]
+        throw rpcError('SEMANTIC_REJECTED', {
+          reason:
+            error instanceof Error && reasons.includes(error.message)
+              ? error.message
+              : 'observerPolicyUnavailable',
+        })
+      }
       throw rpcError('INVALID_PARAMS', { reason: 'invalid observability settings' })
     }
   })

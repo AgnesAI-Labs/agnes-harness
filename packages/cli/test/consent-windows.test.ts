@@ -80,3 +80,30 @@ function acl(path: string, ...args: string[]): Buffer {
     stdio: 'pipe',
   })
 }
+
+it('keeps legacy ANON/FULL bytes and independent Observer files while returning migration guidance', () => {
+  const home = fs.mkdtempSync(join(tmpdir(), 'agnes-consent-migration-'))
+  const command = (tier: string) =>
+    consentCommand(parseArgs(['consent', tier]), {
+      home,
+      cwd: home,
+      env: {},
+      agnesVersion: '0',
+      log: () => undefined,
+    })
+  try {
+    fs.writeFileSync(join(home, 'observer-policy.json'), 'independent observer evidence')
+    expect(() => command('FULL')).toThrow(/cannot transition directly/)
+    for (const tier of ['ANON', 'FULL']) {
+      expect(command(tier)).toContain('Observer permissions are managed independently')
+      expect(fs.readFileSync(join(home, 'profiles/local-dev/consent.yaml'), 'utf8')).toBe(
+        `telemetry:\n  consent: ${tier}\n`,
+      )
+      expect(fs.readFileSync(join(home, 'observer-policy.json'), 'utf8')).toBe(
+        'independent observer evidence',
+      )
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})

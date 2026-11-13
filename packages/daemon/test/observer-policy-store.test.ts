@@ -1,0 +1,452 @@
+import { createHash } from 'node:crypto'
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createUsageStorageBudget } from '@agnes/observability/observer'
+import { jcs } from '@agnes/protocol'
+import * as system from '@agnes/system-node'
+import { afterEach, expect, it, vi } from 'vitest'
+import type {
+  ObserverPolicyDocument,
+  ObserverPolicyHead,
+  ObserverPolicyIO,
+  ObserverPolicyStoreOptions,
+} from '../src/supervisor/observer-policy-contract.js'
+import { createObserverPolicyStore } from '../src/supervisor/observer-policy-store.js'
+
+const roots: string[] = []
+afterEach(async () => {
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+})
+const hash = (v: unknown) =>
+  createHash('sha256')
+    .update(jcs(v) + '\n')
+    .digest('hex')
+const io = <T>(result: Promise<T>): ObserverPolicyIO<T> => ({
+  result,
+  drained: result.then(
+    () => undefined,
+    () => undefined,
+  ),
+})
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+const id = (n: number) => String(n).repeat(64)
+const target = (revision = 6): ObserverPolicyDocument => ({
+  version: 1,
+  bindingId: id(1),
+  policyNamespaceId: id(2),
+  revision,
+  minimumGrantRevisionByChannel: { otlp: revision, usage: revision, trajectory: revision },
+  channels: {
+    otlp: { enabled: false, routeGeneration: revision },
+    usage: { enabled: false, routeGeneration: revision },
+    trajectory: { enabled: false, routeGeneration: revision },
+  },
+})
+async function fixture() {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'observer-policy-')))
+  roots.push(directory)
+  let head: ObserverPolicyHead | undefined
+  const events: string[] = []
+  let cut = 0,
+    calls = 0
+  const budget = createUsageStorageBudget(16 * 1024 * 1024)
+  const checkpoint = {
+    replacementCost: (next: ObserverPolicyHead, previous: ObserverPolicyHead | undefined) => ({
+      peakAdditionalBytes: Buffer.byteLength(`${jcs(next)}\n`) * 2,
+      settledDeltaBytes:
+        Buffer.byteLength(`${jcs(next)}\n`) - (previous ? Buffer.byteLength(`${jcs(previous)}\n`) : 0),
+    }),
+    read: async () => structuredClone(head),
+    writeIfAbsent: (next: ObserverPolicyHead) =>
+      io(
+        (async () => {
+          events.push('absent')
+          if (head) throw Error('collision')
+          head = structuredClone(next)
+          if (++calls === cut) throw Error('lost result')
+        })(),
+      ),
+    compareAndSwap: (digest: string, next: ObserverPolicyHead) =>
+      io(
+        (async () => {
+          events.push('cas')
+          if (!head || hash(head) !== digest) throw Error('collision')
+          head = structuredClone(next)
+          if (++calls === cut) throw Error('lost result')
+        })(),
+      ),
+  }
+  const options: ObserverPolicyStoreOptions = {
+    directory,
+    checkpoint,
+    budget,
+    admit: async () => {
+      events.push('admit')
+    },
+  }
+  return {
+    directory,
+    options,
+    budget,
+    events,
+    head: () => head,
+    crash: (n: number) => {
+      cut = n
+    },
+    setHead: (value: ObserverPolicyHead | undefined) => {
+      head = value
+    },
+  }
+}
+it('keeps cold reads empty and publishes outside intent before local marker then settles exact denied target', async () => {
+  const f = await fixture(),
+    store = createObserverPolicyStore(f.options)
+  expect(await store.read()).toEqual({})
+  expect(await readdir(f.directory)).toEqual([])
+  expect(f.budget.used).toBe(0)
+  const intent = await store.beginSetup(id(1), id(2), id(3))
+  expect(f.head()).toMatchObject({ phase: 'intent', target: null })
+  expect(JSON.parse(await readFile(join(f.directory, 'observer-policy-marker.json'), 'utf8'))).toMatchObject({
+    phase: 'intent',
+    operationId: id(3),
+  })
+  await store.finishSetup(intent, target())
+  expect(await store.read()).toMatchObject({
+    policy: target(),
+    head: { phase: 'settled' },
+    marker: { phase: 'settled' },
+  })
+  expect(f.events[0]).toBe('admit')
+  expect(f.events[1]).toBe('absent')
+  const sizes = await Promise.all(
+    ['observer-policy.json', 'observer-policy-marker.json'].map(
+      async (name) => (await readFile(join(f.directory, name))).length,
+    ),
+  )
+  expect(f.budget.used).toBe(sizes.reduce((a, b) => a + b, 0) + Buffer.byteLength(jcs(f.head()) + '\n'))
+})
+it.each([1, 2, 3])(
+  'waits original lost-result work and readbacks exact checkpoint at phase %s',
+  async (cut) => {
+    const f = await fixture()
+    f.crash(cut)
+    const store = createObserverPolicyStore(f.options)
+    const intent = await store.beginSetup(id(1), id(2), id(3))
+    await store.finishSetup(intent, target())
+    expect((await createObserverPolicyStore(f.options).read()).policy).toEqual(target())
+  },
+)
+it('refuses future, unknown and mismatched pairs instead of restoring a local positive policy', async () => {
+  const f = await fixture(),
+    store = createObserverPolicyStore(f.options)
+  await writeFile(join(f.directory, 'observer-policy.json'), JSON.stringify({ version: 2 }), { mode: 0o600 })
+  await expect(store.read()).rejects.toThrow('observerFormatUnsupported')
+  await rm(join(f.directory, 'observer-policy.json'))
+  const intent = await store.beginSetup(id(1), id(2), id(3))
+  await store.finishSetup(intent, target())
+  f.setHead(undefined)
+  await expect(store.read()).rejects.toThrow('observerPolicyUnknown')
+})
+it('charges inventory and replacement peaks against the shared budget and preserves unknown holds through real drain', async () => {
+  const f = await fixture()
+  const other = f.budget.account('usage')
+  other.reserve(f.budget.quota - 100, true)
+  const store = createObserverPolicyStore(f.options)
+  await expect(store.beginSetup(id(1), id(2), id(3))).rejects.toThrow('storageBlocked')
+  expect(f.head()).toBeUndefined()
+  expect(await readdir(f.directory)).toEqual([])
+  expect(f.budget.used).toBe(f.budget.quota - 100)
+})
+
+it('retains replacement reservations after early rejection until the original checkpoint work really drains', async () => {
+  const f = await fixture(),
+    started = deferred(),
+    drain = deferred()
+  const original = f.options.checkpoint.writeIfAbsent
+  f.options.checkpoint.writeIfAbsent = (next) => {
+    started.resolve()
+    return {
+      result: Promise.reject(Error('lost result')),
+      drained: drain.promise.then(async () => {
+        await original(next).result
+      }),
+    }
+  }
+  const store = createObserverPolicyStore(f.options)
+  let settled = false
+  const pending = store.beginSetup(id(1), id(2), id(3)).finally(() => {
+    settled = true
+  })
+  await started.promise
+  expect(settled).toBe(false)
+  expect(f.budget.used).toBeGreaterThan(0)
+  expect(await readdir(f.directory)).toEqual([])
+  await expect(store.beginSetup(id(1), id(2), id(4))).rejects.toThrow('observerMutationPending')
+  drain.resolve()
+  await pending
+  expect(settled).toBe(true)
+  expect(f.head()).toMatchObject({ phase: 'intent', operationId: id(3) })
+})
+it('admits retained temporary/orphan bytes and keeps the fixed shared account limit', async () => {
+  const f = await fixture()
+  await writeFile(join(f.directory, 'observer-policy.json.orphan.tmp'), 'orphan', { mode: 0o600 })
+  f.options.admit = async (account) => {
+    account.reserve(6, true)
+  }
+  const store = createObserverPolicyStore(f.options)
+  const intent = await store.beginSetup(id(1), id(2), id(3))
+  await store.finishSetup(intent, target())
+  const files = await readdir(f.directory)
+  const physical = (
+    await Promise.all(files.map(async (name) => (await readFile(join(f.directory, name))).length))
+  ).reduce((a, b) => a + b, 0)
+  expect(f.budget.used).toBe(physical + Buffer.byteLength(jcs(f.head()) + '\n'))
+  const other = await fixture()
+  for (let n = 0; n < 16; n++) other.budget.account(`existing-${n}`)
+  await expect(createObserverPolicyStore(other.options).beginSetup(id(1), id(2), id(3))).rejects.toThrow(
+    'usageBudgetAccountsExceeded',
+  )
+  expect(other.head()).toBeUndefined()
+})
+it.each(['policy', 'marker', 'head'] as const)(
+  'refuses an oversized closed %s without repair or file growth',
+  async (kind) => {
+    const f = await fixture(),
+      store = createObserverPolicyStore(f.options)
+    if (kind === 'head')
+      f.setHead({ version: 1, padding: 'x'.repeat(16384) } as unknown as ObserverPolicyHead)
+    else
+      await writeFile(
+        join(f.directory, kind === 'policy' ? 'observer-policy.json' : 'observer-policy-marker.json'),
+        jcs({ version: 1, padding: 'x'.repeat(kind === 'policy' ? 65536 : 16384) }) + '\n',
+        { mode: 0o600 },
+      )
+    await expect(store.read()).rejects.toThrow()
+    expect(f.budget.used).toBe(0)
+  },
+)
+
+it.each(['intent', 'target', 'settled'] as const)(
+  'keeps a persisted %s crash cut denied and resumes only the same explicit setup operation',
+  async (phase) => {
+    const f = await fixture(),
+      originalRead = f.options.checkpoint.read
+    let armed = true
+    f.options.checkpoint.read = async () => {
+      const current = await originalRead()
+      if (armed && (current as ObserverPolicyHead | undefined)?.phase === phase) {
+        armed = false
+        throw Error('checkpoint readback unavailable')
+      }
+      return current
+    }
+    const store = createObserverPolicyStore(f.options)
+    let intent: ObserverPolicyHead | undefined
+    await expect(
+      (async () => {
+        intent = await store.beginSetup(id(1), id(2), id(3))
+        await store.finishSetup(intent, target())
+      })(),
+    ).rejects.toThrow('checkpoint readback unavailable')
+    // The original I/O/drain has settled. A fresh lifetime admits its complete physical inventory.
+    const budget = createUsageStorageBudget(16 * 1024 * 1024)
+    const reopened = createObserverPolicyStore({
+      ...f.options,
+      budget,
+      admit: async (account) => {
+        let size = Buffer.byteLength(jcs(f.head()) + '\n')
+        for (const name of await readdir(f.directory))
+          size += (await readFile(join(f.directory, name))).length
+        account.reserve(size, true)
+      },
+    })
+    const cold = await reopened.read()
+    expect(cold.policy).toBeUndefined()
+    expect(cold.head).toMatchObject({ operationId: id(3), policyNamespaceId: id(2) })
+    await expect(reopened.beginSetup(id(1), id(4), id(5), cold.head)).rejects.toThrow('observerPolicyUnknown')
+    const resumed = await reopened.beginSetup(id(1), id(2), id(3), cold.head)
+    await reopened.finishSetup(resumed, target())
+    expect((await reopened.read()).policy).toEqual(target())
+  },
+)
+
+it('recovers only the exact known normal transition and refuses stale namespace, base and floor changes', async () => {
+  const f = await fixture(),
+    store = createObserverPolicyStore(f.options)
+  await store.finishSetup(await store.beginSetup(id(1), id(2), id(3)), target())
+  const base = (await store.read()).head
+  if (!base) throw Error('base missing')
+  const next = target(7)
+  next.minimumGrantRevisionByChannel = { otlp: 6, usage: 7, trajectory: 6 }
+  next.channels = {
+    ...target().channels,
+    usage: { enabled: true, destinationId: 'approved', routeGeneration: 7 },
+  }
+  const originalRead = f.options.checkpoint.read
+  let fail = true
+  f.options.checkpoint.read = async () => {
+    const current = await originalRead()
+    if (fail && (current as ObserverPolicyHead | undefined)?.kind === 'configure') {
+      fail = false
+      throw Error('lost normal reply')
+    }
+    return current
+  }
+  await expect(store.commit(next, id(4), 'configure', base)).rejects.toThrow('lost normal reply')
+  const budget = createUsageStorageBudget(16 * 1024 * 1024)
+  const reopened = createObserverPolicyStore({
+    ...f.options,
+    budget,
+    admit: async (account) => {
+      let size = Buffer.byteLength(jcs(f.head()) + '\n')
+      for (const name of await readdir(f.directory)) size += (await readFile(join(f.directory, name))).length
+      account.reserve(size, true)
+    },
+  })
+  const cold = await reopened.read()
+  expect(cold.policy).toBeUndefined()
+  const changed = structuredClone(next)
+  changed.channels.trajectory.enabled = true
+  await expect(reopened.commit(changed, id(4), 'configure', base)).rejects.toThrow('observerRevisionChanged')
+  await reopened.commit(next, id(4), 'configure', base)
+  expect((await reopened.read()).policy).toEqual(next)
+  const latest = (await reopened.read()).head
+  if (!latest) throw Error('settled missing')
+  const invalid = structuredClone(next)
+  invalid.revision++
+  invalid.channels.trajectory.enabled = true
+  await expect(reopened.commit(invalid, id(5), 'configure', latest)).rejects.toThrow(
+    'observerRevisionChanged',
+  )
+  const beforeShrink = budget.used
+  const shrink = structuredClone(next)
+  shrink.revision = 8
+  shrink.minimumGrantRevisionByChannel.usage = 8
+  shrink.channels.usage = { enabled: true, destinationId: 'x', routeGeneration: 8 }
+  await reopened.commit(shrink, id(6), 'configure', latest)
+  expect(budget.used).toBeLessThan(beforeShrink)
+  let physical = Buffer.byteLength(`${jcs(f.head())}\n`)
+  for (const name of await readdir(f.directory)) physical += (await readFile(join(f.directory, name))).length
+  expect(budget.used).toBe(physical)
+})
+
+it('reserves checkpoint-caused registry growth before any outside publication and refuses invalid cost evidence', async () => {
+  const f = await fixture()
+  f.budget.account('usage').reserve(f.budget.quota - 2048, true)
+  const cost = f.options.checkpoint as typeof f.options.checkpoint & {
+    replacementCost: (
+      next: ObserverPolicyHead,
+      previous: ObserverPolicyHead | undefined,
+    ) => { peakAdditionalBytes: number; settledDeltaBytes: number }
+  }
+  const originalCost = cost.replacementCost
+  cost.replacementCost = (next, previous) => {
+    const planned = originalCost(next, previous)
+    return {
+      peakAdditionalBytes: planned.peakAdditionalBytes + 4096,
+      settledDeltaBytes: planned.settledDeltaBytes + 2048,
+    }
+  }
+  await expect(createObserverPolicyStore(f.options).beginSetup(id(1), id(2), id(3))).rejects.toThrow(
+    'storageBlocked',
+  )
+  expect(f.head()).toBeUndefined()
+  expect(await readdir(f.directory)).toEqual([])
+  const invalid = await fixture()
+  ;(invalid.options.checkpoint as typeof cost).replacementCost = () => ({
+    peakAdditionalBytes: -1,
+    settledDeltaBytes: 0,
+  })
+  await expect(createObserverPolicyStore(invalid.options).beginSetup(id(1), id(2), id(3))).rejects.toThrow(
+    'storageBlocked',
+  )
+  expect(invalid.head()).toBeUndefined()
+})
+
+it('keeps the real paired files denied through inventory failure and resumes the same namespace after renewed proof', async () => {
+  const { createObserverPolicyOwner } = await import('../src/supervisor/observer-policy.js')
+  const f = await fixture(),
+    store = createObserverPolicyStore(f.options)
+  let fail = true
+  const options: import('../src/supervisor/observer-policy-contract.js').ObserverPolicyOwnerOptions = {
+    store,
+    metadata: async () => ({ bindingId: id(1), fingerprint: id(2), evidence: 'unknown' }),
+    authorize: async (context) => {
+      if (!(context as { owner?: boolean }).owner) throw Error('ownerDenied')
+      return { readOnly: false }
+    },
+    fence: () => {
+      f.events.push('fence')
+    },
+    fenceAcknowledged: async () => {
+      f.events.push('ack')
+    },
+    inventory: {
+      begin: async () => ({ inventoryId: 'complete-binding', genuinelyFresh: false }),
+      sessions: async () => {
+        if (fail) throw Error('inventory unavailable')
+        return { keys: ['retained'], more: false }
+      },
+      revisions: async () => ({ rows: [{ seq: 4, policyRevision: 19 }], more: false }),
+      finish: async () => {},
+    },
+  }
+  const context = { owner: true },
+    owner = createObserverPolicyOwner(options)
+  const cold = await owner.get({}, context)
+  if (cold.state !== 'unknown' || !cold.precondition) throw Error('challenge missing')
+  await expect(
+    owner.enrollPolicy(
+      { mode: 'newNamespace', precondition: cold.precondition, abandonPreviousObserverPermissions: true },
+      context,
+    ),
+  ).rejects.toThrow('inventory unavailable')
+  const pending = await store.read()
+  expect(pending.policy).toBeUndefined()
+  expect(pending.head?.phase).toBe('intent')
+  expect(pending.marker?.phase).toBe('intent')
+  expect(f.events.slice(0, 3)).toEqual(['fence', 'ack', 'admit'])
+  fail = false
+  const reopened = createObserverPolicyOwner(options)
+  const retry = await reopened.get({}, context)
+  if (retry.state !== 'unknown' || !retry.precondition) throw Error('retry missing')
+  const ready = await reopened.enrollPolicy(
+    { mode: 'newNamespace', precondition: retry.precondition, abandonPreviousObserverPermissions: true },
+    context,
+  )
+  expect(ready).toMatchObject({
+    state: 'ready',
+    policyNamespaceId: pending.head?.policyNamespaceId,
+    revision: 20,
+  })
+  expect((await store.read()).head?.operationId).toBe(pending.head?.operationId)
+  expect((await store.read()).policy?.minimumGrantRevisionByChannel).toEqual({
+    otlp: 20,
+    usage: 20,
+    trajectory: 20,
+  })
+})
+
+it('retains a failed private replacement reservation until durable cleanup is proven', async () => {
+  const f = await fixture(),
+    store = createObserverPolicyStore(f.options)
+  const replacement = vi.spyOn(system, 'renameWriteThroughSync').mockImplementation(() => {
+    throw Error('directory durability unavailable')
+  })
+  try {
+    await expect(store.beginSetup(id(1), id(2), id(3))).rejects.toThrow('directory durability unavailable')
+    expect(f.head()).toMatchObject({ phase: 'intent' })
+    expect(await readdir(f.directory)).toEqual([])
+    expect(f.budget.used).toBeGreaterThan(Buffer.byteLength(`${jcs(f.head())}\n`))
+    await expect(store.beginSetup(id(1), id(2), id(3), f.head())).rejects.toThrow('storageBlocked')
+  } finally {
+    replacement.mockRestore()
+  }
+})
