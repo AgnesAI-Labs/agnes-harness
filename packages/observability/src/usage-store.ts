@@ -1,11 +1,12 @@
-import { lstatSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { lstatSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import type { ObserverGrant, ObserverUsageRecord } from '@agnes/protocol'
 import { validateAgainst } from '@agnes/protocol'
 import {
   ObserverGrant as GrantSchema,
   ObserverUsageRecord as RecordSchema,
 } from '@agnes/protocol/gen/session-v1'
+import { UsageMetadataIndex } from './usage-index.js'
 import {
   appendUsageFile,
   createUsageFile,
@@ -20,6 +21,7 @@ import {
   usageDigest,
   usageDirectory,
   usageFailure,
+  usageNames,
 } from './usage-journal.js'
 
 export type UsagePair = { recordId: string; digest: string }
@@ -60,7 +62,7 @@ export interface UsageStore {
   close(): Promise<void>
 }
 type UsageIndexEntry = UsagePair &
-  UsageLocation & { streamId: string; sourceCut: number; rulesDigest: string }
+  UsageLocation & { streamId: string; sourceCut: number; rulesDigest: string; order: string }
 const grantKey = (grant: ObserverGrant): string =>
   JSON.stringify([
     grant.destinationId,
@@ -72,7 +74,8 @@ const grantKey = (grant: ObserverGrant): string =>
     grant.rulesDigest,
     grant.rulesEventSeq,
   ])
-const key = (grant: ObserverGrant, id: string): string => JSON.stringify([grantKey(grant), id])
+const key = (grant: ObserverGrant, id: string): string => `p|${id}|${grantKey(grant)}`
+type Prepared = { digest: string; firstPreparedAt: string; acceptedAt?: string }
 const validPairs = (pairs: readonly UsagePair[]): boolean =>
   Array.isArray(pairs) &&
   pairs.length > 0 &&
@@ -108,10 +111,10 @@ const assertGrant = (grant: ObserverGrant): void => {
 }
 
 class FileUsageStore implements UsageStore {
-  private readonly index = new Map<string, UsageIndexEntry>()
-  private readonly prepared = new Map<string, { recordId: string; digest: string; firstPreparedAt: string }>()
-  private readonly accepted = new Map<string, string>()
-  private readonly identities = new Map<string, string>()
+  private readonly metadata: UsageMetadataIndex
+  private held = 0
+  private consumingHold = false
+  private recovering = true
   private closing = false
   private closed = false
   private failed = false
@@ -133,7 +136,14 @@ class FileUsageStore implements UsageStore {
     this.quota = options.quotaBytes ?? 256 * 1024 * 1024
     if (!Number.isSafeInteger(this.quota) || this.quota < 16 * 1024 * 1024 || this.quota > 1024 * 1024 * 1024)
       throw usageFailure('usageQuotaInvalid')
-    this.used = this.measureBytes()
+    this.metadata = new UsageMetadataIndex(
+      options.directory,
+      this.reserve,
+      (bytes) => {
+        this.used -= bytes
+      },
+      signal,
+    )
     this.preparation = new UsagePreparationJournal(
       new UsageSegments(options.directory, 'prepared', 32 * 1024, this.reserve, true, signal),
       options.preparation,
@@ -159,6 +169,7 @@ class FileUsageStore implements UsageStore {
     const unlock = await lockUsageDirectory(options.directory)
     try {
       const store = new FileUsageStore(options, lifetime, signal, unlock)
+      store.used = await store.measureBytes()
       await store.recover()
       return store
     } catch (error) {
@@ -167,32 +178,81 @@ class FileUsageStore implements UsageStore {
     }
   }
 
-  private measureBytes(): number {
-    return readdirSync(this.options.directory).reduce(
-      (sum, file) => sum + lstatSync(join(this.options.directory, file)).size,
-      0,
-    )
+  private async measureBytes(): Promise<number> {
+    let bytes = 0
+    for await (const name of usageNames(this.options.directory, this.signal))
+      bytes += lstatSync(join(this.options.directory, name)).size
+    return bytes
   }
   private reserve = (bytes: number, control: boolean) => {
+    if (this.held >= bytes && this.consumingHold) {
+      this.held -= bytes
+      return
+    }
     if (this.used + bytes > this.quota - (control ? 0 : 1024 * 1024)) throw usageFailure('storageBlocked')
     this.used += bytes
   }
-  private bindIdentity = (pair: UsagePair) => {
-    const prior = this.identities.get(pair.recordId)
+  private entry = (id: string): UsageIndexEntry | undefined => this.metadata.get(`r|${id}`)
+  private prepared = (grant: ObserverGrant, id: string): Prepared | undefined =>
+    this.metadata.get(key(grant, id))
+  private bindIdentity = async (pair: UsagePair): Promise<void> => {
+    const prior = this.metadata.get<string>(`i|${pair.recordId}`)
     if (prior && prior !== pair.digest) throw usageFailure('projectionConflict')
-    this.identities.set(pair.recordId, pair.digest)
+    await this.metadata.set(`i|${pair.recordId}`, pair.digest)
   }
-  private loadPrepared = (input: unknown) => {
+  private loadPrepared = async (input: unknown): Promise<void> => {
     const row = journalEntry(input)
     const time = Date.parse(row.at)
     if (time < this.lastObservedAt - 5 * 60 * 1000) throw usageFailure('observerClockRegression')
     this.lastObservedAt = Math.max(this.lastObservedAt, time)
     for (const pair of row.pairs) {
-      this.bindIdentity(pair)
-      const id = key(row.grant, pair.recordId),
-        prior = this.prepared.get(id)
-      if (!prior)
-        this.prepared.set(id, { recordId: pair.recordId, digest: pair.digest, firstPreparedAt: row.at })
+      await this.bindIdentity(pair)
+      if (!this.prepared(row.grant, pair.recordId))
+        await this.metadata.set(key(row.grant, pair.recordId), {
+          digest: pair.digest,
+          firstPreparedAt: row.at,
+        })
+    }
+  }
+  /** Staging/index/root bytes are reserved before the authoritative append, which consumes this hold. */
+  private async indexed<T>(
+    control: boolean,
+    appendBytes: number,
+    stage: () => Promise<T>,
+    append?: () => Promise<void>,
+  ): Promise<T> {
+    const observedAt = this.lastObservedAt
+    let appended = false
+    this.reserve(appendBytes, control)
+    this.held = appendBytes
+    this.metadata.begin()
+    try {
+      const result = await stage()
+      await this.metadata.seal(control, !this.recovering)
+      this.signal.throwIfAborted()
+      if (append) {
+        this.consumingHold = true
+        try {
+          await append()
+          appended = true
+        } finally {
+          this.consumingHold = false
+        }
+      }
+      await this.metadata.commit(!this.recovering)
+      this.used -= this.held
+      this.held = 0
+      return result
+    } catch (error) {
+      await this.metadata.rollback()
+      if (!appended) this.lastObservedAt = observedAt
+      if (appended) {
+        if (!control) this.failed = true
+        this.deliveryFailure = usageFailure('replayWindowUnknown')
+      }
+      this.held = 0
+      this.used = await this.measureBytes()
+      throw error
     }
   }
   private decode = (bytes: Uint8Array): ObserverUsageRecord => {
@@ -207,20 +267,33 @@ class FileUsageStore implements UsageStore {
     if (!Buffer.from(encoded).equals(Buffer.from(bytes))) throw usageFailure('projectionConflict')
     return record
   }
-  private remember = (record: ObserverUsageRecord, bytes: Uint8Array, location: UsageLocation) => {
+  private remember = async (
+    record: ObserverUsageRecord,
+    bytes: Uint8Array,
+    location: UsageLocation,
+    control = true,
+  ): Promise<UsagePair> => {
     const digest = usageDigest(bytes),
-      previous = this.index.get(record.recordId)
+      previous = this.entry(record.recordId)
     if (previous && previous.digest !== digest) throw usageFailure('projectionConflict')
-    if (this.identities.has(record.recordId) && this.identities.get(record.recordId) !== digest)
-      throw usageFailure('projectionConflict')
-    this.index.set(record.recordId, {
-      recordId: record.recordId,
-      digest,
-      ...location,
-      streamId: record.streamId,
-      sourceCut: record.sourceCut,
-      rulesDigest: record.rulesDigest,
-    })
+    const identity = this.metadata.get<string>(`i|${record.recordId}`)
+    if (identity && identity !== digest) throw usageFailure('projectionConflict')
+    const order =
+      previous?.order ?? `o|${basename(location.file)}|${String(location.offset).padStart(10, '0')}`
+    await this.metadata.set(
+      `r|${record.recordId}`,
+      {
+        recordId: record.recordId,
+        digest,
+        ...location,
+        streamId: record.streamId,
+        sourceCut: record.sourceCut,
+        rulesDigest: record.rulesDigest,
+        order,
+      },
+      control,
+    )
+    await this.metadata.set(order, record.recordId, control)
     return { recordId: record.recordId, digest }
   }
   private async recover(): Promise<void> {
@@ -231,19 +304,21 @@ class FileUsageStore implements UsageStore {
         throw usageFailure('usageFormatUnsupported')
     } catch (error) {
       if (!isMissing(error)) throw error
-      if (readdirSync(this.options.directory).some((name) => name.endsWith('.jsonl')))
-        throw usageFailure('usageFormatUnsupported')
+      for await (const name of usageNames(this.options.directory, this.signal))
+        if (name.endsWith('.jsonl')) throw usageFailure('usageFormatUnsupported')
       this.reserve(14, true)
       await createUsageFile(format)
       await appendUsageFile(format, Buffer.from('{"version":1}\n'))
     }
+    await this.metadata.reset()
     try {
-      await this.preparation.recover(this.loadPrepared)
+      await this.preparation.recover(async (input) => {
+        await this.indexed(true, 0, () => this.loadPrepared(input))
+      })
     } catch {
       this.signal.throwIfAborted()
       // Rejected delivery evidence cannot become an identity authority over sound local bytes.
-      this.prepared.clear()
-      this.identities.clear()
+      await this.metadata.reset()
       this.lastObservedAt = 0
       this.deliveryFailure = usageFailure('replayWindowUnknown')
     }
@@ -258,63 +333,100 @@ class FileUsageStore implements UsageStore {
           }
           const row = journalEntry(value)
           this.lastObservedAt = Math.max(this.lastObservedAt, Date.parse(row.at))
-          for (const pair of row.pairs) {
-            if (this.prepared.get(key(row.grant, pair.recordId))?.digest !== pair.digest)
-              throw usageFailure('usageJournalCorrupt')
-            this.accepted.set(key(row.grant, pair.recordId), row.at)
-          }
+          await this.indexed(true, 0, async () => {
+            for (const pair of row.pairs) {
+              const prior = this.prepared(row.grant, pair.recordId)
+              if (prior?.digest !== pair.digest) throw usageFailure('usageJournalCorrupt')
+              await this.metadata.set(key(row.grant, pair.recordId), { ...prior, acceptedAt: row.at })
+            }
+          })
         })
       } catch {
         this.signal.throwIfAborted()
         this.deliveryFailure = usageFailure('usageJournalCorrupt')
       }
     await this.segments.recover(async (bytes, location) => {
-      this.remember(this.decode(bytes), bytes, location)
+      await this.indexed(true, 0, () => this.remember(this.decode(bytes), bytes, location))
     })
     await this.retainExpired()
-    this.used = this.measureBytes()
+    this.metadata.begin()
+    try {
+      await this.metadata.seal(true)
+      await this.metadata.commit()
+    } catch (error) {
+      await this.metadata.rollback()
+      throw error
+    }
+    this.recovering = false
+    this.used = await this.measureBytes()
   }
   private async retainExpired(): Promise<void> {
-    if (this.options.retention && !this.deliveryFailure) {
-      const now = (this.options.now?.() ?? new Date()).getTime()
-      const groups = new Map<string, UsageIndexEntry[]>()
-      for (const value of this.index.values()) {
-        const group = groups.get(value.file) ?? []
-        group.push(value)
-        groups.set(value.file, group)
-      }
-      for (const [file, entries] of groups) {
-        let remove = true
-        for (const value of entries) {
-          const evidence = await this.options.retention(value.recordId, this.signal)
-          this.signal.throwIfAborted()
-          if (
-            !evidence ||
-            !['accepted', 'neverAuthorized'].includes(evidence.state) ||
-            !Number.isFinite(Date.parse(evidence.at))
-          ) {
-            remove = false
-            break
+    if (!this.options.retention || this.deliveryFailure) return
+    const now = (this.options.now?.() ?? new Date()).getTime()
+    let cursor: string | undefined,
+      file: string | undefined,
+      remove = true
+    const prune = async (): Promise<void> => {
+      if (!file || !remove) return
+      const prefix = `o|${basename(file)}|`
+      // Stage only a bounded batch; a segment is deleted first, then its derived keys disappear.
+      await this.segments.remove(file)
+      this.used = await this.measureBytes()
+      for (;;) {
+        let count = 0
+        const start = await this.metadata.next<string>(prefix)
+        if (!start) break
+        await this.indexed(true, 0, async () => {
+          let after: string | undefined
+          while (count++ < 64) {
+            const item = await this.metadata.next<string>(prefix, after)
+            if (!item) break
+            after = item[0]
+            await this.metadata.set(`r|${item[1]}`, null)
+            await this.metadata.set(item[0], null)
           }
-          let at = Date.parse(evidence.at)
-          for (const [id, history] of this.prepared) {
-            if (history.recordId !== value.recordId) continue
-            const acceptedAt = this.accepted.get(id)
-            if (evidence.state === 'neverAuthorized' || !acceptedAt) {
-              remove = false
-              break
-            }
-            at = Math.max(at, Date.parse(acceptedAt))
-          }
-          if (!Number.isFinite(now) || now - at < 30 * 86400000) remove = false
-          if (!remove) break
-        }
-        if (remove) {
-          await this.segments.remove(file)
-          for (const value of entries) this.index.delete(value.recordId)
-        }
+        })
       }
     }
+    for (;;) {
+      this.signal.throwIfAborted()
+      const item = await this.metadata.next<string>('o|', cursor)
+      if (!item) break
+      cursor = item[0]
+      const value = this.entry(item[1])
+      if (!value) throw usageFailure('usageIndexCorrupt')
+      if (file !== value.file) {
+        await prune()
+        file = value.file
+        remove = true
+      }
+      if (!remove) continue
+      const evidence = await this.options.retention(value.recordId, this.signal)
+      this.signal.throwIfAborted()
+      if (
+        !evidence ||
+        !['accepted', 'neverAuthorized'].includes(evidence.state) ||
+        !Number.isFinite(Date.parse(evidence.at))
+      ) {
+        remove = false
+        continue
+      }
+      let at = Date.parse(evidence.at),
+        historyCursor: string | undefined
+      for (;;) {
+        const history = await this.metadata.next<Prepared>(`p|${value.recordId}|`, historyCursor)
+        if (!history) break
+        historyCursor = history[0]
+        if (evidence.state === 'neverAuthorized' || !history[1].acceptedAt) {
+          remove = false
+          break
+        }
+        at = Math.max(at, Date.parse(history[1].acceptedAt))
+      }
+      if (!Number.isFinite(now) || now - at < 30 * 86400000) remove = false
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    await prune()
   }
   private run = <T>(action: () => Promise<T>): Promise<T> => {
     if (this.closing || this.closed) return Promise.reject(usageFailure('usageStoreClosed'))
@@ -331,7 +443,7 @@ class FileUsageStore implements UsageStore {
   }
   private eligible = async (grant: ObserverGrant, id: string): Promise<boolean> => {
     assertGrant(grant)
-    const entry = this.index.get(id),
+    const entry = this.entry(id),
       origin = await this.options.origin(id, this.signal)
     this.signal.throwIfAborted()
     if (!entry || !origin) throw usageFailure('observerOriginUnavailable')
@@ -361,7 +473,7 @@ class FileUsageStore implements UsageStore {
       if (encoded.byteLength > 16 * 1024) throw usageFailure('usageRecordTooLarge')
       const bytes = new Uint8Array(encoded),
         normalized = this.decode(bytes)
-      const existing = this.index.get(normalized.recordId)
+      const existing = this.entry(normalized.recordId)
       if (existing) {
         if (existing.digest !== usageDigest(bytes)) throw usageFailure('projectionConflict')
         return { recordId: existing.recordId, digest: existing.digest }
@@ -377,13 +489,17 @@ class FileUsageStore implements UsageStore {
         throw usageFailure('observerOriginConflict')
       await this.options.retainSource(origin, normalized.recordId, this.signal)
       this.signal.throwIfAborted()
-      if (
-        this.identities.has(normalized.recordId) &&
-        this.identities.get(normalized.recordId) !== usageDigest(bytes)
-      )
-        throw usageFailure('projectionConflict')
+      const identity = this.metadata.get<string>(`i|${normalized.recordId}`)
+      if (identity && identity !== usageDigest(bytes)) throw usageFailure('projectionConflict')
       try {
-        return this.remember(normalized, bytes, await this.segments.append(bytes))
+        return await this.indexed(
+          false,
+          bytes.length,
+          () => this.remember(normalized, bytes, this.segments.nextLocation(bytes), false),
+          async () => {
+            await this.segments.append(bytes)
+          },
+        )
       } catch (error) {
         if ((error as Error).message !== 'storageBlocked') this.failed = true
         throw error
@@ -392,7 +508,7 @@ class FileUsageStore implements UsageStore {
   }
   read = (id: string): Promise<Uint8Array> => {
     return this.run(async () => {
-      const entry = this.index.get(id)
+      const entry = this.entry(id)
       if (!entry) throw usageFailure('usageRecordMissing')
       const bytes = readUsageLocation(entry)
       if (usageDigest(bytes) !== entry.digest) throw usageFailure('projectionConflict')
@@ -406,8 +522,14 @@ class FileUsageStore implements UsageStore {
       if (!Number.isInteger(limit) || limit < 1 || limit > 64) throw usageFailure('usageLimitInvalid')
       const pairs: UsagePair[] = []
       let yieldedAt = performance.now()
-      for (const entry of this.index.values()) {
-        if ((await this.eligible(grant, entry.recordId)) && !this.accepted.has(key(grant, entry.recordId)))
+      let cursor: string | undefined
+      for (;;) {
+        const item = await this.metadata.next<string>('o|', cursor)
+        if (!item) break
+        cursor = item[0]
+        const entry = this.entry(item[1])
+        if (!entry) throw usageFailure('usageIndexCorrupt')
+        if ((await this.eligible(grant, entry.recordId)) && !this.prepared(grant, entry.recordId)?.acceptedAt)
           pairs.push({ recordId: entry.recordId, digest: entry.digest })
         if (pairs.length === limit) break
         if (performance.now() - yieldedAt >= 5) {
@@ -424,20 +546,22 @@ class FileUsageStore implements UsageStore {
       if (this.deliveryFailure) throw this.deliveryFailure
       if (!validPairs(pairs)) throw usageFailure('usagePairInvalid')
       for (const pair of pairs) {
-        if (this.index.get(pair.recordId)?.digest !== pair.digest) throw usageFailure('usagePairInvalid')
+        if (this.entry(pair.recordId)?.digest !== pair.digest) throw usageFailure('usagePairInvalid')
         if (!(await this.eligible(grant, pair.recordId))) throw usageFailure('observerNotEligible')
       }
       const at = (this.options.now?.() ?? new Date()).toISOString(),
         time = Date.parse(at)
       if (time < this.lastObservedAt - 5 * 60 * 1000) throw usageFailure('observerClockRegression')
-      const timestamps = pairs.map(
-        (pair) => this.prepared.get(key(grant, pair.recordId))?.firstPreparedAt ?? at,
-      )
+      const timestamps = pairs.map((pair) => this.prepared(grant, pair.recordId)?.firstPreparedAt ?? at)
       if (timestamps.some((first) => time - Date.parse(first) >= 90 * 86400000))
         throw usageFailure('replayWindowExpired')
       const row: JournalEntry = { version: 1, grant, pairs, at }
-      await this.preparation.append(row)
-      this.loadPrepared(row)
+      await this.indexed(
+        true,
+        32 * 1024,
+        () => this.loadPrepared(row),
+        () => this.preparation.append(row),
+      )
       // A failed owner checkpoint leaves durable bytes recoverable, but gives no request permission.
       await this.preparation.enroll()
       this.signal.throwIfAborted()
@@ -451,18 +575,31 @@ class FileUsageStore implements UsageStore {
       if (this.deliveryFailure) throw this.deliveryFailure
       if (!validPairs(pairs)) throw usageFailure('usagePairInvalid')
       for (const pair of pairs) {
-        if (this.index.get(pair.recordId)?.digest !== pair.digest) throw usageFailure('usagePairInvalid')
+        if (this.entry(pair.recordId)?.digest !== pair.digest) throw usageFailure('usagePairInvalid')
         if (!(await this.eligible(grant, pair.recordId))) throw usageFailure('observerNotEligible')
-        if (this.prepared.get(key(grant, pair.recordId))?.digest !== pair.digest)
+        if (this.prepared(grant, pair.recordId)?.digest !== pair.digest)
           throw usageFailure('usageNotPrepared')
       }
       await this.preparation.enroll()
       this.signal.throwIfAborted()
       const at = (this.options.now?.() ?? new Date()).toISOString()
       if (Date.parse(at) < this.lastObservedAt - 5 * 60 * 1000) throw usageFailure('observerClockRegression')
-      await this.acknowledgements.append(Buffer.from(`${JSON.stringify({ version: 1, grant, pairs, at })}\n`))
+      const bytes = Buffer.from(`${JSON.stringify({ version: 1, grant, pairs, at })}\n`)
+      await this.indexed(
+        true,
+        bytes.length,
+        async () => {
+          for (const pair of pairs)
+            await this.metadata.set(key(grant, pair.recordId), {
+              ...this.prepared(grant, pair.recordId),
+              acceptedAt: at,
+            })
+        },
+        async () => {
+          await this.acknowledgements.append(bytes)
+        },
+      )
       this.lastObservedAt = Math.max(this.lastObservedAt, Date.parse(at))
-      for (const pair of pairs) this.accepted.set(key(grant, pair.recordId), at)
     })
   }
   close = async (): Promise<void> => {

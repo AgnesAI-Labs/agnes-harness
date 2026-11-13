@@ -1,4 +1,4 @@
-import { appendFile, chmod, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, readdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { observerRecordBytes } from '@agnes/core-ledger/project/observer-usage'
 import type { ObserverUsageRecord } from '@agnes/protocol'
@@ -7,12 +7,29 @@ import type { UsageStoreOptions } from '../src/usage-store.js'
 import { cleanupUsageFixtures, fixture, grant, hash, record } from './usage-store-fixtures.js'
 
 const recoverySyncFault = vi.hoisted(() => ({ file: undefined as string | undefined }))
+const publicationFault = vi.hoisted(() => ({ enabled: false }))
+const listingFault = vi.hoisted(() => ({ directory: undefined as string | undefined }))
+vi.mock('@agnes/system-node', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@agnes/system-node')>()
+  return {
+    ...actual,
+    renameWriteThrough: async (...args: Parameters<typeof actual.renameWriteThrough>) => {
+      if (publicationFault.enabled && args[0].endsWith('metadata-v1-root.tmp'))
+        throw new Error('indexPublicationUnavailable')
+      await actual.renameWriteThrough(...args)
+    },
+  }
+})
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   return {
     ...actual,
+    readdirSync: (...args: Parameters<typeof actual.readdirSync>) => {
+      if (args[0] === listingFault.directory) throw new Error('unboundedDirectoryListing')
+      return actual.readdirSync(...args)
+    },
     fsyncSync: (fd: number) => {
-      if (recoverySyncFault.file) {
+      if (recoverySyncFault.file && actual.existsSync(recoverySyncFault.file)) {
         const target = actual.statSync(recoverySyncFault.file),
           opened = actual.fstatSync(fd)
         if (target.dev === opened.dev && target.ino === opened.ino)
@@ -24,6 +41,8 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 afterEach(async () => {
   recoverySyncFault.file = undefined
+  publicationFault.enabled = false
+  listingFault.directory = undefined
   await cleanupUsageFixtures()
 })
 
@@ -40,6 +59,53 @@ it('retains canonical LF bytes, deduplicates replay, and never authorizes an old
   await store.put(record(2))
   expect(await store.pending(grant, 64)).toEqual([pair])
   await expect(store.put({ ...value, elapsedMs: 2000 })).rejects.toThrow('projectionConflict')
+  await store.prepare(grant, [pair])
+  await store.close()
+  const metadata = (await readdir(f.options.directory)).filter((name) => /^metadata-v1-/.test(name))
+  expect(metadata.length).toBeGreaterThan(0)
+  const unknown = join(f.options.directory, 'metadata-v2-root')
+  await writeFile(unknown, 'unrecognized version\n', { mode: 0o600 })
+  // Neither a stale derived page nor an interrupted private replacement is delivery evidence.
+  for (const name of metadata) await writeFile(join(f.options.directory, name), 'corrupt derived index\n')
+  await writeFile(join(f.options.directory, 'metadata-v1-0000000001.page.tmp'), 'interrupted', {
+    mode: 0o600,
+  })
+  await truncate(join(f.options.directory, 'metadata-v1-0000000001.page.tmp'), 1024 * 1024 + 1)
+  f.advance(2)
+  // A full directory snapshot is unavailable; recovery must enumerate bounded entries instead.
+  listingFault.directory = f.options.directory
+  const repaired = await f.open()
+  expect(await repaired.read(pair.recordId)).toEqual(sentBytes)
+  expect(await repaired.put(value)).toEqual(pair)
+  expect(await repaired.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+  expect(await repaired.pending(grant, 64)).toEqual([pair])
+  await expect(repaired.put({ ...value, elapsedMs: 2000 })).rejects.toThrow('projectionConflict')
+  expect(await readFile(unknown, 'utf8')).toBe('unrecognized version\n')
+  let current = repaired
+  for (const recompute of [false, true]) {
+    let corrupted = false
+    for (const name of (await readdir(f.options.directory)).filter((name) =>
+      /^metadata-v1-\d{10}\.page$/.test(name),
+    )) {
+      const path = join(f.options.directory, name),
+        page = JSON.parse(await readFile(path, 'utf8'))
+      const prepared = page.rows.find(([key]: [string]) => key.startsWith(`p|${pair.recordId}|`))
+      if (!prepared) continue
+      prepared[1].firstPreparedAt = '2026-11-03T00:00:00.000Z'
+      if (recompute) {
+        const { digest: _oldDigest, ...payload } = page
+        page.digest = hash(Buffer.from(JSON.stringify(payload)))
+      }
+      await writeFile(path, `${JSON.stringify(page)}\n`)
+      corrupted = true
+      await expect(current.prepare(grant, [pair])).rejects.toThrow('usageIndexCorrupt')
+      break
+    }
+    expect(corrupted).toBe(true)
+    await current.close()
+    current = await f.open()
+    expect(await current.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+  }
 })
 
 it('recovers synced source bytes before any cursor, repairs only final partial lines, and rejects complete corruption', async () => {
@@ -230,10 +296,26 @@ it('retains a source pin on quota refusal while existing records can still prepa
   const a = await store.put(record())
   await store.close()
   const filler = join(f.options.directory, 'in-progress.tmp')
+  const names = (await readdir(f.options.directory)).filter((name) => name.startsWith('records-'))
+  const images = await Promise.all(names.map((name) => readFile(join(f.options.directory, name))))
+  const used = (
+    await Promise.all(
+      (
+        await readdir(f.options.directory)
+      ).map(async (name) => (await readFile(join(f.options.directory, name))).length),
+    )
+  ).reduce((sum, bytes) => sum + bytes, 0)
   await writeFile(filler, '', { mode: 0o600 })
-  await truncate(filler, 15 * 1024 * 1024)
+  // There is room for the canonical append alone, but not its private index replacement.
+  await truncate(filler, 15 * 1024 * 1024 - used - observerRecordBytes(record(3)).length - 128)
   const full = await f.open({ quotaBytes: 16 * 1024 * 1024 })
   await expect(full.put(record(3))).rejects.toThrow('storageBlocked')
+  expect(await Promise.all(names.map((name) => readFile(join(f.options.directory, name))))).toEqual(images)
+  expect(
+    (await readdir(f.options.directory)).filter(
+      (name) => name.startsWith('metadata-v1-') && name.endsWith('.tmp'),
+    ),
+  ).toEqual([])
   expect(await full.read(a.recordId)).toEqual(observerRecordBytes(record()))
   expect(await full.pending(grant, 64)).toEqual([a])
   await full.prepare(grant, [a])
@@ -418,7 +500,73 @@ it('retains exact bytes and source evidence when filesystem writes are refused',
   await recovered.close()
   await chmod(file, 0o644)
   await expect(f.open()).rejects.toThrow('usageFileUnsafe')
+  await chmod(file, 0o600)
+  const unsafe = join(f.options.directory, 'metadata-v1-9999999999.page')
+  const image = await readFile(file)
+  await symlink(file, unsafe)
+  await expect(f.open()).rejects.toThrow()
+  expect(await readFile(file)).toEqual(image)
+  await rm(unsafe)
+  await writeFile(unsafe, '{}\n', { mode: 0o644 })
+  await expect(f.open()).rejects.toThrow('usageFileUnsafe')
+  expect(await readFile(unsafe, 'utf8')).toBe('{}\n')
 })
+
+it('drains failed private index publication without appending canonical bytes or granting preparation', async () => {
+  const f = await fixture(),
+    store = await f.open(),
+    pair = await store.put(record())
+  const canonical = join(
+    f.options.directory,
+    (await readdir(f.options.directory)).find((name) => name.startsWith('records-')) ?? '',
+  )
+  const image = await readFile(canonical)
+  f.advance(2)
+  recoverySyncFault.file = join(f.options.directory, 'metadata-v1-root.tmp')
+  await expect(store.prepare(grant, [pair])).rejects.toThrow('recoverySyncUnavailable')
+  recoverySyncFault.file = undefined
+  expect(await store.read(pair.recordId)).toEqual(observerRecordBytes(record()))
+  await expect(store.accept(grant, [pair])).rejects.toThrow('usageNotPrepared')
+  f.advance(-2)
+  expect(await store.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+  recoverySyncFault.file = join(f.options.directory, 'metadata-v1-root.tmp')
+  await expect(store.put(record(3))).rejects.toThrow('recoverySyncUnavailable')
+  recoverySyncFault.file = undefined
+  expect(await readFile(canonical)).toEqual(image)
+  await expect(store.read(record(3).recordId)).rejects.toThrow('usageRecordMissing')
+  await store.close()
+  expect((await readdir(f.options.directory)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+  f.advance(2)
+  const recovered = await f.open()
+  expect(await recovered.pending(grant, 64)).toEqual([pair])
+  expect(await recovered.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+})
+
+it.each(['preparation', 'acceptance'] as const)(
+  'quarantines a failed derived publication after %s sync and recovers the original retry time',
+  async (boundary) => {
+    const f = await fixture(),
+      store = await f.open(),
+      pair = await store.put(record())
+    if (boundary === 'acceptance') await store.prepare(grant, [pair])
+    publicationFault.enabled = true
+    await expect(
+      boundary === 'preparation' ? store.prepare(grant, [pair]) : store.accept(grant, [pair]),
+    ).rejects.toThrow('indexPublicationUnavailable')
+    publicationFault.enabled = false
+    expect(await store.read(pair.recordId)).toEqual(observerRecordBytes(record()))
+    await expect(store.prepare(grant, [pair])).rejects.toThrow('replayWindowUnknown')
+    await expect(store.accept(grant, [pair])).rejects.toThrow('replayWindowUnknown')
+    await expect(store.pending(grant, 64)).rejects.toThrow('replayWindowUnknown')
+    const local = await store.put(record(3))
+    expect(await store.read(local.recordId)).toEqual(observerRecordBytes(record(3)))
+    await store.close()
+    f.advance(2)
+    const recovered = await f.open()
+    expect(await recovered.pending(grant, 64)).toEqual(boundary === 'acceptance' ? [local] : [pair, local])
+    expect(await recovered.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+  },
+)
 
 it('cancels cooperating owner work before close releases its writer and publishes no late record', async () => {
   const f = await fixture()

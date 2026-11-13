@@ -6,8 +6,8 @@ import {
   fsyncSync,
   ftruncateSync,
   lstatSync,
+  opendirSync,
   openSync,
-  readdirSync,
   readSync,
   unlinkSync,
   writeSync,
@@ -34,6 +34,25 @@ export const USAGE_SEGMENT_BYTES = 1024 * 1024
 export const usageDigest = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
 export const usageFailure = (code: string): Error => Object.assign(new Error(code), { code })
 export const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
+
+/** Directory enumeration must not materialize the growing collection of derived page names. */
+export async function* usageNames(directory: string, signal?: AbortSignal): AsyncGenerator<string> {
+  const entries = opendirSync(directory)
+  let yieldedAt = performance.now()
+  try {
+    for (let entry = entries.readSync(); entry; entry = entries.readSync()) {
+      signal?.throwIfAborted()
+      yield entry.name
+      if (performance.now() - yieldedAt >= 5) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        signal?.throwIfAborted()
+        yieldedAt = performance.now()
+      }
+    }
+  } finally {
+    entries.closeSync()
+  }
+}
 
 /** Trusted assembly supplies a physical absolute directory beneath its admitted private home. */
 export async function usageDirectory(path: string): Promise<void> {
@@ -197,14 +216,13 @@ export class UsageSegments {
   async recover(consume: (bytes: Buffer, location: UsageLocation) => Promise<void>): Promise<void> {
     this.signal?.throwIfAborted()
     const expression = new RegExp(`^${this.prefix}-v1-[0-9]{10}\\.jsonl$`)
-    const names = readdirSync(this.directory)
-    if (
-      names.some(
-        (name) => name.startsWith(`${this.prefix}-`) && name.endsWith('.jsonl') && !expression.test(name),
-      )
-    )
-      throw usageFailure('usageFormatUnsupported')
-    this.files = names.filter((name) => expression.test(name)).sort()
+    const names: string[] = []
+    for await (const name of usageNames(this.directory, this.signal)) {
+      if (name.startsWith(`${this.prefix}-`) && name.endsWith('.jsonl') && !expression.test(name))
+        throw usageFailure('usageFormatUnsupported')
+      if (expression.test(name)) names.push(name)
+    }
+    this.files = names.sort()
     for (const [i, name] of this.files.entries()) {
       this.signal?.throwIfAborted()
       const file = join(this.directory, name)
@@ -273,6 +291,19 @@ export class UsageSegments {
     this.signal?.throwIfAborted()
     return location
   }
+
+  /** Predict the next immutable append location while the owning store holds its serial queue. */
+  nextLocation(bytes: Uint8Array): UsageLocation {
+    const last = this.files.at(-1)
+    if (last && this.size + bytes.length <= USAGE_SEGMENT_BYTES)
+      return { file: join(this.directory, last), offset: this.size, length: bytes.length }
+    const number = last ? Number(last.slice(-16, -6)) + 1 : 1
+    return {
+      file: join(this.directory, `${this.prefix}-v1-${String(number).padStart(10, '0')}.jsonl`),
+      offset: 0,
+      length: bytes.length,
+    }
+  }
 }
 
 export function readUsageLocation(location: UsageLocation): Uint8Array {
@@ -292,10 +323,17 @@ export function readUsageLocation(location: UsageLocation): Uint8Array {
 }
 
 export async function removeUsageFile(path: string): Promise<void> {
-  const fd = privateDescriptor(path)
-  closeSync(fd)
-  unlinkSync(path)
-  await syncDirectory(dirname(path))
+  await removeUsageFiles([path])
+}
+
+/** One directory barrier for a bounded group of already-private disposable files. */
+export async function removeUsageFiles(paths: readonly string[], durable = true): Promise<void> {
+  for (const path of paths) {
+    const fd = privateDescriptor(path)
+    closeSync(fd)
+    unlinkSync(path)
+  }
+  if (durable && paths[0]) await syncDirectory(dirname(paths[0]))
 }
 
 export type UsagePreparationCheckpoint = Readonly<{
@@ -323,7 +361,7 @@ export class UsagePreparationJournal {
     private signal: AbortSignal,
   ) {}
 
-  async recover(consume: (value: unknown) => void): Promise<void> {
+  async recover(consume: (value: unknown) => Promise<void>): Promise<void> {
     const expected = await this.witness.read(this.signal)
     this.signal.throwIfAborted()
     if (expected === undefined || !this.witness.namespace || this.witness.namespace.length > 256)
@@ -356,7 +394,7 @@ export class UsagePreparationJournal {
         )
           throw usageFailure('replayWindowUnknown')
         this.journalId = header.journalId
-      } else consume(row.payload)
+      } else await consume(row.payload)
       if (expected?.sequence === this.sequence)
         matched =
           expected.namespace === this.witness.namespace &&
