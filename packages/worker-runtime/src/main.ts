@@ -14,6 +14,7 @@ import {
 import { decodeArtifactMediaResponse } from './artifact-media-response.js'
 import { bestEffort } from './best-effort.js'
 import { reportWorkerBootFailure } from './boot-failure.js'
+import { createWorkerObserverRuntime } from './observer-runtime.js'
 import { requestPluginManage } from './plugin-manage.js'
 import { profileWakeProducer } from './profile-wake-producer.js'
 import { generationExtensionRestorer } from './runtime-generation-restore.js'
@@ -287,12 +288,14 @@ export async function runWorker(
     reloadedMarks: 0,
   }
   let host: WorkerHostLike | undefined
+  const { observerBackend, observer } = createWorkerObserverRuntime(sharedChannel, () => host, deps.observer)
   let hostedSessions: HostedSessions | undefined
   let resourcesClosed = false
   let idleResourcePreparation = Promise.resolve()
   const closeResources = async (): Promise<void> => {
     if (resourcesClosed) return
     resourcesClosed = true
+    observerBackend.close()
 
     await idleResourcePreparation
     await hostedSessions?.closeAll().catch(bestEffort(deps.log ?? sessionLog, 'hosted-sessions-close'))
@@ -398,7 +401,7 @@ export async function runWorker(
     ? Promise.resolve(undefined)
     : deps.buildHost
       ? deps.buildHost(profile, prompter, {
-          ...(deps.observer ? { observer: deps.observer } : {}),
+          observer,
           decisionsChanged: (detail) => send({ kind: 'decisionsChanged', detail }),
           restoreGenerationExtension: generationExtensionRestorer(workerResourcesInput, sharedMcpOpener),
           boundWakes,
@@ -433,7 +436,7 @@ export async function runWorker(
                 }
               : createLoader({ cacheDir: profile.cacheDir, hostRoot, agnesVersion: '0.0.0' }))
           return createHost(profile, {
-            ...(deps.observer ? { observer: deps.observer } : {}),
+            observer,
             decisionsChanged: (detail) => send({ kind: 'decisionsChanged', detail }),
             restoreGenerationExtension: generationExtensionRestorer(workerResourcesInput, sharedMcpOpener),
             dataDir: profile.dataDir,
@@ -653,6 +656,11 @@ export async function runWorker(
       await shutdown(0)
       return
     }
+    if (frame.kind === 'command' && frame.method === 'observer.cancel') {
+      observerBackend.cancel(frame.params.runId)
+      send({ kind: 'reply', requestId: frame.requestId, result: {} })
+      return
+    }
     if (frame.kind === 'session.open.cancel') {
       hostedSessions?.cancelOpen(frame.requestId, frame.sessionKey)
       return
@@ -679,6 +687,7 @@ export async function runWorker(
         }
         const resources = resourceSlot.generation
         const command = frame as WorkerCommandFrame
+        if (command.method === 'observer.backend') return observerBackend.call(command.params)
         if (command.method === 'resource.stale') {
           resourceSlot.skillControlRevision = (
             (command.params ?? {}) as { skillControlRevision?: string }

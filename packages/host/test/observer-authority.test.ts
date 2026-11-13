@@ -676,7 +676,11 @@ it('reopens a pre-feature session and injects the outside witness root into its 
   const first = await createTestHost({ dataDir: root, packages, disableSessionTitle: true })
   cleanups.push(() => first.host.close())
   await first.host.createSession({ key: 'pre-feature', cwd: root, skipBackgroundWriters: true })
-  expect(bound.get('pre-feature')).not.toContain(privateRoot)
+  expect(bound.get('pre-feature')).toBeUndefined()
+  const originalPrivacy = (await first.host.observerBackend!('pre-feature', 'privacy', {}, signal)) as {
+    privateRoots: string[]
+  }
+  expect(originalPrivacy.privateRoots).not.toContain(privateRoot)
   await first.host.close()
   let stream: string | undefined
   const next = await createTestHost({
@@ -685,6 +689,7 @@ it('reopens a pre-feature session and injects the outside witness root into its 
     disableSessionTitle: true,
     observer: {
       privateRoot,
+      authorizeExport: async () => {},
       authorize: async () => ({ actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }),
       rules: () => rules,
       integrityAt: async () => 'a'.repeat(64),
@@ -706,7 +711,18 @@ it('reopens a pre-feature session and injects the outside witness root into its 
     skipBackgroundWriters: true,
   })
   expect(session.key).toBe('pre-feature')
-  expect(bound.get('pre-feature')).toContain(privateRoot)
+  const privacy = (await next.host.observerBackend!('pre-feature', 'privacy', {}, signal)) as {
+    privateRoots: string[]
+  }
+  expect(privacy.privateRoots).toContain(privateRoot)
+  const page = (await next.host.observerBackend!(
+    'pre-feature',
+    'scan',
+    { fromSeq: 1, toSeq: session.lastSeq, limit: 64, maxBytes: 1024 * 1024, maxEventBytes: 4 * 1024 * 1024 },
+    signal,
+  )) as { events: import('@agnes/protocol').EventEnvelope[] }
+  await next.host.observerBackend!('pre-feature', 'deliver', { events: page.events, privacy }, signal)
+  expect(bound.get('pre-feature')).toEqual([])
   const command = next.host.observerCommand
   if (!command) throw new Error('missing assembled command')
   await expect(

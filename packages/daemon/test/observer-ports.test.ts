@@ -5,7 +5,22 @@ it('rechecks owner before every narrow command and refuses caller authority fiel
   let owner = false
   const committed: string[] = []
   const fences: string[] = []
+  let hold = false,
+    release!: () => void,
+    entered!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    entered = resolve
+  })
   const port = observerPorts({
+    withSourceBudget: async (_id, signal, operation) => {
+      if (hold) {
+        entered()
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+      }
+      return operation(signal)
+    },
     fenceRequests: (id) => {
       fences.push(id)
     },
@@ -42,4 +57,11 @@ it('rechecks owner before every narrow command and refuses caller authority fiel
   await port.revoke('s', 'usage', 'synthetic', signal)
   expect(fences).toEqual(['s'])
   expect(committed).toEqual(['installRules', 'revoke'])
+  hold = true
+  const revoking = port.revoke('s', 'usage', 'synthetic', signal)
+  await waiting
+  expect(fences).toEqual(['s', 's'])
+  expect(committed).toEqual(['installRules', 'revoke'])
+  release()
+  await revoking
 })

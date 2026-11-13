@@ -90,6 +90,7 @@ export type HostOptions = Omit<AssembleDeps, 'audit' | 'loader'> & {
 }
 
 export interface Host {
+  observerBackend?: import('@agnes/observability/contract').ObserverBackendCommand
   observerCommand?: import('../services/observer-assembly.js').ObserverHostCommand
 
   systemPromptPreview(
@@ -338,6 +339,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
     audit,
   })
   const host: Host = {
+    observerBackend: (id, operation, input, signal) => a.observerBackend(id, operation, input, signal),
     observerCommand: (id, operation, input, context) => a.observerCommand(id, operation, input, context),
     activationBarrier: a.activationBarrier,
     approvalGrants: a.approvalGrants,

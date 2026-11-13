@@ -35,6 +35,7 @@ import type { Args } from './config.js'
 import { publishDaemonDiscovery, removeDaemonDiscovery } from './discovery.js'
 import { installSignals } from './lifecycle.js'
 import { acquireDaemonMutationLock } from './mutation-lock.js'
+import { observerLifecycle } from './observer-lifecycle.js'
 import { acquireOwnerLock } from './owner-lock.js'
 import { createProfileInspection } from './profile-inspection.js'
 import { openDaemonLogs } from './runtime-log.js'
@@ -137,6 +138,7 @@ export async function startSupervisor(
     // Nothing after this point shares boot observations; listeners never inherit the boundary.
     await o.bootVerification?.end()
     const { ready: sessions } = await lifetime.assemble((owner) => openSessionServices(ready, owner))
+    workers.observer.start()
     const { ready: clients } = await lifetime.assemble((owner) =>
       openClientServices({ ...ready, ...sessions }, owner),
     )
@@ -201,10 +203,12 @@ export async function startProductionSupervisor(
       lifetime.own({ dispose: () => guard.release() })
     }
     const observability = acquireObservability(o.config.home ?? o.config.dataDir)
-    observability.lifecycle('daemon', 'start')
+    const lifecycle = observerLifecycle(observability)
+    lifecycle.notify('daemon', 'start')
     lifetime.own({
       dispose: async () => {
-        observability.lifecycle('daemon', 'stop')
+        lifecycle.notify('daemon', 'stop')
+        await lifecycle.close()
         await observability.dispose()
       },
     })

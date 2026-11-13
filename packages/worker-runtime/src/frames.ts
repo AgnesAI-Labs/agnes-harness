@@ -70,6 +70,8 @@ export type SessionMethod =
 
 /** Process-wide methods available before runtime-target delivery exists. */
 export type WorkerMethod =
+  | 'observer.backend'
+  | 'observer.cancel'
   | 'ping'
   | 'pluginGenerations.status'
   | 'pluginGenerations.publicationStatus'
@@ -226,6 +228,7 @@ export type RequestFrame = {
   sessionKey: string
   requestId: string
   method:
+    | 'observer'
     | 'scheduling'
     | 'bound-wake'
     | 'permission'

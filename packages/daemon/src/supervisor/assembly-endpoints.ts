@@ -257,6 +257,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
 
   const observerWriter = (context: CallContext) =>
     observerPorts({
+      withSourceBudget: state.observer.withSourceBudget,
       ...(o.observerFenceRequests ? { fenceRequests: o.observerFenceRequests } : {}),
       authorize: async (id, signal) => {
         signal.throwIfAborted()

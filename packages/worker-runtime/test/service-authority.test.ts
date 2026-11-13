@@ -175,6 +175,31 @@ it('routes supervisor commands through the assembled Host and Worker to the real
   })
   expect(await session.scan({ type: 'x/observer/identity', limit: 1 })).toHaveLength(1)
   expect(await session.scan({ type: 'x/observer/grant', limit: 1 })).toEqual([])
+  const { workerObserverBackend } = await import('../src/observer-runtime.js')
+  const backend = workerObserverBackend(() => host)
+  const read = (operation: string, input: unknown = {}) =>
+    backend.call({ runId: `read:${operation}`, id: 's', operation, input })
+  const discovered = (await backend.call({
+    runId: 'discovery',
+    operation: 'list',
+    input: { limit: 64 },
+  })) as { items: { sessionId: string }[] }
+  expect(discovered.items.map((row) => row.sessionId)).toContain('s')
+  const privacy = (await read('privacy')) as { privateRoots: string[]; memory: boolean }
+  expect(privacy.privateRoots).toContain(join(root, 'witness'))
+  expect(privacy.memory).toBe(true)
+  const lease = (await read('snapshot.open', { toSeq: session.lastSeq })) as { leaseId: string }
+  const digest = await read('snapshot.integrity', { leaseId: lease.leaseId, seq: session.lastSeq })
+  expect(digest).toMatch(/^[a-f0-9]{64}$/)
+  const page = (await read('snapshot.scan', {
+    leaseId: lease.leaseId,
+    query: { fromSeq: 1, limit: 64, maxBytes: 1024 * 1024, maxEventBytes: 4 * 1024 * 1024 },
+  })) as { events: { type: string }[] }
+  expect(page.events.some((row) => row.type === 'x/observer/identity')).toBe(true)
+  await read('snapshot.close', { leaseId: lease.leaseId })
+  await expect(read('deliver', { events: page.events, privacy })).rejects.toThrow('observerGrantInactive')
+  backend.close()
+
   await expect(
     command('activate', { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 0 }),
   ).rejects.toThrow('observerPolicyDisabled')

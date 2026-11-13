@@ -1,0 +1,141 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Duplex } from 'node:stream'
+import type { Host } from '@agnes/host'
+import { createTestHost } from '@agnes/host/testkit'
+import { expect, it } from 'vitest'
+import { encodeFrame, JsonlDecoder } from '../src/framing.js'
+import { runWorker } from '../src/main.js'
+
+it('installs the real executable backend lane, reads cold facts without a run, and cancels pending source work over IPC', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'observer-runtime-'))
+  let host: Host | undefined,
+    calls = 0,
+    hold = false,
+    entered!: () => void
+  const started = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const file = join(root, 'profile.json')
+  await writeFile(
+    file,
+    JSON.stringify({
+      name: 'local-dev',
+      dataDir: root,
+      cacheDir: root,
+      packages: [],
+      adapters: { secrets: { kind: 'env' } },
+      hash: `sha256-${'0'.repeat(64)}`,
+    }),
+  )
+  const pending = new Map<string, (value: { result?: unknown; error?: unknown }) => void>(),
+    decoder = new JsonlDecoder()
+  const link = new Duplex({
+    read() {},
+    write(chunk, _encoding, done) {
+      for (const value of decoder.feed(chunk as Buffer)) {
+        const frame = value as {
+          kind: string
+          requestId: string
+          sessionKey?: string
+          params?: { operation: string }
+          result?: unknown
+          error?: unknown
+        }
+        if (frame.kind === 'reply') {
+          pending.get(frame.requestId)?.(frame)
+          pending.delete(frame.requestId)
+        }
+        if (frame.kind === 'request') {
+          const result = frame.params?.operation === 'workspace' ? root : {}
+          queueMicrotask(() =>
+            link.push(
+              encodeFrame({
+                kind: 'reply',
+                requestId: frame.requestId,
+                sessionKey: frame.sessionKey,
+                result,
+              }),
+            ),
+          )
+        }
+      }
+      done()
+    },
+  })
+  let ordinal = 0
+  const command = (method: string, params: object) =>
+    new Promise<{ result?: unknown; error?: unknown }>((resolve) => {
+      const requestId = String(++ordinal)
+      pending.set(requestId, resolve)
+      link.push(encodeFrame({ kind: 'command', requestId, method, params }))
+    })
+  try {
+    await runWorker(
+      {
+        AGNES_WORKER_TOKEN: 'synthetic',
+        AGNES_SUPERVISOR_SOCKET: '/synthetic/socket',
+        AGNES_WORKER_KEY: '@shared',
+        AGNES_WORKER_GENERATION: '1',
+        AGNES_PROFILE_FILE: file,
+        AGH_HOME: root,
+      },
+      { connect: async () => link, gate: null },
+      {
+        buildHost: async (_profile, _prompter, resources) => {
+          expect(resources.observer).toBeDefined()
+          const built = await createTestHost({
+            dataDir: join(root, 'data'),
+            workspaceRoot: root,
+            disableSessionTitle: true,
+            observer: { ...resources.observer!, privateRoot: join(root, 'outside-witness') },
+          })
+          host = built.host
+          const session = await host.createSession({ key: 's', cwd: root, skipBackgroundWriters: true })
+          const originalRun = session.run.bind(session)
+          session.run = (...args) => {
+            calls++
+            return originalRun(...args)
+          }
+          const source = host.observerBackend!
+          host.observerBackend = async (id, operation, input, signal) => {
+            if (hold && operation === 'privacy') {
+              entered()
+              await new Promise<void>((_resolve, reject) =>
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+              )
+            }
+            return source(id, operation, input, signal)
+          }
+          return host
+        },
+      },
+    )
+    const list = await command('observer.backend', { runId: 'list', operation: 'list', input: { limit: 64 } })
+    expect(list.error).toBeUndefined()
+    expect(list.result).toMatchObject({ items: [{ sessionId: 's' }] })
+    const privacy = await command('observer.backend', {
+      runId: 'privacy',
+      id: 's',
+      operation: 'privacy',
+      input: {},
+    })
+    expect(privacy.error).toBeUndefined()
+    expect(privacy.result).toMatchObject({
+      memory: true,
+      privateRoots: expect.arrayContaining([join(root, 'outside-witness')]),
+    })
+    hold = true
+    const reading = command('observer.backend', { runId: 'held', id: 's', operation: 'privacy', input: {} })
+    await started
+    expect((await command('observer.cancel', { runId: 'held' })).error).toBeUndefined()
+    expect((await reading).error).toBeDefined()
+    expect(calls).toBe(0)
+  } finally {
+    link.removeAllListeners()
+    link.destroy()
+    await host?.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})

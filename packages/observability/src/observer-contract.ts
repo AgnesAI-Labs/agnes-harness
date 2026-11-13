@@ -8,7 +8,24 @@ export type ActivateObserverInput = {
 }
 
 /** Reads committed, integrity-verified source facts; implementations enforce limits before decoding. */
+/**
+ * One immutable cut, serial operations, at most 64 rows and 1 MiB per page (one row may use 4 MiB).
+ * The read cursor starts on the first scan; later scans use the previous nextSeq. Integrity may
+ * advance independently without moving that cursor; only its current verified cut is queryable.
+ * close/abort cancels and drains the lease. Future calls refuse. Returned digests remain exact-cut
+ * provenance, never evidence about a later transaction or mutable source. Owners close before
+ * visiting another session; cancellation releases the read transaction and its WAL retention.
+ */
+export interface ObserverReadSnapshot {
+  scan(
+    query: { fromSeq: number; limit: number; maxBytes: number; maxEventBytes: number },
+    signal: AbortSignal,
+  ): Promise<{ events: readonly Readonly<EventEnvelope>[]; nextSeq: number; sourceBytes: number }>
+  integrityAt(seq: number, signal: AbortSignal): Promise<string>
+  close(): Promise<void>
+}
 export interface ObserverReadPort {
+  snapshot?(sessionId: string, toSeq: number, signal: AbortSignal): Promise<ObserverReadSnapshot>
   list(
     cursor: string | undefined,
     limit: number,
@@ -83,3 +100,24 @@ export interface ObserverContinuityPort {
     signal: AbortSignal,
   ): Promise<void>
 }
+
+/** Authenticated internal backend lane; client JSON cannot select a backend or exporter. */
+export type ObserverBackendOperation =
+  | 'list'
+  | 'scan'
+  | 'integrityAt'
+  | 'privacy'
+  | 'ancestry'
+  | 'privacyParents'
+  | 'deliver'
+  | 'head'
+  | 'snapshot.open'
+  | 'snapshot.scan'
+  | 'snapshot.integrity'
+  | 'snapshot.close'
+export type ObserverBackendCommand = (
+  id: string | undefined,
+  operation: ObserverBackendOperation,
+  input: unknown,
+  signal: AbortSignal,
+) => Promise<unknown>

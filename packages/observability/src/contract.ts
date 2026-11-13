@@ -3,9 +3,12 @@ import type { EventEnvelope } from '@agnes/protocol'
 
 export type {
   ActivateObserverInput,
+  ObserverBackendCommand,
+  ObserverBackendOperation,
   ObserverChannel,
   ObserverContinuityPort,
   ObserverReadPort,
+  ObserverReadSnapshot,
   ObserverRetentionPort,
   ObserverWriterPort,
 } from './observer-contract.js'

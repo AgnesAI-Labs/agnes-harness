@@ -127,7 +127,7 @@ export class RemoteSession {
   }
 
   async observerCommand(
-    operation: keyof import('@agnes/observability/observer').ObserverWriterPort,
+    operation: keyof import('@agnes/observability/observer').ObserverWriterPort | 'admitRequest',
     input: unknown,
     credential: unknown,
     signal: AbortSignal,

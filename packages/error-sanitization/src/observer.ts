@@ -1,0 +1,106 @@
+import { isAbsolute, relative, resolve } from 'node:path'
+import { looksLikeSecret } from './index.js'
+
+const sensitive = /secret|password|authorization|credential|api.?key|cookie|token/i
+const normalize = (value: string) => {
+  const path = value.replaceAll('\\', '/')
+  return /^[a-z]:\//i.test(path) || path.startsWith('//') ? path.toLowerCase() : path
+}
+export function observerPrivateText(context: { workspace?: string; privateRoots: readonly string[] }) {
+  const roots = context.privateRoots.filter(Boolean).map((root) => normalize(root).replace(/\/+$/, '') || '/')
+  const references = context.workspace
+    ? roots.map((root) => normalize(relative(context.workspace!, root))).filter(Boolean)
+    : []
+  return (text: string): boolean => {
+    const normalized = normalize(text)
+    return (
+      roots.some((root) => normalized.includes(root)) ||
+      references.some((root) => normalized.includes(root)) ||
+      Boolean(
+        context.workspace &&
+          !isAbsolute(text) &&
+          roots.some((root) => {
+            const path = normalize(resolve(context.workspace!, text))
+            return path === root || path.startsWith(root === '/' ? '/' : `${root}/`)
+          }),
+      )
+    )
+  }
+}
+export function observerSecretText(secrets: readonly string[] = []) {
+  const known = secrets
+    .filter(Boolean)
+    .flatMap((value) => [value, value.replace(/^(?:Bearer|Basic)\s+/i, '')])
+    .filter(Boolean)
+  return (text: string) =>
+    looksLikeSecret(text) ||
+    known.some((secret) => text.includes(secret)) ||
+    /\bBearer\s+\S+|\b(?:password|secret|api[_-]?key|token)\s*[:=]\s*\S+/i.test(text)
+}
+export function observerEnvironmentSecrets(env: Readonly<Record<string, string | undefined>>): string[] {
+  return Object.entries(env).flatMap(([name, value]) => (sensitive.test(name) && value ? [value] : []))
+}
+/** Full-event bounds. Preview consumers apply their own smaller whole-value limits afterward. */
+export function scrubObserverValue(
+  value: unknown,
+  privateText: (text: string) => boolean,
+  secrets: readonly string[] = [],
+): { value: unknown; private: boolean } {
+  let nodes = 0,
+    privateFound = false
+  const secret = observerSecretText(secrets)
+  const visit = (item: unknown, depth: number): unknown => {
+    if (++nodes > 65536 || depth > 64) throw new Error('eventTooLarge')
+    if (typeof item === 'string') {
+      if (privateText(item)) {
+        privateFound = true
+        return '<omitted>'
+      }
+      return secret(item) ? '<redacted>' : item
+    }
+    if (!item || typeof item !== 'object') return item
+    if (Array.isArray(item)) return item.map((child) => visit(child, depth + 1))
+    const result: Record<string, unknown> = Object.create(null)
+    for (const [key, child] of Object.entries(item)) {
+      const safe = visit(child, depth + 1)
+      if (privateText(key)) {
+        privateFound = true
+        continue
+      }
+      if (secret(key)) continue
+      result[key] = sensitive.test(key) && !['tokens', 'tokenObservation'].includes(key) ? '<redacted>' : safe
+    }
+    return result
+  }
+  const result = visit(value, 0)
+  if (Buffer.byteLength(JSON.stringify(result) ?? 'null') > 4 * 1024 * 1024) throw new Error('eventTooLarge')
+  return { value: result, private: privateFound }
+}
+
+/** Consumers supply their existing event classifiers; all mandatory content decisions stay shared. */
+export function mandatoryObserverEvent<T>(
+  event: T,
+  privacy: { workspace?: string; privateRoots: readonly string[]; memory: boolean },
+  tainted: boolean,
+  semantics: { private(event: T): boolean; structural(event: T): T },
+  secrets: readonly string[] = observerEnvironmentSecrets(process.env),
+): { event: T; tainted: boolean } | undefined {
+  if (
+    !privacy ||
+    typeof privacy.memory !== 'boolean' ||
+    !Array.isArray(privacy.privateRoots) ||
+    !privacy.privateRoots.length ||
+    privacy.privateRoots.some((root) => typeof root !== 'string' || !root)
+  )
+    throw Error('observerPrivacyUnavailable')
+  if (semantics.private(event)) return undefined
+  const privateText = observerPrivateText(privacy)
+  const scrubbed = scrubObserverValue(event, privateText, secrets)
+  const structural = privacy.memory || tainted || scrubbed.private
+  return {
+    event: (structural
+      ? scrubObserverValue(semantics.structural(event), privateText, secrets).value
+      : scrubbed.value) as T,
+    tainted: tainted || scrubbed.private,
+  }
+}

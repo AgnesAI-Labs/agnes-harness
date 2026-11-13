@@ -13,6 +13,11 @@ export function sessionHostRoutes(
   const computerUse = current().computerUse
   return {
     kernel: current().kernel,
+    observerBackend: (id, operation, input, signal) => {
+      const backend = (id ? owner(id, true) : current()).observerBackend
+      if (!backend) throw Error('observerSourceUnsupported')
+      return backend(id, operation, input, signal)
+    },
     observerCommand: (id, operation, input, context) => {
       const command = owner(id).observerCommand
       if (!command) throw new Error('observerPolicyUnavailable')

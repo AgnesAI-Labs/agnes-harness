@@ -26,6 +26,44 @@ export function observerWithLifetime(
   const run = <T>(signal: AbortSignal, operation: (signal: AbortSignal) => Promise<T>): Promise<T> =>
     Promise.resolve().then(() => lifetime.run(operation, parent ? AbortSignal.any([signal, parent]) : signal))
   return {
+    ...(port.snapshot
+      ? {
+          snapshot: async (key: string, cut: number, signal: AbortSignal) => {
+            let close!: () => Promise<void>
+            const snapshot = await run(signal, async (joined) => {
+              const value = await port.snapshot!(key, cut, joined)
+              const cancel = () => {
+                void close().catch(() => undefined)
+              }
+              close = lifetime.own(async () => {
+                try {
+                  await value.close()
+                } finally {
+                  joined.removeEventListener('abort', cancel)
+                }
+              })
+              // Close begins on cancellation, before the owner's active-call drain. Some providers
+              // release an active scan from close(), so waiting for calls first would deadlock.
+              joined.addEventListener('abort', cancel, { once: true })
+              if (joined.aborted) cancel()
+              return value
+            })
+            return {
+              scan: (query: Parameters<typeof snapshot.scan>[0], signal: AbortSignal) =>
+                run(signal, (joined) => snapshot.scan(query, joined)),
+              integrityAt: (seq: number, signal: AbortSignal) =>
+                run(signal, (joined) => snapshot.integrityAt(seq, joined)),
+              close: () => close(),
+            }
+          },
+        }
+      : {}),
+    ...(port.privacyParents
+      ? {
+          privacyParents: (key: string, signal: AbortSignal) =>
+            run(signal, (joined) => port.privacyParents!(key, joined)),
+        }
+      : {}),
     list: (cursor, limit, signal) => run(signal, (joined) => port.list(cursor, limit, joined)),
     scanBounded: (key, query, signal) => run(signal, (joined) => port.scanBounded(key, query, joined)),
     integrityAt: (key, seq, signal) => run(signal, (joined) => port.integrityAt(key, seq, joined)),

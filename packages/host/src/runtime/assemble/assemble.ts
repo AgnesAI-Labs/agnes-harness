@@ -158,6 +158,7 @@ async function startCore(ctx: AssemblyContext, f: Foundation, t: Tree) {
     discoveredResources,
   })
   const hooks = await startKernelHooks(ctx, {
+    rawObserver: proc.adapters.storage.observer,
     kernel: kernelStage.kernel,
     kernelStage,
     capabilities,
@@ -270,7 +271,7 @@ function publish(
       return c.providerStage.preconfiguredRoutes
     },
     observeSession: c.hooks.observeSession,
-    observerCommand: c.hooks.observerCommand,
+    ...c.hooks.observer,
     ...(c.hooks.observability ? { observability: c.hooks.observability } : {}),
     ...(deps.referenceLimits ? { referenceLimits: deps.referenceLimits } : {}),
     providers: { catalog: () => pluginTree.root.providers.catalog() },

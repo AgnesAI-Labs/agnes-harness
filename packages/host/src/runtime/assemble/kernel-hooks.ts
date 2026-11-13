@@ -5,6 +5,7 @@ import { assertCompositionCompatible } from '@agnes/host-common/profile/composit
 import { capabilityEnabled } from '../profile/session-capabilities.js'
 import { startObservabilityFeed } from '../services/observability-feed.js'
 import { assembleObserverAuthority } from '../services/observer-assembly.js'
+import { createObserverBackend } from '../services/observer-backend.js'
 import { createSessionTasks } from '../sessions/session-tasks.js'
 import type { createCapabilities } from './capabilities.js'
 import type { AssemblyContext } from './context.js'
@@ -20,6 +21,7 @@ export async function startKernelHooks(
   ctx: AssemblyContext,
   input: Readonly<{
     kernel: Kernel
+    rawObserver?: import('@agnes/extension-api').PersistenceObserverReadPort | undefined
     kernelStage: Awaited<ReturnType<typeof createKernel>>
     capabilities: ReturnType<typeof createCapabilities>
     ecosystem: ReturnType<typeof createEcosystemContexts>
@@ -41,6 +43,7 @@ export async function startKernelHooks(
         home,
         kernel,
         profileHash: ctx.profile.hash,
+        ...(deps.observer?.notify ? { notify: deps.observer.notify } : {}),
         dataDir,
         profileDir: deps.profileDir,
         ...(ctx.profile.adapters.secrets.path ? { secretsDir: ctx.profile.adapters.secrets.path } : {}),
@@ -48,7 +51,19 @@ export async function startKernelHooks(
         ...(deps.sessionGeneration ? { sessionGeneration: deps.sessionGeneration } : {}),
       })
     : undefined
-  const observability = observabilityFeed?.observability
+  const backend = createObserverBackend({
+    signal: ctx.abort.signal,
+    raw: input.rawObserver,
+    kernel,
+    home,
+    dataDir,
+    profileDir: deps.profileDir,
+    options: deps.observer,
+    ...(ctx.profile.adapters.secrets.path ? { secretsDir: ctx.profile.adapters.secrets.path } : {}),
+    deliver: (id, events, privacy, signal) =>
+      observabilityFeed?.deliver(id, events, privacy, signal) ?? Promise.resolve(),
+  })
+  const observability = undefined
   const observeSession = observabilityFeed?.observeSession ?? (() => () => undefined)
   if (observabilityFeed?.stop) rollback.push('observability-hooks', observabilityFeed.stop)
   if (ctx.profile.composition) {
@@ -95,6 +110,16 @@ export async function startKernelHooks(
   return {
     observability,
     observeSession,
-    observerCommand: assembleObserverAuthority(kernel, deps.observer, ctx.abort.signal, env),
+    observer: {
+      observerBackend: backend.command,
+      observerCommand: assembleObserverAuthority(
+        kernel,
+        deps.observer
+          ? { ...deps.observer, source: backend.source, integrityAt: backend.source.integrityAt }
+          : undefined,
+        ctx.abort.signal,
+        env,
+      ),
+    },
   }
 }

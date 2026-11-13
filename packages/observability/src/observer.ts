@@ -14,6 +14,15 @@ export type {
   ObserverChannel,
   ObserverContinuityPort,
   ObserverReadPort,
+  ObserverReadSnapshot,
   ObserverRetentionPort,
   ObserverWriterPort,
 } from './observer-contract.js'
+
+export {
+  createObserverCoordinator,
+  type ObserverCoordinatorOptions,
+  type ObserverSourceBatch,
+  type ObserverSourcePrivacy,
+} from './observer-coordinator.js'
+export { filterObserverEvent, requireObserverPrivacy } from './observer-privacy.js'

@@ -14,6 +14,12 @@ const FIELDS: Record<keyof ObserverWriterPort, readonly string[]> = {
 export function observerPorts(deps: {
   /** Per-home sender owner closes its request gate synchronously before forwarding a policy change. */
   fenceRequests?(id: string): void
+  /** Resource budget only; policy fencing precedes any wait here. */
+  withSourceBudget?<T>(
+    id: string,
+    signal: AbortSignal,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T>
   authorize(id: string, signal: AbortSignal): Promise<unknown>
   /** Normal backend admission is allowed for cold sessions; no model is dispatched. */
   session(
@@ -42,11 +48,14 @@ export function observerPorts(deps: {
     const credential = await deps.authorize(id, signal)
     if (['activate', 'revoke', 'setRulesBoundary', 'enrollContinuation'].includes(method))
       deps.fenceRequests?.(id)
-    const session = await deps.session(id, signal)
-    const current = await deps.authorize(id, signal)
-    if (JSON.stringify(current) !== JSON.stringify(credential)) throw new Error('observerAuthorityChanged')
-    signal.throwIfAborted()
-    return session.observerCommand(method, value, current, signal)
+    const forward = async (signal: AbortSignal) => {
+      const session = await deps.session(id, signal)
+      const current = await deps.authorize(id, signal)
+      if (JSON.stringify(current) !== JSON.stringify(credential)) throw new Error('observerAuthorityChanged')
+      signal.throwIfAborted()
+      return session.observerCommand(method, value, current, signal)
+    }
+    return deps.withSourceBudget ? deps.withSourceBudget(id, signal, forward) : forward(signal)
   }
   return {
     installRules: (id, input, signal) =>

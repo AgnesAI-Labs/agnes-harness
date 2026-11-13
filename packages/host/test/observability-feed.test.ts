@@ -9,7 +9,9 @@ import {
   OBSERVABILITY_BINDING_OWNER,
   openObservabilityExporter,
   selectObservabilityProvider,
+  startObservabilityFeed,
 } from '../src/runtime/services/observability-feed.js'
+import { normalizeObserverSource } from '../src/runtime/services/observer-source.js'
 
 const closed = 'E_PROVIDER_UNAVAILABLE: service binding is closed'
 const admissionOwner = 'fixture/owner'
@@ -68,6 +70,7 @@ describe('observability feed', () => {
         envelope('tool/call', { name: 'read' }),
       ],
       false,
+      { workspace: '/work', privateRoots: ['/private'], memory: false },
     )
     expect(seen).toEqual([raw])
     seen.length = 0
@@ -76,10 +79,175 @@ describe('observability feed', () => {
       'sess',
       [envelope('user/message', { text: 'secret', turn: 3 }), envelope('x/feedback/growth', { text: 'no' })],
       true,
+      { workspace: '/work', privateRoots: ['/private'], memory: true },
     )
     expect(seen).toHaveLength(1)
     expect(seen[0]?.data).toMatchObject({ memoryContentOmitted: true, turn: 3 })
     expect(seen[0]?.data).not.toHaveProperty('text')
+  })
+
+  it('keeps append/run and child hooks independent of slow or throwing custom delivery', async () => {
+    let appended!: () => void,
+      resolveDelivery!: () => void,
+      calls = 0
+    const callbacks = new Map<string, (...args: any[]) => void>()
+    const run = async () => 'turn result'
+    const session = {
+      run,
+      onAppended: (callback: () => void) => {
+        appended = callback
+        return () => {}
+      },
+    }
+    const provider: ObservabilityProvider = {
+      id: 'custom',
+      version: '1.0.0',
+      bindSession: () => () => {},
+      observe: () => {
+        calls++
+        return new Promise<void>((resolve) => {
+          resolveDelivery = resolve
+        }) as never
+      },
+      child: () => {
+        throw Error('must not run inline')
+      },
+      lifecycle: () => {},
+      queueDepth: () => {},
+      correlation: () => undefined,
+      flush: async () => {},
+      dispose: async () => {},
+    }
+    const feed = await startObservabilityFeed({
+      kernel: {
+        get: () => session,
+        hooks: {
+          on: (name: string, callback: (...args: any[]) => void) => {
+            callbacks.set(name, callback)
+            return () => {}
+          },
+        },
+      } as never,
+      providers: { catalog: () => [catalogEntry('custom', true)], select: () => {} } as never,
+      host: { bindHost: async () => provider } as never,
+      home: '/private',
+      dataDir: '/private/data',
+      profileDir: '/private/profile',
+      profileHash: 'hash',
+      notify: () => {},
+    })
+    feed.observeSession('s')
+    appended()
+    callbacks.get('subagent_start')?.({ childKey: 'c' }, { session: { key: 's' } })
+    expect(calls).toBe(0)
+    expect(session.run).toBe(run)
+    const pending = feed.deliver(
+      's',
+      [envelope('user/message', { text: 'Bearer private-credential' })],
+      { workspace: '/work', privateRoots: ['/private'], memory: false },
+      new AbortController().signal,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(await session.run()).toBe('turn result')
+    resolveDelivery()
+    await pending
+    provider.observe = () => {
+      throw Error('custom failed')
+    }
+    await feed.deliver(
+      's',
+      [envelope('user/message', {})],
+      { privateRoots: ['/private'], memory: false },
+      new AbortController().signal,
+    )
+    const canceled = new AbortController()
+    provider.observe = () =>
+      new Promise<void>((resolve) => {
+        resolveDelivery = resolve
+      }) as never
+    const hanging = feed.deliver(
+      's',
+      [envelope('user/message', {})],
+      { privateRoots: ['/private'], memory: false },
+      canceled.signal,
+    )
+    await Promise.resolve()
+    canceled.abort(Error('canceled export'))
+    await expect(hanging).rejects.toThrow('canceled export')
+    await expect(
+      feed.deliver(
+        's',
+        [envelope('user/message', {})],
+        { privateRoots: ['/private'], memory: false },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('observerExporterBusy')
+    resolveDelivery()
+    feed.stop()
+  })
+
+  it('refuses absent backend capability and missing privacy instead of falling back to another store', async () => {
+    const signal = new AbortController().signal
+    const unsupported = normalizeObserverSource(undefined, async () => ({
+      privateRoots: ['/private'],
+      memory: true,
+    }))
+    await expect(unsupported.list(undefined, 64, signal)).rejects.toThrow('observerSourceUnsupported')
+    const source = normalizeObserverSource({ list: async () => ({ items: [] }) } as never, async () => {
+      throw Error('privacy unavailable')
+    })
+    await expect(source.privacy('s', signal)).rejects.toThrow('privacy unavailable')
+    const exclusive = normalizeObserverSource(
+      {
+        integrityAt: async () => 'a'.repeat(64),
+        snapshot: async () => ({
+          scan: async () => ({ rows: [], sourceBytes: 0, nextSeq: 1 }),
+          integrityAt: async () => 'a'.repeat(64),
+          close: async () => {},
+        }),
+      } as never,
+      async () => ({ privateRoots: ['/private'], memory: false }),
+    )
+    const lease = await exclusive.snapshot!('s', 1, signal)
+    let completed = false
+    const waiting = exclusive.integrityAt('s', 1, signal).then((value) => {
+      completed = true
+      return value
+    })
+    await Promise.resolve()
+    expect(completed).toBe(false)
+    await lease.close()
+    expect(await waiting).toBe('a'.repeat(64))
+    const oversized = normalizeObserverSource(
+      {
+        scanBounded: async () => ({
+          rows: Array.from({ length: 65 }, (_, i) => ({
+            seq: i + 1,
+            encoded: Buffer.from(JSON.stringify({ ...envelope('user/message', {}), seq: i + 1 })),
+          })),
+          sourceBytes: 0,
+          nextSeq: 66,
+        }),
+      } as never,
+      async () => ({ privateRoots: ['/private'], memory: false }),
+    )
+    await expect(
+      oversized.scan(
+        's',
+        { fromSeq: 1, toSeq: 65, limit: 64, maxBytes: 1024 * 1024, maxEventBytes: 4 * 1024 * 1024 },
+        signal,
+      ),
+    ).rejects.toThrow('observerSourceUnsupported')
+    const seen: Readonly<EventEnvelope>[] = []
+    deliverCommittedEvents(
+      (_key, event) => seen.push(event),
+      's',
+      [envelope('user/message', { text: 'must not escape' })],
+      false,
+    )
+    expect(seen).toEqual([])
   })
 
   it('keeps the active exporter, otherwise the sole candidate', () => {

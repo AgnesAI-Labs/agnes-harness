@@ -1,0 +1,369 @@
+import type { EventEnvelope } from '@agnes/protocol'
+import { expect, it } from 'vitest'
+import type { ObserverReadPort } from '../src/observer-contract.js'
+import {
+  createObserverCoordinator,
+  type ObserverCoordinatorOptions,
+  type ObserverSourceBatch,
+  type ObserverSourcePrivacy,
+} from '../src/observer-coordinator.js'
+
+const event = (seq: number, type: string, data: object) =>
+  ({
+    seq,
+    type,
+    data,
+    id: String(seq),
+    ts: '2026-01-01T00:00:00Z',
+    actor: { id: 'owner', org: 'test', role: 'owner', deptPath: [], attrs: {} },
+    origin: 'system',
+    trust: 'trusted',
+  }) as EventEnvelope
+function fixture() {
+  const rows = new Map<string, EventEnvelope[]>([['s', [event(1, 'session/start', {})]]])
+  const delivered: ObserverSourceBatch[] = []
+  let privacyFails = false,
+    integrityFails = false,
+    concurrent = 0,
+    peak = 0
+  const read: ObserverReadPort = {
+    list: async () => ({
+      items: [...rows].map(([sessionId, events]) => ({ sessionId, lastSeq: events.length })),
+    }),
+    scan: async (id, query, signal) => {
+      signal.throwIfAborted()
+      concurrent++
+      peak = Math.max(peak, concurrent)
+      await Promise.resolve()
+      concurrent--
+      const events = rows
+        .get(id)!
+        .filter((e) => e.seq >= query.fromSeq && e.seq <= query.toSeq)
+        .slice(0, query.limit)
+      return { events, sourceBytes: JSON.stringify(events).length, nextSeq: events.at(-1)!.seq + 1 }
+    },
+    integrityAt: async () => {
+      if (integrityFails) throw Error('integrity')
+      return 'a'.repeat(64)
+    },
+    privacy: async () => {
+      if (privacyFails) throw Error('privacy')
+      return { workspace: '/work', privateRoots: ['/private-state'], memory: false }
+    },
+  }
+  const open = (options: Partial<ObserverCoordinatorOptions> = {}) =>
+    createObserverCoordinator({
+      read,
+      onCommitted: async () => {},
+      authorizeExport: async () => {},
+      onExport: async (batch) => {
+        delivered.push(batch)
+      },
+      yield: async () => {},
+      ...options,
+    })
+  return {
+    rows,
+    delivered,
+    read,
+    open,
+    failures: (privacy: boolean, integrity: boolean) => {
+      privacyFails = privacy
+      integrityFails = integrity
+    },
+    peak: () => peak,
+  }
+}
+it('reconciles lost, duplicate and reordered wakes without replaying historical content', async () => {
+  const f = fixture(),
+    coordinator = f.open()
+  await coordinator.tick()
+  expect(f.delivered).toEqual([])
+  f.rows.get('s')!.push(event(2, 'user/message', { text: 'new' }))
+  await Promise.all([coordinator.tick(), coordinator.tick()])
+  coordinator.notify('s')
+  coordinator.notify('s')
+  for (let index = 0; index < 1100; index++) coordinator.notify(`dropped-${index}`)
+  await coordinator.tick()
+  expect(f.delivered.flatMap((b) => b.events).map((e) => e.seq)).toEqual([2])
+  expect(f.peak()).toBe(1)
+  await coordinator.dispose()
+})
+it('refuses privacy and integrity failures without advancing or falling back to raw events', async () => {
+  const f = fixture(),
+    coordinator = f.open()
+  await coordinator.tick()
+  f.rows.get('s')!.push(event(2, 'user/message', { text: 'new' }))
+  for (const [privacy, integrity] of [
+    [true, false],
+    [false, true],
+  ]) {
+    f.failures(privacy!, integrity!)
+    await coordinator.tick()
+    expect(f.delivered).toEqual([])
+    expect(coordinator.health().state).toBe('blocked')
+  }
+  f.failures(false, false)
+  await coordinator.tick()
+  expect(f.delivered).toHaveLength(1)
+  await coordinator.dispose()
+})
+it.each(['own-root', 'family-root', 'late-family-root', 'memory-context'])(
+  'reconstructs %s privacy before later content, including a child and restart',
+  async (mode) => {
+    const f = fixture()
+    f.rows
+      .get('s')!
+      .push(
+        event(2, 'tool/call', {
+          args: { path: mode === 'own-root' ? '/private-state/key' : '/public/file' },
+        }),
+        event(3, 'subagent/start', { childKey: 'child' }),
+      )
+    f.rows.set('child', [event(1, 'session/start', { parent: { key: 's' } })])
+    let familyRoot = mode === 'late-family-root' ? '/parent/initial' : '/parent/internal-vault'
+    if (mode.endsWith('family-root')) {
+      f.read.privacy = async (id) => ({
+        workspace: id === 's' ? '/parent' : '/child',
+        privateRoots: [id === 's' ? familyRoot : '/child/session-state'],
+        memory: false,
+      })
+      f.rows.get('child')!.push(event(2, 'tool/call', { args: { path: '/parent/internal-vault/key' } }))
+      const parent = f.rows.get('s')!
+      f.rows.delete('s')
+      f.rows.set('s', parent)
+    }
+    if (mode === 'memory-context')
+      f.read.privacy = async (id) => ({
+        workspace: '/work',
+        privateRoots: ['/private-state'],
+        memory: id === 's',
+      })
+    const context: ObserverSourcePrivacy[] = [],
+      committed: ObserverSourcePrivacy[] = []
+    const options = {
+      privacyParents: async (id: string) => (id === 'child' ? [{ key: 's', throughSeq: 3 }] : []),
+      onContext: async (batch: ObserverSourceBatch) => {
+        context.push(batch.privacy)
+      },
+      onCommitted: async (batch: ObserverSourceBatch) => {
+        committed.push(batch.privacy)
+      },
+    }
+    let coordinator = f.open(options)
+    await coordinator.tick()
+    await coordinator.dispose()
+    coordinator = f.open(options)
+    await coordinator.tick()
+    familyRoot = '/parent/internal-vault'
+    f.rows.get('s')!.push(event(4, 'assistant/message', { text: 'secret recalled' }))
+    f.rows
+      .get('child')!
+      .push(event(f.rows.get('child')!.length + 1, 'assistant/message', { text: 'secret inherited' }))
+    await coordinator.tick()
+    expect(JSON.stringify(f.delivered)).not.toContain('secret')
+    expect(f.delivered.flatMap((b) => b.events)).toHaveLength(2)
+    expect(context.every((privacy) => privacy.tainted !== false)).toBe(true)
+    expect(committed.every((privacy) => privacy.tainted === true)).toBe(true)
+    expect(f.delivered.every((batch) => batch.privacy.tainted === true)).toBe(true)
+    if (mode.endsWith('family-root'))
+      expect(f.delivered[0]!.privacy.privateRoots).toEqual(['/child/session-state', '/parent/internal-vault'])
+    if (mode === 'memory-context')
+      expect(f.delivered.find((batch) => batch.sessionId === 'child')!.privacy.memory).toBe(false)
+    await coordinator.dispose()
+  },
+)
+it('filters wrapped control events and credentials before any consumer, without preview truncation', async () => {
+  const f = fixture(),
+    coordinator = f.open()
+  await coordinator.tick()
+  f.rows
+    .get('s')!
+    .push(
+      event(2, 'x/agnes/import/unmapped', { originalType: 'x/observer/receipt', raw: 'private' }),
+      event(3, 'user/message', { text: 'Bearer private-credential' }),
+      event(4, 'assistant/message', { text: 'public text '.repeat(2000) }),
+    )
+  await coordinator.tick()
+  const events = f.delivered.flatMap((b) => b.events)
+  expect(events.map((e) => e.seq)).toEqual([3, 4])
+  expect(JSON.stringify(events)).not.toContain('private-credential')
+  expect((events[1]!.data as { text: string }).text).toHaveLength(24000)
+  await coordinator.dispose()
+})
+it('aborts a pending consumer and drains only its own task', async () => {
+  const f = fixture()
+  let entered!: () => void
+  const started = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const coordinator = createObserverCoordinator({
+    read: f.read,
+    yield: async () => {},
+    onCommitted: async (_batch, signal) => {
+      entered()
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+    },
+  })
+  await coordinator.tick()
+  f.rows.get('s')!.push(event(2, 'user/message', {}))
+  const work = coordinator.tick()
+  await started
+  await coordinator.dispose()
+  await work
+  expect(coordinator.health().state).toBe('disabled')
+})
+
+it('keeps raw historical context and memory usage local while external candidates require trusted admission', async () => {
+  const f = fixture(),
+    context: string[] = [],
+    local: Readonly<EventEnvelope>[] = [],
+    external: Readonly<EventEnvelope>[] = []
+  f.read.privacy = async () => ({ privateRoots: ['/private-state'], memory: true })
+  let allowed = false
+  const coordinator = createObserverCoordinator({
+    read: f.read,
+    yield: async () => {},
+    onContext: async (batch) => {
+      context.push(...batch.events.map((event) => event.type))
+    },
+    onCommitted: async (batch) => {
+      local.push(...batch.events)
+    },
+    authorizeExport: async () => {
+      if (!allowed) throw Error('observerGrantInactive')
+    },
+    onExport: async (batch) => {
+      external.push(...batch.events)
+    },
+  })
+  await coordinator.tick()
+  expect(context).toEqual(['session/start'])
+  expect(local).toEqual([])
+  f.rows.get('s')!.push(
+    event(2, 'x/observer/rules', { rules: { private: 'rule context' } }),
+    event(3, 'cost/ledger', {
+      effectId: 'effect',
+      usage: { tokens: { input: 7 } },
+      text: 'private memory',
+    }),
+  )
+  await coordinator.tick()
+  expect(local.map((event) => event.type)).toEqual(['x/observer/rules', 'cost/ledger'])
+  expect(local[1]!.data).toMatchObject({ usage: { tokens: { input: 7 } }, text: 'private memory' })
+  expect(external).toEqual([])
+  allowed = true
+  f.rows.get('s')!.push(event(4, 'assistant/message', { text: 'new private memory' }))
+  await coordinator.tick()
+  expect(external).toHaveLength(1)
+  expect(JSON.stringify(external)).not.toContain('private memory')
+  await coordinator.dispose()
+})
+
+it('does not export from a changed cut between reconstruction and the immutable delivery transaction', async () => {
+  const f = fixture()
+  let leases = 0
+  f.read.snapshot = async (_id, toSeq) => {
+    leases++
+    const current = leases
+    return {
+      scan: (query, signal) => f.read.scan('s', { ...query, toSeq }, signal),
+      integrityAt: async () => (current === 3 ? 'b' : 'a').repeat(64),
+      close: async () => {},
+    }
+  }
+  const coordinator = f.open()
+  await coordinator.tick()
+  f.rows.get('s')!.push(event(2, 'user/message', { text: 'new content' }))
+  await coordinator.tick()
+  expect(f.delivered).toEqual([])
+  expect(coordinator.health().state).toBe('blocked')
+  await coordinator.dispose()
+})
+
+it('uses fresh delegation only for privacy, waits for its parent cut, and never inherits an export grant', async () => {
+  const f = fixture(),
+    local: number[] = [],
+    grants = new Set(['s'])
+  f.rows.get('s')!.push(event(2, 'tool/call', { args: { path: '/private-state/key' } }))
+  f.rows.set('fresh', [event(1, 'session/start', {})])
+  let parentCut = 2
+  const coordinator = f.open({
+    privacyParents: async (id) => (id === 'fresh' ? [{ key: 's', throughSeq: parentCut }] : []),
+    onCommitted: async (batch) => {
+      if (batch.sessionId === 'fresh') local.push(...batch.events.map((e) => e.seq))
+    },
+    authorizeExport: async (id) => {
+      if (!grants.has(id)) throw Error('observerGrantInactive')
+    },
+  })
+  await coordinator.tick()
+  f.rows.get('fresh')!.push(event(2, 'user/message', { text: 'derived private response' }))
+  parentCut = 3
+  await coordinator.tick()
+  expect(local).toEqual([])
+  expect(coordinator.health().state).toBe('blocked')
+  f.rows.get('s')!.push(event(3, 'user/message', {}))
+  await coordinator.tick()
+  expect(local).toEqual([2])
+  expect(f.delivered.filter((batch) => batch.sessionId === 'fresh')).toEqual([])
+  grants.add('fresh')
+  f.rows.get('fresh')!.push(event(3, 'user/message', { text: 'still private' }))
+  await coordinator.tick()
+  const exported = f.delivered.find((batch) => batch.sessionId === 'fresh')!
+  expect(exported.events.map((e) => e.seq)).toEqual([3])
+  expect(exported.events[0]!.data).toMatchObject({ memoryContentOmitted: true })
+  expect(exported.events[0]!.data).not.toHaveProperty('text')
+  await coordinator.dispose()
+})
+
+it('reports bounded-source refusal without skipping the blocked cut or stopping unrelated sessions', async () => {
+  const f = fixture(),
+    coordinator = f.open()
+  f.rows.set('other', [event(1, 'session/start', {})])
+  await coordinator.tick()
+  f.rows.get('s')!.push(event(2, 'user/message', {}))
+  f.rows.get('other')!.push(event(2, 'user/message', {}))
+  const scan = f.read.scan
+  f.read.scan = async (id, query, signal) => {
+    if (id === 's') throw Error('eventTooLarge')
+    return scan(id, query, signal)
+  }
+  await coordinator.tick()
+  expect(coordinator.health().state).toBe('eventTooLarge')
+  expect(f.delivered.map((batch) => batch.sessionId)).toEqual(['other'])
+  f.read.scan = scan
+  await coordinator.tick()
+  expect(
+    f.delivered.filter((batch) => batch.sessionId === 's').flatMap((batch) => batch.events.map((e) => e.seq)),
+  ).toEqual([2])
+  f.read.list = async () => {
+    throw Error('observerSourceUnsupported')
+  }
+  await coordinator.tick()
+  expect(coordinator.health().state).toBe('observerSourceUnsupported')
+  await coordinator.dispose()
+})
+
+it('blocks missing family privacy while an unrelated family continues', async () => {
+  const f = fixture()
+  f.rows.set('child', [event(1, 'session/start', {})])
+  f.rows.set('other', [event(1, 'session/start', {})])
+  const privacy = f.read.privacy
+  let unavailable = true
+  f.read.privacy = async (id, signal) => {
+    if (id === 's' && unavailable) throw Error('privacy missing')
+    return privacy(id, signal)
+  }
+  const coordinator = f.open({
+    privacyParents: async (id) => (id === 'child' ? [{ key: 's', throughSeq: f.rows.get('s')!.length }] : []),
+  })
+  await coordinator.tick()
+  for (const id of ['s', 'child', 'other']) f.rows.get(id)!.push(event(2, 'user/message', { text: 'new' }))
+  await coordinator.tick()
+  expect(f.delivered.map((batch) => batch.sessionId)).toEqual(['other'])
+  unavailable = false
+  await coordinator.tick()
+  expect(f.delivered.map((batch) => batch.sessionId).sort()).toEqual(['child', 'other', 's'])
+  await coordinator.dispose()
+})

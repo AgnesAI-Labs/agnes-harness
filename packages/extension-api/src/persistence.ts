@@ -225,7 +225,30 @@ export interface PersistenceIntegrityPort {
 }
 
 /** Explicit optional access to original encoded rows; limits apply before decoding or allocation. */
+/**
+ * One immutable cut, serial operations, at most 64 rows and 1 MiB per page (one row may use 4 MiB).
+ * The read cursor starts on the first scan; later scans use the previous nextSeq. Integrity may
+ * advance independently without moving that cursor; only its current verified cut is queryable.
+ * close/abort cancels and drains the lease. Future calls refuse. Returned digests remain exact-cut
+ * provenance, never evidence about a later transaction or mutable source. Owners close before
+ * visiting another session; cancellation releases the read transaction and its WAL retention.
+ */
+export interface PersistenceObserverSnapshot {
+  scan(
+    query: { fromSeq: number; limit: number; maxBytes: number; maxEventBytes: number },
+    signal: AbortSignal,
+  ): Promise<{
+    rows: readonly { seq: number; encoded: Uint8Array; integrity: PersistenceIntegrityRow['integrity'] }[]
+    nextSeq: number
+    sourceBytes: number
+  }>
+  integrityAt(seq: number, signal: AbortSignal): Promise<string>
+  close(): Promise<void>
+}
+
 export interface PersistenceObserverReadPort {
+  /** One explicit immutable read transaction; never a proof cached across transactions. */
+  snapshot?(key: string, toSeq: number, signal: AbortSignal): Promise<PersistenceObserverSnapshot>
   list(
     cursor: string | undefined,
     limit: number,
@@ -242,6 +265,9 @@ export interface PersistenceObserverReadPort {
   }>
   /** Verifies the immutable prefix, refusing unavailable or corrupt integrity evidence. */
   integrityAt(key: string, seq: number, signal: AbortSignal): Promise<string>
+  /** Privacy-only delegation ownership and actual parent cuts; never inherited rows, pins or grants. */
+  privacyParents?(key: string, signal: AbortSignal): Promise<readonly { key: string; throughSeq: number }[]>
+  /** Inherited raw-prefix ownership only; fresh delegated children have no inherited ancestry. */
   ancestry(key: string, signal: AbortSignal): Promise<readonly { key: string; throughSeq: number }[]>
   pin(
     input: { sessionId: string; fromSeq: number; toSeq: number; reasonId: string },

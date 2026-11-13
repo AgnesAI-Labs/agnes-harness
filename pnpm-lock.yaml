@@ -910,6 +910,9 @@ importers:
       '@agnes/distribution':
         specifier: workspace:*
         version: link:../distribution
+      '@agnes/error-sanitization':
+        specifier: workspace:*
+        version: link:../error-sanitization
       '@agnes/extension-api':
         specifier: workspace:*
         version: link:../extension-api

@@ -43,7 +43,24 @@ import type { acquireOwnerLock } from './owner-lock.js'
 import type { SessionViewRead } from './session-reads.js'
 
 export type StartSupervisorOptions = {
-  /** Trusted background sender owner; omitted while no Observer coordinator is installed. */
+  /** Trusted local page callbacks. Never recursively read source or invoke a source-reading writer. */
+  observerContext?(
+    batch: import('@agnes/observability/observer').ObserverSourceBatch,
+    signal: AbortSignal,
+  ): Promise<void>
+  observerCommitted?(
+    batch: import('@agnes/observability/observer').ObserverSourceBatch,
+    signal: AbortSignal,
+  ): Promise<void>
+  observerExportAuthority?(id: string, seqs: readonly number[], signal: AbortSignal): Promise<void>
+  /** Trusted owner settings/receiver assembly. Omission keeps external requests local-only. */
+  observerRequestAuthority?: {
+    current(
+      id: string,
+      channel: import('@agnes/protocol').ObserverGrant['channel'],
+    ): import('@agnes/protocol').ObserverGrant | undefined
+    credential(id: string, signal: AbortSignal): Promise<unknown>
+  }
   observerFenceRequests?: (sessionId: string) => void
   config: DaemonConfig
   profile: ResolvedProfile

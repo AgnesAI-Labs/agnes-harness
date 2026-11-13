@@ -101,6 +101,7 @@
   ],
   "@agnes/runtime-python": ["@agnes/code", "@agnes/protocol"],
   "@agnes/host": [
+    "@agnes/error-sanitization",
     "@agnes/cordis",
     "@agnes/protocol",
     "@agnes/protocol-validation",

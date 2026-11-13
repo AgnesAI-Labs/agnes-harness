@@ -1,155 +1,28 @@
 import { DatabaseSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
-import type { Event } from '@agnes/core'
-import { type IntegrityState, verifyIntegrityRowCooperatively } from '@agnes/core-ledger/log/integrity'
+import type { IntegrityState } from '@agnes/core-ledger/log/integrity'
 import type { PersistenceObserverReadPort } from '@agnes/extension-api'
+import { observerPrivacyParents } from './storage-observer-ancestry.js'
 import {
   type Cooperate,
-  encodedSize,
-  encodeStoredRow,
   integrityFailure,
   OBSERVER_EVENT_BYTES,
   OBSERVER_PAGE_BYTES,
 } from './storage-observer-encoding.js'
 import { assertObserverPinState, type SourceRange } from './storage-observer-retention.js'
-import { assertStoredHead } from './storage-sqlite-head.js'
+import { observerSources, page, verify } from './storage-observer-scan.js'
+import { openObserverSnapshot } from './storage-observer-snapshot.js'
 
-type Query = Parameters<PersistenceObserverReadPort['scanBounded']>[1]
-type EncodedRow = Awaited<ReturnType<PersistenceObserverReadPort['scanBounded']>>['rows'][number]
-type SourceRow = EncodedRow & { key: string }
+export { observerSources } from './storage-observer-scan.js'
+
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0
-
-/** Oldest physical source first. The same 64-level ancestry boundary is used by ordinary ledger reads. */
-export function observerSources(db: DatabaseSync, key: string, cut?: number): SourceRange[] {
-  assertStoredHead(db, key)
-  const result: SourceRange[] = []
-  const seen = new Set<string>()
-  let upper = cut
-  let requiredParentSeq = 0
-  for (;;) {
-    if (seen.has(key) || seen.size >= 64) integrityFailure('invalid ancestry')
-    seen.add(key)
-    if (db.prepare('SELECT 1 FROM ledger_integrity_failure_v1 WHERE session_key = ?').get(key))
-      integrityFailure('source has a persisted verification failure')
-    const row = db
-      .prepare(`SELECT
-        CASE WHEN typeof(format_version) = 'integer' AND format_version = 1 THEN format_version END AS format_version,
-        parent_key,
-        CASE WHEN typeof(boundary_seq) = 'integer' AND boundary_seq BETWEEN 0 AND 9007199254740991 THEN boundary_seq END AS boundary_seq,
-        (boundary_seq IS NULL OR (typeof(boundary_seq) = 'integer' AND boundary_seq BETWEEN 0 AND 9007199254740991)) AS boundary_valid,
-        CASE WHEN typeof(last_seq) = 'integer' AND last_seq BETWEEN 0 AND 9007199254740991 THEN last_seq END AS last_seq
-        FROM (SELECT format_version, parent_key, boundary_seq,
-          COALESCE((SELECT MAX(seq) FROM events WHERE session_key = sessions.session_key), boundary_seq, 0) AS last_seq
-          FROM sessions WHERE session_key = ?)`)
-      .get(key) as
-      | {
-          format_version: number | null
-          parent_key: string | null
-          boundary_seq: number | null
-          boundary_valid: number
-          last_seq: number | null
-        }
-      | undefined
-    if (row?.format_version !== 1 || row.boundary_valid !== 1 || row.last_seq === null)
-      integrityFailure('session unavailable or invalid source metadata')
-    const throughSeq = upper ?? row.last_seq
-    const boundary = row.parent_key ? row.boundary_seq : 0
-    if (
-      !Number.isSafeInteger(throughSeq) ||
-      throughSeq < 0 ||
-      throughSeq > row.last_seq ||
-      row.last_seq < requiredParentSeq ||
-      boundary === null ||
-      !Number.isSafeInteger(boundary) ||
-      boundary < 0 ||
-      (row.parent_key === null && row.boundary_seq !== null)
-    )
-      integrityFailure('invalid source cut or ancestry')
-    if (throughSeq > boundary) result.unshift({ key, fromSeq: boundary + 1, throughSeq })
-    if (!row.parent_key) return result
-    upper = Math.min(throughSeq, boundary)
-    requiredParentSeq = boundary
-    key = row.parent_key
-  }
-}
-
-function rowIntegrity(db: DatabaseSync, key: string, seq: number): EncodedRow['integrity'] {
-  // Even corrupt metadata is transferred with fixed bounds; source payload columns are never selected here.
-  const row = db
-    .prepare(`SELECT substr(integrity_mode, 1, 7) AS mode,
-    substr(integrity_prev, 1, 65) AS previousDigest, substr(integrity_digest, 1, 65) AS digest,
-    octet_length(integrity_mode) AS modeBytes, octet_length(integrity_prev) AS prevBytes, octet_length(integrity_digest) AS digestBytes
-    FROM events WHERE session_key = ? AND seq = ?`)
-    .get(key, seq) as
-    | {
-        mode: string | null
-        previousDigest: string | null
-        digest: string | null
-        modeBytes: number
-        prevBytes: number | null
-        digestBytes: number
-      }
-    | undefined
-  if (
-    !row ||
-    row.modeBytes > 6 ||
-    row.digestBytes !== 64 ||
-    (row.prevBytes !== null && row.prevBytes !== 64) ||
-    (row.mode !== 'anchor' && row.mode !== 'chain') ||
-    !row.digest ||
-    !/^[0-9a-f]{64}$/.test(row.digest) ||
-    (row.previousDigest !== null && !/^[0-9a-f]{64}$/.test(row.previousDigest))
-  )
-    integrityFailure('missing or malformed integrity evidence')
-  return { mode: row.mode, previousDigest: row.previousDigest, digest: row.digest }
-}
-
-async function page(db: DatabaseSync, sources: SourceRange[], query: Query, cooperate: Cooperate) {
-  const rows: SourceRow[] = []
-  let sourceBytes = 0
-  let nextSeq = query.fromSeq
-  while (nextSeq <= query.toSeq && rows.length < query.limit) {
-    const source = sources.find((range) => range.fromSeq <= nextSeq && range.throughSeq >= nextSeq)
-    if (!source) integrityFailure('source sequence unavailable')
-    const size = await encodedSize(db, source.key, nextSeq, query.maxEventBytes, cooperate)
-    if (rows.length > 0 && sourceBytes + size > query.maxBytes) break
-    const encoded = await encodeStoredRow(db, source.key, nextSeq, size, cooperate)
-    rows.push({ key: source.key, seq: nextSeq, encoded, integrity: rowIntegrity(db, source.key, nextSeq) })
-    sourceBytes += size
-    nextSeq++
-    if (sourceBytes >= query.maxBytes) break
-  }
-  return { rows, sourceBytes, nextSeq }
-}
-
-async function verify(
-  rows: readonly SourceRow[],
-  state: IntegrityState,
-  cooperate: Cooperate,
-): Promise<IntegrityState> {
-  for (const row of rows) {
-    let event: Event
-    try {
-      event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(row.encoded)) as Event
-    } catch {
-      integrityFailure('stored event cannot be decoded')
-    }
-    state = await verifyIntegrityRowCooperatively(
-      { sessionKey: row.key, event, integrity: row.integrity },
-      state,
-      cooperate,
-    )
-    await cooperate()
-  }
-  return state
-}
-
 /** Read-only snapshots never share a transaction with the session writer, including across yields. */
 export function observerRead(
   file: string,
   lifetime: AbortSignal,
 ): Omit<PersistenceObserverReadPort, 'pin' | 'release'> & { drain(): Promise<void> } {
   const pending = new Set<Promise<unknown>>()
+  const leases = new Set<{ close(): Promise<void> }>()
   function snapshot<T>(
     signal: AbortSignal,
     operation: (db: DatabaseSync, cooperate: Cooperate) => Promise<T>,
@@ -213,8 +86,22 @@ export function observerRead(
     }
     return state
   }
+  async function openLease(key: string, cut: number, signal: AbortSignal) {
+    const lease = await openObserverSnapshot(file, lifetime, key, cut, signal, (lease) =>
+      leases.delete(lease),
+    )
+    if (signal.aborted || lifetime.aborted) {
+      await lease.close()
+      signal.throwIfAborted()
+      lifetime.throwIfAborted()
+    }
+    leases.add(lease)
+    return lease
+  }
   return {
+    snapshot: openLease,
     async drain() {
+      await Promise.all([...leases].map((lease) => lease.close()))
       while (pending.size) await Promise.allSettled([...pending])
     },
     async list(cursor, limit, signal) {
@@ -267,6 +154,9 @@ export function observerRead(
         if (!state.headDigest) integrityFailure('missing digest at source cut')
         return state.headDigest
       })
+    },
+    async privacyParents(key, signal) {
+      return snapshot(signal, async (db) => observerPrivacyParents(db, key))
     },
     async ancestry(key, signal) {
       return snapshot(signal, async (db) =>

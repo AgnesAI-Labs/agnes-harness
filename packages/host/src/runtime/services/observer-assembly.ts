@@ -17,10 +17,14 @@ export type ObserverAssemblyOptions = Omit<ObserverAuthorityDeps, 'session' | 'a
   ): ReturnType<ObserverAuthorityDeps['authorize']>
   /** Outside-home private witness root, mandatory even while export is disabled. */
   privateRoot: string
+  workspace?(id: string, signal: AbortSignal): Promise<string>
+  notify?(id: string): void
+  /** Current server-owned grant and logical-turn eligibility; missing means no exporter delivery. */
+  authorizeExport?(id: string, seqs: readonly number[], signal: AbortSignal): Promise<void>
 }
 export type ObserverHostCommand = (
   id: string,
-  operation: keyof ObserverWriterPort,
+  operation: keyof ObserverWriterPort | 'admitRequest',
   input: unknown,
   context: { credential: unknown; signal: AbortSignal },
 ) => Promise<unknown>
@@ -61,6 +65,14 @@ export function assembleObserverAuthority(
     if (!authority || !options) observerDenied('observerPolicyUnavailable')
     const abort = AbortSignal.any([signal, context.signal])
     return contexts.run({ credential: context.credential }, async () => {
+      if (operation === 'admitRequest') {
+        const args = observerInput(
+          input as { grant: import('@agnes/protocol').ObserverGrant; attempt: string },
+          ['grant', 'attempt'],
+        )
+        if (typeof args.attempt !== 'string' || args.attempt.length > 128) observerDenied()
+        return authority.admitRequest(id, args.grant, abort, () => ({ attempt: args.attempt }))
+      }
       if (operation === 'revoke') {
         const args = observerInput(
           input as { channel: Parameters<ObserverWriterPort['revoke']>[1]; destinationId: string },

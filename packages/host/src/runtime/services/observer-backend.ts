@@ -1,0 +1,140 @@
+import { randomUUID } from 'node:crypto'
+import type { Kernel } from '@agnes/core'
+import type { PersistenceObserverReadPort } from '@agnes/extension-api'
+import { privateStateRoots } from '@agnes/host-common/paths'
+import type { ObserverBackendCommand, ObserverReadPort } from '@agnes/observability/contract'
+import type { EventEnvelope } from '@agnes/protocol'
+import type { ObserverAssemblyOptions } from './observer-assembly.js'
+import { observerHead } from './observer-head.js'
+import { normalizeObserverSource } from './observer-source.js'
+
+export function createObserverBackend(input: {
+  raw?: PersistenceObserverReadPort | undefined
+  kernel: Kernel
+  home: string
+  dataDir: string
+  profileDir: string
+  secretsDir?: string
+  options?: ObserverAssemblyOptions | undefined
+  signal: AbortSignal
+  deliver(
+    id: string,
+    events: readonly Readonly<EventEnvelope>[],
+    privacy: Awaited<ReturnType<ObserverReadPort['privacy']>>,
+    signal: AbortSignal,
+  ): Promise<void>
+}) {
+  const source = normalizeObserverSource(input.raw, async (id, signal) => {
+    const session = input.kernel.get(id)
+    const workspace = session?.workspaceRoot ?? (await input.options?.workspace?.(id, signal))
+    if (!workspace) throw Error('observerPrivacyUnavailable')
+    return {
+      workspace,
+      // A runtime false is not durable evidence that historical memory contents were public.
+      memory: true,
+      privateRoots: [
+        input.home,
+        ...(input.options ? [input.options.privateRoot] : []),
+        ...privateStateRoots({
+          home: input.home,
+          dataDir: input.dataDir,
+          profileDir: input.profileDir,
+          workspace,
+          ...(input.secretsDir ? { secretsDir: input.secretsDir } : {}),
+        }),
+      ],
+    }
+  })
+  let snapshot:
+    | { id: string; lease: import('@agnes/observability/contract').ObserverReadSnapshot }
+    | undefined
+  input.signal.addEventListener(
+    'abort',
+    () => {
+      void snapshot?.lease.close()
+    },
+    { once: true },
+  )
+  const command: ObserverBackendCommand = async (id, operation, args, signal) => {
+    signal.throwIfAborted()
+    if (operation === 'list') {
+      const query = args as { cursor?: string; limit: number }
+      return source.list(query.cursor, query.limit, signal)
+    }
+    if (!id) throw Error('observerSourceUnsupported')
+    if (operation === 'snapshot.open') {
+      if (!source.snapshot) return { supported: false }
+      if (snapshot) throw Error('observerSnapshotBusy')
+      const lease = await source.snapshot(id, (args as { toSeq: number }).toSeq, input.signal)
+      if (signal.aborted) {
+        await lease.close()
+        signal.throwIfAborted()
+      }
+      snapshot = { id: randomUUID(), lease }
+      return { supported: true, leaseId: snapshot.id }
+    }
+    if (operation.startsWith('snapshot.')) {
+      const query = args as {
+        leaseId: string
+        seq: number
+        query: Parameters<import('@agnes/observability/contract').ObserverReadSnapshot['scan']>[0]
+      }
+      if (!snapshot || snapshot.id !== query.leaseId) throw Error('observerSnapshotUnavailable')
+      const lease = snapshot.lease
+      if (operation === 'snapshot.close') {
+        snapshot = undefined
+        await lease.close()
+        return {}
+      }
+      try {
+        if (operation === 'snapshot.scan') return await lease.scan(query.query, signal)
+        if (operation === 'snapshot.integrity') return await lease.integrityAt(query.seq, signal)
+      } catch (error) {
+        snapshot = undefined
+        await lease.close()
+        throw error
+      }
+      throw Error('observerSnapshotUnavailable')
+    }
+    if (operation === 'head') {
+      const session = input.kernel.get(id)
+      if (!session) throw Error('observerWriterUnavailable')
+      return observerHead(source, id, session.lastSeq, signal)
+    }
+    if (operation === 'privacy') return source.privacy(id, signal)
+    if (operation === 'scan') return source.scan(id, args as Parameters<ObserverReadPort['scan']>[1], signal)
+    if (operation === 'integrityAt') return source.integrityAt(id, (args as { seq: number }).seq, signal)
+    if (operation === 'privacyParents') return (await input.raw?.privacyParents?.(id, signal)) ?? null
+    if (operation === 'ancestry') {
+      if (!input.raw) throw Error('observerSourceUnsupported')
+      return input.raw.ancestry(id, signal)
+    }
+    if (operation === 'deliver') {
+      const batch = args as {
+        events: readonly Readonly<EventEnvelope>[]
+        privacy: Awaited<ReturnType<ObserverReadPort['privacy']>>
+      }
+      if (!input.options?.authorizeExport) throw Error('observerGrantInactive')
+      await input.options.authorizeExport(
+        id,
+        batch.events.map((event) => event.seq),
+        signal,
+      )
+      signal.throwIfAborted()
+      // Sender metadata cannot weaken current backend privacy.
+      const privacy = await source.privacy(id, signal)
+      return input.deliver(
+        id,
+        batch.events,
+        {
+          ...privacy,
+          privateRoots: [...new Set([...privacy.privateRoots, ...batch.privacy.privateRoots])],
+          memory: privacy.memory || batch.privacy.memory,
+        },
+        signal,
+      )
+    }
+    throw Error('observerSourceUnsupported')
+  }
+  return { source, command }
+}

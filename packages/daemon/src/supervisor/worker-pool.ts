@@ -134,6 +134,12 @@ export class WorkerPool {
       /** Safe live resource observations are fenced by the resource adapter's active worker key. */
       onResourceStatus?: (input: { sessionKey: string; serverId: string; status: McpStatus }) => void
       onRequest: (sessionKey: string, f: RequestFrame, signal: AbortSignal) => Promise<unknown>
+      onObserverRequest?: (
+        sessionKey: string,
+        f: RequestFrame,
+        signal: AbortSignal,
+        origin: { generation: number; link: WorkerLink },
+      ) => Promise<unknown>
       onLog?: (input: {
         sessionKey: string
         level: 'debug' | 'info' | 'warn' | 'error'
@@ -174,7 +180,10 @@ export class WorkerPool {
       },
       onResourceStatus: (serverId, status) =>
         this.o.onResourceStatus?.({ sessionKey: workerKey, serverId, status }),
-      onRequest: (f, signal) => this.o.onRequest(f.sessionKey, f, signal),
+      onRequest: (f, signal) =>
+        f.method === 'observer' && this.o.onObserverRequest
+          ? this.o.onObserverRequest(f.sessionKey, f, signal, { generation, link })
+          : this.o.onRequest(f.sessionKey, f, signal),
       onLog: (sessionKey, level, message, correlation) =>
         this.o.onLog?.({ sessionKey, level, message, ...correlation }),
       onActivity: (sessionKey) => this.touch(sessionKey),

@@ -18,8 +18,10 @@ import {
   writePackageSkillInventory,
 } from '@agnes/resource-control-daemon'
 import { type AssemblyLifetime, assemblyPort, assemblyTasks } from './assembly-lifetime.js'
+import { openSupervisorObserver } from './assembly-observer.js'
 import type { AssemblyBase } from './assembly-options.js'
 import type { StoresState } from './assembly-stores.js'
+import { workerObserverLifecycle } from './observer-lifecycle.js'
 import {
   CompositeRuntimeDelivery,
   deliverDesiredToWorkers,
@@ -114,6 +116,7 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
 
     onEvent: (sessionKey, e) =>
       deliverWorkerEvent(registry, tickets, clock, sessionKey, e, workspaces, () => {
+        observer?.notify(sessionKey)
         automationEvents.observe(sessionKey, e)
         sessionActivity.observe(sessionKey, e)
         observeSessionRequests(pool, sessionKey, e)
@@ -125,9 +128,10 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     onResourceStatus: (input) => resourceAdapters?.observeMcpStatus(input),
     onRuntimeLog: (record) => o.audit?.(record),
     onLog: (input) => o.audit?.({ kind: 'worker.log', ...input }),
-    onLifecycle: (phase, id) => o.observability?.lifecycle('worker', phase, undefined, id),
+    onLifecycle: workerObserverLifecycle(o.observability, lifetime, () => observer),
     onSessionFailure: (sessionKey, error) => registry.interrupt(sessionKey, error),
     ...(runtimeDelivery ? { runtimeDelivery } : {}),
+    onObserverRequest: (id, frame, signal, origin) => observer.request(id, frame.params, signal, origin),
     onRequest: (...args) => workerRequests.read()(...args),
     notices,
   })
@@ -211,6 +215,7 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     },
   })
   const supervisorRegistry = new SupervisorRegistry(registry, workspaces)
+  const observer = openSupervisorObserver(state, pool, registry, supervisorRegistry, lifetime)
   const preferences = new SessionPreferencesStore(jobTables?.table('session_preferences'))
   const sessionFactRead = o.sessionFactRead
   const sidebarSessions = jobTables
@@ -227,6 +232,7 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
 
   return {
     feedbackOwner,
+    observer,
     runtimeStore,
     notifyRuntimeTarget,
     runtimeFailure,

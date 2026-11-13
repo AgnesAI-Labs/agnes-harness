@@ -54,6 +54,31 @@ describe('SQLite Observer source', () => {
     expect(page.sourceBytes).toBe(row.encoded.byteLength)
     expect(page.nextSeq).toBe(2)
     expect(await storage.observer.integrityAt('a', 1, signal)).toBe(a.state.headDigest)
+    expect(storage.observer.snapshot).toBeTypeOf('function')
+    const lease = await storage.observer.snapshot!('a', 1, signal)
+    const cut = await lease.scan(
+      { fromSeq: 1, limit: 64, maxBytes: query.maxBytes, maxEventBytes: query.maxEventBytes },
+      signal,
+    )
+    expect(cut.rows.map((row) => row.seq)).toEqual([1])
+    expect(await lease.integrityAt(1, signal)).toBe(a.state.headDigest)
+    await append('a', [ev('x/test', { later: true })], a.state)
+    expect(await lease.integrityAt(1, signal)).toBe(a.state.headDigest)
+    await lease.close()
+    await expect(lease.integrityAt(1, signal)).rejects.toThrow()
+    const replacement = await storage.observer.snapshot!('a', 2, signal)
+    const verifiedEnd = await replacement.integrityAt(2, signal)
+    expect(verifiedEnd).toMatch(/^[a-f0-9]{64}$/)
+    await replacement.scan(
+      { fromSeq: 1, limit: 1, maxBytes: query.maxBytes, maxEventBytes: query.maxEventBytes },
+      signal,
+    )
+    await replacement.scan(
+      { fromSeq: 2, limit: 1, maxBytes: query.maxBytes, maxEventBytes: query.maxEventBytes },
+      signal,
+    )
+    await expect(replacement.integrityAt(1, signal)).rejects.toThrow()
+    await replacement.close()
   })
   it('keeps fork ancestry and durable logical/physical pins through reopen', async () => {
     const parent = await append('parent', [ev('x/test', { n: 1 }), ev('x/test', { n: 2 })])
@@ -61,6 +86,38 @@ describe('SQLite Observer source', () => {
     await append('child', [ev('x/test', { n: 3 })], parent.state)
     expect(storage.observer).toBeDefined()
     expect(await storage.observer.ancestry('child', signal)).toEqual([{ key: 'parent', throughSeq: 2 }])
+    await storage.ensureRootScope('parent', 1000000n)
+    await storage.createDelegatedChild({
+      fresh: true,
+      childKey: 'fresh',
+      parentKey: 'parent',
+      boundarySeq: 2,
+      creationId: 'creation',
+      kind: 'spawn',
+      rootTaskId: 'parent',
+      runtimeOwnerSessionKey: 'parent',
+      generationDepth: 1,
+      generationLimit: 8,
+      maxFanOut: 8,
+      inputHash: 'synthetic',
+      inputText: '',
+      cwd: dir,
+      actorId: 'owner',
+      isolation: 'shared',
+      workspaceId: 'ws:fresh',
+      treeCapMicro: 1000000n,
+      childCapMicro: null,
+      writerRunId: 'writer',
+    })
+    await append('fresh', [ev('x/test', { fresh: true })])
+    expect(await storage.observer.ancestry('fresh', signal)).toEqual([])
+    expect(await storage.observer.privacyParents!('fresh', signal)).toEqual([
+      { key: 'parent', throughSeq: 2 },
+    ])
+    expect((await storage.observer.scanBounded('fresh', query, signal)).rows.map((row) => row.seq)).toEqual([
+      1,
+    ])
+
     const pin = { sessionId: 'child', fromSeq: 1, toSeq: 3, reasonId: 'pending' }
     await storage.observer.pin(pin, signal)
     await storage.observer.pin(pin, signal)
@@ -151,9 +208,27 @@ describe('SQLite Observer source', () => {
     try {
       expect(first.capabilities.observer).toBe(true)
       expect(first.observer).toBeDefined()
+      const input = ev('x/test', { synthetic: true })
+      await first.open('leased', { writerRunId: 'writer', ttlMs: 60000 })
+      const integrity = prepareIntegrity('leased', [{ ...input, seq: 1 }] as Event[], {
+        lastSeq: 0,
+        legacyThroughSeq: 0,
+        headDigest: null,
+      })
+      await first.commit('leased', {
+        expectedWriterRunId: 'writer',
+        events: [input],
+        integrity: integrity.entries,
+      })
+      const lease = await first.observer!.snapshot!('leased', 1, signal)
+      expect(await lease.integrityAt(1, signal)).toBe(integrity.state.headDigest)
       await first.close()
+      await expect(lease.integrityAt(1, signal)).rejects.toThrow(/closed|unloaded/i)
+      await lease.close()
       await expect(admitted(first.observer).list(undefined, 1, signal)).rejects.toThrow(/closed|unloaded/i)
-      expect((await admitted(second.observer).list(undefined, 1, signal)).items).toEqual([])
+      expect((await admitted(second.observer).list(undefined, 1, signal)).items).toEqual([
+        { key: 'leased', lastSeq: 1 },
+      ])
     } finally {
       await first.close()
       await second.close()
@@ -195,7 +270,9 @@ describe('SQLite Observer source', () => {
     const started = new Promise<void>((resolve) => {
       entered = resolve
     })
-    let released = false
+    let released = false,
+      releaseLease!: () => void,
+      leaseClosed = false
     const custom = {
       ...sqlitePersistenceProvider,
       id: 'slow-source',
@@ -206,6 +283,19 @@ describe('SQLite Observer source', () => {
           ...store,
           observer: {
             ...admitted(store.observer),
+            async snapshot() {
+              return {
+                scan: () =>
+                  new Promise<never>((_resolve, reject) => {
+                    releaseLease = () => reject(Error('lease closed'))
+                  }),
+                integrityAt: async () => 'a'.repeat(64),
+                close: async () => {
+                  leaseClosed = true
+                  releaseLease?.()
+                },
+              }
+            },
             async list(cursor: string | undefined, _limit: number, abort: AbortSignal) {
               if (cursor !== 'wait') return { items: [] }
               entered()
@@ -228,11 +318,16 @@ describe('SQLite Observer source', () => {
     const second = await openConfiguredPersistence(options)
     try {
       expect(first.observer).toBeDefined()
+      const lease = await admitted(first.observer).snapshot!('custom', 1, signal)
+      const scan = lease.scan(query, signal)
+      const scanRejection = expect(scan).rejects.toThrow('lease closed')
       const pending = admitted(first.observer).list('wait', 1, signal)
       const rejection = expect(pending).rejects.toBeDefined()
       await started
       await first.close()
       await rejection
+      await scanRejection
+      expect(leaseClosed).toBe(true)
       expect(released).toBe(true)
       expect((await admitted(second.observer).list(undefined, 1, signal)).items).toEqual([])
     } finally {
@@ -291,6 +386,18 @@ describe('SQLite Observer source', () => {
     controller.abort(new Error('cancel source'))
     await expect(pending).rejects.toThrow(/cancel source/)
     expect((await storage.observer.scanBounded('one', query, signal)).rows).toHaveLength(1)
+    const leaseAbort = new AbortController()
+    const lateAbort = new AbortController()
+    const late = storage.observer.snapshot!('one', 1, lateAbort.signal)
+    lateAbort.abort()
+    await expect(late).rejects.toBeDefined()
+    const lease = await storage.observer.snapshot!('one', 1, leaseAbort.signal)
+    const active = lease.integrityAt(1, signal)
+    leaseAbort.abort(new Error('lease cancelled'))
+    await expect(active).rejects.toThrow()
+    await lease.close()
+    await expect(lease.scan(query, signal)).rejects.toThrow()
+
     await expect(storage.discardNewSession('one', 'writer')).rejects.toThrow(/pin/i)
     const closingRead = storage.observer.integrityAt('one', 1, signal)
     const rejection = expect(closingRead).rejects.toBeDefined()
