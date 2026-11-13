@@ -28,13 +28,19 @@ AGH 在 `@agnes/base` 中提供官方 `observability:otel` 插件，由 `@agnes/
 
 ## 导出的数据
 
-提交后的公开事件产生 session → turn → step → model/tool spans，每个 ledger 事件另有相关联的 OTLP logs（类型、序号、时间）。Resource 包含 service/version、哈希 workspace/session/pin 和 Host 提供的 generation ID；保留子代理和 daemon/worker 生命周期 spans，以及 duration/token/tool/queue metrics。通过 `@agnes/observability` 的进程范围 observabilityKind 可替换导出器。Host 在已提交事件到达导出器之前做隐私过滤。bindSession(key, resource) 接收身份和私有根，可选 health() 查询发送健康。Core 不执行网络导出。
+已提交且获得准入的事件产生 session → turn → step → model/tool spans 与关联的 OTLP logs，已记录边界使用账本时间戳。Resource 包含 service/version，以及按目的地隔离的 workspace/session/pin/generation 哈希；任意版本别名和路径不输出。进程范围 `observabilityKind` 仍可替换导出器，原有必需 SPI 调用兼容。Host 在任何所选导出器接收事件之前执行强制隐私过滤；Core 不执行网络导出。
 
-默认 metadata 只传元数据。content 显式开启有界用户、助手、工具内容。凭据字段、已知 secret 格式、引用的 header 值、凭据环境变量值以及涉及私有状态根的内容被删除或脱敏。工具调用提及私有根时，该会话和子会话的后续内容整体省略，包括不再携带路径的结果。过大或过深的内容整体省略，不截断序列化。启用 memory 的会话只传结构事件；导出器不读取私有文件。内容仍可能含业务机密，开启前需授权目标端点。
+官方运行时要求由服务端拥有的实时 scope，绑定目的地、授权代和原始逻辑轮。仅启用设置不授予会话导出权限；缺少 owner 准入或发送钩子时，生产导出器不发送。每条排队记录保留原 scope。在解析请求头并异步检查授权之后，传输层复核当前目的地/配置，并在启动请求前立即调用严格同步的 owner 检查。撤销会清除该 scope 的待发记录并尽力取消在途请求；未结算请求继续占用容量。换目的地不能让旧 scope 改投。合成连接探测不发送会话数据，也不建立会话准入。
 
-同进程同 home 的代际租约共享 session 序号水位、活动 spans 和发送队列。同目的地的重叠代际切换保留在途请求，不重放已接纳事件。传输层应用关闭、目的地变更或 content 降为 metadata 的配置时，会清空旧队列并计入丢弃数，尽力中止在途请求，忽略旧请求的迟到完成；旧记录不会改投。已被远端接收的字节无法撤回。活配置变化会清除尚未入队 span 的内容；最后租约释放时排空。此传输边界不提供持久授权代或历史轮次准入。此机制为尽力遥测：进程崩溃丢失内存队列，网络回执不明确时重试可能导致 collector 重复。不能代替持久 ledger，不实现 feedback 授权前缀上传。不同 OS 进程使用独立管线。
+默认 `metadata` 只传元数据；`content` 显式开启有界的用户、助手和工具内容：原始 JSON 最多 16,384 字符，脱敏后最多 4,096 字符，深度最多 64、节点最多 65,536。超限整段省略。凭据字段、已知 secret 格式、引用的 header 值、凭据环境变量值和私有状态根始终被脱敏。重启后先重建相连父子会话的污染状态；未知的 memory/隐私状态只传结构。导出器不读取私有文件。
 
-`@agnes/observability` 另导出纯函数 `mapGenAiAttributes`，字段固定于 [GenAI 语义约定 e6658f1](https://github.com/open-telemetry/semantic-conventions-genai/blob/e6658f14c9d9ea0760825f029cb82e7673f48fab/model/gen-ai/spans.yaml)。它转换规范调用投影：input 包含 cacheRead/cacheWrite，output 不重复加 reasoning；未知数值省略，观测状态与费用完整性单独保留，不计算费用。明文模型目前仅允许精确名称 `gpt-4.1`、`gpt-4.1-mini`、`gpt-4.1-nano`，不接受前后缀标签；缺少的 provider/operation 不推断。现有进程导出器尚未接入此映射。
+`AGH_HOME/observability/identity.seed` 中的私有 32 字节随机种子派生目的地盐和身份哈希，种子不外发。不安全或不可读的种子状态阻止采集，不回退为无盐哈希；丢失种子会丢失身份连续性。独立显式 API `createObservability(config, { home })` 可提供可信私有 home；未提供时使用临时身份，不承诺跨重启稳定。该独立 API 不建立 Harness 授权准入。
+
+同进程/home 的代际租约共享水位和队列。关闭、更换目的地或改变脱敏级别会清除旧队列并计数，同时重置活动采集和关联。旧请求的迟到完成不能把新配置标记为成功。同目的地代际重叠保留序号水位。队列、关联与绑定会话数量均有界；规范切面不可用或元数据被淘汰时会丢弃并计数。进程崩溃可能丢失队列；网络结果不明确时，重试可能导致 collector 重复。此尽力通道不替代账本或持久授权/回执机制。
+
+Host 消费可信、精确切面的规范调用视图，并在可选 `observeCanonical` SPI 之前调用唯一的 `mapGenAiAttributes`。官方导出器不再从原始 `cost/ledger` token 字段计数。字段固定于 [GenAI 语义约定 e6658f1](https://github.com/open-telemetry/semantic-conventions-genai/blob/e6658f14c9d9ea0760825f029cb82e7673f48fab/model/gen-ai/spans.yaml)：input 包含一次缓存读写，output 已包含 reasoning，未知数值省略，规范费用单位/来源/完整性原样保留，不估算费用。修正以相同原调用身份输出替换 gauge 和关联记账日志，不重复累加替换总数。缺少精确模型关联时关联原始轮次，不猜测当前模型。
+
+公开标识符白名单 v1 包含精确的规范模型字符串 `gpt-4.1`、`gpt-4.1-mini`、`gpt-4.1-nano`；这是保守的隐私白名单，不是完整模型目录或 provider 证明。未知 provider/operation 省略。工具明文标签修订 v1 仅覆盖 `@agnes/base@0.0.0` 默认 `read`、`write`、`edit`、`shell`、`todo` 定义，并要求独立 owner 证明匹配原始 SHA-256 定义指纹。名称相同、不同包版本/配置和任意别名均不能证明内置身份。原始标签和指纹不交给所选导出器；规范工具语义分类仍由原始不可变规则决定。
 
 ## 导出支持包
 

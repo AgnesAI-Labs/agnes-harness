@@ -41,6 +41,7 @@ export interface ObservabilityExportScope {
 }
 export interface ObservabilityObservationContext {
   readonly scope: ObservabilityExportScope
+  readonly toolAttributes?: Readonly<{ 'gen_ai.tool.name': string }>
 }
 export type ObservabilityAttributes = Readonly<Record<string, string | number | boolean>>
 export interface ObservabilityCanonicalBatch {
@@ -62,11 +63,7 @@ export interface ObservabilityCanonicalBatch {
 /** Passive committed-event consumer. Failure must never change execution or authorization. */
 export interface ObservabilityProvider extends ProviderIdentity {
   bindSession(key: string, resource?: ObservabilitySession): () => void
-  observe(
-    key: string,
-    event: Readonly<EventEnvelope>,
-    context?: ObservabilityObservationContext,
-  ): void
+  observe(key: string, event: Readonly<EventEnvelope>, context?: ObservabilityObservationContext): void
   observeCanonical?(
     key: string,
     batch: ObservabilityCanonicalBatch,

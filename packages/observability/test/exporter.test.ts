@@ -1,9 +1,12 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { EventEnvelope, ObserverCallView } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
-import { mapGenAiAttributes } from '../src/index.js'
+import type { ObservabilityExportScope } from '../src/contract.js'
+import * as observability from '../src/index.js'
+import { mapGenAiAttributes, observabilityDestinationKey } from '../src/index.js'
 import { createObservability } from '../src/provider.js'
 import { acquireObservability } from '../src/runtime.js'
 import { OtlpTransport } from '../src/transport.js'
@@ -69,7 +72,7 @@ it('exports the session turn step model/tool tree and correlated metadata logs',
       '/synthetic/workspace',
     ])
       expect(wire).not.toContain(secret)
-    expect(wire).toContain('generation-2')
+    expect(wire).not.toContain('generation-2')
     expect(wire).toContain('agh.pin.id')
   } finally {
     await provider.dispose()
@@ -196,18 +199,29 @@ it('preserves session watermarks while fencing a held batch on destination chang
       resume = resolve
     }),
   )
+  const scopeFor = (endpoint: string) => ({
+    scope: {
+      signal: new AbortController().signal,
+      destinationKey: observabilityDestinationKey({ enabled: true, endpoint }),
+      authorizeSend: async () => {},
+      beforeSend: () => true,
+    },
+  })
+  const oldContext = scopeFor(collector.endpoint),
+    nextContext = scopeFor(nextCollector.endpoint)
   const old = acquireObservability(home)
   const oldRelease = old.bindSession('s', { generation: 'generation-1', privateRoots: ['/private/state'] })
-  old.observe('s', event(1, 'turn/start', { turn: 1 }))
-  old.observe('s', event(2, 'user/message', { content: 'old-approved-content' }))
+  old.observe('s', event(1, 'turn/start', { turn: 1 }), oldContext)
+  old.observe('s', event(2, 'user/message', { content: 'old-approved-content' }), oldContext)
   const pending = old.flush()
   const next = acquireObservability(home, { endpoint: nextCollector.endpoint, redaction: 'metadata' })
   const nextRelease = next.bindSession('s', { generation: 'generation-2' })
   try {
     await old.dispose()
-    next.observe('s', event(2, 'user/message', { content: 'old-approved-content' }))
-    next.observe('s', event(3, 'user/message', { content: 'new-private-content' }))
-    next.observe('s', event(4, 'turn/end', { reason: 'completed' }))
+    next.observe('s', event(2, 'user/message', { content: 'old-approved-content' }), nextContext)
+    next.observe('s', event(3, 'user/message', { content: 'old-scope-must-not-redirect' }), oldContext)
+    next.observe('s', event(3, 'user/message', { content: 'new-private-content' }), nextContext)
+    next.observe('s', event(4, 'turn/end', { reason: 'completed' }), nextContext)
     oldRelease()
     nextRelease()
     resume()
@@ -215,10 +229,15 @@ it('preserves session watermarks while fencing a held batch on destination chang
     await next.dispose()
     expect(records(collector, 'Logs').length).toBeLessThanOrEqual(2)
     expect(records(nextCollector, 'Logs')).toHaveLength(2)
-    expect(records(nextCollector, 'Spans').filter((row) => row.name === 'turn')).toHaveLength(1)
+    expect(records(nextCollector, 'Spans').filter((row) => row.name === 'turn')).toHaveLength(0)
     const wire = JSON.stringify(nextCollector.requests)
-    expect(wire).toContain('generation-1')
-    for (const marker of ['old-approved-content', 'new-private-content', 'generation-2'])
+    expect(wire).not.toContain('generation-1')
+    for (const marker of [
+      'old-approved-content',
+      'old-scope-must-not-redirect',
+      'new-private-content',
+      'generation-2',
+    ])
       expect(wire).not.toContain(marker)
   } finally {
     resume()
@@ -701,4 +720,278 @@ it('preserves elapsed queue age when the wall clock moves back before dispatch',
     vi.useRealTimers()
     vi.unstubAllGlobals()
   }
+})
+
+it('persists private destination-scoped identities and refuses unsafe seed files', async () => {
+  const collector = await memoryCollector(),
+    other = await memoryCollector()
+  const home = await mkdtemp(join(tmpdir(), 'agh-otlp-identity-'))
+  const snapshot = async (endpoint: string, ownerHome = home) => {
+    const provider = createObservability({ enabled: true, endpoint }, { home: ownerHome })
+    const release = provider.bindSession('private-session', {
+      workspace: '/private/customer-workspace',
+      pin: 'private-pin',
+      generation: 'private-generation',
+      version: '/secret/version-alias',
+    })
+    provider.observe('private-session', event(1, 'turn/start', { turn: 1 }))
+    provider.observe('private-session', event(2, 'turn/end', { reason: 'completed' }))
+    release()
+    await provider.dispose()
+    const target = endpoint === collector.endpoint ? collector : other
+    return target.requests.flatMap((r) => (r.body.resourceSpans as any[]) ?? []).at(-1)?.resource
+      .attributes as Array<{ key: string; value: { stringValue: string } }> | undefined
+  }
+  try {
+    const first = await snapshot(collector.endpoint)
+    expect(first).toBeDefined()
+    expect(first?.find((row) => row.key === 'session.id')?.value.stringValue).not.toBe(
+      createHash('sha256').update('private-session').digest('hex'),
+    )
+    expect(await snapshot(collector.endpoint)).toEqual(first)
+    expect(await snapshot(other.endpoint)).not.toEqual(first)
+    const payload = JSON.stringify([...collector.requests, ...other.requests])
+    for (const value of [
+      'private-session',
+      '/private/customer-workspace',
+      'private-pin',
+      'private-generation',
+      '/secret/version-alias',
+    ])
+      expect(payload).not.toContain(value)
+    const seed = join(home, 'observability', 'identity.seed')
+    expect(await readFile(seed, 'utf8')).toMatch(/^[0-9a-f]{64}\n$/)
+    await chmod(seed, 0o644)
+    const unsafe = createObservability({ enabled: true, endpoint: collector.endpoint }, { home })
+    expect(() => unsafe.lifecycle('worker', 'start', undefined, 'private-worker')).not.toThrow()
+    await unsafe.dispose()
+    collector.requests.length = 0
+    await snapshot(collector.endpoint)
+    expect(collector.requests).toEqual([])
+    await rm(seed)
+    const outside = join(home, 'outside-seed')
+    await writeFile(outside, 'a'.repeat(64) + '\n', { mode: 0o600 })
+    await symlink(outside, seed)
+    await snapshot(collector.endpoint)
+    expect(collector.requests).toEqual([])
+  } finally {
+    await collector.close()
+    await other.close()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+it.each([
+  'missing',
+  'refused',
+  'throwing',
+  'async',
+  'rejected-promise',
+  'thenable',
+  'destination',
+  'gate-abort',
+  'valid',
+])('requires live production send authority immediately before dispatch (%s)', async (mode) => {
+  const fetch = vi.fn(async () => Response.json({}))
+  vi.stubGlobal('fetch', fetch)
+  const config = { enabled: true, endpoint: 'http://scope.invalid' }
+  const transport = new OtlpTransport(config, { requireAuthorization: true })
+  const gateController = new AbortController()
+  const scope: ObservabilityExportScope = {
+    signal: gateController.signal,
+    destinationKey: mode === 'destination' ? 'wrong' : observabilityDestinationKey(config),
+    authorizeSend: async () => {},
+    beforeSend: (() => {
+      if (mode === 'throwing') throw Error('revoked')
+      if (mode === 'gate-abort') {
+        gateController.abort()
+        return true
+      }
+      if (mode === 'async') return Promise.resolve(true)
+      if (mode === 'rejected-promise') return Promise.reject(Error('invalid async scope'))
+      if (mode === 'thenable')
+        return {
+          // biome-ignore lint/suspicious/noThenProperty: an intentionally invalid owner gate must be refused.
+          then: () => {},
+        }
+      return mode === 'valid'
+    }) as () => boolean,
+  }
+  try {
+    transport.add('logs', { body: { stringValue: 'scoped' } }, {}, mode === 'missing' ? undefined : { scope })
+    await transport.flush()
+    expect(fetch).toHaveBeenCalledTimes(mode === 'valid' ? 1 : 0)
+    if (mode !== 'valid') expect(transport.health().dropped).toBe(1)
+  } finally {
+    await transport.dispose()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('fences authorization await and retains revoked in-flight capacity until settlement', async () => {
+  const config = { enabled: true, endpoint: 'http://scope.invalid', queueSize: 2 }
+  let resumeAuth!: () => void, resumeRequest!: (response: Response) => void
+  const fetch = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        resumeRequest = resolve
+      }),
+  )
+  vi.stubGlobal('fetch', fetch)
+  const transport = new OtlpTransport(config, { requireAuthorization: true })
+  const first = new AbortController()
+  const scope: ObservabilityExportScope = {
+    signal: first.signal,
+    destinationKey: observabilityDestinationKey(config),
+    beforeSend: () => true,
+    authorizeSend: () =>
+      new Promise<void>((resolve) => {
+        resumeAuth = resolve
+      }),
+  }
+  try {
+    transport.add('logs', { body: { stringValue: 'old' } }, {}, { scope })
+    const authorizing = transport.flush()
+    first.abort()
+    resumeAuth()
+    await authorizing
+    expect(fetch).not.toHaveBeenCalled()
+    expect(transport.health().dropped).toBe(1)
+    const active = new AbortController()
+    const live = { ...scope, signal: active.signal, authorizeSend: async () => {} }
+    transport.add('logs', { body: { stringValue: 'inflight' } }, {}, { scope: live })
+    const pending = transport.flush()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    active.abort()
+    const next = { ...live, signal: new AbortController().signal }
+    transport.add('logs', { body: { stringValue: 'next' } }, {}, { scope: next })
+    transport.add('logs', { body: { stringValue: 'overflow' } }, {}, { scope: next })
+    expect(transport.health()).toMatchObject({ queued: 1, dropped: 3 })
+    resumeRequest(Response.json({}))
+    await pending
+    expect(transport.health()).toMatchObject({ queued: 1, dropped: 3 })
+    const drained = transport.flush()
+    await Promise.resolve()
+    await Promise.resolve()
+    resumeRequest(Response.json({}))
+    await drained
+    expect(transport.health().queued).toBe(0)
+  } finally {
+    resumeRequest?.(Response.json({}))
+    await transport.dispose()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('exports canonical replacement gauges and exact request-correlated accounting without raw usage', async () => {
+  const collector = await memoryCollector()
+  const provider = createObservability({ enabled: true, endpoint: collector.endpoint })
+  const release = provider.bindSession('canonical-session')
+  const ts = '2026-01-01T00:00:00.000Z'
+  for (const row of [
+    event(1, 'turn/start', { turn: 1 }),
+    event(2, 'step/start', { step: 1 }),
+    event(3, 'request/header', { model: 'private-model' }),
+    event(4, 'request/sent', {}),
+    event(5, 'assistant/message', {}),
+    event(6, 'cost/ledger', { tokens: { input: 999, output: 999 } }),
+    event(7, 'step/end', {}),
+    event(8, 'turn/end', { reason: 'completed' }),
+  ])
+    provider.observe('canonical-session', { ...row, ts })
+  const batch = {
+    cutId: 'a'.repeat(64),
+    sourceCut: 8,
+    turnStartSeq: 1,
+    calls: [
+      {
+        id: 'b'.repeat(64),
+        seq: 6,
+        requestSeq: 4,
+        stepStartSeq: 2,
+        startedAt: ts,
+        endedAt: ts,
+        attributes: {
+          'gen_ai.request.model': 'gpt-4.1',
+          'gen_ai.usage.input_tokens': 16,
+          'gen_ai.usage.output_tokens': 8,
+          'gen_ai.usage.cache_read.input_tokens': 4,
+          'gen_ai.usage.cache_write.input_tokens': 2,
+          'gen_ai.usage.reasoning.output_tokens': 3,
+          'agh.tokens.complete': true,
+          'agh.cost.usd_micros': 12,
+          'agh.cost.credits': 0.25,
+          'agh.cost.source': 'gateway',
+          'agh.cost.unit': 'credits',
+        },
+      },
+    ],
+  }
+  try {
+    expect(provider.observeCanonical).toBeTypeOf('function')
+    provider.observeCanonical!('canonical-session', batch)
+    provider.observeCanonical!('canonical-session', batch)
+    provider.observeCanonical!('canonical-session', {
+      ...batch,
+      sourceCut: 9,
+      calls: [
+        {
+          ...batch.calls[0]!,
+          attributes: { ...batch.calls[0]!.attributes, 'gen_ai.usage.output_tokens': 10 },
+        },
+      ],
+    })
+    release()
+    await provider.dispose()
+    const payload = JSON.stringify(collector.requests)
+    expect(payload).not.toContain('"doubleValue":999')
+    expect(payload).not.toContain('"asDouble":999')
+    const logs = records(collector, 'Logs') as any[]
+    const accounting = logs.filter((row) => row.body?.stringValue === 'agh.accounting.call')
+    expect(accounting).toHaveLength(2)
+    expect(accounting[0]?.spanId).toBe(
+      records(collector, 'Spans').find((row) => row.name === 'model')?.spanId,
+    )
+    expect(accounting[0]?.timeUnixNano).toBe(String(BigInt(Date.parse(ts)) * 1000000n))
+    const metrics = collector.requests
+      .flatMap((r) => (r.body.resourceMetrics as any[]) ?? [])
+      .flatMap((r) => r.scopeMetrics.flatMap((scope: any) => scope.metrics))
+    expect(
+      metrics.find((row: any) => row.name === 'gen_ai.usage.input_tokens')?.gauge.dataPoints[0].asDouble,
+    ).toBe(16)
+    expect(
+      metrics
+        .filter((row: any) => row.name === 'gen_ai.usage.output_tokens')
+        .flatMap((row: any) => row.gauge.dataPoints.map((point: any) => point.asDouble)),
+    ).toEqual([8, 10])
+    expect(payload).toContain('agh.tokens.complete')
+    expect(metrics.find((row: any) => row.name === 'agh.cost.credits')?.gauge.dataPoints[0].asDouble).toBe(
+      0.25,
+    )
+  } finally {
+    await provider.dispose()
+    await collector.close()
+  }
+})
+
+it('prints reviewed builtin tool labels only for exact original versioned fingerprints', () => {
+  const map = (observability as any).mapReviewedToolAttributes
+  expect(map).toBeTypeOf('function')
+  expect(
+    map({
+      definitionFingerprint: '1738f81e90cdc81c77fe4059ff939023ceb19f8828b060f0f856b6233d59e676',
+      version: 'sha256',
+    }),
+  ).toEqual({ 'gen_ai.tool.name': 'read' })
+  for (const proof of [
+    { name: 'read' },
+    { definitionFingerprint: 'a'.repeat(64), version: 'sha256' },
+    {
+      definitionFingerprint: '1738f81e90cdc81c77fe4059ff939023ceb19f8828b060f0f856b6233d59e676',
+      version: 'future',
+    },
+  ])
+    expect(map(proof)).toEqual({})
 })

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -184,4 +185,21 @@ export async function readObservabilityConfig(
   if (process.env.OTEL_SDK_DISABLED === 'true' || process.env.OTEL_SDK_DISABLED === '1')
     config.enabled = false
   return config
+}
+
+/** The actual signal URLs, normalized identically for capture and transport. */
+export function observabilityEndpoints(config: ObservabilityConfig): readonly string[] {
+  return ['traces', 'metrics', 'logs'].map((signal) => {
+    const explicit = config[`${signal}Endpoint` as 'tracesEndpoint' | 'metricsEndpoint' | 'logsEndpoint']
+    if (explicit) return new URL(explicit).href
+    if (!config.endpoint) return ''
+    const base = new URL(config.endpoint)
+    base.pathname = `${base.pathname.replace(/\/$/, '')}/v1/${signal}`
+    return base.href
+  })
+}
+export function observabilityDestinationKey(config: ObservabilityConfig): string {
+  return createHash('sha256')
+    .update(JSON.stringify(observabilityEndpoints(validateObservability(config))))
+    .digest('hex')
 }

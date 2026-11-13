@@ -1,7 +1,18 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Context } from '@agnes/cordis'
+import { mandatoryObserverEvent } from '@agnes/error-sanitization/observer'
 import type { ProviderCatalogEntry } from '@agnes/extension-api'
-import { type ObservabilityProvider, observabilityKind } from '@agnes/observability'
-import type { EventEnvelope } from '@agnes/protocol'
+import { memoryPrivateEvent } from '@agnes/extension-api'
+import {
+  createObservability,
+  type ObservabilityProvider,
+  observabilityDestinationKey,
+  observabilityKind,
+} from '@agnes/observability'
+import { memoryCollector } from '@agnes/observability/testkit'
+import type { EventEnvelope, ObserverCallView } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import { createExtensionServiceHost, type ServiceAdmission } from '../src/runtime/services/author-port.js'
 import {
@@ -90,6 +101,7 @@ describe('observability feed', () => {
     let appended!: () => void,
       resolveDelivery!: () => void,
       calls = 0
+    const home = await mkdtemp(join(tmpdir(), 'agh-feed-custom-'))
     const callbacks = new Map<string, (...args: any[]) => void>()
     const run = async () => 'turn result'
     const session = {
@@ -130,7 +142,28 @@ describe('observability feed', () => {
       } as never,
       providers: { catalog: () => [catalogEntry('custom', true)], select: () => {} } as never,
       host: { bindHost: async () => provider } as never,
-      home: '/private',
+      home,
+      canonicalExport: async (_id, { sourceCut }) => ({
+        cut: {
+          streamId: 's',
+          turnId: 'a'.repeat(64),
+          turnStartSeq: 1,
+          sourceCut,
+          rulesDigest: 'b'.repeat(64),
+        },
+        projectionGeneration: 'g',
+        sourceProof: { throughSeq: sourceCut, integrityDigest: 'c'.repeat(64) },
+        destinationId: 'operator',
+        page: { entries: [] },
+        context: {
+          scope: {
+            signal: new AbortController().signal,
+            destinationKey: 'd'.repeat(64),
+            authorizeSend: async () => {},
+            beforeSend: () => true,
+          },
+        },
+      }),
       dataDir: '/private/data',
       profileDir: '/private/profile',
       profileHash: 'hash',
@@ -163,8 +196,14 @@ describe('observability feed', () => {
       new AbortController().signal,
     )
     const canceled = new AbortController()
-    provider.observe = () =>
+    let entered!: () => void
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    provider.observe = () => undefined
+    provider.observeCanonical = () =>
       new Promise<void>((resolve) => {
+        entered()
         resolveDelivery = resolve
       }) as never
     const hanging = feed.deliver(
@@ -173,7 +212,7 @@ describe('observability feed', () => {
       { privateRoots: ['/private'], memory: false },
       canceled.signal,
     )
-    await Promise.resolve()
+    await started
     canceled.abort(Error('canceled export'))
     await expect(hanging).rejects.toThrow('canceled export')
     await expect(
@@ -186,6 +225,7 @@ describe('observability feed', () => {
     ).rejects.toThrow('observerExporterBusy')
     resolveDelivery()
     feed.stop()
+    await rm(home, { recursive: true, force: true })
   })
 
   it('refuses absent backend capability and missing privacy instead of falling back to another store', async () => {
@@ -375,3 +415,204 @@ describe('observability feed', () => {
     }
   })
 })
+
+it.each([false, true])(
+  'composes the selected official exporter with canonical cuts/live scope (memory=%s)',
+  async (memory) => {
+    const home = await mkdtemp(join(tmpdir(), 'agh-feed-canonical-'))
+    const collector = await memoryCollector()
+    const config = { enabled: true, endpoint: collector.endpoint, redaction: 'content' as const }
+    const provider = createObservability(config, { home, requireAuthorization: true })
+    const selected: Readonly<EventEnvelope>[] = []
+    const observe = provider.observe.bind(provider)
+    provider.observe = (key, event, context) => {
+      selected.push(event)
+      observe(key, event, context)
+    }
+    const controller = new AbortController()
+    const context = {
+      scope: {
+        signal: controller.signal,
+        destinationKey: observabilityDestinationKey(config),
+        authorizeSend: async () => {},
+        beforeSend: () => true,
+      },
+    }
+    const call: ObserverCallView = {
+      effectId: 'customer-private-effect',
+      seq: 6,
+      ordinal: 0,
+      model: 'gpt-4.1',
+      tokens: {
+        input: { state: 'derived', value: 10, rule: 'input-exclusive-cache-v1' },
+        output: { state: 'reported', value: 8 },
+        cacheRead: { state: 'reported', value: 4 },
+        cacheWrite: { state: 'reported', value: 2 },
+        reasoning: { state: 'reported', value: 3 },
+      },
+      cost: {
+        usdMicros: 12,
+        credits: 0,
+        unit: 'credits',
+        source: 'gateway',
+        creditSource: 'estimated',
+        complete: true,
+        creditsComplete: true,
+      },
+      timing: {
+        firstPublicTextMs: null,
+        callOrdinal: null,
+        measurement: 'provider_entry_to_first_public_text',
+        observation: 'unknown',
+      },
+    }
+    const ts = '2026-01-01T00:00:00.000Z'
+    const rows = [
+      ['turn/start', { turn: 1 }],
+      ['step/start', { step: 1 }],
+      ['request/header', { model: 'customer-private-model' }],
+      [
+        'request/sent',
+        {
+          model: {
+            route: 'customer-private-route',
+            id: 'customer-private-model',
+            responseModel: 'customer-private-response',
+          },
+        },
+      ],
+      ['assistant/message', { content: 'public-output' }],
+      [
+        'cost/ledger',
+        { model: 'customer-private-model', effectId: 'customer-private-effect', tokens: { input: 999 } },
+      ],
+      [
+        'effect/intent',
+        {
+          effectId: 'tool-private-effect',
+          kind: 'tool',
+          replay: 'safe',
+          tool: { name: 'customer_private_tool', toolUseId: 'customer-private-call' },
+        },
+      ],
+      [
+        'tool/call',
+        {
+          name: 'customer_private_tool',
+          toolUseId: 'customer-private-call',
+          args: {},
+          definitionFingerprint: '1738f81e90cdc81c77fe4059ff939023ceb19f8828b060f0f856b6233d59e676',
+        },
+      ],
+      ['tool/result', { toolUseId: 'customer-private-call', content: 'public-result' }],
+      ['step/end', {}],
+      ['turn/end', { reason: 'completed' }],
+    ].map(
+      ([type, data], i) =>
+        ({
+          ...envelope(type as string, data as Record<string, unknown>),
+          origin: 'model',
+          seq: i + 1,
+          ts,
+        }) as EventEnvelope,
+    )
+    const feed = await startObservabilityFeed({
+      kernel: { get: () => undefined, hooks: { on: () => () => {} } } as never,
+      providers: { catalog: () => [catalogEntry('agnes.otel', true)], select: () => {} } as never,
+      host: { bindHost: async () => provider } as never,
+      home,
+      dataDir: join(home, 'data'),
+      profileDir: join(home, 'profile'),
+      profileHash: 'private-pin',
+      canonicalExport: async (_id, { sourceCut }) => ({
+        cut: {
+          streamId: 'private-stream',
+          turnId: 'a'.repeat(64),
+          turnStartSeq: 1,
+          sourceCut,
+          rulesDigest: 'b'.repeat(64),
+        },
+        projectionGeneration: 'private-projection',
+        sourceProof: { throughSeq: sourceCut, integrityDigest: 'c'.repeat(64) },
+        destinationId: 'operator',
+        context,
+        ...(sourceCut === 8
+          ? {
+              toolProof: {
+                callSeq: 8,
+                definitionFingerprint: '1738f81e90cdc81c77fe4059ff939023ceb19f8828b060f0f856b6233d59e676',
+                version: 'sha256' as const,
+              },
+            }
+          : {}),
+        page: {
+          entries:
+            sourceCut === 6 ? [{ call, requestSeq: 4, stepStartSeq: 2, startedAt: ts, endedAt: ts }] : [],
+        },
+      }),
+    })
+    try {
+      const privacy = { workspace: '/work', privateRoots: [home], memory }
+      const filtered = rows.map(
+        (row) =>
+          mandatoryObserverEvent(row, privacy, false, {
+            private: () => false,
+            structural: memoryPrivateEvent,
+          })!.event,
+      )
+      expect((filtered[7]!.data as any).definitionFingerprint).toBe(memory ? undefined : '<redacted>')
+      await feed.deliver('s', filtered, privacy, new AbortController().signal, { sourceCut: 11 })
+      feed.stop()
+      await provider.dispose()
+      const payload = JSON.stringify(collector.requests)
+      expect(payload).toContain('gen_ai.usage.input_tokens')
+      if (memory) expect(payload).not.toContain('public-output')
+      else expect(payload).toContain('public-output')
+      expect(payload).toContain('gen_ai.tool.name')
+      expect(payload).toContain('gpt-4.1')
+      const selectedPayload = JSON.stringify(selected)
+      for (const label of [
+        'customer-private-model',
+        'customer-private-route',
+        'customer-private-response',
+        'customer_private_tool',
+        'customer-private-call',
+        'tool-private-effect',
+      ])
+        expect(selectedPayload).not.toContain(label)
+      expect(payload).not.toContain('"doubleValue":999')
+      expect(payload).not.toContain('"asDouble":999')
+      const spans = collector.requests
+        .flatMap((r) => (r.body.resourceSpans as any[]) ?? [])
+        .flatMap((r) => r.scopeSpans.flatMap((scope: any) => scope.spans))
+      const session = spans.find((span: any) => span.name === 'session')
+      expect(session.startTimeUnixNano).toBe('1767225600000000000')
+      expect(session.endTimeUnixNano).toBe('1767225600000000000')
+      for (const secret of [
+        'customer-private-model',
+        'customer-private-effect',
+        'customer_private_tool',
+        'customer-private-call',
+        'private-stream',
+        'private-projection',
+        'private-pin',
+      ])
+        expect(payload).not.toContain(secret)
+      const logs = collector.requests
+        .flatMap((r) => (r.body.resourceLogs as any[]) ?? [])
+        .flatMap((r) => r.scopeLogs.flatMap((scope: any) => scope.logRecords))
+      const accounting = logs.find((row: any) => row.body.stringValue === 'agh.accounting.call')
+      expect(accounting.attributes).toContainEqual({
+        key: 'gen_ai.usage.input_tokens',
+        value: { doubleValue: 16 },
+      })
+      expect(accounting.timeUnixNano).toBe('1767225600000000000')
+      expect(accounting.attributes).toContainEqual({ key: 'agh.cost.usd_micros', value: { doubleValue: 12 } })
+    } finally {
+      feed.stop()
+      await provider.dispose()
+      await collector.close()
+      await rm(home, { recursive: true, force: true })
+    }
+  },
+)

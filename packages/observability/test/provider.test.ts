@@ -5,8 +5,10 @@ import { memoryPrivateEvent } from '@agnes/extension-api'
 import { type EventEnvelope, httpRpcError, normalizeRpcError, rpcError } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { observabilityConfig } from '../src/config.js'
+import { exportContent } from '../src/content.js'
 import { DIAGNOSTIC_JOURNAL_LIMIT, installDiagnosticJournal, readDiagnosticJournal } from '../src/journal.js'
 import { createObservability } from '../src/provider.js'
+import { acquireObservability } from '../src/runtime.js'
 import { OtlpTransport } from '../src/transport.js'
 import { memoryCollector } from '../testkit/index.js'
 
@@ -51,6 +53,21 @@ it('requires explicit opt-in and refuses invalid enabled settings without leakin
     )
     expect(observabilityConfig({}, { AGH_HOME: home }).enabled).toBe(true)
     expect(observabilityConfig({}, { AGH_HOME: home, OTEL_SDK_DISABLED: 'true' }).enabled).toBe(false)
+    const production = acquireObservability(home)
+    production.observe('synthetic', {
+      seq: 1,
+      id: 'synthetic',
+      actor: { id: 'synthetic', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+      origin: 'system',
+      trust: 'trusted',
+      type: 'turn/start',
+      data: { turn: 1 },
+      ts: new Date().toISOString(),
+    } as EventEnvelope)
+    await production.flush()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(production.health?.().dropped).toBeGreaterThan(0)
+    await production.dispose()
   } finally {
     await rm(home, { recursive: true, force: true })
   }
@@ -149,22 +166,13 @@ it.each([false, true])(
           'agh.tool.duration',
           'agh.tool.calls',
           'agh.tool.errors',
-          'agh.tokens.input',
-          'agh.tokens.output',
           'agh.worker.restarts',
           'agh.queue.depth',
         ]),
       )
-      expect(
-        metrics
-          .filter((row) => row.name === 'agh.tokens.input')
-          .reduce((total, row) => total + (row.sum?.dataPoints[0]?.asDouble ?? 0), 0),
-      ).toBe(7)
-      expect(
-        metrics
-          .filter((row) => row.name === 'agh.tokens.output')
-          .reduce((total, row) => total + (row.sum?.dataPoints[0]?.asDouble ?? 0), 0),
-      ).toBe(3)
+      expect(metrics.some((row) => row.name === 'agh.tokens.input' || row.name === 'agh.tokens.output')).toBe(
+        false,
+      )
     } finally {
       await provider.dispose()
       await collector.close()
@@ -272,4 +280,23 @@ it('journals the admin 502 cause under the returned id and still reads records w
     stop()
     await rm(home, { recursive: true, force: true })
   }
+})
+
+it('keeps whole content within the raw/redacted limits and supports bounded depth and nodes', () => {
+  const config = { enabled: true, endpoint: 'http://collector.invalid' }
+  expect(exportContent({ password: 'x'.repeat(16369) }, config, {})).toBe('{"password":"<redacted>"}')
+  expect(exportContent({ password: 'x'.repeat(16370) }, config, {})).toBe('<omitted>')
+  expect(exportContent('x'.repeat(4094), config, {})).toHaveLength(4096)
+  expect(exportContent('x'.repeat(4095), config, {})).toBe('<omitted>')
+  let nested: unknown = 'public'
+  for (let depth = 0; depth < 64; depth++) nested = { x: nested }
+  expect(exportContent(nested, config, {})).not.toBe('<omitted>')
+  expect(exportContent({ x: nested }, config, {})).toBe('<omitted>')
+  expect(
+    exportContent(
+      Array.from({ length: 257 }, () => ''),
+      config,
+      {},
+    ),
+  ).not.toBe('<omitted>')
 })

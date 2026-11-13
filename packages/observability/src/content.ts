@@ -21,7 +21,7 @@ export function exportContent(
     chars = 0
   while (pending.length) {
     const entry = pending.pop()!
-    if (++nodes > 256 || entry.depth > 8) return '<omitted>'
+    if (++nodes > 65536 || entry.depth > 64) return '<omitted>'
     if (typeof entry.value === 'string') {
       chars += entry.value.length
       if (chars > 16384 || privateText(entry.value)) return '<omitted>'
@@ -29,7 +29,7 @@ export function exportContent(
       for (const key in entry.value) {
         if (!Object.hasOwn(entry.value, key)) continue
         chars += key.length
-        if (pending.length + nodes > 256 || chars > 16384 || privateText(key)) return '<omitted>'
+        if (pending.length + nodes > 65536 || chars > 16384 || privateText(key)) return '<omitted>'
         pending.push({ value: (entry.value as Record<string, unknown>)[key], depth: entry.depth + 1 })
       }
     }

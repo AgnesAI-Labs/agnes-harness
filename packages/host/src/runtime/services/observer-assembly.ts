@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Kernel } from '@agnes/core'
-import type { ObserverCanonicalCallCut, ObserverCanonicalCallContext } from '@agnes/core-ledger/project/observer-projection'
+import type { ObserverCanonicalCallCut, ObserverCanonicalCallContext } from '@agnes/core'
 import type { ObserverWriterPort, ObservabilityObservationContext } from '@agnes/observability/contract'
 import {
   createObserverAuthority,
@@ -15,6 +15,7 @@ export type ObserverCanonicalExportPage = Readonly<{
   projectionGeneration: string
   sourceProof: Readonly<{ throughSeq: number; integrityDigest: string }>
   destinationId: string
+  toolProof?: Readonly<{ callSeq: number; definitionFingerprint: string; version: 'sha256' }>
   page: Readonly<{ entries: readonly ObserverCanonicalCallContext[]; cursor?: string }>
   context: ObservabilityObservationContext
 }>

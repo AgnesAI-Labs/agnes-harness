@@ -8,8 +8,20 @@ import {
 import type { ObservabilityConfig } from './config.js'
 import { acquireObservability } from './runtime.js'
 
-export { type ObservabilityConfig, observabilityConfig, observabilityHome } from './config.js'
-export { mapGenAiAttributes } from './genai.js'
+export {
+  type ObservabilityConfig,
+  observabilityConfig,
+  observabilityDestinationKey,
+  observabilityHome,
+} from './config.js'
+export type {
+  ObservabilityAttributes,
+  ObservabilityCanonicalBatch,
+  ObservabilityExportScope,
+  ObservabilityObservationContext,
+} from './contract.js'
+export { mapGenAiAttributes, mapReviewedToolAttributes } from './genai.js'
+export { createObservabilityIdentity } from './identity.js'
 export { createObservability } from './provider.js'
 export { type ObservabilityHealth, type ObservabilityProvider, type ObservabilitySession, observabilityKind }
 

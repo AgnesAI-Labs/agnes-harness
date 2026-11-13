@@ -1,3 +1,4 @@
+export type { ObserverCanonicalCallCut, ObserverCanonicalCallContext, ObserverCanonicalChangedCallPage } from '@agnes/core-ledger/project/observer-projection'
 export * from './child/role-authority.js'
 export { readRoleDelegation } from './child/role-snapshot.js'
 export type { ChildRolePort, ResolvedChildRole, RoleDelegation } from './child/roles.js'
