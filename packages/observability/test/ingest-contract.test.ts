@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { jcs, sha256Hex } from '@agnes/protocol'
 import { expect, it } from 'vitest'
 import * as subject from '../src/ingest-contract.js'
@@ -219,7 +220,8 @@ it('durably accepts retained bytes before response loss and deduplicates across 
       ),
     )
     expect(Buffer.from(retained.bytes)).toEqual(newer.body)
-    expect(retained.recordDigest).toBe(sha256Hex(newer.body.toString()))
+    expect(retained.bytes.at(-1)).toBe(10)
+    expect(retained.recordDigest).toBe(createHash('sha256').update(retained.bytes).digest('hex'))
     expect(retained.lastAcceptedAt).toBe(1000)
     expect(receiver.current('synthetic-stream', required(newer.records[0]).turnId, 1)?.cost.usdMicros).toBe(
       150,
@@ -278,7 +280,7 @@ it('persists partial subsets, preserves maximum revisions, and refuses identity 
 })
 
 it('refuses body substitutions, noncanonical or unknown record fields and bounded request violations', async () => {
-  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { mkdtemp, rm, readFile } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const { usageRequest } = await import('./fixtures/usage-records.js')
@@ -295,6 +297,13 @@ it('refuses body substitutions, noncanonical or unknown record fields and bounde
       Buffer.from(`${'x'.repeat(16 * 1024)}\n`),
     ])
       await expect(receiver.receive(header, body)).rejects.toThrow('invalidUsageRequest')
+    const bom = Buffer.from([0xef, 0xbb, 0xbf])
+    const laterRecordAt = request.body.indexOf(10) + 1
+    for (const body of [
+      Buffer.concat([bom, request.body]),
+      Buffer.concat([request.body.subarray(0, laterRecordAt), bom, request.body.subarray(laterRecordAt)]),
+    ])
+      await expect.soft(receiver.receive(header, body)).rejects.toThrow('invalidUsageRequest')
     const first = required(request.records[0])
     for (const record of [
       { ...first, extra: 'private' },
@@ -311,16 +320,39 @@ it('refuses body substitutions, noncanonical or unknown record fields and bounde
         'invalidUsageRequest',
       )
     }
-    const noncanonical = Buffer.from(` ${jcs(first)}\n`)
-    const matching = api.createIngestManifest({
-      ...draft,
-      rulesDigest: first.rulesDigest,
-      records: [{ recordId: first.recordId, recordDigest: sha256Hex(noncanonical.toString()) }],
-    })
-    await expect(receiver.receive(api.encodeIngestManifest(matching), noncanonical)).rejects.toThrow(
-      'invalidUsageRequest',
+    for (const noncanonical of [
+      Buffer.from(` ${jcs(first)}\n`),
+      Buffer.concat([bom, Buffer.from(`${jcs(first)}\n`)]),
+      Buffer.from(`${jcs(first)}\r\n`),
+    ]) {
+      const matching = api.createIngestManifest({
+        ...draft,
+        rulesDigest: first.rulesDigest,
+        records: [
+          { recordId: first.recordId, recordDigest: createHash('sha256').update(noncanonical).digest('hex') },
+        ],
+      })
+      await expect(receiver.receive(api.encodeIngestManifest(matching), noncanonical)).rejects.toThrow(
+        'invalidUsageRequest',
+      )
+    }
+    for (const record of request.records) {
+      expect.soft(receiver.current(record.streamId, record.turnId, record.schemaVersion)).toBeUndefined()
+      expect
+        .soft(receiver.retained(request.manifest.destinationId, record.streamId, record.recordId))
+        .toBeUndefined()
+    }
+    expect.soft(await readFile(join(directory, 'accepted.jsonl'))).toHaveLength(0)
+    const literal = usageRequest([{ ...first, policyVersion: 'v\uFEFF1' }])
+    expect((await receiver.receive(api.encodeIngestManifest(literal.manifest), literal.body)).status).toBe(
+      200,
     )
-    expect(receiver.current('synthetic-stream', first.turnId, 1)).toBeUndefined()
+    const retained = required(
+      receiver.retained(literal.manifest.destinationId, first.streamId, first.recordId),
+    )
+    expect(Buffer.from(retained.bytes)).toEqual(literal.body)
+    expect(retained.bytes.at(-1)).toBe(10)
+    expect(retained.recordDigest).toBe(createHash('sha256').update(retained.bytes).digest('hex'))
   } finally {
     await receiver.close()
     await rm(directory, { recursive: true, force: true })
@@ -328,7 +360,7 @@ it('refuses body substitutions, noncanonical or unknown record fields and bounde
 })
 
 it('withholds durable acknowledgement until file sync and refuses recovered unsynced complete lines when recovery sync fails', async () => {
-  const { mkdtemp, rm, appendFile, readFile } = await import('node:fs/promises')
+  const { mkdtemp, rm, appendFile, readFile, writeFile } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const { usageRequest } = await import('./fixtures/usage-records.js')
@@ -384,6 +416,28 @@ it('withholds durable acknowledgement until file sync and refuses recovered unsy
     )
     await receiver.close()
     const journal = join(directory, 'accepted.jsonl')
+    const committed = await readFile(journal, 'utf8')
+    const rows = committed
+      .trimEnd()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { body: string })
+    const last = required(rows.at(-1))
+    last.body = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(last.body, 'base64url'),
+    ]).toString('base64url')
+    const corruptedBytes = rows.map((row) => `${jcs(row)}\n`).join('')
+    await writeFile(journal, corruptedBytes)
+    await expect
+      .soft(
+        openFixture(directory).then(async (reopened) => {
+          await reopened.close()
+          return 'reopened'
+        }),
+      )
+      .rejects.toThrow('invalidUsageRequest')
+    expect(await readFile(journal, 'utf8')).toBe(corruptedBytes)
+    await writeFile(journal, committed)
     await appendFile(journal, '{"unexpected":true}\n')
     const corrupted = await readFile(journal)
     await expect(openFixture(directory)).rejects.toThrow('invalidUsageRequest')

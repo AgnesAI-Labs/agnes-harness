@@ -1,10 +1,10 @@
 import { mkdir, open } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
+  IncrementalSha256,
   jcs,
   type ObserverReceipt,
   type ObserverUsageRecord,
-  sha256Hex,
   validateAgainst,
 } from '@agnes/protocol'
 import { ObserverUsageRecord as RecordSchema } from '@agnes/protocol/gen/session-v1'
@@ -47,7 +47,8 @@ function parseBody(manifest: UsageManifest, body: Uint8Array): ParsedRecord[] {
       if (body[index] !== 10) continue
       if (records.length >= INGEST_LIMITS.usageRecords) invalid()
       const bytes = body.slice(start, index + 1)
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      // Preserve a leading BOM so canonical validation rejects it instead of erasing retained bytes.
+      const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
       const checked = validateAgainst<ObserverUsageRecord>(
         RecordSchema,
         parseIngestJson(text, INGEST_LIMITS.recordBytes),
@@ -55,7 +56,7 @@ function parseBody(manifest: UsageManifest, body: Uint8Array): ParsedRecord[] {
       if (!checked.ok) invalid()
       const record = checked.value
       const pair = manifest.records[records.length]
-      const recordDigest = sha256Hex(text)
+      const recordDigest = new IncrementalSha256().update(bytes).digest()
       if (
         `${jcs(record)}\n` !== text ||
         record.streamId !== manifest.streamId ||
