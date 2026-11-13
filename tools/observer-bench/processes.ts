@@ -103,3 +103,36 @@ export class OwnedProcess {
     })
   }
 }
+
+/** Acquire cleanup ownership before any caller work; retain the original failure after cleanup. */
+export async function withOwnedProcess<T>(
+  start: () => Promise<OwnedProcess>,
+  use: (child: OwnedProcess) => Promise<T>,
+  afterDrain?: (child: OwnedProcess) => Promise<void>,
+): Promise<T> {
+  const child = await start()
+  let outcome: { ok: true; value: T } | { ok: false; error: unknown }
+  let cleanupFailed = false
+  let cleanupError: unknown
+  try {
+    outcome = { ok: true, value: await use(child) }
+  } catch (error) {
+    outcome = { ok: false, error }
+  } finally {
+    try {
+      await child.drain()
+    } catch (error) {
+      cleanupFailed = true
+      cleanupError = error
+    }
+    try {
+      await afterDrain?.(child)
+    } catch (error) {
+      if (!cleanupFailed) cleanupError = error
+      cleanupFailed = true
+    }
+  }
+  if (!outcome.ok) throw outcome.error
+  if (cleanupFailed) throw cleanupError
+  return outcome.value
+}
