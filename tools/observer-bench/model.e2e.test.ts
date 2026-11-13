@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -16,6 +17,11 @@ it('runs a public model adapter: fixed chunks, one harmless tool, reported five 
       pluginSource(
         runtime,
         pathToFileURL(resolvePublicExport(process.cwd(), '@agnes/protocol/gen/model')).href,
+        pathToFileURL(
+          createRequire(new URL('../../packages/cli/package.json', import.meta.url)).resolve(
+            '@sinclair/typebox',
+          ),
+        ).href,
       ),
     )
     const plugin = await import(pathToFileURL(path).href)
@@ -73,6 +79,7 @@ it('runs a public model adapter: fixed chunks, one harmless tool, reported five 
         events.find((e) => e.type === 'usage'),
       ),
     ).toMatchObject({ ok: true })
+    expect(validateAgainst(plugin.echo.parameters, { message: 'synthetic' })).toMatchObject({ ok: true })
     const result = await plugin.echo.execute({ message: 'synthetic' }, { signal: options.signal })
     expect(result).toEqual({ content: [{ type: 'text', text: 'synthetic' }] })
     const end = []
@@ -127,7 +134,18 @@ it('validates legacy usage against the committed baseline public schema without 
     })
     const runtime = pathToFileURL(resolvePublicExport(process.cwd(), '@agnes/plugin-runtime')).href
     const pluginPath = join(root, 'plugin.mjs')
-    writeFileSync(pluginPath, pluginSource(runtime, pathToFileURL(schemaPath).href))
+    writeFileSync(
+      pluginPath,
+      pluginSource(
+        runtime,
+        pathToFileURL(schemaPath).href,
+        pathToFileURL(
+          createRequire(new URL('../../packages/cli/package.json', import.meta.url)).resolve(
+            '@sinclair/typebox',
+          ),
+        ).href,
+      ),
+    )
     const plugin = await import(pathToFileURL(pluginPath).href)
     const schema = await import(pathToFileURL(schemaPath).href)
     const { validateAgainst } = await importPublic(process.cwd(), '@agnes/protocol')

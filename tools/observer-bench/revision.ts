@@ -33,7 +33,14 @@ export function fileHash(file: string): string {
 }
 export function releaseArtifacts(checkout: string) {
   const root = realpathSync(checkout)
-  return ['agnes.mjs', 'daemon.mjs', 'worker.mjs'].map((name) => {
+  return [
+    'agnes.mjs',
+    'daemon.mjs',
+    'worker.mjs',
+    'agnes-main.mjs',
+    'daemon-main.mjs',
+    'worker-main.mjs',
+  ].map((name) => {
     const path = realpathSync(resolve(root, 'packages/cli/dist/local', name))
     inside(root, path)
     if (!statSync(path).isFile()) throw new Error('release artifact is not a file')

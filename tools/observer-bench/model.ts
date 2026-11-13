@@ -2,16 +2,18 @@
 export function pluginSource(
   runtime = '@agnes/plugin-runtime',
   modelSchema = '@agnes/protocol/gen/model',
+  typebox = '@sinclair/typebox',
 ): string {
   return `import { setTimeout as delay } from 'node:timers/promises'
 import { defineAgnesPlugin, defineModelAdapter, defineTool, modelAdapterKind, readOnlyTool } from ${JSON.stringify(runtime)}
 import { InferenceEvent } from ${JSON.stringify(modelSchema)}
+import { Type } from ${JSON.stringify(typebox)}
 const supportsObservation = Object.hasOwn(InferenceEvent.$defs ?? {}, 'TokenObservation')
 const tokens = { input: 10, output: 20, cacheRead: 3, cacheWrite: 4, reasoning: 5 }
 const usage = () => ({ type: 'usage', tokens: { ...tokens }, credits: 0, creditSource: 'gateway', ...(supportsObservation ? { tokenObservation: { input: { state: 'reported' }, output: { state: 'reported' }, cacheRead: { state: 'reported' }, cacheWrite: { state: 'reported' }, reasoning: { state: 'reported' } } } : {}) })
 export const echo = defineTool({
   name: 'observer_bench_echo', description: 'Return synthetic benchmark text without external effects.',
-  parameters: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'], additionalProperties: false },
+  parameters: Type.Object({ message: Type.String() }, { additionalProperties: false }),
   meta: readOnlyTool,
   async execute({ message }, ctx) { ctx.signal.throwIfAborted(); return { content: [{ type: 'text', text: message }] } }
 })
@@ -62,13 +64,14 @@ export function pluginManifest() {
     files: ['index.mjs'],
     agnes: {
       provides: ['model-adapter', 'tool'],
+      hostProvidedExternals: { '@agnes/plugin-runtime': '0.0.0', '@sinclair/typebox': '0.34.33' },
       plugins: [
         {
           id: 'ext:observer-bench-fixture/main',
           export: 'main',
           apiRange: '^5.0.0',
           inject: ['providers', 'tools'],
-          capabilities: { tools: { names: ['observer_bench_echo'] } },
+          capabilities: { tools: { prefix: 'observer_bench_', names: ['observer_bench_echo'] } },
         },
       ],
     },

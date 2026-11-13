@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { resolvePublicExport } from './revision.js'
+import { releaseArtifacts, resolvePublicExport } from './revision.js'
 
 const roots: string[] = []
 const tree = () => {
@@ -28,6 +28,14 @@ it('resolves declared exports from each checkout owner and rejects another check
     writeFileSync(join(pkg, 'index.js'), `export const revision = '${label}'`)
     expect(resolvePublicExport(root, '@agnes/sdk')).toBe(join(pkg, 'index.js'))
     expect(() => resolvePublicExport(root, '@agnes/sdk/private')).toThrow()
+    const built = join(root, 'packages/cli/dist/local')
+    mkdirSync(built, { recursive: true })
+    for (const name of ['agnes', 'daemon', 'worker', 'agnes-main', 'daemon-main', 'worker-main'])
+      writeFileSync(join(built, `${name}.mjs`), name)
+    const before = releaseArtifacts(root).find((item) => item.name === 'worker-main.mjs')?.sha256
+    expect(before).toMatch(/^[a-f0-9]{64}$/)
+    writeFileSync(join(built, 'worker-main.mjs'), 'changed bundle')
+    expect(releaseArtifacts(root).find((item) => item.name === 'worker-main.mjs')?.sha256).not.toBe(before)
   }
   rmSync(join(baseline, 'node_modules/@agnes/sdk'), { recursive: true })
   symlinkSync(join(candidate, 'node_modules/@agnes/sdk'), join(baseline, 'node_modules/@agnes/sdk'))

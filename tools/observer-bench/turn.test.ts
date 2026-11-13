@@ -75,4 +75,28 @@ it('attaches real public SDK listeners before a synchronous preview and validate
     textBytes: 6,
   })
   expect(session.attached).toBe(false)
+  session.prompt = async () => {
+    session.onNotification('_agnes/v1/session.event', {
+      sessionId: 's',
+      event: {
+        seq: 3,
+        ts: '2026-11-12T00:00:00.000Z',
+        id: '00000000000000000000000003',
+        v: 1,
+        lane: 'main',
+        actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+        origin: 'system',
+        trust: 'trusted',
+        type: 'x/core/empty-response',
+        ignorable: true,
+        data: { attempt: 0, exhausted: false },
+      },
+      _meta: {
+        [META_KEY]: { promptTurnId: '2', eventSequence: 3, generation: 1, lane: 'main', phase: 'event' },
+      },
+    })
+    return { reason: 'aborted', lastSeq: 3 }
+  }
+  await expect(measureTurn(session, () => now)).rejects.toThrow(/empty final.*unsupported/)
+  expect(session.attached).toBe(false)
 })

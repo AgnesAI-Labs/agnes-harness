@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { prepareReleaseFixture } from './release.js'
+import { importPublic } from './revision.js'
 
 it('builds the ordinary fixture and SDK from the selected checkout public exports with provenance', async () => {
   const root = mkdtempSync(join(tmpdir(), 'observer-release-fixture-'))
@@ -16,13 +17,16 @@ it('builds the ordinary fixture and SDK from the selected checkout public export
       JSON.parse(readFileSync(join(root, 'plugin/package.json'), 'utf8')).agnes.plugins[0],
     ).toMatchObject({ export: 'main', apiRange: '^5.0.0' })
     expect(prepared.sdk.sha256).toMatch(/^[a-f0-9]{64}$/)
+    const pkg = JSON.parse(readFileSync(join(root, 'plugin/package.json'), 'utf8'))
+    const { parseAgnesPluginEntries } = await importPublic(process.cwd(), '@agnes/package-manager')
+    expect(() => parseAgnesPluginEntries(pkg.name, pkg.agnes.plugins)).not.toThrow()
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
 
-it('selects the fixed route through the actual public SDK model-selection schema', async () => {
-  const { selectFixedModel } = await import('./release.js')
+it('uses the actual public SDK transport and model-selection contracts', async () => {
+  const { selectFixedModel, releaseTransport } = await import('./release.js')
   const { importPublic } = await import('./revision.js')
   const sdk = await importPublic(process.cwd(), '@agnes/sdk')
   const protocol = await importPublic(process.cwd(), '@agnes/protocol')
@@ -38,6 +42,16 @@ it('selects the fixed route through the actual public SDK model-selection schema
     },
     's',
   )
+  expect(() =>
+    sdk.unixTransport(
+      releaseTransport({ socketPath: '/tmp/synthetic.sock', pid: 45, processStartId: 'synthetic' }),
+    ),
+  ).not.toThrow()
+  expect(() =>
+    sdk.unixTransport(
+      releaseTransport({ socketPath: '\\\\.\\pipe\\synthetic', pid: 45, processStartId: 'synthetic' }),
+    ),
+  ).not.toThrow()
   await selectFixedModel(session)
   expect(selected).toEqual({ sessionId: 's', slot: 'primary', route: 'observer-bench', model: 'fixed' })
 })

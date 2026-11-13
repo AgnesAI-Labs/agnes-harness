@@ -121,7 +121,13 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       if (args.release) {
         const releaseDirectory = join(output, 'release-diagnostic')
         mkdirSync(releaseDirectory, { mode: 0o700 })
-        releaseDiagnostic = await releaseSmoke(args.checkout, releaseDirectory)
+        const release = await releaseSmoke(args.checkout, releaseDirectory)
+        releaseDiagnostic = release
+        if (
+          release.lifecycle.find((event) => event.stage === 'observed-process-cleanup')?.status !==
+          'verified-observed-only'
+        )
+          throw new Error('observed release process cleanup unverified')
       }
       functionalGate = 'pass'
     } catch (error) {

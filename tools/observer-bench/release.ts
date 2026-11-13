@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -117,47 +117,39 @@ export async function releaseSmoke(checkout: string, directory: string) {
   const cli = builds.find((item) => item.name === 'agnes.mjs')?.path
   if (!daemon || !cli) throw new Error('built release entries unavailable')
   const sdk = await import(pathToFileURL(prepared.sdk.path).href)
+  const { readDaemonDiscovery, resolveDaemonScope } = await importPublic(checkout, '@agnes/daemon')
+  const scope = await resolveDaemonScope({ home, workspace, profile: 'local-dev', env })
+  const lifecycle: Record<string, unknown>[] = []
+  const lifecycleFile = join(directory, 'lifecycle.json')
+  const note = (stage: string, detail: Record<string, unknown> = {}) => {
+    if (lifecycle.length >= 32) throw new Error('functional lifecycle record bound exceeded')
+    lifecycle.push({ stage, ...detail })
+    writeFileSync(lifecycleFile, `${JSON.stringify(lifecycle, null, 2)}\n`, { mode: 0o600 })
+  }
   const start = () =>
     OwnedProcess.start(
       [process.execPath, daemon, '--profile', 'local-dev', '--workspace', workspace, '--home', home],
       { cwd: workspace, env, identity },
     )
   let child = await start()
+  note('daemon-started', { pid: child.pid })
   // biome-ignore lint/suspicious/noExplicitAny: load either revision SDK dynamically; results are validated below.
   let client: any
   const connect = async () => {
     const owner = await waitFor(async () => {
-      try {
-        const bytes = readFileSync(join(home, 'daemon/owner.json'))
-        if (bytes.length > 64 * 1024) throw new Error('owner record exceeds bound')
-        const value = JSON.parse(bytes.toString()) as {
-          pid: number
-          processStartId: string
-          socketPath: string
-        }
-        if (
-          value.pid !== child.pid ||
-          typeof value.processStartId !== 'string' ||
-          typeof value.socketPath !== 'string'
-        )
-          return undefined
-        const actual = await identity(value.pid)
-        return actual.state === 'alive' && actual.startId === value.processStartId ? value : undefined
-      } catch {
-        return undefined
-      }
+      const discovery = await readDaemonDiscovery(scope, { processIdentity: identity })
+      if (!discovery || discovery.owner.pid !== child.pid) return undefined
+      return { ...discovery.owner, socketPath: discovery.socketPath }
     })
+    note('daemon-ready-owner-matched', { pid: owner.pid, processStartId: owner.processStartId })
     client = sdk.createClient({
       journal: sdk.memoryJournal(),
       bufferLimit: 128,
       sessionRestoreHistory: 'none',
-      transport: {
-        kind: 'unix',
-        path: owner.socketPath,
-        serverIdentity: { pid: owner.pid, processStartId: owner.processStartId },
-      },
+      transport: releaseTransport(owner),
     })
     await client.initialize()
+    note('sdk-initialized', { pid: owner.pid })
   }
   try {
     await connect()
@@ -166,6 +158,7 @@ export async function releaseSmoke(checkout: string, directory: string) {
       [process.execPath, cli, 'plugins', 'add', prepared.plugin.path, '--yes'],
       { cwd: workspace, env, identity },
     )
+    note('plugin-install-started', { pid: installer.pid })
     let installationTimer: ReturnType<typeof setTimeout> | undefined
     let installed: Awaited<typeof installer.exited>
     try {
@@ -179,35 +172,53 @@ export async function releaseSmoke(checkout: string, directory: string) {
       clearTimeout(installationTimer)
       await installer.drain()
     }
+    note('plugin-install-exited', {
+      pid: installer.pid,
+      exit: installed,
+      identityAfter: await identity(installer.pid),
+    })
     if (installed.code !== 0) throw new Error('ordinary benchmark plugin installation failed')
     await client.close()
     client = undefined
     await child.drain()
+    note('daemon-stopped-for-profile', {
+      pid: child.pid,
+      exit: await child.exited,
+      identityAfter: await identity(child.pid),
+    })
     writeFileSync(join(home, 'profiles/local-dev/profile.yaml'), `${JSON.stringify(profilePatch())}\n`, {
       mode: 0o600,
     })
     child = await start()
+    note('daemon-restarted', { pid: child.pid })
     await connect()
     await client.workspace.add(workspace)
+    note('workspace-admitted')
     const session = await client.createSession({ cwd: workspace, permission: 'read-only' })
+    note('session-created', { sessionId: session.id })
     await selectFixedModel(session)
+    note('fixed-model-selected')
     const turns = []
     for (let i = 0; i < 2; i++) {
       const turn = await measureTurn(session)
       if (
         turn.toolCalls !== 1 ||
         turn.toolResults !== 1 ||
+        turn.toolErrors !== 0 ||
         turn.textBytes !== 1024 ||
         turn.usageRecords !== 2
       )
         throw new Error('fixed release workload diverged')
       turns.push(turn)
+      note('public-sdk-turn-completed', { ...turn })
     }
     return {
       status: 'functional' as const,
       scenario: 'default/local-only synthetic turns',
       performanceAcceptance: 'unverified' as const,
       prepared,
+      lifecycle,
+      lifecycleFile,
       probe,
       probeDirectory,
       processTreeCoverage:
@@ -215,11 +226,47 @@ export async function releaseSmoke(checkout: string, directory: string) {
       builds,
       turns,
     }
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'data' in error
+        ? (error.data as { code?: unknown }).code
+        : undefined
+    note('release-refused', {
+      code: typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? code : 'UNVERIFIED',
+    })
+    throw error
   } finally {
     try {
       await client?.close()
     } finally {
       await child.drain()
+      note('daemon-final-cleanup', {
+        pid: child.pid,
+        exit: await child.exited,
+        identityAfter: await identity(child.pid),
+      })
+      const processArtifacts = readdirSync(probeDirectory).filter((name) =>
+        /^[1-9][0-9]*-release\.jsonl$/.test(name),
+      )
+      const cleanup = []
+      for (const name of processArtifacts.slice(0, 16)) {
+        const pid = Number(name.split('-')[0])
+        const state = await identity(pid)
+        cleanup.push({
+          pid,
+          identityAfter: state,
+          path: join(probeDirectory, name),
+          sha256: fileHash(join(probeDirectory, name)),
+        })
+      }
+      note('observed-process-cleanup', {
+        processes: cleanup,
+        observedArtifactCount: processArtifacts.length,
+        status:
+          processArtifacts.length <= 16 && cleanup.every((item) => item.identityAfter.state === 'dead')
+            ? 'verified-observed-only'
+            : 'unverified',
+      })
     }
   }
 }
@@ -228,4 +275,14 @@ export async function selectFixedModel(session: {
   setModel(selection: { slot: 'primary'; route: string; model: string }): Promise<unknown>
 }): Promise<void> {
   await session.setModel({ slot: 'primary', route: 'observer-bench', model: 'fixed' })
+}
+
+export function releaseTransport(owner: { socketPath: string; pid: number; processStartId: string }) {
+  return {
+    kind: 'unix' as const,
+    path: owner.socketPath,
+    ...(owner.socketPath.startsWith('\\\\.\\pipe\\')
+      ? { serverIdentity: { pid: owner.pid, processStartId: owner.processStartId } }
+      : {}),
+  }
 }
