@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
-import { arch, cpus, platform, release, totalmem, version } from 'node:os'
+import { arch, cpus, platform, release, totalmem, version } from 'node:os' // guards-allow-platform: benchmark evidence identifies the actual tested host.
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { metric } from './methodology.js'
