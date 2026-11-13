@@ -79,10 +79,10 @@ export function validateObservability(config: ObservabilityConfig): Observabilit
     }
   }
   for (const [value, min, max] of [
-    [config.batchMs ?? 1000, 10, 30000],
+    [config.batchMs ?? 5000, 10, 30000],
     [config.timeoutMs ?? 3000, 10, 30000],
     [config.queueSize ?? 1024, 1, 16384],
-    [config.batchSize ?? Math.min(256, config.queueSize ?? 1024), 1, config.queueSize ?? 1024],
+    [config.batchSize ?? Math.min(512, config.queueSize ?? 1024), 1, config.queueSize ?? 1024],
   ]) {
     if (!Number.isInteger(value) || value! < min! || value! > max!)
       throw new Error('Invalid observability limits')
@@ -114,6 +114,8 @@ export function validateObservability(config: ObservabilityConfig): Observabilit
   // Queue rows retain a snapshot even if the caller later mutates its settings object.
   return {
     ...config,
+    batchSize: config.batchSize ?? Math.min(512, config.queueSize ?? 1024),
+    batchMs: config.batchMs ?? 5000,
     ...(config.headers
       ? { headers: Object.fromEntries(Object.entries(config.headers).map(([key, ref]) => [key, { ...ref }])) }
       : {}),

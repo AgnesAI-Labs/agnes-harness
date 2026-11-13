@@ -14,8 +14,8 @@ AGH 在 `@agnes/base` 中提供官方 `observability:otel` 插件，由 `@agnes/
   "endpoint": "http://127.0.0.1:4318",
   "redaction": "metadata",
   "headers": { "authorization": { "secretRef": "env:AGH_COLLECTOR_AUTH" } },
-  "batchSize": 256,
-  "batchMs": 1000,
+  "batchSize": 512,
+  "batchMs": 5000,
   "queueSize": 1024,
   "timeoutMs": 3000,
   "shutdownPolicy": "flush"
@@ -24,7 +24,7 @@ AGH 在 `@agnes/base` 中提供官方 `observability:otel` 插件，由 `@agnes/
 
 官方插件在一秒内读取经过验证的配置变化。请求头只接受 `env:NAME` secret ref；值放入服务进程环境，禁止明文写入配置。找不到 secret 时安全退避。端点为 HTTP(S)，禁止用户名、密码、query 或 fragment。可选 tracesEndpoint / metricsEndpoint / logsEndpoint 是完整 signal URL；endpoint 为自动追加 /v1/traces、/v1/metrics、/v1/logs 的基础 URL。不会读取明文 OTLP 请求头环境配置。OTEL_SDK_DISABLED=true 强制关闭。
 
-batchMs 和 timeoutMs 为 10–30000 毫秒，queueSize 为 1–16384 条，batchSize 为 1–queueSize。队列另有包含在途记录的 1 MiB 上限。shutdownPolicy 为 flush（默认）或 discard，timeoutMs 限定最终排空时间。溢出、永久拒绝和部分拒绝增加 drop 计数；可重试故障保留记录并指数退避。Agent turn 不等待 collector。
+默认在排队达到 512 条或最老待发记录等待 5000 毫秒时调度发送，以先到者为准。空队列不发送；在途请求与重试退避优先。这是调度阈值，不是送达时限。batchMs 和 timeoutMs 为 10–30000 毫秒，queueSize 默认 1024 条、可设为 1–16384 条，batchSize 为 1–queueSize；单个请求最多包含 512 条记录，按 signal/resource 分组可能更少。队列另有包含在途记录的 1 MiB 上限。shutdownPolicy 为 flush（默认）或 discard，timeoutMs 限定最终排空时间。溢出、永久拒绝和部分拒绝增加 drop 计数；可重试故障保留记录，以带抖动的指数退避重试，最长 30 秒。Agent turn 不等待 collector。
 
 ## 导出的数据
 
@@ -32,7 +32,9 @@ batchMs 和 timeoutMs 为 10–30000 毫秒，queueSize 为 1–16384 条，batc
 
 默认 metadata 只传元数据。content 显式开启有界用户、助手、工具内容。凭据字段、已知 secret 格式、引用的 header 值、凭据环境变量值以及涉及私有状态根的内容被删除或脱敏。工具调用提及私有根时，该会话和子会话的后续内容整体省略，包括不再携带路径的结果。过大或过深的内容整体省略，不截断序列化。启用 memory 的会话只传结构事件；导出器不读取私有文件。内容仍可能含业务机密，开启前需授权目标端点。
 
-同进程同 home 的代际租约共享 session 序号水位、活动 spans 和发送队列。重叠的代际切换保留在途请求，不重放已接纳事件。排队记录沿用捕获时的端点与隐私策略，关闭只停止新的捕获；活配置变化会清除尚未入队 span 的内容；最后租约释放时排空。此机制为尽力遥测：进程崩溃丢失内存队列，网络回执不明确时重试可能导致 collector 重复。不能代替持久 ledger，不实现 feedback 授权前缀上传。不同 OS 进程使用独立管线。
+同进程同 home 的代际租约共享 session 序号水位、活动 spans 和发送队列。同目的地的重叠代际切换保留在途请求，不重放已接纳事件。传输层应用关闭、目的地变更或 content 降为 metadata 的配置时，会清空旧队列并计入丢弃数，尽力中止在途请求，忽略旧请求的迟到完成；旧记录不会改投。已被远端接收的字节无法撤回。活配置变化会清除尚未入队 span 的内容；最后租约释放时排空。此传输边界不提供持久授权代或历史轮次准入。此机制为尽力遥测：进程崩溃丢失内存队列，网络回执不明确时重试可能导致 collector 重复。不能代替持久 ledger，不实现 feedback 授权前缀上传。不同 OS 进程使用独立管线。
+
+`@agnes/observability` 另导出纯函数 `mapGenAiAttributes`，字段固定于 [GenAI 语义约定 e6658f1](https://github.com/open-telemetry/semantic-conventions-genai/blob/e6658f14c9d9ea0760825f029cb82e7673f48fab/model/gen-ai/spans.yaml)。它转换规范调用投影：input 包含 cacheRead/cacheWrite，output 不重复加 reasoning；未知数值省略，观测状态与费用完整性单独保留，不计算费用。明文模型目前仅允许精确名称 `gpt-4.1`、`gpt-4.1-mini`、`gpt-4.1-nano`，不接受前后缀标签；缺少的 provider/operation 不推断。现有进程导出器尚未接入此映射。
 
 ## 导出支持包
 

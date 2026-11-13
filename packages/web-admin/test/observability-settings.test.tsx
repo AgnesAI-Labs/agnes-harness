@@ -15,7 +15,12 @@ afterEach(async () => {
 })
 
 it('saves each OTLP change by itself: the switch, the collector after typing, headers as rows and limits in seconds', async () => {
-  let settings: Record<string, unknown> = { enabled: false, redaction: 'metadata' }
+  let settings: Record<string, unknown> = {
+    enabled: false,
+    redaction: 'metadata',
+    batchSize: 512,
+    batchMs: 5000,
+  }
   const saves: Record<string, unknown>[] = []
   vi.stubGlobal(
     'fetch',
@@ -66,8 +71,14 @@ it('saves each OTLP change by itself: the switch, the collector after typing, he
   await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="otlp-header-add"]')?.click())
   expect(saves.at(-1)?.headers).toEqual({ authorization: { secretRef: 'env:AGH_COLLECTOR_AUTH' } })
   expect(host.querySelectorAll('[data-testid="otlp-header"]')).toHaveLength(1)
+  // Resolved backend defaults retain the default display and default selector option.
+  expect(host.querySelector('[data-testid="otlp-limits"]')?.textContent).toContain('Default')
   // The limits are one level deeper; intervals are chosen in seconds and stored in milliseconds.
   await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="otlp-limits"]')?.click())
+  expect(host.querySelector<HTMLInputElement>('[data-testid="otlp-batchSize"]')?.value).toBe('512')
+  expect(
+    host.querySelector<HTMLSelectElement>('[data-testid="otlp-batchMs"]')?.selectedOptions[0]?.textContent,
+  ).toBe('Default (5 s)')
   await act(async () => {
     const batch = host.querySelector<HTMLSelectElement>('[data-testid="otlp-batchMs"]')!
     batch.value = '5000'

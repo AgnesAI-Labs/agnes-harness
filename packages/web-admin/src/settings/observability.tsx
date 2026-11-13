@@ -25,7 +25,13 @@ import { captureRequest } from './async-request.js'
 import { observabilityRequest } from './observability-api.js'
 import { observabilityCatalog } from './observability-locale.js'
 
-const DEFAULTS = { batchSize: 256, batchMs: 1000, queueSize: 1024, timeoutMs: 3000 } as const
+const DEFAULTS = {
+  batchSize: 512,
+  batchMs: 5000,
+  queueSize: 1024,
+  timeoutMs: 3000,
+  shutdownPolicy: 'flush',
+} as const
 const sameSettings = (a: ObservabilitySettings, b: ObservabilitySettings) =>
   JSON.stringify(a) === JSON.stringify(b)
 type Health = AdminObservabilityResult['health']
@@ -271,7 +277,7 @@ function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
           label={t('limits')}
           value={
             (['batchSize', 'batchMs', 'queueSize', 'timeoutMs', 'shutdownPolicy'] as const).some(
-              (key) => value[key] !== undefined,
+              (key) => value[key] !== undefined && value[key] !== DEFAULTS[key],
             )
               ? t('customized')
               : t('defaults')
@@ -306,7 +312,7 @@ function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
                   label={t(key)}
                   defaultLabel={t('defaultSeconds', { count: DEFAULTS[key] / 1000 })}
                   disabled={locked}
-                  value={value[key]}
+                  value={value[key] === DEFAULTS[key] ? undefined : value[key]}
                   presets={seconds}
                   unit={t('secondUnit')}
                   scale={1000}

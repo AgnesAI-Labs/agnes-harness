@@ -5,7 +5,14 @@ import { aggregateMetrics } from './metrics.js'
 
 export type Resource = Record<string, string>
 type Signal = 'traces' | 'metrics' | 'logs'
-type Row = { signal: Signal; value: unknown; resource: Resource; size: number; config: ObservabilityConfig }
+type Row = {
+  signal: Signal
+  value: unknown
+  resource: Resource
+  size: number
+  queuedAt: number
+  config: ObservabilityConfig
+}
 const attributes = (values: Resource) =>
   Object.entries(values).map(([key, stringValue]) => ({ key, value: { stringValue } }))
 
@@ -18,8 +25,10 @@ export class OtlpTransport {
   private closed = false
   private closing: Promise<void> | undefined
   private readonly abort = new AbortController()
-  private timer: ReturnType<typeof setInterval> | undefined
-  private scheduled = false
+  private captureAbort = new AbortController()
+  private generation = 0
+  private timer: ReturnType<typeof setTimeout> | undefined
+  // Queue age and retry deadlines share one monotonic clock; wall time is only for health dates.
   private retryAt = 0
   private attempts = 0
   private lastExportAt: string | undefined
@@ -31,14 +40,44 @@ export class OtlpTransport {
     this.schedule()
   }
   configure(config: ObservabilityConfig): void {
-    this.config = validateObservability(config)
+    const next = validateObservability(config)
+    const destination = (value: ObservabilityConfig) =>
+      JSON.stringify([value.endpoint, value.tracesEndpoint, value.metricsEndpoint, value.logsEndpoint])
+    if (
+      !next.enabled ||
+      destination(next) !== destination(this.config) ||
+      (this.config.redaction === 'content' && next.redaction !== 'content')
+    ) {
+      this.generation++
+      this.captureAbort.abort()
+      this.captureAbort = new AbortController()
+      this.dropped += this.queue.length
+      this.queue = []
+      this.bytes = 0
+      this.metricEnds.clear()
+      this.retryAt = 0
+      this.attempts = 0
+      this.lastStatus = 'idle'
+    }
+    this.config = next
     this.schedule()
   }
+  private batchSize(config = this.config): number {
+    return config.batchSize ?? Math.min(512, config.queueSize ?? 1024)
+  }
   private schedule(): void {
-    clearInterval(this.timer)
+    clearTimeout(this.timer)
     this.timer = undefined
-    if (this.closed || (!this.config.enabled && !this.queue.length)) return
-    this.timer = setInterval(() => void this.flush(false), Math.min(this.config.batchMs ?? 1000, 1000))
+    const first = this.queue[0]
+    if (this.closed || this.closing || this.pending || !first) return
+    const threshold =
+      this.queue.length >= this.batchSize(first.config)
+        ? performance.now()
+        : first.queuedAt + (first.config.batchMs ?? 5000)
+    this.timer = setTimeout(
+      () => void this.flush(false),
+      Math.max(0, Math.ceil(Math.max(threshold, this.retryAt) - performance.now())),
+    )
     this.timer.unref()
   }
   health(): ObservabilityHealth {
@@ -52,41 +91,48 @@ export class OtlpTransport {
   }
   add(signal: Signal, value: unknown, resource: Resource = {}): void {
     if (this.closed || this.closing || !this.config.enabled) return
-    const size = Buffer.byteLength(JSON.stringify([value, resource])) + 512
+    const encoded = JSON.stringify([value, resource])
+    const size = Buffer.byteLength(encoded) + 512
     if (this.queue.length >= (this.config.queueSize ?? 1024) || this.bytes + size > 1024 * 1024) {
       this.dropped++
       return
     }
-    this.queue.push({ signal, value, resource: { ...resource }, size, config: this.config })
+    const captured = JSON.parse(encoded) as [unknown, Resource]
+    this.queue.push({
+      signal,
+      value: captured[0],
+      resource: captured[1],
+      size,
+      queuedAt: performance.now(),
+      config: this.config,
+    })
     this.bytes += size
-    if (
-      !this.scheduled &&
-      this.queue.length >= (this.config.batchSize ?? Math.min(256, this.config.queueSize ?? 1024))
-    ) {
-      this.scheduled = true
-      queueMicrotask(() => {
-        this.scheduled = false
-        void this.flush(false)
-      })
-    }
+    this.schedule()
   }
   flush(force = true): Promise<void> {
-    if (this.closed || Date.now() < this.retryAt) return Promise.resolve()
+    if (this.pending) return this.pending
+    const first = this.queue[0]
+    if (this.closed || !first) return Promise.resolve()
     if (
-      !force &&
-      this.queue.length < (this.config.batchSize ?? Math.min(256, this.config.queueSize ?? 1024)) &&
-      Date.now() - this.lastFlush < (this.config.batchMs ?? 1000)
-    )
+      performance.now() < this.retryAt ||
+      (!force &&
+        this.queue.length < this.batchSize(first.config) &&
+        performance.now() - first.queuedAt < (first.config.batchMs ?? 5000))
+    ) {
+      this.schedule()
       return Promise.resolve()
-    this.pending ??= this.drain().finally(() => {
+    }
+    clearTimeout(this.timer)
+    this.pending = this.drain().finally(() => {
       this.pending = undefined
+      this.schedule()
     })
     return this.pending
   }
-  private lastFlush = Date.now()
   private async drain(): Promise<void> {
-    this.lastFlush = Date.now()
-    while (!this.closed && this.queue.length) {
+    const generation = this.generation
+    let remaining = this.queue.length
+    while (!this.closed && remaining > 0 && this.queue.length) {
       const first = this.queue[0]!
       const rows: Row[] = []
       for (const row of this.queue) {
@@ -94,7 +140,7 @@ export class OtlpTransport {
           row.signal !== first.signal ||
           row.config !== first.config ||
           JSON.stringify(row.resource) !== JSON.stringify(first.resource) ||
-          rows.length >= (first.config.batchSize ?? Math.min(256, first.config.queueSize ?? 1024))
+          rows.length >= Math.min(512, remaining, this.batchSize(first.config))
         )
           break
         rows.push(row)
@@ -122,12 +168,16 @@ export class OtlpTransport {
             : { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics: values }] }] },
       )
       const result = await this.send(first, body, rows.length)
+      if (generation !== this.generation) return
       if (result === 'retry') {
         this.failures++
         this.lastStatus = 'backoff'
-        this.retryAt = Date.now() + Math.min(30000, 100 * 2 ** Math.min(this.attempts++, 8))
+        this.retryAt =
+          performance.now() +
+          Math.ceil(Math.min(30000, 1000 * 2 ** Math.min(this.attempts++, 5) * (1 + Math.random() * 0.2)))
         return
       }
+      remaining -= rows.length
       this.queue.splice(0, rows.length)
       this.bytes -= rows.reduce((size, row) => size + row.size, 0)
       if (first.signal === 'metrics' && result === 0)
@@ -146,7 +196,6 @@ export class OtlpTransport {
       this.attempts = 0
       this.retryAt = 0
     }
-    if (!this.config.enabled) this.schedule()
   }
   private async send(row: Row, body: string, count: number): Promise<number | 'retry'> {
     try {
@@ -159,7 +208,11 @@ export class OtlpTransport {
         headers: { ...resolveHeaders(config), 'content-type': 'application/json' },
         body,
         redirect: 'error',
-        signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(config.timeoutMs ?? 3000)]),
+        signal: AbortSignal.any([
+          this.abort.signal,
+          this.captureAbort.signal,
+          AbortSignal.timeout(config.timeoutMs ?? 3000),
+        ]),
       })
       if (!response.ok) {
         await response.body?.cancel()
@@ -183,18 +236,30 @@ export class OtlpTransport {
         reader?.releaseLock()
       }
       const text = Buffer.concat(chunks).toString('utf8')
-      let partial: Record<string, string> | undefined
+      let partial: Record<string, unknown> | undefined
       try {
-        partial = text
-          ? (JSON.parse(text) as { partialSuccess?: Record<string, string> }).partialSuccess
-          : undefined
+        const response: unknown = text ? JSON.parse(text) : {}
+        if (!response || typeof response !== 'object' || Array.isArray(response)) return count
+        const value = (response as { partialSuccess?: unknown }).partialSuccess
+        if (value !== undefined) {
+          if (!value || typeof value !== 'object' || Array.isArray(value)) return count
+          partial = value as Record<string, unknown>
+        }
       } catch {
         return count
       }
-      const rejected = Number(
-        partial?.rejectedSpans ?? partial?.rejectedLogRecords ?? partial?.rejectedDataPoints ?? 0,
-      )
-      return Number.isSafeInteger(rejected) && rejected >= 0 ? Math.min(count, rejected) : count
+      const field =
+        row.signal === 'traces'
+          ? 'rejectedSpans'
+          : row.signal === 'logs'
+            ? 'rejectedLogRecords'
+            : 'rejectedDataPoints'
+      const value = partial && Object.hasOwn(partial, field) ? partial[field] : 0
+      if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) return count
+      const rejected = Number(value)
+      if (!Number.isSafeInteger(rejected) || rejected < 0) return count
+      // Aggregated points do not identify which source rows were refused. Count all as uncertain.
+      return row.signal === 'metrics' && rejected > 0 ? count : Math.min(count, rejected)
     } catch {
       return 'retry'
     }
@@ -204,7 +269,7 @@ export class OtlpTransport {
     return this.closing
   }
   private async close(): Promise<void> {
-    clearInterval(this.timer)
+    clearTimeout(this.timer)
     const deadline = setTimeout(() => {
       this.closed = true
       this.abort.abort()
@@ -213,8 +278,10 @@ export class OtlpTransport {
       if (this.config.shutdownPolicy !== 'discard') {
         while (!this.closed && this.queue.length) {
           await this.flush()
-          if (this.retryAt > Date.now())
-            await new Promise((resolve) => setTimeout(resolve, Math.min(50, this.retryAt - Date.now())))
+          if (this.retryAt > performance.now())
+            await new Promise((resolve) =>
+              setTimeout(resolve, Math.min(50, this.retryAt - performance.now())),
+            )
         }
       }
     } finally {

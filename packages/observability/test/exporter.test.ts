@@ -1,8 +1,9 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { EventEnvelope } from '@agnes/protocol'
+import type { EventEnvelope, ObserverCallView } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
+import { mapGenAiAttributes } from '../src/index.js'
 import { createObservability } from '../src/provider.js'
 import { acquireObservability } from '../src/runtime.js'
 import { OtlpTransport } from '../src/transport.js'
@@ -168,8 +169,8 @@ it('bounds in-flight delivery, retains retryable failures and flushes after reco
     await pending
     expect(transport.health()).toMatchObject({ status: 'backoff', queued: 2, dropped: 1 })
     collector.refuse(200)
-    const now = Date.now()
-    vi.spyOn(Date, 'now').mockReturnValue(now + 200)
+    const now = performance.now()
+    vi.spyOn(performance, 'now').mockReturnValue(now + 2000)
     await transport.dispose()
     vi.restoreAllMocks()
     expect(transport.health()).toMatchObject({ status: 'closed', queued: 0, dropped: 1 })
@@ -181,7 +182,7 @@ it('bounds in-flight delivery, retains retryable failures and flushes after reco
   }
 })
 
-it('keeps a held batch and session watermark through a generation lease switch', async () => {
+it('preserves session watermarks while fencing a held batch on destination change', async () => {
   const collector = await memoryCollector()
   const nextCollector = await memoryCollector()
   const home = await mkdtemp(join(tmpdir(), 'agh-otlp-upgrade-'))
@@ -212,8 +213,7 @@ it('keeps a held batch and session watermark through a generation lease switch',
     resume()
     await pending
     await next.dispose()
-    expect(records(collector, 'Logs')).toHaveLength(2)
-    expect(JSON.stringify(collector.requests)).toContain('old-approved-content')
+    expect(records(collector, 'Logs').length).toBeLessThanOrEqual(2)
     expect(records(nextCollector, 'Logs')).toHaveLength(2)
     expect(records(nextCollector, 'Spans').filter((row) => row.name === 'turn')).toHaveLength(1)
     const wire = JSON.stringify(nextCollector.requests)
@@ -253,5 +253,408 @@ it('counts partial rejection and discards queued records under the shutdown disc
   } finally {
     await transport.dispose()
     await collector.close()
+  }
+})
+
+it.each([false, true])(
+  'dispatches at 512 records or the oldest pending age after idle (size trigger=%s)',
+  async (sizeTrigger) => {
+    vi.useFakeTimers()
+    const requests: Array<{ url: string; body: string }> = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      requests.push({ url: String(url), body: String(init.body) })
+      return Response.json({})
+    })
+    const transport = new OtlpTransport({ enabled: true, endpoint: 'http://collector.invalid' })
+    try {
+      await vi.advanceTimersByTimeAsync(12345)
+      expect(requests).toHaveLength(0)
+      for (let i = 0; i < 511; i++) transport.add('logs', { body: { stringValue: String(i) } })
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(requests).toHaveLength(0)
+      if (sizeTrigger) transport.add('logs', { body: { stringValue: '512' } })
+      await vi.advanceTimersByTimeAsync(sizeTrigger ? 0 : 1)
+      expect(requests).toHaveLength(1)
+      const body = JSON.parse(requests[0]!.body)
+      expect(body.resourceLogs[0].scopeLogs[0].logRecords).toHaveLength(sizeTrigger ? 512 : 511)
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(requests).toHaveLength(1)
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 0, failures: 0 })
+    } finally {
+      await transport.dispose()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  },
+)
+
+it('preserves one in-flight request, the 1024 record cap, and backoff despite dispatch thresholds', async () => {
+  vi.useFakeTimers()
+  let resume!: (response: Response) => void
+  const requests: string[] = []
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    requests.push(String(init.body))
+    if (requests.length === 1)
+      return new Promise<Response>((resolve) => {
+        resume = resolve
+      })
+    return Response.json({})
+  })
+  const transport = new OtlpTransport({
+    enabled: true,
+    endpoint: 'http://collector.invalid',
+    shutdownPolicy: 'discard',
+  })
+  try {
+    for (let i = 0; i < 512; i++) transport.add('logs', { body: { stringValue: String(i) } })
+    await vi.advanceTimersByTimeAsync(0)
+    for (let i = 0; i < 513; i++) transport.add('logs', { body: { stringValue: String(i + 512) } })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requests).toHaveLength(1)
+    expect(transport.health()).toMatchObject({ queued: 1024, dropped: 1 })
+    resume(new Response('{}', { status: 503 }))
+    await transport.flush()
+    expect(transport.health()).toMatchObject({ status: 'backoff', queued: 1024 })
+    await transport.flush()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(requests).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(requests).toHaveLength(3)
+    for (const request of requests)
+      expect(JSON.parse(request).resourceLogs[0].scopeLogs[0].logRecords).toHaveLength(512)
+    expect(transport.health()).toMatchObject({ queued: 0, dropped: 1 })
+  } finally {
+    await transport.dispose()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('counts the exact 1 MiB queue byte bound including a held request', async () => {
+  let resume!: (response: Response) => void
+  vi.stubGlobal(
+    'fetch',
+    () =>
+      new Promise<Response>((resolve) => {
+        resume = resolve
+      }),
+  )
+  const transport = new OtlpTransport({
+    enabled: true,
+    endpoint: 'http://collector.invalid',
+    shutdownPolicy: 'discard',
+  })
+  try {
+    // Each row includes its serialized value/resource plus the transport envelope allowance.
+    const value = { body: { stringValue: '' } }
+    const overhead = Buffer.byteLength(JSON.stringify([value, {}])) + 512
+    value.body.stringValue = 'x'.repeat(1024 * 1024 - overhead)
+    transport.add('logs', value)
+    const pending = transport.flush()
+    transport.add('logs', {})
+    expect(transport.health()).toMatchObject({ queued: 1, dropped: 1 })
+    resume(Response.json({}))
+    await pending
+    transport.add('logs', { body: { stringValue: value.body.stringValue + 'x' } })
+    expect(transport.health()).toMatchObject({ queued: 0, dropped: 2 })
+  } finally {
+    await transport.dispose()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('maps canonical observed usage with fixed GenAI attributes without inventing unavailable facts', () => {
+  const map = mapGenAiAttributes
+  expect(map).toBeTypeOf('function')
+  const input: ObserverCallView = {
+    effectId: 'private-effect',
+    seq: 5,
+    ordinal: 0,
+    model: 'gpt-4.1',
+    tokens: {
+      input: { state: 'derived', value: 10, rule: 'input-exclusive-cache-v1' },
+      output: { state: 'reported', value: 8 },
+      cacheRead: { state: 'reported', value: 4 },
+      cacheWrite: { state: 'reported', value: 2 },
+      reasoning: { state: 'reported', value: 3 },
+    },
+    cost: {
+      usdMicros: 12,
+      credits: 0,
+      unit: 'credits',
+      source: 'gateway',
+      creditSource: 'estimated',
+      complete: true,
+      creditsComplete: true,
+    },
+    timing: {
+      firstPublicTextMs: null,
+      callOrdinal: null,
+      measurement: 'provider_entry_to_first_public_text',
+      observation: 'unknown',
+    },
+  }
+  const snapshot = structuredClone(input)
+  expect(map(input)).toMatchObject({
+    'gen_ai.request.model': 'gpt-4.1',
+    'gen_ai.usage.input_tokens': 16,
+    'gen_ai.usage.output_tokens': 8,
+    'gen_ai.usage.cache_read.input_tokens': 4,
+    'gen_ai.usage.cache_write.input_tokens': 2,
+    'gen_ai.usage.reasoning.output_tokens': 3,
+    'agh.tokens.complete': true,
+    'agh.tokens.input.observation': 'derived',
+    'agh.tokens.input.rule': 'input-exclusive-cache-v1',
+    'agh.cost.usd_micros': 12,
+    'agh.cost.credits': 0,
+    'agh.cost.source': 'gateway',
+    'agh.cost.credit_source': 'estimated',
+  })
+  expect(input).toEqual(snapshot)
+  for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const) {
+    const mapped = map({ ...input, tokens: { ...input.tokens, [key]: { state: 'unknown', value: null } } })
+    const attribute = {
+      input: 'input_tokens',
+      output: 'output_tokens',
+      cacheRead: 'cache_read.input_tokens',
+      cacheWrite: 'cache_write.input_tokens',
+      reasoning: 'reasoning.output_tokens',
+    }[key]
+    expect(mapped).not.toHaveProperty(`gen_ai.usage.${attribute}`)
+    expect(mapped['agh.tokens.complete']).toBe(false)
+  }
+
+  for (const label of ['customer-secret-model', 'gpt-4.1-customer-secret', 'gpt-4.1/customer-secret']) {
+    const unknown = map({
+      ...input,
+      model: label,
+      tokens: {
+        ...input.tokens,
+        cacheRead: { state: 'unknown', value: null },
+        reasoning: { state: 'unsupported', value: null },
+      },
+      cost: { ...input.cost, usdMicros: null, complete: false },
+    })
+    expect(unknown).not.toHaveProperty('gen_ai.request.model')
+    expect(unknown).not.toHaveProperty('gen_ai.provider.name')
+    expect(unknown).not.toHaveProperty('gen_ai.operation.name')
+    expect(unknown).not.toHaveProperty('gen_ai.usage.input_tokens')
+    expect(unknown).not.toHaveProperty('gen_ai.usage.cache_read.input_tokens')
+    expect(unknown).not.toHaveProperty('gen_ai.usage.reasoning.output_tokens')
+    expect(unknown).not.toHaveProperty('agh.cost.usd_micros')
+    expect(unknown).toMatchObject({
+      'agh.tokens.complete': false,
+      'agh.tokens.cacheRead.observation': 'unknown',
+      'agh.tokens.reasoning.observation': 'unsupported',
+    })
+    expect(JSON.stringify(unknown)).not.toContain(label)
+    expect(JSON.stringify(unknown)).not.toContain('private-effect')
+  }
+  expect(
+    map({
+      ...input,
+      tokens: {
+        ...input.tokens,
+        input: { state: 'reported', value: 0 },
+        cacheRead: { state: 'reported', value: 0 },
+        cacheWrite: { state: 'reported', value: 0 },
+      },
+    }),
+  ).toMatchObject({ 'gen_ai.usage.input_tokens': 0 })
+})
+
+it.each(['disable', 'destination'] as const)(
+  'purges old capture and fences an active request on %s changes',
+  async (change) => {
+    let finish!: (response: Response) => void
+    const requests: Array<{ url: string; body: string; signal: AbortSignal }> = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      requests.push({ url: String(url), body: String(init.body), signal: init.signal as AbortSignal })
+      if (requests.length === 1)
+        return new Promise<Response>((resolve) => {
+          finish = resolve
+        })
+      return Response.json({})
+    })
+    const config = { enabled: true, endpoint: 'http://old.invalid', shutdownPolicy: 'discard' as const }
+    const transport = new OtlpTransport(config)
+    try {
+      transport.add('logs', { body: { stringValue: 'old-approved-content' } })
+      const pending = transport.flush()
+      transport.add('logs', { body: { stringValue: 'unsent-old-content' } })
+      transport.configure(
+        change === 'disable' ? { ...config, enabled: false } : { ...config, endpoint: 'http://next.invalid' },
+      )
+      expect(requests[0]!.signal.aborted).toBe(true)
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 2 })
+      transport.add('logs', { body: { stringValue: 'new-content' } })
+      finish(new Response('{}', { status: 503 }))
+      await pending
+      await transport.flush()
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 2, failures: 0 })
+      expect(requests).toHaveLength(change === 'disable' ? 1 : 2)
+      if (change === 'destination') {
+        expect(requests[1]!.url).toBe('http://next.invalid/v1/logs')
+        expect(requests[1]!.body).toContain('new-content')
+        expect(requests[1]!.body).not.toContain('old-content')
+      }
+    } finally {
+      finish?.(Response.json({}))
+      await transport.dispose()
+      vi.unstubAllGlobals()
+    }
+  },
+)
+
+it.each([0, 1])(
+  'retries after bounded jitter without letting new records bypass backoff (jitter=%s)',
+  async (random) => {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(random)
+    const requests: string[] = []
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      requests.push(String(init.body))
+      return new Response('{}', { status: requests.length === 1 ? 503 : 200 })
+    })
+    const transport = new OtlpTransport({
+      enabled: true,
+      endpoint: 'http://collector.invalid',
+      batchSize: 1,
+      shutdownPolicy: 'discard',
+    })
+    try {
+      transport.add('logs', { body: { stringValue: 'first' } })
+      await vi.advanceTimersByTimeAsync(0)
+      vi.setSystemTime(Date.now() - 3000)
+      transport.add('logs', { body: { stringValue: 'second' } })
+      await vi.advanceTimersByTimeAsync(999)
+      expect(requests).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1 + random * 200)
+      expect(requests).toHaveLength(3)
+      expect(transport.health()).toMatchObject({ status: 'ok', queued: 0, dropped: 0, failures: 1 })
+    } finally {
+      await transport.dispose()
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  },
+)
+
+it('keeps captured values bounded and splits incompatible signals and resources', async () => {
+  const requests: Array<{ url: string; body: string }> = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    requests.push({ url: String(url), body: String(init.body) })
+    return Response.json({})
+  })
+  const transport = new OtlpTransport({ enabled: true, endpoint: 'http://collector.invalid' })
+  try {
+    const value = { body: { stringValue: 'captured-value' } }
+    transport.add('logs', value, { 'agh.generation.id': 'first' })
+    value.body.stringValue = 'later-private-value'
+    transport.add('logs', { body: { stringValue: 'next' } }, { 'agh.generation.id': 'second' })
+    transport.add('traces', { spanId: 'span' })
+    await transport.flush()
+    expect(requests.map((request) => request.url)).toEqual([
+      'http://collector.invalid/v1/logs',
+      'http://collector.invalid/v1/logs',
+      'http://collector.invalid/v1/traces',
+    ])
+    expect(requests[0]!.body).toContain('captured-value')
+    expect(JSON.stringify(requests)).not.toContain('later-private-value')
+  } finally {
+    await transport.dispose()
+    vi.unstubAllGlobals()
+  }
+})
+
+it.each([
+  ['logs', { rejectedLogRecords: '1' }, 1],
+  ['logs', { rejectedLogRecords: false }, 2],
+  ['logs', { rejectedLogRecords: null }, 2],
+  ['logs', { rejectedLogRecords: '-1' }, 2],
+  ['logs', { rejectedLogRecords: '0.5' }, 2],
+  ['metrics', { rejectedDataPoints: '1' }, 2],
+] as const)(
+  'counts partial or uncertain %s refusal conservatively (%j)',
+  async (signal, partialSuccess, dropped) => {
+    vi.stubGlobal('fetch', async () => Response.json({ partialSuccess }))
+    const transport = new OtlpTransport({ enabled: true, endpoint: 'http://collector.invalid' })
+    try {
+      const value =
+        signal === 'metrics'
+          ? {
+              name: 'agh.synthetic',
+              unit: '1',
+              sum: {
+                dataPoints: [{ attributes: [], startTimeUnixNano: '1', timeUnixNano: '2', asDouble: 1 }],
+              },
+            }
+          : { body: { stringValue: 'synthetic' } }
+      transport.add(signal, value)
+      transport.add(signal, value)
+      await transport.flush()
+      expect(transport.health()).toMatchObject({ queued: 0, status: 'rejected', dropped, failures: 1 })
+    } finally {
+      await transport.dispose()
+      vi.unstubAllGlobals()
+    }
+  },
+)
+
+it('honors an overridden dispatch threshold while limiting each compatible request to 512 rows', async () => {
+  vi.useFakeTimers()
+  const bodies: string[] = []
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    bodies.push(String(init.body))
+    return Response.json({})
+  })
+  const transport = new OtlpTransport({
+    enabled: true,
+    endpoint: 'http://collector.invalid',
+    batchSize: 1024,
+    shutdownPolicy: 'discard',
+  })
+  try {
+    for (let i = 0; i < 1023; i++) transport.add('logs', { body: { stringValue: String(i) } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bodies).toHaveLength(0)
+    transport.add('logs', { body: { stringValue: 'last' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(bodies).toHaveLength(2)
+    for (const body of bodies)
+      expect(JSON.parse(body).resourceLogs[0].scopeLogs[0].logRecords).toHaveLength(512)
+  } finally {
+    await transport.dispose()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('preserves elapsed queue age when the wall clock moves back before dispatch', async () => {
+  vi.useFakeTimers()
+  const requests: string[] = []
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    requests.push(String(init.body))
+    return Response.json({})
+  })
+  const transport = new OtlpTransport({
+    enabled: true,
+    endpoint: 'http://collector.invalid',
+    shutdownPolicy: 'discard',
+  })
+  try {
+    transport.add('logs', { body: { stringValue: 'pending' } })
+    await vi.advanceTimersByTimeAsync(4000)
+    vi.setSystemTime(Date.now() - 3000)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(requests).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(requests).toHaveLength(1)
+    expect(transport.health()).toMatchObject({ queued: 0, dropped: 0 })
+  } finally {
+    await transport.dispose()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
   }
 })

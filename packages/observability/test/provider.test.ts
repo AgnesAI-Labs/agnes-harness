@@ -21,7 +21,11 @@ it('requires explicit opt-in and refuses invalid enabled settings without leakin
       {},
       { AGH_HOME: home, OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318' },
     )
-    expect(config.enabled).toBe(false)
+    expect(config).toMatchObject({ enabled: false, batchSize: 512, batchMs: 5000 })
+    expect(observabilityConfig({ queueSize: 2, batchMs: 20 }, { AGH_HOME: home })).toMatchObject({
+      batchSize: 2,
+      batchMs: 20,
+    })
     const provider = createObservability(config)
     provider.bindSession('synthetic')()
     provider.lifecycle('daemon', 'start')
@@ -178,9 +182,9 @@ it('bounds delivery and accepts collector refusal without failing the caller', a
   })
   for (let i = 0; i < 1030; i++) transport.add('traces', { spanId: String(i) })
   await transport.dispose()
-  expect(transport.dropped).toBeGreaterThan(0)
-  expect(transport.failures).toBe(1)
-  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(transport.dropped).toBe(1030)
+  expect(transport.failures).toBe(2)
+  expect(fetch).toHaveBeenCalledTimes(2)
 })
 
 it('persists diagnostic ids and projects untrusted history without messages or credentials', async () => {

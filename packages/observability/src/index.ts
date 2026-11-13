@@ -9,6 +9,7 @@ import type { ObservabilityConfig } from './config.js'
 import { acquireObservability } from './runtime.js'
 
 export { type ObservabilityConfig, observabilityConfig, observabilityHome } from './config.js'
+export { mapGenAiAttributes } from './genai.js'
 export { createObservability } from './provider.js'
 export { type ObservabilityHealth, type ObservabilityProvider, type ObservabilitySession, observabilityKind }
 

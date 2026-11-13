@@ -14,8 +14,8 @@ Create private `AGH_HOME/observability.json` (normally `~/.agh/observability.jso
   "endpoint": "http://127.0.0.1:4318",
   "redaction": "metadata",
   "headers": { "authorization": { "secretRef": "env:AGH_COLLECTOR_AUTH" } },
-  "batchSize": 256,
-  "batchMs": 1000,
+  "batchSize": 512,
+  "batchMs": 5000,
   "queueSize": 1024,
   "timeoutMs": 3000,
   "shutdownPolicy": "flush"
@@ -24,7 +24,7 @@ Create private `AGH_HOME/observability.json` (normally `~/.agh/observability.jso
 
 The official plugin reads validated changes within one second. Headers accept only `env:NAME` secret references; put the value in the service process environment, never in configuration. Missing secrets cause safe delivery backoff. Endpoints must be HTTP(S), without user credentials, query or fragment. Optional `tracesEndpoint`, `metricsEndpoint`, `logsEndpoint` are full signal URLs; `endpoint` is a base URL with `/v1/traces`, `/v1/metrics`, `/v1/logs` appended. There is no ambient plaintext OTLP header input. `OTEL_SDK_DISABLED=true` forces export off.
 
-Batch interval and timeout are 10–30000 ms. Queue size is 1–16384 records; batch size is 1–queue size. Delivery is also bounded to 1 MiB including in-flight records. Shutdown policy is `flush` (default) or `discard`; the timeout bounds final flushing. Queue overflow, permanent refusal and partial rejection increment drop counters. Retryable collector failures retain records with exponential backoff. Delivery runs asynchronously and never awaits the collector from an agent turn.
+By default, sending is scheduled when 512 records are queued or the oldest pending record has waited 5000 ms, whichever comes first. Empty queues send nothing; an active request or retry backoff takes precedence. These are dispatch thresholds, not delivery deadlines. Batch interval and timeout are 10–30000 ms. Queue size defaults to 1024 records and accepts 1–16384; batch size is 1–queue size. Each request contains at most 512 records; signal/resource grouping can produce smaller batches. Delivery is also bounded to 1 MiB including in-flight records. Shutdown policy is `flush` (default) or `discard`; the timeout bounds final flushing. Queue overflow, permanent refusal and partial rejection increment drop counters. Retryable collector failures retain records with jittered exponential backoff capped at 30 seconds. Delivery runs asynchronously and never awaits the collector from an agent turn.
 
 ## What is exported
 
@@ -32,7 +32,9 @@ Committed public events generate session → turn → step → model/tool spans 
 
 `metadata` is the default redaction level. `content` explicitly opts into bounded user/assistant/tool content. Credential fields, recognized secret patterns, referenced header values, credential environment values and content mentioning private state roots are omitted or redacted. A tool call mentioning a private root suppresses subsequent content from that session and its children, including results that do not repeat the path. Oversized/deep content is withheld, never partially serialized. Memory-enabled sessions receive structural events only. No exporter reads private files. Content may still include confidential business information; authorize the destination before opting in.
 
-Generation leases in the same process/home share session sequence watermarks, active spans and delivery queues. An overlapping generation switch keeps in-flight requests intact and does not replay accepted events. Queued records retain the destination and capture policy under which they were accepted; disabling stops new capture. Live settings changes clear content from open spans before they enter a new batch. Final lease disposal flushes. This is best-effort telemetry: process crashes lose the in-memory queue, and an ambiguous network acknowledgement can cause a collector duplicate on retry. It does not replace the durable ledger or implement feedback-authorized prefix uploads. Separate OS processes have separate pipelines.
+Generation leases in the same process/home share session sequence watermarks, active spans and delivery queues. An overlapping generation switch at the same destination keeps in-flight requests intact and does not replay accepted events. When the transport applies a disable, destination change or change from content to metadata, it purges and counts old queued records, aborts active requests where possible and ignores their late completion; old records are never redirected. Bytes already accepted remotely cannot be recalled. Live settings changes clear content from open spans before they enter a new batch. Final lease disposal flushes. This transport boundary does not implement durable consent epochs or historical-turn admission. This is best-effort telemetry: process crashes lose the in-memory queue, and an ambiguous network acknowledgement can cause a collector duplicate on retry. It does not replace the durable ledger or implement feedback-authorized prefix uploads. Separate OS processes have separate pipelines.
+
+`@agnes/observability` also exports the pure `mapGenAiAttributes` adapter, pinned to [GenAI semantic conventions e6658f1](https://github.com/open-telemetry/semantic-conventions-genai/blob/e6658f14c9d9ea0760825f029cb82e7673f48fab/model/gen-ai/spans.yaml). It converts canonical call projections: input includes cacheRead/cacheWrite, while reasoning is not added to output again. Unknown numbers are omitted; observation states and charge completeness remain separate, with no charge estimation. Clear-text models are currently limited to the exact names `gpt-4.1`, `gpt-4.1-mini` and `gpt-4.1-nano`; prefixed or suffixed labels are excluded. Unavailable provider/operation fields are not inferred. The existing process exporter does not yet use this mapping.
 
 ## Export a support bundle
 

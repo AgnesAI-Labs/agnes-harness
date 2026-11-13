@@ -12,7 +12,10 @@ it('saves private settings, applies them live, and probes all collector signals 
   const collector = await memoryCollector()
   const lease = acquireObservability(home)
   try {
-    expect((await administerObservability({}, home)).health.status).toBe('disabled')
+    expect(await administerObservability({}, home)).toMatchObject({
+      settings: { enabled: false, batchSize: 512, batchMs: 5000 },
+      health: { status: 'disabled' },
+    })
     const settings = {
       enabled: true,
       endpoint: collector.endpoint,
