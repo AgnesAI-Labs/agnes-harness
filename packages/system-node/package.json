@@ -15,6 +15,7 @@
     "./process-broker": "./runtime/process-broker.mjs",
     "./native": "./dist/native/agnes-system.node",
     "./deployment-network": "./src/deployment-network.ts",
+    "./telemetry-network": "./src/telemetry-network.ts",
     "./realpath": "./src/realpath.ts",
     "./command-path": "./src/command-path.ts"
   },
