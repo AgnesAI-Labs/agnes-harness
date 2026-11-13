@@ -63,9 +63,14 @@ function quotedChunk(bytes: Uint8Array): Buffer {
 /** Each transfer from SQLite is at most 16 KiB; no SELECT ever transfers the whole payload column. */
 function* encodedChunks(db: DatabaseSync, key: string, seq: number): Generator<Uint8Array> {
   const header = db
-    .prepare('SELECT v, ignorable FROM events WHERE session_key = ? AND seq = ?')
-    .get(key, seq) as { v: number; ignorable: number | null } | undefined
-  if (!header || !Number.isSafeInteger(header.v)) integrityFailure('missing or invalid event header')
+    .prepare(`SELECT
+      CASE WHEN typeof(v) = 'integer' AND v BETWEEN 1 AND 9007199254740991 THEN v END AS v,
+      CASE WHEN typeof(ignorable) = 'integer' AND ignorable IN (0, 1) THEN ignorable END AS ignorable,
+      (ignorable IS NULL OR (typeof(ignorable) = 'integer' AND ignorable IN (0, 1))) AS ignorable_valid
+      FROM events WHERE session_key = ? AND seq = ?`)
+    .get(key, seq) as { v: number | null; ignorable: number | null; ignorable_valid: number } | undefined
+  if (!header || !Number.isSafeInteger(header.v) || header.ignorable_valid !== 1)
+    integrityFailure('missing or invalid event header')
   yield Buffer.from(`{"seq":${seq},"v":${header.v}`)
   for (const [column, name, json] of fields) {
     const size = db

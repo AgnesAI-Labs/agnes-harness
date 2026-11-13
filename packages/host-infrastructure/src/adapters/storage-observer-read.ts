@@ -32,13 +32,26 @@ export function observerSources(db: DatabaseSync, key: string, cut?: number): So
     if (db.prepare('SELECT 1 FROM ledger_integrity_failure_v1 WHERE session_key = ?').get(key))
       integrityFailure('source has a persisted verification failure')
     const row = db
-      .prepare(`SELECT format_version, parent_key, boundary_seq,
-      COALESCE((SELECT MAX(seq) FROM events WHERE session_key = sessions.session_key), boundary_seq, 0) AS last_seq
-      FROM sessions WHERE session_key = ?`)
+      .prepare(`SELECT
+        CASE WHEN typeof(format_version) = 'integer' AND format_version = 1 THEN format_version END AS format_version,
+        parent_key,
+        CASE WHEN typeof(boundary_seq) = 'integer' AND boundary_seq BETWEEN 0 AND 9007199254740991 THEN boundary_seq END AS boundary_seq,
+        (boundary_seq IS NULL OR (typeof(boundary_seq) = 'integer' AND boundary_seq BETWEEN 0 AND 9007199254740991)) AS boundary_valid,
+        CASE WHEN typeof(last_seq) = 'integer' AND last_seq BETWEEN 0 AND 9007199254740991 THEN last_seq END AS last_seq
+        FROM (SELECT format_version, parent_key, boundary_seq,
+          COALESCE((SELECT MAX(seq) FROM events WHERE session_key = sessions.session_key), boundary_seq, 0) AS last_seq
+          FROM sessions WHERE session_key = ?)`)
       .get(key) as
-      | { format_version: number; parent_key: string | null; boundary_seq: number | null; last_seq: number }
+      | {
+          format_version: number | null
+          parent_key: string | null
+          boundary_seq: number | null
+          boundary_valid: number
+          last_seq: number | null
+        }
       | undefined
-    if (row?.format_version !== 1) integrityFailure('session unavailable or unknown format')
+    if (row?.format_version !== 1 || row.boundary_valid !== 1 || row.last_seq === null)
+      integrityFailure('session unavailable or invalid source metadata')
     const throughSeq = upper ?? row.last_seq
     const boundary = row.parent_key ? row.boundary_seq : 0
     if (
@@ -208,13 +221,17 @@ export function observerRead(
       if (!positive(limit)) throw new RangeError('observer discovery requires a positive limit')
       return snapshot(signal, async (db) => {
         const items = db
-          .prepare(`SELECT session_key AS key,
-          COALESCE((SELECT MAX(seq) FROM events WHERE session_key = sessions.session_key), boundary_seq, 0) AS lastSeq
-          FROM sessions ${cursor === undefined ? '' : 'WHERE session_key > ?'} ORDER BY session_key LIMIT ?`)
+          .prepare(`SELECT key,
+          CASE WHEN typeof(lastSeq) = 'integer' AND lastSeq BETWEEN 0 AND 9007199254740991 THEN lastSeq END AS lastSeq
+          FROM (SELECT session_key AS key,
+            COALESCE((SELECT MAX(seq) FROM events WHERE session_key = sessions.session_key), boundary_seq, 0) AS lastSeq
+            FROM sessions ${cursor === undefined ? '' : 'WHERE session_key > ?'} ORDER BY session_key LIMIT ?)`)
           .all(...(cursor === undefined ? [] : [cursor]), Math.min(limit, 64)) as {
           key: string
           lastSeq: number
         }[]
+        if (items.some((item) => !Number.isSafeInteger(item.lastSeq)))
+          integrityFailure('invalid discovery source head')
         const last = items.at(-1)
         return { items, ...(last && items.length === Math.min(limit, 64) ? { cursor: last.key } : {}) }
       })

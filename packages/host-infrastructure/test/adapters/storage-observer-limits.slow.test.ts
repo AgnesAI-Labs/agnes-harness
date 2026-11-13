@@ -1,9 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import type { Event } from '@agnes/core'
 import { prepareIntegrity } from '@agnes/core-ledger/log/integrity'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { ev } from '../../../host/test/adapters/events.js'
 import { createSqliteStorage } from '../../src/adapters/storage-sqlite.js'
 
@@ -52,3 +53,111 @@ it('enforces the actual encoded 1 MiB page and 4 MiB event boundaries', async ()
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it.each([
+  'v',
+  'ignorable',
+  'head_digest',
+  'integrity_digest',
+  'both-digests',
+  'head_seq',
+  'head_version',
+  'seq',
+  'boundary_seq',
+  'format_version',
+])(
+  'rejects oversized %s metadata before transferring it from SQLite, including inherited late tails',
+  async (field) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agnes-observer-metadata-'))
+    const storage = createSqliteStorage({ file: join(dir, 'sessions.db') })
+    const raw = new DatabaseSync(storage.file)
+    const signal = new AbortController().signal
+    try {
+      await storage.open('parent', { writerRunId: 'writer', ttlMs: 60_000 })
+      const inputs = [ev('x/test', { n: 1 }), ev('x/test', { n: 2 })]
+      const integrity = prepareIntegrity(
+        'parent',
+        inputs.map((input, n) => ({ ...input, seq: n + 1 })) as Event[],
+        {
+          lastSeq: 0,
+          legacyThroughSeq: 0,
+          headDigest: null,
+        },
+      )
+      await storage.commit('parent', {
+        expectedWriterRunId: 'writer',
+        events: inputs,
+        integrity: integrity.entries,
+      })
+      await storage.createChild('parent', 1, 'child')
+      const oversized = 'x'.repeat(4 * 1024 * 1024 + 1)
+      raw.exec('PRAGMA ignore_check_constraints = ON')
+      if (['v', 'ignorable', 'seq', 'integrity_digest'].includes(field))
+        raw
+          .prepare(`UPDATE events SET ${field} = ? WHERE session_key = 'parent' AND seq = ?`)
+          .run(oversized, field === 'v' || field === 'ignorable' ? 1 : 2)
+      else if (field === 'both-digests') {
+        raw
+          .prepare("UPDATE events SET integrity_digest = ? WHERE session_key = 'parent' AND seq = 2")
+          .run(oversized)
+        raw.prepare("UPDATE sessions SET head_digest = ? WHERE session_key = 'parent'").run(oversized)
+      } else
+        raw
+          .prepare(`UPDATE sessions SET ${field} = ? WHERE session_key = ?`)
+          .run(oversized, field === 'format_version' || field === 'boundary_seq' ? 'child' : 'parent')
+
+      // Pass through the actual database API and measure returned values, including metadata
+      // read before the requested page. No assertion depends on query spelling or call counts.
+      const prototype = Object.getPrototypeOf(raw.prepare('SELECT 1')) as StatementSync
+      const originalGet = prototype.get
+      const originalAll = prototype.all
+      let maxCellBytes = 0
+      const measure = (value: unknown): void => {
+        if (typeof value === 'string') maxCellBytes = Math.max(maxCellBytes, Buffer.byteLength(value))
+        else if (value instanceof Uint8Array) maxCellBytes = Math.max(maxCellBytes, value.byteLength)
+        else if (value && typeof value === 'object') for (const child of Object.values(value)) measure(child)
+      }
+      const get = vi.spyOn(prototype, 'get').mockImplementation(function (this: StatementSync, ...args) {
+        const result = originalGet.apply(this, args)
+        measure(result)
+        return result
+      })
+      const all = vi.spyOn(prototype, 'all').mockImplementation(function (this: StatementSync, ...args) {
+        const result = originalAll.apply(this, args)
+        measure(result)
+        return result
+      })
+      try {
+        const result = await storage.observer
+          .scanBounded(
+            'child',
+            {
+              fromSeq: 1,
+              toSeq: 1,
+              limit: 64,
+              maxBytes: 1024 * 1024,
+              maxEventBytes: 4 * 1024 * 1024,
+            },
+            signal,
+          )
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          )
+        if (field === 'seq' || field === 'boundary_seq')
+          await expect(storage.observer.list(undefined, 64, signal)).rejects.toMatchObject({
+            code: 'E_LEDGER_INTEGRITY',
+          })
+        expect(maxCellBytes).toBeLessThanOrEqual(16 * 1024)
+        expect(result).toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+      } finally {
+        get.mockRestore()
+        all.mockRestore()
+      }
+    } finally {
+      raw.close()
+      await storage.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)

@@ -369,4 +369,19 @@ describe('SQLite Observer source', () => {
       ).rejects.toThrow(/integrity|ancestry/i)
     },
   )
+  it.each([0, 1, 2, 'false', new Uint8Array([49])])(
+    'preserves stored boolean representations without coercing invalid ignorable metadata (%s)',
+    async (value) => {
+      await append('one', [ev('x/test', {}, value === 0 ? {} : { ignorable: true })])
+      const raw = new DatabaseSync(storage.file)
+      try {
+        raw.prepare('UPDATE events SET ignorable = ?').run(value)
+      } finally {
+        raw.close()
+      }
+      const read = storage.observer.scanBounded('one', query, signal)
+      if (value === 0 || value === 1) await expect(read).resolves.toMatchObject({ nextSeq: 2 })
+      else await expect(read).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+    },
+  )
 })

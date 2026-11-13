@@ -127,7 +127,35 @@ describe('storage-sqlite', () => {
       expectedWriterRunId: 'r1',
     })
     expect(head()).toEqual({ head_version: 1, head_seq: 2, head_digest: null })
+    const raw = new DatabaseSync(s.file)
+    try {
+      raw.exec(
+        "UPDATE sessions SET head_version = 0, head_seq = NULL, head_digest = NULL WHERE session_key = 'k'",
+      )
+    } finally {
+      raw.close()
+    }
+    await expect(s.open('k', { writerRunId: 'r1', ttlMs: 1000 })).resolves.toMatchObject({ lastSeq: 2 })
   })
+  it.each([null, 'a'.repeat(64), 'not-a-digest', 'a'.repeat(63), 'g'.repeat(64), `${'a'.repeat(63)}\0`])(
+    'checks matching watermark digest shape without changing nullable unprotected metadata (%s)',
+    async (digest) => {
+      await s.open('parent', { writerRunId: 'writer', ttlMs: 1000 })
+      await s.commit('parent', { expectedWriterRunId: 'writer', events: [ev('x/test', {})] })
+      await s.createChild('parent', 1, 'child')
+      const raw = new DatabaseSync(s.file)
+      try {
+        raw.prepare("UPDATE sessions SET head_digest = ? WHERE session_key = 'parent'").run(digest)
+        raw.prepare("UPDATE events SET integrity_digest = ? WHERE session_key = 'parent'").run(digest)
+      } finally {
+        raw.close()
+      }
+      const opened = s.open('child', { writerRunId: 'writer', ttlMs: 1000 })
+      if (digest === null || digest === 'a'.repeat(64))
+        await expect(opened).resolves.toMatchObject({ lastSeq: 1 })
+      else await expect(opened).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+    },
+  )
   it('refuses a second reservation for one root and effect', () => {
     const raw = new DatabaseSync(s.file)
     const insert = raw.prepare(
