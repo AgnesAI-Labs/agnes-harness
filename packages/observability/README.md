@@ -73,3 +73,27 @@ local and reports `receiverUnverified` before preparing a delivery. Synthetic
 process/TLS fixtures demonstrate composition and restart behavior; controlled
 loopback routing does not establish a public route, actual service approval,
 180-day deduplication evidence, performance, or maintained-platform readiness.
+
+## Checkpointed control
+
+The internal `openCheckpointedControl` helper accepts a namespace and the owning
+backend's verified committed prefix. A null prefix is an explicit first-enrollment
+precondition; local file absence does not establish it. The empty header is a
+pending candidate until the owner's durable compare-and-set succeeds. Candidates
+are immutable and belong to their original helper instance. Pending publication
+refuses reads and new preparation before enqueueing, without blocking publication
+behind a waiting read.
+
+Transactions contain at most three closed changes and 32 KiB including the chain
+wrapper and LF. Canonical catalog bytes use JCS UTF-8 plus LF; ordinary control and
+preparation bytes retain their existing formats. Numeric segment replay retains
+one bounded segment, rebuilds the existing disposable index, and requires the
+exact outside prefix plus at most one known candidate. Unknown gaps, tails or
+publication evidence refuse rather than becoming a fresh catalog. All files,
+locks, index pages and slot replacements share the supplied budget; retirement
+credits wait for the directory barrier. Abort and close retain owned work and
+locks until original writes, CAS and cleanup drain.
+
+This helper does not install a source owner, grant, spool or sender. Those owners
+remain responsible for verified initialization, current policy and source proof,
+outside continuity, and recovery of an uncertain CAS result.

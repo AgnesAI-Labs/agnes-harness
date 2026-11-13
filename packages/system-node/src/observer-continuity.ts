@@ -49,7 +49,7 @@ export async function openObserverContinuityStore(
   )
     throw new Error('observerContinuityRootUnsafe')
   const root = await realpath(input.root)
-  const serial = async <T>(work: () => Promise<T>, abort = signal): Promise<T> => {
+  const serial = async <T>(work: () => Promise<T>, abort = signal, forceDrain = false): Promise<T> => {
     const combined = AbortSignal.any([signal, abort])
     combined.throwIfAborted()
     const previous = queues.get(root) ?? Promise.resolve()
@@ -60,10 +60,15 @@ export async function openObserverContinuityStore(
         return work()
       })
     queues.set(root, pending)
-    if (input.drainOnAbort)
-      return pending.finally(() => {
-        if (queues.get(root) === pending) queues.delete(root)
-      })
+    if (input.drainOnAbort || forceDrain)
+      return pending
+        .then((value) => {
+          if (forceDrain) combined.throwIfAborted()
+          return value
+        })
+        .finally(() => {
+          if (queues.get(root) === pending) queues.delete(root)
+        })
     return new Promise<T>((resolve, reject) => {
       const onAbort = () => reject(combined.reason)
       combined.addEventListener('abort', onAbort, { once: true })
@@ -175,5 +180,20 @@ export async function openObserverContinuityStore(
           throw new Error('observerContinuityWitnessChanged')
         await writeFile(path(key), value, abort)
       }, abort),
+    /** Exclusive creation always drains original work, including under legacy early-cancel mode. */
+    writeIfAbsent: (key: string, value: unknown, abort: AbortSignal): Promise<void> =>
+      serial(
+        async () => {
+          try {
+            await writeFile(path(key), value, abort, true)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+              throw new Error('observerContinuityWitnessChanged')
+            throw error
+          }
+        },
+        abort,
+        true,
+      ),
   }
 }

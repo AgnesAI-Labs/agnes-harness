@@ -9,6 +9,8 @@ import {
   usageFailure,
   usageNames,
 } from './usage-journal.js'
+
+export { openCheckpointedControl } from './usage-checkpoint-control.js'
 /** Private owner decisions, not source accounting, grants, preparation or acknowledgement authority. */
 export async function openUsageControl(options: {
   directory: string

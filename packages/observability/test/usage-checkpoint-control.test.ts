@@ -1,0 +1,600 @@
+import { createHash } from 'node:crypto'
+import { appendFile, chmod, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { jcs } from '@agnes/protocol'
+import { afterEach, expect, it, vi } from 'vitest'
+import { createUsageStorageBudget } from '../src/usage-budget.js'
+import type { CatalogPrefix, CheckpointedControl } from '../src/usage-checkpoint-contract.js'
+import { openCheckpointedControl, openUsageControl } from '../src/usage-control.js'
+import { usageByteView } from '../src/usage-journal.js'
+
+function deferred() {
+  let resolve: () => void = () => {
+    throw Error('deferred not initialized')
+  }
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+const fault = vi.hoisted(() => ({
+  root: false,
+  slot: false,
+  rename: undefined as (() => Promise<void>) | undefined,
+  barrier: undefined as (() => Promise<void>) | undefined,
+  measure: undefined as string | undefined,
+  measureArmed: false,
+  beforeAppend: undefined as (() => void) | undefined,
+}))
+vi.mock('node:fs', async (original) => {
+  const actual = await original<typeof import('node:fs')>()
+  return {
+    ...actual,
+    lstatSync: (...args: Parameters<typeof actual.lstatSync>) => {
+      if (fault.measureArmed && String(args[0]) === fault.measure) {
+        fault.measureArmed = false
+        throw Object.assign(Error('entry disappeared during inventory'), { code: 'ENOENT' })
+      }
+      return actual.lstatSync(...args)
+    },
+  }
+})
+vi.mock('@agnes/system-node', async (original) => {
+  const actual = await original<typeof import('@agnes/system-node')>()
+  return {
+    ...actual,
+    createPrivateFileSync: (...args: Parameters<typeof actual.createPrivateFileSync>) => {
+      const fd = actual.createPrivateFileSync(...args)
+      if (fault.measure && args[0].endsWith('writer.lock')) fault.measureArmed = true
+      if (args[0].endsWith('metadata-v1-root.tmp')) fault.beforeAppend?.()
+      return fd
+    },
+    syncDirectory: async (...args: Parameters<typeof actual.syncDirectory>) => {
+      const gate = fault.barrier
+      fault.barrier = undefined
+      await gate?.()
+      return actual.syncDirectory(...args)
+    },
+    renameWriteThrough: async (...args: Parameters<typeof actual.renameWriteThrough>) => {
+      if (args[0].includes('publication-')) await fault.rename?.()
+      if (fault.root && args[0].endsWith('metadata-v1-root.tmp'))
+        throw Error('held index publication failure')
+      if (fault.slot && args[0].includes('publication-')) throw Error('slot publication failure')
+      return actual.renameWriteThrough(...args)
+    },
+  }
+})
+const stores: Array<{ close(): Promise<void> }> = [],
+  roots: string[] = []
+afterEach(async () => {
+  fault.root = fault.slot = false
+  fault.rename = fault.barrier = undefined
+  fault.measure = undefined
+  fault.measureArmed = false
+  fault.beforeAppend = undefined
+  await Promise.all(stores.splice(0).map((store) => store.close()))
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+})
+function required(prefix: CatalogPrefix | null): CatalogPrefix {
+  if (!prefix) throw Error('fixture needs a committed prefix')
+  return prefix
+}
+const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+async function fixture() {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'checkpoint-control-'))
+  roots.push(root)
+  const directory = join(root, 'catalog'),
+    namespace = 'a'.repeat(64)
+  const signal = new AbortController().signal
+  let outside: CatalogPrefix | null = null
+  const open = async (prefix = outside, budget = createUsageStorageBudget()) => {
+    const store = await openCheckpointedControl({ directory, namespace, prefix, budget, signal })
+    stores.push(store)
+    return store
+  }
+  const publish = async (store: CheckpointedControl) => {
+    const candidate = store.pending
+    if (!candidate) throw Error('fixture requires pending candidate')
+    await store.publish(
+      candidate,
+      async (next) => {
+        outside = next
+      },
+      signal,
+    )
+    return candidate
+  }
+  return {
+    root,
+    directory,
+    namespace,
+    signal,
+    open,
+    publish,
+    get outside() {
+      return outside
+    },
+  }
+}
+
+it('keeps ordinary control bytes compatible and publishes new canonical transactions only after CAS', async () => {
+  const f = await fixture()
+  const ordinary = await openUsageControl({
+    directory: join(f.root, 'ordinary'),
+    budget: createUsageStorageBudget(),
+    signal: f.signal,
+  })
+  stores.push(ordinary)
+  await ordinary.set('z', { z: 1, a: 2 })
+  expect(await readFile(join(f.root, 'ordinary', 'control-v1-0000000001.jsonl'), 'utf8')).toBe(
+    '{"key":"z","value":{"z":1,"a":2}}\n',
+  )
+  const store = await f.open()
+  await expect(store.get('a')).rejects.toThrow('publicationPending')
+  await f.publish(store)
+  const changes = [
+    { key: 'a', value: { z: 1, a: '界' } },
+    { key: 'b', value: 2 },
+    { key: 'c', value: null },
+  ]
+  const candidate = await store.prepare(changes, required(store.prefix), f.signal)
+  Object.assign(changes[0]?.value as object, { a: 'mutated caller value' })
+  await expect(store.get('a')).rejects.toThrow('publicationPending')
+  await expect(store.next('')).rejects.toThrow('publicationPending')
+  await expect(store.prepare([{ key: 'd', value: 4 }], required(store.prefix), f.signal)).rejects.toThrow(
+    'publicationPending',
+  )
+  await f.publish(store)
+  expect(await store.get('a')).toEqual({ a: '界', z: 1 })
+  expect(await store.next('')).toEqual(['a', { a: '界', z: 1 }])
+  expect(await store.get('c')).toBeNull()
+  const bytes = await readFile(join(f.directory, 'catalog-v1-0000000001.jsonl'))
+  const lines = bytes.toString('utf8').split('\n').slice(0, -1)
+  for (const line of lines) expect(line).toBe(jcs(JSON.parse(line)))
+  expect(candidate.next.digest).toBe(hash(Buffer.from(`${lines[1]}\n`)))
+  expect(candidate.next.endOffset).toBe(bytes.length)
+  expect(Object.isFrozen(candidate)).toBe(true)
+  expect(Object.isFrozen(candidate.next)).toBe(true)
+  await store.close()
+  await expect(f.open(null)).rejects.toThrow()
+  const reopened = await f.open()
+  expect(await reopened.get('b')).toBe(2)
+  await ordinary.close()
+  const ordinaryReopen = await openUsageControl({
+    directory: join(f.root, 'ordinary'),
+    budget: createUsageStorageBudget(),
+    signal: f.signal,
+  })
+  stores.push(ordinaryReopen)
+  expect(await ordinaryReopen.get('z')).toEqual({ z: 1, a: 2 })
+})
+
+it('reopens exactly one known candidate under the original committed prefix and rejects foreign/settled handles', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  const enrollment = await f.publish(store)
+  const candidate = await store.prepare(
+    [{ key: 'same-time', value: 'original' }],
+    required(store.prefix),
+    f.signal,
+  )
+  await expect(store.publish(enrollment, async () => {}, f.signal)).rejects.toThrow('candidateInvalid')
+  await expect(store.publish({ ...candidate }, async () => {}, f.signal)).rejects.toThrow('candidateInvalid')
+  await store.close()
+  const reopened = await f.open()
+  expect(reopened.pending?.next).toEqual(candidate.next)
+  expect(reopened.pending).not.toBe(candidate)
+  await expect(reopened.get('same-time')).rejects.toThrow('publicationPending')
+  await expect(reopened.publish(candidate, async () => {}, f.signal)).rejects.toThrow('candidateInvalid')
+  await f.publish(reopened)
+  expect(await reopened.get('same-time')).toBe('original')
+})
+
+it('retains an unpublished empty header across reopen without minting another catalog ID', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  const prefix = store.pending?.next
+  await store.close()
+  const reopened = await f.open(null)
+  expect(reopened.pending?.next).toEqual(prefix)
+  await f.publish(reopened)
+  expect(reopened.prefix).toEqual(prefix)
+})
+
+it('captures the original namespace before asynchronous bootstrap rather than rereading mutable options', async () => {
+  const f = await fixture()
+  const options = {
+    directory: f.directory,
+    namespace: f.namespace,
+    prefix: null,
+    budget: createUsageStorageBudget(),
+    signal: f.signal,
+  }
+  const opening = openCheckpointedControl(options)
+  options.namespace = 'b'.repeat(64)
+  const store = await opening
+  stores.push(store)
+  const header = JSON.parse((await readFile(join(f.directory, 'catalog-v1-0000000001.jsonl'), 'utf8')).trim())
+  expect(header.payload.namespace).toBe(f.namespace)
+})
+
+it.each([
+  ['four changes', Array.from({ length: 4 }, (_, i) => ({ key: String(i), value: i }))],
+  [
+    'duplicate keys',
+    [
+      { key: 'a', value: 1 },
+      { key: 'a', value: 2 },
+    ],
+  ],
+  ['extra fields', [{ key: 'a', value: 1, permission: true }]],
+  ['oversize canonical record', [{ key: 'a', value: '界'.repeat(11000) }]],
+  ['non JSON value', [{ key: 'a', value: undefined }]],
+])('refuses %s before changing the committed prefix', async (_name, changes) => {
+  const f = await fixture(),
+    store = await f.open()
+  await f.publish(store)
+  const prefix = store.prefix
+  await expect(store.prepare(changes, required(prefix), f.signal)).rejects.toThrow()
+  expect(store.pending).toBeUndefined()
+  expect(store.prefix).toEqual(prefix)
+  expect(await store.get('a')).toBeUndefined()
+  await expect(
+    store.prepare([{ key: 'a', value: 1 }], { ...required(prefix), digest: 'f'.repeat(64) }, f.signal),
+  ).rejects.toThrow()
+})
+
+it('retains the original CAS and lock through abort/close and recovers a committed prefix forward', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  await f.publish(store)
+  const candidate = await store.prepare([{ key: 'retained', value: 5 }], required(store.prefix), f.signal)
+  const entered = deferred(),
+    release = deferred()
+  const abort = new AbortController()
+  let outside = f.outside,
+    settled = false,
+    closed = false
+  const pending = store
+    .publish(
+      candidate,
+      async (next) => {
+        entered.resolve()
+        await release.promise
+        outside = next
+      },
+      abort.signal,
+    )
+    .finally(() => {
+      settled = true
+    })
+  const rejected = expect(pending).rejects.toThrow()
+  await entered.promise
+  abort.abort(Error('cancel'))
+  const closing = store.close().then(() => {
+    closed = true
+  })
+  try {
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    expect(closed).toBe(false)
+    expect((await readdir(f.directory)).includes('writer.lock')).toBe(true)
+    await expect(store.get('retained')).rejects.toThrow()
+  } finally {
+    release.resolve()
+  }
+  await rejected
+  await closing
+  const reopened = await f.open(outside)
+  expect(await reopened.get('retained')).toBe(5)
+})
+
+it('does not roll authority back after CAS succeeds but disposable index publication fails', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  await f.publish(store)
+  await store.prepare([{ key: 'committed', value: 'yes' }], required(store.prefix), f.signal)
+  fault.root = true
+  await expect(f.publish(store)).rejects.toThrow('held index publication failure')
+  await expect(store.get('committed')).rejects.toThrow()
+  fault.root = false
+  await store.close()
+  const reopened = await f.open()
+  expect(reopened.pending).toBeUndefined()
+  expect(await reopened.get('committed')).toBe('yes')
+})
+
+it.each(['tamper', 'gap', 'unknown-tail', 'extra-segment', 'slot-version'] as const)(
+  'refuses %s rather than trusting an index or silently clearing evidence',
+  async (mode) => {
+    const f = await fixture(),
+      store = await f.open()
+    await f.publish(store)
+    await store.prepare([{ key: 'a', value: 1 }], required(store.prefix), f.signal)
+    await f.publish(store)
+    await store.close()
+    const file = join(f.directory, 'catalog-v1-0000000001.jsonl')
+    if (mode === 'tamper')
+      await writeFile(file, (await readFile(file, 'utf8')).replace('"value":1', '"value":2'))
+    if (mode === 'gap') await rm(file)
+    if (mode === 'unknown-tail') await appendFile(file, '{"untrusted":"tail"}\n')
+    if (mode === 'extra-segment')
+      await writeFile(join(f.directory, 'catalog-v1-0000000002.jsonl'), '{}\n', { mode: 0o600 })
+    if (mode === 'slot-version') {
+      const slot = join(f.directory, 'publication-a.json')
+      await writeFile(slot, (await readFile(slot, 'utf8')).replace('"version":1', '"version":2'))
+    }
+    const before = mode === 'gap' ? undefined : await readFile(file)
+    await expect(f.open()).rejects.toThrow()
+    if (before) expect((await readFile(file)).equals(before)).toBe(true)
+  },
+)
+
+it('bounds numeric replay before traversal and refuses unknown unsafe files before new growth', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  await f.publish(store)
+  await store.close()
+  await expect(f.open({ ...required(f.outside), segment: Number.MAX_SAFE_INTEGER })).rejects.toThrow()
+  const unknown = join(f.directory, 'unrelated-private-file')
+  await writeFile(unknown, 'preserved', { mode: 0o600 })
+  const reopened = await f.open()
+  await reopened.close()
+  expect(await readFile(unknown, 'utf8')).toBe('preserved')
+  await chmod(unknown, 0o644)
+  await expect(f.open()).rejects.toThrow()
+})
+
+it('rolls numeric segments at the real 1 MiB bound and replays the same ordered keys', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  await f.publish(store)
+  for (let i = 0; i < 33; i++) {
+    await store.prepare(
+      [{ key: String(i).padStart(2, '0'), value: 'x'.repeat(32000) }],
+      required(store.prefix),
+      f.signal,
+    )
+    await f.publish(store)
+  }
+  expect(store.prefix?.segment).toBe(2)
+  const first = await readFile(join(f.directory, 'catalog-v1-0000000001.jsonl'))
+  expect(first.length).toBeGreaterThan(1024 * 1024 - 32768)
+  expect(first.length).toBeLessThanOrEqual(1024 * 1024)
+  await store.close()
+  const reopened = await f.open()
+  let cursor: string | undefined
+  for (let i = 0; i < 33; i++) {
+    const next = await reopened.next<string>('', cursor)
+    expect(next?.[0]).toBe(String(i).padStart(2, '0'))
+    expect(next?.[1].length).toBe(32000)
+    cursor = next?.[0]
+  }
+  expect(await reopened.next('', cursor)).toBeUndefined()
+})
+
+it('exposes a bounded Buffer view rather than copying or exposing bytes outside the transferred slice', () => {
+  const bytes = new Uint8Array([7, 1, 2, 3, 9]),
+    view = usageByteView(bytes.subarray(1, 4))
+  expect([...view]).toEqual([1, 2, 3])
+  bytes[2] = 8
+  expect([...view]).toEqual([1, 8, 3])
+  view[0] = 6
+  expect([...bytes]).toEqual([7, 6, 8, 3, 9])
+})
+
+it('accepts exactly 32 KiB including chain wrapper and LF while refusing the next byte', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  await f.publish(store)
+  const prefix = required(store.prefix)
+  const payload = { kind: 'transaction', changes: [{ key: 'limit', value: '' }] }
+  const overhead = Buffer.byteLength(jcs({ version: 1, sequence: 2, previous: prefix.digest, payload })) + 1
+  await expect(
+    store.prepare([{ key: 'limit', value: 'x'.repeat(32768 - overhead + 1) }], prefix, f.signal),
+  ).rejects.toThrow()
+  await store.prepare([{ key: 'limit', value: 'x'.repeat(32768 - overhead) }], prefix, f.signal)
+  await f.publish(store)
+  const lines = (await readFile(join(f.directory, 'catalog-v1-0000000001.jsonl'), 'utf8')).split('\n')
+  expect(Buffer.byteLength(lines[1] ?? '')).toBe(32767)
+})
+
+it('retains preparation ownership through held slot rename and rejects aborted preparation only after drain', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  await f.publish(store)
+  const entered = deferred(),
+    release = deferred()
+  const abort = new AbortController()
+  fault.rename = async () => {
+    entered.resolve()
+    await release.promise
+  }
+  let settled = false
+  const preparing = store
+    .prepare([{ key: 'held', value: 1 }], required(store.prefix), abort.signal)
+    .finally(() => {
+      settled = true
+    })
+  const rejected = expect(preparing).rejects.toThrow('cancel preparation')
+  try {
+    await entered.promise
+    abort.abort(Error('cancel preparation'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    await expect(store.get('held')).rejects.toThrow('publicationPending')
+  } finally {
+    fault.rename = undefined
+    release.resolve()
+  }
+  await rejected
+  expect(store.pending).toBeDefined()
+  await f.publish(store)
+  expect(await store.get('held')).toBe(1)
+})
+
+it('does not credit retired pages before their actual directory barrier drains', async () => {
+  const f = await fixture(),
+    budget = createUsageStorageBudget(),
+    store = await f.open(null, budget)
+  await f.publish(store)
+  await store.prepare([{ key: 'replace', value: 1 }], required(store.prefix), f.signal)
+  await f.publish(store)
+  const candidate = await store.prepare([{ key: 'replace', value: 2 }], required(store.prefix), f.signal)
+  const entered = deferred(),
+    release = deferred()
+  const before = budget.used
+  const publishing = store.publish(
+    candidate,
+    async () => {
+      fault.barrier = async () => {
+        entered.resolve()
+        await release.promise
+      }
+    },
+    f.signal,
+  )
+  try {
+    await entered.promise
+    expect(budget.used).toBe(before)
+  } finally {
+    fault.barrier = undefined
+    release.resolve()
+    await publishing
+  }
+})
+
+it('charges lock/catalog/index/slot peaks to the supplied budget and preserves committed state on quota failure', async () => {
+  const f = await fixture(),
+    budget = createUsageStorageBudget(16 * 1024 * 1024),
+    store = await f.open(null, budget)
+  await f.publish(store)
+  const occupied = budget.account('other-channel3-component')
+  occupied.replace(budget.quota - budget.used - 64)
+  const original = store.prefix
+  await expect(
+    store.prepare([{ key: 'quota', value: 'x'.repeat(1000) }], required(store.prefix), f.signal),
+  ).rejects.toThrow('storageBlocked')
+  expect(store.prefix).toEqual(original)
+  expect(() => occupied.reserve(1, true)).toThrow('storageBlocked')
+  await store.close()
+  const reopened = await f.open()
+  expect(await reopened.get('quota')).toBeUndefined()
+})
+
+it.each(['before', 'after'] as const)(
+  'uses outside readback after a lost CAS result %s publication',
+  async (when) => {
+    const f = await fixture(),
+      store = await f.open()
+    await f.publish(store)
+    const candidate = await store.prepare(
+      [{ key: 'reply', value: 'retained' }],
+      required(store.prefix),
+      f.signal,
+    )
+    let outside = f.outside
+    await expect(
+      store.publish(
+        candidate,
+        async (next) => {
+          if (when === 'after') outside = next
+          throw Error('CAS result unknown')
+        },
+        f.signal,
+      ),
+    ).rejects.toThrow('CAS result unknown')
+    await store.close()
+    const reopened = await f.open(outside)
+    if (when === 'before') {
+      expect(reopened.pending?.next).toEqual(candidate.next)
+      await f.publish(reopened)
+    } else expect(reopened.pending).toBeUndefined()
+    expect(await reopened.get('reply')).toBe('retained')
+  },
+)
+
+it('retains conservative charges on an uncertain post-CAS cleanup barrier and recovers forward', async () => {
+  const f = await fixture(),
+    budget = createUsageStorageBudget(),
+    store = await f.open(null, budget)
+  await f.publish(store)
+  await store.prepare([{ key: 'cleanup', value: 1 }], required(store.prefix), f.signal)
+  await f.publish(store)
+  const candidate = await store.prepare([{ key: 'cleanup', value: 2 }], required(store.prefix), f.signal)
+  let outside = f.outside
+  const before = budget.used
+  await expect(
+    store.publish(
+      candidate,
+      async (next) => {
+        outside = next
+        fault.barrier = async () => {
+          throw Error('directory barrier unknown')
+        }
+      },
+      f.signal,
+    ),
+  ).rejects.toThrow('directory barrier unknown')
+  expect(budget.used).toBe(before)
+  expect(() => budget.account('other').reserve(1, true)).toThrow('storageBlocked')
+  await store.close()
+  const reopened = await f.open(outside)
+  expect(await reopened.get('cleanup')).toBe(2)
+})
+
+it('recovers one exact synced candidate slot temporary without promoting an arbitrary journal tail', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  await f.publish(store)
+  fault.slot = true
+  await expect(
+    store.prepare([{ key: 'slot-recovery', value: 'original' }], required(store.prefix), f.signal),
+  ).rejects.toThrow('slot publication failure')
+  fault.slot = false
+  await store.close()
+  const reopened = await f.open()
+  expect(reopened.pending?.next.sequence).toBe(2)
+  await f.publish(reopened)
+  expect(await reopened.get('slot-recovery')).toBe('original')
+  await reopened.close()
+  expect(await (await f.open()).get('slot-recovery')).toBe('original')
+})
+
+it('quarantines a disappearing entry during locked measurement instead of admitting a partial byte total', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  await f.publish(store)
+  await store.close()
+  const unknown = join(f.directory, 'preserved-unknown')
+  await writeFile(unknown, 'x'.repeat(4096), { mode: 0o600 })
+  fault.measure = unknown
+  const budget = createUsageStorageBudget()
+  await expect(f.open(f.outside, budget)).rejects.toThrow('entry disappeared during inventory')
+  expect(budget.account(f.directory).used).toBeGreaterThanOrEqual(4096)
+  expect(() => budget.account('other').reserve(1, true)).toThrow('storageBlocked')
+  expect((await readFile(unknown)).length).toBe(4096)
+})
+
+it('fences an aborted preparation before starting its authoritative catalog append', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  await f.publish(store)
+  const file = join(f.directory, 'catalog-v1-0000000001.jsonl'),
+    before = await readFile(file)
+  const abort = new AbortController()
+  fault.beforeAppend = () => abort.abort(Error('cancel before append'))
+  await expect(
+    store.prepare([{ key: 'cancelled', value: 1 }], required(store.prefix), abort.signal),
+  ).rejects.toThrow('cancel before append')
+  fault.beforeAppend = undefined
+  expect((await readFile(file)).equals(before)).toBe(true)
+  await store.close()
+  const reopened = await f.open()
+  expect(reopened.pending).toBeUndefined()
+  expect(await reopened.get('cancelled')).toBeUndefined()
+})

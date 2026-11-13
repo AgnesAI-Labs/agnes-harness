@@ -128,6 +128,13 @@ it('retains canonical LF bytes, deduplicates replay, and never authorizes an old
   expect(await store.pending(grant, 64)).toEqual([pair])
   await expect(store.put({ ...value, elapsedMs: 2000 })).rejects.toThrow('projectionConflict')
   await store.prepare(grant, [pair])
+  const preparedLine = (
+    await readFile(join(f.options.directory, 'prepared-v1-0000000001.jsonl'), 'utf8')
+  ).split('\n')[0]
+  const journalId = JSON.parse(preparedLine as string).payload.journalId
+  expect(preparedLine).toBe(
+    `{"version":1,"sequence":1,"previous":"${'0'.repeat(64)}","payload":{"kind":"enrollment","namespace":"fixture-home/usage","journalId":"${journalId}"}}`,
+  )
   await store.close()
   const metadata = (await readdir(f.options.directory)).filter((name) => /^metadata-v1-/.test(name))
   expect(metadata.length).toBeGreaterThan(0)

@@ -31,6 +31,7 @@ import {
 } from '@agnes/system-node/owner-lock'
 
 import type { UsageStorageAccount } from './usage-budget.js'
+import { usageChainBytes, usageChainRow } from './usage-chain.js'
 
 const windows = process.platform === 'win32' // guards-allow-platform: private usage journal primitives.
 export const USAGE_SEGMENT_BYTES = 1024 * 1024
@@ -147,8 +148,12 @@ async function truncateTail(path: string, bytes: Buffer): Promise<void> {
   }
 }
 
+/** Borrow only the transferred slice until the admitted synchronous write has drained. */
+export function usageByteView(bytes: Uint8Array): Buffer {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+}
 export async function appendUsageFile(path: string, bytes: Uint8Array): Promise<void> {
-  if (windows) windowsAppendPrivateFileSync(path, Buffer.from(bytes), true)
+  if (windows) windowsAppendPrivateFileSync(path, usageByteView(bytes), true)
   else {
     const fd = privateDescriptor(path, true)
     try {
@@ -414,17 +419,10 @@ export class UsagePreparationJournal {
     await this.segments.recover(async (bytes) => {
       let row: { version: number; sequence: number; previous: string; payload: unknown }
       try {
-        row = JSON.parse(bytes.toString('utf8'))
+        row = usageChainRow(JSON.parse(bytes.toString('utf8')), this.sequence + 1, this.digest)
       } catch {
         throw usageFailure('replayWindowUnknown')
       }
-      if (
-        Object.keys(row).sort().join() !== 'payload,previous,sequence,version' ||
-        row.version !== 1 ||
-        row.sequence !== this.sequence + 1 ||
-        row.previous !== this.digest
-      )
-        throw usageFailure('replayWindowUnknown')
       this.sequence = row.sequence
       this.digest = usageDigest(bytes)
       if (this.sequence === 1) {
@@ -455,9 +453,7 @@ export class UsagePreparationJournal {
   }
 
   async append(payload: unknown): Promise<void> {
-    const bytes = Buffer.from(
-      `${JSON.stringify({ version: 1, sequence: this.sequence + 1, previous: this.digest, payload })}\n`,
-    )
+    const bytes = usageChainBytes(payload, this.sequence + 1, this.digest)
     await this.segments.append(bytes)
     this.sequence++
     this.digest = usageDigest(bytes)
