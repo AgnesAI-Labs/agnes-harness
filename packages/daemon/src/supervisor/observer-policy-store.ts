@@ -331,8 +331,10 @@ export function createObserverPolicyStore(options: ObserverPolicyStoreOptions): 
     )
       throw policyFailure('observerPolicyUnknown')
     const atBase =
-      parsedHead?.phase === 'target' &&
-      parsedHead.kind === 'configure' &&
+      ((parsedHead?.phase === 'target' && parsedHead.kind === 'configure') ||
+        (parsedHead?.phase === 'intent' &&
+          parsedHead.kind === 'setup' &&
+          parsedPolicy?.policyNamespaceId !== parsedHead.policyNamespaceId)) &&
       parsedMarker?.phase === 'settled' &&
       parsedMarker.headDigest === parsedHead.baseDigest &&
       parsedPolicy?.revision === parsedHead.baseRevision

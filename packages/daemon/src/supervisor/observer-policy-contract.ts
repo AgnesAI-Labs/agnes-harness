@@ -1,9 +1,8 @@
-import type { ObserverOwnerAdminPort } from '@agnes/daemon-rpc/local/methods/observer'
 import type { UsageStorageAccount, UsageStorageBudget } from '@agnes/observability/observer'
 import type {
   ObserverAdminActivateParams,
+  ObserverAdminChannel,
   ObserverAdminContinuationParams,
-  ObserverAdminEnrollPolicyParams,
   ObserverAdminRevokeParams,
 } from '@agnes/protocol/gen/app-server'
 
@@ -98,6 +97,17 @@ export type ObserverPolicyMetadata = {
   evidence: 'fresh' | 'unenrolled' | 'unknown' | 'unsafe' | 'futureFormat'
 }
 export type { ObserverOwnerAdminPort } from '@agnes/daemon-rpc/local/methods/observer'
+export type ObserverPolicySessionSnapshot = {
+  sessionId: string
+  policyNamespaceId: string
+  /** Current policy CAS revision, not the retained grant's issuance revision. */
+  policyRevision: number
+  channels: Record<
+    ObserverPolicyChannel,
+    Pick<ObserverAdminChannel, 'state' | 'reason' | 'canActivate' | 'canRevoke'>
+  >
+  canEnrollContinuation: boolean
+}
 export interface ObserverPolicyOwnerOptions {
   store: ObserverPolicyStorage
   metadata(): Promise<ObserverPolicyMetadata>
@@ -108,6 +118,12 @@ export interface ObserverPolicyOwnerOptions {
   fence(channels: readonly ObserverPolicyChannel[], sessionId?: string): void
   fenceAcknowledged(channels: readonly ObserverPolicyChannel[], sessionId?: string): Promise<void>
   session?: {
+    /** Existing bounded owning status only; never starts a Worker, source scan, repair or network probe. */
+    snapshot?(
+      sessionId: string,
+      policy: ObserverPolicyDocument,
+      context: unknown,
+    ): Promise<ObserverPolicySessionSnapshot | undefined>
     activate(
       input: ObserverAdminActivateParams,
       policy: ObserverPolicyDocument,

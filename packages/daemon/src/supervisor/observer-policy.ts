@@ -14,6 +14,8 @@ import {
   safeRevision,
 } from './observer-policy-namespace.js'
 
+import { observerPolicyChannelSnapshot, observerPolicySessionSnapshot } from './observer-policy-session.js'
+
 type LegacyPort = import('./observer-policy-contract.js').ObserverPolicyLegacyPort
 const ownerStates = new WeakMap<
   ObserverOwnerAdminPort,
@@ -24,6 +26,7 @@ const channels = ['otlp', 'usage', 'trajectory'] as const
 function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
   const challenge = createPolicySetupChallenge()
   let busy = false
+  let mutationGeneration = 0
   let blocked = false
   let legacy: LegacyPort | undefined
   const flags = (readOnly: boolean) => ({
@@ -59,6 +62,7 @@ function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
   async function snapshot(context: unknown, sessionId?: string): Promise<ObserverAdminSnapshot> {
     const access = await options.authorize(context, false, sessionId)
     const base = flags(access.readOnly)
+    const generation = mutationGeneration
     if (busy) return { state: 'unknown', reason: 'observerMutationPending', ...base }
     let view: Awaited<ReturnType<typeof inspect>>
     try {
@@ -92,36 +96,11 @@ function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
       return !stored.head && (metadata.evidence === 'fresh' || metadata.evidence === 'unenrolled')
         ? { state: 'required', reason: 'observerPolicyRequired', ...base, ...setup }
         : { state: 'unknown', reason: 'observerPolicyUnknown', ...base, ...setup }
-    const state = (channel: ObserverPolicyChannel) => {
-      const selected = policy.channels[channel]
-      const destination = selected.destinationId
-        ? options.destination?.(channel, selected.destinationId)
-        : undefined
-      const denied =
-        !selected.enabled ||
-        ((channel === 'usage' || channel === 'trajectory') && options.telemetryDisabled === true)
-      return {
-        enabled: selected.enabled,
-        ...(selected.destinationId ? { destinationId: selected.destinationId } : {}),
-        ...(destination && /^[a-zA-Z0-9.:[\]-]{1,253}$/.test(destination.endpointHost)
-          ? { endpointHost: destination.endpointHost }
-          : {}),
-        state: denied
-          ? ('denied' as const)
-          : !selected.destinationId && channel === 'usage'
-            ? ('local' as const)
-            : ('blocked' as const),
-        ...(!denied && selected.destinationId && !destination?.approved
-          ? { reason: 'receiverUnverified' as const }
-          : {}),
-        ...(!denied && selected.destinationId && destination?.approved
-          ? { reason: 'observerContinuationRequired' as const }
-          : {}),
-        canActivate: !access.readOnly && !denied && !!destination?.approved && !!options.session,
-        canRevoke: !access.readOnly && !!options.session,
-        canConfigure: !access.readOnly && channel !== 'otlp',
-      }
-    }
+    const source = await observerPolicySessionSnapshot(options, sessionId, policy, context)
+    if (busy || blocked || generation !== mutationGeneration)
+      return { state: 'unknown', reason: 'observerMutationPending', ...base }
+    const state = (channel: ObserverPolicyChannel) =>
+      observerPolicyChannelSnapshot(options, policy, source, channel, access.readOnly)
     return {
       state: 'ready',
       ...base,
@@ -129,7 +108,10 @@ function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
       policyNamespaceId: policy.policyNamespaceId,
       revision: policy.revision,
       channels: { otlp: state('otlp'), usage: state('usage'), trajectory: state('trajectory') },
-      canEnrollContinuation: !access.readOnly && !!options.session,
+      canEnrollContinuation:
+        !access.readOnly &&
+        source?.canEnrollContinuation === true &&
+        typeof options.session?.enrollContinuation === 'function',
     }
   }
   async function mutate<T>(
@@ -155,7 +137,8 @@ function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
     )
       throw policyFailure('observerSetupChanged')
     const session = (input as { sessionId?: string }).sessionId
-    if (busy) throw policyFailure('observerMutationPending')
+    if (busy || !safeRevision(mutationGeneration + 1)) throw policyFailure('observerMutationPending')
+    mutationGeneration++
     busy = true
     try {
       const access = await options.authorize(context, true, session)
@@ -168,9 +151,26 @@ function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
   async function current(
     input: { expectedPolicyNamespaceId: string; expectedPolicyRevision: number },
     recoverConfigure = false,
+    negative?: { channel: ObserverPolicyChannel; sessionId?: string },
   ) {
+    let view: Awaited<ReturnType<typeof inspect>>
+    try {
+      view = await inspect()
+    } catch (error) {
+      if (negative) await fence([negative.channel], negative.sessionId)
+      throw error
+    }
+    const refusal =
+      view.metadata.evidence === 'unsafe'
+        ? 'observerBindingUnsafe'
+        : view.metadata.evidence === 'futureFormat'
+          ? 'observerFormatUnsupported'
+          : undefined
+    if (refusal) {
+      if (negative) await fence([negative.channel], negative.sessionId)
+      throw policyFailure(refusal)
+    }
     if (blocked && !recoverConfigure) throw policyFailure('observerPolicyUnknown')
-    const view = await inspect()
     const pending =
       recoverConfigure && !view.stored.policy && view.stored.head?.kind === 'configure'
         ? view.stored.head
@@ -282,7 +282,7 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
     },
     async configure(input, context) {
       await mutate('configure', input, context, async () => {
-        const view = await current(input, true)
+        const view = await current(input, true, input.enabled ? undefined : { channel: input.channel })
         if (input.enabled && options.telemetryDisabled) throw policyFailure('telemetryDisabled')
         if (
           input.enabled &&
@@ -342,7 +342,7 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
     },
     async revoke(input, context) {
       await mutate('revoke', input, context, async () => {
-        const { policy } = await current(input)
+        const { policy } = await current(input, false, { channel: input.channel, sessionId: input.sessionId })
         await fence([input.channel], input.sessionId)
         if (!options.session) throw policyFailure('observerSourceUnsupported')
         await options.session.revoke(input, policy, context)

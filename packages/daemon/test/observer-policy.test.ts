@@ -503,3 +503,277 @@ it('binds legacy writes to the current owner queue, persists denial before save,
     'readOnly',
   )
 })
+
+it.each(['unsafe', 'futureFormat'] as const)(
+  'refuses direct mutations after settled policy metadata becomes %s while fencing negative actions',
+  async (evidence) => {
+    const f = fixture()
+    f.setMetadata({ ...f.metadata(), evidence: 'unenrolled' })
+    const owner = createObserverPolicyOwner(f.options)
+    const cold = await owner.get({}, ownerContext)
+    if (cold.state !== 'required') throw Error('required missing')
+    const denied = await owner.enrollPolicy(
+      { mode: 'firstSetup', precondition: cold.precondition },
+      ownerContext,
+    )
+    if (denied.state !== 'ready') throw Error('ready missing')
+    const enabled = await owner.configure(
+      {
+        expectedPolicyNamespaceId: denied.policyNamespaceId,
+        expectedPolicyRevision: denied.revision,
+        channel: 'usage',
+        enabled: true,
+        destinationId: 'approved',
+      },
+      ownerContext,
+    )
+    if (enabled.state !== 'ready') throw Error('enabled missing')
+    const cas = {
+      expectedPolicyNamespaceId: enabled.policyNamespaceId,
+      expectedPolicyRevision: enabled.revision,
+    }
+    const previous = structuredClone((await f.options.store.read()).policy)
+    f.setMetadata({ ...f.metadata(), evidence })
+    f.events.length = 0
+    const reason = evidence === 'unsafe' ? 'observerBindingUnsafe' : 'observerFormatUnsupported'
+    await expect(
+      owner.configure(
+        { ...cas, channel: 'trajectory', enabled: true, destinationId: 'approved' },
+        ownerContext,
+      ),
+    ).rejects.toThrow(reason)
+    await expect(
+      owner.activate(
+        { ...cas, sessionId: 'owned', channel: 'usage', destinationId: 'approved' },
+        ownerContext,
+      ),
+    ).rejects.toThrow(reason)
+    await expect(
+      owner.enrollContinuation({ ...cas, sessionId: 'owned', reason: 'restore' }, ownerContext),
+    ).rejects.toThrow(reason)
+    expect(f.events).toEqual([])
+    await expect(
+      owner.configure({ ...cas, channel: 'usage', enabled: false, destinationId: 'approved' }, ownerContext),
+    ).rejects.toThrow(reason)
+    expect(f.events).toEqual(['fence', 'ack'])
+    await expect(
+      owner.revoke({ ...cas, sessionId: 'owned', channel: 'usage', destinationId: 'approved' }, ownerContext),
+    ).rejects.toThrow(reason)
+    expect(f.events).toEqual(['fence', 'ack', 'fence', 'ack'])
+    expect((await f.options.store.read()).policy).toEqual(previous)
+    expect(await owner.get({}, ownerContext)).toMatchObject({ state: 'unknown', reason })
+  },
+)
+
+async function enabledOwner() {
+  const f = fixture()
+  f.setMetadata({ ...f.metadata(), evidence: 'unenrolled' })
+  const owner = createObserverPolicyOwner(f.options)
+  const cold = await owner.get({}, ownerContext)
+  if (cold.state !== 'required') throw Error('required missing')
+  const denied = await owner.enrollPolicy(
+    { mode: 'firstSetup', precondition: cold.precondition },
+    ownerContext,
+  )
+  if (denied.state !== 'ready') throw Error('ready missing')
+  const ready = await owner.configure(
+    {
+      expectedPolicyNamespaceId: denied.policyNamespaceId,
+      expectedPolicyRevision: denied.revision,
+      channel: 'usage',
+      enabled: true,
+      destinationId: 'approved',
+    },
+    ownerContext,
+  )
+  if (ready.state !== 'ready') throw Error('ready missing')
+  return {
+    f,
+    owner,
+    cas: { expectedPolicyNamespaceId: ready.policyNamespaceId, expectedPolicyRevision: ready.revision },
+  }
+}
+function sessionStatus(
+  sessionId: string,
+  policy: ObserverPolicyDocument,
+  state: 'active' | 'pending' | 'blocked' | 'discarded' | 'denied',
+  continuation = false,
+) {
+  const denied = { state: 'denied', canActivate: false, canRevoke: false } as const
+  return {
+    sessionId,
+    policyNamespaceId: policy.policyNamespaceId,
+    policyRevision: policy.revision,
+    channels: {
+      otlp: denied,
+      trajectory: denied,
+      usage: {
+        state,
+        ...(continuation ? { reason: 'observerContinuationRequired' as const } : {}),
+        canActivate: !continuation && state !== 'active' && state !== 'pending',
+        canRevoke: state === 'active' || state === 'pending',
+      },
+    },
+    canEnrollContinuation: continuation,
+  }
+}
+it('returns authoritative active, pending, revoke and continuation session snapshots from the owning backend', async () => {
+  const { f, owner, cas } = await enabledOwner()
+  const session = f.options.session
+  if (!session) throw Error('writer missing')
+  let current: 'active' | 'pending' | 'blocked' | 'discarded' | 'denied' = 'blocked',
+    continuation = false
+  Object.assign(session, {
+    snapshot: async (id: string, policy: ObserverPolicyDocument) =>
+      sessionStatus(id, policy, current, continuation),
+    activate: async () => {
+      current = 'active'
+    },
+    revoke: async () => {
+      current = 'discarded'
+    },
+    enrollContinuation: async () => {
+      continuation = false
+      current = 'denied'
+    },
+  })
+  expect(
+    await owner.activate(
+      { ...cas, sessionId: 'owned', channel: 'usage', destinationId: 'approved' },
+      ownerContext,
+    ),
+  ).toMatchObject({
+    state: 'ready',
+    channels: { usage: { state: 'active', canActivate: false, canRevoke: true } },
+  })
+  current = 'pending'
+  expect(await owner.get({ sessionId: 'owned' }, ownerContext)).toMatchObject({
+    state: 'ready',
+    channels: { usage: { state: 'pending', canRevoke: true } },
+  })
+  expect(
+    await owner.revoke(
+      { ...cas, sessionId: 'owned', channel: 'usage', destinationId: 'approved' },
+      ownerContext,
+    ),
+  ).toMatchObject({
+    state: 'ready',
+    channels: { usage: { state: 'discarded', canActivate: true, canRevoke: false } },
+  })
+  continuation = true
+  current = 'blocked'
+  expect(await owner.get({ sessionId: 'owned' }, ownerContext)).toMatchObject({
+    canEnrollContinuation: true,
+    channels: { usage: { state: 'blocked', reason: 'observerContinuationRequired', canActivate: false } },
+  })
+  const enrolled = await owner.enrollContinuation(
+    { ...cas, sessionId: 'owned', reason: 'restore' },
+    ownerContext,
+  )
+  expect(enrolled).toMatchObject({
+    state: 'ready',
+    revision: cas.expectedPolicyRevision,
+    canEnrollContinuation: false,
+    channels: { usage: { state: 'denied', canActivate: true } },
+  })
+  if (enrolled.state !== 'ready') throw Error('ready missing')
+  expect(enrolled.channels.usage).not.toHaveProperty('reason')
+  await owner.configure({ ...cas, channel: 'usage', enabled: true }, ownerContext)
+  expect(await owner.get({ sessionId: 'owned' }, ownerContext)).toMatchObject({
+    channels: { usage: { canActivate: false } },
+  })
+})
+it.each([
+  'missing',
+  'session',
+  'namespace',
+  'revision',
+  'extra-channel',
+  'extra-field',
+  'invalid-action',
+  'unknown-reason',
+])(
+  'keeps absent or invalid owning session status %s unsupported without assuming continuation',
+  async (kind) => {
+    const { f, owner } = await enabledOwner()
+    const session = f.options.session
+    if (!session) throw Error('writer missing')
+    if (kind !== 'missing')
+      Object.assign(session, {
+        snapshot: async (id: string, policy: ObserverPolicyDocument) => {
+          const value = sessionStatus(id, policy, 'active')
+          if (kind === 'session') value.sessionId = 'foreign'
+          if (kind === 'namespace') value.policyNamespaceId = 'f'.repeat(64)
+          if (kind === 'revision') value.policyRevision++
+          if (kind === 'extra-channel') Object.assign(value.channels, { other: value.channels.usage })
+          if (kind === 'extra-field') Object.assign(value.channels.usage, { endpointHost: 'secret.example' })
+          if (kind === 'invalid-action') Object.assign(value.channels.usage, { canActivate: 'yes' })
+          if (kind === 'unknown-reason') Object.assign(value.channels.usage, { reason: '/private/secret' })
+          return value
+        },
+      })
+    f.events.length = 0
+    const result = await owner.get({ sessionId: 'owned' }, ownerContext)
+    expect(result).toMatchObject({
+      state: 'ready',
+      canEnrollContinuation: false,
+      channels: {
+        usage: {
+          state: 'blocked',
+          reason: 'observerSourceUnsupported',
+          canActivate: false,
+          canRevoke: false,
+        },
+      },
+    })
+    expect(JSON.stringify(result)).not.toContain('secret')
+    expect(f.events).toEqual([])
+  },
+)
+it.each(['revoke', 'enrollContinuation'] as const)(
+  'refuses a held active status read crossing %s even when the policy revision does not change',
+  async (operation) => {
+    const { f, owner, cas } = await enabledOwner()
+    const session = f.options.session
+    if (!session) throw Error('writer missing')
+    const entered = deferred(),
+      release = deferred()
+    let hold = true,
+      current: 'active' | 'discarded' | 'denied' = 'active'
+    Object.assign(session, {
+      snapshot: async (id: string, policy: ObserverPolicyDocument) => {
+        const captured = sessionStatus(id, policy, current)
+        if (hold) {
+          hold = false
+          entered.resolve()
+          await release.promise
+        }
+        return captured
+      },
+      revoke: async () => {
+        current = 'discarded'
+      },
+      enrollContinuation: async () => {
+        current = 'denied'
+      },
+    })
+    const stale = owner.get({ sessionId: 'owned' }, ownerContext)
+    expect(await Promise.race([entered.promise.then(() => 'entered'), stale.then(() => 'returned')])).toBe(
+      'entered',
+    )
+    const result =
+      operation === 'revoke'
+        ? await owner.revoke(
+            { ...cas, sessionId: 'owned', channel: 'usage', destinationId: 'approved' },
+            ownerContext,
+          )
+        : await owner.enrollContinuation({ ...cas, sessionId: 'owned', reason: 'restore' }, ownerContext)
+    expect(result).toMatchObject({
+      state: 'ready',
+      revision: cas.expectedPolicyRevision,
+      channels: { usage: { state: operation === 'revoke' ? 'discarded' : 'denied' } },
+    })
+    release.resolve()
+    expect(await stale).toMatchObject({ state: 'unknown', reason: 'observerMutationPending' })
+  },
+)

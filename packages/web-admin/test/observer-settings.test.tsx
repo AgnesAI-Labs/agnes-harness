@@ -22,6 +22,7 @@ let root: Root | undefined
 afterEach(async () => {
   await act(async () => root?.unmount())
   vi.unstubAllGlobals()
+  vi.useRealTimers()
   document.body.replaceChildren()
 })
 const id = 'a'.repeat(64)
@@ -148,6 +149,15 @@ it('validates owner responses and preserves opaque CAS errors through the allowl
 })
 
 it('honors the backend readOnly flag even when channel actions are otherwise available', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json({
+        settings: { enabled: true, endpoint: 'https://collector.example' },
+        health: { status: 'idle', queued: 0, dropped: 0, failures: 0 },
+      }),
+    ),
+  )
   const calls: string[] = []
   const host = await draw(
     {
@@ -162,4 +172,70 @@ it('honors the backend readOnly flag even when channel actions are otherwise ava
   expect(control?.disabled).toBe(true)
   await act(async () => control?.click())
   expect(calls).toEqual(['get'])
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="otlp-settings"]')?.click())
+  const legacyToggle = host.querySelector<HTMLButtonElement>('[data-testid="otlp-enabled"]')
+  expect(legacyToggle?.disabled).toBe(true)
+  await act(async () => legacyToggle?.click())
+  expect(
+    vi.mocked(fetch).mock.calls.filter(([, init]) => JSON.parse(String(init?.body ?? '{}')).settings),
+  ).toEqual([])
 })
+
+it.each([
+  { owner: 'unknown', enabled: true },
+  { owner: 'required', enabled: true },
+  { owner: 'unavailable', enabled: true },
+  { owner: 'unknown', enabled: false },
+])(
+  'preserves a safe disabled legacy draft with $owner owner and initially enabled=$enabled',
+  async ({ owner, enabled }) => {
+    vi.useFakeTimers()
+    let settings = { enabled, endpoint: 'https://collector.example' }
+    const saves: (typeof settings)[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const input = JSON.parse(String(init?.body ?? '{}')) as { settings?: typeof settings }
+        if (input.settings) {
+          settings = input.settings
+          saves.push(input.settings)
+        }
+        return Response.json({ settings, health: { status: 'disabled', queued: 0, dropped: 0, failures: 0 } })
+      }),
+    )
+    const host = await draw({
+      call: async () => {
+        if (owner === 'unavailable') throw Error('owner unavailable')
+        return {
+          state: owner,
+          reason: 'observerPolicyUnknown',
+          readOnly: false,
+          telemetryDisabled: false,
+          restartRequired: false,
+        }
+      },
+    })
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="otlp-settings"]')?.click())
+    const toggle = host.querySelector<HTMLButtonElement>('[data-testid="otlp-enabled"]')
+    expect(toggle).not.toBeNull()
+    if (enabled) {
+      expect(toggle?.disabled).toBe(false)
+      expect(host.querySelector<HTMLInputElement>('[data-testid="otlp-endpoint"]')?.disabled).toBe(true)
+      await act(async () => toggle?.click())
+      expect(saves.at(-1)).toMatchObject({ enabled: false })
+    }
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="otlp-enabled"]')?.disabled).toBe(true)
+    const endpoint = host.querySelector<HTMLInputElement>('[data-testid="otlp-endpoint"]')
+    expect(endpoint?.disabled).toBe(false)
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        endpoint,
+        'https://draft.example',
+      )
+      endpoint?.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => vi.advanceTimersByTime(1000))
+    expect(saves.at(-1)).toMatchObject({ enabled: false, endpoint: 'https://draft.example' })
+    expect(saves.every((saved) => !saved.enabled)).toBe(true)
+  },
+)

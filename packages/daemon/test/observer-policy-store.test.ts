@@ -233,26 +233,45 @@ it.each(['policy', 'marker', 'head'] as const)(
   },
 )
 
-it.each(['intent', 'target', 'settled'] as const)(
-  'keeps a persisted %s crash cut denied and resumes only the same explicit setup operation',
-  async (phase) => {
+it.each(
+  (['intent', 'target', 'settled'] as const).flatMap((phase) => [
+    { phase, replacement: false },
+    { phase, replacement: true },
+  ]),
+)(
+  'keeps a persisted $phase crash cut denied and resumes only the same explicit setup operation (replacement=$replacement)',
+  async ({ phase, replacement }) => {
     const f = await fixture(),
-      originalRead = f.options.checkpoint.read
+      store = createObserverPolicyStore(f.options)
+    if (replacement) {
+      await store.finishSetup(await store.beginSetup(id(1), id(2), id(3)), target())
+      const oldHead = (await store.read()).head
+      if (!oldHead) throw Error('old head missing')
+      const positive = target()
+      positive.revision = 7
+      positive.minimumGrantRevisionByChannel.usage = 7
+      positive.channels.usage = { enabled: true, destinationId: 'approved', routeGeneration: 7 }
+      await store.commit(positive, id(6), 'configure', oldHead)
+      expect((await store.read()).policy?.channels.usage.enabled).toBe(true)
+    }
+    const previous = (await store.read()).head
+    const next = target(replacement ? 8 : 6)
+    next.policyNamespaceId = replacement ? id(4) : id(2)
+    const operationId = replacement ? id(5) : id(3)
+    const originalRead = f.options.checkpoint.read
     let armed = true
     f.options.checkpoint.read = async () => {
-      const current = await originalRead()
-      if (armed && (current as ObserverPolicyHead | undefined)?.phase === phase) {
+      const current = (await originalRead()) as ObserverPolicyHead | undefined
+      if (armed && current?.operationId === operationId && current.phase === phase) {
         armed = false
         throw Error('checkpoint readback unavailable')
       }
       return current
     }
-    const store = createObserverPolicyStore(f.options)
-    let intent: ObserverPolicyHead | undefined
     await expect(
       (async () => {
-        intent = await store.beginSetup(id(1), id(2), id(3))
-        await store.finishSetup(intent, target())
+        const intent = await store.beginSetup(id(1), next.policyNamespaceId, operationId, previous)
+        await store.finishSetup(intent, next)
       })(),
     ).rejects.toThrow('checkpoint readback unavailable')
     // The original I/O/drain has settled. A fresh lifetime admits its complete physical inventory.
@@ -261,7 +280,7 @@ it.each(['intent', 'target', 'settled'] as const)(
       ...f.options,
       budget,
       admit: async (account) => {
-        let size = Buffer.byteLength(jcs(f.head()) + '\n')
+        let size = Buffer.byteLength(`${jcs(f.head())}\n`)
         for (const name of await readdir(f.directory))
           size += (await readFile(join(f.directory, name))).length
         account.reserve(size, true)
@@ -269,11 +288,52 @@ it.each(['intent', 'target', 'settled'] as const)(
     })
     const cold = await reopened.read()
     expect(cold.policy).toBeUndefined()
-    expect(cold.head).toMatchObject({ operationId: id(3), policyNamespaceId: id(2) })
-    await expect(reopened.beginSetup(id(1), id(4), id(5), cold.head)).rejects.toThrow('observerPolicyUnknown')
-    const resumed = await reopened.beginSetup(id(1), id(2), id(3), cold.head)
-    await reopened.finishSetup(resumed, target())
-    expect((await reopened.read()).policy).toEqual(target())
+    expect(cold.head).toMatchObject({ operationId, policyNamespaceId: next.policyNamespaceId })
+    if (replacement && phase === 'intent') {
+      const exact = f.head()
+      if (!exact) throw Error('intent missing')
+      f.setHead({ ...exact, baseDigest: id(9) })
+      await expect(reopened.read()).rejects.toThrow('observerPolicyUnknown')
+      f.setHead(exact)
+    }
+    await expect(reopened.beginSetup(id(1), id(8), id(9), cold.head)).rejects.toThrow('observerPolicyUnknown')
+    if (replacement && phase === 'intent') {
+      const { createObserverPolicyOwner } = await import('../src/supervisor/observer-policy.js')
+      const owner = createObserverPolicyOwner({
+        store: reopened,
+        metadata: async () => ({ bindingId: id(1), fingerprint: id(7), evidence: 'unknown' }),
+        authorize: async (context) => {
+          if (!(context as { owner?: boolean }).owner) throw Error('ownerDenied')
+          return { readOnly: false }
+        },
+        fence: () => {},
+        fenceAcknowledged: async () => {},
+        inventory: {
+          begin: async () => ({ inventoryId: 'renewed-proof', genuinelyFresh: false }),
+          sessions: async () => ({ keys: [], more: false }),
+          revisions: async () => ({ rows: [], more: false }),
+          finish: async () => {},
+        },
+      })
+      const pending = await owner.get({}, { owner: true })
+      expect(pending).toMatchObject({ state: 'unknown', canNewNamespace: true })
+      if (pending.state !== 'unknown' || !pending.precondition) throw Error('renewed challenge missing')
+      expect(
+        await owner.enrollPolicy(
+          {
+            mode: 'newNamespace',
+            precondition: pending.precondition,
+            abandonPreviousObserverPermissions: true,
+          },
+          { owner: true },
+        ),
+      ).toMatchObject({ state: 'ready', policyNamespaceId: next.policyNamespaceId, revision: next.revision })
+    } else {
+      const resumed = await reopened.beginSetup(id(1), next.policyNamespaceId, operationId, cold.head)
+      await reopened.finishSetup(resumed, next)
+    }
+    expect((await reopened.read()).head?.operationId).toBe(operationId)
+    expect((await reopened.read()).policy).toEqual(next)
   },
 )
 

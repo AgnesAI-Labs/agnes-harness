@@ -50,12 +50,13 @@ export function ObservabilityPanel({
   canSave?: boolean
   ownerReady?: boolean
 }) {
-  canSave = canSave && ownerReady
   // Permission changes start a new autosave owner as well as a new read lifetime.
-  return <ObservabilitySettingsPanel key={String(canSave)} canSave={canSave} />
+  return (
+    <ObservabilitySettingsPanel key={`${canSave}:${ownerReady}`} canSave={canSave} canEnable={ownerReady} />
+  )
 }
 
-function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
+function ObservabilitySettingsPanel({ canSave, canEnable }: { canSave: boolean; canEnable: boolean }) {
   const { t } = useUiText('@agnes/web/observability', observabilityCatalog)
   const lifetime = useRef<AbortController | undefined>(undefined)
   const [snapshot, setSnapshot] = useState<AdminObservabilityResult>()
@@ -80,13 +81,14 @@ function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
         if (!abort.signal.aborted) setBusy(false)
       })
     return () => abort.abort()
-  }, [canSave])
+  }, [canSave, canEnable])
   const settings = useAutosave<ObservabilitySettings>({
     resourceKey: 'settings:observability',
     onSaved: () => reportSuccess('settings:observability', fallbackT('ui.settingsSaved')),
     stored: snapshot?.settings,
     equal: sameSettings,
     save: async (next) => {
+      if (!canSave || (next.enabled && !canEnable)) throw new Error('Exporter settings unavailable')
       const request = captureRequest(lifetime)
       if (!request.isCurrent()) return
       const value = await observabilityRequest({ settings: next }, request.signal)
@@ -114,10 +116,12 @@ function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
     }
   }
   const value = settings.value ?? { enabled: false }
-  const locked = !canSave || !snapshot
+  const writeLocked = !canSave || !snapshot
+  const locked = writeLocked || (!canEnable && value.enabled)
   const edit = (patch: Partial<ObservabilitySettings>, when: 'now' | 'idle' = 'now') => {
     const next = { ...value, ...patch }
     if (!next.endpoint) delete next.endpoint
+    if (!canSave || (next.enabled && !canEnable)) return
     settings.set(next, when)
   }
   type Headers = Record<string, { secretRef: string }>
@@ -171,7 +175,7 @@ function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
             testId="otlp-enabled"
             label={t('enabled')}
             checked={value.enabled}
-            disabled={locked}
+            disabled={writeLocked || (!value.enabled && !canEnable)}
             onToggle={(enabled) => edit({ enabled })}
           />
         </SettingsItem>
@@ -381,6 +385,7 @@ function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
               disabled={
                 busy ||
                 !canSave ||
+                !canEnable ||
                 !(value.endpoint || (value.tracesEndpoint && value.metricsEndpoint && value.logsEndpoint))
               }
               onClick={() => void request('test')}
