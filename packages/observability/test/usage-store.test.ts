@@ -2,11 +2,30 @@ import { appendFile, chmod, readdir, readFile, rm, truncate, writeFile } from 'n
 import { join } from 'node:path'
 import { observerRecordBytes } from '@agnes/core-ledger/project/observer-usage'
 import type { ObserverUsageRecord } from '@agnes/protocol'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { UsageStoreOptions } from '../src/usage-store.js'
 import { cleanupUsageFixtures, fixture, grant, hash, record } from './usage-store-fixtures.js'
 
-afterEach(cleanupUsageFixtures)
+const recoverySyncFault = vi.hoisted(() => ({ file: undefined as string | undefined }))
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    fsyncSync: (fd: number) => {
+      if (recoverySyncFault.file) {
+        const target = actual.statSync(recoverySyncFault.file),
+          opened = actual.fstatSync(fd)
+        if (target.dev === opened.dev && target.ino === opened.ino)
+          throw Object.assign(new Error('recoverySyncUnavailable'), { code: 'EIO' })
+      }
+      actual.fsyncSync(fd)
+    },
+  }
+})
+afterEach(async () => {
+  recoverySyncFault.file = undefined
+  await cleanupUsageFixtures()
+})
 
 it('retains canonical LF bytes, deduplicates replay, and never authorizes an old logical turn revision', async () => {
   const f = await fixture(),
@@ -40,6 +59,66 @@ it('recovers synced source bytes before any cursor, repairs only final partial l
   await appendFile(file, '{}\n')
   await expect(f.open()).rejects.toThrow('observerRecordInvalid')
 })
+
+it.each(['records', 'prepared', 'accepted'] as const)(
+  'requires a content durability barrier for complete recovered %s lines',
+  async (prefix) => {
+    const f = await fixture(),
+      store = await f.open()
+    const a = await store.put(record()),
+      b = await store.put(record(3))
+    await store.prepare(grant, [a])
+    if (prefix === 'accepted') {
+      await store.prepare(grant, [b])
+      await store.accept(grant, [a])
+    }
+    await store.close()
+    const file = join(
+      f.options.directory,
+      (await readdir(f.options.directory)).find((name) => name.startsWith(`${prefix}-`)) ?? '',
+    )
+    let tail: Uint8Array
+    if (prefix === 'records') tail = observerRecordBytes(record(4))
+    else {
+      const payload = { version: 1, grant, pairs: [b], at: '2026-11-02T00:00:00.000Z' }
+      if (prefix === 'prepared') {
+        const lastLine = (await readFile(file, 'utf8')).trimEnd().split('\n').at(-1) ?? ''
+        tail = Buffer.from(
+          `${JSON.stringify({ version: 1, sequence: JSON.parse(lastLine).sequence + 1, previous: hash(Buffer.from(`${lastLine}\n`)), payload })}\n`,
+        )
+      } else tail = Buffer.from(`${JSON.stringify(payload)}\n`)
+    }
+    // A full LF-terminated write can survive in the OS cache before the original writer syncs it.
+    await appendFile(file, tail)
+    const image = await readFile(file),
+      witness = await readFile(join(f.root, 'witness.json'))
+    recoverySyncFault.file = file
+    if (prefix === 'records') await expect(f.open()).rejects.toThrow('recoverySyncUnavailable')
+    else {
+      const blocked = await f.open()
+      expect(await blocked.read(a.recordId)).toEqual(observerRecordBytes(record()))
+      const local = await blocked.put(record(4))
+      expect(await blocked.read(local.recordId)).toEqual(observerRecordBytes(record(4)))
+      const reason = prefix === 'prepared' ? 'replayWindowUnknown' : 'usageJournalCorrupt'
+      await expect(blocked.pending(grant, 64)).rejects.toThrow(reason)
+      await expect(blocked.prepare(grant, [b])).rejects.toThrow(reason)
+      await expect(blocked.accept(grant, [b])).rejects.toThrow(reason)
+      await blocked.close()
+    }
+    expect(await readFile(file)).toEqual(image)
+    expect(await readFile(join(f.root, 'witness.json'))).toEqual(witness)
+    recoverySyncFault.file = undefined
+    f.advance(3)
+    const recovered = await f.open()
+    expect(await recovered.read(record(4).recordId)).toEqual(observerRecordBytes(record(4)))
+    if (prefix === 'prepared')
+      expect(await recovered.prepare(grant, [b])).toEqual({ firstPreparedAt: '2026-11-02T00:00:00.000Z' })
+    if (prefix === 'accepted')
+      expect(await recovered.pending(grant, 64)).toEqual([
+        { recordId: record(4).recordId, digest: hash(observerRecordBytes(record(4))) },
+      ])
+  },
+)
 
 it('persists preparation before requests, retains per-record first times across batches and ack loss, and binds accepted subsets', async () => {
   const f = await fixture(),
@@ -75,9 +154,14 @@ it('blocks enrolled preparation loss and truncation instead of extending the rep
     (await readdir(f.options.directory)).find((name) => name.startsWith('prepared-')) ?? '',
   )
   const bytes = await readFile(file)
-  await writeFile(file, bytes.subarray(0, bytes.indexOf(10) + 1))
-  for (const remove of [false, true]) {
-    if (remove) await rm(file)
+  const rows = bytes.toString('utf8').trimEnd().split('\n')
+  const contradicted = JSON.parse(rows[1] ?? '{}')
+  contradicted.payload.pairs[0].digest = 'c'.repeat(64)
+  const corrupt = Buffer.from(`${rows[0]}\n${JSON.stringify(contradicted)}\n`)
+  const witness = await readFile(join(f.root, 'witness.json'))
+  for (const image of [corrupt, bytes.subarray(0, bytes.indexOf(10) + 1), null]) {
+    if (image) await writeFile(file, image)
+    else await rm(file)
     const blocked = await f.open()
     expect(await blocked.read(a.recordId)).toEqual(observerRecordBytes(record()))
     const local = await blocked.put(record(3))
@@ -86,6 +170,8 @@ it('blocks enrolled preparation loss and truncation instead of extending the rep
     await expect(blocked.prepare(grant, [a])).rejects.toThrow('replayWindowUnknown')
     await expect(blocked.accept(grant, [a])).rejects.toThrow('replayWindowUnknown')
     await blocked.close()
+    expect(await readFile(join(f.root, 'witness.json'))).toEqual(witness)
+    if (image) expect(await readFile(file)).toEqual(image)
   }
 })
 

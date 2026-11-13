@@ -241,6 +241,10 @@ class FileUsageStore implements UsageStore {
       await this.preparation.recover(this.loadPrepared)
     } catch {
       this.signal.throwIfAborted()
+      // Rejected delivery evidence cannot become an identity authority over sound local bytes.
+      this.prepared.clear()
+      this.identities.clear()
+      this.lastObservedAt = 0
       this.deliveryFailure = usageFailure('replayWindowUnknown')
     }
     if (!this.deliveryFailure)

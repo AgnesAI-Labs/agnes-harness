@@ -74,9 +74,27 @@ function privateDescriptor(path: string, write = false): number {
   }
 }
 
-export function readUsageFile(path: string, maximum = USAGE_SEGMENT_BYTES): Buffer {
+export function readUsageFile(path: string, maximum = USAGE_SEGMENT_BYTES, durable = false): Buffer {
+  let identity: { dev: bigint; ino: bigint; size: bigint } | undefined
+  if (durable && windows) {
+    // The admitted Windows reader is read-only and denies writable sharing. Close it before the
+    // checked zero-byte append flush, then require the same file identity on the reopened reader.
+    const reader = privateDescriptor(path)
+    try {
+      identity = fstatSync(reader, { bigint: true })
+      if (identity.ino === 0n) throw usageFailure('usageFileChanged')
+    } finally {
+      closeSync(reader)
+    }
+    windowsAppendPrivateFileSync(path, Buffer.alloc(0), true)
+  }
   const fd = privateDescriptor(path)
   try {
+    if (identity) {
+      const reopened = fstatSync(fd, { bigint: true })
+      if (identity.dev !== reopened.dev || identity.ino !== reopened.ino || identity.size !== reopened.size)
+        throw usageFailure('usageFileChanged')
+    }
     const size = fstatSync(fd).size
     if (size > maximum) throw usageFailure('usageSegmentTooLarge')
     const bytes = Buffer.alloc(size)
@@ -86,6 +104,8 @@ export function readUsageFile(path: string, maximum = USAGE_SEGMENT_BYTES): Buff
       if (!n) throw usageFailure('usageFileChanged')
       offset += n
     }
+    // A complete line can outlive its writer before that writer's fsync. Reading is not a barrier.
+    if (durable && !windows) fsyncSync(fd)
     return bytes
   } finally {
     closeSync(fd)
@@ -188,7 +208,7 @@ export class UsageSegments {
     for (const [i, name] of this.files.entries()) {
       this.signal?.throwIfAborted()
       const file = join(this.directory, name)
-      const bytes = readUsageFile(file)
+      const bytes = readUsageFile(file, USAGE_SEGMENT_BYTES, true)
       const end = bytes.lastIndexOf(10) + 1
       if (end !== bytes.length) {
         if (i !== this.files.length - 1) throw usageFailure('usageJournalCorrupt')
