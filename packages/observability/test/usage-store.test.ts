@@ -1,0 +1,395 @@
+import { appendFile, chmod, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { observerRecordBytes } from '@agnes/core-ledger/project/observer-usage'
+import type { ObserverUsageRecord } from '@agnes/protocol'
+import { afterEach, expect, it } from 'vitest'
+import type { UsageStoreOptions } from '../src/usage-store.js'
+import { cleanupUsageFixtures, fixture, grant, hash, record } from './usage-store-fixtures.js'
+
+afterEach(cleanupUsageFixtures)
+
+it('retains canonical LF bytes, deduplicates replay, and never authorizes an old logical turn revision', async () => {
+  const f = await fixture(),
+    store = await f.open(),
+    value = record()
+  const sentBytes = observerRecordBytes(value)
+  const { put, read } = store
+  const pair = await put(value)
+  expect(await read(value.recordId)).toEqual(sentBytes)
+  expect(pair).toEqual({ recordId: value.recordId, digest: hash(sentBytes) })
+  expect(await store.put(value)).toEqual(pair)
+  await store.put(record(2))
+  expect(await store.pending(grant, 64)).toEqual([pair])
+  await expect(store.put({ ...value, elapsedMs: 2000 })).rejects.toThrow('projectionConflict')
+})
+
+it('recovers synced source bytes before any cursor, repairs only final partial lines, and rejects complete corruption', async () => {
+  const f = await fixture(),
+    store = await f.open(),
+    pair = await store.put(record())
+  await store.close()
+  const file = join(
+    f.options.directory,
+    (await readdir(f.options.directory)).find((name) => name.startsWith('records-')) ?? '',
+  )
+  await appendFile(file, '{"interrupted":')
+  const recovered = await f.open()
+  expect(await recovered.pending(grant, 1)).toEqual([pair])
+  expect(await recovered.read(pair.recordId)).toEqual(observerRecordBytes(record()))
+  await recovered.close()
+  await appendFile(file, '{}\n')
+  await expect(f.open()).rejects.toThrow('observerRecordInvalid')
+})
+
+it('persists preparation before requests, retains per-record first times across batches and ack loss, and binds accepted subsets', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  const a = await store.put(record()),
+    b = await store.put(record(3))
+  expect(await store.prepare(grant, [a])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+  f.advance(2)
+  expect(await store.prepare(grant, [b])).toEqual({ firstPreparedAt: '2026-11-03T00:00:00.000Z' })
+  expect(await store.prepare(grant, [b, a])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+  await expect(store.accept(grant, [a, { ...b, digest: 'c'.repeat(64) }])).rejects.toThrow('usagePairInvalid')
+  expect(await store.pending(grant, 64)).toEqual([a, b])
+  await store.accept(grant, [a])
+  await store.close()
+  const recovered = await f.open()
+  expect(await recovered.pending(grant, 64)).toEqual([b])
+  await recovered.close()
+  for (const name of await readdir(f.options.directory))
+    if (name.startsWith('accepted-')) await rm(join(f.options.directory, name))
+  const lostAck = await f.open()
+  expect(await lostAck.prepare(grant, [a])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+  expect(await lostAck.pending(grant, 64)).toEqual([a, b])
+})
+
+it('blocks enrolled preparation loss and truncation instead of extending the replay window', async () => {
+  const f = await fixture(),
+    store = await f.open(),
+    a = await store.put(record())
+  await store.prepare(grant, [a])
+  await store.close()
+  const file = join(
+    f.options.directory,
+    (await readdir(f.options.directory)).find((name) => name.startsWith('prepared-')) ?? '',
+  )
+  const bytes = await readFile(file)
+  await writeFile(file, bytes.subarray(0, bytes.indexOf(10) + 1))
+  for (const remove of [false, true]) {
+    if (remove) await rm(file)
+    const blocked = await f.open()
+    expect(await blocked.read(a.recordId)).toEqual(observerRecordBytes(record()))
+    const local = await blocked.put(record(3))
+    expect(await blocked.read(local.recordId)).toEqual(observerRecordBytes(record(3)))
+    await expect(blocked.pending(grant, 64)).rejects.toThrow('replayWindowUnknown')
+    await expect(blocked.prepare(grant, [a])).rejects.toThrow('replayWindowUnknown')
+    await expect(blocked.accept(grant, [a])).rejects.toThrow('replayWindowUnknown')
+    await blocked.close()
+  }
+})
+
+it('blocks retries after 90 days or a clock regression over five minutes, preserving local bytes', async () => {
+  const f = await fixture(),
+    store = await f.open(),
+    pair = await store.put(record())
+  await store.prepare(grant, [pair])
+  f.advance(-1)
+  await expect(store.prepare(grant, [pair])).rejects.toThrow('observerClockRegression')
+  f.advance(92)
+  await expect(store.prepare(grant, [pair])).rejects.toThrow('replayWindowExpired')
+  expect(await store.read(pair.recordId)).toEqual(observerRecordBytes(record()))
+  const restart = await fixture(),
+    original = await restart.open()
+  const a = await original.put(record()),
+    b = await original.put(record(3))
+  await original.prepare(grant, [a, b])
+  restart.advance(2)
+  await original.accept(grant, [a])
+  await original.close()
+  restart.advance(-1)
+  const regressed = await restart.open()
+  await expect(regressed.prepare(grant, [b])).rejects.toThrow('observerClockRegression')
+})
+
+it('fails closed on missing origins, grants, malformed records, nested fields, unknown format and concurrent writers', async () => {
+  const f = await fixture(),
+    store = await f.open()
+  await expect(f.open()).rejects.toThrow('usageWriterBusy')
+  const value = record() as ObserverUsageRecord & { private: unknown }
+  value.private = { secret: 'discard' }
+  ;(value.tokens.input as unknown as Record<string, unknown>).private = { path: '/synthetic' }
+  const pair = await store.put(value)
+  expect(new TextDecoder().decode(await store.read(pair.recordId))).not.toContain('private')
+  await expect(
+    store.put({ ...record(3), schemaVersion: 2 } as unknown as ObserverUsageRecord),
+  ).rejects.toThrow('observerRecordInvalid')
+  await expect(store.prepare({ ...grant, epoch: 2 }, [pair])).rejects.toThrow('observerNotEligible')
+  await expect(store.accept(grant, [pair])).rejects.toThrow('usageNotPrepared')
+  await store.close()
+  const unavailable = await f.open({ origin: async () => undefined })
+  await expect(unavailable.pending(grant, 64)).rejects.toThrow('observerOriginUnavailable')
+  await unavailable.close()
+  const future = join(f.options.directory, 'records-v2-0000000001.jsonl')
+  await writeFile(future, '{}\n', { mode: 0o600 })
+  await expect(f.open()).rejects.toThrow('usageFormatUnsupported')
+  await rm(future)
+  await writeFile(join(f.options.directory, 'format.json'), '{"version":99}\n', { mode: 0o600 })
+  await expect(f.open()).rejects.toThrow('usageFormatUnsupported')
+})
+
+it('retains a source pin on quota refusal while existing records can still prepare and accept in reserved control space', async () => {
+  const f = await fixture(),
+    store = await f.open({ quotaBytes: 16 * 1024 * 1024 })
+  const a = await store.put(record())
+  await store.close()
+  const filler = join(f.options.directory, 'in-progress.tmp')
+  await writeFile(filler, '', { mode: 0o600 })
+  await truncate(filler, 15 * 1024 * 1024)
+  const full = await f.open({ quotaBytes: 16 * 1024 * 1024 })
+  await expect(full.put(record(3))).rejects.toThrow('storageBlocked')
+  expect(await full.read(a.recordId)).toEqual(observerRecordBytes(record()))
+  expect(await full.pending(grant, 64)).toEqual([a])
+  await full.prepare(grant, [a])
+  await full.accept(grant, [a])
+  expect(await full.pending(grant, 64)).toEqual([])
+  expect(await readFile(join(f.root, 'source-pins.jsonl'), 'utf8')).toContain(record(3).recordId)
+  await full.close()
+  await rm(filler)
+  const resumed = await f.open({ quotaBytes: 16 * 1024 * 1024 })
+  await resumed.put(record(3))
+  expect(await resumed.pending(grant, 64)).toHaveLength(1)
+})
+
+it('recovers a synced preparation after owner-checkpoint failure without granting a fresh timestamp', async () => {
+  const f = await fixture()
+  let fail = false
+  const store = await f.open({
+    preparation: {
+      ...f.options.preparation,
+      commit: async (checkpoint, signal) => {
+        if (fail) throw new Error('witnessUnavailable')
+        await f.options.preparation.commit(checkpoint, signal)
+      },
+    },
+  })
+  const pair = await store.put(record())
+  fail = true
+  await expect(store.prepare(grant, [pair])).rejects.toThrow('witnessUnavailable')
+  await expect(store.accept(grant, [pair])).rejects.toThrow('witnessUnavailable')
+  expect(await store.pending(grant, 64)).toEqual([pair])
+  await store.close()
+  f.advance(10)
+  const recovered = await f.open()
+  expect(await recovered.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+})
+
+it('repairs a torn acknowledgement without treating omitted records as delivered', async () => {
+  const f = await fixture(),
+    store = await f.open(),
+    a = await store.put(record()),
+    b = await store.put(record(3))
+  await store.prepare(grant, [a, b])
+  await store.accept(grant, [a])
+  await store.close()
+  const file = join(
+    f.options.directory,
+    (await readdir(f.options.directory)).find((name) => name.startsWith('accepted-')) ?? '',
+  )
+  await appendFile(file, '{"version":1,"grant":')
+  const recovered = await f.open()
+  expect(await recovered.pending(grant, 64)).toEqual([b])
+  await recovered.close()
+  await appendFile(file, '{"version":99}\n')
+  const corrupt = await f.open()
+  expect(await corrupt.read(b.recordId)).toEqual(observerRecordBytes(record(3)))
+  const local = await corrupt.put(record(4))
+  expect(await corrupt.read(local.recordId)).toEqual(observerRecordBytes(record(4)))
+  await expect(corrupt.pending(grant, 64)).rejects.toThrow('usageJournalCorrupt')
+  await expect(corrupt.prepare(grant, [b])).rejects.toThrow('usageJournalCorrupt')
+  await expect(corrupt.accept(grant, [b])).rejects.toThrow('usageJournalCorrupt')
+})
+
+it('rebuilds removed projection bytes under original rules and refuses unavailable or changed implementations', async () => {
+  const f = await fixture(),
+    store = await f.open(),
+    value = record(),
+    pair = await store.put(value)
+  const bytes = await store.read(pair.recordId)
+  await store.prepare(grant, [pair])
+  await store.close()
+  for (const name of await readdir(f.options.directory))
+    if (name.startsWith('records-')) await rm(join(f.options.directory, name))
+  const unavailable = await f.open({
+    encode: () => {
+      throw new Error('projectionRulesUnavailable')
+    },
+  })
+  await expect(unavailable.put(value)).rejects.toThrow('projectionRulesUnavailable')
+  await unavailable.close()
+  const conflicting = await f.open()
+  await expect(
+    conflicting.put({ ...value, tools: { ...value.tools, other: { calls: 1, errors: 0, durationMs: 10 } } }),
+  ).rejects.toThrow('projectionConflict')
+  expect(await conflicting.put(value)).toEqual(pair)
+  expect(await conflicting.read(pair.recordId)).toEqual(bytes)
+  f.advance(2)
+  expect(await conflicting.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+})
+
+it('retains pending segments after 30 days and prunes only owner-proven accepted or never-authorized segments', async () => {
+  const f = await fixture(),
+    store = await f.open(),
+    a = await store.put(record()),
+    b = await store.put(record(3))
+  await store.prepare(grant, [a, b])
+  await store.accept(grant, [a])
+  await store.close()
+  f.advance(31)
+  const retention: UsageStoreOptions['retention'] = async () => ({
+    state: 'accepted',
+    at: '2026-11-01T00:00:00.000Z',
+  })
+  const pending = await f.open({ retention })
+  expect(await pending.read(a.recordId)).toEqual(observerRecordBytes(record()))
+  expect(await pending.read(b.recordId)).toEqual(observerRecordBytes(record(3)))
+  await pending.accept(grant, [b])
+  await pending.close()
+  const recent = await f.open({ retention })
+  expect(await recent.read(b.recordId)).toEqual(observerRecordBytes(record(3)))
+  await recent.close()
+  f.advance(31)
+  const retained = await f.open({ retention })
+  await expect(retained.read(a.recordId)).rejects.toThrow('usageRecordMissing')
+  await retained.close()
+  const local = await fixture(),
+    localStore = await local.open()
+  const localPair = await localStore.put(record(2))
+  await localStore.close()
+  const invalidClock = await local.open({
+    retention: async () => ({ state: 'neverAuthorized', at: '2026-11-01T00:00:00.000Z' }),
+    now: () => new Date(Number.NaN),
+  })
+  expect(await invalidClock.read(localPair.recordId)).toEqual(observerRecordBytes(record(2)))
+  await invalidClock.close()
+  local.advance(29)
+  const young = await local.open({
+    retention: async () => ({ state: 'neverAuthorized', at: '2026-11-01T00:00:00.000Z' }),
+  })
+  expect(await young.read(localPair.recordId)).toEqual(observerRecordBytes(record(2)))
+  await young.close()
+  local.advance(2)
+  const old = await local.open({
+    retention: async () => ({ state: 'neverAuthorized', at: '2026-11-01T00:00:00.000Z' }),
+  })
+  await expect(old.read(localPair.recordId)).rejects.toThrow('usageRecordMissing')
+})
+
+it('refuses unknown proof and invalid grants even when the local projection is empty', async () => {
+  const f = await fixture(),
+    empty = await f.open()
+  await expect(empty.pending({ ...grant, channel: 'trajectory' }, 64)).rejects.toThrow('observerGrantInvalid')
+  await empty.put(record())
+  await empty.close()
+  const unknown = await f.open({ eligible: async () => undefined })
+  await expect(unknown.pending(grant, 64)).rejects.toThrow('observerEligibilityUnavailable')
+})
+
+it('rejects all invalid pair commands atomically and fences methods after close', async () => {
+  const f = await fixture(),
+    store = await f.open(),
+    pair = await store.put(record())
+  for (const pairs of [[pair, pair], [{ ...pair, recordId: 'f'.repeat(64) }], [null]]) {
+    await expect(store.prepare(grant, pairs as (typeof pair)[])).rejects.toThrow('usagePairInvalid')
+  }
+  await store.prepare(grant, [pair])
+  await expect(store.accept({ ...grant, destinationId: 'unrelated' }, [pair])).rejects.toThrow(
+    'observerNotEligible',
+  )
+  expect(await store.pending(grant, 64)).toEqual([pair])
+  await store.close()
+  await expect(store.read(pair.recordId)).rejects.toThrow('usageStoreClosed')
+  await expect(store.put(record(3))).rejects.toThrow('usageStoreClosed')
+})
+
+it('retains exact bytes and source evidence when filesystem writes are refused', async () => {
+  const f = await fixture(),
+    store = await f.open(),
+    a = await store.put(record())
+  const file = join(
+    f.options.directory,
+    (await readdir(f.options.directory)).find((name) => name.startsWith('records-')) ?? '',
+  )
+  await chmod(file, 0o400)
+  await expect(store.put(record(3))).rejects.toThrow()
+  expect(await store.read(a.recordId)).toEqual(observerRecordBytes(record()))
+  expect(await store.pending(grant, 64)).toEqual([a])
+  expect(await readFile(join(f.root, 'source-pins.jsonl'), 'utf8')).toContain(record(3).recordId)
+  await store.close()
+  await chmod(file, 0o600)
+  const recovered = await f.open()
+  expect(await recovered.pending(grant, 64)).toEqual([a])
+  await recovered.close()
+  await chmod(file, 0o644)
+  await expect(f.open()).rejects.toThrow('usageFileUnsafe')
+})
+
+it('cancels cooperating owner work before close releases its writer and publishes no late record', async () => {
+  const f = await fixture()
+  let entered!: () => void
+  const ready = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const store = await f.open({
+    origin: async (_id, signal) => {
+      entered()
+      await new Promise<void>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+      return undefined
+    },
+  })
+  const writing = store.put(record())
+  const refused = expect(writing).rejects.toMatchObject({ name: 'AbortError' })
+  await ready
+  const fenced = expect(store.put(record(3))).rejects.toThrow('usageStoreClosed')
+  const closing = store.close()
+  await expect(store.put(record(3))).rejects.toThrow('usageStoreClosed')
+  await closing
+  await refused
+  await fenced
+  const recovered = await f.open()
+  expect(await recovered.pending(grant, 64)).toEqual([])
+  await expect(recovered.read(record().recordId)).rejects.toThrow('usageRecordMissing')
+  await recovered.close()
+  const cancelled = new AbortController()
+  cancelled.abort()
+  await expect(f.open({ signal: cancelled.signal })).rejects.toMatchObject({ name: 'AbortError' })
+
+  let release!: () => void, began!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const started = new Promise<void>((resolve) => {
+    began = resolve
+  })
+  const draining = await f.open({
+    retainSource: async (origin, id, signal) => {
+      began()
+      await held // Deliberately uncooperative: close must keep the writer lock until this finishes.
+      await f.options.retainSource(origin, id, signal)
+    },
+  })
+  const refusedWrite = expect(draining.put(record())).rejects.toMatchObject({ name: 'AbortError' })
+  await started
+  const drained = draining.close()
+  try {
+    await expect(f.open()).rejects.toThrow('usageWriterBusy')
+  } finally {
+    release()
+  }
+  await drained
+  await refusedWrite
+  const afterDrain = await f.open()
+  expect(await afterDrain.pending(grant, 64)).toEqual([])
+})

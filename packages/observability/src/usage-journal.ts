@@ -1,0 +1,377 @@
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  fsyncSync,
+  ftruncateSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  unlinkSync,
+  writeSync,
+} from 'node:fs'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import {
+  createPrivateDirectorySync,
+  createPrivateFileSync,
+  hasPrivateDaclSync,
+  syncDirectory,
+  windowsAppendPrivateFileSync,
+  windowsOpenPrivateFileSync,
+  windowsWritePrivateFile,
+} from '@agnes/system-node'
+import {
+  pidExists,
+  readLockOwner,
+  releaseOwnerFileLock,
+  takeOverOwnerFileLock,
+} from '@agnes/system-node/owner-lock'
+
+const windows = process.platform === 'win32' // guards-allow-platform: private usage journal primitives.
+export const USAGE_SEGMENT_BYTES = 1024 * 1024
+export const usageDigest = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
+export const usageFailure = (code: string): Error => Object.assign(new Error(code), { code })
+export const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
+
+/** Trusted assembly supplies a physical absolute directory beneath its admitted private home. */
+export async function usageDirectory(path: string): Promise<void> {
+  if (!isAbsolute(path) || resolve(path) !== path) throw usageFailure('usageDirectoryUnsafe')
+  const parent = dirname(path)
+  try {
+    const stat = lstatSync(path)
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw usageFailure('usageDirectoryUnsafe')
+  } catch (error) {
+    if (!isMissing(error)) throw error
+    await usageDirectory(parent)
+    createPrivateDirectorySync(path)
+    await syncDirectory(parent)
+  }
+  // All ancestors must be real directories. Shared system ancestors need not be private.
+  for (let cursor = path; ; cursor = dirname(cursor)) {
+    const stat = lstatSync(cursor)
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw usageFailure('usageDirectoryUnsafe')
+    if (dirname(cursor) === cursor) break
+  }
+  if (!hasPrivateDaclSync(path)) throw usageFailure('usageDirectoryUnsafe')
+}
+
+function privateDescriptor(path: string, write = false): number {
+  if (windows) {
+    if (write) throw usageFailure('usagePrivateWriteUnsupported')
+    return windowsOpenPrivateFileSync(path)
+  }
+  const fd = openSync(path, (write ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NOFOLLOW)
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
+      throw usageFailure('usageFileUnsafe')
+    return fd
+  } catch (error) {
+    closeSync(fd)
+    throw error
+  }
+}
+
+export function readUsageFile(path: string, maximum = USAGE_SEGMENT_BYTES): Buffer {
+  const fd = privateDescriptor(path)
+  try {
+    const size = fstatSync(fd).size
+    if (size > maximum) throw usageFailure('usageSegmentTooLarge')
+    const bytes = Buffer.alloc(size)
+    let offset = 0
+    while (offset < size) {
+      const n = readSync(fd, bytes, offset, size - offset, offset)
+      if (!n) throw usageFailure('usageFileChanged')
+      offset += n
+    }
+    return bytes
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function truncateTail(path: string, bytes: Buffer): Promise<void> {
+  if (windows) await windowsWritePrivateFile(path, bytes)
+  else {
+    const fd = privateDescriptor(path, true)
+    try {
+      ftruncateSync(fd, bytes.length)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+  }
+}
+
+export async function appendUsageFile(path: string, bytes: Uint8Array): Promise<void> {
+  if (windows) windowsAppendPrivateFileSync(path, Buffer.from(bytes), true)
+  else {
+    const fd = privateDescriptor(path, true)
+    try {
+      let offset = 0
+      const start = fstatSync(fd).size
+      while (offset < bytes.length)
+        offset += writeSync(fd, bytes, offset, bytes.length - offset, start + offset)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+  }
+}
+
+export async function createUsageFile(path: string): Promise<void> {
+  const fd = createPrivateFileSync(path)
+  try {
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  await syncDirectory(dirname(path))
+}
+
+/** One writer across processes. Dead-owner recovery never removes an observed live owner. */
+export async function lockUsageDirectory(directory: string): Promise<() => void> {
+  const path = join(directory, 'writer.lock'),
+    token = randomUUID()
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = createPrivateFileSync(path)
+      try {
+        const bytes = Buffer.from(JSON.stringify({ pid: process.pid, token }))
+        let offset = 0
+        while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset)
+        fsyncSync(fd)
+      } finally {
+        closeSync(fd)
+      }
+      await syncDirectory(directory)
+      return () => releaseOwnerFileLock(path, token)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      readUsageFile(path, 4096)
+      const owner = readLockOwner(path)
+      if (!owner || pidExists(owner.pid)) throw usageFailure('usageWriterBusy')
+      takeOverOwnerFileLock(path, owner.token)
+    }
+  }
+  throw usageFailure('usageWriterBusy')
+}
+
+export type UsageLocation = { file: string; offset: number; length: number }
+/** Bounded segment I/O; consumers retain only their rebuildable identity/offset indexes. */
+export class UsageSegments {
+  private files: string[] = []
+  private size = 0
+  private poisoned = false
+  constructor(
+    private directory: string,
+    readonly prefix: string,
+    private maximumLine: number,
+    private reserve: (bytes: number, control: boolean) => void,
+    private control = false,
+    private signal?: AbortSignal,
+  ) {}
+
+  async recover(consume: (bytes: Buffer, location: UsageLocation) => Promise<void>): Promise<void> {
+    this.signal?.throwIfAborted()
+    const expression = new RegExp(`^${this.prefix}-v1-[0-9]{10}\\.jsonl$`)
+    const names = readdirSync(this.directory)
+    if (
+      names.some(
+        (name) => name.startsWith(`${this.prefix}-`) && name.endsWith('.jsonl') && !expression.test(name),
+      )
+    )
+      throw usageFailure('usageFormatUnsupported')
+    this.files = names.filter((name) => expression.test(name)).sort()
+    for (const [i, name] of this.files.entries()) {
+      this.signal?.throwIfAborted()
+      const file = join(this.directory, name)
+      const bytes = readUsageFile(file)
+      const end = bytes.lastIndexOf(10) + 1
+      if (end !== bytes.length) {
+        if (i !== this.files.length - 1) throw usageFailure('usageJournalCorrupt')
+        // Windows snapshot replacement briefly retains both the old segment and its private copy.
+        if (windows) this.reserve(end, true)
+        await truncateTail(file, bytes.subarray(0, end))
+      }
+      let offset = 0,
+        yieldedAt = performance.now()
+      while (offset < end) {
+        this.signal?.throwIfAborted()
+        const next = bytes.indexOf(10, offset) + 1
+        if (next - offset > this.maximumLine) throw usageFailure('usageRecordTooLarge')
+        await consume(bytes.subarray(offset, next), { file, offset, length: next - offset })
+        offset = next
+        if (performance.now() - yieldedAt >= 5) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          yieldedAt = performance.now()
+        }
+      }
+      this.size = end
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+  }
+
+  async remove(file: string): Promise<void> {
+    await removeUsageFile(file)
+    this.files = this.files.filter((name) => join(this.directory, name) !== file)
+    const last = this.files.at(-1)
+    this.size = last ? readUsageFile(join(this.directory, last)).length : 0
+  }
+
+  async append(bytes: Uint8Array): Promise<UsageLocation> {
+    this.signal?.throwIfAborted()
+    if (!bytes.length || bytes.length > this.maximumLine || bytes[bytes.length - 1] !== 10)
+      throw usageFailure('usageRecordTooLarge')
+    if (this.poisoned) throw usageFailure('storageBlocked')
+    this.reserve(bytes.length, this.control)
+    if (!this.files.length || this.size + bytes.length > USAGE_SEGMENT_BYTES) {
+      const last = this.files.at(-1)
+      const number = last ? Number(last.slice(-16, -6)) + 1 : 1
+      const name = `${this.prefix}-v1-${String(number).padStart(10, '0')}.jsonl`
+      await createUsageFile(join(this.directory, name))
+      this.files.push(name)
+      this.size = 0
+    }
+    this.signal?.throwIfAborted()
+    const last = this.files.at(-1)
+    if (!last) throw usageFailure('usageJournalCorrupt')
+    const location = {
+      file: join(this.directory, last),
+      offset: this.size,
+      length: bytes.length,
+    }
+    try {
+      await appendUsageFile(location.file, bytes)
+    } catch (error) {
+      this.poisoned = true
+      throw error
+    }
+    this.size += bytes.length
+    this.signal?.throwIfAborted()
+    return location
+  }
+}
+
+export function readUsageLocation(location: UsageLocation): Uint8Array {
+  const fd = privateDescriptor(location.file)
+  try {
+    const bytes = new Uint8Array(location.length)
+    let offset = 0
+    while (offset < bytes.length) {
+      const n = readSync(fd, bytes, offset, bytes.length - offset, location.offset + offset)
+      if (!n) throw usageFailure('usageFileChanged')
+      offset += n
+    }
+    return bytes
+  } finally {
+    closeSync(fd)
+  }
+}
+
+export async function removeUsageFile(path: string): Promise<void> {
+  const fd = privateDescriptor(path)
+  closeSync(fd)
+  unlinkSync(path)
+  await syncDirectory(dirname(path))
+}
+
+export type UsagePreparationCheckpoint = Readonly<{
+  namespace: string
+  journalId: string
+  sequence: number
+  digest: string
+}>
+export interface UsagePreparationWitness {
+  /** Durable owner/home namespace; the witness is outside the disposable projection directory. */
+  namespace: string
+  /** null attests first-ever enrollment, not simply an absent witness file. Missing prior proof must throw. */
+  read(signal: AbortSignal): Promise<UsagePreparationCheckpoint | null>
+  commit(checkpoint: UsagePreparationCheckpoint, signal: AbortSignal): Promise<void>
+}
+
+/** A separate hash-chained preparation log; its enrolled prefix must survive every rebuild. */
+export class UsagePreparationJournal {
+  private sequence = 0
+  private digest = '0'.repeat(64)
+  private journalId = ''
+  constructor(
+    private segments: UsageSegments,
+    private witness: UsagePreparationWitness,
+    private signal: AbortSignal,
+  ) {}
+
+  async recover(consume: (value: unknown) => void): Promise<void> {
+    const expected = await this.witness.read(this.signal)
+    this.signal.throwIfAborted()
+    if (expected === undefined || !this.witness.namespace || this.witness.namespace.length > 256)
+      throw usageFailure('replayWindowUnknown')
+    let matched = false
+    await this.segments.recover(async (bytes) => {
+      let row: { version: number; sequence: number; previous: string; payload: unknown }
+      try {
+        row = JSON.parse(bytes.toString('utf8'))
+      } catch {
+        throw usageFailure('replayWindowUnknown')
+      }
+      if (
+        Object.keys(row).sort().join() !== 'payload,previous,sequence,version' ||
+        row.version !== 1 ||
+        row.sequence !== this.sequence + 1 ||
+        row.previous !== this.digest
+      )
+        throw usageFailure('replayWindowUnknown')
+      this.sequence = row.sequence
+      this.digest = usageDigest(bytes)
+      if (this.sequence === 1) {
+        const header = row.payload as { namespace: string; journalId: string; kind: string }
+        if (
+          !header ||
+          Object.keys(header).sort().join() !== 'journalId,kind,namespace' ||
+          header.kind !== 'enrollment' ||
+          header.namespace !== this.witness.namespace ||
+          !/^[0-9a-f-]{36}$/.test(header.journalId)
+        )
+          throw usageFailure('replayWindowUnknown')
+        this.journalId = header.journalId
+      } else consume(row.payload)
+      if (expected?.sequence === this.sequence)
+        matched =
+          expected.namespace === this.witness.namespace &&
+          expected.journalId === this.journalId &&
+          expected.digest === this.digest
+    })
+    if ((expected && !matched) || (!expected && this.sequence > 1)) throw usageFailure('replayWindowUnknown')
+    if (!this.sequence) {
+      if (expected) throw usageFailure('replayWindowUnknown')
+      this.journalId = randomUUID()
+      await this.append({ kind: 'enrollment', namespace: this.witness.namespace, journalId: this.journalId })
+    }
+    await this.enroll()
+  }
+
+  async append(payload: unknown): Promise<void> {
+    const bytes = Buffer.from(
+      `${JSON.stringify({ version: 1, sequence: this.sequence + 1, previous: this.digest, payload })}\n`,
+    )
+    await this.segments.append(bytes)
+    this.sequence++
+    this.digest = usageDigest(bytes)
+  }
+
+  async enroll(): Promise<void> {
+    this.signal.throwIfAborted()
+    await this.witness.commit(
+      {
+        namespace: this.witness.namespace,
+        journalId: this.journalId,
+        sequence: this.sequence,
+        digest: this.digest,
+      },
+      this.signal,
+    )
+    this.signal.throwIfAborted()
+  }
+}
