@@ -1,16 +1,16 @@
-import type { ObserverAuthority } from './observer-authority.js'
+import type { ObserverAuthority, ObserverExecution } from './observer-authority.js'
 
 export function queueObserverCommands(
-  port: ObserverAuthority,
+  port: Omit<ObserverAuthority, 'executeDelivery'>,
   flush: (id: string, signal: AbortSignal) => Promise<void>,
 ): ObserverAuthority {
   const tails = new Map<string, Promise<unknown>>()
-  const enqueue = <T>(
+  const execute = <T>(
     id: string,
     signal: AbortSignal,
     work: () => Promise<T>,
     witness = true,
-  ): Promise<T> => {
+  ): ObserverExecution<T> => {
     signal.throwIfAborted()
     const previous = tails.get(id) ?? Promise.resolve()
     const pending = previous
@@ -31,18 +31,35 @@ export function queueObserverCommands(
     const settled = pending.finally(() => {
       if (tails.get(id) === pending) tails.delete(id)
     })
-    return new Promise<T>((resolve, reject) => {
+    const result = new Promise<T>((resolve, reject) => {
       const abort = () => reject(signal.reason)
       signal.addEventListener('abort', abort, { once: true })
       settled.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
       if (signal.aborted) abort()
     })
+    return {
+      result,
+      drained: settled.then(
+        () => undefined,
+        () => undefined,
+      ),
+    }
   }
+  const enqueue = <T>(id: string, signal: AbortSignal, work: () => Promise<T>, witness = true) =>
+    execute(id, signal, work, witness).result
   const submit = <T, R>(id: string, input: T, signal: AbortSignal, work: (copy: T) => Promise<R>) => {
     const copy = structuredClone(input)
     return enqueue(id, signal, () => work(copy))
   }
   return {
+    executeDelivery: (id, operation, input, signal) => {
+      const copy = structuredClone(input)
+      return execute(id, signal, () =>
+        operation === 'prepare'
+          ? port.prepare(id, copy as Parameters<typeof port.prepare>[1], signal)
+          : port.acknowledge(id, copy as Parameters<typeof port.acknowledge>[1], signal),
+      )
+    },
     initializeLocal: port.initializeLocal,
     reconcileLocal: (id, signal) => enqueue(id, signal, () => port.reconcileLocal(id, signal), false),
     rebuildLocal: (id, input, signal) => {

@@ -288,14 +288,19 @@ export async function runWorker(
     reloadedMarks: 0,
   }
   let host: WorkerHostLike | undefined
-  const { observerBackend, observer } = createWorkerObserverRuntime(sharedChannel, () => host, deps.observer)
+  const { observerBackend, observer } = createWorkerObserverRuntime(
+    sharedChannel,
+    () => host,
+    deps.observer,
+    workerGeneration,
+  )
   let hostedSessions: HostedSessions | undefined
   let resourcesClosed = false
   let idleResourcePreparation = Promise.resolve()
   const closeResources = async (): Promise<void> => {
     if (resourcesClosed) return
     resourcesClosed = true
-    observerBackend.close()
+    await observerBackend.close()
 
     await idleResourcePreparation
     await hostedSessions?.closeAll().catch(bestEffort(deps.log ?? sessionLog, 'hosted-sessions-close'))
@@ -656,11 +661,7 @@ export async function runWorker(
       await shutdown(0)
       return
     }
-    if (frame.kind === 'command' && frame.method === 'observer.cancel') {
-      observerBackend.cancel(frame.params.runId)
-      send({ kind: 'reply', requestId: frame.requestId, result: {} })
-      return
-    }
+    if (observerBackend.cancelFrame(frame, send)) return
     if (frame.kind === 'session.open.cancel') {
       hostedSessions?.cancelOpen(frame.requestId, frame.sessionKey)
       return
@@ -687,7 +688,8 @@ export async function runWorker(
         }
         const resources = resourceSlot.generation
         const command = frame as WorkerCommandFrame
-        if (command.method === 'observer.backend') return observerBackend.call(command.params)
+        if (command.method.startsWith('observer.'))
+          return observerBackend.command(command.method, command.params)
         if (command.method === 'resource.stale') {
           resourceSlot.skillControlRevision = (
             (command.params ?? {}) as { skillControlRevision?: string }

@@ -7,6 +7,7 @@ import type { EventEnvelope } from '@agnes/protocol'
 import type { ObserverAssemblyOptions } from './observer-assembly.js'
 import { observerHead } from './observer-head.js'
 import { normalizeObserverSource } from './observer-source.js'
+import { readUsageDeliveryRecovery } from './observer-usage-recovery.js'
 
 export function createObserverBackend(input: {
   raw?: PersistenceObserverReadPort | undefined
@@ -130,6 +131,17 @@ export function createObserverBackend(input: {
         throw Error('observerSourceUnsupported')
       await input.raw.release(value.reasonId, signal)
       return {}
+    }
+    if (operation === 'usage.delivery-recovery') {
+      const session = input.kernel.get(id)
+      if (!session || !input.options) throw Error('observerRecoveryUnavailable')
+      return readUsageDeliveryRecovery(
+        session,
+        source,
+        input.options.continuity,
+        args as Parameters<typeof readUsageDeliveryRecovery>[3],
+        signal,
+      )
     }
     if (operation === 'head') {
       const session = input.kernel.get(id)

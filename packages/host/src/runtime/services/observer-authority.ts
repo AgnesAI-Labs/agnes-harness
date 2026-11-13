@@ -53,7 +53,16 @@ export type ObserverAuthorityDeps = {
     prepared: Readonly<ObserverPrepared>,
   ): boolean
 }
+export type ObserverExecution<T> = Readonly<{ result: Promise<T>; drained: Promise<void> }>
 export interface ObserverAuthority extends ObserverWriterPort {
+  /** Private delivery lifetime on this exact producer, including its witness reconciliation. */
+  executeDelivery(
+    id: string,
+    operation: 'prepare' | 'acknowledge',
+    input: ObserverPrepared | ObserverReceipt,
+    signal: AbortSignal,
+  ): ObserverExecution<{ seq: number }>
+
   reconcileLocal(id: string, signal: AbortSignal): Promise<void>
   rebuildLocal(
     id: string,

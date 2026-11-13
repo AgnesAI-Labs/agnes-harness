@@ -7,10 +7,11 @@ import type { StoresState } from './assembly-stores.js'
 import { createObserverBackendClient } from './observer-backend-client.js'
 import { observerCallbacks } from './observer-callbacks.js'
 import { createObserverContinuity } from './observer-continuity.js'
-import { createObserverRequestGate } from './observer-request-gate.js'
+import { createHomeObserverRequestGate } from './observer-request-gate.js'
 import { createObserverRequests } from './observer-requests.js'
 import { createObserverSourceBudget } from './observer-source-budget.js'
 import { createObserverUsageOwner } from './observer-usage.js'
+import { createHomeUsageDelivery } from './observer-usage-delivery.js'
 import type { WorkerPool } from './worker-pool.js'
 
 /** This lifetime is created only after the canonical home's daemon lock has been acquired. */
@@ -21,6 +22,7 @@ export function createSupervisorObserver(
 ) {
   const abort = new AbortController(),
     signal = abort.signal
+  let delivery: ReturnType<typeof createHomeUsageDelivery>
   let timer: ReturnType<typeof setInterval> | undefined, pending: Promise<void> | undefined
   let coordinator: ReturnType<typeof createObserverCoordinator> | undefined,
     workerGeneration: number | undefined
@@ -43,29 +45,11 @@ export function createSupervisorObserver(
     const joined = AbortSignal.any([signal, caller])
     return budget.authority(id, joined, () => operation(joined))
   }
-  const gate = createObserverRequestGate({
-    generation: () => `${state.lock.owner.generation}:${pool.businessWorker()?.generation ?? 'closed'}`,
-    // No real receiver verifier/settings authority is installed yet. Source or wire JSON cannot
-    // create a current external grant. The owner gate is installed even in this local-only state.
-    current: (id, channel) => state.o.observerRequestAuthority?.current(id, channel),
-    verify: (id, grant, attempt, caller) =>
-      withSourceBudget(id, caller, async (caller) => {
-        const authority = state.o.observerRequestAuthority
-        if (!authority) throw Error('observerReceiverUnverified')
-        const credential = await authority.credential(id, caller)
-        const backend = await session(id, caller)
-        const reply = (await backend.observerCommand(
-          'admitRequest',
-          { grant, attempt },
-          credential,
-          caller,
-        )) as { attempt?: string }
-        if (reply?.attempt !== attempt) throw Error('observerRequestFenced')
-      }),
-  })
+  const gate = createHomeObserverRequestGate(state, pool, withSourceBudget, session)
   const fence = (id: string) => {
     gate.fence(id)
     cancelDeliveries(id)
+    delivery?.fence(id)
   }
   state.o.observerFenceRequests = fence
   const continuityRead = (
@@ -111,6 +95,17 @@ export function createSupervisorObserver(
     })
   let usage = openUsage(),
     usageGeneration: number | undefined
+  const openDelivery = () =>
+    createHomeUsageDelivery({
+      state,
+      pool,
+      view: usage.delivery,
+      gate,
+      signal,
+      withSourceBudget,
+      backend,
+    })
+  delivery = openDelivery()
   const ownerQueue = createOwnerQueue(signal),
     serializeOwner = ownerQueue.run
   const tick = () => serializeOwner(reconcile)
@@ -122,8 +117,10 @@ export function createSupervisorObserver(
     if (generation !== workerGeneration) {
       await coordinator?.dispose()
       if (usageGeneration !== undefined && usageGeneration !== generation) {
+        await delivery.close()
         await usage.close()
         usage = openUsage()
+        delivery = openDelivery()
       }
       usageGeneration = generation
       workerGeneration = generation
@@ -151,10 +148,13 @@ export function createSupervisorObserver(
           budget,
           backend,
         ),
-        ...usageContextHooks(usage, (id, caller) =>
-          withSourceBudget(id, caller, async (abort) =>
-            (await session(id, abort)).observerCommand('reconcileLocal', {}, { kind: 'local' }, abort),
-          ),
+        ...usageContextHooks(
+          usage,
+          (id, caller) =>
+            withSourceBudget(id, caller, async (abort) =>
+              (await session(id, abort)).observerCommand('reconcileLocal', {}, { kind: 'local' }, abort),
+            ),
+          (id) => delivery.wake(id),
         ),
       })
     }
@@ -163,6 +163,7 @@ export function createSupervisorObserver(
   }
   const ownerChanged = () => {
     gate.invalidate()
+    void delivery.close().catch(() => undefined)
     workerGeneration = undefined
     void coordinator?.dispose().catch(() => undefined)
   }
@@ -177,6 +178,9 @@ export function createSupervisorObserver(
         })
   }
   return {
+    get delivery() {
+      return delivery
+    },
     get usage() {
       return usage
     },
@@ -211,6 +215,7 @@ export function createSupervisorObserver(
       if (timer) clearInterval(timer)
       gate.close()
       await coordinator?.dispose()
+      await delivery.close()
       await pending
       await ownerQueue.drain()
       await budget.drain()
@@ -222,6 +227,7 @@ export function createSupervisorObserver(
 function usageContextHooks(
   usage: ReturnType<typeof createObserverUsageOwner>,
   reconcile: (id: string, signal: AbortSignal) => Promise<unknown>,
+  wake: (id: string) => void,
 ) {
   return {
     beforeContext: async (id: string, head: number, caller: AbortSignal) => {
@@ -237,6 +243,7 @@ function usageContextHooks(
     afterContext: async (id: string, head: number, digest: string, caller: AbortSignal) => {
       try {
         await usage.afterContext(id, head, digest, caller)
+        wake(id)
       } catch (error) {
         await usage.blocked(id, error).catch(() => undefined)
         throw error

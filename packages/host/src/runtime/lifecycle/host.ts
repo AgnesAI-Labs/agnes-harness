@@ -1,6 +1,7 @@
 import { CoreError, roleAuthority } from '@agnes/core'
 import { isProfileDecisionJournal, rpcError } from '@agnes/protocol'
 import { bestEffort } from '../../best-effort.js'
+import { observerHostPorts } from '../services/observer-assembly.js'
 import { restoreRolePolicy, roleWorkspacePreset } from '../sessions/role-policy.js'
 import '../provided-contracts.js'
 import { createHash } from 'node:crypto'
@@ -92,6 +93,7 @@ export type HostOptions = Omit<AssembleDeps, 'audit' | 'loader'> & {
 export interface Host {
   observerBackend?: import('@agnes/observability/contract').ObserverBackendCommand
   observerCommand?: import('../services/observer-assembly.js').ObserverHostCommand
+  observerDelivery?: import('../services/observer-assembly.js').ObserverHostDelivery
 
   systemPromptPreview(
     config: import('@agnes/protocol').SystemPromptConfig,
@@ -339,8 +341,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
     audit,
   })
   const host: Host = {
-    observerBackend: (id, operation, input, signal) => a.observerBackend(id, operation, input, signal),
-    observerCommand: (id, operation, input, context) => a.observerCommand(id, operation, input, context),
+    ...observerHostPorts(a.observerCommand, a.observerBackend),
     activationBarrier: a.activationBarrier,
     approvalGrants: a.approvalGrants,
     profileServices: a.profileServices,

@@ -831,7 +831,7 @@ export class WorkerPool {
   async waitForGenerationExit(
     sessionKey: string,
     generation: WorkerGeneration,
-    timeoutMs: number,
+    timeoutMs?: number,
   ): Promise<boolean> {
     const slot = this.slots.get(sessionKey)
     if (!slot || slot.generation !== generation) return true

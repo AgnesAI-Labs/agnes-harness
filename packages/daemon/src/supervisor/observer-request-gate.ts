@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { jcs, type ObserverGrant } from '@agnes/protocol'
+import type { AssemblyBase } from './assembly-options.js'
+import type { StoresState } from './assembly-stores.js'
+import type { RemoteSession } from './remote-session.js'
+import type { WorkerPool } from './worker-pool.js'
 /** Actual request callbacks stay in the home owner. A writer reply is only one part of admission. */
 export function createObserverRequestGate(deps: {
   generation(): string
@@ -15,21 +19,16 @@ export function createObserverRequestGate(deps: {
   return {
     fence(id: string): void {
       revisions.set(id, (revisions.get(id) ?? 0) + 1)
-      for (const [key, value] of pending)
-        if (value.id === id) {
-          value.abort.abort()
-          pending.delete(key)
-        }
+      for (const value of pending.values()) if (value.id === id) value.abort.abort()
     },
     invalidate(): void {
       for (const entry of pending.values()) entry.abort.abort()
-      pending.clear()
     },
     async admit<T>(
       id: string,
       input: ObserverGrant,
       signal: AbortSignal,
-      start: (signal: AbortSignal) => T | Promise<T>,
+      start: (signal: AbortSignal, beforeSend: () => boolean) => T | Promise<T>,
     ): Promise<T> {
       if (closed || pending.size >= 6 || signal.aborted) fail()
       const grant = structuredClone(input),
@@ -55,8 +54,22 @@ export function createObserverRequestGate(deps: {
           !exact()
         )
           fail()
-        // Consume before calling transport. No await is allowed between these checks and start.
-        return await start(joined)
+        // Transport retains this predicate through secret resolution, DNS and TLS. Only the
+        // final synchronous HTTP boundary consumes it; admission alone cannot send bytes.
+        let consumed = false
+        const beforeSend = (): boolean => {
+          if (consumed) return false
+          consumed = true
+          return (
+            !closed &&
+            !joined.aborted &&
+            pending.has(attempt) &&
+            generation === deps.generation() &&
+            revision === (revisions.get(id) ?? 0) &&
+            !!exact()
+          )
+        }
+        return await start(joined, beforeSend)
       } finally {
         pending.delete(attempt)
       }
@@ -64,7 +77,38 @@ export function createObserverRequestGate(deps: {
     close(): void {
       closed = true
       for (const entry of pending.values()) entry.abort.abort()
-      pending.clear()
     },
   }
+}
+
+/** Executable assembly binds admission to its current owner and the same source budget. */
+export function createHomeObserverRequestGate(
+  state: AssemblyBase & StoresState,
+  pool: WorkerPool,
+  withSourceBudget: <T>(
+    id: string,
+    signal: AbortSignal,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ) => Promise<T>,
+  session: (id: string, signal: AbortSignal) => Promise<RemoteSession>,
+) {
+  return createObserverRequestGate({
+    generation: () => `${state.lock.owner.generation}:${pool.businessWorker()?.generation ?? 'closed'}`,
+    // Missing trusted settings authority fails closed before transport admission.
+    current: (id, channel) => state.o.observerRequestAuthority?.current(id, channel),
+    verify: (id, grant, attempt, caller) =>
+      withSourceBudget(id, caller, async (caller) => {
+        const authority = state.o.observerRequestAuthority
+        if (!authority) throw Error('observerReceiverUnverified')
+        const credential = await authority.credential(id, caller)
+        const backend = await session(id, caller)
+        const reply = (await backend.observerCommand(
+          'admitRequest',
+          { grant, attempt },
+          credential,
+          caller,
+        )) as { attempt?: string }
+        if (reply?.attempt !== attempt) throw Error('observerRequestFenced')
+      }),
+  })
 }

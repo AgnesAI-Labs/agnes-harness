@@ -953,3 +953,41 @@ it('physically discards only verified never-authorized local bytes and preserves
   expect(await reopened.read(second.recordId)).toEqual(observerRecordBytes(record(3)))
   expect(await reopened.prepare(grant, [second])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
 })
+
+it('recovers original ordered selections before newer pending records without extending preparation time', async () => {
+  const f = await fixture()
+  let store = await f.open()
+  const first = await store.put(record(1)),
+    second = await store.put(record(3))
+  const original = [second, first]
+  const prepared = await store.prepare(grant, original)
+  f.advance(1)
+  await store.prepare(grant, original)
+  await store.put(record(4))
+  await store.close()
+  store = await f.open()
+  const page = await store.preparationPage(grant)
+  expect(page.selection).toEqual({ pairs: original, firstPreparedAt: prepared.firstPreparedAt, accepted: [] })
+  expect(page.checkpoint).toEqual(await f.options.preparation.read(new AbortController().signal))
+  expect((await store.preparationPage(grant, page.cursor)).selection).toBeUndefined()
+  await store.accept(grant, [second])
+  expect((await store.preparationPage(grant)).selection?.accepted).toEqual([second])
+})
+
+it('does not expose a preparation checkpoint whose outside witness commit failed', async () => {
+  const f = await fixture()
+  let fail = false
+  const store = await f.open({
+    preparation: {
+      ...f.options.preparation,
+      commit: async (checkpoint, signal) => {
+        if (fail) throw Error('witness failed')
+        await f.options.preparation.commit(checkpoint, signal)
+      },
+    },
+  })
+  const pair = await store.put(record(1))
+  fail = true
+  await expect(store.prepare(grant, [pair])).rejects.toThrow('witness failed')
+  await expect(store.preparationPage(grant)).rejects.toThrow('replayWindowUnknown')
+})

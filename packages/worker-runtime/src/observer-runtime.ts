@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import type { Host, ObserverAssemblyOptions } from '@agnes/host'
 import type { ObserverBackendOperation } from '@agnes/observability/contract'
 import type { ObserverProjectionRules } from '@agnes/protocol'
+import type { SupervisorToWorker, WorkerMethod } from './frames.js'
+import { createWorkerDeliveryLane } from './observer-delivery-capabilities.js'
 import type { SharedSessionChannel } from './shared-session-channel.js'
 
 const rules: ObserverProjectionRules = {
@@ -120,14 +122,40 @@ export function createWorkerObserverRuntime(
   channel: SharedSessionChannel,
   current: () => Host | undefined,
   options?: ObserverAssemblyOptions,
+  generation = 0,
 ) {
   const host = () => {
     const value = current()
     if (!value) throw Error('observerSourceUnsupported')
     return value
   }
+  const delivery = createWorkerDeliveryLane(host, generation),
+    backend = workerObserverBackend(host)
   return {
-    observerBackend: workerObserverBackend(host),
-    observer: options ?? workerObserverOptions(channel, host),
+    observerBackend: {
+      command(method: WorkerMethod, params: Record<string, unknown>) {
+        if (method === 'observer.backend') return backend.call(params)
+        if (method === 'observer.delivery') return delivery.execute(params)
+        if (method === 'observer.delivery.inspect') return delivery.inspect()
+        if (method === 'observer.delivery.reconcile') return delivery.reconcile(params)
+        throw Error('observerDeliveryUnavailable')
+      },
+      cancelFrame(frame: SupervisorToWorker, send: (frame: unknown) => void): boolean {
+        if (!('kind' in frame) || frame.kind !== 'command' || frame.method !== 'observer.cancel') return false
+        backend.cancel(frame.params.runId)
+        delivery.cancel(frame.params.runId)
+        send({ kind: 'reply', requestId: frame.requestId, result: {} })
+        return true
+      },
+      async close() {
+        backend.close()
+        await delivery.close()
+      },
+    },
+    observer: {
+      ...(options ?? workerObserverOptions(channel, host)),
+      verifyPrepared: delivery.verifyPrepared,
+      verifyReceipt: delivery.verifyReceipt,
+    },
   }
 }

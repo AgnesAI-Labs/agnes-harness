@@ -47,3 +47,29 @@ unchanged, so earlier implementations can still read them.
 
 Startup remains a sequential historical rebuild. This library does not establish
 integrated runtime performance, source-pin ownership, or backend authority wiring.
+
+
+`usage-sender.ts` drains eligible canonical bytes through one home scheduler (one
+request per session, two per home, and 1,024 coalesced session keys). Receiver
+verification precedes preparation. `preparationPage` reads original ordered
+selections from the existing enrolled journal and rebuildable metadata tree;
+it does not create another selection journal. Recovery settles source-verified,
+witnessed receipts before retrying an original batch or selecting fresh rows.
+Partial positive receipts settle that batch, while remaining records preserve
+their original preparation times. Retries never renew the 90-day window.
+
+The daemon composes this sender with its existing store, source budget and
+continuity owner. The authenticated Worker delivery lane scopes one-use proof
+checks to the original Host writer execution; cancellation replies wait for that
+execution and its witness work to drain. Uncertain private sequences fence the
+delivery lane until reconciliation drains it and rotates its incarnation.
+Conversation Workers are not restarted to repair telemetry. The final one-use
+request fence is checked after secret resolution, DNS and TLS. Only a verified
+receiver acknowledgement followed by the source receipt and continuity witness
+permits local acceptance. A wire validator or HTTP success alone grants nothing.
+
+Default executable composition has no verified external receiver, so usage stays
+local and reports `receiverUnverified` before preparing a delivery. Synthetic
+process/TLS fixtures demonstrate composition and restart behavior; controlled
+loopback routing does not establish a public route, actual service approval,
+180-day deduplication evidence, performance, or maintained-platform readiness.

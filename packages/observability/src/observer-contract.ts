@@ -111,6 +111,7 @@ export type ObserverBackendOperation =
   | 'privacyParents'
   | 'deliver'
   | 'head'
+  | 'usage.delivery-recovery'
   | 'retention.pin'
   | 'retention.release'
   | 'snapshot.open'

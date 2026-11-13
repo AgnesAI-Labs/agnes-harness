@@ -59,24 +59,55 @@ it('refuses wire-shaped permission without current home authority', async () => 
   gate.close()
 })
 
-it('synchronously cancels started requests on Worker replacement without permanently disabling the gate', async () => {
-  let active!: AbortSignal, finish!: () => void
-  const gate = createObserverRequestGate({
-    generation: () => 'owner',
-    current: () => grant,
-    verify: async () => {},
-  })
-  const running = gate.admit('s', grant, new AbortController().signal, (signal) => {
-    active = signal
-    return new Promise<void>((resolve) => {
-      finish = resolve
+it('keeps canceled requests charged until their original transport settles and admits work after drain', async () => {
+  for (const change of ['fence', 'invalidate']) {
+    const active: AbortSignal[] = [],
+      finishes: (() => void)[] = []
+    const gate = createObserverRequestGate({
+      generation: () => 'owner',
+      current: () => grant,
+      verify: async () => {},
     })
-  })
-  await Promise.resolve()
-  gate.invalidate()
-  expect(active.aborted).toBe(true)
-  finish()
-  await running
-  expect(await gate.admit('s', grant, new AbortController().signal, () => 'new')).toBe('new')
-  gate.close()
+    const running = Array.from({ length: 6 }, () =>
+      gate.admit('s', grant, new AbortController().signal, (signal) => {
+        active.push(signal)
+        return new Promise<void>((resolve) => {
+          finishes.push(resolve)
+        })
+      }),
+    )
+    await Promise.resolve()
+    if (change === 'fence') gate.fence('s')
+    else gate.invalidate()
+    expect(active.every((signal) => signal.aborted)).toBe(true)
+    const extra = gate.admit('s', grant, new AbortController().signal, () => 'overflow')
+    const refusal = expect(extra).rejects.toThrow('observerRequestFenced')
+    for (const finish of finishes) finish()
+    await Promise.all(running)
+    await refusal
+    expect(await gate.admit('s', grant, new AbortController().signal, () => 'new')).toBe('new')
+    gate.close()
+  }
+})
+
+it('rechecks and consumes the final fence after asynchronous transport setup', async () => {
+  for (const change of ['none', 'revoke', 'owner', 'grant', 'close']) {
+    let generation = 'owner',
+      current = grant
+    const gate = createObserverRequestGate({
+      generation: () => generation,
+      current: () => current,
+      verify: async () => {},
+    })
+    await gate.admit('s', grant, new AbortController().signal, async (_signal, beforeSend) => {
+      await Promise.resolve()
+      if (change === 'revoke') gate.fence('s')
+      if (change === 'owner') generation = 'changed'
+      if (change === 'grant') current = { ...grant, rulesEventSeq: 2 }
+      if (change === 'close') gate.close()
+      expect(beforeSend()).toBe(change === 'none')
+      expect(beforeSend()).toBe(false)
+    })
+    gate.close()
+  }
 })

@@ -62,7 +62,20 @@ export type StartSupervisorOptions = {
       channel: import('@agnes/protocol').ObserverGrant['channel'],
     ): import('@agnes/protocol').ObserverGrant | undefined
     credential(id: string, signal: AbortSignal): Promise<unknown>
+    policy?(
+      id: string,
+      credential: unknown,
+      signal: AbortSignal,
+    ): Promise<{
+      revision: number
+      telemetryDisabled: boolean
+      destinations: readonly {
+        channel: import('@agnes/protocol').ObserverGrant['channel']
+        destinationId: string
+      }[]
+    }>
   }
+  observerUsageReceiver?: import('./observer-usage-delivery.js').ObserverUsageReceiver
   observerFenceRequests?: (sessionId: string) => void
   config: DaemonConfig
   profile: ResolvedProfile

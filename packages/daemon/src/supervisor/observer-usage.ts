@@ -1,4 +1,5 @@
 import { createUsageContext, type ObserverUsageOptions } from './observer-usage-context.js'
+import { createUsageDeliveryView } from './observer-usage-delivery-view.js'
 import { createUsageManagement } from './observer-usage-management.js'
 import { createUsageMaterializer } from './observer-usage-materializer.js'
 
@@ -9,6 +10,7 @@ export function createObserverUsageOwner(options: ObserverUsageOptions) {
     materializer = createUsageMaterializer(context)
   return {
     ...materializer,
+    delivery: createUsageDeliveryView(context),
     ...createUsageManagement(context, materializer),
     sourceUnavailable: context.sourceUnavailable,
     close: context.close,

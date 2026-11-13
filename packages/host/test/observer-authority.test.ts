@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { observerTurnAdmission } from '@agnes/observability/observer'
+import { type ObserverReadPort, observerTurnAdmission } from '@agnes/observability/observer'
 import type { ObserverProjectionRules } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
 import {
@@ -955,4 +955,112 @@ it('binds explicit local rebuild through the sole writer while the outside witne
     ),
   ).toEqual(result)
   expect(await session.scan({ type: 'x/observer/grant', limit: 10 })).toEqual([])
+})
+
+it('keeps the exact delivery writer execution draining after caller cancellation', async () => {
+  const f = await fixture()
+  await f.install()
+  const grant = await f.activate()
+  const manifest = {
+    version: 'agh-observer-ingest/1' as const,
+    channel: 'usage' as const,
+    destinationId: grant.destinationId,
+    streamId: grant.streamId,
+    epoch: grant.epoch,
+    batchId: 'a'.repeat(64),
+    rulesDigest: grant.rulesDigest,
+    firstPreparedAt: '2026-11-13T00:00:00.000Z',
+    records: [{ recordId: 'b'.repeat(64), recordDigest: 'c'.repeat(64) }],
+  }
+  f.deps.verifyPrepared = () => true
+  let release!: () => void
+  f.holdWitness(
+    new Promise<void>((resolve) => {
+      release = resolve
+    }),
+  )
+  const abort = new AbortController()
+  const execution = f.authority.executeDelivery('s', 'prepare', manifest, abort.signal)
+  const rejected = expect(execution.result).rejects.toThrow('cancel delivery')
+  while (!(await f.session.scan({ type: 'x/observer/prepared', limit: 1 })).length)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  let drained = false
+  const completion = execution.drained.then(() => {
+    drained = true
+  })
+  abort.abort(Error('cancel delivery'))
+  await rejected
+  expect(drained).toBe(false)
+  release()
+  await completion
+  expect(drained).toBe(true)
+})
+
+it('recovers one ledger batch only with matching original source and a covering continuity witness', async () => {
+  const { readUsageDeliveryRecovery } = await import('../src/runtime/services/observer-usage-recovery.js')
+  const f = await fixture()
+  await f.install()
+  const grant = await f.activate()
+  f.deps.verifyPrepared = () => true
+  f.deps.verifyReceipt = () => true
+  const manifest = {
+    version: 'agh-observer-ingest/1' as const,
+    channel: 'usage' as const,
+    destinationId: grant.destinationId,
+    streamId: grant.streamId,
+    epoch: grant.epoch,
+    batchId: 'a'.repeat(64),
+    rulesDigest: grant.rulesDigest,
+    firstPreparedAt: '2026-11-01T00:00:00.000Z',
+    records: [{ recordId: 'b'.repeat(64), recordDigest: 'c'.repeat(64) }],
+  }
+  await f.authority.prepare('s', manifest, signal)
+  await f.session.append([
+    f.session.ev('turn/start', { turn: 1, trigger: 'prompt' }),
+    f.session.ev('turn/end', { reason: 'completed', lastAssistantSeq: null }),
+  ])
+  const receipt = {
+    version: manifest.version,
+    channel: manifest.channel,
+    destinationId: manifest.destinationId,
+    streamId: manifest.streamId,
+    epoch: manifest.epoch,
+    batchId: manifest.batchId,
+    durable: true as const,
+    accepted: manifest.records,
+  }
+  await f.authority.acknowledge('s', receipt, signal)
+  let altered = false
+  const source: ObserverReadPort = {
+    ...f.deps.source!,
+    scan: async (_id, query) => {
+      const events = await f.session.scan(query)
+      return {
+        events: altered ? events.map((row) => ({ ...row, ts: '2000-01-01T00:00:00.000Z' })) : events,
+        nextSeq: (events.at(-1)?.seq ?? query.fromSeq - 1) + 1,
+        done: true,
+        sourceBytes: 0,
+      }
+    },
+  }
+  source.snapshot = async (_id, head) => {
+    let next: number | undefined
+    return {
+      async scan(query) {
+        if (next !== undefined && query.fromSeq !== next) throw Error('snapshotSequenceMismatch')
+        const page = await source.scan('s', { ...query, toSeq: head }, signal)
+        next = page.nextSeq
+        return page
+      },
+      integrityAt: async () => 'a'.repeat(64),
+      close: async () => {},
+    }
+  }
+  const read = () => readUsageDeliveryRecovery(f.session, source, f.deps.continuity, { grant }, signal)
+  expect(await read()).toMatchObject({ manifest, receipt, sourceProof: { integrityDigest: 'a'.repeat(64) } })
+  altered = true
+  await expect(read()).rejects.toThrow('observerSourceMismatch')
+  altered = false
+  f.deps.continuity.inspect = async () => ({ state: 'continuationRequired' })
+  await expect(read()).rejects.toThrow('observerContinuityUnavailable')
 })

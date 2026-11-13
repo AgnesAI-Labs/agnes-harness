@@ -405,7 +405,7 @@ export class UsagePreparationJournal {
     private signal: AbortSignal,
   ) {}
 
-  async recover(consume: (value: unknown) => Promise<void>): Promise<void> {
+  async recover(consume: (value: unknown, sequence: number) => Promise<void>): Promise<void> {
     const expected = await this.witness.read(this.signal)
     this.signal.throwIfAborted()
     if (expected === undefined || !this.witness.namespace || this.witness.namespace.length > 256)
@@ -438,7 +438,7 @@ export class UsagePreparationJournal {
         )
           throw usageFailure('replayWindowUnknown')
         this.journalId = header.journalId
-      } else await consume(row.payload)
+      } else await consume(row.payload, this.sequence)
       if (expected?.sequence === this.sequence)
         matched =
           expected.namespace === this.witness.namespace &&
@@ -461,6 +461,15 @@ export class UsagePreparationJournal {
     await this.segments.append(bytes)
     this.sequence++
     this.digest = usageDigest(bytes)
+  }
+
+  checkpoint(): UsagePreparationCheckpoint {
+    return {
+      namespace: this.witness.namespace,
+      journalId: this.journalId,
+      sequence: this.sequence,
+      digest: this.digest,
+    }
   }
 
   async enroll(): Promise<void> {

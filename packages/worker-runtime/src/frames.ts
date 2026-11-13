@@ -71,6 +71,9 @@ export type SessionMethod =
 /** Process-wide methods available before runtime-target delivery exists. */
 export type WorkerMethod =
   | 'observer.backend'
+  | 'observer.delivery'
+  | 'observer.delivery.inspect'
+  | 'observer.delivery.reconcile'
   | 'observer.cancel'
   | 'ping'
   | 'pluginGenerations.status'

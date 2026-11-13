@@ -53,6 +53,8 @@ export function createObserverRequests(input: {
     }
     if (operation === 'authorize') {
       const credential = input?.credential as { kind?: string } | undefined
+      if (state.o.observerRequestAuthority?.policy)
+        return state.o.observerRequestAuthority.policy(id, input?.credential, caller)
       if (credential?.kind !== 'local') throw Error('observerAuthorityDenied')
       return { revision: 0, telemetryDisabled: false, destinations: [] }
     }

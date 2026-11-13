@@ -21,11 +21,11 @@ The only paths/method are `POST /v1/observer/usage` and `POST /v1/observer/traje
 
 The transport resolves the secret reference through the backend port and writes fixed headers:
 `Authorization: Bearer ...`, `x-agh-observer-manifest`, content length, host and connection close.
-Usage uses `application/x-ndjson`; trajectory uses `application/octet-stream`. No caller headers,
+Bearer values are bounded at 8 KiB. Usage uses `application/x-ndjson`; trajectory uses `application/octet-stream`. No caller headers,
 URL, method, proxy, socket or redirect target are accepted.
 
 Each attempt owns an A/AAAA resolver, a direct numeric-address TLS connection and a one-use agent.
-Every DNS answer must pass the public-address policy. It conservatively excludes all IANA
+At most 64 A/AAAA answers are admitted, and every answer must pass the public-address policy. It conservatively excludes all IANA
 special-purpose blocks, including their globally reachable exceptions, IPv4-mapped DNS answers,
 IPv6 outside the RIR allocations listed in IANA's Global Unicast registry (updated 2025-10-10),
 documentation, multicast, reserved and local address space. Unlisted space inside `2000::/3` is
@@ -51,7 +51,7 @@ if one ignores abort, its completion/rejection is fenced and cannot start a late
 The transport cannot terminate work independently owned by that trusted callback.
 
 `post` returns a closed `TelemetryResult`: a fixed failure code or HTTP status, at most 64 KiB of
-acknowledgement bytes, and an optional numeric Retry-After hint. Only 429/503 hints with strict
+acknowledgement bytes, response headers bounded at 16 KiB, and an optional numeric Retry-After hint. Only 429/503 hints with strict
 syntax are returned, clamped to 0–300,000 milliseconds; the sender owns retry policy. Redirects
 are refused. Error response bodies are discarded. Exceptions, response headers, body text,
 secret values and abort reasons do not enter failure results or causes. Response bytes and even

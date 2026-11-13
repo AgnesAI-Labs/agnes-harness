@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { ObserverGrant, ObserverUsageRecord } from '@agnes/protocol'
-import { validateAgainst } from '@agnes/protocol'
+import { jcs, validateAgainst } from '@agnes/protocol'
 import {
   ObserverGrant as GrantSchema,
   ObserverUsageRecord as RecordSchema,
@@ -12,6 +12,10 @@ import {
   type UsageStorageBudget,
 } from './usage-budget.js'
 import { UsageMetadataIndex } from './usage-index.js'
+import { indexUsageSelection, readUsageSelection, type UsagePreparationPage } from './usage-selections.js'
+
+export type { UsagePreparationPage, UsagePreparationSelection } from './usage-selections.js'
+
 import {
   appendUsageFile,
   createUsageFile,
@@ -64,6 +68,8 @@ export interface UsageStore {
   put(record: ObserverUsageRecord): Promise<UsagePair>
   read(recordId: string): Promise<Uint8Array>
   pending(grant: ObserverGrant, limit: number): Promise<readonly UsagePair[]>
+  /** One original selection per page, from the existing enrolled preparation journal. */
+  preparationPage(grant: ObserverGrant, cursor?: string): Promise<UsagePreparationPage>
   prepare(grant: ObserverGrant, pairs: readonly UsagePair[]): Promise<{ firstPreparedAt: string }>
   /** Trusted owner-validated durable receipt subset; HTTP status alone is never acceptance. */
   accept(grant: ObserverGrant, pairs: readonly UsagePair[]): Promise<void>
@@ -224,7 +230,7 @@ class FileUsageStore implements UsageStore {
     if (prior && prior !== pair.digest) throw usageFailure('projectionConflict')
     await this.metadata.set(`i|${pair.recordId}`, pair.digest)
   }
-  private loadPrepared = async (input: unknown): Promise<void> => {
+  private loadPrepared = async (input: unknown, sequence: number): Promise<void> => {
     const row = journalEntry(input)
     const time = Date.parse(row.at)
     if (time < this.lastObservedAt - 5 * 60 * 1000) throw usageFailure('observerClockRegression')
@@ -237,6 +243,17 @@ class FileUsageStore implements UsageStore {
           firstPreparedAt: row.at,
         })
     }
+    await indexUsageSelection(
+      this.metadata,
+      row.grant,
+      {
+        pairs: row.pairs,
+        firstPreparedAt: row.pairs
+          .map((pair) => this.prepared(row.grant, pair.recordId)!.firstPreparedAt)
+          .sort()[0]!,
+      },
+      sequence,
+    )
   }
   private async reconcileMetadata(): Promise<void> {
     if (this.accountingUnknown) {
@@ -367,8 +384,8 @@ class FileUsageStore implements UsageStore {
     this.used = await this.measureBytes()
     await this.metadata.reset()
     try {
-      await this.preparation.recover(async (input) => {
-        await this.indexed(true, 0, () => this.loadPrepared(input))
+      await this.preparation.recover(async (input, sequence) => {
+        await this.indexed(true, 0, () => this.loadPrepared(input, sequence))
       })
     } catch {
       this.signal.throwIfAborted()
@@ -648,6 +665,22 @@ class FileUsageStore implements UsageStore {
       return pairs
     })
   }
+  preparationPage = (grant: ObserverGrant, cursor?: string): Promise<UsagePreparationPage> =>
+    this.run(async () => {
+      if (this.deliveryFailure) throw this.deliveryFailure
+      assertGrant(grant)
+      const checkpoint = this.preparation.checkpoint()
+      if (jcs(await this.options.preparation.read(this.signal)) !== jcs(checkpoint))
+        throw usageFailure('replayWindowUnknown')
+      return readUsageSelection(
+        this.metadata,
+        grant,
+        checkpoint,
+        cursor,
+        (id) => this.prepared(grant, id),
+        (id) => this.eligible(grant, id),
+      )
+    })
   prepare = (grant: ObserverGrant, pairs: readonly UsagePair[]): Promise<{ firstPreparedAt: string }> => {
     return this.run(async () => {
       if (this.deliveryFailure) throw this.deliveryFailure
@@ -666,7 +699,7 @@ class FileUsageStore implements UsageStore {
       await this.indexed(
         true,
         32 * 1024,
-        () => this.loadPrepared(row),
+        () => this.loadPrepared(row, this.preparation.checkpoint().sequence + 1),
         () => this.preparation.append(row),
       )
       // A failed owner checkpoint leaves durable bytes recoverable, but gives no request permission.

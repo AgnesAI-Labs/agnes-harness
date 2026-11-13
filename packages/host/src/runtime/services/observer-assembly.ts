@@ -3,6 +3,7 @@ import type { Kernel, ObserverCanonicalCallContext, ObserverCanonicalCallCut } f
 import type { ObservabilityObservationContext, ObserverWriterPort } from '@agnes/observability/contract'
 import {
   createObserverAuthority,
+  type ObserverAuthority,
   type ObserverAuthorityDeps,
   observerDenied,
   observerInput,
@@ -40,12 +41,18 @@ export type ObserverAssemblyOptions = Omit<ObserverAuthorityDeps, 'session' | 'a
   /** Current server-owned grant and logical-turn eligibility; missing means no exporter delivery. */
   authorizeExport?(id: string, seqs: readonly number[], signal: AbortSignal): Promise<void>
 }
-export type ObserverHostCommand = (
+export type ObserverHostDelivery = (
+  id: string,
+  operation: 'prepare' | 'acknowledge',
+  input: Parameters<ObserverAuthority['executeDelivery']>[2],
+  context: { credential: unknown; signal: AbortSignal },
+) => ReturnType<ObserverAuthority['executeDelivery']>
+export type ObserverHostCommand = ((
   id: string,
   operation: keyof ObserverWriterPort | 'admitRequest' | 'rebuildLocal' | 'reconcileLocal',
   input: unknown,
   context: { credential: unknown; signal: AbortSignal },
-) => Promise<unknown>
+) => Promise<unknown>) & { delivery?: ObserverHostDelivery }
 
 export function assembleObserverAuthority(
   kernel: Kernel,
@@ -125,9 +132,35 @@ export function assembleObserverAuthority(
       }
     })
   }
+  const delivery: ObserverHostDelivery = (id, operation, input, context) => {
+    signal.throwIfAborted()
+    context.signal.throwIfAborted()
+    if (!authority) observerDenied('observerPolicyUnavailable')
+    return contexts.run({ credential: context.credential }, () =>
+      authority.executeDelivery(id, operation, input, AbortSignal.any([signal, context.signal])),
+    )
+  }
   return Object.assign(command, {
+    delivery,
     initializeLocal: async (session: import('../lifecycle/host.js').HostSession, abort: AbortSignal) => {
       await authority?.initializeLocal(session, abort)
     },
   })
+}
+
+/** The public command facade never carries the private delivery member. */
+export function observerHostPorts(
+  command: ObserverHostCommand,
+  backend: import('@agnes/observability/contract').ObserverBackendCommand,
+) {
+  const observerDelivery: ObserverHostDelivery = (...args) => {
+    const delivery = command.delivery
+    if (!delivery) throw Error('observerDeliveryUnavailable')
+    return delivery(...args)
+  }
+  return {
+    observerBackend: backend,
+    observerCommand: (...args: Parameters<ObserverHostCommand>) => command(...args),
+    observerDelivery,
+  }
 }
