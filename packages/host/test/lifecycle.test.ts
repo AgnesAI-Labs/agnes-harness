@@ -2,6 +2,7 @@ import { createMemoryAudit } from '@agnes/host-infrastructure/audit'
 import { describe, expect, it } from 'vitest'
 import type { Assembled } from '../src/runtime/assemble/assemble.js'
 import { closeHost, Rollback } from '../src/runtime/lifecycle/lifecycle.js'
+import { sessionHostRoutes } from '../src/runtime/lifecycle/session-host-routes.js'
 
 describe('Rollback', () => {
   // The close order is the one claim the audit trail cannot make: `host.closed` being the last line
@@ -226,4 +227,59 @@ describe('closeHost', () => {
     await expect.poll(() => events).toEqual(['reconciled', 'tree:close'])
     expect(audit.events.at(-1)).toMatchObject({ kind: 'host.closed', detail: { forced: true } })
   })
+})
+
+it('retains an Observer facade lease until original-owner close drains across a cold owner transition', async () => {
+  let release!: () => void
+  const drain = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let live = 0,
+    peak = 0,
+    entered!: () => void
+  const closing = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const make = (name: string) => ({
+    kernel: {},
+    observerBackend: async (_id: string | undefined, operation: string, input: unknown) => {
+      if (operation === 'snapshot.open') {
+        live++
+        peak = Math.max(peak, live)
+        return { supported: true, leaseId: name }
+      }
+      if ((input as { leaseId: string }).leaseId !== name) throw Error('wrong owner')
+      if (operation === 'snapshot.close') {
+        if (name === 'cold') {
+          entered()
+          await drain
+        }
+        live--
+      }
+      return {}
+    },
+  })
+  let owner = make('cold')
+  const route = sessionHostRoutes(
+    () => owner as never,
+    () => owner as never,
+    () => owner as never,
+  ).observerBackend!
+  const signal = new AbortController().signal
+  const lease = (await route('s', 'snapshot.open', { toSeq: 1 }, signal)) as { leaseId: string }
+  owner = make('opened')
+  const close = route('s', 'snapshot.close', lease, signal)
+  await closing
+  try {
+    await expect(route('s', 'snapshot.open', { toSeq: 1 }, signal)).rejects.toThrow('observerSnapshotBusy')
+    expect(live).toBe(1)
+  } finally {
+    release()
+    await close
+  }
+  expect(live).toBe(0)
+  const next = await route('s', 'snapshot.open', { toSeq: 1 }, signal)
+  await route('s', 'snapshot.close', next, signal)
+  expect(live).toBe(0)
+  expect(peak).toBe(1)
 })

@@ -75,7 +75,10 @@ export function createObserverBackendClient(pool: WorkerPool, signal: AbortSigna
     privacy: (id, caller) => backend(id, 'privacy', {}, caller) as ReturnType<ObserverReadPort['privacy']>,
   }
   read.snapshot = async (id, toSeq, caller) => {
-    const opened = (await backend(id, 'snapshot.open', { toSeq }, caller)) as {
+    const link = await pool.acquireSharedWorker()
+    const owner = pool.businessWorker()
+    if (!owner || owner.link !== link) throw Error('observerOwnerChanged')
+    const opened = (await backend(id, 'snapshot.open', { toSeq }, caller, owner)) as {
       supported: boolean
       leaseId?: string
     }
@@ -85,7 +88,6 @@ export function createObserverBackendClient(pool: WorkerPool, signal: AbortSigna
         integrityAt: (seq, abort) => read.integrityAt(id, seq, abort),
         close: async () => {},
       }
-    const owner = pool.businessWorker()
     const leaseId = opened.leaseId
     let closed: Promise<void> | undefined
     const close = () =>
@@ -96,6 +98,18 @@ export function createObserverBackendClient(pool: WorkerPool, signal: AbortSigna
       void close().catch(() => undefined)
     }
     caller.addEventListener('abort', cancel, { once: true })
+    const current = pool.businessWorker()
+    if (
+      caller.aborted ||
+      signal.aborted ||
+      current?.generation !== owner.generation ||
+      current.link !== owner.link
+    ) {
+      await close()
+      caller.throwIfAborted()
+      signal.throwIfAborted()
+      throw Error('observerOwnerChanged')
+    }
     return {
       scan: (query, abort) =>
         backend(id, 'snapshot.scan', { leaseId, query }, abort, owner) as ReturnType<

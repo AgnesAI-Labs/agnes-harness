@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { Duplex } from 'node:stream'
 import type { Host } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
-import { expect, it } from 'vitest'
+import * as sqlite from '@agnes/host-infrastructure/adapters/storage-sqlite'
+import { expect, it, vi } from 'vitest'
 import { encodeFrame, JsonlDecoder } from '../src/framing.js'
 import { runWorker } from '../src/main.js'
 
@@ -16,6 +17,28 @@ it('installs the real executable backend lane, reads cold facts without a run, a
     entered!: () => void
   const started = new Promise<void>((resolve) => {
     entered = resolve
+  })
+  let factorySignal: AbortSignal | undefined, enterFactory!: () => void, releaseFactory!: () => void
+  const factoryEntered = new Promise<void>((resolve) => {
+    enterFactory = resolve
+  })
+  const originalStorage = sqlite.createSqliteStorage
+  const storage = vi.spyOn(sqlite, 'createSqliteStorage').mockImplementation((options) => {
+    const store = originalStorage(options)
+    const snapshot = store.observer.snapshot!.bind(store.observer)
+    store.observer.snapshot = async (id, cut, signal) => {
+      if (hold) {
+        factorySignal = signal
+        enterFactory()
+        await new Promise<void>((resolve, reject) => {
+          releaseFactory = resolve
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          signal.throwIfAborted()
+        })
+      }
+      return snapshot(id, cut, signal)
+    }
+    return store
   })
   const file = join(root, 'profile.json')
   await writeFile(
@@ -131,8 +154,41 @@ it('installs the real executable backend lane, reads cold facts without a run, a
     await started
     expect((await command('observer.cancel', { runId: 'held' })).error).toBeUndefined()
     expect((await reading).error).toBeDefined()
+    const opening = command('observer.backend', {
+      runId: 'opening',
+      id: 's',
+      operation: 'snapshot.open',
+      input: { toSeq: 1 },
+    })
+    await factoryEntered
+    expect((await command('observer.cancel', { runId: 'opening' })).error).toBeUndefined()
+    expect(factorySignal?.aborted).toBe(true)
+    expect((await opening).error).toBeDefined()
+    hold = false
+    // The same live Host and normalized source lane remain usable after canceled creation.
+    const opened = await command('observer.backend', {
+      runId: 'reopen',
+      id: 's',
+      operation: 'snapshot.open',
+      input: { toSeq: 1 },
+    })
+    expect(opened.error).toBeUndefined()
+    const leaseId = (opened.result as { leaseId: string }).leaseId
+    expect(
+      (
+        await command('observer.backend', {
+          runId: 'close',
+          id: 's',
+          operation: 'snapshot.close',
+          input: { leaseId },
+        })
+      ).error,
+    ).toBeUndefined()
     expect(calls).toBe(0)
   } finally {
+    hold = false
+    releaseFactory?.()
+    storage.mockRestore()
     link.removeAllListeners()
     link.destroy()
     await host?.close()

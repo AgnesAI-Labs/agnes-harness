@@ -201,4 +201,50 @@ it('drops canceled snapshot replies and never closes an old lease through a repl
   generation = 2
   await lease.close()
   expect(operations.filter((operation) => operation === 'snapshot.close')).toHaveLength(2)
+  // Change owner in the microtask after the issuing RPC's final owner check, before
+  // read.snapshot's awaiting continuation. The returned lease must never capture the new link.
+  const routed: string[] = []
+  let replyReady = false
+  const original = {
+    generation: 1,
+    link: {
+      command: async (_method: string, params: { operation: string }) => {
+        routed.push(`old:${params.operation}`)
+        if (params.operation === 'snapshot.open') {
+          replyReady = true
+          return { supported: true, leaseId: 'old' }
+        }
+        return {}
+      },
+    },
+  }
+  const replacement = {
+    generation: 2,
+    link: {
+      command: async (_method: string, params: { operation: string }) => {
+        routed.push(`new:${params.operation}`)
+        throw Error('observerSnapshotUnavailable')
+      },
+    },
+  }
+  let current = original
+  const racing = createObserverBackendClient(
+    {
+      acquireSharedWorker: async () => current.link,
+      businessWorker: () => {
+        if (replyReady) {
+          replyReady = false
+          queueMicrotask(() => {
+            current = replacement
+          })
+        }
+        return current
+      },
+    } as never,
+    new AbortController().signal,
+  )
+  await expect(racing.read.snapshot!('s', 1, new AbortController().signal)).rejects.toThrow(
+    'observerOwnerChanged',
+  )
+  expect(routed).toEqual(['old:snapshot.open', 'old:snapshot.close'])
 })
