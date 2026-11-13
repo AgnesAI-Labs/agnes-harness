@@ -4,5 +4,10 @@
     "rootDir": ".",
     "outDir": "dist"
   },
-  "include": ["vitest.shared.ts", "vitest.config.ts"]
+  "include": [
+    "vitest.shared.ts",
+    "vitest.config.ts",
+    "tools/bench-observer.ts",
+    "tools/observer-bench/**/*.ts"
+  ]
 }

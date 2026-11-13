@@ -1,0 +1,43 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import { prepareReleaseFixture } from './release.js'
+
+it('builds the ordinary fixture and SDK from the selected checkout public exports with provenance', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'observer-release-fixture-'))
+  try {
+    const prepared = await prepareReleaseFixture(process.cwd(), root)
+    expect(prepared.imports.map((i) => i.specifier)).toEqual(['@agnes/sdk', '@agnes/protocol/gen/model'])
+    expect(prepared.imports.every((i) => i.path.startsWith(process.cwd()))).toBe(true)
+    expect(prepared.schema.observation).toBe('supported')
+    expect(prepared.plugin.sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(
+      JSON.parse(readFileSync(join(root, 'plugin/package.json'), 'utf8')).agnes.plugins[0],
+    ).toMatchObject({ export: 'main', apiRange: '^5.0.0' })
+    expect(prepared.sdk.sha256).toMatch(/^[a-f0-9]{64}$/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('selects the fixed route through the actual public SDK model-selection schema', async () => {
+  const { selectFixedModel } = await import('./release.js')
+  const { importPublic } = await import('./revision.js')
+  const sdk = await importPublic(process.cwd(), '@agnes/sdk')
+  const protocol = await importPublic(process.cwd(), '@agnes/protocol')
+  let selected: unknown
+  const session = new sdk.Session(
+    {
+      async call(method: string, params: unknown) {
+        const checked = protocol.validateMethod(method, 'params', params)
+        if (!checked.ok) throw new Error('public model selection rejected')
+        selected = params
+        return {}
+      },
+    },
+    's',
+  )
+  await selectFixedModel(session)
+  expect(selected).toEqual({ sessionId: 's', slot: 'primary', route: 'observer-bench', model: 'fixed' })
+})
