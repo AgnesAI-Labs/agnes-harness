@@ -7,8 +7,6 @@ import {
   encodedSize,
   encodeStoredRow,
   integrityFailure,
-  OBSERVER_EVENT_BYTES,
-  OBSERVER_PAGE_BYTES,
 } from './storage-observer-encoding.js'
 import type { SourceRange } from './storage-observer-retention.js'
 import { assertStoredHead } from './storage-sqlite-head.js'
@@ -16,7 +14,6 @@ import { assertStoredHead } from './storage-sqlite-head.js'
 export type Query = Parameters<PersistenceObserverReadPort['scanBounded']>[1]
 type EncodedRow = Awaited<ReturnType<PersistenceObserverReadPort['scanBounded']>>['rows'][number]
 export type SourceRow = EncodedRow & { key: string }
-const positive = (n: number) => Number.isSafeInteger(n) && n > 0
 
 /** Oldest physical source first. The same 64-level ancestry boundary is used by ordinary ledger reads. */
 export function observerSources(db: DatabaseSync, key: string, cut?: number): SourceRange[] {

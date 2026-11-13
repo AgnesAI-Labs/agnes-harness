@@ -1,5 +1,6 @@
 import type { Host } from './host.js'
 import type { HostSessionRoutes } from './host-routing.js'
+import { observerBackendRoute } from './observer-backend-route.js'
 
 /** coldRead permits only storage/descriptor access without reconstructing a retired container. */
 export type SessionHostOwner = (key: string, coldRead?: boolean) => Host
@@ -13,11 +14,7 @@ export function sessionHostRoutes(
   const computerUse = current().computerUse
   return {
     kernel: current().kernel,
-    observerBackend: (id, operation, input, signal) => {
-      const backend = (id ? owner(id, true) : current()).observerBackend
-      if (!backend) throw Error('observerSourceUnsupported')
-      return backend(id, operation, input, signal)
-    },
+    observerBackend: observerBackendRoute((id) => (id ? owner(id, true) : current())),
     observerCommand: (id, operation, input, context) => {
       const command = owner(id).observerCommand
       if (!command) throw new Error('observerPolicyUnavailable')

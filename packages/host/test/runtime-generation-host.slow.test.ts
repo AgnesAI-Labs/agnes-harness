@@ -445,7 +445,42 @@ it('keeps an in-flight turn on old plugin code across update, close and cold res
     expect(
       (await host.readSessionRows(a.key, { limit: 3 })).some((row) => row.type === 'session/start'),
     ).toBe(true)
+    // The cold read fallback owns this lease. Opening the pinned generation changes the
+    // facade's session owner without changing the Worker: all lease calls must stay on fallback.
+    const source = required(host.observerBackend)
+    const observerSignal = new AbortController().signal
+    const oldCut = (
+      (await source(a.key, 'list', { limit: 64 }, observerSignal)) as {
+        items: { sessionId: string; lastSeq: number }[]
+      }
+    ).items.find((item) => item.sessionId === a.key)!.lastSeq
+    const lease = (await source(a.key, 'snapshot.open', { toSeq: oldCut }, observerSignal)) as {
+      leaseId: string
+    }
     const collectedResume = await host.createSession({ key: a.key, cwd: root })
+    try {
+      expect(
+        await source(a.key, 'snapshot.integrity', { leaseId: lease.leaseId, seq: oldCut }, observerSignal),
+      ).toMatch(/^[a-f0-9]{64}$/)
+      expect(
+        await source(
+          a.key,
+          'snapshot.scan',
+          {
+            leaseId: lease.leaseId,
+            query: { fromSeq: 1, limit: 1, maxBytes: 1024 * 1024, maxEventBytes: 4 * 1024 * 1024 },
+          },
+          observerSignal,
+        ),
+      ).toMatchObject({ nextSeq: 2 })
+    } finally {
+      await source(a.key, 'snapshot.close', { leaseId: lease.leaseId }, observerSignal)
+    }
+    // A new lease on the current owner is usable after the old transaction drains.
+    const nextLease = (await source(a.key, 'snapshot.open', { toSeq: oldCut }, observerSignal)) as {
+      leaseId: string
+    }
+    await source(a.key, 'snapshot.close', { leaseId: nextLease.leaseId }, observerSignal)
     expect(collectedResume.pluginGenerationId).toBe(firstId)
     await collectedResume.enqueue('next-turn', {
       actor: collectedResume.d.actor,

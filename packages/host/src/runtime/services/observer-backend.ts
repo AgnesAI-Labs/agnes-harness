@@ -65,7 +65,11 @@ export function createObserverBackend(input: {
     if (operation === 'snapshot.open') {
       if (!source.snapshot) return { supported: false }
       if (snapshot) throw Error('observerSnapshotBusy')
-      const lease = await source.snapshot(id, (args as { toSeq: number }).toSeq, input.signal)
+      const lease = await source.snapshot(
+        id,
+        (args as { toSeq: number }).toSeq,
+        AbortSignal.any([input.signal, signal]),
+      )
       if (signal.aborted) {
         await lease.close()
         signal.throwIfAborted()
