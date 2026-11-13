@@ -330,38 +330,58 @@ it('preserves one in-flight request, the 1024 record cap, and backoff despite di
   }
 })
 
-it('counts the exact 1 MiB queue byte bound including a held request', async () => {
-  let resume!: (response: Response) => void
-  vi.stubGlobal(
-    'fetch',
-    () =>
-      new Promise<Response>((resolve) => {
-        resume = resolve
-      }),
-  )
-  const transport = new OtlpTransport({
-    enabled: true,
-    endpoint: 'http://collector.invalid',
-    shutdownPolicy: 'discard',
-  })
-  try {
-    // Each row includes its serialized value/resource plus the transport envelope allowance.
-    const value = { body: { stringValue: '' } }
-    const overhead = Buffer.byteLength(JSON.stringify([value, {}])) + 512
-    value.body.stringValue = 'x'.repeat(1024 * 1024 - overhead)
-    transport.add('logs', value)
-    const pending = transport.flush()
-    transport.add('logs', {})
-    expect(transport.health()).toMatchObject({ queued: 1, dropped: 1 })
-    resume(Response.json({}))
-    await pending
-    transport.add('logs', { body: { stringValue: value.body.stringValue + 'x' } })
-    expect(transport.health()).toMatchObject({ queued: 0, dropped: 2 })
-  } finally {
-    await transport.dispose()
-    vi.unstubAllGlobals()
-  }
-})
+it.each([200, 503])(
+  'keeps the exact 1 MiB reserved across invalidation until late status=%s settles',
+  async (status) => {
+    let resume!: (response: Response) => void
+    const requests: Array<{ url: string; signal: AbortSignal }> = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      requests.push({ url: String(url), signal: init.signal as AbortSignal })
+      if (requests.length === 1)
+        return new Promise<Response>((resolve) => {
+          resume = resolve
+        })
+      return Response.json({})
+    })
+    const config = { enabled: true, endpoint: 'http://collector.invalid', shutdownPolicy: 'discard' as const }
+    const transport = new OtlpTransport(config)
+    try {
+      // Each row includes its serialized value/resource plus the transport envelope allowance.
+      const value = { body: { stringValue: '' } }
+      const overhead = Buffer.byteLength(JSON.stringify([value, {}])) + 512
+      value.body.stringValue = 'x'.repeat(1024 * 1024 - overhead)
+      transport.add('logs', value)
+      const pending = transport.flush()
+      transport.add('logs', {})
+      expect(transport.health()).toMatchObject({ queued: 1, dropped: 1 })
+      transport.configure({ ...config, endpoint: 'http://next.invalid' })
+      expect(requests[0]?.signal.aborted).toBe(true)
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 2 })
+      transport.add('logs', value)
+      transport.add('logs', {})
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 4 })
+      // Repeated invalidation cannot release the held request or count its revoked row twice.
+      transport.configure({ ...config, endpoint: 'http://latest.invalid' })
+      transport.add('logs', {})
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 5, failures: 0 })
+      expect(requests).toHaveLength(1)
+      resume(new Response('{}', { status }))
+      await pending
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 5, failures: 0, status: 'idle' })
+      transport.add('logs', value)
+      expect(transport.health()).toMatchObject({ queued: 1, dropped: 5 })
+      await transport.flush()
+      expect(requests).toHaveLength(2)
+      expect(requests[1]?.url).toBe('http://latest.invalid/v1/logs')
+      transport.add('logs', { body: { stringValue: value.body.stringValue + 'x' } })
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 6, failures: 0, status: 'ok' })
+    } finally {
+      resume?.(Response.json({}))
+      await transport.dispose()
+      vi.unstubAllGlobals()
+    }
+  },
+)
 
 it('maps canonical observed usage with fixed GenAI attributes without inventing unavailable facts', () => {
   const map = mapGenAiAttributes
@@ -463,9 +483,14 @@ it('maps canonical observed usage with fixed GenAI attributes without inventing 
   ).toMatchObject({ 'gen_ai.usage.input_tokens': 0 })
 })
 
-it.each(['disable', 'destination'] as const)(
-  'purges old capture and fences an active request on %s changes',
-  async (change) => {
+it.each([
+  ['disable', 200],
+  ['disable', 503],
+  ['destination', 200],
+  ['destination', 503],
+] as const)(
+  'reserves revoked rows across %s changes without stale status=%s mutating the new generation',
+  async (change, status) => {
     let finish!: (response: Response) => void
     const requests: Array<{ url: string; body: string; signal: AbortSignal }> = []
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -478,25 +503,44 @@ it.each(['disable', 'destination'] as const)(
     })
     const config = { enabled: true, endpoint: 'http://old.invalid', shutdownPolicy: 'discard' as const }
     const transport = new OtlpTransport(config)
+    const metric = (start: string, end: string) => ({
+      name: 'agh.synthetic',
+      unit: '1',
+      sum: { dataPoints: [{ attributes: [], startTimeUnixNano: start, timeUnixNano: end, asDouble: 1 }] },
+    })
     try {
-      transport.add('logs', { body: { stringValue: 'old-approved-content' } })
+      for (let i = 0; i < 512; i++) transport.add('metrics', metric('1', '2'))
       const pending = transport.flush()
       transport.add('logs', { body: { stringValue: 'unsent-old-content' } })
-      transport.configure(
-        change === 'disable' ? { ...config, enabled: false } : { ...config, endpoint: 'http://next.invalid' },
-      )
-      expect(requests[0]!.signal.aborted).toBe(true)
-      expect(transport.health()).toMatchObject({ queued: 0, dropped: 2 })
-      transport.add('logs', { body: { stringValue: 'new-content' } })
-      finish(new Response('{}', { status: 503 }))
+      if (change === 'disable') {
+        transport.configure({ ...config, enabled: false })
+        transport.add('logs', { body: { stringValue: 'disabled-content' } })
+        expect(transport.health()).toMatchObject({ queued: 0, dropped: 513 })
+      }
+      transport.configure({ ...config, endpoint: 'http://next.invalid' })
+      expect(requests[0]?.signal.aborted).toBe(true)
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 513 })
+      // The 512 revoked in-flight rows still occupy half of the default 1024-row limit.
+      for (let i = 0; i < 1024; i++) transport.add('metrics', metric('10', '11'))
+      expect(transport.health()).toMatchObject({ queued: 512, dropped: 1025, failures: 0, status: 'idle' })
+      expect(requests).toHaveLength(1)
+      finish(new Response('{}', { status }))
       await pending
+      expect(transport.health()).toMatchObject({ queued: 512, dropped: 1025, failures: 0, status: 'idle' })
+      for (let i = 0; i < 512; i++) transport.add('logs', { body: { stringValue: 'after-settlement' } })
+      expect(transport.health()).toMatchObject({ queued: 1024, dropped: 1025 })
       await transport.flush()
-      expect(transport.health()).toMatchObject({ queued: 0, dropped: 2, failures: 0 })
-      expect(requests).toHaveLength(change === 'disable' ? 1 : 2)
-      if (change === 'destination') {
-        expect(requests[1]!.url).toBe('http://next.invalid/v1/logs')
-        expect(requests[1]!.body).toContain('new-content')
-        expect(requests[1]!.body).not.toContain('old-content')
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 1025, failures: 0, status: 'ok' })
+      expect(requests).toHaveLength(3)
+      expect(requests[2]?.url).toBe('http://next.invalid/v1/logs')
+      expect(requests[1]?.url).toBe('http://next.invalid/v1/metrics')
+      const body = JSON.parse(requests[1]?.body ?? '{}')
+      expect(body.resourceMetrics[0].scopeMetrics[0].metrics[0].sum.dataPoints).toEqual([
+        { attributes: [], startTimeUnixNano: '10', timeUnixNano: '11', asDouble: 512 },
+      ])
+      for (const request of requests) {
+        expect(request.body).not.toContain('unsent-old-content')
+        expect(request.body).not.toContain('disabled-content')
       }
     } finally {
       finish?.(Response.json({}))

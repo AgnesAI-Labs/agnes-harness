@@ -20,6 +20,7 @@ const attributes = (values: Resource) =>
 export class OtlpTransport {
   private queue: Row[] = []
   private bytes = 0
+  private inFlight: { generation: number; count: number; bytes: number } | undefined
   private readonly metricEnds = new Map<string, string>()
   private pending: Promise<void> | undefined
   private closed = false
@@ -93,7 +94,12 @@ export class OtlpTransport {
     if (this.closed || this.closing || !this.config.enabled) return
     const encoded = JSON.stringify([value, resource])
     const size = Buffer.byteLength(encoded) + 512
-    if (this.queue.length >= (this.config.queueSize ?? 1024) || this.bytes + size > 1024 * 1024) {
+    // Revoked rows leave the eligible queue, but their request retains capacity until settlement.
+    const retired = this.inFlight?.generation !== this.generation ? this.inFlight : undefined
+    if (
+      this.queue.length + (retired?.count ?? 0) >= (this.config.queueSize ?? 1024) ||
+      this.bytes + (retired?.bytes ?? 0) + size > 1024 * 1024
+    ) {
       this.dropped++
       return
     }
@@ -167,7 +173,18 @@ export class OtlpTransport {
             ? { resourceLogs: [{ resource, scopeLogs: [{ scope, logRecords: values }] }] }
             : { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics: values }] }] },
       )
-      const result = await this.send(first, body, rows.length)
+      const reservation = {
+        generation,
+        count: rows.length,
+        bytes: rows.reduce((size, row) => size + row.size, 0),
+      }
+      this.inFlight = reservation
+      let result: number | 'retry'
+      try {
+        result = await this.send(first, body, rows.length)
+      } finally {
+        this.inFlight = undefined
+      }
       if (generation !== this.generation) return
       if (result === 'retry') {
         this.failures++
@@ -179,7 +196,7 @@ export class OtlpTransport {
       }
       remaining -= rows.length
       this.queue.splice(0, rows.length)
-      this.bytes -= rows.reduce((size, row) => size + row.size, 0)
+      this.bytes -= reservation.bytes
       if (first.signal === 'metrics' && result === 0)
         aggregateMetrics(
           rows.map((row) => row.value),
