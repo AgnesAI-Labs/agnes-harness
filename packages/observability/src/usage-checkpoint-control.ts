@@ -235,7 +235,7 @@ export async function openCheckpointedControl(
       joined.throwIfAborted()
       await index.seal(true)
       joined.throwIfAborted()
-      const position = await segments.append(bytes)
+      const position = await segments.append(bytes, joined)
       const candidate = handle({
         id,
         sequence: (prefix?.sequence ?? 0) + 1,
@@ -352,6 +352,7 @@ export async function openCheckpointedControl(
       })
       if (!matched || (prefix && prefix.id !== id) || !same(pending?.next ?? prefix, end)) unknown()
     }
+    signal.throwIfAborted()
   } catch (error) {
     account.quarantine()
     try {

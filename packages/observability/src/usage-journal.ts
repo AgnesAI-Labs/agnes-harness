@@ -168,13 +168,44 @@ export async function appendUsageFile(path: string, bytes: Uint8Array): Promise<
   }
 }
 
-export async function createUsageFile(path: string): Promise<void> {
+export type UsageFileIdentity = Readonly<{ dev: bigint; ino: bigint }>
+export async function createUsageFile(
+  path: string,
+  created?: (identity: UsageFileIdentity) => void,
+): Promise<void> {
   const fd = createPrivateFileSync(path)
   try {
     fsyncSync(fd)
+    if (created) {
+      const stat = fstatSync(fd, { bigint: true })
+      created(Object.freeze({ dev: stat.dev, ino: stat.ino }))
+    }
   } finally {
     closeSync(fd)
   }
+  await syncDirectory(dirname(path))
+}
+
+/** Remove only this operation's completed creation, never an unknown or nonempty file. */
+export async function removeEmptyUsageFile(path: string, identity: UsageFileIdentity): Promise<void> {
+  const fd = privateDescriptor(path)
+  try {
+    const stat = fstatSync(fd, { bigint: true })
+    const named = lstatSync(path, { bigint: true })
+    if (
+      identity.ino === 0n ||
+      stat.dev !== identity.dev ||
+      stat.ino !== identity.ino ||
+      stat.size !== 0n ||
+      named.dev !== identity.dev ||
+      named.ino !== identity.ino ||
+      named.size !== 0n
+    )
+      throw usageFailure('usageFileChanged')
+  } finally {
+    closeSync(fd)
+  }
+  unlinkSync(path)
   await syncDirectory(dirname(path))
 }
 

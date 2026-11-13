@@ -3,7 +3,9 @@ import {
   appendUsageFile,
   createUsageFile,
   readUsageFile,
+  removeEmptyUsageFile,
   USAGE_SEGMENT_BYTES,
+  type UsageFileIdentity,
   usageFailure,
   usageNames,
 } from './usage-journal.js'
@@ -76,8 +78,9 @@ export class UsageNumericSegments {
     this.segment = end.segment
     this.size = end.endOffset
   }
-  async append(bytes: Buffer): Promise<NumericPosition> {
-    this.signal.throwIfAborted()
+  async append(bytes: Buffer, caller: AbortSignal): Promise<NumericPosition> {
+    const joined = AbortSignal.any([this.signal, caller])
+    joined.throwIfAborted()
     if (!bytes.length || bytes.length > CATALOG_RECORD_BYTES || bytes.at(-1) !== 10)
       throw usageFailure('usageControlInvalid')
     const segment =
@@ -85,11 +88,23 @@ export class UsageNumericSegments {
     const endOffset = (segment === this.segment ? this.size : 0) + bytes.length
     this.validate({ segment, endOffset })
     this.reserve(bytes.length, true)
-    if (segment !== this.segment) await createUsageFile(this.path(segment))
+    if (segment !== this.segment) {
+      const file = this.path(segment)
+      let identity: UsageFileIdentity | undefined
+      await createUsageFile(file, (created) => {
+        identity = created
+      })
+      if (!identity) throw usageFailure('usageFileChanged')
+      if (joined.aborted) {
+        await removeEmptyUsageFile(file, identity)
+        joined.throwIfAborted()
+      }
+    }
+    joined.throwIfAborted()
     await appendUsageFile(this.path(segment), bytes)
     this.segment = segment
     this.size = endOffset
-    this.signal.throwIfAborted()
+    // Successful original append must deliver its position for the recovery descriptor.
     return { segment, endOffset }
   }
 }

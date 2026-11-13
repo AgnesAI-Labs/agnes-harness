@@ -1,5 +1,15 @@
 import { createHash } from 'node:crypto'
-import { appendFile, chmod, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  chmod,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { jcs } from '@agnes/protocol'
@@ -27,11 +37,19 @@ const fault = vi.hoisted(() => ({
   measure: undefined as string | undefined,
   measureArmed: false,
   beforeAppend: undefined as (() => void) | undefined,
+  catalogCreated: undefined as ((file: string) => void) | undefined,
+  afterCatalogAppend: undefined as (() => void) | undefined,
+  catalogIdentity: undefined as string | undefined,
 }))
 vi.mock('node:fs', async (original) => {
   const actual = await original<typeof import('node:fs')>()
   return {
     ...actual,
+    fsyncSync: (fd: number) => {
+      actual.fsyncSync(fd)
+      const stat = actual.fstatSync(fd)
+      if (stat.size && `${stat.dev}:${stat.ino}` === fault.catalogIdentity) fault.afterCatalogAppend?.()
+    },
     lstatSync: (...args: Parameters<typeof actual.lstatSync>) => {
       if (fault.measureArmed && String(args[0]) === fault.measure) {
         fault.measureArmed = false
@@ -43,12 +61,18 @@ vi.mock('node:fs', async (original) => {
 })
 vi.mock('@agnes/system-node', async (original) => {
   const actual = await original<typeof import('@agnes/system-node')>()
+  const { fstatSync } = await import('node:fs')
   return {
     ...actual,
     createPrivateFileSync: (...args: Parameters<typeof actual.createPrivateFileSync>) => {
       const fd = actual.createPrivateFileSync(...args)
       if (fault.measure && args[0].endsWith('writer.lock')) fault.measureArmed = true
       if (args[0].endsWith('metadata-v1-root.tmp')) fault.beforeAppend?.()
+      if (/catalog-v1-[0-9]{10}\.jsonl$/.test(args[0])) {
+        const stat = fstatSync(fd)
+        fault.catalogIdentity = `${stat.dev}:${stat.ino}`
+        fault.catalogCreated?.(args[0])
+      }
       return fd
     },
     syncDirectory: async (...args: Parameters<typeof actual.syncDirectory>) => {
@@ -74,6 +98,8 @@ afterEach(async () => {
   fault.measure = undefined
   fault.measureArmed = false
   fault.beforeAppend = undefined
+  fault.catalogCreated = fault.afterCatalogAppend = undefined
+  fault.catalogIdentity = undefined
   await Promise.all(stores.splice(0).map((store) => store.close()))
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
@@ -89,8 +115,8 @@ async function fixture() {
     namespace = 'a'.repeat(64)
   const signal = new AbortController().signal
   let outside: CatalogPrefix | null = null
-  const open = async (prefix = outside, budget = createUsageStorageBudget()) => {
-    const store = await openCheckpointedControl({ directory, namespace, prefix, budget, signal })
+  const open = async (prefix = outside, budget = createUsageStorageBudget(), openSignal = signal) => {
+    const store = await openCheckpointedControl({ directory, namespace, prefix, budget, signal: openSignal })
     stores.push(store)
     return store
   }
@@ -202,6 +228,79 @@ it('retains an unpublished empty header across reopen without minting another ca
   await f.publish(reopened)
   expect(reopened.prefix).toEqual(prefix)
 })
+
+it.each(['before append', 'after append', 'replaced file', 'nonempty file'] as const)(
+  'drains initial enrollment cancellation %s without an undescribed catalog tail',
+  async (boundary) => {
+    const f = await fixture(),
+      abort = new AbortController()
+    const entered = deferred(),
+      release = deferred()
+    const cleanupEntered = deferred(),
+      cleanupRelease = deferred()
+    if (boundary !== 'after append')
+      fault.catalogCreated = () => {
+        fault.barrier = async () => {
+          entered.resolve()
+          await release.promise
+          if (boundary === 'before append')
+            fault.barrier = async () => {
+              cleanupEntered.resolve()
+              await cleanupRelease.promise
+            }
+        }
+      }
+    else fault.afterCatalogAppend = () => abort.abort(Error('cancel enrollment'))
+    let settled = false
+    const opening = f.open(null, createUsageStorageBudget(), abort.signal).finally(() => {
+      settled = true
+    })
+    const rejected = expect(opening).rejects.toThrow()
+    const file = join(f.directory, 'catalog-v1-0000000001.jsonl')
+    if (boundary !== 'after append') {
+      try {
+        await entered.promise
+        if (boundary === 'replaced file') {
+          await rename(file, `${file}.foreign`)
+          await writeFile(file, '', { mode: 0o600 })
+        } else if (boundary === 'nonempty file') await appendFile(file, 'foreign bytes')
+        abort.abort(Error('cancel enrollment'))
+        await Promise.resolve()
+        expect(settled).toBe(false)
+        expect((await readdir(f.directory)).includes('writer.lock')).toBe(true)
+      } finally {
+        release.resolve()
+      }
+    }
+    if (boundary === 'before append') {
+      try {
+        await cleanupEntered.promise
+        expect(settled).toBe(false)
+        expect((await readdir(f.directory)).includes('writer.lock')).toBe(true)
+      } finally {
+        cleanupRelease.resolve()
+      }
+    }
+    await rejected
+    fault.catalogCreated = fault.afterCatalogAppend = undefined
+    if (boundary === 'before append') {
+      expect((await readdir(f.directory)).includes('catalog-v1-0000000001.jsonl')).toBe(false)
+      await f.open(null)
+    } else if (boundary === 'after append') {
+      const bytes = await readFile(file)
+      const id = JSON.parse(bytes.toString('utf8')).payload.journalId
+      const reopened = await f.open(null)
+      expect(reopened.pending?.next.id).toBe(id)
+      expect(reopened.pending?.next.digest).toBe(hash(bytes))
+      await f.publish(reopened)
+      await reopened.close()
+      expect((await f.open()).prefix?.id).toBe(id)
+    } else {
+      expect(await readFile(file, 'utf8')).toBe(boundary === 'replaced file' ? '' : 'foreign bytes')
+      await expect(f.open(null)).rejects.toThrow('replayWindowUnknown')
+    }
+  },
+)
 
 it('captures the original namespace before asynchronous bootstrap rather than rereading mutable options', async () => {
   const f = await fixture()
@@ -348,33 +447,92 @@ it('bounds numeric replay before traversal and refuses unknown unsafe files befo
   await expect(f.open()).rejects.toThrow()
 })
 
-it('rolls numeric segments at the real 1 MiB bound and replays the same ordered keys', async () => {
-  const f = await fixture(),
-    store = await f.open()
-  await f.publish(store)
-  for (let i = 0; i < 33; i++) {
-    await store.prepare(
-      [{ key: String(i).padStart(2, '0'), value: 'x'.repeat(32000) }],
-      required(store.prefix),
-      f.signal,
-    )
+it.each(['ordinary', 'caller abort', 'lifetime abort', 'close', 'close after append'] as const)(
+  'rolls numeric segments and fences %s at the original creation barrier',
+  async (mode) => {
+    const f = await fixture(),
+      lifetime = new AbortController(),
+      store = await f.open(null, createUsageStorageBudget(), lifetime.signal)
     await f.publish(store)
-  }
-  expect(store.prefix?.segment).toBe(2)
-  const first = await readFile(join(f.directory, 'catalog-v1-0000000001.jsonl'))
-  expect(first.length).toBeGreaterThan(1024 * 1024 - 32768)
-  expect(first.length).toBeLessThanOrEqual(1024 * 1024)
-  await store.close()
-  const reopened = await f.open()
-  let cursor: string | undefined
-  for (let i = 0; i < 33; i++) {
-    const next = await reopened.next<string>('', cursor)
-    expect(next?.[0]).toBe(String(i).padStart(2, '0'))
-    expect(next?.[1].length).toBe(32000)
-    cursor = next?.[0]
-  }
-  expect(await reopened.next('', cursor)).toBeUndefined()
-})
+    const initialCount = mode === 'ordinary' ? 33 : 32
+    const count = initialCount + (mode === 'close after append' ? 1 : 0)
+    for (let i = 0; i < initialCount; i++) {
+      await store.prepare(
+        [{ key: String(i).padStart(2, '0'), value: 'x'.repeat(32000) }],
+        required(store.prefix),
+        f.signal,
+      )
+      await f.publish(store)
+    }
+    if (mode !== 'ordinary') {
+      const entered = deferred(),
+        release = deferred(),
+        caller = new AbortController()
+      fault.catalogCreated = () => {
+        fault.barrier = async () => {
+          entered.resolve()
+          await release.promise
+        }
+      }
+      let settled = false,
+        closed = false
+      const preparing = store
+        .prepare([{ key: '32', value: 'x'.repeat(32000) }], required(store.prefix), caller.signal)
+        .finally(() => {
+          settled = true
+        })
+      const rejected = expect(preparing).rejects.toThrow()
+      let closing: Promise<void> | undefined
+      try {
+        await entered.promise
+        if (mode === 'caller abort') caller.abort(Error('cancel rollover'))
+        else if (mode === 'lifetime abort') lifetime.abort(Error('cancel rollover'))
+        else if (mode === 'close after append')
+          fault.afterCatalogAppend = () => {
+            closing = store.close().then(() => {
+              closed = true
+            })
+          }
+        else
+          closing = store.close().then(() => {
+            closed = true
+          })
+        await Promise.resolve()
+        expect(settled).toBe(false)
+        expect(closed).toBe(false)
+        expect((await readdir(f.directory)).includes('writer.lock')).toBe(true)
+      } finally {
+        release.resolve()
+      }
+      await rejected
+      await closing
+      fault.catalogCreated = fault.afterCatalogAppend = undefined
+      expect((await readdir(f.directory)).includes('catalog-v1-0000000002.jsonl')).toBe(
+        mode === 'close after append',
+      )
+    }
+    expect(store.prefix?.segment).toBe(mode === 'ordinary' ? 2 : 1)
+    const first = await readFile(join(f.directory, 'catalog-v1-0000000001.jsonl'))
+    expect(first.length).toBeGreaterThan(1024 * 1024 - 32768)
+    expect(first.length).toBeLessThanOrEqual(1024 * 1024)
+    await store.close()
+    const reopened = await f.open()
+    if (mode === 'close after append') {
+      expect(reopened.pending?.next.id).toBe(store.prefix?.id)
+      const bytes = await readFile(join(f.directory, 'catalog-v1-0000000002.jsonl'))
+      expect(reopened.pending?.next.digest).toBe(hash(bytes))
+      await f.publish(reopened)
+    }
+    let cursor: string | undefined
+    for (let i = 0; i < count; i++) {
+      const next = await reopened.next<string>('', cursor)
+      expect(next?.[0]).toBe(String(i).padStart(2, '0'))
+      expect(next?.[1].length).toBe(32000)
+      cursor = next?.[0]
+    }
+    expect(await reopened.next('', cursor)).toBeUndefined()
+  },
+)
 
 it('exposes a bounded Buffer view rather than copying or exposing bytes outside the transferred slice', () => {
   const bytes = new Uint8Array([7, 1, 2, 3, 9]),
