@@ -80,13 +80,19 @@ it('sends selected models through two real Pi adapters to their declared loopbac
       { path: '/b/chat/completions', model: 'model-b' },
       { path: '/a/chat/completions', model: 'model-a' },
     ])
-    for (const [events, route, credits] of [
-      [first, 'a', 0.002],
-      [second, 'b', 0.004],
-      [again, 'a', 0.002],
+    for (const [events, route] of [
+      [first, 'a'],
+      [second, 'b'],
+      [again, 'a'],
     ] as const) {
       expect(events[0]).toMatchObject({ type: 'sent', stamp: { model: { route, id: `model-${route}` } } })
-      expect(events.find((event) => event.type === 'usage')).toMatchObject({ credits })
+      const usage = events.find((event) => event.type === 'usage')
+      expect(usage).toMatchObject({
+        tokens: { input: 1000, output: 1000 },
+        tokenObservation: { input: { state: 'unknown' }, output: { state: 'unknown' } },
+      })
+      expect(usage).not.toHaveProperty('credits')
+      expect(usage).not.toHaveProperty('billing')
       expect(events.at(-1)).toMatchObject({ type: 'done', reason: 'stop' })
     }
     expect(await run('b', 'unsealed')).toEqual([

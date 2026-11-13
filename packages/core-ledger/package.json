@@ -26,6 +26,7 @@
     "./project/ui-inline-slots": "./src/project/ui-inline-slots.ts",
     "./project/ui-live-slots": "./src/project/ui-live-slots.ts",
     "./project/ui": "./src/project/ui.ts",
+    "./project/observer-usage": "./src/project/observer-usage.ts",
     "./project/usage": "./src/project/usage.ts",
     "./reduce/chunked-map": "./src/reduce/chunked-map.ts",
     "./reduce/reducer": "./src/reduce/reducer.ts",

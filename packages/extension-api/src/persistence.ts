@@ -167,6 +167,7 @@ export type PersistenceCapability =
   | 'reclaim'
   | 'integrity'
   | 'sqlite'
+  | 'observer'
 export interface PersistenceCapabilities {
   readonly ledger: true
   readonly metadata?: boolean
@@ -174,6 +175,7 @@ export interface PersistenceCapabilities {
   readonly reclaim?: boolean
   readonly integrity?: boolean
   readonly sqlite?: boolean
+  readonly observer?: boolean
 }
 
 export interface PersistenceSqliteTableStore {
@@ -222,12 +224,39 @@ export interface PersistenceIntegrityPort {
   ledgerStats?(key: string): Promise<{ storedBytes: number; maxRowBytes: number }>
 }
 
+/** Explicit optional access to original encoded rows; limits apply before decoding or allocation. */
+export interface PersistenceObserverReadPort {
+  list(
+    cursor: string | undefined,
+    limit: number,
+    signal: AbortSignal,
+  ): Promise<{ items: readonly { key: string; lastSeq: number }[]; cursor?: string }>
+  scanBounded(
+    key: string,
+    query: { fromSeq: number; toSeq: number; limit: number; maxBytes: number; maxEventBytes: number },
+    signal: AbortSignal,
+  ): Promise<{
+    rows: readonly { seq: number; encoded: Uint8Array; integrity: PersistenceIntegrityRow['integrity'] }[]
+    nextSeq: number
+    sourceBytes: number
+  }>
+  /** Verifies the immutable prefix, refusing unavailable or corrupt integrity evidence. */
+  integrityAt(key: string, seq: number, signal: AbortSignal): Promise<string>
+  ancestry(key: string, signal: AbortSignal): Promise<readonly { key: string; throughSeq: number }[]>
+  pin(
+    input: { sessionId: string; fromSeq: number; toSeq: number; reasonId: string },
+    signal: AbortSignal,
+  ): Promise<void>
+  release(reasonId: string, signal: AbortSignal): Promise<void>
+}
+
 export interface PersistenceSessionStore extends PersistenceLedgerPort, Partial<PersistenceIntegrityPort> {
   /** Independent optional capabilities; absent ports are unsupported, never no-op fallbacks. */
   readonly metadata?: PersistenceMetadataPort
   readonly childControl?: PersistenceChildControlPort
   readonly reclaim?: PersistenceReclaimPort
   readonly sqlite?: PersistenceSqlitePort
+  readonly observer?: PersistenceObserverReadPort
 }
 
 export interface PersistenceOpenOptions {

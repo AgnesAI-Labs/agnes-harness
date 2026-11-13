@@ -363,6 +363,8 @@ async function summarize(
       retry: false,
       toolNames: segment.wide ? prefix.tools.map((tool) => tool.name) : [],
     })) {
+      if ((event.type === 'done' || event.type === 'error') && usage && event.timing)
+        usage = { ...usage, timing: { ...usage.timing, ...event.timing } }
       if (event.type === 'text_delta') text += event.delta
       else if (event.type === 'usage') usage = event
       // A reasoning model can spend the whole budget before (or while) writing: an empty summary
@@ -400,6 +402,9 @@ async function summarize(
     creditSource: usage?.creditSource ?? 'estimated',
     ...(usage?.credits === undefined ? {} : { credits: usage.credits }),
     ...(usage?.billing ? { billing: usage.billing } : {}),
+    ...(usage?.tokenObservation ? { tokenObservation: usage.tokenObservation } : {}),
+    ...(usage?.creditsPerUsd !== undefined ? { creditsPerUsd: usage.creditsPerUsd } : {}),
+    ...(usage?.timing ? { timing: usage.timing } : {}),
     ...(signal.aborted ? { interrupted: true } : {}),
   }
   const recorded = await s.d.runtime.billingRecord({

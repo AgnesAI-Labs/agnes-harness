@@ -60,6 +60,7 @@ import { noticeNode } from './ui-notices.js'
 import { placeNode, RefinementProjection } from './ui-refinement.js'
 import { applyToolResultEvent } from './ui-tool-results.js'
 import { addLaneShare, laneShares, type UsageTotals } from './usage.js'
+import { applyUsageAccounting, createUsageAccountingState, usageAccountingView } from './usage-accounting.js'
 
 /** Generation belongs to the daemon's writer ownership, not to a core ledger projection. */
 export type CoreUITimeline = Omit<UITimeline, 'generation'>
@@ -199,13 +200,6 @@ export const turnCharge = (
     return extra
   }
 }
-const emptyTotals = (): UsageView['totals'] => ({
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  reasoning: 0,
-})
 const estimatedContentTokens = (event: Event): number => {
   const blocks = (event.data as { content?: Array<{ text?: string }> } | null)?.content ?? []
   return blocks.reduce((total, block) => total + Math.ceil((block.text ?? '').length / 4), 0)
@@ -254,19 +248,8 @@ export class UIProjectionCell {
   // is inferred from the ledger alone, which is all a projection of a past cut has.
   private op: OpState | undefined = undefined
 
-  private readonly usageTotals = emptyTotals()
+  private accounting = createUsageAccountingState()
   private readonly laneUsage = new Map<string, UsageTotals>()
-  private readonly seenCostEffects = new Set<string>()
-  private usageCredits = 0
-  private hasCredits = false
-  private creditsComplete = true
-  private creditsGateway = true
-  private usageUsdMicros = 0
-  private hasBilling = false
-  private incompleteBilling = false
-  private reasoningComplete = true
-  private allGateway = true
-  private allSubscription = true
   private readonly contextSurface: SurfaceCache
   private contextBase: { seq: Seq; total: number } | undefined
   private contextTokensValue = 0
@@ -330,28 +313,8 @@ export class UIProjectionCell {
   }
 
   usage(options: UIProjectionUsageOptions): UsageView {
-    const cost: UsageView['cost'] = this.hasBilling
-      ? {
-          usdMicros: Math.max(0, this.usageUsdMicros),
-          source: this.allGateway && !this.incompleteBilling ? 'gateway' : 'estimated',
-          subscription: this.allSubscription,
-        }
-      : undefined
     return {
-      totals: { ...this.usageTotals },
-      ...(this.hasCredits
-        ? {
-            credits: {
-              amount: Math.max(0, this.usageCredits),
-              source:
-                this.creditsGateway && this.creditsComplete ? ('gateway' as const) : ('estimated' as const),
-              complete: this.creditsComplete,
-            },
-          }
-        : {}),
-      reasoningComplete: this.seenCostEffects.size > 0 && this.reasoningComplete,
-      billingComplete: this.hasBilling && !this.incompleteBilling,
-      ...(cost ? { cost } : {}),
+      ...usageAccountingView(this.accounting),
       context: {
         source: 'estimated',
         tokens: this.contextTokensValue,
@@ -593,24 +556,11 @@ export class UIProjectionCell {
         this.contextBase = undefined
         this.contextTokensValue = 0
       }
-      Object.assign(this.usageTotals, emptyTotals())
+      this.accounting = createUsageAccountingState()
       this.laneUsage.clear()
-      this.seenCostEffects.clear()
-      this.usageCredits = 0
-      this.hasCredits = false
-      this.creditsComplete = true
-      this.creditsGateway = true
-      this.usageUsdMicros = 0
-      this.hasBilling = false
-      this.incompleteBilling = false
-      this.reasoningComplete = true
-      this.allGateway = true
-      this.allSubscription = true
       return
     }
     const lane = event.lane ?? 'main'
-    // Background maintenance spends for the session too; it is counted, never part of the context.
-    if (lane !== this.lane && !(lane === MAINTENANCE_LANE && event.type === 'cost/ledger')) return
     const anchor = lane === this.lane ? contextAnchorOf(event) : undefined
     if (anchor) {
       this.contextBase = { seq: anchor.seq, total: anchor.total }
@@ -618,37 +568,15 @@ export class UIProjectionCell {
     }
     if (event.type === 'cost/ledger') {
       const row = event.data as CostLedger
-      if (this.seenCostEffects.has(row.effectId)) return
-      this.seenCostEffects.add(row.effectId)
-      const boundary = this.state.session?.parent?.boundarySeq
-      if (!row.adjustment || boundary === undefined || row.adjustment.of > boundary)
-        addLaneShare(this.laneUsage, lane, row)
-      if (row.adjustment) {
-        if (boundary !== undefined && row.adjustment.of <= boundary) return
-        if (this.hasCredits) this.usageCredits += row.adjustment.delta
-        if (this.hasBilling && row.adjustment.usdMicrosDelta !== undefined)
-          this.usageUsdMicros += row.adjustment.usdMicrosDelta
-        return
-      }
-      if (row.credits !== undefined) {
-        this.hasCredits = true
-        this.usageCredits += row.credits
-        this.creditsGateway &&= row.creditSource === 'gateway'
-      } else this.creditsComplete = false
-      this.usageTotals.input += row.tokens.input
-      this.usageTotals.output += row.tokens.output
-      this.usageTotals.cacheRead += row.tokens.cacheRead
-      this.usageTotals.cacheWrite += row.tokens.cacheWrite
-      this.usageTotals.reasoning += row.tokens.reasoning ?? 0
-      this.reasoningComplete &&= row.tokens.reasoning !== undefined
-      if (row.billing) {
-        this.hasBilling = true
-        this.usageUsdMicros += row.billing.usdMicros
-        this.allGateway &&= row.billing.source === 'gateway'
-        this.allSubscription &&= row.billing.subscription
-      } else this.incompleteBilling = true
+      // Background maintenance remains part of the legacy inclusive view. Adjustments follow
+      // their original row even when the settlement itself belongs to another lane.
+      if (!row.adjustment && lane !== this.lane && lane !== MAINTENANCE_LANE) return
+      const originalLane = row.adjustment ? this.accounting.originals[String(row.adjustment.of)]?.lane : lane
+      if (!originalLane || !applyUsageAccounting(this.accounting, event.seq, lane, row)) return
+      addLaneShare(this.laneUsage, originalLane, row)
       return
     }
+    if (lane !== this.lane) return
     if (!['user/message', 'assistant/message', 'tool/result'].includes(event.type)) return
     if (typeof event.surfaceOp === 'object') {
       const base = this.contextBase

@@ -11,6 +11,7 @@ import { contextAnchorOf } from '../reduce/anchor.js'
 import type { CostLedger } from '../reduce/shapes.js'
 import { applyCacheHealthEvent, cacheHealthView, initialCacheHealthState } from './cache-health.js'
 import { computeSurface } from './surface.js'
+import { applyUsageAccounting, createUsageAccountingState, usageAccountingView } from './usage-accounting.js'
 
 export type UsageProjectionInput = {
   events: Iterable<Event>
@@ -109,96 +110,28 @@ export function laneShares(
 export function projectUsage(input: UsageProjectionInput): UsageView {
   const counted = new Set([input.lane, ...(input.lanes ?? [])])
   const byLane = new Map<string, UsageTotals>()
-  const totals = emptyTotals()
-  const seen = new Set<string>()
-  let usdMicros = 0
-  let credits = 0
-  let hasCredits = false
-  let creditsComplete = true
-  let creditsGateway = true
-  let hasBilling = false
-  let reasoningComplete = true
-  let incompleteBilling = false
-  let allGateway = true
-  let allSubscription = true
-  let forkBoundary: Seq | undefined
+  let accounting = createUsageAccountingState()
   let cacheHealth = initialCacheHealthState()
 
   for (const event of input.events) {
     if (event.seq > input.upto) continue
     cacheHealth = applyCacheHealthEvent(cacheHealth, event, input.lane)
     if (event.type === 'session/start' && (event.data as { parent?: { boundarySeq?: Seq } } | null)?.parent) {
-      forkBoundary = (event.data as { parent: { boundarySeq: Seq } }).parent.boundarySeq
-      Object.assign(totals, emptyTotals())
+      accounting = createUsageAccountingState()
       byLane.clear()
-      seen.clear()
-      usdMicros = 0
-      credits = 0
-      hasCredits = false
-      creditsComplete = true
-      creditsGateway = true
-      hasBilling = false
-      reasoningComplete = true
-      incompleteBilling = false
-      allGateway = true
-      allSubscription = true
       continue
     }
     const lane = event.lane ?? 'main'
-    if (!counted.has(lane)) continue
     if (event.type !== 'cost/ledger') continue
     const row = event.data as CostLedger
-    if (seen.has(row.effectId)) continue
-    seen.add(row.effectId)
-    if (!row.adjustment || forkBoundary === undefined || row.adjustment.of > forkBoundary)
-      addLaneShare(byLane, lane, row)
-    if (row.adjustment) {
-      if (forkBoundary !== undefined && row.adjustment.of <= forkBoundary) continue
-      if (hasCredits) credits += row.adjustment.delta
-      if (hasBilling && row.adjustment.usdMicrosDelta !== undefined)
-        usdMicros += row.adjustment.usdMicrosDelta
-      continue
-    }
-    if (row.credits !== undefined) {
-      hasCredits = true
-      credits += row.credits
-      creditsGateway &&= row.creditSource === 'gateway'
-    } else creditsComplete = false
-    totals.input += row.tokens.input
-    totals.output += row.tokens.output
-    totals.cacheRead += row.tokens.cacheRead
-    totals.cacheWrite += row.tokens.cacheWrite
-    totals.reasoning += row.tokens.reasoning ?? 0
-    reasoningComplete &&= row.tokens.reasoning !== undefined
-    if (row.billing) {
-      hasBilling = true
-      usdMicros += row.billing.usdMicros
-      allGateway &&= row.billing.source === 'gateway'
-      allSubscription &&= row.billing.subscription
-    } else incompleteBilling = true
+    if (!row.adjustment && !counted.has(lane)) continue
+    const originalLane = row.adjustment ? accounting.originals[String(row.adjustment.of)]?.lane : lane
+    if (!originalLane || !applyUsageAccounting(accounting, event.seq, lane, row)) continue
+    addLaneShare(byLane, originalLane, row)
   }
 
-  const cost: Billing | undefined = hasBilling
-    ? {
-        usdMicros: Math.max(0, usdMicros),
-        source: allGateway && !incompleteBilling ? 'gateway' : 'estimated',
-        subscription: allSubscription,
-      }
-    : undefined
   return {
-    totals,
-    ...(hasCredits
-      ? {
-          credits: {
-            amount: Math.max(0, credits),
-            source: creditsGateway && creditsComplete ? ('gateway' as const) : ('estimated' as const),
-            complete: creditsComplete,
-          },
-        }
-      : {}),
-    reasoningComplete: seen.size > 0 && reasoningComplete,
-    billingComplete: hasBilling && !incompleteBilling,
-    ...(cost ? { cost } : {}),
+    ...usageAccountingView(accounting),
     context: {
       source: 'estimated',
       tokens: input.contextTokens,

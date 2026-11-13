@@ -267,6 +267,8 @@ describe('side-call ledger rows', () => {
       { ...okTerminal, model: 'other-model' },
       { ...okTerminal, purpose: 'media' },
       { ...okTerminal, credits: -1 },
+      { ...okTerminal, creditObservation: 'quote' },
+      { ...okTerminal, creditObservation: 'charged' },
       { ...noSpendTerminal, reason: 'deadline_exceeded' },
       { ...noSpendTerminal, code: undefined },
       { ...noSpendTerminal, outcome: 'ok' },
@@ -335,6 +337,12 @@ describe('side-call ledger rows', () => {
     const wrongHash = { ...terminal, data: { ...(terminal.data as object), bindingHash: hash('e') } }
     const wrongTerminalHash = { ...terminal, data: { ...(terminal.data as object), terminalHash: hash('e') } }
     const wrongCredits = { ...cost, data: { ...(cost.data as object), credits: 0.43 } }
+    const wrongQuote = commitRows(session, port, identity, {
+      ...okTerminal,
+      credits: 0.6,
+      creditSource: 'estimated',
+      creditObservation: 'quote',
+    })
     const wrongOutcome = { ...settled, data: { ...(settled.data as object), outcome: 'error' } }
     const untrusted = { ...cost, origin: 'external:fixture', trust: 'untrusted' } as EventInput
     for (const batch of [
@@ -349,6 +357,7 @@ describe('side-call ledger rows', () => {
       [wrongCredits, settled, terminal],
       [cost, wrongOutcome, terminal],
       [untrusted, settled, terminal],
+      wrongQuote,
     ])
       await expect(port.write(batch as EventInput[])).rejects.toThrow()
     expect(session.lastSeq).toBe(before)

@@ -114,6 +114,7 @@ type SideCallResponse = Readonly<{ id?: string; model?: string }>
 type SideCallSpend = {
   tokens: TokenCounts
   credits: number
+  creditObservation?: 'quote'
   creditSource: 'gateway' | 'estimated'
   billing?: Billing
   timing?: SideCallTiming
@@ -228,6 +229,7 @@ const PAID = ['gateway', 'estimated']
 const FIELD_ORDER = [
   'tokens',
   'credits',
+  'creditObservation',
   'creditSource',
   'billing',
   'timing',
@@ -306,6 +308,10 @@ const RULES: Readonly<Record<LedgerPurpose, TerminalRules>> = {
       required: ['purpose', 'effectId', 'model', 'tokens', 'creditSource'],
       optional: [
         'credits',
+        'creditObservation',
+        'tokenObservation',
+        'creditsPerUsd',
+        'invocationSeq',
         'interrupted',
         'billing',
         'timing',
@@ -333,9 +339,9 @@ const RULES: Readonly<Record<LedgerPurpose, TerminalRules>> = {
       const required = ['latencyMs']
       const optional: string[] = []
       if (kind === 'known_spend') required.push('tokens', 'credits', 'creditSource')
-      if (kind === 'known_spend') optional.push('billing', 'timing')
+      if (kind === 'known_spend') optional.push('billing', 'timing', 'creditObservation')
       if (kind === 'unknown_spend') required.push('tokens', 'creditSource')
-      if (kind === 'unknown_spend') optional.push('credits', 'timing')
+      if (kind === 'unknown_spend') optional.push('credits', 'timing', 'creditObservation')
       if (!rule) required.push('text')
       if (!rule) optional.push('response')
       else required.push('reason')
@@ -392,6 +398,8 @@ function field(
   switch (key) {
     case 'credits':
       return amount(value) ? value : undefined
+    case 'creditObservation':
+      return value === 'quote' ? value : undefined
     case 'creditSource':
       return (kind === 'unknown_spend' ? [rules.unknownCreditSource] : PAID).includes(value as string)
         ? value
@@ -496,6 +504,8 @@ export function snapshotTerminal(
     if (checked === undefined) invalid(`${label} ${rules.noun} terminal is invalid`)
     terminal[key] = checked
   }
+  if (terminal.creditObservation === 'quote' && terminal.creditSource !== 'estimated')
+    invalid('quoted credits require estimated source')
   return Object.freeze(terminal) as AuxiliaryVisionEffectTerminal | SideCallEffectTerminal
 }
 
@@ -581,6 +591,7 @@ export function checkSideCallSettlement(
   rows: readonly EventInput[],
   binding: Readonly<{ effectId: string; lane: string; route: string; model: string }>,
   bindingHash: string,
+  expectedQuote?: number | null,
 ): SideCallEffectTerminal {
   const fail: Invalid = RULES['side-call'].invalid
   const terminalRow = rows.find((row) => row.type === RULES['side-call'].event)
@@ -588,6 +599,14 @@ export function checkSideCallSettlement(
   if (!terminalRow || data?.version !== 1 || data.bindingHash !== bindingHash)
     fail('side-call terminal binding is invalid')
   const terminal = snapshotTerminal('side-call', data.terminal, binding.model, fail)
+  if (
+    'creditObservation' in terminal &&
+    terminal.creditObservation === 'quote' &&
+    (expectedQuote === undefined ||
+      terminal.creditSource !== 'estimated' ||
+      terminal.credits !== (expectedQuote ?? 0))
+  )
+    fail('side-call quote does not match its frozen audit')
   checkSettlementOrder('side-call', rows, binding.effectId, terminal.kind)
   if (rows.some((row) => !trusted(row) || row.lane !== binding.lane) || terminalRow.ignorable !== true)
     fail('side-call settlement rows lack Core authority')
@@ -606,6 +625,7 @@ export function checkSideCallSettlement(
       : {
           tokens: terminal.tokens,
           credits: terminal.credits,
+          creditObservation: terminal.creditObservation,
           creditSource: terminal.creditSource,
           billing: terminal.kind === 'known_spend' ? terminal.billing : undefined,
         }
@@ -613,6 +633,7 @@ export function checkSideCallSettlement(
   if (
     canonicalJson(spent.tokens) !== canonicalJson(spend.tokens) ||
     spent.credits !== spend.credits ||
+    spent.creditObservation !== ('creditObservation' in spend ? spend.creditObservation : undefined) ||
     spent.creditSource !== spend.creditSource ||
     (spent.billing === undefined) !== (spend.billing === undefined) ||
     (spent.billing !== undefined && canonicalJson(spent.billing) !== canonicalJson(spend.billing)) ||
@@ -630,6 +651,7 @@ function usage(terminal: SideCallEffectTerminal): SideCallUsage | undefined {
   return Object.freeze({
     tokens: terminal.tokens,
     credits: terminal.credits,
+    ...(terminal.creditObservation ? { creditObservation: terminal.creditObservation } : {}),
     creditSource: terminal.creditSource,
     ...(terminal.kind === 'known_spend' && terminal.billing ? { billing: terminal.billing } : {}),
     ...(terminal.timing ? { timing: terminal.timing } : {}),

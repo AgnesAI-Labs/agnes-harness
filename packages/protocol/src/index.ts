@@ -751,6 +751,8 @@ export * from './methods.js'
 export { CURRENT_V, listMigrations, normalize, registerMigration, supportedVersions } from './migrate.js'
 export * from './model.js'
 export * from './model-slots.js'
+export { observeTokenUsage, TOKEN_BUCKETS } from './observed-usage.js'
+export type * from './observer.js'
 export * from './package-admin.js'
 export {
   automaticPermissionDecision,

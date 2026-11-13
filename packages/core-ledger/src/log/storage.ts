@@ -6,6 +6,7 @@ import {
   type Seq,
   type SessionKey,
 } from '@agnes/core-common/types'
+import type { PersistenceObserverReadPort } from '@agnes/extension-api'
 import type { OpState } from '@agnes/protocol'
 import type { VerifiedHead } from './verified-head.js'
 
@@ -105,6 +106,8 @@ export type OpenResult = {
 }
 
 export interface StorageAdapter {
+  /** Explicit original-byte source capability; presentation scans are never a fallback. */
+  readonly observer?: PersistenceObserverReadPort
   open(key: SessionKey, claim: { writerRunId: string; ttlMs: number }): Promise<OpenResult>
   commit(key: SessionKey, tx: CommitTx): Promise<CommitReceipt>
   /** With a claim, a lapsed or missing lease is taken back as a claimed commit would take it. */

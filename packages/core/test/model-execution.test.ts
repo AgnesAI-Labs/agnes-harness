@@ -334,11 +334,16 @@ describe('model execution guarantees across Loop implementations', () => {
         const costs = rows
           .filter((row) => row.type === 'cost/ledger')
           .map((row) => {
-            const { effectId: _effect, ...cost } = row.data as Record<string, unknown>
+            const { effectId: _effect, invocationSeq, ...cost } = row.data as Record<string, unknown>
+            expect(rows.find((event) => event.seq === invocationSeq)).toMatchObject({ type: 'effect/intent' })
             return cost
           })
         const records = billing.map((row) => {
-          const { effectId: _effect, ...record } = row as Record<string, unknown>
+          const {
+            effectId: _effect,
+            invocationSeq: _invocationSeq,
+            ...record
+          } = row as Record<string, unknown>
           return record
         })
         expect(costs).toHaveLength(1)
@@ -754,7 +759,7 @@ describe('optional ModelExecution controls for calls outside the conversation', 
       },
     )
 
-    it('estimates a call that sent its request and was cut before any usage', async () => {
+    it('keeps unobserved spend unknown after a sent request is cut', async () => {
       let stop!: () => void
       const { rows, billing } = await aside(
         cutAfterText(() => stop()),
@@ -768,12 +773,12 @@ describe('optional ModelExecution controls for calls outside the conversation', 
       )
       const row = {
         tokens: { input: 1234, output: 4, cacheRead: 0, cacheWrite: 0 },
-        credits: 0.5,
         creditSource: 'estimated',
         interrupted: true,
       }
       expect(costs(rows).map((cost) => cost.data)).toEqual([expect.objectContaining(row)])
       expect(billing).toEqual([expect.objectContaining(row)])
+      expect(costs(rows)[0]?.data).not.toHaveProperty('credits')
     })
 
     it('estimates a call cut before its first event arrived, as a non-streaming adapter is', async () => {
@@ -790,11 +795,11 @@ describe('optional ModelExecution controls for calls outside the conversation', 
       expect(costs(rows).map((cost) => cost.data)).toEqual([
         expect.objectContaining({
           tokens: { input: 1234, output: 0, cacheRead: 0, cacheWrite: 0 },
-          credits: 0.5,
           creditSource: 'estimated',
           interrupted: true,
         }),
       ])
+      expect(costs(rows)[0]?.data).not.toHaveProperty('credits')
     })
 
     it('leaves credits out of an estimate that has none', async () => {
@@ -1193,7 +1198,6 @@ describe('optional ModelExecution controls for calls outside the conversation', 
       expect(cost?.data).toMatchObject({
         purpose: 'side-call',
         tokens: { input: 1234 },
-        credits: 0.5,
         creditSource: 'estimated',
         interrupted: true,
       })
@@ -1203,7 +1207,7 @@ describe('optional ModelExecution controls for calls outside the conversation', 
         expect.objectContaining({ effects: [expect.objectContaining({ outcome: 'error' })] }),
       ])
       expect(writes).toEqual([['cost/ledger', 'effect/settled']])
-      expect(settled).toEqual([[0.5, cost?.seq]])
+      expect(settled).toEqual([[undefined, cost?.seq]])
       expect(billing).toHaveLength(1)
       expect(warn).not.toHaveBeenCalledWith('model receipt settlement failed', expect.anything())
       expect(f.session.pendingEffects()).toEqual([])

@@ -13,10 +13,24 @@ const schemaDefNames = (file: string): string[] =>
       }
     ).$defs,
   )
+// Follow only local type barrels explicitly exported by the root; unexported files prove nothing.
+const typeSources = [indexSrc]
+const visitedTypeSources = new Set<string>()
+const collectTypeSources = (source: string, base: URL): void => {
+  for (const match of source.matchAll(/export type \* from '(\.\/[^']+)\.js'/g)) {
+    const url = new URL(`${match[1]}.ts`, base)
+    if (visitedTypeSources.has(url.href)) continue
+    visitedTypeSources.add(url.href)
+    const text = readFileSync(url, 'utf8')
+    typeSources.push(text)
+    collectTypeSources(text, url)
+  }
+}
+collectTypeSources(indexSrc, new URL('../src/index.ts', import.meta.url))
 // A schema can have several export blocks; value schemas also export their same-named type.
 const reexportedTypesFrom = (genModule: string): string[] => {
   const re = new RegExp(String.raw`export(?: type)? \{([^}]*)\} from '\.\./gen/ts/${genModule}\.js'`, 'g')
-  const blocks = [...indexSrc.matchAll(re)]
+  const blocks = typeSources.flatMap((source) => [...source.matchAll(re)])
   if (!blocks.length) throw new Error(`no re-export block from ../gen/ts/${genModule}.js found in index.ts`)
   return blocks
     .flatMap((match) =>
@@ -355,6 +369,8 @@ describe('protocol src boundary', () => {
         'toAcpOptionKind',
         'toAcpStopReason',
         'toRpcError',
+        'TOKEN_BUCKETS',
+        'observeTokenUsage',
         'validateAgainst',
         'validateContractManifest',
         'validateContractStamp',

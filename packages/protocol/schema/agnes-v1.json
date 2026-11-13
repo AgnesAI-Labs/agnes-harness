@@ -4411,7 +4411,9 @@
           "additionalProperties": false,
           "required": ["route", "id", "thinking"],
           "properties": {
-            "settings": { "$ref": "model.json#/$defs/ModelSettings" },
+            "settings": {
+              "$ref": "model.json#/$defs/ModelSettings"
+            },
             "route": {
               "type": "string",
               "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
@@ -4439,13 +4441,34 @@
             "additionalProperties": false,
             "required": ["input", "output", "cacheRead", "cacheWrite", "reasoning"],
             "properties": {
-              "input": { "type": "integer", "minimum": 0 },
-              "output": { "type": "integer", "minimum": 0 },
-              "cacheRead": { "type": "integer", "minimum": 0 },
-              "cacheWrite": { "type": "integer", "minimum": 0 },
-              "reasoning": { "type": "integer", "minimum": 0 },
-              "credits": { "type": "number", "minimum": 0 },
-              "usdMicros": { "type": "integer", "minimum": 0 }
+              "input": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "output": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cacheRead": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cacheWrite": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "reasoning": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "credits": {
+                "type": "number",
+                "minimum": 0
+              },
+              "usdMicros": {
+                "type": "integer",
+                "minimum": 0
+              }
             }
           }
         },
@@ -4477,6 +4500,12 @@
               }
             }
           }
+        },
+        "observedTokens": {
+          "$ref": "session-v1.json#/$defs/ObserverTokens"
+        },
+        "publicTextTiming": {
+          "$ref": "session-v1.json#/$defs/ObserverTiming"
         }
       }
     },
@@ -4513,6 +4542,7 @@
         "tokens": {
           "$ref": "model.json#/$defs/TokenCounts"
         },
+        "creditObservation": { "$ref": "session-v1.json#/$defs/CreditObservation" },
         "credits": {
           "type": "number",
           "minimum": 0
@@ -4572,6 +4602,14 @@
             "durationMs": {
               "type": "integer",
               "minimum": 0
+            },
+            "firstPublicTextMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "publicText": {
+              "enum": ["present", "absent", "unknown"]
             }
           }
         },
@@ -4595,6 +4633,15 @@
               "maxLength": 512
             }
           }
+        },
+        "tokenObservation": {
+          "$ref": "session-v1.json#/$defs/TokenObservation"
+        },
+        "invocationSeq": { "type": "integer", "minimum": 1 },
+        "callOrdinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       }
     },
@@ -4661,6 +4708,12 @@
           "items": {
             "$ref": "#/$defs/UITurnCall"
           }
+        },
+        "observedTokens": {
+          "$ref": "session-v1.json#/$defs/ObserverTokens"
+        },
+        "publicTextTiming": {
+          "$ref": "session-v1.json#/$defs/ObserverTiming"
         }
       }
     },

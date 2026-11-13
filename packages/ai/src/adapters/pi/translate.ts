@@ -59,6 +59,14 @@ export function translateEvent(
           cacheWrite: u.cacheWrite,
           ...(u.reasoning !== undefined ? { reasoning: u.reasoning } : {}),
         },
+        // The wire library normalizes absent buckets to zero, so its numbers do not prove presence.
+        tokenObservation: {
+          input: { state: 'unknown' },
+          output: { state: 'unknown' },
+          cacheRead: { state: 'unknown' },
+          cacheWrite: { state: 'unknown' },
+          reasoning: { state: 'unknown' },
+        },
         creditSource: 'estimated',
         ...withResponse(wire, ev.message.responseId, ev.message.responseModel),
       }

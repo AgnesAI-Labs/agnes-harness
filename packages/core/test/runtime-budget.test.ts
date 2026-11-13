@@ -427,6 +427,14 @@ describe('explicit tree budget reservation handles', () => {
       if (held.status !== 'reserved') throw new Error('expected reservation')
       if (item.credits === 'release') await releaseTreeReservationHandle(session, held.handle)
       else await settleTreeSpendHandle(session, held.handle, item.credits, (20 + index) as Seq)
+      if (item.credits === undefined) {
+        await expect(reconcileTreeReservationHandle(session, held.handle)).resolves.toEqual({
+          status: 'unknown',
+        })
+        await expect(releaseTreeReservationHandle(session, held.handle)).rejects.toThrow(
+          'requires reconciliation',
+        )
+      }
       await expect(reserveTreeBudgetHandle(session, 1, target, identity)).resolves.toMatchObject({
         status: 'terminal',
         durableStatus:

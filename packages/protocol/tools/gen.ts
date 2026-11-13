@@ -13,7 +13,29 @@ const TARGETS: Array<{
   module: string
   imports?: ImportSpec[]
 }> = [
-  { schema: 'schema/app-server.json', out: 'gen/ts/app-server.ts', module: 'AppServerV1' },
+  {
+    schema: 'schema/app-server.json',
+    out: 'gen/ts/app-server.ts',
+    module: 'AppServerV1',
+    imports: [
+      {
+        from: 'schema/session-v1.json',
+        defs: [
+          'ObserverGrant',
+          'ObserverPrepared',
+          'ObserverReceipt',
+          'ObserverSettings',
+          'ObserverStatus',
+          'ObserverProjectionRules',
+          'ObserverTokens',
+          'ObserverTiming',
+          'ObserverCost',
+          'ObserverToolCategory',
+          'TokenObservation',
+        ],
+      },
+    ],
+  },
   { schema: 'schema/worker.json', out: 'gen/ts/worker.ts', module: 'WorkerSchema' },
   {
     schema: 'schema/resource-control.json',
@@ -236,6 +258,10 @@ const TARGETS: Array<{
           'SystemInputPresentation',
           'ArtifactRef',
           'ArtifactJob',
+          'TokenObservation',
+          'CreditObservation',
+          'ObserverTokens',
+          'ObserverTiming',
           'Billing',
         ],
       },
@@ -274,6 +300,7 @@ const TARGETS: Array<{
           'ExecutionDomain',
           'ToolCall',
           'ToolPresentation',
+          'TokenObservation',
           'Billing',
           'ResponseMeta',
         ],

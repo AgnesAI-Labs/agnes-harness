@@ -18,7 +18,7 @@ Default usage accounting, MCP indexing, approval grants and locked-package recei
 
 A package seam must receive `adapters.storage.namespace(name)`: the Host always supplies it, and a hand-built seam view must too. Package state lives in that namespaced metadata store; there is no SQL fallback (`storage.sql` was removed in extension API 5.0.0; see the [changelog](../../packages/extension-api/docs/CHANGELOG.md)). `adapters.storage.table(name)` remains only for extensions that declare SQL support, and a non-SQL backend refuses that operation explicitly. The built-in SQLite provider versions the whole data directory through `sessions.db` (`PRAGMA user_version`), covering ledger, child-control and package tables. `E_DATA_DIR_STALE` and `E_DATA_DIR_NEWER` refuse incompatible storage before opening; see [reset and upgrade](../guide/install.md#data-format-and-upgrade). Nothing is copied from legacy tables: usage, refine, approval-grant and locked-package-receipt state is read only from metadata, and MCP indexes rebuild at startup. A store that finds a legacy layout refuses to open with a message that names what to delete or reset, instead of migrating it. Old data is never converted, so back it up before removing it.
 
-Run `persistenceContract` and `persistenceHostContract` from `@agnes/extension-api/testkit/persistence-contract`. Run `persistenceSqliteContract` only when declaring SQL. Also use `persistenceConformance` through a real Host registration port and verify a complete Host turn and fresh-process resume. Persistence methods have no `AbortSignal`; report cancellation as unsupported and still verify draining unload.
+Run `persistenceContract` and `persistenceHostContract` from `@agnes/extension-api/testkit/persistence-contract`. Run `persistenceSqliteContract` only when declaring SQL. Also use `persistenceConformance` through a real Host registration port and verify a complete Host turn and fresh-process resume. Ordinary ledger persistence methods have no `AbortSignal`; report cancellation as unsupported and still verify draining unload.
 
 ## Move sessions between providers
 
@@ -37,3 +37,19 @@ AGH_HOME=/path/to/destination-home node agnes.mjs import session.jsonl --from au
 Open the imported session, inspect its messages and import warnings, run a synthetic follow-up, stop and restart the destination, then verify that history persists. Keep the original export and source home until acceptance. To roll back, stop the destination and restart the retained source home with its original provider/configuration. Switching an id in the same directory is not migration.
 
 Native session import records its source and creates a new session. It does not recreate live writers, approvals, permanent grants, child budget/reservation identities, plugin generation pins, or workspace ownership. Export child sessions separately if their history is needed. Copy required artifact bytes through the supported artifact workflow; a transcript export alone is not an attachment backup. Reauthorize operations at the destination. A byte-for-byte full-provider migration needs a provider-specific offline converter covering those domains; the example does not claim such a converter.
+
+## Optional Observer source capability
+
+Extension API 5.5.0 adds the independent optional `observer` capability and
+`PersistenceSessionStore.observer: PersistenceObserverReadPort`. It does not change the required
+Host persistence capabilities. A provider may omit it and remain usable for execution; presentation
+`scanLean`, ordinary `scan`, and full-session reads are not substitutes for Observer source access.
+
+The port requires stable keyset discovery, `scanBounded` over original encoded bytes, verified
+`integrityAt`, immutable ancestry ownership, and source `pin` / `release`. Every method receives an
+`AbortSignal`. Enforce row and byte limits before decoding or allocating a whole page: normally at
+most 64 rows and 1 MiB, with a single larger row alone up to 4 MiB. Never truncate an oversized event
+or advance past it. Pins must participate in every supported source-deletion admission path. Missing
+Observer support must leave source recording unavailable instead of falling back to presentation rows.
+The read, writer, retention and continuity contracts are exported from `@agnes/observability/observer`;
+they provide no second ledger writer or arbitrary append permission.

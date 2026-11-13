@@ -76,6 +76,18 @@ export function renderProjectionsDoc(): string {
   )
 }
 
+export function renderObserverDoc(): string {
+  const defs = load('schema/session-v1.json').$defs as Record<string, Record<string, unknown>>
+  return (
+    '# Observer data contracts\n\nGenerated from schema/session-v1.json by tools/gen-docs.ts. Do not edit by hand.\n\n' +
+    '| Type | Fields |\n|---|---|\n' +
+    Object.entries(defs)
+      .filter(([name]) => name.startsWith('Observer'))
+      .map(([name, def]) => `| \`${name}\` | ${fieldList(def)} |\n`)
+      .join('')
+  )
+}
+
 /** Writes this package's protocol references. */
 export async function writeDocs(check: boolean): Promise<number> {
   const outDir = join(pkg, 'docs')
@@ -84,6 +96,7 @@ export async function writeDocs(check: boolean): Promise<number> {
     ['slots.md', renderSlotsDoc()],
     ['tools-meta.md', renderToolsMetaDoc()],
     ['projections.md', renderProjectionsDoc()],
+    ['observer.md', renderObserverDoc()],
   ]
   let dirty = 0
   for (const [name, content] of files) {

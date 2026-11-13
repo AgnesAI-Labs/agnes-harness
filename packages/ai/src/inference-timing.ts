@@ -1,18 +1,24 @@
 import type { Timing } from '@agnes/protocol'
 
-/** One clock domain, scoped to the provider invocation, never the enclosing turn. */
+/** Invocation-scoped measurements; public-text latency uses one monotonic clock domain. */
 export class InferenceTiming {
   private readonly started: number
+  private readonly publicTextStarted: number
   private preparedAt?: number
   private dispatchedAt?: number
   private firstAt?: number
+  private firstPublicTextAt?: number
   private endedAt?: number
   private captureDepth = 0
   private captureStart = 0
   private captureTotal = 0
   private captured = false
-  constructor(private readonly clock: () => number) {
+  constructor(
+    private readonly clock: () => number,
+    private readonly monotonicClock: () => number = () => performance.now(),
+  ) {
     this.started = clock()
+    this.publicTextStarted = monotonicClock()
   }
   prepared(): void {
     this.preparedAt = this.clock()
@@ -22,6 +28,9 @@ export class InferenceTiming {
   }
   output(): void {
     this.firstAt ??= this.clock()
+  }
+  publicText(): void {
+    this.firstPublicTextAt ??= this.monotonicClock()
   }
   ended(): void {
     this.endedAt ??= this.clock()
@@ -39,6 +48,15 @@ export class InferenceTiming {
     const now = this.clock()
     const elapsed = (end: number, start = this.started) => Math.max(0, Math.round(end - start))
     return {
+      publicText:
+        this.firstPublicTextAt === undefined
+          ? final || this.endedAt !== undefined
+            ? 'absent'
+            : 'unknown'
+          : 'present',
+      ...(this.firstPublicTextAt === undefined
+        ? {}
+        : { firstPublicTextMs: elapsed(this.firstPublicTextAt, this.publicTextStarted) }),
       ...(final ? { providerCallMs: elapsed(now) } : {}),
       ...(this.preparedAt === undefined ? {} : { prepareMs: elapsed(this.preparedAt) }),
       ...(final && this.captured ? { captureMs: Math.round(this.captureTotal) } : {}),

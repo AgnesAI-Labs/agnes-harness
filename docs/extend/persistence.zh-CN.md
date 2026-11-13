@@ -18,7 +18,7 @@ Core 冷打开检查序号/链结构并只哈希尾部，随后自动后台哈�
 
 包 seam 必须收到 `adapters.storage.namespace(name)`：Host 始终提供，手工构造的 seam 视图也必须提供。包状态保存在该命名空间的 metadata 中，没有 SQL 回退（`storage.sql` 已在扩展 API 5.0.0 中移除，见[变更记录](../../packages/extension-api/docs/CHANGELOG.md)）。`adapters.storage.table(name)` 仅保留给声明 SQL 支持的扩展，非 SQL 后端会明确拒绝。SQLite 内置 provider 在 `sessions.db` 的 `PRAGMA user_version` 中统一标记数据目录格式，覆盖账本、子任务控制与插件表。不兼容存储在打开前以 `E_DATA_DIR_STALE` 或 `E_DATA_DIR_NEWER` 拒绝；见[重置与升级](../guide/install.zh-CN.md#数据格式与升级)。不再从旧表复制任何数据：用量、refine、审批授权和锁定包操作回执只从 metadata 读取，MCP 索引启动时重建。存储发现旧布局时会拒绝打开，并在报错中指明需要删除或重置的对象，而不是迁移。旧数据不会被转换，删除前请先备份。
 
-运行 `@agnes/extension-api/testkit/persistence-contract` 的 `persistenceContract` 和 `persistenceHostContract`，仅声明 SQL 时运行 `persistenceSqliteContract`。还需通过真实 Host 注册端口运行 `persistenceConformance`，验证完整回合和冷恢复。持久化方法没有 `AbortSignal`，应明确标记不支持取消，同时验证卸载等待在途操作结束。
+运行 `@agnes/extension-api/testkit/persistence-contract` 的 `persistenceContract` 和 `persistenceHostContract`，仅声明 SQL 时运行 `persistenceSqliteContract`。还需通过真实 Host 注册端口运行 `persistenceConformance`，验证完整回合和冷恢复。普通账本持久化方法没有 `AbortSignal`，应明确标记不支持取消，同时验证卸载等待在途操作结束。
 
 ## 在提供器之间迁移会话
 
@@ -37,3 +37,16 @@ AGH_HOME=/path/to/destination-home node agnes.mjs import session.jsonl --from au
 打开导入会话，检查消息及导入警告，执行合成后续请求，停止并重启目标后核验历史。验收前保留来源 home 和导出文件。回退时停止目标，以原配置和提供器重启来源。在同一目录直接切换 id 不构成迁移。
 
 原生导入记录来源并创建新会话，不恢复活动写者、审批、永久授权、子任务预算/预留身份、插件世代固定关系或工作区所有权。需要子任务历史时分别导出。通过受支持的 artifact 流程转移所需附件字节；会话导出不等于附件备份。目标端重新授权操作。完整提供器迁移需要覆盖这些域的专用离线转换器；本示例不宣称提供该转换器。
+
+## 可选 Observer 源能力
+
+Extension API 5.5.0 新增独立可选的 `observer` 能力，以及
+`PersistenceSessionStore.observer: PersistenceObserverReadPort`。Host 原有必需能力保持不变。
+提供器不实现它仍可用于执行；展示用 `scanLean`、普通 `scan` 或整会话读取都不能替代 Observer 源访问。
+
+该端口要求稳定的 keyset 发现、基于原始编码字节的 `scanBounded`、已验证的 `integrityAt`、
+不可变祖先归属，以及源 `pin` / `release`。每个方法均接收 `AbortSignal`。在解码或整页分配前
+执行行数与字节限制：普通页最多 64 行且 1 MiB，单个较大行可独占一页且最多 4 MiB。不得截断超大
+事件或越过它推进。所有受支持的源删除准入路径必须检查 pin。缺少该能力时，Observer 源记录不可用，
+不能回退读取展示行。读取、写者、保留与连续性契约由 `@agnes/observability/observer` 导出，
+不提供第二个账本写者或任意 append 权限。

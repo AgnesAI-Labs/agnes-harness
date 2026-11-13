@@ -1,4 +1,12 @@
-import type { Actor, ApprovalReason, ApprovalVerdict, ArtifactRef, Billing } from '@agnes/protocol'
+import type {
+  Actor,
+  ApprovalReason,
+  ApprovalVerdict,
+  ArtifactRef,
+  Billing,
+  CreditObservation,
+  TokenObservation,
+} from '@agnes/protocol'
 import type { AttachmentStore } from './attachments.js'
 import type { Logger, Seq } from './common.js'
 import type { DecisionHandle } from './decisions.js'
@@ -96,6 +104,11 @@ export type CostLedger = {
     | 'side-call'
   sourceTurn?: number
   effectId: string
+  invocationSeq?: number
+  callOrdinal?: number
+  tokenObservation?: TokenObservation
+  creditsPerUsd?: number
+  creditObservation?: CreditObservation
   tokens: TokenCounts
   credits?: number
   creditSource: 'gateway' | 'estimated'

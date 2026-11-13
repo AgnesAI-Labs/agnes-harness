@@ -2,8 +2,13 @@ import { chargeToMicrocredits } from '@agnes/core-child-control/child/credits'
 import { withPhase } from '@agnes/core-common/step/op-state'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { EventInput } from '@agnes/core-common/types'
+import {
+  applyUsageAccounting,
+  createUsageAccountingState,
+  usageAccountingCost,
+} from '@agnes/core-ledger/project/observer-usage'
 import type { SideCallOptions } from '@agnes/extension-api'
-import type { RequestBody } from '@agnes/protocol'
+import type { CostLedger, RequestBody } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { createLoopContext, disposeLoopContext } from '../src/loop/ports.js'
 import { LoopScope } from '../src/step/loop-deadline.js'
@@ -343,7 +348,51 @@ describe('side call tree budget', () => {
     })
   })
 
-  it('settles the hold at the estimate when the deadline ends the call', async () => {
+  it('preserves a successful legacy quote and text while canonical charges and its budget remain unknown', async () => {
+    const script: SideScript = async function* (request) {
+      yield sentFor(request)
+      yield { type: 'text_delta', delta: 'answer' }
+      yield {
+        type: 'usage',
+        tokens: { input: 5, output: 2, cacheRead: 0, cacheWrite: 0 },
+        creditSource: 'estimated',
+      }
+      yield { type: 'done', reason: 'stop' }
+    }
+    await withSession({ preset: withTreeBudget(), script }, async (t) => {
+      const settle = vi.spyOn(t.storage, 'settleOrigin')
+      const prepared = await t.port.prepare(options({ output: 'text' }))
+      const result = await t.port.invoke(prepared, signal())
+      expect(result).toMatchObject({
+        status: 'ok',
+        text: 'answer',
+        usage: { credits: prepared.estimate.projectedCredits, creditObservation: 'quote' },
+      })
+      const [cost] = sideCosts(await t.rows())
+      expect(data(cost)).toMatchObject({ creditObservation: 'quote' })
+      const accounting = createUsageAccountingState()
+      if (!cost) throw new Error('expected committed cost')
+      applyUsageAccounting(accounting, cost.seq, 'main', data(cost) as unknown as CostLedger)
+      expect(usageAccountingCost(accounting)).toMatchObject({ credits: null, creditsComplete: false })
+      expect(settle.mock.calls[0]?.[0]).toMatchObject({
+        actualMicro: null,
+        complete: false,
+        creditSource: 'unknown',
+      })
+      const permitId = settle.mock.calls[0]?.[0].permitId
+      if (!permitId) throw new Error('expected durable reservation')
+      expect(await t.storage.peekReservation?.(permitId)).toMatchObject({ status: 'unknown' })
+      const replay = await t.port.invoke(prepared, signal())
+      expect(replay).toMatchObject({
+        status: 'ok',
+        text: 'answer',
+        replayed: true,
+        usage: { creditObservation: 'quote' },
+      })
+    })
+  })
+
+  it('keeps the hold unknown when the deadline ends an unobserved call', async () => {
     await withSession({ preset: withTreeBudget(), script: stalled }, async (t) => {
       const settle = vi.spyOn(t.storage, 'settleOrigin')
       const prepared = await t.port.prepare(options({ deadlineMs: 200 }))
@@ -351,16 +400,16 @@ describe('side call tree budget', () => {
       const [cost] = sideCosts(await t.rows())
       expect(settle.mock.calls.map(([request]) => request)).toEqual([
         expect.objectContaining({
-          actualMicro: chargeToMicrocredits(prepared.estimate.projectedCredits as number),
-          complete: true,
-          creditSource: 'estimated',
+          actualMicro: null,
+          complete: false,
+          creditSource: 'unknown',
           originCostSeq: cost?.seq,
         }),
       ])
     })
   })
 
-  it('settles the hold at the estimate kept with the late receipt when the call is revoked', async () => {
+  it('keeps the late receipt quote from completing the budget when a call is revoked', async () => {
     await withSession({ preset: withTreeBudget(), script: stalled }, async (t) => {
       const settle = vi.spyOn(t.storage, 'settleOrigin')
       const prepared = await t.port.prepare(options())
@@ -375,9 +424,9 @@ describe('side call tree budget', () => {
       expect(data(cost)).toMatchObject({ creditSource: 'estimated', interrupted: true })
       expect(settle.mock.calls.map(([request]) => request)).toEqual([
         expect.objectContaining({
-          actualMicro: chargeToMicrocredits(prepared.estimate.projectedCredits as number),
-          complete: true,
-          creditSource: 'estimated',
+          actualMicro: null,
+          complete: false,
+          creditSource: 'unknown',
           originCostSeq: cost?.seq,
         }),
       ])

@@ -188,12 +188,18 @@ async function read(s: SessionImpl, wire: RequestBody, signal: AbortSignal, seen
         seen.sent = true
       } else if (event.type === 'error') {
         seen.error = { code: codeOf(event.code) }
+        if (seen.usage && event.timing)
+          seen.usage = { ...seen.usage, timing: { ...seen.usage.timing, ...event.timing } }
         // An error before the sent stamp is a refusal: the request did not leave.
         if (!seen.sent) seen.dispatched = false
       } else if (!seen.sent) seen.error = { code: 'TRANSPORT' }
       else if (event.type === 'text_delta') seen.text += event.delta
       else if (event.type === 'usage') seen.usage = event
-      else if (event.type === 'done') seen.done = true
+      else if (event.type === 'done') {
+        seen.done = true
+        if (seen.usage && event.timing)
+          seen.usage = { ...seen.usage, timing: { ...seen.usage.timing, ...event.timing } }
+      }
     }
   } catch {
     if (!signal.aborted && !seen.done) seen.error ??= { code: 'TRANSPORT' }
@@ -225,17 +231,16 @@ function ending(seen: Seen, cut: Cut | undefined): Ending {
   return { outcome: 'error', reason: 'provider', code: seen.error?.code ?? 'TRANSPORT' }
 }
 
-/** The cost row: the usage the provider reported, else the frozen estimate if it may have been sent. */
+/** Observed spend, or a known zero only when dispatch was refused. Quotes do not settle charges. */
 function costOf(
   seen: Seen,
   end: Ending,
   effectId: string,
   record: ModelRecord,
   inputTokens: number,
-  projected: number | undefined,
 ): CostLedger {
   const usage = seen.usage
-  const credits = usage?.credits ?? (seen.dispatched ? projected : 0)
+  const credits = usage?.credits ?? (seen.dispatched ? undefined : 0)
   return {
     purpose: 'side-call',
     effectId,
@@ -247,6 +252,9 @@ function costOf(
     ...(credits === undefined ? {} : { credits }),
     creditSource: usage?.credits !== undefined ? (usage.creditSource ?? 'estimated') : 'estimated',
     ...(usage?.billing ? { billing: usage.billing } : {}),
+    ...(usage?.tokenObservation ? { tokenObservation: usage.tokenObservation } : {}),
+    ...(usage?.creditsPerUsd !== undefined ? { creditsPerUsd: usage.creditsPerUsd } : {}),
+    ...(usage?.timing ? { timing: usage.timing } : {}),
     ...(end.outcome === 'ok' ? {} : { interrupted: true }),
   }
 }
@@ -408,7 +416,7 @@ async function dispatch(
     disarm()
     const build = (observed: Seen) => {
       const end = ending(observed, cuts.cut())
-      const cost = costOf(observed, end, effectId, record, inputTokens, projected)
+      const cost = costOf(observed, end, effectId, record, inputTokens)
       const durationMs = Math.max(0, Math.round(performance.now() - started))
       const dispatched = observed.dispatched ? 'may-have-sent' : 'not-sent'
       const rows = [

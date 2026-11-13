@@ -170,6 +170,7 @@ function terminalOf(end: Ending, cost: Spend, latencyMs: number): SideCallEffect
           tokens: cost.tokens,
           ...(cost.credits === undefined ? {} : { credits: cost.credits }),
           creditSource: cost.creditSource,
+          ...(cost.creditObservation ? { creditObservation: cost.creditObservation } : {}),
           ...(end.kind === 'known_spend' && cost.billing ? { billing: cost.billing } : {}),
           ...timing,
         }
@@ -381,7 +382,12 @@ async function dispatch(
    */
   function recordable(batch: EventInput[]): void {
     const terminalRow = batch[batch.length - 1] as EventInput
-    checkSideCallSettlement(batch, binding, (terminalRow.data as { bindingHash: string }).bindingHash)
+    checkSideCallSettlement(
+      batch,
+      binding,
+      (terminalRow.data as { bindingHash: string }).bindingHash,
+      audit.projectedCredits,
+    )
     for (const row of batch)
       if (!validateEvent({ lane: s.lane, v: 1, ...row, ts: PROBE_TS, id: PROBE_ID, seq: 1 }).ok)
         throw new CoreError('E_ENVELOPE', 'side-call settlement row does not match its schema')
@@ -395,12 +401,18 @@ async function dispatch(
       const end = ending(execution, seen, deadline, stopping, audit.output)
       code = end.code
       const [row, ...rest] = execution.rows(end.outcome, end.interrupted) as [EventInput, ...EventInput[]]
-      // Usage that names no credits is priced at the frozen estimate, so the spend is never blank.
+      // The public v1 side-call result requires a number. Preserve its quote explicitly, while
+      // budget settlement and canonical accounting retain unknown charges.
       const cost =
-        seen.usage && (row.data as CostLedger).credits === undefined
+        end.kind !== 'no_spend' && (row.data as CostLedger).credits === undefined
           ? {
               ...row,
-              data: { ...(row.data as CostLedger), credits: projected ?? 0, creditSource: 'estimated' },
+              data: {
+                ...(row.data as CostLedger),
+                credits: projected ?? 0,
+                creditSource: 'estimated',
+                creditObservation: 'quote',
+              },
             }
           : row
       terminal = terminalOf(end, cost.data as Spend, elapsed())

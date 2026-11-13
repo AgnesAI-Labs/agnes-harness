@@ -1,7 +1,13 @@
 import type { CostLedger, EventEnvelope, UINode, UITurn, UITurnCall, UITurnUsage } from '@agnes/protocol'
 import { callTiming } from './call-timing.js'
 import { clipUtf16 } from './clip.js'
+import {
+  addPublicTextCall,
+  createPublicTextSelection,
+  selectedPublicTextTiming,
+} from './public-text-timing.js'
 import { createTraceState, hydrateTraceState, type TraceFoldState, traceFold } from './trace.js'
+import { applyUsageAccounting, createUsageAccountingState, usageAccountingView } from './usage-accounting.js'
 
 type TurnEndReason = NonNullable<UITurn['reason']>
 
@@ -32,76 +38,47 @@ const statusFor = (reason: TurnEndReason): UITurn['status'] => {
  * calls costs the same per call as a short one. `view` reads the sums out in the shape the turn keeps.
  */
 class UsageSum {
-  private readonly totals = emptyTotals()
-  private credits = 0
-  private usdMicros = 0
-  private hasCredits = false
-  private hasBilling = false
-  private originals = 0
-  private creditsComplete = true
-  private billingComplete = true
-  private creditsGateway = true
-  private billingGateway = true
-  private subscription = true
-  private reasoningComplete = true
-
-  add(call: UITurnCall): void {
-    if (call.adjustment) {
-      this.credits += call.adjustment.delta
-      this.usdMicros += call.adjustment.usdMicrosDelta ?? 0
-      return
-    }
-    this.originals++
-    const tokens = call.tokens
-    if (tokens) {
-      this.totals.input += tokens.input
-      this.totals.output += tokens.output
-      this.totals.cacheRead += tokens.cacheRead
-      this.totals.cacheWrite += tokens.cacheWrite
-      this.totals.reasoning += tokens.reasoning ?? 0
-      this.reasoningComplete &&= tokens.reasoning !== undefined
-    } else this.reasoningComplete = false
-    if (call.credits !== undefined) {
-      this.hasCredits = true
-      this.credits += call.credits
-      this.creditsGateway &&= call.creditSource === 'gateway'
-    } else this.creditsComplete = false
-    if (call.billing) {
-      this.hasBilling = true
-      this.usdMicros += call.billing.usdMicros
-      this.billingGateway &&= call.billing.source === 'gateway'
-      this.subscription &&= call.billing.subscription
-    } else this.billingComplete = false
+  private readonly accounting = createUsageAccountingState()
+  private readonly selection = createPublicTextSelection()
+  private readonly pending = new Set<string>()
+  private readonly invocationQueue: { effectId: string; order: number; ordinal: number }[] = []
+  private invocationHead = 0
+  begin(effectId: string, order: number, ordinal: number): void {
+    this.pending.add(effectId)
+    this.invocationQueue.push({ effectId, order, ordinal })
   }
-
+  add(call: UITurnCall): void {
+    this.pending.delete(call.id)
+    applyUsageAccounting(this.accounting, call.seq, 'main', { ...call, effectId: call.id })
+    if (!call.adjustment && call.purpose !== 'title' && call.purpose !== 'subagent')
+      addPublicTextCall(this.selection, {
+        order: call.invocationSeq ?? 0,
+        ordinal: call.callOrdinal ?? null,
+        ...(call.invocationSeq === undefined
+          ? { timing: { publicText: 'unknown' as const } }
+          : call.timing
+            ? { timing: call.timing }
+            : {}),
+      })
+  }
   view(calls: UITurnCall[]): UITurnUsage {
-    // Every completeness flag needs at least one call that is not an adjustment to stand on.
-    const any = this.originals > 0
-    const creditsComplete = any && this.creditsComplete
-    const billingComplete = any && this.billingComplete
+    while (
+      this.invocationHead < this.invocationQueue.length &&
+      !this.pending.has(this.invocationQueue[this.invocationHead]?.effectId ?? '')
+    )
+      this.invocationHead++
+    // Reclaim a consumed prefix only after it pays for copying the remaining suffix.
+    if (this.invocationHead > 0 && this.invocationHead * 2 >= this.invocationQueue.length) {
+      this.invocationQueue.splice(0, this.invocationHead)
+      this.invocationHead = 0
+    }
+    const selection = { ...this.selection }
+    const firstPending = this.invocationQueue[this.invocationHead]
+    if (firstPending) addPublicTextCall(selection, firstPending)
     return {
-      totals: { ...this.totals },
-      ...(this.hasCredits
-        ? {
-            credits: {
-              amount: Math.max(0, this.credits),
-              source: this.creditsGateway && creditsComplete ? ('gateway' as const) : ('estimated' as const),
-              complete: creditsComplete,
-            },
-          }
-        : {}),
-      ...(this.hasBilling
-        ? {
-            cost: {
-              usdMicros: Math.max(0, this.usdMicros),
-              source: this.billingGateway && billingComplete ? ('gateway' as const) : ('estimated' as const),
-              subscription: this.subscription,
-            },
-          }
-        : {}),
-      reasoningComplete: any && this.reasoningComplete,
-      billingComplete: this.hasBilling && billingComplete,
+      ...usageAccountingView(this.accounting),
       calls,
+      publicTextTiming: selectedPublicTextTiming(selection),
     }
   }
 }
@@ -112,6 +89,10 @@ const callFrom = (event: EventEnvelope, row: CostLedger): UITurnCall => ({
   purpose: row.purpose,
   model: row.model,
   creditSource: row.creditSource,
+  ...(row.creditObservation ? { creditObservation: row.creditObservation } : {}),
+  ...(row.tokenObservation ? { tokenObservation: structuredClone(row.tokenObservation) } : {}),
+  ...(row.callOrdinal !== undefined ? { callOrdinal: row.callOrdinal } : {}),
+  ...(row.invocationSeq !== undefined ? { invocationSeq: row.invocationSeq } : {}),
   ...(!row.adjustment ? { tokens: structuredClone(row.tokens) } : {}),
   ...(row.credits !== undefined ? { credits: row.credits } : {}),
   ...(row.billing ? { billing: structuredClone(row.billing) } : {}),
@@ -126,6 +107,9 @@ export class TurnProjection {
   private readonly byId = new Map<string, UITurn>()
   private readonly physicalTurns = new Map<number, string>()
   private readonly effectTurns = new Map<string, string>()
+  private readonly effectSequences = new Map<string, number>()
+  private readonly effectOrdinals = new Map<string, number>()
+  private readonly invocationCounts = new Map<string, number>()
   private readonly costTurns = new Map<number, string>()
   private readonly requestModels = new Map<number, string>()
   private readonly assistantRows = new Map<number, { id: string; model?: string }>()
@@ -230,7 +214,22 @@ export class TurnProjection {
       }
       case 'effect/intent': {
         const effectId = data?.effectId
-        if (typeof effectId === 'string' && this.current) this.effectTurns.set(effectId, this.current)
+        if (typeof effectId === 'string' && this.current) {
+          this.effectTurns.set(effectId, this.current)
+          this.effectSequences.set(effectId, event.seq)
+          if (['inference', 'side-call', 'compaction', 'media'].includes(String(data?.kind))) {
+            const ordinal = this.invocationCounts.get(this.current) ?? 0
+            this.effectOrdinals.set(effectId, ordinal)
+            this.invocationCounts.set(this.current, ordinal + 1)
+            const turn = this.byId.get(this.current)
+            if (turn) {
+              const usage = this.usageOf(turn)
+              usage.sum.begin(effectId, event.seq, ordinal)
+              turn.usage = usage.sum.view(turn.usage.calls)
+              changed.add(turn.id)
+            }
+          }
+        }
         break
       }
       case 'request/header': {
@@ -250,6 +249,10 @@ export class TurnProjection {
         const usage = this.usageOf(turn)
         if (usage.counted.has(row.effectId)) break
         const call = callFrom(event, row)
+        const invocationSeq = row.invocationSeq ?? this.effectSequences.get(row.effectId)
+        if (invocationSeq !== undefined) call.invocationSeq = invocationSeq
+        const ordinal = row.callOrdinal ?? this.effectOrdinals.get(row.effectId)
+        if (ordinal !== undefined) call.callOrdinal = ordinal
         turn.usage.calls.push(call)
         usage.counted.add(call.id)
         usage.sum.add(call)

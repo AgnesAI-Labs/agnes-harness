@@ -1,0 +1,713 @@
+{
+  "TokenObservation": {
+    "valid": {
+      "input": {
+        "state": "reported"
+      },
+      "output": {
+        "state": "reported"
+      },
+      "cacheRead": {
+        "state": "reported"
+      },
+      "cacheWrite": {
+        "state": "reported"
+      },
+      "reasoning": {
+        "state": "reported"
+      }
+    },
+    "invalid": [
+      {
+        "input": {
+          "state": "derived"
+        },
+        "output": {
+          "state": "reported"
+        },
+        "cacheRead": {
+          "state": "reported"
+        },
+        "cacheWrite": {
+          "state": "reported"
+        },
+        "reasoning": {
+          "state": "reported"
+        }
+      }
+    ],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "CreditObservation": {
+    "valid": "quote",
+    "invalid": ["charged"],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverObservedUsage": {
+    "valid": {
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "observation": {
+        "input": {
+          "state": "reported"
+        },
+        "output": {
+          "state": "reported"
+        },
+        "cacheRead": {
+          "state": "reported"
+        },
+        "cacheWrite": {
+          "state": "reported"
+        },
+        "reasoning": {
+          "state": "reported"
+        }
+      }
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverTokens": {
+    "valid": {
+      "input": {
+        "state": "reported",
+        "value": 0
+      },
+      "output": {
+        "state": "reported",
+        "value": 0
+      },
+      "cacheRead": {
+        "state": "reported",
+        "value": 0
+      },
+      "cacheWrite": {
+        "state": "reported",
+        "value": 0
+      },
+      "reasoning": {
+        "state": "reported",
+        "value": 0
+      }
+    },
+    "invalid": [
+      {
+        "input": {
+          "state": "reported",
+          "value": null
+        },
+        "output": {
+          "state": "reported",
+          "value": 0
+        },
+        "cacheRead": {
+          "state": "reported",
+          "value": 0
+        },
+        "cacheWrite": {
+          "state": "reported",
+          "value": 0
+        },
+        "reasoning": {
+          "state": "reported",
+          "value": 0
+        }
+      },
+      {
+        "input": {
+          "state": "unknown",
+          "value": 0
+        },
+        "output": {
+          "state": "reported",
+          "value": 0
+        },
+        "cacheRead": {
+          "state": "reported",
+          "value": 0
+        },
+        "cacheWrite": {
+          "state": "reported",
+          "value": 0
+        },
+        "reasoning": {
+          "state": "reported",
+          "value": 0
+        }
+      },
+      {
+        "input": {
+          "state": "derived",
+          "value": 0
+        },
+        "output": {
+          "state": "reported",
+          "value": 0
+        },
+        "cacheRead": {
+          "state": "reported",
+          "value": 0
+        },
+        "cacheWrite": {
+          "state": "reported",
+          "value": 0
+        },
+        "reasoning": {
+          "state": "reported",
+          "value": 0
+        }
+      }
+    ],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverToolCategory": {
+    "valid": "filesystem",
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverProjectionRules": {
+    "valid": {
+      "rulesVersion": "v1",
+      "schemaVersion": 1,
+      "canonicalizationVersion": "jcs-utf8-lf-v1",
+      "accountingVersion": "v1",
+      "classificationVersion": "v1",
+      "timingVersion": "v1",
+      "redactionVersion": "v1",
+      "toolCategories": []
+    },
+    "invalid": [
+      {
+        "rulesVersion": "v1",
+        "schemaVersion": 1,
+        "canonicalizationVersion": "other",
+        "accountingVersion": "v1",
+        "classificationVersion": "v1",
+        "timingVersion": "v1",
+        "redactionVersion": "v1",
+        "toolCategories": []
+      },
+      {
+        "rulesVersion": "v1",
+        "schemaVersion": 1,
+        "canonicalizationVersion": "jcs-utf8-lf-v1",
+        "accountingVersion": "v1",
+        "classificationVersion": "v1",
+        "timingVersion": "v1",
+        "redactionVersion": "v1",
+        "toolCategories": [
+          {
+            "identity": "synthetic",
+            "version": "1",
+            "category": "arbitrary"
+          }
+        ]
+      }
+    ],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverTiming": {
+    "valid": {
+      "firstPublicTextMs": null,
+      "callOrdinal": null,
+      "measurement": "provider_entry_to_first_public_text",
+      "observation": "unknown"
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverCost": {
+    "valid": {
+      "usdMicros": null,
+      "credits": null,
+      "unit": "credits",
+      "source": "unknown",
+      "creditSource": "unknown",
+      "complete": false,
+      "creditsComplete": false
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverCallView": {
+    "valid": {
+      "effectId": "synthetic",
+      "seq": 1,
+      "ordinal": 0,
+      "model": "synthetic",
+      "tokens": {
+        "input": {
+          "state": "reported",
+          "value": 0
+        },
+        "output": {
+          "state": "reported",
+          "value": 0
+        },
+        "cacheRead": {
+          "state": "reported",
+          "value": 0
+        },
+        "cacheWrite": {
+          "state": "reported",
+          "value": 0
+        },
+        "reasoning": {
+          "state": "reported",
+          "value": 0
+        }
+      },
+      "cost": {
+        "usdMicros": null,
+        "credits": null,
+        "unit": "credits",
+        "source": "unknown",
+        "creditSource": "unknown",
+        "complete": false,
+        "creditsComplete": false
+      },
+      "timing": {
+        "firstPublicTextMs": null,
+        "callOrdinal": null,
+        "measurement": "provider_entry_to_first_public_text",
+        "observation": "unknown"
+      }
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverUsageRecord": {
+    "valid": {
+      "schemaVersion": 1,
+      "streamId": "synthetic-stream",
+      "turnId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceCut": 10,
+      "revision": 10,
+      "recordId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "policyVersion": "v1",
+      "startedAt": "2026-11-01T00:00:00.000Z",
+      "endedAt": "2026-11-01T00:00:01.000Z",
+      "elapsedMs": 1000,
+      "endReason": "completed",
+      "complete": true,
+      "tokens": {
+        "input": {
+          "state": "reported",
+          "value": 0
+        },
+        "output": {
+          "state": "reported",
+          "value": 0
+        },
+        "cacheRead": {
+          "state": "reported",
+          "value": 0
+        },
+        "cacheWrite": {
+          "state": "reported",
+          "value": 0
+        },
+        "reasoning": {
+          "state": "reported",
+          "value": 0
+        }
+      },
+      "cost": {
+        "usdMicros": null,
+        "credits": null,
+        "unit": "credits",
+        "source": "unknown",
+        "creditSource": "unknown",
+        "complete": false,
+        "creditsComplete": false
+      },
+      "timing": {
+        "firstPublicTextMs": null,
+        "callOrdinal": null,
+        "measurement": "provider_entry_to_first_public_text",
+        "observation": "unknown"
+      },
+      "tools": {
+        "filesystem": {
+          "calls": 0,
+          "errors": null,
+          "durationMs": null
+        },
+        "shell": {
+          "calls": 0,
+          "errors": null,
+          "durationMs": null
+        },
+        "network": {
+          "calls": 0,
+          "errors": null,
+          "durationMs": null
+        },
+        "browser": {
+          "calls": 0,
+          "errors": null,
+          "durationMs": null
+        },
+        "delegation": {
+          "calls": 0,
+          "errors": null,
+          "durationMs": null
+        },
+        "mcp": {
+          "calls": 0,
+          "errors": null,
+          "durationMs": null
+        },
+        "other": {
+          "calls": 0,
+          "errors": null,
+          "durationMs": null
+        }
+      },
+      "process": {
+        "steps": null,
+        "retries": null,
+        "compactions": null
+      }
+    },
+    "invalid": [
+      {
+        "schemaVersion": 1,
+        "streamId": "synthetic-stream",
+        "turnId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sourceCut": 10,
+        "revision": 10,
+        "recordId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "policyVersion": "v1",
+        "startedAt": "2026-11-01T00:00:00.000Z",
+        "endedAt": "2026-11-01T00:00:01.000Z",
+        "elapsedMs": 1000,
+        "endReason": "completed",
+        "complete": true,
+        "tokens": {
+          "input": {
+            "state": "reported",
+            "value": -1
+          },
+          "output": {
+            "state": "reported",
+            "value": 0
+          },
+          "cacheRead": {
+            "state": "reported",
+            "value": 0
+          },
+          "cacheWrite": {
+            "state": "reported",
+            "value": 0
+          },
+          "reasoning": {
+            "state": "reported",
+            "value": 0
+          }
+        },
+        "cost": {
+          "usdMicros": null,
+          "credits": null,
+          "unit": "credits",
+          "source": "unknown",
+          "creditSource": "unknown",
+          "complete": false,
+          "creditsComplete": false
+        },
+        "timing": {
+          "firstPublicTextMs": null,
+          "callOrdinal": null,
+          "measurement": "provider_entry_to_first_public_text",
+          "observation": "unknown"
+        },
+        "tools": {
+          "filesystem": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "shell": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "network": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "browser": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "delegation": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "mcp": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "other": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          }
+        },
+        "process": {
+          "steps": null,
+          "retries": null,
+          "compactions": null
+        }
+      },
+      {
+        "schemaVersion": 1,
+        "streamId": "synthetic-stream",
+        "turnId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sourceCut": 10,
+        "revision": 10,
+        "recordId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "policyVersion": "v1",
+        "startedAt": "2026-11-01T00:00:00.000Z",
+        "endedAt": "2026-11-01T00:00:01.000Z",
+        "elapsedMs": 1000,
+        "endReason": "completed",
+        "complete": true,
+        "tokens": {
+          "input": {
+            "state": "reported",
+            "value": 0
+          },
+          "output": {
+            "state": "reported",
+            "value": 0
+          },
+          "cacheRead": {
+            "state": "reported",
+            "value": 0
+          },
+          "cacheWrite": {
+            "state": "reported",
+            "value": 0
+          },
+          "reasoning": {
+            "state": "reported",
+            "value": 0
+          }
+        },
+        "cost": {
+          "usdMicros": null,
+          "credits": null,
+          "unit": "credits",
+          "source": "unknown",
+          "creditSource": "unknown",
+          "complete": false,
+          "creditsComplete": false
+        },
+        "timing": {
+          "firstPublicTextMs": null,
+          "callOrdinal": null,
+          "measurement": "provider_entry_to_first_public_text",
+          "observation": "unknown"
+        },
+        "tools": {
+          "filesystem": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "shell": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "network": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "browser": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "delegation": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "mcp": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          },
+          "other": {
+            "calls": 0,
+            "errors": null,
+            "durationMs": null
+          }
+        },
+        "process": {
+          "steps": null,
+          "retries": null,
+          "compactions": null
+        },
+        "text": "forbidden"
+      }
+    ],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverGrant": {
+    "valid": {
+      "channel": "usage",
+      "destinationId": "synthetic",
+      "streamId": "synthetic-stream",
+      "epoch": 1,
+      "grantCut": 10,
+      "policyRevision": 1,
+      "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "rulesEventSeq": 1,
+      "continuityId": "synthetic-continuity"
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverPrepared": {
+    "valid": {
+      "version": "agh-observer-ingest/1",
+      "destinationId": "synthetic",
+      "streamId": "synthetic-stream",
+      "epoch": 1,
+      "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "firstPreparedAt": "2026-11-01T00:00:00.000Z",
+      "channel": "usage",
+      "records": [
+        {
+          "recordId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "recordDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverReceipt": {
+    "valid": {
+      "version": "agh-observer-ingest/1",
+      "destinationId": "synthetic",
+      "streamId": "synthetic-stream",
+      "epoch": 1,
+      "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "channel": "usage",
+      "durable": true,
+      "accepted": [
+        {
+          "recordId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "recordDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "invalid": [
+      {
+        "version": "agh-observer-ingest/1",
+        "destinationId": "synthetic",
+        "streamId": "synthetic-stream",
+        "epoch": 1,
+        "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "channel": "usage",
+        "durable": false,
+        "accepted": [
+          {
+            "recordId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "recordDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      }
+    ],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverSettings": {
+    "valid": {
+      "policyRevision": 1,
+      "channels": {
+        "otlp": {
+          "enabled": false
+        },
+        "usage": {
+          "enabled": false
+        },
+        "trajectory": {
+          "enabled": false
+        }
+      }
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverStatus": {
+    "valid": {
+      "channel": "usage",
+      "state": "disabled",
+      "policyRevision": 1
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverRulesEvent": {
+    "valid": {
+      "rules": {
+        "rulesVersion": "v1",
+        "schemaVersion": 1,
+        "canonicalizationVersion": "jcs-utf8-lf-v1",
+        "accountingVersion": "v1",
+        "classificationVersion": "v1",
+        "timingVersion": "v1",
+        "redactionVersion": "v1",
+        "toolCategories": []
+      },
+      "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverRulesBoundary": {
+    "valid": {
+      "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "effectiveAfterSeq": 3
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverRebuildBinding": {
+    "valid": {
+      "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "fromSeq": 1,
+      "toSeq": 10
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverIdentity": {
+    "valid": {
+      "streamId": "synthetic-stream",
+      "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "rulesEventSeq": 1
+    },
+    "invalid": [null],
+    "note": "closed Observer data contract; unknown is distinct from reported zero"
+  }
+}

@@ -1,6 +1,7 @@
 import type { Event } from '@agnes/core-common/types'
 import type { ModelRecord } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
+import { UIProjectionCell } from '../src/project/ui.js'
 import { contextTokensAtCut, projectUsage } from '../src/project/usage.js'
 
 const model: ModelRecord = {
@@ -61,6 +62,47 @@ const input = (events: Event[], overrides: Partial<Parameters<typeof projectUsag
 })
 
 describe('projectUsage', () => {
+  it('retains reported zero while legacy zero is unknown at the same source cut', () => {
+    const reported = Object.fromEntries(
+      ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'].map((key) => [key, { state: 'reported' }]),
+    )
+    const a = row(1, cost('a', { input: 10, output: 2, reasoning: 0 }, { tokenObservation: reported }))
+    const b = row(2, cost('b', { input: 3, output: 1 }))
+    const first = projectUsage(input([a], { upto: 1 }))
+    expect(first.observedTokens?.cacheRead.value).toBe(0)
+    expect(first.observedTokens?.input.value).toBe(10)
+    const partial = projectUsage(input([a, b]))
+    expect(partial.observedTokens?.cacheRead.value).toBeNull()
+    expect(partial.observedTokens?.input.value).toBeNull()
+    expect(partial.totals.input).toBe(13)
+  })
+
+  it('ignores adjustments whose original row belongs to a different lane', () => {
+    const other = row(1, cost('other', { input: 4, output: 1 }, { credits: 9 }), 'background')
+    const own = row(2, cost('own', { input: 2, output: 1 }, { credits: 3 }))
+    const adjustment = row(
+      3,
+      cost('adjust', { input: 0, output: 0 }, { adjustment: { of: 1, delta: 5, reason: 'settled' } }),
+    )
+    expect(projectUsage(input([other, own, adjustment])).credits?.amount).toBe(3)
+    const ownAdjustment = row(
+      4,
+      cost(
+        'own-adjust',
+        { input: 0, output: 0 },
+        {
+          adjustment: { of: 2, delta: 2, reason: 'settled' },
+        },
+      ),
+      'settlement',
+    )
+    const events = [other, own, adjustment, ownAdjustment]
+    expect(projectUsage(input(events)).credits?.amount).toBe(5)
+    const cell = new UIProjectionCell('synthetic')
+    cell.apply(events)
+    expect(cell.usage(input(events)).credits?.amount).toBe(5)
+  })
+
   it.each([
     ['approval-guardian', { input: 1024, output: 0 }, 0.5, { input: 1034, output: 2 }],
     ['media', { input: 2048, output: 64 }, 0.75, { input: 2058, output: 66 }],
@@ -208,6 +250,13 @@ describe('projectUsage', () => {
       ),
     ]
     expect(projectUsage(input(events, { upto: 4 }))).toEqual({
+      observedTokens: {
+        input: { state: 'unknown', value: null },
+        output: { state: 'unknown', value: null },
+        cacheRead: { state: 'unknown', value: null },
+        cacheWrite: { state: 'unknown', value: null },
+        reasoning: { state: 'unknown', value: null },
+      },
       reasoningComplete: false,
       billingComplete: false,
       totals: { input: 17, output: 6, cacheRead: 3, cacheWrite: 4, reasoning: 1 },

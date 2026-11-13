@@ -180,6 +180,7 @@ describe('what building a UI cell of a long tool-heavy session copies', () => {
       const cell = new UIProjectionCell('tool-heavy', 'main')
       for (const row of rows) cell.apply([row])
       cell.sealReplay()
+      expect(cell.turnList[0]?.usage.observedTokens?.cacheRead).toEqual({ value: null, state: 'unknown' })
     })
     expect(perRow).toBeLessThan(50)
   })

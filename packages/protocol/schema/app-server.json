@@ -3845,6 +3845,21 @@
         }
       },
       "required": ["items", "growth", "counts", "truncated"]
+    },
+    "ObserverGrant": {
+      "$ref": "session-v1.json#/$defs/ObserverGrant"
+    },
+    "ObserverPrepared": {
+      "$ref": "session-v1.json#/$defs/ObserverPrepared"
+    },
+    "ObserverReceipt": {
+      "$ref": "session-v1.json#/$defs/ObserverReceipt"
+    },
+    "ObserverSettings": {
+      "$ref": "session-v1.json#/$defs/ObserverSettings"
+    },
+    "ObserverStatus": {
+      "$ref": "session-v1.json#/$defs/ObserverStatus"
     }
   },
   "x-methods": {

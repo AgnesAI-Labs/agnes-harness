@@ -2213,24 +2213,44 @@
             "side-call"
           ]
         },
-        "sourceTurn": { "type": "integer", "minimum": 1 },
-        "route": { "type": "string", "maxLength": 128 },
+        "sourceTurn": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "route": {
+          "type": "string",
+          "maxLength": 128
+        },
         "adapter": {
           "type": "object",
           "additionalProperties": false,
           "required": ["id"],
           "properties": {
-            "id": { "type": "string", "maxLength": 128 },
-            "version": { "type": "string", "maxLength": 64 }
+            "id": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "version": {
+              "type": "string",
+              "maxLength": 64
+            }
           }
         },
-        "endpointHost": { "type": "string", "maxLength": 253 },
+        "endpointHost": {
+          "type": "string",
+          "maxLength": 253
+        },
+        "creditObservation": { "$ref": "#/$defs/CreditObservation" },
         "credits": {
           "type": "number",
           "minimum": 0
         },
-        "billing": { "$ref": "#/$defs/Billing" },
-        "response": { "$ref": "#/$defs/ResponseMeta" },
+        "billing": {
+          "$ref": "#/$defs/Billing"
+        },
+        "response": {
+          "$ref": "#/$defs/ResponseMeta"
+        },
         "creditSource": {
           "enum": ["gateway", "estimated"]
         },
@@ -2333,6 +2353,14 @@
             "transport": {
               "type": "string",
               "maxLength": 32
+            },
+            "firstPublicTextMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "publicText": {
+              "enum": ["present", "absent", "unknown"]
             }
           }
         },
@@ -2359,6 +2387,19 @@
               "maxLength": 512
             }
           }
+        },
+        "tokenObservation": {
+          "$ref": "#/$defs/TokenObservation"
+        },
+        "invocationSeq": { "type": "integer", "minimum": 1 },
+        "callOrdinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "creditsPerUsd": {
+          "type": "number",
+          "minimum": 0
         }
       }
     },
@@ -2981,6 +3022,1586 @@
           ]
         }
       }
+    },
+    "TokenObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "output", "cacheRead", "cacheWrite", "reasoning"],
+      "properties": {
+        "input": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state"],
+              "properties": {
+                "state": {
+                  "enum": ["reported", "unsupported", "unknown"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "rule"],
+              "properties": {
+                "state": {
+                  "const": "derived"
+                },
+                "rule": {
+                  "enum": ["sum-v1", "input-exclusive-cache-v1"]
+                }
+              }
+            }
+          ]
+        },
+        "output": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state"],
+              "properties": {
+                "state": {
+                  "enum": ["reported", "unsupported", "unknown"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "rule"],
+              "properties": {
+                "state": {
+                  "const": "derived"
+                },
+                "rule": {
+                  "enum": ["sum-v1", "input-exclusive-cache-v1"]
+                }
+              }
+            }
+          ]
+        },
+        "cacheRead": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state"],
+              "properties": {
+                "state": {
+                  "enum": ["reported", "unsupported", "unknown"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "rule"],
+              "properties": {
+                "state": {
+                  "const": "derived"
+                },
+                "rule": {
+                  "enum": ["sum-v1", "input-exclusive-cache-v1"]
+                }
+              }
+            }
+          ]
+        },
+        "cacheWrite": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state"],
+              "properties": {
+                "state": {
+                  "enum": ["reported", "unsupported", "unknown"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "rule"],
+              "properties": {
+                "state": {
+                  "const": "derived"
+                },
+                "rule": {
+                  "enum": ["sum-v1", "input-exclusive-cache-v1"]
+                }
+              }
+            }
+          ]
+        },
+        "reasoning": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state"],
+              "properties": {
+                "state": {
+                  "enum": ["reported", "unsupported", "unknown"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "rule"],
+              "properties": {
+                "state": {
+                  "const": "derived"
+                },
+                "rule": {
+                  "enum": ["sum-v1", "input-exclusive-cache-v1"]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ObserverObservedUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tokens"],
+      "properties": {
+        "tokens": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["input", "output", "cacheRead", "cacheWrite"],
+          "properties": {
+            "input": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "output": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cacheRead": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cacheWrite": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "reasoning": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
+        },
+        "observation": {
+          "$ref": "#/$defs/TokenObservation"
+        }
+      }
+    },
+    "ObserverTokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "output", "cacheRead", "cacheWrite", "reasoning"],
+      "properties": {
+        "input": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value"],
+              "properties": {
+                "state": {
+                  "const": "reported"
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value", "rule"],
+              "properties": {
+                "state": {
+                  "const": "derived"
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "rule": {
+                  "enum": ["sum-v1", "input-exclusive-cache-v1"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value"],
+              "properties": {
+                "state": {
+                  "enum": ["unknown", "unsupported"]
+                },
+                "value": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        "output": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value"],
+              "properties": {
+                "state": {
+                  "const": "reported"
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value", "rule"],
+              "properties": {
+                "state": {
+                  "const": "derived"
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "rule": {
+                  "enum": ["sum-v1", "input-exclusive-cache-v1"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value"],
+              "properties": {
+                "state": {
+                  "enum": ["unknown", "unsupported"]
+                },
+                "value": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        "cacheRead": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value"],
+              "properties": {
+                "state": {
+                  "const": "reported"
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value", "rule"],
+              "properties": {
+                "state": {
+                  "const": "derived"
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "rule": {
+                  "enum": ["sum-v1", "input-exclusive-cache-v1"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value"],
+              "properties": {
+                "state": {
+                  "enum": ["unknown", "unsupported"]
+                },
+                "value": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        "cacheWrite": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value"],
+              "properties": {
+                "state": {
+                  "const": "reported"
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value", "rule"],
+              "properties": {
+                "state": {
+                  "const": "derived"
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "rule": {
+                  "enum": ["sum-v1", "input-exclusive-cache-v1"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value"],
+              "properties": {
+                "state": {
+                  "enum": ["unknown", "unsupported"]
+                },
+                "value": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        "reasoning": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value"],
+              "properties": {
+                "state": {
+                  "const": "reported"
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value", "rule"],
+              "properties": {
+                "state": {
+                  "const": "derived"
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "rule": {
+                  "enum": ["sum-v1", "input-exclusive-cache-v1"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "value"],
+              "properties": {
+                "state": {
+                  "enum": ["unknown", "unsupported"]
+                },
+                "value": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ObserverToolCategory": {
+      "enum": ["filesystem", "shell", "network", "browser", "delegation", "mcp", "other"]
+    },
+    "ObserverProjectionRules": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rulesVersion",
+        "schemaVersion",
+        "canonicalizationVersion",
+        "accountingVersion",
+        "classificationVersion",
+        "timingVersion",
+        "redactionVersion",
+        "toolCategories"
+      ],
+      "properties": {
+        "rulesVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canonicalizationVersion": {
+          "const": "jcs-utf8-lf-v1"
+        },
+        "accountingVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "classificationVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "timingVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "redactionVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "toolCategories": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["identity", "version", "category"],
+            "properties": {
+              "identity": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "category": {
+                "enum": ["filesystem", "shell", "network", "browser", "delegation", "mcp", "other"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "ObserverTiming": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["firstPublicTextMs", "callOrdinal", "measurement", "observation"],
+      "properties": {
+        "firstPublicTextMs": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "callOrdinal": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "measurement": {
+          "const": "provider_entry_to_first_public_text"
+        },
+        "observation": {
+          "enum": ["observed", "unknown", "no_public_text"]
+        }
+      }
+    },
+    "ObserverCost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["usdMicros", "credits", "unit", "source", "creditSource", "complete", "creditsComplete"],
+      "properties": {
+        "usdMicros": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "credits": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unit": {
+          "const": "credits"
+        },
+        "source": {
+          "enum": ["gateway", "estimated", "unknown"]
+        },
+        "creditSource": {
+          "enum": ["gateway", "estimated", "unknown"]
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "creditsComplete": {
+          "type": "boolean"
+        },
+        "creditsPerUsd": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "ObserverCallView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["effectId", "seq", "ordinal", "model", "tokens", "cost", "timing"],
+      "properties": {
+        "effectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ordinal": {
+          "anyOf": [{ "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, { "type": "null" }]
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "tokens": {
+          "$ref": "#/$defs/ObserverTokens"
+        },
+        "cost": {
+          "$ref": "#/$defs/ObserverCost"
+        },
+        "timing": {
+          "$ref": "#/$defs/ObserverTiming"
+        }
+      }
+    },
+    "ObserverUsageRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "streamId",
+        "turnId",
+        "sourceCut",
+        "revision",
+        "recordId",
+        "rulesDigest",
+        "policyVersion",
+        "startedAt",
+        "endedAt",
+        "elapsedMs",
+        "endReason",
+        "complete",
+        "tokens",
+        "cost",
+        "timing",
+        "tools",
+        "process"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "streamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "turnId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sourceCut": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "recordId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "rulesDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "policyVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "elapsedMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "endReason": {
+          "enum": [
+            "completed",
+            "parked",
+            "aborted",
+            "interrupted",
+            "error",
+            "budget",
+            "limit",
+            "blocked",
+            "max_steps",
+            "unknown"
+          ]
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "tokens": {
+          "$ref": "#/$defs/ObserverTokens"
+        },
+        "cost": {
+          "$ref": "#/$defs/ObserverCost"
+        },
+        "timing": {
+          "$ref": "#/$defs/ObserverTiming"
+        },
+        "tools": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["filesystem", "shell", "network", "browser", "delegation", "mcp", "other"],
+          "properties": {
+            "filesystem": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["calls", "errors", "durationMs"],
+              "properties": {
+                "calls": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "errors": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "durationMs": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "shell": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["calls", "errors", "durationMs"],
+              "properties": {
+                "calls": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "errors": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "durationMs": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "network": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["calls", "errors", "durationMs"],
+              "properties": {
+                "calls": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "errors": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "durationMs": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "browser": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["calls", "errors", "durationMs"],
+              "properties": {
+                "calls": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "errors": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "durationMs": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "delegation": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["calls", "errors", "durationMs"],
+              "properties": {
+                "calls": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "errors": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "durationMs": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "mcp": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["calls", "errors", "durationMs"],
+              "properties": {
+                "calls": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "errors": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "durationMs": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "other": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["calls", "errors", "durationMs"],
+              "properties": {
+                "calls": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "errors": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "durationMs": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "process": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["steps", "retries", "compactions"],
+          "properties": {
+            "steps": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "retries": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "compactions": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "ObserverGrant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "channel",
+        "destinationId",
+        "streamId",
+        "epoch",
+        "grantCut",
+        "policyRevision",
+        "rulesDigest",
+        "rulesEventSeq",
+        "continuityId"
+      ],
+      "properties": {
+        "channel": {
+          "enum": ["otlp", "usage", "trajectory"]
+        },
+        "destinationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "streamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "grantCut": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "policyRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "rulesDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "rulesEventSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "continuityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "ObserverPrepared": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "destinationId",
+            "streamId",
+            "epoch",
+            "batchId",
+            "rulesDigest",
+            "firstPreparedAt",
+            "channel",
+            "records"
+          ],
+          "properties": {
+            "version": {
+              "const": "agh-observer-ingest/1"
+            },
+            "destinationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "streamId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "batchId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "rulesDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "firstPreparedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "channel": {
+              "const": "usage"
+            },
+            "records": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["recordId", "recordDigest"],
+                "properties": {
+                  "recordId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "recordDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "destinationId",
+            "streamId",
+            "epoch",
+            "batchId",
+            "rulesDigest",
+            "firstPreparedAt",
+            "channel",
+            "fromSeq",
+            "toSeq",
+            "sourceDigest",
+            "payloadDigest",
+            "frameIndex",
+            "frameCount",
+            "frameDigest"
+          ],
+          "properties": {
+            "version": {
+              "const": "agh-observer-ingest/1"
+            },
+            "destinationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "streamId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "batchId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "rulesDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "firstPreparedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "channel": {
+              "const": "trajectory"
+            },
+            "fromSeq": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "toSeq": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "sourceDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "payloadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "frameIndex": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "frameCount": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "frameDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        }
+      ]
+    },
+    "ObserverReceipt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "destinationId",
+            "streamId",
+            "epoch",
+            "batchId",
+            "durable",
+            "channel",
+            "accepted"
+          ],
+          "properties": {
+            "version": {
+              "const": "agh-observer-ingest/1"
+            },
+            "destinationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "streamId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "batchId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "durable": {
+              "const": true
+            },
+            "channel": {
+              "const": "usage"
+            },
+            "accepted": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["recordId", "recordDigest"],
+                "properties": {
+                  "recordId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "recordDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "destinationId",
+            "streamId",
+            "epoch",
+            "batchId",
+            "durable",
+            "channel",
+            "payloadDigest",
+            "acceptedThrough"
+          ],
+          "properties": {
+            "version": {
+              "const": "agh-observer-ingest/1"
+            },
+            "destinationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "streamId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "batchId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "durable": {
+              "const": true
+            },
+            "channel": {
+              "const": "trajectory"
+            },
+            "payloadDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "acceptedThrough": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
+        }
+      ]
+    },
+    "ObserverSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policyRevision", "channels"],
+      "properties": {
+        "policyRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "channels": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["otlp", "usage", "trajectory"],
+          "properties": {
+            "otlp": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "destinationId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              }
+            },
+            "usage": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "destinationId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              }
+            },
+            "trajectory": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "destinationId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ObserverStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channel", "state", "policyRevision"],
+      "properties": {
+        "channel": {
+          "enum": ["otlp", "usage", "trajectory"]
+        },
+        "state": {
+          "enum": [
+            "disabled",
+            "active",
+            "blocked",
+            "observerSourceUnsupported",
+            "receiverUnverified",
+            "projectionRulesUnavailable",
+            "projectionConflict",
+            "continuationRequired",
+            "continuityUnavailable",
+            "replayWindowUnknown",
+            "replayWindowExpired",
+            "eventTooLarge",
+            "quotaExceeded"
+          ]
+        },
+        "policyRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "destinationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "grantCut": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "recordedThrough": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "acceptedThrough": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pendingRecords": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "ObserverRulesEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rules", "rulesDigest"],
+      "properties": {
+        "rules": {
+          "$ref": "#/$defs/ObserverProjectionRules"
+        },
+        "rulesDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "ObserverRulesBoundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rulesDigest", "effectiveAfterSeq"],
+      "properties": {
+        "rulesDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "effectiveAfterSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "ObserverRebuildBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rulesDigest", "fromSeq", "toSeq"],
+      "properties": {
+        "rulesDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "fromSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "toSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "ObserverIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["streamId", "rulesDigest", "rulesEventSeq"],
+      "properties": {
+        "streamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "rulesDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "rulesEventSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "CreditObservation": {
+      "const": "quote",
+      "description": "Legacy quoted credits only; not an observed charge and never a completed budget settlement."
     }
   }
 }

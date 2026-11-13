@@ -8319,6 +8319,21 @@ const TransportSamples = JSON.parse(readFileSync(`${pkgRoot}test/transport-sampl
   pluginStream: Record<string, Sample>
   managedService: Record<string, Sample>
 }
+const observerSamples = JSON.parse(readFileSync(`${pkgRoot}test/observer-samples.json`, 'utf8')) as Record<
+  string,
+  Sample
+>
+Object.assign(SESSION_SAMPLES, observerSamples)
+for (const name of Object.keys(observerSamples))
+  SESSION_DEFS[name] = (SessionGen as unknown as Record<string, TSchema>)[name] as TSchema
+for (const name of [
+  'ObserverGrant',
+  'ObserverPrepared',
+  'ObserverReceipt',
+  'ObserverSettings',
+  'ObserverStatus',
+])
+  AppSamples[name] = observerSamples[name] as Sample
 const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
   [
     'intelligent-ui.json',

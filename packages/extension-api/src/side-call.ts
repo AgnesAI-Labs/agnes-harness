@@ -1,4 +1,11 @@
-import type { AiErrorCode, Billing, JsonValue, RequestBody, TokenCounts } from '@agnes/protocol'
+import type {
+  AiErrorCode,
+  Billing,
+  CreditObservation,
+  JsonValue,
+  RequestBody,
+  TokenCounts,
+} from '@agnes/protocol'
 
 /**
  * Where a side call goes. It must name a route and model in the assembled catalog; a slot name is
@@ -69,6 +76,8 @@ export type PreparedSideCall = Readonly<{
 export type SideCallUsage = Readonly<{
   tokens: TokenCounts
   credits: number
+  /** A legacy quote is compatible numeric data, not an observed charge. */
+  creditObservation?: CreditObservation
   creditSource: 'gateway' | 'estimated'
   /**
    * The price the vendor reported for this call, in whole micro-dollars. Present when the adapter

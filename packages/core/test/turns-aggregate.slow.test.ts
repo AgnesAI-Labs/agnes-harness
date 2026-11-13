@@ -30,8 +30,9 @@ const referenceAggregate = (calls: readonly UITurnCall[]): UITurnUsage => {
   let reasoningComplete = original.length > 0
   for (const call of calls) {
     if (call.adjustment) {
-      credits += call.adjustment.delta
-      usdMicros += call.adjustment.usdMicrosDelta ?? 0
+      const target = original.find((candidate) => candidate.seq === call.adjustment?.of)
+      if (target?.credits !== undefined) credits += call.adjustment.delta
+      if (target?.billing) usdMicros += call.adjustment.usdMicrosDelta ?? 0
       continue
     }
     const tokens = call.tokens
@@ -72,6 +73,23 @@ const referenceAggregate = (calls: readonly UITurnCall[]): UITurnUsage => {
             usdMicros: Math.max(0, usdMicros),
             source: billingGateway && billingComplete ? ('gateway' as const) : ('estimated' as const),
             subscription,
+          },
+        }
+      : {}),
+    ...(calls.length
+      ? {
+          observedTokens: {
+            input: { value: null, state: 'unknown' as const },
+            output: { value: null, state: 'unknown' as const },
+            cacheRead: { value: null, state: 'unknown' as const },
+            cacheWrite: { value: null, state: 'unknown' as const },
+            reasoning: { value: null, state: 'unknown' as const },
+          },
+          publicTextTiming: {
+            firstPublicTextMs: null,
+            callOrdinal: null,
+            measurement: 'provider_entry_to_first_public_text' as const,
+            observation: 'unknown' as const,
           },
         }
       : {}),

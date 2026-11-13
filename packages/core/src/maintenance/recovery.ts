@@ -46,7 +46,7 @@ function intentOf(rows: readonly Event[], node: EffectNode): Intent | undefined 
 
 /**
  * The rows that settle a maintenance call the process died inside. It may have reached the provider
- * and is never sent again, so it settles as unknown, with the estimate frozen into its intent as an
+ * and is never sent again, so it settles with unknown charges and the estimated input count as an
  * interrupted cost, ahead of the settlement in the same commit; a cost row already on the ledger is
  * never written twice. Neither the billing seam nor the budget root is reached from here.
  */
@@ -66,7 +66,6 @@ function strandedRows(s: SessionImpl, node: EffectNode, rows: readonly Event[]):
             model: intent.model,
             route: intent.route,
             tokens: { input: intent.inputTokens, output: 0, cacheRead: 0, cacheWrite: 0 },
-            ...(intent.projectedCredits === null ? {} : { credits: intent.projectedCredits }),
             creditSource: 'estimated',
             interrupted: true,
           }),

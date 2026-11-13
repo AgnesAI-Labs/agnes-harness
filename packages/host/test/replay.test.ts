@@ -374,8 +374,15 @@ const WIRE_MODEL = fakeModel({
 })
 const WIRE_USAGE: WireEvent = {
   type: 'usage',
-  tokens: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0 },
+  tokens: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
   creditSource: 'estimated',
+  tokenObservation: {
+    input: { state: 'reported' },
+    output: { state: 'reported' },
+    cacheRead: { state: 'reported' },
+    cacheWrite: { state: 'reported' },
+    reasoning: { state: 'reported' },
+  },
 }
 
 /** One scripted turn as the wire would have carried it. */

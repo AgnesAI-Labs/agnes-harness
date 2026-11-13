@@ -1,6 +1,12 @@
 import type { InferenceEvent } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
-import { createProvider, estimateBilling, estimateCredits, NullContractStore } from '../src/index.js'
+import {
+  createProvider,
+  estimateBilling,
+  estimateCredits,
+  estimateObservedCost,
+  NullContractStore,
+} from '../src/index.js'
 import { FakeAdapter, fakeModel, fakeRequest } from '../testkit/index.js'
 
 const routes = [{ route: 'r', api: 'openai-completions', baseUrl: 'https://r.invalid' }]
@@ -14,15 +20,36 @@ type Script = ConstructorParameters<typeof FakeAdapter>[0]['script']
 function run(o: {
   models?: Record<string, ReturnType<typeof fakeModel>[]>
   script: Script
+  observed?: boolean
   pricing?: { creditsPerUsd: number }
   clock?: () => number
   log?: { warn: (message: string) => void }
 }): Promise<InferenceEvent[]> {
+  const script = o.script
   const adapter = new FakeAdapter({
     id: 'f',
     routes,
     models: o.models ?? free,
-    ...(o.script ? { script: o.script } : {}),
+    ...(script
+      ? {
+          script: (req) =>
+            script(req).map((event) =>
+              event.type === 'usage' && o.observed !== false
+                ? {
+                    ...event,
+                    tokens: { reasoning: 0, ...event.tokens },
+                    tokenObservation: {
+                      input: { state: 'reported' },
+                      output: { state: 'reported' },
+                      cacheRead: { state: 'reported' },
+                      cacheWrite: { state: 'reported' },
+                      reasoning: { state: 'reported' },
+                    },
+                  }
+                : event,
+            ),
+        }
+      : {}),
   })
   const provider = createProvider({
     adapters: [adapter],
@@ -96,6 +123,33 @@ describe('estimateBilling', () => {
 })
 
 describe('the provider completes the usage event', () => {
+  it.each([undefined, 123])(
+    'withholds unproven token-derived spend, including supplied estimates (%s)',
+    async (credits) => {
+      const events = await run({
+        observed: false,
+        models: priced({ input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }),
+        pricing: { creditsPerUsd: 100 },
+        script: () => [
+          {
+            type: 'usage',
+            tokens: tokens(1_000_000, 0),
+            creditSource: 'estimated',
+            ...(credits === undefined
+              ? {}
+              : { credits, billing: { usdMicros: 123, source: 'estimated', subscription: false } }),
+          },
+          { type: 'done', reason: 'stop' },
+        ],
+      })
+      expect(usageOf(events).credits).toBeUndefined()
+      expect(usageOf(events).billing).toBeUndefined()
+      expect(
+        estimateObservedCost(fakeModel({ id: 'm', route: 'r' }), { tokens: tokens(1, 0) }, 1).credits,
+      ).toBeUndefined()
+    },
+  )
+
   it('fills credits and timing from the injected clock', async () => {
     let now = 0
     const events = await run({
@@ -217,6 +271,7 @@ describe('the provider completes the usage event', () => {
 
   it('treats gateway billing of zero dollars as a free call rather than falling back to the catalogue', async () => {
     const events = await run({
+      observed: false,
       models: priced({ input: 9, output: 9, cacheRead: 0, cacheWrite: 0 }),
       pricing: { creditsPerUsd: 100 },
       script: () => [

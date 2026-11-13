@@ -174,7 +174,7 @@ function settleUnknownSubtree(s: SessionImpl, n: EffectNode, events: EventInput[
 /**
  * The rows that settle a side call the process died inside. It may already have reached the
  * provider and is never replayed, so it settles as `unknown`, and its spend is unknown too: the cost
- * row carries the estimate frozen into the call's binding row and goes ahead of the settlement in
+ * row carries the estimated input count frozen into the call's binding row and goes ahead of the settlement in
  * the same commit. Neither the billing seam nor the tree budget is reached from here. A binding row
  * that is missing, not Core's own, or whose hash does not match gives no estimate to trust, so only
  * the settlement is written and the gap is recorded. A storage failure reading the row is not that
@@ -193,7 +193,6 @@ async function interruptedSideCallRows(s: SessionImpl, node: EffectNode): Promis
     effectId: node.effectId,
     model: binding.model,
     tokens: { input: audit.inputTokens, output: 0, cacheRead: 0, cacheWrite: 0 },
-    ...(audit.projectedCredits === null ? {} : { credits: audit.projectedCredits }),
     creditSource: 'estimated',
     interrupted: true,
     route: binding.route,

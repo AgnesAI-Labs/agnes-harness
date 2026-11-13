@@ -984,12 +984,12 @@ describe('resume of an interrupted side call', () => {
 
     const [cost] = await costsOf(log)
     expect(await costsOf(log)).toHaveLength(1)
+    expect(cost?.data).not.toHaveProperty('credits')
     expect(cost?.data).toEqual({
       purpose: 'side-call',
       effectId: sideEffectId,
       model: 'side-model',
       tokens: { input: 120, output: 0, cacheRead: 0, cacheWrite: 0 },
-      credits: 0.5,
       creditSource: 'estimated',
       interrupted: true,
       route: 'side-route',
@@ -1056,11 +1056,11 @@ describe('resume of an interrupted side call', () => {
     ])
     const [cost] = await costsOf(log)
     expect(await costsOf(log)).toHaveLength(1)
+    expect(cost?.data).not.toHaveProperty('credits')
     expect(cost?.data).toMatchObject({
       purpose: 'side-call',
       effectId: sideEffectId,
       tokens: { input: 120, output: 0, cacheRead: 0, cacheWrite: 0 },
-      credits: 0.5,
       creditSource: 'estimated',
       interrupted: true,
     })

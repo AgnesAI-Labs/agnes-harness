@@ -211,6 +211,13 @@ it('projects the actual core timeline with generation and historical cuts throug
     turns: [],
     usage: {
       totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      observedTokens: {
+        input: { value: null, state: 'unknown' },
+        output: { value: null, state: 'unknown' },
+        cacheRead: { value: null, state: 'unknown' },
+        cacheWrite: { value: null, state: 'unknown' },
+        reasoning: { value: null, state: 'unknown' },
+      },
       reasoningComplete: false,
       billingComplete: false,
       context: { tokens: 0, window: 128000, autoCompact: true, source: 'estimated', compactAt: 111616 },

@@ -492,7 +492,7 @@ describe('the maintenance port', () => {
     await reread.session.close()
   })
 
-  it('a caller cancel or a deadline mid-call settles once with the estimate, and the lease is held meanwhile', async () => {
+  it('a caller cancel or deadline retains unknown charges and holds the lease until settlement', async () => {
     for (const cut of ['cancelled', 'deadline'] as const) {
       const { provider: p, planned } = provider({ plannerHang: true })
       const { session, log } = await openSession({ provider: p })
@@ -521,6 +521,7 @@ describe('the maintenance port', () => {
       expect(ofType(lane, 'cost/ledger').map((row) => data(row))).toEqual([
         expect.objectContaining({ interrupted: true, creditSource: 'estimated' }),
       ])
+      expect(data(ofType(lane, 'cost/ledger')[0])).not.toHaveProperty('credits')
       await session.close()
     }
   })

@@ -697,7 +697,12 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
         : await session.scan({ fromSeq: settledSeq - 1, toSeq: terminalSeq, limit: 3 })
     if (rows.length !== 3 || rows.some((row, offset) => row.seq !== (settledSeq as Seq) - 1 + offset))
       throw relation('side-call terminal transaction is not contiguous', effectId)
-    const terminal = checkSideCallSettlement(rows, known.binding, known.bindingHash)
+    const terminal = checkSideCallSettlement(
+      rows,
+      known.binding,
+      known.bindingHash,
+      known.audit.projectedCredits,
+    )
     return sideCallResult(terminal, { invocationId, output: known.audit.output, replayed: true })
   }
 
@@ -751,7 +756,7 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
             (data.durationMs !== undefined && !count(data.durationMs))
           )
             fail('side-call settlement does not belong to its call')
-        } else checkSideCallSettlement(events, known.binding, known.bindingHash)
+        } else checkSideCallSettlement(events, known.binding, known.bindingHash, known.audit.projectedCredits)
         const committed = await session.append(events)
         entry.settledSeq = committed.seqs[1]
         entry.terminalSeq = committed.seqs[2]

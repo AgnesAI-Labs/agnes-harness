@@ -69,6 +69,8 @@ it('runs the fresh local-dev demo through registry and provider without credenti
           providerCallMs: expect.any(Number),
           prepareMs: expect.any(Number),
           firstOutputMs: expect.any(Number),
+          firstPublicTextMs: expect.any(Number),
+          publicText: 'present',
           outputMs: expect.any(Number),
           finalizeMs: expect.any(Number),
         },
@@ -76,10 +78,11 @@ it('runs the fresh local-dev demo through registry and provider without credenti
       const terminal = events.at(-1)
       if (terminal?.type !== 'done' || terminal.timing?.providerCallMs === undefined)
         throw new Error('missing terminal call timing')
-      for (const elapsed of Object.values(terminal.timing)) {
+      for (const [field, elapsed] of Object.entries(terminal.timing)) {
+        if (field === 'publicText') continue
         expect(Number.isFinite(elapsed)).toBe(true)
         expect(elapsed).toBeGreaterThanOrEqual(0)
-        expect(elapsed).toBeLessThanOrEqual(terminal.timing.providerCallMs)
+        if (field !== 'firstPublicTextMs') expect(elapsed).toBeLessThanOrEqual(terminal.timing.providerCallMs)
       }
     }
     const collector = await memoryCollector()

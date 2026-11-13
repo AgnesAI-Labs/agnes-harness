@@ -1,4 +1,11 @@
-import type { Billing, ModelRecord, TokenCounts } from '@agnes/protocol'
+import {
+  type Billing,
+  type ModelRecord,
+  type ObserverObservedUsage,
+  observeTokenUsage,
+  TOKEN_BUCKETS,
+  type TokenCounts,
+} from '@agnes/protocol'
 
 /**
  * What a turn cost, from the catalogue the route declared.
@@ -41,4 +48,19 @@ export function estimateBilling(model: ModelRecord, t: TokenCounts): Billing | u
   const usdMicros = Math.round(tokens.reduce((sum, value, index) => sum + value * (rates[index] ?? 0), 0))
   if (!Number.isSafeInteger(usdMicros) || usdMicros < 0) return undefined
   return { usdMicros, source: 'estimated', subscription: false }
+}
+
+/** Estimate only fully observed usage, independently of authoritative gateway billing. */
+export function estimateObservedCost(
+  model: ModelRecord,
+  usage: ObserverObservedUsage,
+  creditsPerUsd: number,
+): { credits?: number; billing?: Billing } {
+  const observed = observeTokenUsage(usage)
+  if (TOKEN_BUCKETS.some((key) => observed[key].value === null)) return {}
+  if (!Number.isFinite(creditsPerUsd) || creditsPerUsd < 0) return {}
+  const billing = estimateBilling(model, usage.tokens)
+  if (!billing) return {}
+  const credits = estimateCredits(model, usage.tokens, creditsPerUsd)
+  return Number.isFinite(credits) ? { credits, billing } : {}
 }

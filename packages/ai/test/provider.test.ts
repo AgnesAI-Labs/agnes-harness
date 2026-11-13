@@ -73,6 +73,47 @@ const run = () => ({ signal: new AbortController().signal, toolNames: [] })
 
 describe('createProvider', () => {
   it.each([false, true])(
+    'observes public text after reasoning and tools despite wall-clock rollback (text: %s)',
+    async (hasText) => {
+      let now = 0
+      const adapter = new FakeAdapter({
+        id: 'fake',
+        routes: [gwRoute],
+        models: { gw: [fakeModel({ id: 'flash', route: 'gw' })] },
+        script: () => [
+          { type: 'thinking_delta', delta: 'private' },
+          { type: 'media', kind: 'image', data: 'synthetic', mimeType: 'image/png' },
+          { type: 'toolcall_end', call: { toolUseId: 'c', name: 'read', args: {}, ordinal: 0 } },
+          { type: 'text_delta', delta: '' },
+          ...(hasText ? [{ type: 'text_delta' as const, delta: 'public' }] : []),
+          {
+            type: 'usage',
+            tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+            creditSource: 'estimated',
+          },
+          { type: 'done', reason: 'stop' },
+        ],
+      })
+      const provider = createProvider({
+        adapters: [adapter],
+        routes: table,
+        contract: new NullContractStore(),
+        secrets: () => 'synthetic',
+        clock: () => 1_000_000 - now++,
+        monotonicClock: () => now++,
+      })
+      const events = await collect(provider.infer(body(), run()))
+      const done = events.find((event) => event.type === 'done')
+      expect(done?.timing?.publicText).toBe(hasText ? 'present' : 'absent')
+      if (hasText) {
+        const firstOutputMs = done?.timing?.firstOutputMs
+        if (firstOutputMs === undefined) throw new Error('expected output observation')
+        expect(done?.timing?.firstPublicTextMs).toBeGreaterThan(firstOutputMs)
+      } else expect(done?.timing?.firstPublicTextMs).toBeUndefined()
+    },
+  )
+
+  it.each([false, true])(
     'measures capture, dispatch, visible output and cleanup (capture failure: %s)',
     async (failCapture) => {
       let now = 0

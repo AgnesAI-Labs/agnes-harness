@@ -30,7 +30,7 @@ type ModelExecutionInput = {
   purpose?: 'inference' | 'side-call'
   /**
    * The input tokens and credits to record when the call reports no usage. A call that may have
-   * reached the provider records them as an interrupted estimate; a call cancelled before its first
+   * reached the provider retains estimated input tokens but leaves charges unknown; a call cancelled before its first
    * read, or refused before any sent stamp, records zero tokens and zero credits.
    */
   unobserved?: { inputTokens: number; credits?: number }
@@ -381,8 +381,8 @@ export class ModelExecution {
       interrupted = true
     }
     const response = usage?.response ?? error?.response
-    // The caller's estimate stands in for missing usage only when the request may have been sent. A
-    // request that certainly was not cost nothing, and streamed no text to estimate output from.
+    // Estimated token counts remain useful locally, but a quote cannot settle unknown spend.
+    // Only a request proven not sent has a known zero charge.
     const estimate =
       usage || !input.unobserved
         ? undefined
@@ -392,6 +392,7 @@ export class ModelExecution {
     const spend: CostLedger = {
       purpose: input.purpose ?? 'inference',
       effectId: input.effect.effectId,
+      invocationSeq: input.intentSeq,
       model: input.wire.model,
       tokens: usage?.tokens ?? {
         input: estimate?.inputTokens ?? 0,
@@ -401,9 +402,11 @@ export class ModelExecution {
       },
       ...(usage?.credits !== undefined
         ? { credits: usage.credits }
-        : estimate?.credits !== undefined
+        : !this.dispatched && estimate?.credits !== undefined
           ? { credits: estimate.credits }
           : {}),
+      ...(usage?.tokenObservation ? { tokenObservation: usage.tokenObservation } : {}),
+      ...(usage?.creditsPerUsd !== undefined ? { creditsPerUsd: usage.creditsPerUsd } : {}),
       creditSource: usage?.creditSource ?? 'estimated',
       ...(usage?.billing ? { billing: usage.billing } : {}),
       ...(usage?.timing || timing ? { timing: { ...usage?.timing, ...timing } } : {}),
@@ -512,6 +515,6 @@ export class ModelExecution {
         this.deferredTreeSpend ??
         this.input.settleTreeBudget ??
         ((credits, seq) => settleTreeSpend(this.s, credits, seq))
-      )(cost.credits, costSeq)
+      )(cost.creditObservation === 'quote' ? undefined : cost.credits, costSeq)
   }
 }

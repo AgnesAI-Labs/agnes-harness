@@ -80,3 +80,36 @@ Existing `ttftMs` and `durationMs` retain their sampling points after initial ca
 The usage panel labels background title calls separately from numbered reply calls, including in the collapsed summary. Their real tokens, credits and charges remain part of totals; a title call is not a second reply inference round.
 
 The local runtime writes bounded lifecycle facts to `data/audit/runtime.jsonl` (2 MiB plus one rotated file). Worker stderr is represented by a bounded byte count, never raw text. Local-owner clients may request `_agnes/v1/diagnostics.collect` with `{"runtimeLog": true}` to include it; requests without that option retain the original daemon/host log pair. The Web log bundle requests the optional log and falls back for older servers.
+
+## Observed usage and public text latency
+
+Token buckets now carry optional observation metadata: `reported`, `derived` with its versioned rule,
+`unsupported`, or `unknown`. Legacy numeric totals stay available for compatibility. A zero without
+presence metadata is unknown, while an explicitly reported zero is measured zero. The canonical
+projection uses integer-or-null buckets; one unknown contributing call makes that bucket unknown.
+Known partial totals remain local explanations. Credits and USD micro-dollar billing are separate units;
+credits are converted only with an explicit credits-per-USD factor. Unknown tokens or prices cannot
+produce an estimated charge or release a budget reservation as free usage. Real gateway billing,
+including a zero charge, remains authoritative even when tokens are unknown.
+
+The bundled Pi wire library normalizes absent usage fields to numeric zero before AGH receives them.
+It does not preserve per-bucket presence, so these numbers currently retain unknown observations and
+cannot support token-derived charge estimates. Custom adapters may publish explicit observations when
+their wire contract proves them. Old ledger rows are never upgraded by guessing from their zeros.
+
+`firstPublicTextMs` measures provider invocation entry to the first nonempty public assistant text on
+one backend monotonic clock. Reasoning, tool calls and media do not count as public text. It excludes
+browser rendering and network latency to the browser. `firstOutputMs` keeps its broader output meaning.
+The logical-turn summary selects the earliest invocation that produced public text, with its call
+ordinal. Unknown presence in an earlier invocation or missing timing in the selected invocation leaves
+the scalar unknown; a later measured call cannot replace it. Tool-only turns report `no_public_text`.
+Approval resumes retain the original logical turn. No text is retained to calculate this measurement.
+
+The shared pure accounting projection deduplicates effects, applies adjustments only to their original
+rows, and keeps background and child own-spend separate from an exported turn's own spend. A local
+session view may explicitly include additional lanes in its totals and show their breakdown. Immutable
+rules and their digest bind each canonical revision; rebuilding requires the original rules, committed
+billing facts and supported deterministic implementations. These data contracts do not enable external
+Observer delivery. External receiver verification remains a separate prerequisite.
+
+The v1 side-call API still requires numeric credits. When no charge was observed, its frozen legacy quote carries `creditObservation: 'quote'`, including a legacy zero for an unpriced quote. This is compatibility data: canonical charge completeness stays false and the budget retains unknown spend. The terminal and cost row must agree with the committed original quote.
