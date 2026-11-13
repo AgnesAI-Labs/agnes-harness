@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, fsyncSync, lstatSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
-import { createPrivateFileSync, renameWriteThrough } from '@agnes/system-node'
+import { createPrivateFileSync, renameWriteThrough, syncDirectory } from '@agnes/system-node'
 import {
   isMissing,
   readUsageFile,
@@ -18,6 +18,14 @@ type Page = { version: 1; leaf: boolean; rows: Row[] }
 type StoredPage = Page & { generation: string; id: number; digest: string }
 type PageRef = { id: number; digest: string }
 type Step = { page: PageRef; child: number }
+type Cleanup = {
+  ids: readonly number[]
+  position: number
+  temporary: boolean
+  durable: boolean
+  changed: boolean
+  bytes: number | undefined
+}
 const maximum = 1024 * 1024
 const owned = /^metadata-v1-(?:root|[0-9]{10}\.page)(?:\.tmp)?$/
 
@@ -32,6 +40,7 @@ export class UsageMetadataIndex {
   private generation = randomUUID()
   private yieldedAt = performance.now()
   private transaction: { root: PageRef | undefined; created: number[]; retired: number[] } | undefined
+  private cleanup: Cleanup | undefined
   constructor(
     private directory: string,
     private reserve: (bytes: number, control: boolean) => void,
@@ -39,11 +48,11 @@ export class UsageMetadataIndex {
     private signal: AbortSignal,
   ) {}
 
-  private async cooperate(): Promise<void> {
-    this.signal.throwIfAborted()
+  private async cooperate(cancel = true): Promise<void> {
+    if (cancel) this.signal.throwIfAborted()
     if (performance.now() - this.yieldedAt >= 5) {
       await new Promise<void>((resolve) => setImmediate(resolve))
-      this.signal.throwIfAborted()
+      if (cancel) this.signal.throwIfAborted()
       this.yieldedAt = performance.now()
     }
   }
@@ -61,40 +70,60 @@ export class UsageMetadataIndex {
       this.release(bytes)
     }
     this.root = undefined
+    this.transaction = this.cleanup = undefined
     this.sequence = 0
     this.generation = randomUUID()
   }
 
   begin(): void {
     if (this.transaction) throw usageFailure('usageIndexTransactionBusy')
+    if (this.cleanup) throw usageFailure('usageIndexCleanupPending')
     this.transaction = { root: this.root, created: [], retired: [] }
   }
   async rollback(): Promise<void> {
     const transaction = this.transaction
-    if (!transaction) return
-    this.root = transaction.root
-    this.transaction = undefined
-    for (const id of transaction.created) {
-      for (const path of [this.path(id), `${this.path(id)}.tmp`]) {
-        try {
-          readUsageLocation({ file: path, offset: 0, length: 0 })
-          const size = lstatSync(path).size
-          await removeUsageFile(path)
-          this.release(size)
-        } catch (error) {
-          if (!isMissing(error)) throw error
-        }
+    if (transaction) {
+      // Restore trusted state before any cleanup can fail, without forgetting its candidates.
+      this.root = transaction.root
+      this.transaction = undefined
+      this.cleanup = {
+        ids: transaction.created,
+        position: 0,
+        temporary: true,
+        durable: true,
+        changed: false,
+        bytes: undefined,
       }
     }
-    const temporary = join(this.directory, 'metadata-v1-root.tmp')
-    try {
-      readUsageLocation({ file: temporary, offset: 0, length: 0 })
-      const size = lstatSync(temporary).size
-      await removeUsageFile(temporary)
-      this.release(size)
-    } catch (error) {
-      if (!isMissing(error)) throw error
+    await this.drainCleanup()
+  }
+  /** Bounded cleanup survives unlink/barrier errors and drains owned writes even after cancellation. */
+  async drainCleanup(): Promise<void> {
+    const cleanup = this.cleanup
+    if (!cleanup) return
+    const width = cleanup.temporary ? 2 : 1
+    const pages = cleanup.ids.length * width
+    while (cleanup.position < pages + (cleanup.temporary ? 1 : 0)) {
+      await this.cooperate(false)
+      const id = cleanup.ids[Math.floor(cleanup.position / width)]
+      const path =
+        cleanup.position >= pages
+          ? join(this.directory, 'metadata-v1-root.tmp')
+          : `${this.path(id as number)}${cleanup.temporary && cleanup.position % width ? '.tmp' : ''}`
+      try {
+        readUsageLocation({ file: path, offset: 0, length: 0 })
+        cleanup.bytes ??= lstatSync(path).size
+        cleanup.changed = true
+        await removeUsageFiles([path], false)
+      } catch (error) {
+        if (!isMissing(error)) throw error
+      }
+      this.release(cleanup.bytes ?? 0)
+      cleanup.bytes = undefined
+      cleanup.position++
     }
+    if (cleanup.durable && cleanup.changed) await syncDirectory(this.directory)
+    this.cleanup = undefined
   }
   /** Reserve and sync publication bytes before the caller expands an authoritative journal. */
   async seal(control: boolean, publish = true): Promise<void> {
@@ -118,13 +147,16 @@ export class UsageMetadataIndex {
       this.release(size)
     }
     this.transaction = undefined
-    const paths = transaction.retired.map((id) => this.path(id))
-    const retiredBytes = paths.reduce((total, path) => {
-      readUsageLocation({ file: path, offset: 0, length: 0 })
-      return total + lstatSync(path).size
-    }, 0)
-    await removeUsageFiles(paths, publish)
-    this.release(retiredBytes)
+    // A published root stays published if retirement cleanup fails.
+    this.cleanup = {
+      ids: transaction.retired,
+      position: 0,
+      temporary: false,
+      durable: publish,
+      changed: false,
+      bytes: undefined,
+    }
+    await this.drainCleanup()
   }
 
   private path(id: number): string {

@@ -115,8 +115,10 @@ class FileUsageStore implements UsageStore {
   private held = 0
   private consumingHold = false
   private recovering = true
+  private accountingUnknown = false
   private closing = false
   private closed = false
+  private closeWork: Promise<void> | undefined
   private failed = false
   private queued = Promise.resolve()
   private used = 0
@@ -140,7 +142,7 @@ class FileUsageStore implements UsageStore {
       options.directory,
       this.reserve,
       (bytes) => {
-        this.used -= bytes
+        if (!this.accountingUnknown) this.used -= bytes
       },
       signal,
     )
@@ -214,6 +216,13 @@ class FileUsageStore implements UsageStore {
         })
     }
   }
+  private async reconcileMetadata(): Promise<void> {
+    if (this.accountingUnknown) {
+      await this.metadata.drainCleanup()
+      this.used = await this.measureBytes()
+      this.accountingUnknown = false
+    }
+  }
   /** Staging/index/root bytes are reserved before the authoritative append, which consumes this hold. */
   private async indexed<T>(
     control: boolean,
@@ -221,6 +230,7 @@ class FileUsageStore implements UsageStore {
     stage: () => Promise<T>,
     append?: () => Promise<void>,
   ): Promise<T> {
+    await this.reconcileMetadata()
     const observedAt = this.lastObservedAt
     let appended = false
     this.reserve(appendBytes, control)
@@ -244,14 +254,29 @@ class FileUsageStore implements UsageStore {
       this.held = 0
       return result
     } catch (error) {
-      await this.metadata.rollback()
+      // Authority/clock/hold safety never depends on fallible cleanup or measurement.
       if (!appended) this.lastObservedAt = observedAt
       if (appended) {
         if (!control) this.failed = true
         this.deliveryFailure = usageFailure('replayWindowUnknown')
       }
+      this.consumingHold = false
+      this.used -= this.held
       this.held = 0
-      this.used = await this.measureBytes()
+      this.accountingUnknown = true
+      const failures = [error]
+      try {
+        await this.metadata.rollback()
+      } catch (cleanupError) {
+        failures.push(cleanupError)
+      }
+      try {
+        this.used = await this.measureBytes()
+      } catch (measurementError) {
+        if (!failures.includes(measurementError)) failures.push(measurementError)
+      }
+      if (failures.length > 1)
+        throw new AggregateError(failures, 'usageIndexRecoveryFailed', { cause: error })
       throw error
     }
   }
@@ -491,6 +516,7 @@ class FileUsageStore implements UsageStore {
       this.signal.throwIfAborted()
       const identity = this.metadata.get<string>(`i|${normalized.recordId}`)
       if (identity && identity !== usageDigest(bytes)) throw usageFailure('projectionConflict')
+      await this.reconcileMetadata()
       try {
         return await this.indexed(
           false,
@@ -602,14 +628,20 @@ class FileUsageStore implements UsageStore {
       this.lastObservedAt = Math.max(this.lastObservedAt, Date.parse(at))
     })
   }
-  close = async (): Promise<void> => {
+  close = (): Promise<void> => {
+    if (this.closeWork) return this.closeWork
     this.closing = true
     this.lifetime.abort()
-    await this.queued
-    if (!this.closed) {
-      this.closed = true
-      this.unlock()
-    }
+    this.closeWork = (async () => {
+      await this.queued
+      try {
+        await this.metadata.drainCleanup()
+      } finally {
+        this.closed = true
+        this.unlock()
+      }
+    })()
+    return this.closeWork
   }
 }
 

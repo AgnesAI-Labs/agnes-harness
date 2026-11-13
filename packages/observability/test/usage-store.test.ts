@@ -9,14 +9,43 @@ import { cleanupUsageFixtures, fixture, grant, hash, record } from './usage-stor
 const recoverySyncFault = vi.hoisted(() => ({ file: undefined as string | undefined }))
 const publicationFault = vi.hoisted(() => ({ enabled: false }))
 const listingFault = vi.hoisted(() => ({ directory: undefined as string | undefined }))
+const cleanupFault = vi.hoisted(() => ({
+  kind: undefined as 'unlink' | 'barrier' | undefined,
+  directory: '',
+  armed: false,
+  remaining: 0,
+  measurementArmed: false,
+  measurementRemaining: 0,
+}))
+const cleanupHold = vi.hoisted(() => ({
+  directory: '',
+  entered: undefined as (() => void) | undefined,
+  promise: undefined as Promise<void> | undefined,
+}))
 vi.mock('@agnes/system-node', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@agnes/system-node')>()
   return {
     ...actual,
     renameWriteThrough: async (...args: Parameters<typeof actual.renameWriteThrough>) => {
-      if (publicationFault.enabled && args[0].endsWith('metadata-v1-root.tmp'))
+      if (publicationFault.enabled && args[0].endsWith('metadata-v1-root.tmp')) {
+        cleanupFault.armed = cleanupFault.remaining > 0
         throw new Error('indexPublicationUnavailable')
+      }
       await actual.renameWriteThrough(...args)
+    },
+    syncDirectory: async (...args: Parameters<typeof actual.syncDirectory>) => {
+      if (cleanupHold.promise && args[0] === cleanupHold.directory) {
+        const held = cleanupHold.promise
+        cleanupHold.promise = undefined
+        cleanupHold.entered?.()
+        await held
+      }
+      if (cleanupFault.armed && cleanupFault.kind === 'barrier' && args[0] === cleanupFault.directory) {
+        if (--cleanupFault.remaining === 0) cleanupFault.armed = false
+        cleanupFault.measurementArmed = true
+        throw Object.assign(new Error('cleanupBarrierUnavailable'), { code: 'EIO' })
+      }
+      await actual.syncDirectory(...args)
     },
   }
 })
@@ -24,6 +53,29 @@ vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   return {
     ...actual,
+    opendirSync: (...args: Parameters<typeof actual.opendirSync>) => {
+      if (
+        cleanupFault.measurementArmed &&
+        cleanupFault.measurementRemaining &&
+        args[0] === cleanupFault.directory
+      ) {
+        cleanupFault.measurementRemaining--
+        throw Object.assign(new Error('accountingMeasurementUnavailable'), { code: 'EIO' })
+      }
+      return actual.opendirSync(...args)
+    },
+    unlinkSync: (...args: Parameters<typeof actual.unlinkSync>) => {
+      if (
+        cleanupFault.armed &&
+        cleanupFault.kind === 'unlink' &&
+        /metadata-v1-\d{10}\.page$/.test(String(args[0]))
+      ) {
+        if (--cleanupFault.remaining === 0) cleanupFault.armed = false
+        cleanupFault.measurementArmed = true
+        throw Object.assign(new Error('cleanupUnlinkUnavailable'), { code: 'EIO' })
+      }
+      return actual.unlinkSync(...args)
+    },
     readdirSync: (...args: Parameters<typeof actual.readdirSync>) => {
       if (args[0] === listingFault.directory) throw new Error('unboundedDirectoryListing')
       return actual.readdirSync(...args)
@@ -32,8 +84,10 @@ vi.mock('node:fs', async (importOriginal) => {
       if (recoverySyncFault.file && actual.existsSync(recoverySyncFault.file)) {
         const target = actual.statSync(recoverySyncFault.file),
           opened = actual.fstatSync(fd)
-        if (target.dev === opened.dev && target.ino === opened.ino)
+        if (target.dev === opened.dev && target.ino === opened.ino) {
+          cleanupFault.armed = cleanupFault.remaining > 0
           throw Object.assign(new Error('recoverySyncUnavailable'), { code: 'EIO' })
+        }
       }
       actual.fsyncSync(fd)
     },
@@ -43,6 +97,12 @@ afterEach(async () => {
   recoverySyncFault.file = undefined
   publicationFault.enabled = false
   listingFault.directory = undefined
+  cleanupFault.kind = undefined
+  cleanupFault.armed = false
+  cleanupFault.remaining = 0
+  cleanupFault.measurementArmed = false
+  cleanupFault.measurementRemaining = 0
+  cleanupHold.promise = undefined
   await cleanupUsageFixtures()
 })
 
@@ -512,56 +572,105 @@ it('retains exact bytes and source evidence when filesystem writes are refused',
   expect(await readFile(unsafe, 'utf8')).toBe('{}\n')
 })
 
-it('drains failed private index publication without appending canonical bytes or granting preparation', async () => {
-  const f = await fixture(),
-    store = await f.open(),
-    pair = await store.put(record())
-  const canonical = join(
-    f.options.directory,
-    (await readdir(f.options.directory)).find((name) => name.startsWith('records-')) ?? '',
-  )
-  const image = await readFile(canonical)
-  f.advance(2)
-  recoverySyncFault.file = join(f.options.directory, 'metadata-v1-root.tmp')
-  await expect(store.prepare(grant, [pair])).rejects.toThrow('recoverySyncUnavailable')
-  recoverySyncFault.file = undefined
-  expect(await store.read(pair.recordId)).toEqual(observerRecordBytes(record()))
-  await expect(store.accept(grant, [pair])).rejects.toThrow('usageNotPrepared')
-  f.advance(-2)
-  expect(await store.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
-  recoverySyncFault.file = join(f.options.directory, 'metadata-v1-root.tmp')
-  await expect(store.put(record(3))).rejects.toThrow('recoverySyncUnavailable')
-  recoverySyncFault.file = undefined
-  expect(await readFile(canonical)).toEqual(image)
-  await expect(store.read(record(3).recordId)).rejects.toThrow('usageRecordMissing')
-  await store.close()
-  expect((await readdir(f.options.directory)).filter((name) => name.endsWith('.tmp'))).toEqual([])
-  f.advance(2)
-  const recovered = await f.open()
-  expect(await recovered.pending(grant, 64)).toEqual([pair])
-  expect(await recovered.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
-})
+it.each(['none', 'unlink', 'barrier'] as const)(
+  'drains failed private index publication with %s cleanup failure without appending canonical bytes or granting preparation',
+  async (cleanup) => {
+    const f = await fixture(),
+      store = await f.open(),
+      pair = await store.put(record())
+    const canonical = join(
+      f.options.directory,
+      (await readdir(f.options.directory)).find((name) => name.startsWith('records-')) ?? '',
+    )
+    const image = await readFile(canonical)
+    cleanupFault.kind = cleanup === 'none' ? undefined : cleanup
+    cleanupFault.directory = f.options.directory
+    cleanupFault.remaining = 2
+    cleanupFault.measurementRemaining = cleanup === 'none' ? 0 : 1
+    f.advance(2)
+    recoverySyncFault.file = join(f.options.directory, 'metadata-v1-root.tmp')
+    const failure = await store.prepare(grant, [pair]).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(Error)
+    recoverySyncFault.file = undefined
+    expect(await store.read(pair.recordId)).toEqual(observerRecordBytes(record()))
+    await expect(store.accept(grant, [pair])).rejects.toThrow('usageNotPrepared')
+    f.advance(-2)
+    if (cleanup !== 'none') await expect(store.prepare(grant, [pair])).rejects.toThrow('cleanup')
+    expect(await store.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+    if (cleanup !== 'none') {
+      expect(failure).toBeInstanceOf(AggregateError)
+      expect((failure as AggregateError).errors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ message: 'recoverySyncUnavailable' }),
+          expect.objectContaining({
+            message: cleanup === 'unlink' ? 'cleanupUnlinkUnavailable' : 'cleanupBarrierUnavailable',
+          }),
+          expect.objectContaining({ message: 'accountingMeasurementUnavailable' }),
+        ]),
+      )
+    } else expect(failure).toMatchObject({ message: 'recoverySyncUnavailable' })
+    recoverySyncFault.file = join(f.options.directory, 'metadata-v1-root.tmp')
+    await expect(store.put(record(3))).rejects.toThrow('recoverySyncUnavailable')
+    recoverySyncFault.file = undefined
+    expect(await readFile(canonical)).toEqual(image)
+    await expect(store.read(record(3).recordId)).rejects.toThrow('usageRecordMissing')
+    await store.close()
+    expect((await readdir(f.options.directory)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+    f.advance(2)
+    const recovered = await f.open()
+    expect(await recovered.pending(grant, 64)).toEqual([pair])
+    expect(await recovered.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
+  },
+)
 
-it.each(['preparation', 'acceptance'] as const)(
-  'quarantines a failed derived publication after %s sync and recovers the original retry time',
-  async (boundary) => {
+it.each(
+  ['preparation', 'acceptance'].flatMap((boundary) =>
+    ['none', 'unlink', 'barrier'].map((cleanup) => ({ boundary, cleanup })),
+  ),
+)(
+  'quarantines a failed derived publication after $boundary sync with $cleanup cleanup failure and recovers the original retry time',
+  async ({ boundary, cleanup }) => {
     const f = await fixture(),
       store = await f.open(),
       pair = await store.put(record())
     if (boundary === 'acceptance') await store.prepare(grant, [pair])
+    cleanupFault.kind = cleanup === 'none' ? undefined : (cleanup as 'unlink' | 'barrier')
+    cleanupFault.directory = f.options.directory
+    cleanupFault.remaining = 2
+    cleanupFault.measurementRemaining = cleanup === 'none' ? 0 : 1
     publicationFault.enabled = true
-    await expect(
-      boundary === 'preparation' ? store.prepare(grant, [pair]) : store.accept(grant, [pair]),
-    ).rejects.toThrow('indexPublicationUnavailable')
+    const failure = await (boundary === 'preparation'
+      ? store.prepare(grant, [pair])
+      : store.accept(grant, [pair])
+    ).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(Error)
     publicationFault.enabled = false
     expect(await store.read(pair.recordId)).toEqual(observerRecordBytes(record()))
-    await expect(store.prepare(grant, [pair])).rejects.toThrow('replayWindowUnknown')
-    await expect(store.accept(grant, [pair])).rejects.toThrow('replayWindowUnknown')
-    await expect(store.pending(grant, 64)).rejects.toThrow('replayWindowUnknown')
+    f.advance(2)
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(store.prepare(grant, [pair])).rejects.toThrow('replayWindowUnknown')
+      await expect(store.accept(grant, [pair])).rejects.toThrow('replayWindowUnknown')
+      await expect(store.pending(grant, 64)).rejects.toThrow('replayWindowUnknown')
+    }
+    if (cleanup !== 'none') {
+      expect(failure).toBeInstanceOf(AggregateError)
+      expect((failure as AggregateError).errors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ message: 'indexPublicationUnavailable' }),
+          expect.objectContaining({
+            message: cleanup === 'unlink' ? 'cleanupUnlinkUnavailable' : 'cleanupBarrierUnavailable',
+          }),
+          expect.objectContaining({ message: 'accountingMeasurementUnavailable' }),
+        ]),
+      )
+      await expect(store.put(record(3))).rejects.toThrow('cleanup')
+      await expect(store.read(record(3).recordId)).rejects.toThrow('usageRecordMissing')
+      expect(await store.read(pair.recordId)).toEqual(observerRecordBytes(record()))
+    } else expect(failure).toMatchObject({ message: 'indexPublicationUnavailable' })
     const local = await store.put(record(3))
     expect(await store.read(local.recordId)).toEqual(observerRecordBytes(record(3)))
     await store.close()
-    f.advance(2)
+    expect((await readdir(f.options.directory)).filter((name) => name.endsWith('.tmp'))).toEqual([])
     const recovered = await f.open()
     expect(await recovered.pending(grant, 64)).toEqual(boundary === 'acceptance' ? [local] : [pair, local])
     expect(await recovered.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
@@ -626,4 +735,42 @@ it('cancels cooperating owner work before close releases its writer and publishe
   await refusedWrite
   const afterDrain = await f.open()
   expect(await afterDrain.pending(grant, 64)).toEqual([])
+  await afterDrain.close()
+
+  const cleanupFixture = await fixture(),
+    cleaning = await cleanupFixture.open()
+  const pair = await cleaning.put(record())
+  cleanupFault.kind = 'unlink'
+  cleanupFault.directory = cleanupFixture.options.directory
+  cleanupFault.remaining = 1
+  publicationFault.enabled = true
+  await expect(cleaning.prepare(grant, [pair])).rejects.toThrow('usageIndexRecoveryFailed')
+  publicationFault.enabled = false
+  let releaseCleanup!: () => void, enteredCleanup!: () => void
+  cleanupHold.directory = cleanupFixture.options.directory
+  cleanupHold.promise = new Promise<void>((resolve) => {
+    releaseCleanup = resolve
+  })
+  const cleanupStarted = new Promise<void>((resolve) => {
+    enteredCleanup = resolve
+  })
+  cleanupHold.entered = enteredCleanup
+  const cleanupClosing = cleaning.close()
+  let secondFinished = false
+  const secondClose = cleaning.close().then(() => {
+    secondFinished = true
+  })
+  await cleanupStarted
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(secondFinished).toBe(false)
+    await expect(cleanupFixture.open()).rejects.toThrow('usageWriterBusy')
+  } finally {
+    releaseCleanup()
+    await Promise.all([cleanupClosing, secondClose])
+  }
+  const cleanupRecovered = await cleanupFixture.open()
+  expect(await cleanupRecovered.prepare(grant, [pair])).toEqual({
+    firstPreparedAt: '2026-11-01T00:00:00.000Z',
+  })
 })
