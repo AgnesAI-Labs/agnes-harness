@@ -1,12 +1,23 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Kernel } from '@agnes/core'
-import type { ObserverWriterPort } from '@agnes/observability/contract'
+import type { ObserverCanonicalCallCut, ObserverCanonicalCallContext } from '@agnes/core-ledger/project/observer-projection'
+import type { ObserverWriterPort, ObservabilityObservationContext } from '@agnes/observability/contract'
 import {
   createObserverAuthority,
   type ObserverAuthorityDeps,
   observerDenied,
   observerInput,
 } from './observer-authority.js'
+
+/** Trusted immutable evidence plus separately live owner authority; never accepted from client JSON. */
+export type ObserverCanonicalExportPage = Readonly<{
+  cut: ObserverCanonicalCallCut
+  projectionGeneration: string
+  sourceProof: Readonly<{ throughSeq: number; integrityDigest: string }>
+  destinationId: string
+  page: Readonly<{ entries: readonly ObserverCanonicalCallContext[]; cursor?: string }>
+  context: ObservabilityObservationContext
+}>
 
 export type ObserverAssemblyOptions = Omit<ObserverAuthorityDeps, 'session' | 'authorize'> & {
   /** Current owner policy; the credential comes only from the supervisor command context. */
@@ -19,6 +30,12 @@ export type ObserverAssemblyOptions = Omit<ObserverAuthorityDeps, 'session' | 'a
   privateRoot: string
   workspace?(id: string, signal: AbortSignal): Promise<string>
   notify?(id: string): void
+  /** Reads only already-verified indexed snapshots; never takes a source lease during export. */
+  canonicalExport?(
+    id: string,
+    input: { sourceCut: number; cursor?: string; limit: number },
+    signal: AbortSignal,
+  ): Promise<ObserverCanonicalExportPage | undefined>
   /** Current server-owned grant and logical-turn eligibility; missing means no exporter delivery. */
   authorizeExport?(id: string, seqs: readonly number[], signal: AbortSignal): Promise<void>
 }
