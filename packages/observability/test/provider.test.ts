@@ -91,6 +91,7 @@ it.each([false, true])(
       event('turn/end', { reason: 'aborted' })
       event('x/feedback/item', { note: 'LOCAL_FEEDBACK_ONLY', actor: 'LOCAL_FEEDBACK_ACTOR' })
       event('x/feedback/growth', { candidateId: 'LOCAL_FEEDBACK_CANDIDATE' })
+      event('x/observer/identity', { streamId: 'LOCAL_OBSERVER_ONLY' })
       provider.lifecycle('daemon', 'start')
       provider.lifecycle('worker', 'start', undefined, 'worker')
       provider.lifecycle('worker', 'restart', undefined, 'worker')
@@ -102,6 +103,7 @@ it.each([false, true])(
       else expect(payload).toContain('explicitly shared')
       for (const secret of [
         'LOCAL_FEEDBACK_ONLY',
+        'LOCAL_OBSERVER_ONLY',
         'LOCAL_FEEDBACK_ACTOR',
         'LOCAL_FEEDBACK_CANDIDATE',
         'x/feedback/',

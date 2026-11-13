@@ -18,6 +18,7 @@ export function prepareExtensionEvent(type: string, data: unknown, meta: ToolSou
     typeof type !== 'string' ||
     !['builtin', 'trusted'].includes(meta.trust) ||
     !type.startsWith(prefix) ||
+    type.startsWith('x/observer/') ||
     extEventType(source, type.slice(prefix.length)) !== type
   )
     invalid()
@@ -36,7 +37,12 @@ const LOOP_EVENT_NAME = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/
  */
 export function prepareLoopEvent(owner: string, name: unknown, data: unknown) {
   const source = owner.replace(/^@/, '')
-  if (typeof name !== 'string' || !LOOP_EVENT_NAME.test(name) || !LOOP_OWNER.test(source))
+  if (
+    typeof name !== 'string' ||
+    !LOOP_EVENT_NAME.test(name) ||
+    !LOOP_OWNER.test(source) ||
+    source === 'observer'
+  )
     invalid("Loop emit takes an event name inside the namespace of the loop's own package")
   const checked = inspectJsonData(data)
   if (!checked.ok) invalid('Invalid Loop event data')

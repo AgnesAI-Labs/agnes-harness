@@ -141,6 +141,7 @@ function fakePlatform(caps: Record<string, CapabilityLevel['level']>): PlatformB
 }
 
 export type TestHostOptions = {
+  observer?: HostOptions['observer']
   /** Recorded on the host.assembling/host.ready audit rows only. */
   assemblyCause?: import('../src/runtime/assemble/assembly-deps.js').AssemblyCause
   /** Opt out of the production publisher view in tests that deliberately exercise raw Kernel ports. */
@@ -429,6 +430,7 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
     sandboxSeam: o.sandboxSeam ?? seamsImpl.sandbox,
     agnesVersion: '0.1.0',
     env: o.env ?? { ...process.env },
+    ...(o.observer ? { observer: o.observer } : {}),
     ...(o.serviceAuthority ? { serviceAuthority: o.serviceAuthority } : {}),
     ...(o.runtimePluginCatalogue ? { runtimePluginCatalogue: o.runtimePluginCatalogue } : {}),
     ...(o.runtimePluginSnapshots ? { runtimePluginSnapshots: o.runtimePluginSnapshots } : {}),

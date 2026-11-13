@@ -2,12 +2,8 @@ import { type ChildProcess, spawn as nodeSpawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import type { Duplex, Writable } from 'node:stream'
 import type { PreviewUpdate } from '@agnes/daemon-foundation/registry'
-import {
-  assertWorkspaceBindingEnvelope,
-  type WorkspaceBindingEnvelope,
-} from '@agnes/daemon-foundation/storage/workspaces'
+import { assertWorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
 import type { ResolvedProfile } from '@agnes/host'
-import type { LoopSelection } from '@agnes/protocol'
 import {
   type DaemonNotice,
   type EventEnvelope,
@@ -35,6 +31,7 @@ import { workerStderrEvidence } from './runtime-log.js'
 import { WorkerBootFailures } from './worker-boot-failures.js'
 import { WorkerLink, type WorkerSessionChannel } from './worker-link.js'
 import { waitForWorkerExit } from './worker-process-exit.js'
+import { type SessionWorkerAcquireOptions, workerSessionOpen } from './worker-session-open.js'
 
 /**
  * The narrow shape this pool needs from daemon's notice sink. The real `NoticeSink` is
@@ -48,22 +45,6 @@ export type NoticeEmitter = {
 
 /** Immutable worker inputs selected when a session is first acquired. */
 export type WorkerProfile = Readonly<{ profile: ResolvedProfile; profileFile: string }>
-type SessionWorkerAcquireOptions = Readonly<{
-  historySignal?: AbortSignal
-  onHistoryProgress?: (progress: { verifiedSeq: number; lastSeq: number }) => void
-  resume?: boolean
-  cwd?: string
-  binding?: WorkspaceBindingEnvelope
-  preset?: string
-  permission?: string
-  agent?: string
-  agentDigest?: string
-  bundles?: readonly string[]
-  systemPromptAppend?: string
-  loop?: LoopSelection
-  parent?: { key: string; boundarySeq: number }
-}>
-
 type ResourceControlWorkerAcquireOptions = ResourceWorkerAcquireOptions &
   SessionWorkerAcquireOptions &
   Readonly<{
@@ -261,18 +242,7 @@ export class WorkerPool {
     if (existing?.alive) return existing
     const channel: WorkerSessionChannel = link.session(
       sessionKey,
-      {
-        binding: opts.binding,
-        ...(opts.preset ? { preset: opts.preset } : {}),
-        ...(opts.permission ? { permission: opts.permission } : {}),
-        ...(opts.agent !== undefined ? { agent: opts.agent } : {}),
-        ...(opts.agentDigest !== undefined ? { agentDigest: opts.agentDigest } : {}),
-        ...(opts.bundles !== undefined ? { bundles: opts.bundles } : {}),
-        ...(opts.systemPromptAppend !== undefined ? { systemPromptAppend: opts.systemPromptAppend } : {}),
-        ...(opts.loop ? { loop: opts.loop } : {}),
-        ...(opts.resume ? { resume: true } : {}),
-        ...(opts.parent ? { parent: opts.parent } : {}),
-      },
+      workerSessionOpen(opts, opts.binding),
       () => {
         if (slot.channels.get(sessionKey) !== channel) return
         slot.channels.delete(sessionKey)

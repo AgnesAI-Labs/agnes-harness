@@ -1,0 +1,74 @@
+import type {
+  ObserverChannel,
+  ObserverContinuityPort,
+  ObserverReadPort,
+  ObserverWriterPort,
+} from '@agnes/observability/contract'
+import type {
+  Actor,
+  ObserverGrant,
+  ObserverPrepared,
+  ObserverProjectionRules,
+  ObserverReceipt,
+} from '@agnes/protocol'
+import type { HostSession } from '../lifecycle/host.js'
+import { queueObserverCommands } from './observer-queue.js'
+import { createObserverContext } from './observer-writer.js'
+
+export { observerDenied, observerInput } from './observer-writer.js'
+
+import { acknowledge, admitRequest, prepare } from './observer-delivery-commands.js'
+import { activate, enrollContinuation, revoke } from './observer-identity-commands.js'
+import { bindLocalRebuild, installRules, setRulesBoundary } from './observer-rules-commands.js'
+export type ObserverPolicy = Readonly<{
+  revision: number
+  telemetryDisabled: boolean
+  destinations: readonly { channel: ObserverChannel; destinationId: string }[]
+}>
+export type ObserverAuthorityDeps = {
+  /** Uses normal single-writer admission, including for a cold session; never dispatches a model. */
+  session(id: string, signal: AbortSignal): Promise<HostSession>
+  /** Trusted owner and effective configuration lookup. Unknown policy must reject. */
+  authorize(id: string, signal: AbortSignal): Promise<{ actor: Actor; policy: ObserverPolicy }>
+  rules(version: string): Readonly<ObserverProjectionRules> | undefined
+  continuity: ObserverContinuityPort
+  /** Backend-admitted original-byte source, supplied only by trusted executable composition. */
+  source?: ObserverReadPort
+  integrityAt(id: string, seq: number, signal: AbortSignal): Promise<string>
+  /** Synchronous sender-owner fence: invalidate admission before revoke can finish. */
+  fenceRequests(id: string, channel: ObserverChannel, destinationId: string): void
+  /** Internal capability checks, never a schema-only assertion or a network call. Missing means refuse. */
+  verifyPrepared?(id: string, manifest: Readonly<ObserverPrepared>, grant: Readonly<ObserverGrant>): boolean
+  verifyReceipt?(
+    id: string,
+    receipt: Readonly<ObserverReceipt>,
+    prepared: Readonly<ObserverPrepared>,
+  ): boolean
+}
+export interface ObserverAuthority extends ObserverWriterPort {
+  /** Invoke request start synchronously inside the authorization boundary; await its result outside. */
+  admitRequest<T>(
+    id: string,
+    grant: ObserverGrant,
+    signal: AbortSignal,
+    start: () => T | Promise<T>,
+  ): Promise<T>
+}
+/** The only Observer fact producer. Consumers receive commands, never a ledger append port. */
+export function createObserverAuthority(deps: ObserverAuthorityDeps): ObserverAuthority {
+  const context = createObserverContext(deps)
+  return queueObserverCommands(
+    {
+      installRules: (id, raw, signal) => installRules(context, id, raw, signal),
+      setRulesBoundary: (id, raw, signal) => setRulesBoundary(context, id, raw, signal),
+      bindLocalRebuild: (id, raw, signal) => bindLocalRebuild(context, id, raw, signal),
+      enrollContinuation: (id, raw, signal) => enrollContinuation(context, id, raw, signal),
+      activate: (id, raw, signal) => activate(context, id, raw, signal),
+      revoke: (id, channel, destinationId, signal) => revoke(context, id, channel, destinationId, signal),
+      prepare: (id, raw, signal) => prepare(context, id, raw, signal),
+      acknowledge: (id, raw, signal) => acknowledge(context, id, raw, signal),
+      admitRequest: (id, grant, signal, start) => admitRequest(context, id, grant, signal, start),
+    },
+    context.flush,
+  )
+}

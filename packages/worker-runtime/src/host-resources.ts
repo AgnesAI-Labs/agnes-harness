@@ -2,6 +2,7 @@ import type { HostOptions, ResolvedProfile } from '@agnes/host'
 
 /** Runtime capabilities already bootstrapped for this worker; reuse them without reconnecting. */
 export type WorkerHostSkillResources = Readonly<{
+  observer?: HostOptions['observer']
   scheduling?: NonNullable<HostOptions['scheduling']>
   decisionsChanged?: NonNullable<HostOptions['decisionsChanged']>
   boundWakes?: NonNullable<HostOptions['boundWakes']>

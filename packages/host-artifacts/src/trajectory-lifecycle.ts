@@ -3,7 +3,7 @@ import { type ScanQuery, scanAll } from '@agnes/core'
 import type { SessionRef } from '@agnes/extension-api'
 import type { PublicationDispatch } from '@agnes/host-common/publication-dispatch'
 import type { WorkspaceInvocationResolver } from '@agnes/host-infrastructure/workspace-invocation-resolver'
-import type { EventEnvelope } from '@agnes/protocol'
+import { type EventEnvelope, isPrivateControlEvent } from '@agnes/protocol'
 import type { PrivacyTrajectoryCapability, TrajectoryAssemblyOptions } from './trajectory-contract.js'
 import { createPinnedTrajectoryFetch } from './trajectory-network.js'
 
@@ -119,7 +119,9 @@ export function createTrajectoryLifecycle(
         if (gate.session !== ref) throw new Error('trajectory gate is not bound to the active session')
         throwIfAborted(signal)
         const session = sessionFor(ref)
-        const events = await scanAll((q) => session.scan(q), { toSeq: session.lastSeq })
+        const events = (await scanAll((q) => session.scan(q), { toSeq: session.lastSeq })).filter(
+          (event) => !isPrivateControlEvent(event),
+        )
         throwIfAborted(signal)
         const text = events.length ? `${events.map((event) => JSON.stringify(event)).join('\n')}\n` : ''
         await gate.send(text, async (bytes) => {

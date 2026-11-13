@@ -37,6 +37,7 @@ export type SessionMethod =
   | 'readToolDetail'
   | 'readDeliverables'
   | 'feedback.draft'
+  | 'observer.command'
   | 'btw'
   | 'refine'
   | 'refineRollback'
@@ -260,6 +261,7 @@ export type SessionOpenFrame = {
     bundles?: readonly string[]
     systemPromptAppend?: string
     loop?: LoopSelection
+    backendPurpose?: 'observer'
     resume?: boolean
     parent?: { key: string; boundarySeq: number }
   }

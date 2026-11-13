@@ -73,6 +73,7 @@ const ACTIVE_METHODS = new Set([
   'enqueue',
   'run',
   'append',
+  'observer.command',
   'setPreset',
   'setToolFilter',
   'setModel',
@@ -126,6 +127,8 @@ export class HostedSessions {
 
   async open(frame: SessionOpenFrame): Promise<SessionOpenResult> {
     if (this.closingAll) throw new Error('shared worker is closing')
+    if (frame.params.backendPurpose !== undefined && frame.params.backendPurpose !== 'observer')
+      throw new Error('invalid backend purpose')
     const envelope = parseWorkspaceBinding(frame.params.binding, frame.sessionKey)
     const binding = this.options.host.acceptWorkspaceBinding(envelope, frame.sessionKey)
     const parent = frame.params.parent
@@ -156,7 +159,7 @@ export class HostedSessions {
     try {
       controller.signal.throwIfAborted()
       if (this.dormant(frame.sessionKey)) {
-        const woken = await this.acquire(frame.sessionKey, history)
+        const woken = await this.acquire(frame.sessionKey, history, frame.params.backendPurpose)
         this.assertAuthority(woken.session, binding, parent)
         return this.describe(woken.session)
       }
@@ -177,6 +180,7 @@ export class HostedSessions {
             key: frame.sessionKey,
             ...history,
             binding,
+            ...(frame.params.backendPurpose ? { backendPurpose: frame.params.backendPurpose } : {}),
             ...(frame.params.preset ? { preset: frame.params.preset } : {}),
             ...(frame.params.permission ? { permission: frame.params.permission } : {}),
             ...(!frame.params.resume && frame.params.agent !== undefined
@@ -334,7 +338,9 @@ export class HostedSessions {
     const open = this.sessions.get(sessionKey)
     // An open session is entered in the same tick, so commands keep their arrival order.
     if (open) return this.inside(open, method, fn)
-    return this.acquire(sessionKey).then((hosted) => this.inside(hosted, method, fn))
+    return this.acquire(sessionKey, {}, method === 'observer.command' ? 'observer' : undefined).then(
+      (hosted) => this.inside(hosted, method, fn),
+    )
   }
 
   private async inside<T>(
@@ -441,7 +447,11 @@ export class HostedSessions {
   }
 
   /** The open session for `key`, waking it from its stub if it hibernated. */
-  private async acquire(key: string, history: HistoryOpening = {}): Promise<HostedSession> {
+  private async acquire(
+    key: string,
+    history: HistoryOpening = {},
+    backendPurpose?: 'observer',
+  ): Promise<HostedSession> {
     for (;;) {
       const hibernating = this.hibernating.get(key)
       if (hibernating) {
@@ -455,11 +465,16 @@ export class HostedSessions {
       const stub = this.stubs.get(key)
       // A session being closed is not woken: close would not see a wake that starts after it looked.
       if (!stub || this.closingAll || this.closing.has(key)) throw new Error(`session ${key} is not open`)
-      return this.wake(key, stub, history)
+      return this.wake(key, stub, history, backendPurpose)
     }
   }
 
-  private wake(key: string, stub: HibernatedStub, history: HistoryOpening = {}): Promise<HostedSession> {
+  private wake(
+    key: string,
+    stub: HibernatedStub,
+    history: HistoryOpening = {},
+    backendPurpose?: 'observer',
+  ): Promise<HostedSession> {
     const started = this.clock()
     // No parent: the ledger records it, and this is the shape a reopen after restart takes.
     const woken = this.options.channel.run(key, async () => {
@@ -469,6 +484,7 @@ export class HostedSessions {
         preset: stub.preset,
         ...(stub.permission ? { permission: stub.permission } : {}),
         ...history,
+        ...(backendPurpose ? { backendPurpose } : {}),
       })
       if (stub.pluginGenerationId && session.pluginGenerationId !== stub.pluginGenerationId) {
         try {

@@ -32,6 +32,7 @@ export type AssemblyCause = Readonly<{
 
 export type AssembleDeps = HostPaths &
   TrajectoryAssemblyOptions & {
+    observer?: import('../services/observer-assembly.js').ObserverAssemblyOptions
     childRoles?: KernelOptions['childRoles']
     referenceLimits?: Partial<import('@agnes/extension-api').ReferenceLimits>
     homeDir?: string

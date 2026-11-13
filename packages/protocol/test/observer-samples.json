@@ -709,5 +709,26 @@
     },
     "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
+  },
+  "ObserverRevoke": {
+    "valid": {
+      "channel": "usage",
+      "destinationId": "synthetic",
+      "streamId": "synthetic",
+      "epoch": 2,
+      "policyRevision": 1,
+      "reason": "owner"
+    },
+    "invalid": [
+      {
+        "channel": "usage",
+        "destinationId": "synthetic",
+        "streamId": "synthetic",
+        "epoch": 2,
+        "policyRevision": 1,
+        "reason": "forged"
+      }
+    ],
+    "note": "Closed writer-owned revocation, distinct from a grant."
   }
 }

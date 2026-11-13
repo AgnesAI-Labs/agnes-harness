@@ -40,6 +40,7 @@ type RemoteOpen = Readonly<{
   credential?: unknown
   parent?: string
   forkAt?: number
+  backendPurpose?: 'observer'
   resume?: boolean
   historySignal?: AbortSignal
   onHistoryProgress?: (progress: { verifiedSeq: number; lastSeq: number }) => void
@@ -324,6 +325,7 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
     onHistoryProgress?: (progress: { verifiedSeq: number; lastSeq: number }) => void
     parent?: string
     forkAt?: number
+    backendPurpose?: 'observer'
     resume?: boolean
   }): Promise<RemoteEntry> {
     if (o.agent === undefined) o = { ...o, permission: o.permission ?? 'default' }
@@ -447,6 +449,7 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
     this.artifactProjectedThrough.delete(key)
     const link = await this.pool.acquire(key, {
       resume: o.resume ?? false,
+      ...(o.backendPurpose ? { backendPurpose: o.backendPurpose } : {}),
       ...(o.historySignal ? { historySignal: o.historySignal } : {}),
       ...(o.onHistoryProgress ? { onHistoryProgress: o.onHistoryProgress } : {}),
       cwd: o.cwd,

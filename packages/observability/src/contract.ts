@@ -1,6 +1,15 @@
 import { defineKind, type ProviderIdentity, type ServicePorts } from '@agnes/extension-api'
 import type { EventEnvelope } from '@agnes/protocol'
 
+export type {
+  ActivateObserverInput,
+  ObserverChannel,
+  ObserverContinuityPort,
+  ObserverReadPort,
+  ObserverRetentionPort,
+  ObserverWriterPort,
+} from './observer-contract.js'
+
 export interface ObservabilitySession {
   workspace?: string
   generation?: string

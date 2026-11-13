@@ -59,7 +59,14 @@ describe('observability feed', () => {
         seen.push(event)
       },
       'sess',
-      [envelope('x/feedback/item', { text: 'private' }), raw, envelope('tool/call', { name: 'read' })],
+      [
+        envelope('x/feedback/item', { text: 'private' }),
+        envelope('x/observer/grant', { text: 'private' }),
+        envelope('x/agnes/import/unmapped', { originalType: 'x/observer/receipt', raw: { text: 'private' } }),
+        envelope('x/agnes/import/unmapped', { originalType: 'x/feedback/item', raw: { text: 'private' } }),
+        raw,
+        envelope('tool/call', { name: 'read' }),
+      ],
       false,
     )
     expect(seen).toEqual([raw])

@@ -4,6 +4,7 @@ import { createTrajectoryLifecycle } from '@agnes/host-artifacts/trajectory-life
 import { assertCompositionCompatible } from '@agnes/host-common/profile/composition'
 import { capabilityEnabled } from '../profile/session-capabilities.js'
 import { startObservabilityFeed } from '../services/observability-feed.js'
+import { assembleObserverAuthority } from '../services/observer-assembly.js'
 import { createSessionTasks } from '../sessions/session-tasks.js'
 import type { createCapabilities } from './capabilities.js'
 import type { AssemblyContext } from './context.js'
@@ -43,6 +44,7 @@ export async function startKernelHooks(
         dataDir,
         profileDir: deps.profileDir,
         ...(ctx.profile.adapters.secrets.path ? { secretsDir: ctx.profile.adapters.secrets.path } : {}),
+        ...(deps.observer ? { privateRoots: [deps.observer.privateRoot] } : {}),
         ...(deps.sessionGeneration ? { sessionGeneration: deps.sessionGeneration } : {}),
       })
     : undefined
@@ -90,5 +92,9 @@ export async function startKernelHooks(
     workspaceInvocationFor,
     publicationDispatch,
   )
-  return { observability, observeSession }
+  return {
+    observability,
+    observeSession,
+    observerCommand: assembleObserverAuthority(kernel, deps.observer, ctx.abort.signal, env),
+  }
 }

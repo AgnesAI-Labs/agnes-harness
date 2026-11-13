@@ -1,0 +1,91 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import type { Kernel } from '@agnes/core'
+import type { ObserverWriterPort } from '@agnes/observability/contract'
+import {
+  createObserverAuthority,
+  type ObserverAuthorityDeps,
+  observerDenied,
+  observerInput,
+} from './observer-authority.js'
+
+export type ObserverAssemblyOptions = Omit<ObserverAuthorityDeps, 'session' | 'authorize'> & {
+  /** Current owner policy; the credential comes only from the supervisor command context. */
+  authorize(
+    id: string,
+    credential: unknown,
+    signal: AbortSignal,
+  ): ReturnType<ObserverAuthorityDeps['authorize']>
+  /** Outside-home private witness root, mandatory even while export is disabled. */
+  privateRoot: string
+}
+export type ObserverHostCommand = (
+  id: string,
+  operation: keyof ObserverWriterPort,
+  input: unknown,
+  context: { credential: unknown; signal: AbortSignal },
+) => Promise<unknown>
+
+export function assembleObserverAuthority(
+  kernel: Kernel,
+  options: ObserverAssemblyOptions | undefined,
+  signal: AbortSignal,
+  env: NodeJS.ProcessEnv,
+): ObserverHostCommand {
+  const contexts = new AsyncLocalStorage<{ credential: unknown }>()
+  const telemetryOverride = env.AGH_TELEMETRY_DISABLED
+  const authority = options
+    ? createObserverAuthority({
+        ...options,
+        authorize: (id, abort) => {
+          const context = contexts.getStore()
+          if (!context) observerDenied()
+          return options.authorize(id, context.credential, abort).then((current) => {
+            const disabled = telemetryOverride
+            if (!disabled) return current
+            if (disabled !== '1' && disabled !== 'true')
+              return { ...current, policy: { ...current.policy, destinations: [], telemetryDisabled: true } }
+            return { ...current, policy: { ...current.policy, telemetryDisabled: true } }
+          })
+        },
+        session: async (id, abort) => {
+          abort.throwIfAborted()
+          const session = kernel.get(id)
+          if (!session) observerDenied('observerWriterUnavailable')
+          return session!
+        },
+      })
+    : undefined
+  return async (id, operation, input, context) => {
+    signal.throwIfAborted()
+    context.signal.throwIfAborted()
+    if (!authority || !options) observerDenied('observerPolicyUnavailable')
+    const abort = AbortSignal.any([signal, context.signal])
+    return contexts.run({ credential: context.credential }, async () => {
+      if (operation === 'revoke') {
+        const args = observerInput(
+          input as { channel: Parameters<ObserverWriterPort['revoke']>[1]; destinationId: string },
+          ['channel', 'destinationId'],
+        )
+        return authority.revoke(id, args.channel, args.destinationId, abort)
+      }
+      switch (operation) {
+        case 'installRules':
+          return authority.installRules(id, input as never, abort)
+        case 'setRulesBoundary':
+          return authority.setRulesBoundary(id, input as never, abort)
+        case 'bindLocalRebuild':
+          return authority.bindLocalRebuild(id, input as never, abort)
+        case 'enrollContinuation':
+          return authority.enrollContinuation(id, input as never, abort)
+        case 'activate':
+          return authority.activate(id, input as never, abort)
+        case 'prepare':
+          return authority.prepare(id, input as never, abort)
+        case 'acknowledge':
+          return authority.acknowledge(id, input as never, abort)
+        default:
+          return observerDenied()
+      }
+    })
+  }
+}

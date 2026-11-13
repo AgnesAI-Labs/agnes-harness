@@ -29,6 +29,7 @@ import type { SessionCommandFrame, WorkerCommandFrame } from './frames.js'
 import { GRANT_COMMANDS, grantCommand } from './grant-commands.js'
 import type { McpRowRuntime } from './mcp-row-runtime.js'
 import { noticeConnectingMcp } from './mcp-turn-notice.js'
+import { appendWorkerEvents, observerCommand } from './observer-commands.js'
 import { deliverBoundSystemInput, isProfileCommand, profileServiceCommand } from './profile-commands.js'
 import { commandReferences } from './references.js'
 import { sessionServiceCommand } from './service-commands.js'
@@ -346,6 +347,8 @@ export async function handleCommand(
         p.input as import('@agnes/protocol').UiRefreshParams,
         session.ac.signal,
       )
+    case 'observer.command':
+      return observerCommand(o.host, session, p, o.aborts)
     case 'feedback.draft': {
       const runId = String(p.runId)
       if (p.providerId !== FEEDBACK_PROVIDER_ID)
@@ -528,7 +531,7 @@ export async function handleCommand(
         ...(p.maxBytes === undefined ? {} : { maxBytes: Number(p.maxBytes) }),
       } as never)
     case 'append':
-      return session.append(p.tx as never)
+      return appendWorkerEvents(session, p.tx)
     case 'setPreset': {
       return { effectiveFromSeq: await o.host.setSessionPreset(session.key, String(p.preset)) }
     }

@@ -578,6 +578,13 @@ export {
   type UserSkillRevocation,
   uninstallSkillForUser,
 } from './runtime/refinement/skill-review.js'
+export type { ObserverAssemblyOptions, ObserverHostCommand } from './runtime/services/observer-assembly.js'
+export {
+  createObserverAuthority,
+  type ObserverAuthority,
+  type ObserverAuthorityDeps,
+  type ObserverPolicy,
+} from './runtime/services/observer-authority.js'
 export { readFactChainBinding } from './runtime/sessions/fact-chain-binding.js'
 export {
   type CreateSessionOptions,

@@ -11,7 +11,7 @@ import {
   withObservedSession,
 } from '@agnes/observability'
 import type { RowOriginLookup } from '@agnes/plugin-runtime/host'
-import type { EventEnvelope } from '@agnes/protocol'
+import { type EventEnvelope, isPrivateControlEvent } from '@agnes/protocol'
 import type { ExtensionServiceHost } from './author-port.js'
 
 /** Binding identity only. This kind grants no ledger or input authority. */
@@ -56,7 +56,7 @@ export function deliverCommittedEvents(
 ): void {
   for (const event of events) {
     try {
-      if (event.type.startsWith('x/feedback/')) continue
+      if (isPrivateControlEvent(event)) continue
       observe(key, memory ? memoryPrivateEvent(event) : event)
     } catch {
       /* Passive observation. */
@@ -102,6 +102,7 @@ export async function startObservabilityFeed(input: {
   profileHash: string
   dataDir: string
   profileDir: string
+  privateRoots?: readonly string[]
   secretsDir?: string
   sessionGeneration?: (sessionKey: string) => string | undefined
 }): Promise<{
@@ -179,6 +180,7 @@ function watchSession(
     profileHash: string
     dataDir: string
     profileDir: string
+    privateRoots?: readonly string[]
     secretsDir?: string
     sessionGeneration?: (sessionKey: string) => string | undefined
     kernel: Kernel
@@ -196,6 +198,7 @@ function watchSession(
     ...(generation ? { generation, pin: generation } : { pin: input.profileHash }),
     privateRoots: [
       input.home,
+      ...(input.privateRoots ?? []),
       ...privateStateRoots({
         home: input.home,
         dataDir: input.dataDir,

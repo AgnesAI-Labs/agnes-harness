@@ -1,0 +1,715 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { observerTurnAdmission } from '@agnes/observability/observer'
+import type { ObserverProjectionRules } from '@agnes/protocol'
+import { afterEach, expect, it } from 'vitest'
+import {
+  createObserverAuthority,
+  type ObserverAuthorityDeps,
+} from '../src/runtime/services/observer-authority.js'
+import { createTestHost } from '../testkit/index.js'
+
+const signal = new AbortController().signal
+const actor = { id: 'owner', org: 'synthetic', role: 'owner', deptPath: [], attrs: {} }
+const rules: ObserverProjectionRules = {
+  rulesVersion: 'v1',
+  schemaVersion: 1,
+  canonicalizationVersion: 'jcs-utf8-lf-v1',
+  accountingVersion: 'v1',
+  classificationVersion: 'v1',
+  timingVersion: 'v1',
+  redactionVersion: 'v1',
+  toolCategories: [],
+}
+const cleanups: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+})
+async function fixture(imported = false) {
+  const root = await mkdtemp(join(tmpdir(), 'observer-authority-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const { host } = await createTestHost({ dataDir: root, disableSessionTitle: true })
+  cleanups.push(() => host.close())
+  const session = await host.createSession({
+    key: 's',
+    cwd: root,
+    skipBackgroundWriters: true,
+    ...(imported ? { imported: { source: 'agnes' as const, sourceId: 'synthetic', cwd: root } } : {}),
+  })
+  let permitted = true,
+    revision = 1,
+    disabled = false,
+    failWitness = false
+  let witnessHold: Promise<void> | undefined
+  let stream: string | undefined
+  const deps: ObserverAuthorityDeps = {
+    session: async (id) => {
+      if (id !== 's') throw new Error('owner required')
+      return session
+    },
+    authorize: async (id) => {
+      if (!permitted || id !== 's') throw new Error('owner required')
+      return {
+        actor,
+        policy: {
+          revision,
+          destinations: [
+            { channel: 'usage', destinationId: 'synthetic' },
+            { channel: 'usage', destinationId: 'alternate' },
+          ],
+          telemetryDisabled: disabled,
+        },
+      }
+    },
+    rules: (version) =>
+      version === 'v1' ? rules : version === 'v2' ? { ...rules, rulesVersion: 'v2' } : undefined,
+    source: {
+      list: async () => ({ items: [] }),
+      scan: async () => {
+        throw new Error('synthetic source payloads are not requested by admission tests')
+      },
+      integrityAt: async () => 'a'.repeat(64),
+      privacy: async () => ({ privateRoots: [root], memory: false }),
+    },
+    continuity: {
+      inspect: async () =>
+        stream ? { state: 'continuous', continuityId: 'witness' } : { state: 'continuationRequired' },
+      enroll: async (_id, value) => {
+        stream = value
+      },
+      witness: async () => {
+        await witnessHold
+        if (failWitness) throw new Error('witness failed')
+      },
+    },
+    integrityAt: async () => 'a'.repeat(64),
+    fenceRequests: () => undefined,
+  }
+  const authority = createObserverAuthority(deps)
+  const install = () => authority.installRules('s', { rulesVersion: 'v1' }, signal)
+  const activate = () =>
+    authority.activate(
+      's',
+      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: revision },
+      signal,
+    )
+  return {
+    host,
+    session,
+    deps,
+    authority,
+    install,
+    activate,
+    permit: (value: boolean) => {
+      permitted = value
+    },
+    policy: (value: number) => {
+      revision = value
+    },
+    disable: (value: boolean) => {
+      disabled = value
+    },
+    failWitness: () => {
+      failWitness = true
+    },
+    holdWitness: (value: Promise<void>) => {
+      witnessHold = value
+    },
+  }
+}
+
+it('installs immutable rules and assigns grant/upgrade/rebuild cuts on the owning writer', async () => {
+  const f = await fixture()
+  const installed = await f.install()
+  const before = f.session.lastSeq
+  const grant = await f.activate()
+  expect(grant.grantCut).toBeGreaterThanOrEqual(before)
+  expect(grant.rulesDigest).toBe(installed.rulesDigest)
+  const next = await f.authority.installRules('s', { rulesVersion: 'v2' }, signal)
+  const [boundary] = await Promise.all([
+    f.authority.setRulesBoundary('s', { rulesDigest: next.rulesDigest, expectedPolicyRevision: 1 }, signal),
+    f.session.locked(() => f.session.append([f.session.ev('x/test/race', {}, { ignorable: true })])),
+  ])
+  const [fact] = await f.session.scan({ fromSeq: boundary.seq, toSeq: boundary.seq, limit: 1 })
+  expect(fact?.data).toEqual({ rulesDigest: next.rulesDigest, effectiveAfterSeq: boundary.seq - 1 })
+  const rebuild = await f.authority.bindLocalRebuild('s', { rulesDigest: installed.rulesDigest }, signal)
+  expect(rebuild).toMatchObject({ fromSeq: 1, toSeq: rebuild.seq - 1 })
+  expect(await f.session.scan({ type: 'x/observer/grant', limit: 64 })).toHaveLength(1)
+})
+
+it('refuses unknown rules, caller-owned authority fields, stale policy and child scope', async () => {
+  const f = await fixture()
+  await expect(f.authority.installRules('s', { rulesVersion: 'unknown' }, signal)).rejects.toThrow()
+  await f.install()
+  for (const extra of [{ actor }, { epoch: 1 }, { grantCut: 0 }, { seq: 1 }, { streamId: 'forged' }])
+    await expect(
+      f.authority.activate(
+        's',
+        { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1, ...extra },
+        signal,
+      ),
+    ).rejects.toThrow()
+  await expect(
+    f.authority.setRulesBoundary('s', { rulesDigest: 'f'.repeat(64), expectedPolicyRevision: 1 }, signal),
+  ).rejects.toThrow()
+  await expect(
+    f.authority.activate(
+      'child',
+      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+      signal,
+    ),
+  ).rejects.toThrow()
+  f.policy(2)
+  await expect(
+    f.authority.activate(
+      's',
+      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+      signal,
+    ),
+  ).rejects.toThrow()
+  f.permit(false)
+  await expect(f.install()).rejects.toThrow()
+})
+
+it('never publishes a grant before durable witness, without blocking ordinary conversation', async () => {
+  const f = await fixture()
+  await f.install()
+  let release!: () => void
+  f.holdWitness(
+    new Promise<void>((resolve) => {
+      release = resolve
+    }),
+  )
+  const granting = f.activate()
+  // Wait for the committed grant, not a wall-clock timer.
+  while (!(await f.session.scan({ type: 'x/observer/grant', limit: 1 })).length)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  await f.session.locked(() =>
+    f.session.append([f.session.ev('x/test/conversation', {}, { ignorable: true })]),
+  )
+  f.failWitness()
+  release()
+  await expect(granting).rejects.toThrow('witness failed')
+  const [row] = await f.session.scan({ type: 'x/observer/grant', limit: 1 })
+  await expect(f.authority.admitRequest('s', row!.data as never, signal, () => 'sent')).rejects.toThrow()
+})
+
+it('fresh epochs fence revoke and environment disable, and receipt JSON is never authority', async () => {
+  const f = await fixture()
+  await f.install()
+  const first = await f.activate()
+  expect(await f.authority.admitRequest('s', first, signal, () => 'sent')).toBe('sent')
+  await f.authority.revoke('s', 'usage', 'synthetic', signal)
+  await expect(f.authority.admitRequest('s', first, signal, () => 'sent')).rejects.toThrow()
+  const second = await f.activate()
+  expect(second.epoch).toBeGreaterThan(first.epoch)
+  expect(second.grantCut).toBeGreaterThan(first.grantCut)
+  f.disable(true)
+  await expect(f.authority.admitRequest('s', second, signal, () => 'sent')).rejects.toThrow()
+  f.disable(false)
+  await expect(f.authority.admitRequest('s', second, signal, () => 'sent')).rejects.toThrow()
+  const third = await f.activate()
+  expect(third.epoch).toBeGreaterThan(second.epoch)
+  await expect(
+    f.authority.acknowledge(
+      's',
+      {
+        version: 'agh-observer-ingest/1',
+        channel: 'usage',
+        destinationId: third.destinationId,
+        streamId: third.streamId,
+        epoch: third.epoch,
+        batchId: 'a'.repeat(64),
+        durable: true,
+        accepted: [],
+      },
+      signal,
+    ),
+  ).rejects.toThrow()
+})
+
+it('cancels while waiting for the writer and rechecks owner inside admission', async () => {
+  const f = await fixture()
+  await f.install()
+  let release!: () => void
+  const held = f.session.locked(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve
+      }),
+  )
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const ac = new AbortController()
+  const waiting = f.authority.activate(
+    's',
+    { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+    ac.signal,
+  )
+  ac.abort()
+  await expect(waiting).rejects.toThrow()
+  release()
+  await held
+  expect(await f.session.scan({ type: 'x/observer/grant', limit: 1 })).toEqual([])
+})
+
+it.each(['prepared', 'receipt'] as const)(
+  'keeps %s commit failures unsendable and accepts only verifier-bound receipts',
+  async (failure) => {
+    const f = await fixture()
+    await f.install()
+    const grant = await f.activate()
+    const manifest = {
+      version: 'agh-observer-ingest/1' as const,
+      channel: 'usage' as const,
+      destinationId: grant.destinationId,
+      streamId: grant.streamId,
+      epoch: grant.epoch,
+      batchId: 'a'.repeat(64),
+      rulesDigest: grant.rulesDigest,
+      firstPreparedAt: '2026-11-13T00:00:00.000Z',
+      records: [{ recordId: 'b'.repeat(64), recordDigest: 'c'.repeat(64) }],
+    }
+    await expect(f.authority.prepare('s', manifest, signal)).rejects.toThrow('observerPreparedUnverified')
+    f.deps.verifyPrepared = (_id, value) => JSON.stringify(value) === JSON.stringify(manifest)
+    if (failure === 'prepared') {
+      const original = f.session.append.bind(f.session)
+      f.session.append = async (tx) => {
+        if (tx.some((row) => row.type === 'x/observer/prepared')) throw new Error('commit failed')
+        return original(tx)
+      }
+      await expect(f.authority.prepare('s', manifest, signal)).rejects.toThrow('commit failed')
+      expect(await f.session.scan({ type: 'x/observer/prepared', limit: 1 })).toEqual([])
+      await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow()
+      return
+    }
+    const prepared = await f.authority.prepare('s', manifest, signal)
+    expect(prepared.seq).toBeGreaterThan(grant.grantCut)
+    const receipt = {
+      version: manifest.version,
+      channel: manifest.channel,
+      destinationId: manifest.destinationId,
+      streamId: manifest.streamId,
+      epoch: manifest.epoch,
+      batchId: manifest.batchId,
+      durable: true as const,
+      accepted: manifest.records,
+    }
+    await expect(f.authority.acknowledge('s', receipt, signal)).rejects.toThrow('observerReceiptUnverified')
+    f.deps.verifyReceipt = (_id, value) => JSON.stringify(value) === JSON.stringify(receipt)
+    const accepted = await f.authority.acknowledge('s', receipt, signal)
+    expect((await f.session.scan({ fromSeq: accepted.seq, toSeq: accepted.seq, limit: 1 }))[0]?.data).toEqual(
+      receipt,
+    )
+    const original = f.session.append.bind(f.session)
+    f.session.append = async (tx) => {
+      if (tx.some((row) => row.type === 'x/observer/receipt')) throw new Error('commit failed')
+      return original(tx)
+    }
+    await expect(f.authority.acknowledge('s', receipt, signal)).rejects.toThrow('commit failed')
+    expect(await f.session.scan({ type: 'x/observer/receipt', limit: 64 })).toHaveLength(1)
+    await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow()
+  },
+)
+
+it('serializes grant cuts with real turn admission and fences requests queued behind completed revocation', async () => {
+  const f = await fixture()
+  await f.install()
+  await f.session.enqueue('next-turn', {
+    content: [{ type: 'text', text: 'synthetic' }],
+    actor,
+    origin: 'principal',
+    trust: 'trusted',
+  } as never)
+  const [grant] = await Promise.all([f.activate(), f.session.acceptInput()])
+  const [start] = await f.session.scan({ type: 'turn/start', limit: 1 })
+  expect(start).toBeDefined()
+  const [grantRow] = await f.session.scan({ type: 'x/observer/grant', limit: 1 })
+  expect(grant.grantCut).toBe(grantRow!.seq - 1)
+  expect(start!.seq > grant.grantCut).toBe(start!.seq > grantRow!.seq)
+  expect(
+    observerTurnAdmission(await f.session.scan({ order: 'asc', limit: 64 }), grant, 'main', 1).eligible,
+  ).toBe(start!.seq > grant.grantCut)
+  let admitted = 0
+  let release!: () => void
+  const held = f.session.locked(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve
+      }),
+  )
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const revoking = f.authority.revoke('s', 'usage', 'synthetic', signal)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const requesting = f.authority.admitRequest('s', grant, signal, () => {
+    admitted++
+    return 'sent'
+  })
+  const refused = expect(requesting).rejects.toThrow()
+  release()
+  await held
+  await revoking
+  await refused
+  expect(admitted).toBe(0)
+})
+
+it('rechecks owner after awaited source reads immediately before request admission', async () => {
+  const f = await fixture()
+  await f.install()
+  const grant = await f.activate()
+  let release!: () => void, reading!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const started = new Promise<void>((resolve) => {
+    reading = resolve
+  })
+  const scan = f.session.scan.bind(f.session)
+  f.session.scan = async (query) => {
+    reading()
+    await held
+    return scan(query)
+  }
+  let admitted = 0
+  const requesting = f.authority.admitRequest('s', grant, signal, () => {
+    admitted++
+    return 'sent'
+  })
+  await started
+  f.permit(false)
+  release()
+  await expect(requesting).rejects.toThrow('owner required')
+  expect(admitted).toBe(0)
+})
+
+it('destination changes and explicit import enrollment never transfer the previous grant', async () => {
+  const f = await fixture()
+  await f.install()
+  const first = await f.activate()
+  const alternate = await f.authority.activate(
+    's',
+    { channel: 'usage', destinationId: 'alternate', expectedPolicyRevision: 1 },
+    signal,
+  )
+  expect(alternate.epoch).toBeGreaterThan(first.epoch)
+  expect(alternate.grantCut).toBeGreaterThan(first.grantCut)
+  await expect(f.authority.admitRequest('s', first, signal, () => 'sent')).rejects.toThrow()
+  const imported = await fixture(true)
+  await imported.install()
+  expect(await imported.session.scan({ type: 'x/observer/identity', limit: 1 })).toEqual([])
+  await expect(imported.activate()).rejects.toThrow('observerContinuationRequired')
+  const enrolled = await imported.authority.enrollContinuation(
+    's',
+    { expectedPolicyRevision: 1, reason: 'import' },
+    signal,
+  )
+  expect(await imported.session.scan({ type: 'x/observer/grant', limit: 1 })).toEqual([])
+  const fresh = await imported.activate()
+  expect(fresh.streamId).toBe(enrolled.streamId)
+  expect(fresh.grantCut).toBeGreaterThan(enrolled.inheritedThrough)
+})
+
+it('does not hold turn admission while an already-started request awaits its response', async () => {
+  const f = await fixture()
+  await f.install()
+  const grant = await f.activate()
+  let started!: () => void, finish!: (value: string) => void
+  const admitted = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const response = new Promise<string>((resolve) => {
+    finish = resolve
+  })
+  const request = f.authority.admitRequest('s', grant, signal, () => {
+    started()
+    return response
+  })
+  await admitted
+  await f.authority.revoke('s', 'usage', 'synthetic', signal)
+  finish('accepted-before-revoke')
+  expect(await request).toBe('accepted-before-revoke')
+  await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow()
+})
+
+it('refuses unavailable historical rule implementations and snapshots queued command inputs', async () => {
+  const f = await fixture()
+  await f.install()
+  let release!: () => void
+  const held = f.session.locked(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve
+      }),
+  )
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const input = { channel: 'usage' as const, destinationId: 'synthetic', expectedPolicyRevision: 1 }
+  const activating = f.authority.activate('s', input, signal)
+  input.destinationId = 'alternate'
+  release()
+  await held
+  const grant = await activating
+  expect(grant.destinationId).toBe('synthetic')
+  f.deps.rules = () => undefined
+  await expect(f.activate()).rejects.toThrow('projectionRulesUnavailable')
+})
+
+it('never transfers an active grant to a changed fitted owner', async () => {
+  const f = await fixture()
+  await f.install()
+  const grant = await f.activate()
+  const authorize = f.deps.authorize
+  f.deps.authorize = async (id, abort) => {
+    const current = await authorize(id, abort)
+    return { ...current, actor: { ...current.actor, id: 'replacement-owner' } }
+  }
+  await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow(
+    'observerGrantInactive',
+  )
+})
+
+it.each(['owner', 'cancel', 'head'] as const)(
+  'refuses %s changes after the underlying ledger writer wait before committing a grant',
+  async (change) => {
+    const f = await fixture()
+    await f.install()
+    let release!: () => void, entered!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const background = f.session.d.log.append([f.session.ev('x/test/background', {}, { ignorable: true })], {
+      beforeCommit: async () => {
+        entered()
+        await held
+      },
+    })
+    await started
+    let queued!: () => void
+    const enqueued = new Promise<void>((resolve) => {
+      queued = resolve
+    })
+    const append = f.session.append.bind(f.session)
+    f.session.append = (tx, options) => {
+      if (tx.some((row) => row.type === 'x/observer/grant')) queued()
+      return append(tx, options)
+    }
+    const ac = new AbortController()
+    const granting = f.authority.activate(
+      's',
+      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+      ac.signal,
+    )
+    const refusal = expect(granting).rejects.toThrow()
+    await enqueued
+    if (change === 'owner') f.permit(false)
+    if (change === 'cancel') ac.abort()
+    release()
+    await background
+    await refusal
+    await f.session.locked(async () => undefined)
+    expect(await f.session.scan({ type: 'x/observer/grant', limit: 64 })).toEqual([])
+  },
+)
+
+it('reconstructs exact referenced facts beyond 4096 controls without a whole-history fixture array', async () => {
+  const { observerFacts } = await import('../src/runtime/services/observer-facts.js')
+  const { jcs, sha256Hex } = await import('@agnes/protocol')
+  const digest = sha256Hex(jcs(rules))
+  const manifest = {
+    version: 'agh-observer-ingest/1',
+    channel: 'usage',
+    destinationId: 'synthetic',
+    streamId: 'stream',
+    epoch: 1,
+    batchId: 'b'.repeat(64),
+    rulesDigest: digest,
+    firstPreparedAt: '2026-11-13T00:00:00.000Z',
+    records: [],
+  }
+  const lastGrant = {
+    channel: 'usage',
+    destinationId: 'synthetic',
+    streamId: 'stream',
+    epoch: 5001,
+    grantCut: 5000,
+    policyRevision: 1,
+    rulesDigest: digest,
+    rulesEventSeq: 2,
+    continuityId: 'witness',
+  }
+  const row = (seq: number) => {
+    const base = {
+      v: 1,
+      seq,
+      id: '00000000000000000000000000',
+      ts: '2026-11-13T00:00:00.000Z',
+      actor,
+      origin: 'system',
+      trust: 'trusted',
+      lane: 'main',
+      ignorable: true,
+    }
+    if (seq === 1) return { ...base, type: 'session/start', data: { imported: undefined } }
+    if (seq === 2) return { ...base, type: 'x/observer/rules', data: { rules, rulesDigest: digest } }
+    if (seq === 3)
+      return {
+        ...base,
+        type: 'x/observer/identity',
+        data: { streamId: 'stream', rulesDigest: digest, rulesEventSeq: 2 },
+      }
+    if (seq === 42) return { ...base, type: 'x/observer/prepared', data: manifest }
+    if (seq === 5001) return { ...base, type: 'x/observer/grant', data: lastGrant }
+    return {
+      ...base,
+      type: 'x/observer/revoke',
+      data: {
+        channel: ['otlp', 'usage', 'trajectory'][seq % 3],
+        destinationId: 'synthetic',
+        streamId: 'stream',
+        epoch: seq,
+        policyRevision: 1,
+        reason: 'owner',
+      },
+    }
+  }
+  const source = {
+    lastSeq: 5001,
+    scan: async (query: { type?: string | string[]; fromSeq?: number; toSeq?: number; order?: string }) => {
+      const types = [query.type].flat(),
+        lower = query.fromSeq ?? 1,
+        upper = query.toSeq ?? 5001
+      for (
+        let seq = query.order === 'desc' ? upper : lower;
+        seq >= lower && seq <= upper;
+        seq += query.order === 'desc' ? -1 : 1
+      ) {
+        const event = row(seq)
+        if (types.includes(event.type)) return [event]
+      }
+      return []
+    },
+  }
+  const facts = await observerFacts(source as never, signal, { batchId: manifest.batchId })
+  expect(facts.grant('usage')).toEqual(lastGrant)
+  expect(facts.grant('otlp')).toBeUndefined()
+  expect(facts.epoch('usage')).toBe(5001)
+  expect(await facts.rules(digest)).toMatchObject({ seq: 2, data: { rules, rulesDigest: digest } })
+  expect(await facts.prepared(manifest.batchId)).toEqual({ seq: 42, data: manifest })
+})
+
+it.each(['absent', 'integrity', 'privacy'] as const)(
+  'initializes locally but refuses %s source admission',
+  async (failure) => {
+    const f = await fixture()
+    if (failure === 'absent') delete f.deps.source
+    else if (failure === 'integrity') f.deps.source!.integrityAt = async () => 'b'.repeat(64)
+    else
+      f.deps.source!.privacy = async () => {
+        throw new Error('privacy unavailable')
+      }
+    await f.install()
+    const grant = await f.activate()
+    let admitted = 0
+    await expect(
+      f.authority.admitRequest('s', grant, signal, () => {
+        admitted++
+        return 'sent'
+      }),
+    ).rejects.toThrow()
+    expect(admitted).toBe(0)
+  },
+)
+
+it('reopens a pre-feature session and injects the outside witness root into its real exporter privacy context', async () => {
+  const { observabilityKind } = await import('@agnes/observability')
+  const { normalizePluginExport } = await import('@agnes/plugin-runtime/host')
+  const root = await mkdtemp(join(tmpdir(), 'observer-root-binding-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const privateRoot = `${root}-outside-witness`
+  const bound = new Map<string, readonly string[]>()
+  const provider = {
+    id: 'synthetic-observability',
+    version: '1.0.0',
+    bindSession: (id: string, input?: { privateRoots?: readonly string[] }) => {
+      bound.set(id, input?.privateRoots ?? [])
+      return () => undefined
+    },
+    observe() {},
+    child() {},
+    lifecycle() {},
+    queueDepth() {},
+    correlation: () => undefined,
+    flush: async () => undefined,
+    dispose: async () => undefined,
+  }
+  const plugin = {
+    inject: ['providers'],
+    apply(context: import('@agnes/extension-api').ProviderPluginContext) {
+      context.providers.register(observabilityKind, {
+        id: provider.id,
+        version: provider.version,
+        open: () => provider,
+      })
+    },
+  }
+  const packages = {
+    '@agnes/base': {
+      plugins: [
+        {
+          declaration: {
+            id: 'observability:fixture',
+            export: 'fixture',
+            apiRange: '^5.0.0',
+            default: true,
+            inject: ['providers'],
+            provide: [],
+            runtime: 'in-process' as const,
+            config: {},
+          },
+          entry: normalizePluginExport(plugin),
+        },
+      ],
+    },
+  }
+  const first = await createTestHost({ dataDir: root, packages, disableSessionTitle: true })
+  cleanups.push(() => first.host.close())
+  await first.host.createSession({ key: 'pre-feature', cwd: root, skipBackgroundWriters: true })
+  expect(bound.get('pre-feature')).not.toContain(privateRoot)
+  await first.host.close()
+  let stream: string | undefined
+  const next = await createTestHost({
+    dataDir: root,
+    packages,
+    disableSessionTitle: true,
+    observer: {
+      privateRoot,
+      authorize: async () => ({ actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }),
+      rules: () => rules,
+      integrityAt: async () => 'a'.repeat(64),
+      fenceRequests() {},
+      continuity: {
+        inspect: async () =>
+          stream ? { state: 'continuous', continuityId: 'synthetic' } : { state: 'continuationRequired' },
+        enroll: async (_id, id) => {
+          stream = id
+        },
+        witness: async () => undefined,
+      },
+    },
+  })
+  cleanups.push(() => next.host.close())
+  const session = await next.host.createSession({
+    key: 'pre-feature',
+    cwd: root,
+    skipBackgroundWriters: true,
+  })
+  expect(session.key).toBe('pre-feature')
+  expect(bound.get('pre-feature')).toContain(privateRoot)
+  const command = next.host.observerCommand
+  if (!command) throw new Error('missing assembled command')
+  await expect(
+    command(session.key, 'installRules', { rulesVersion: 'v1' }, { credential: { kind: 'local' }, signal }),
+  ).resolves.toMatchObject({ rulesDigest: expect.any(String) })
+})

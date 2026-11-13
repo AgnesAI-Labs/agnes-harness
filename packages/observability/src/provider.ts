@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { EventEnvelope } from '@agnes/protocol'
+import { isPrivateControlEvent } from '@agnes/protocol'
 import { type ObservabilityConfig, validateObservability } from './config.js'
 import { exportContent } from './content.js'
 import type { ObservabilityProvider, ObservabilitySession } from './contract.js'
@@ -182,7 +183,7 @@ export function createObservability(
       }
     },
     observe(key, event: Readonly<EventEnvelope>) {
-      if (!config.enabled || closed || event.type.startsWith('x/feedback/')) return
+      if (!config.enabled || closed || isPrivateControlEvent(event)) return
       const s = state(key)
       if (!s) {
         transport.dropped++

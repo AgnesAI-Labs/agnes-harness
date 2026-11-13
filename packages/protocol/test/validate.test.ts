@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { isPrivateControlEvent } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import {
   describeValidationErrors,
@@ -77,6 +78,8 @@ describe('validateEvent', () => {
   it('lets data through only for extension event types', () => {
     expect(validateEvent({ ...base, type: 'x/agnes/whatever', data: { anything: 1 } }).ok).toBe(true)
     expect(validateEvent({ ...base, type: 'cost/ledger', data: { anything: 1 } }).ok).toBe(false)
+    for (const type of ['x/observer/unknown', 'x/observer/grant', 'x/observer/rules', 'x/observer/receipt'])
+      expect(validateEvent({ ...base, type, data: { anything: 1 }, ignorable: true }).ok).toBe(false)
   })
   // The fallback the line above depends on: a name in the closed set with no table entry is refused
   // rather than waved through. It cannot arise from the checked-in schema (the table is derived from
@@ -91,6 +94,29 @@ describe('validateEvent', () => {
     } finally {
       DATA_DEFS['cost/ledger'] = def
     }
+  })
+  it('keeps inert imported control payloads private without interpreting arbitrary nested data', () => {
+    expect(
+      isPrivateControlEvent({
+        type: 'x/agnes/import/unmapped',
+        data: { originalType: 'x/observer/grant', raw: {} },
+      }),
+    ).toBe(true)
+    expect(
+      isPrivateControlEvent({
+        type: 'x/agnes/import/unmapped',
+        data: { originalType: 'x/feedback/item', raw: {} },
+      }),
+    ).toBe(true)
+    expect(isPrivateControlEvent({ type: 'x/test/public', data: { originalType: 'x/observer/grant' } })).toBe(
+      false,
+    )
+    expect(
+      isPrivateControlEvent({
+        type: 'x/agnes/import/unmapped',
+        data: { raw: { originalType: 'x/observer/grant' } },
+      }),
+    ).toBe(false)
   })
   it('accepts extension events and rejects unknown types', () => {
     for (const type of ['x/approval/review', 'x/approval/reservation'])

@@ -270,6 +270,7 @@ function publish(
       return c.providerStage.preconfiguredRoutes
     },
     observeSession: c.hooks.observeSession,
+    observerCommand: c.hooks.observerCommand,
     ...(c.hooks.observability ? { observability: c.hooks.observability } : {}),
     ...(deps.referenceLimits ? { referenceLimits: deps.referenceLimits } : {}),
     providers: { catalog: () => pluginTree.root.providers.catalog() },

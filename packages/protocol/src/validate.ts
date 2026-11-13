@@ -54,7 +54,7 @@ export function validateEvent(x: unknown): ValidationResult<S.EventEnvelope> {
     // extension one (`x/...`), which this package deliberately does not know the shape of. A closed-set
     // name with no table entry would be a broken build, and is refused rather than waved through: the
     // second stage failing open is how an event type silently loses its only shape check.
-    if (EXT_EVENT_PATTERN.test(env.value.type)) return env
+    if (EXT_EVENT_PATTERN.test(env.value.type) && !env.value.type.startsWith('x/observer/')) return env
     return { ok: false, errors: [{ path: '/type', message: 'no data schema', code: 'OTHER' }] }
   }
   const data = validateAgainst<unknown>(def, env.value.data, '/data')

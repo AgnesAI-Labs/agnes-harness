@@ -20,4 +20,5 @@ Generated from schema/session-v1.json by tools/gen-docs.ts. Do not edit by hand.
 | `ObserverRulesEvent` | `rules`, `rulesDigest` |
 | `ObserverRulesBoundary` | `rulesDigest`, `effectiveAfterSeq` |
 | `ObserverRebuildBinding` | `rulesDigest`, `fromSeq`, `toSeq` |
-| `ObserverIdentity` | `streamId`, `rulesDigest`, `rulesEventSeq` |
+| `ObserverIdentity` | `lineage?`, `streamId`, `rulesDigest`, `rulesEventSeq` |
+| `ObserverRevoke` | `channel`, `destinationId`, `streamId`, `epoch`, `policyRevision`, `reason` |

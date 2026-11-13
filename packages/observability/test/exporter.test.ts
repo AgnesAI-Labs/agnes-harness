@@ -76,74 +76,78 @@ it('exports the session turn step model/tool tree and correlated metadata logs',
   }
 })
 
-it('scrubs credential fields, referenced secrets and private roots even with content opt-in', async () => {
-  const collector = await memoryCollector()
-  vi.stubEnv('AGH_TEST_OTLP_SECRET', 'synthetic-header-secret')
-  vi.stubEnv('AGH_TEST_PROVIDER_API_KEY', 'synthetic-provider-secret')
-  const provider = createObservability({
-    enabled: true,
-    endpoint: collector.endpoint,
-    redaction: 'content',
-    headers: { authorization: { secretRef: 'env:AGH_TEST_OTLP_SECRET' } },
-  })
-  const release = provider.bindSession('s', {
-    workspace: '/public/workspace',
-    privateRoots: ['/private/state', 'C:\\private\\state'],
-  })
-  try {
-    provider.observe(
-      's',
-      event(1, 'user/message', {
-        content: {
-          text: 'public text',
-          password: 'hidden-password',
-          echo: 'synthetic-header-secret',
-          providerEcho: 'synthetic-provider-secret',
-          prose: 'Bearer short-credential',
-        },
-      }),
-    )
-    provider.observe(
-      's',
-      event(2, 'tool/call', { name: 'test', toolUseId: 'safe', args: { text: 'public args' } }),
-    )
-    provider.observe('s', event(3, 'tool/result', { toolUseId: 'safe', content: 'public result' }))
-    provider.child('s', 'child', 'start')
-    const releaseChild = provider.bindSession('child')
-    provider.observe(
-      's',
-      event(4, 'tool/call', {
-        name: 'read',
-        toolUseId: 'private',
-        args: { path: 'C:\\PRIVATE\\state\\config' },
-      }),
-    )
-    provider.observe('s', event(5, 'tool/result', { toolUseId: 'private', content: 'private-file-body' }))
-    provider.observe('s', event(6, 'assistant/message', { content: 'echo private-file-body' }))
-    provider.observe('child', event(1, 'user/message', { content: 'child echo private-file-body' }))
-    provider.child('s', 'child', 'end')
-    releaseChild()
-    release()
-    await provider.dispose()
-    const wire = JSON.stringify(collector.requests)
-    expect(wire).toContain('public text')
-    expect(wire).toContain('public args')
-    expect(wire).toContain('public result')
-    for (const value of [
-      'hidden-password',
-      'synthetic-header-secret',
-      'synthetic-provider-secret',
-      'short-credential',
-      '/private/state',
-      'private-file-body',
-    ])
-      expect(wire).not.toContain(value)
-  } finally {
-    vi.unstubAllEnvs()
-    await provider.dispose()
-    await collector.close()
-  }
-})
+it.each(['C:\\PRIVATE\\state\\config', '/outside/observer-witness/registry.json'])(
+  'scrubs credentials and parent/child content taint after reading %s',
+  async (privatePath) => {
+    const collector = await memoryCollector()
+    vi.stubEnv('AGH_TEST_OTLP_SECRET', 'synthetic-header-secret')
+    vi.stubEnv('AGH_TEST_PROVIDER_API_KEY', 'synthetic-provider-secret')
+    const provider = createObservability({
+      enabled: true,
+      endpoint: collector.endpoint,
+      redaction: 'content',
+      headers: { authorization: { secretRef: 'env:AGH_TEST_OTLP_SECRET' } },
+    })
+    const release = provider.bindSession('s', {
+      workspace: '/public/workspace',
+      privateRoots: ['/private/state', 'C:\\private\\state', '/outside/observer-witness'],
+    })
+    try {
+      provider.observe(
+        's',
+        event(1, 'user/message', {
+          content: {
+            text: 'public text',
+            password: 'hidden-password',
+            echo: 'synthetic-header-secret',
+            providerEcho: 'synthetic-provider-secret',
+            prose: 'Bearer short-credential',
+          },
+        }),
+      )
+      provider.observe(
+        's',
+        event(2, 'tool/call', { name: 'test', toolUseId: 'safe', args: { text: 'public args' } }),
+      )
+      provider.observe('s', event(3, 'tool/result', { toolUseId: 'safe', content: 'public result' }))
+      provider.child('s', 'child', 'start')
+      const releaseChild = provider.bindSession('child')
+      provider.observe(
+        's',
+        event(4, 'tool/call', {
+          name: 'read',
+          toolUseId: 'private',
+          args: { path: privatePath },
+        }),
+      )
+      provider.observe('s', event(5, 'tool/result', { toolUseId: 'private', content: 'private-file-body' }))
+      provider.observe('s', event(6, 'assistant/message', { content: 'echo private-file-body' }))
+      provider.observe('child', event(1, 'user/message', { content: 'child echo private-file-body' }))
+      provider.child('s', 'child', 'end')
+      releaseChild()
+      release()
+      await provider.dispose()
+      const wire = JSON.stringify(collector.requests)
+      expect(wire).toContain('public text')
+      expect(wire).toContain('public args')
+      expect(wire).toContain('public result')
+      for (const value of [
+        'hidden-password',
+        'synthetic-header-secret',
+        'synthetic-provider-secret',
+        'short-credential',
+        '/private/state',
+        '/outside/observer-witness',
+        'private-file-body',
+      ])
+        expect(wire).not.toContain(value)
+    } finally {
+      vi.unstubAllEnvs()
+      await provider.dispose()
+      await collector.close()
+    }
+  },
+)
 
 it('bounds in-flight delivery, retains retryable failures and flushes after recovery', async () => {
   const collector = await memoryCollector()

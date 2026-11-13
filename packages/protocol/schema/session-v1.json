@@ -31,7 +31,15 @@
     "feedback/implicit": "FeedbackImplicit",
     "participant": "Participant",
     "harness/refine": "HarnessRefine",
-    "subagent/cost": "SubagentCost"
+    "subagent/cost": "SubagentCost",
+    "x/observer/identity": "ObserverIdentity",
+    "x/observer/rules": "ObserverRulesEvent",
+    "x/observer/rules-boundary": "ObserverRulesBoundary",
+    "x/observer/rebuild-binding": "ObserverRebuildBinding",
+    "x/observer/grant": "ObserverGrant",
+    "x/observer/revoke": "ObserverRevoke",
+    "x/observer/prepared": "ObserverPrepared",
+    "x/observer/receipt": "ObserverReceipt"
   },
   "$ref": "#/$defs/EventEnvelope",
   "$defs": {
@@ -4583,6 +4591,17 @@
       "additionalProperties": false,
       "required": ["streamId", "rulesDigest", "rulesEventSeq"],
       "properties": {
+        "lineage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["parentStreamId", "inheritedThrough", "inheritedDigest", "reason"],
+          "properties": {
+            "parentStreamId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "inheritedThrough": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "inheritedDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "reason": { "enum": ["restore", "copy", "import", "fork"] }
+          }
+        },
         "streamId": {
           "type": "string",
           "minLength": 1,
@@ -4596,6 +4615,39 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "ObserverRevoke": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channel", "destinationId", "streamId", "epoch", "policyRevision", "reason"],
+      "properties": {
+        "channel": {
+          "enum": ["otlp", "usage", "trajectory"]
+        },
+        "destinationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "streamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "policyRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reason": {
+          "enum": ["owner", "policy", "environment", "rules"]
         }
       }
     },

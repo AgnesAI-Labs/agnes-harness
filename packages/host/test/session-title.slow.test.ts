@@ -59,6 +59,9 @@ const usage = (title: boolean): InferenceEvent => ({
 async function fixture(
   options: {
     waitTitle?: Promise<void>
+    disableSessionTitle?: boolean
+    backendPurpose?: 'observer'
+    observer?: Parameters<typeof createTestHost>[0]['observer']
     title?: string
     rawTitle?: string
     root?: string
@@ -78,6 +81,8 @@ async function fixture(
   let ownedSession: HostSession | undefined
   const { host } = await createTestHost({
     dataDir: root,
+    ...(options.disableSessionTitle ? { disableSessionTitle: true } : {}),
+    ...(options.observer ? { observer: options.observer } : {}),
     ...(options.park
       ? {
           packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
@@ -159,7 +164,11 @@ async function fixture(
     },
   })
   hosts.push(host)
-  const session = await host.createSession({ cwd: root, key: 'title-test' })
+  const session = await host.createSession({
+    cwd: root,
+    key: 'title-test',
+    ...(options.backendPurpose ? { backendPurpose: options.backendPurpose } : {}),
+  })
   ownedSession = session
   return { host, root, session, calls, signals, callOptions }
 }
@@ -708,4 +717,73 @@ it('reads trusted metadata across pages of later untrusted events and after reop
   expect(await loadSessionTitle(reopened.session, 1)).toMatchObject({ title: '修复登录问题' })
   await run(reopened.session)
   expect(reopened.calls.every((call) => !call.sessionKey.startsWith('title:'))).toBe(true)
+})
+
+it('defers a pending historical title during a cold Observer command and rearms on normal execution', async () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'agnes-observer-title-')))
+  roots.push(root)
+  let stream: string | undefined
+  const observer: NonNullable<Parameters<typeof createTestHost>[0]['observer']> = {
+    privateRoot: `${root}-synthetic-witness`,
+    authorize: async () => ({
+      actor: { id: 'local', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+      policy: { revision: 0, telemetryDisabled: false, destinations: [] },
+    }),
+    rules: () => ({
+      rulesVersion: 'v1',
+      schemaVersion: 1,
+      canonicalizationVersion: 'jcs-utf8-lf-v1',
+      accountingVersion: 'v1',
+      classificationVersion: 'v1',
+      timingVersion: 'v1',
+      redactionVersion: 'v1',
+      toolCategories: [],
+    }),
+    continuity: {
+      inspect: async () =>
+        stream ? { state: 'continuous', continuityId: 'synthetic' } : { state: 'continuationRequired' },
+      enroll: async (_id, id) => {
+        stream = id
+      },
+      witness: async () => undefined,
+    },
+    integrityAt: async () => 'a'.repeat(64),
+    fenceRequests() {},
+  }
+  const original = await fixture({ root, disableSessionTitle: true, observer })
+  await run(original.session)
+  const [start] = await original.session.scan({ type: 'turn/start', order: 'asc', limit: 1 })
+  if (!start) throw new Error('missing actual producer turn')
+  await original.session.append([
+    original.session.ev(
+      SESSION_TITLE_EVENT,
+      {
+        status: 'pending',
+        turn: Number((start.data as { turn: number }).turn),
+        startSeq: start.seq,
+        route: 'gw',
+        model: 'm1',
+        prompt: '请修复登录问题',
+        budgetCap: null,
+        treeBudgetCap: null,
+      },
+      { ignorable: true },
+    ),
+  ])
+  await original.host.close()
+  const cold = await fixture({ root, backendPurpose: 'observer', observer })
+  const command = cold.host.observerCommand
+  if (!command) throw new Error('missing assembled command')
+  await command(
+    cold.session.key,
+    'installRules',
+    { rulesVersion: 'v1' },
+    { credential: { kind: 'local' }, signal: new AbortController().signal },
+  )
+  expect(cold.calls).toEqual([])
+  expect(await titleRecord(cold.session)).toMatchObject({ status: 'pending' })
+  await run(cold.session, '下一条正常输入')
+  await vi.waitFor(async () => expect(await titleRecord(cold.session)).toMatchObject({ status: 'generated' }))
+  expect(cold.calls.filter((request) => request.sessionKey.startsWith('title:'))).toHaveLength(1)
+  expect(cold.calls.some((request) => !request.sessionKey.startsWith('title:'))).toBe(true)
 })

@@ -94,8 +94,34 @@ describe('importSession', () => {
     })
     rows.push(authority(last.seq + 1, 'x/core/yolo-switch', { register: 'decision/state' }))
     rows.push(authority(last.seq + 2, 'x/core/permission-projection-invalidated'))
+    const observer = {
+      identity: { streamId: 'copied', rulesDigest: 'a'.repeat(64), rulesEventSeq: 1 },
+      grant: {
+        channel: 'usage',
+        destinationId: 'synthetic',
+        streamId: 'copied',
+        epoch: 1,
+        grantCut: 0,
+        policyRevision: 1,
+        rulesDigest: 'a'.repeat(64),
+        rulesEventSeq: 1,
+        continuityId: 'copied',
+      },
+      receipt: {
+        version: 'agh-observer-ingest/1',
+        channel: 'usage',
+        destinationId: 'synthetic',
+        streamId: 'copied',
+        epoch: 1,
+        batchId: 'a'.repeat(64),
+        durable: true,
+        accepted: [],
+      },
+    }
+    for (const [name, data] of Object.entries(observer))
+      rows.push(authority(Number(rows.at(-1)!.seq) + 1, `x/observer/${name}`, { data }))
     // A decision/state row must carry a full decision snapshot; this one does not, so it is skipped.
-    rows.push(authority(last.seq + 3, 'decision/state', { register: 'decision/state' }))
+    rows.push(authority(Number(rows.at(-1)!.seq) + 1, 'decision/state', { register: 'decision/state' }))
     const bytes = new TextEncoder().encode(`${rows.map((row) => JSON.stringify(row)).join('\n')}\n`)
     const result = importSession(bytes, { ...options, from: 'auto' })
 
@@ -104,6 +130,9 @@ describe('importSession', () => {
     expect(result.report.unsupported).toEqual({
       'authority-row:x/core/yolo-switch': 1,
       'authority-row:x/core/permission-projection-invalidated': 1,
+      'authority-row:x/observer/identity': 1,
+      'authority-row:x/observer/grant': 1,
+      'authority-row:x/observer/receipt': 1,
     })
     expect(result.events.map((event) => event.seq)).toEqual(rows.slice(0, -1).map((row) => row.seq))
     for (const event of result.events) {
@@ -113,6 +142,10 @@ describe('importSession', () => {
     }
     expect(result.events.map((event) => event.type)).not.toContain('decision/state')
     expect(result.events.map((event) => event.type)).not.toContain('x/core/yolo-switch')
+    expect(result.events.some((event) => event.type.startsWith('x/observer/'))).toBe(false)
+    expect(
+      result.events.slice(-3).map((event) => (event.data as { originalType: string }).originalType),
+    ).toEqual(['x/observer/identity', 'x/observer/grant', 'x/observer/receipt'])
     expect(result.events.slice(-2).map((event) => event.type)).toEqual([
       'x/agnes/import/unmapped',
       'x/agnes/import/unmapped',

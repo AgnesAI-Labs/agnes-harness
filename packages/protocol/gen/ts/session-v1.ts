@@ -87,7 +87,8 @@ export const SessionV1 = Type.Module({
   "ObserverRulesEvent": Type.Object({ "rules": Type.Ref('ObserverProjectionRules'), "rulesDigest": Type.String({ pattern: "^[0-9a-f]{64}$" }) }, { additionalProperties: false }),
   "ObserverRulesBoundary": Type.Object({ "rulesDigest": Type.String({ pattern: "^[0-9a-f]{64}$" }), "effectiveAfterSeq": Type.Integer({ minimum: 0, maximum: 9007199254740991 }) }, { additionalProperties: false }),
   "ObserverRebuildBinding": Type.Object({ "rulesDigest": Type.String({ pattern: "^[0-9a-f]{64}$" }), "fromSeq": Type.Integer({ minimum: 0, maximum: 9007199254740991 }), "toSeq": Type.Integer({ minimum: 0, maximum: 9007199254740991 }) }, { additionalProperties: false }),
-  "ObserverIdentity": Type.Object({ "streamId": Type.String({ minLength: 1, maxLength: 128 }), "rulesDigest": Type.String({ pattern: "^[0-9a-f]{64}$" }), "rulesEventSeq": Type.Integer({ minimum: 0, maximum: 9007199254740991 }) }, { additionalProperties: false }),
+  "ObserverIdentity": Type.Object({ "lineage": Type.Optional(Type.Object({ "parentStreamId": Type.String({ minLength: 1, maxLength: 128 }), "inheritedThrough": Type.Integer({ minimum: 0, maximum: 9007199254740991 }), "inheritedDigest": Type.String({ pattern: "^[0-9a-f]{64}$" }), "reason": Type.Union([Type.Literal('restore'), Type.Literal('copy'), Type.Literal('import'), Type.Literal('fork')]) }, { additionalProperties: false })), "streamId": Type.String({ minLength: 1, maxLength: 128 }), "rulesDigest": Type.String({ pattern: "^[0-9a-f]{64}$" }), "rulesEventSeq": Type.Integer({ minimum: 0, maximum: 9007199254740991 }) }, { additionalProperties: false }),
+  "ObserverRevoke": Type.Object({ "channel": Type.Union([Type.Literal('otlp'), Type.Literal('usage'), Type.Literal('trajectory')]), "destinationId": Type.String({ minLength: 1, maxLength: 128 }), "streamId": Type.String({ minLength: 1, maxLength: 128 }), "epoch": Type.Integer({ minimum: 0, maximum: 9007199254740991 }), "policyRevision": Type.Integer({ minimum: 0, maximum: 9007199254740991 }), "reason": Type.Union([Type.Literal('owner'), Type.Literal('policy'), Type.Literal('environment'), Type.Literal('rules')]) }, { additionalProperties: false }),
   "CreditObservation": Type.Literal('quote'),
   "ModelSettings": Type.Object({ "thinking": Type.Optional(Type.Ref('ThinkingLevel')), "contextWindow": Type.Optional(Type.Integer({ minimum: 1, maximum: 9007199254740991 })) }, { additionalProperties: false }),
   "ThinkingLevel": Type.Union([Type.Literal('off'), Type.Literal('minimal'), Type.Literal('low'), Type.Literal('medium'), Type.Literal('high'), Type.Literal('xhigh'), Type.Literal('max')]),
@@ -254,6 +255,8 @@ export const ObserverRebuildBinding: TImport<SessionV1Definitions, 'ObserverRebu
 export type ObserverRebuildBinding = Static<typeof ObserverRebuildBinding>
 export const ObserverIdentity: TImport<SessionV1Definitions, 'ObserverIdentity'> = importValidationSchema(SessionV1, 'ObserverIdentity')
 export type ObserverIdentity = Static<typeof ObserverIdentity>
+export const ObserverRevoke: TImport<SessionV1Definitions, 'ObserverRevoke'> = importValidationSchema(SessionV1, 'ObserverRevoke')
+export type ObserverRevoke = Static<typeof ObserverRevoke>
 export const CreditObservation: TImport<SessionV1Definitions, 'CreditObservation'> = importValidationSchema(SessionV1, 'CreditObservation')
 export type CreditObservation = Static<typeof CreditObservation>
 export const ModelSettings: TImport<SessionV1Definitions, 'ModelSettings'> = importValidationSchema(SessionV1, 'ModelSettings')
@@ -293,7 +296,15 @@ export const X_AGNES_DATA = {
   "feedback/implicit": "FeedbackImplicit",
   "participant": "Participant",
   "harness/refine": "HarnessRefine",
-  "subagent/cost": "SubagentCost"
+  "subagent/cost": "SubagentCost",
+  "x/observer/identity": "ObserverIdentity",
+  "x/observer/rules": "ObserverRulesEvent",
+  "x/observer/rules-boundary": "ObserverRulesBoundary",
+  "x/observer/rebuild-binding": "ObserverRebuildBinding",
+  "x/observer/grant": "ObserverGrant",
+  "x/observer/revoke": "ObserverRevoke",
+  "x/observer/prepared": "ObserverPrepared",
+  "x/observer/receipt": "ObserverReceipt"
 } as const
 
-prepareValidationSchemas([JsonValue, Actor, ContentBlock, SurfaceOp, ExtensionEventType, EventEnvelope, SessionModelSelection, SessionStart, SubagentCost, TurnStart, TurnEnd, StepStart, StepEnd, SystemInputPresentation, SystemInput, UserMessage, AssistantMessage, ResolvedToolCallPolicy, ExecutionDomain, DispatchPhase, ToolPresentation, ToolCall, ToolResult, RequestMediaManifestEntry, RequestMediaManifest, RequestMediaHeader, RequestHeader, RequestSent, OpState, ToolCallState, ArtifactRef, Verdict, AssistantOutput, PlanItems, BudgetState, ArtifactJob, InboxItem, Inbox, HarnessEntryValue, HarnessEntry, EffectIntent, EffectSettled, VerifierSignal, RepairDecision, FormatDeviation, Billing, ResponseMeta, CostLedger, ApprovalGrant, FeedbackRating, FeedbackImplicit, Participant, HarnessRefine, DecisionPresentation, DecisionSpec, DecisionHandle, DecisionResponse, DecisionRequest, DecisionResult, DecisionConsumption, DecisionCommandReceipt, DecisionSnapshot, TokenObservation, ObserverObservedUsage, ObserverTokens, ObserverToolCategory, ObserverProjectionRules, ObserverTiming, ObserverCost, ObserverCallView, ObserverUsageRecord, ObserverGrant, ObserverPrepared, ObserverReceipt, ObserverSettings, ObserverStatus, ObserverRulesEvent, ObserverRulesBoundary, ObserverRebuildBinding, ObserverIdentity, CreditObservation, ModelSettings, ThinkingLevel, SystemPromptConfig])
+prepareValidationSchemas([JsonValue, Actor, ContentBlock, SurfaceOp, ExtensionEventType, EventEnvelope, SessionModelSelection, SessionStart, SubagentCost, TurnStart, TurnEnd, StepStart, StepEnd, SystemInputPresentation, SystemInput, UserMessage, AssistantMessage, ResolvedToolCallPolicy, ExecutionDomain, DispatchPhase, ToolPresentation, ToolCall, ToolResult, RequestMediaManifestEntry, RequestMediaManifest, RequestMediaHeader, RequestHeader, RequestSent, OpState, ToolCallState, ArtifactRef, Verdict, AssistantOutput, PlanItems, BudgetState, ArtifactJob, InboxItem, Inbox, HarnessEntryValue, HarnessEntry, EffectIntent, EffectSettled, VerifierSignal, RepairDecision, FormatDeviation, Billing, ResponseMeta, CostLedger, ApprovalGrant, FeedbackRating, FeedbackImplicit, Participant, HarnessRefine, DecisionPresentation, DecisionSpec, DecisionHandle, DecisionResponse, DecisionRequest, DecisionResult, DecisionConsumption, DecisionCommandReceipt, DecisionSnapshot, TokenObservation, ObserverObservedUsage, ObserverTokens, ObserverToolCategory, ObserverProjectionRules, ObserverTiming, ObserverCost, ObserverCallView, ObserverUsageRecord, ObserverGrant, ObserverPrepared, ObserverReceipt, ObserverSettings, ObserverStatus, ObserverRulesEvent, ObserverRulesBoundary, ObserverRebuildBinding, ObserverIdentity, ObserverRevoke, CreditObservation, ModelSettings, ThinkingLevel, SystemPromptConfig])

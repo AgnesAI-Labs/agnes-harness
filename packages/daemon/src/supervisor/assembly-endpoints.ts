@@ -14,7 +14,7 @@ import {
   registerResourceControl,
 } from '@agnes/daemon-admin/resources/index'
 import type { AttachedFeed } from '@agnes/daemon-foundation/local/attached'
-import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
+import { type CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { runQueued } from '@agnes/daemon-rpc/local/command-queue'
 import { disposeFeeds, type Feed, registerAcp } from '@agnes/daemon-rpc/local/methods/acp'
 import { registerAppServerAdmin } from '@agnes/daemon-rpc/local/methods/admin'
@@ -53,6 +53,7 @@ import type { Conn, StoresState } from './assembly-stores.js'
 import type { WorkersState } from './assembly-workers.js'
 import { daemonDoctor } from './doctor.js'
 import { feedbackPorts } from './feedback-ports.js'
+import { observerPorts } from './observer-ports.js'
 import { registerPluginRuntimeIngress } from './plugin-runtime-ingress.js'
 import { activateForkOwnership } from './registry-facade.js'
 import { registerSessionMethods } from './session-methods.js'
@@ -70,7 +71,7 @@ type EndpointInput = AssemblyBase &
 
 export function createEndpoints(state: EndpointInput, _lifetime: AssemblyLifetime) {
   const { o, clock, pool, conns } = state
-  const endpoint = (transport: 'unix' | 'ws'): { ep: LocalEndpoint; onClose: () => void } => {
+  const endpoint = (transport: 'unix' | 'ws') => {
     const ep = new LocalEndpoint({
       clock,
       principalId: 'local',
@@ -89,7 +90,7 @@ export function createEndpoints(state: EndpointInput, _lifetime: AssemblyLifetim
       conns.delete(entry)
       disposeFeeds(context.feeds)
     }
-    return { ep, onClose }
+    return { ep, onClose, observerWriter: context.observerWriter }
   }
   return { endpoint }
 }
@@ -254,7 +255,38 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
     },
   }
 
-  return { cx, feeds, attached, factRead }
+  const observerWriter = (context: CallContext) =>
+    observerPorts({
+      ...(o.observerFenceRequests ? { fenceRequests: o.observerFenceRequests } : {}),
+      authorize: async (id, signal) => {
+        signal.throwIfAborted()
+        const authority =
+          transport === 'unix'
+            ? (effectivePackageAdmin?.unixAuthority ?? localPackageAdminAuthority())
+            : (effectivePackageAdmin?.webAuthority ?? denyPackageAdminAuthority)
+        requireLocalAdminAuthority(context, authority, true)
+        requireSessionOwner(cx)('observer', id, context)
+        return context.conn.credential
+      },
+      session: async (id, signal) => {
+        signal.throwIfAborted()
+        const current = registry.get(id)
+        if (current) return current.session
+        const binding = await workspaceCatalog.restoreBinding(id)
+        signal.throwIfAborted()
+        // Existing normal writer admission opens a cold backend; it never invokes run().
+        await supervisorRegistry.open({
+          key: id,
+          cwd: binding.canonicalRoot,
+          binding,
+          resume: true,
+          backendPurpose: 'observer',
+        })
+        signal.throwIfAborted()
+        return registry.require(id).session
+      },
+    })
+  return { cx, feeds, attached, factRead, observerWriter }
 }
 
 type EndpointContext = ReturnType<typeof createEndpointContext>

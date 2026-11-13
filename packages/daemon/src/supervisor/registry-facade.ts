@@ -88,7 +88,10 @@ class RemoteEntryView implements SessionEntry {
   }
 }
 
-type SessionOpenRequest = Parameters<Registry<SessionEntry>['open']>[0] & { resume?: boolean }
+type SessionOpenRequest = Parameters<Registry<SessionEntry>['open']>[0] & {
+  resume?: boolean
+  backendPurpose?: 'observer'
+}
 
 export class SupervisorRegistry implements Registry<SessionEntry> {
   private readonly opening = new Map<

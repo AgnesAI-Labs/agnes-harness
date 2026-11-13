@@ -126,6 +126,27 @@ export class RemoteSession {
     },
   }
 
+  async observerCommand(
+    operation: keyof import('@agnes/observability/observer').ObserverWriterPort,
+    input: unknown,
+    credential: unknown,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    signal.throwIfAborted()
+    const runId = `observer:${randomUUID()}`
+    const abort = () => {
+      void this.link.command('abort', { runId }).catch(() => undefined)
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      const result = await this.link.command('observer.command', { operation, input, credential, runId })
+      signal.throwIfAborted()
+      return result
+    } finally {
+      signal.removeEventListener('abort', abort)
+    }
+  }
+
   async draftFeedback(
     feedback: import('@agnes/protocol/gen/app-server').FeedbackItem,
     evidence: readonly EventEnvelope[],

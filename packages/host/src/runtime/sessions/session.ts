@@ -96,6 +96,8 @@ export type CreateSessionOptions = {
    * between them. In-process only (import); a later open of the same session starts them as usual.
    */
   skipBackgroundWriters?: boolean
+  /** Trusted backend-only admission purpose; never accepted from session.new JSON. */
+  backendPurpose?: 'observer'
   /** See core's SessionOptions: where an imported ledger came from. In-process only (import). */
   imported?: SessionStart['imported']
   /**

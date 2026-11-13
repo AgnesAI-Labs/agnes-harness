@@ -90,6 +90,8 @@ export type HostOptions = Omit<AssembleDeps, 'audit' | 'loader'> & {
 }
 
 export interface Host {
+  observerCommand?: import('../services/observer-assembly.js').ObserverHostCommand
+
   systemPromptPreview(
     config: import('@agnes/protocol').SystemPromptConfig,
   ): import('@agnes/protocol').SystemPromptSnapshot
@@ -336,6 +338,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
     audit,
   })
   const host: Host = {
+    observerCommand: (id, operation, input, context) => a.observerCommand(id, operation, input, context),
     activationBarrier: a.activationBarrier,
     approvalGrants: a.approvalGrants,
     profileServices: a.profileServices,
@@ -709,11 +712,15 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
           await pendingChildWorkspace?.close().catch(bestEffort(opts.log, 'child-workspace-rollback'))
           throw error
         }
+        let title: Awaited<ReturnType<typeof startSessionTitle>> | undefined
         const offObservation = a.observeSession(s.key)
         const run = s.run.bind(s)
         ;(s as HostSession & { run: HostSession['run'] }).run = (options) => {
           const invocation = a.activationBarrier.admit('turn')
-          return invocation.run(() => run(options)) as ReturnType<HostSession['run']>
+          return invocation.run(() => {
+            title?.promote()
+            return run(options)
+          }) as ReturnType<HostSession['run']>
         }
         // Register before the initial expiry pass so a startup storage error is still covered by the
         // Host's cleanup path. The session is removed again after its lease has been released below.
@@ -741,11 +748,11 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
           throw error
         }
         const close = s.close.bind(s)
-        let title: Awaited<ReturnType<typeof startSessionTitle>> | undefined
         if (!opts.disableSessionTitle && !o.skipBackgroundWriters) {
           try {
             title = await startSessionTitle(s, {
               schedule: scheduleTitle,
+              deferModel: o.backendPurpose === 'observer',
               onError: () => opts.log.warn('session title background task failed', { sessionKey: s.key }),
             })
           } catch {

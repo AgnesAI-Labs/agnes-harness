@@ -77,6 +77,29 @@ async function setup() {
 }
 
 describe('HostedSessions hibernates idle sessions and wakes them on demand', () => {
+  it('fits the trusted Observer purpose on cold open and Observer-only wake without changing a live owner', async () => {
+    const t = await setup()
+    let purpose: string | undefined
+    t.onCreate((options) => {
+      purpose = options.backendPurpose
+    })
+    await t.hosted.open(t.openFrame('observer-cold', { backendPurpose: 'observer' }))
+    expect(purpose).toBe('observer')
+    const live = t.live('observer-cold')
+    const command = t.command('observer-cold', 'observer.command', {
+      operation: 'installRules',
+      input: { rulesVersion: 'v1' },
+      credential: { kind: 'local' },
+      runId: 'observer:test',
+    })
+    await expect(t.hosted.dispatch(command)).rejects.toThrow('observerPolicyUnavailable')
+    expect(t.live('observer-cold')).toBe(live)
+    await t.idle()
+    purpose = undefined
+    await expect(t.hosted.dispatch(command)).rejects.toThrow('observerPolicyUnavailable')
+    expect(purpose).toBe('observer')
+  })
+
   it('hibernates a session idle for T and releases its writer lease', async () => {
     const t = await setup()
     const session = await t.open('idle')

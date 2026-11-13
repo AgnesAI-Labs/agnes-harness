@@ -32,7 +32,7 @@ import { ToolPolicyRegistry, ToolRuntimeRegistry } from '@agnes/core-effects/eff
 import type { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
-import type { SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
+import type { AppendOptions, SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
 import { SCAN_PAGE_MAX, type ScanQuery } from '@agnes/core-ledger/log/storage'
 import {
   type ChildTrace,
@@ -219,6 +219,7 @@ import { effectiveToolPolicy } from './tool-policy.js'
 import { runToolsPhase } from './tools.js'
 import { inboxBudget, rehydratedBudget } from './turn-budget.js'
 import { attend, attendRecovered, rehydratedCallState } from './turn-restore.js'
+import { guardWriter, waitForWriter } from './writer-wait.js'
 
 /**
  * One phase edge of a chain committed as a single append. `nextSeq` is the seq this step's first row
@@ -1240,15 +1241,12 @@ export class SessionImpl {
     return this.locked(() => appendExtensionEvent(this, event, sourceSeq === undefined ? {} : { sourceSeq }))
   }
 
-  /**
-   * Not `private`: `setModel` lives in `reentry.ts` as a standalone function (the same
-   * shape `setPreset` already takes), not as a method on this class, so it needs this lock from
-   * outside the class body. Still excluded from `index.ts`'s public export surface.
-   */
-  locked<T>(fn: () => Promise<T>): Promise<T> {
-    const p = this.lock.then(fn, fn)
+  /** Shared writer admission for transitions, turn starts and trusted backend facts.
+   * Cancellation while queued refuses immediately; the queued callback can never run afterward. */
+  locked<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const p = this.lock.then(guardWriter(fn, signal))
     this.lock = quietly(p)
-    return p
+    return waitForWriter(p, signal)
   }
 
   /**
@@ -2294,8 +2292,8 @@ export class SessionImpl {
     return seq
   }
 
-  append(tx: EventInput[]) {
-    return this.d.log.append(tx)
+  append(tx: EventInput[], options?: AppendOptions) {
+    return this.d.log.append(tx, options)
   }
   discardNewSession(): Promise<void> {
     return this.d.log.discardNewSession()

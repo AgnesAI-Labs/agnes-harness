@@ -8,6 +8,7 @@ export type {
   ObserverStatus,
   ObserverUsageRecord,
 } from '@agnes/protocol'
+export { observerTurnAdmission } from './observer-admission.js'
 export type {
   ActivateObserverInput,
   ObserverChannel,

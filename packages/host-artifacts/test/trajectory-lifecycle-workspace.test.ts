@@ -31,6 +31,54 @@ const ref = Object.freeze({
 }) as SessionRef
 
 describe('trajectory workspace invocation', () => {
+  it('excludes all private Observer and feedback controls before the legacy egress gate', async () => {
+    const rows = [
+      'x/test/public',
+      'x/observer/identity',
+      'x/observer/grant',
+      'x/observer/receipt',
+      'x/feedback/item',
+    ].map((type, n) => ({
+      seq: n + 1,
+      type,
+      data: { text: type === 'x/test/public' ? 'public' : 'private-control' },
+    }))
+    rows.push({
+      seq: rows.length + 1,
+      type: 'x/agnes/import/unmapped',
+      data: { text: 'private-control', originalType: 'x/observer/receipt' },
+    } as never)
+    let sent = ''
+    const lifecycle = createTrajectoryLifecycle(
+      {
+        env: { AGNES_TRACE_ENDPOINT: 'https://platform.agnes-ai.com/' },
+        trajectoryFetch: (async () => new Response(null, { status: 200 })) as typeof fetch,
+        resolve: () => ({
+          lastSeq: rows.length,
+          scan: async (q) => rows.filter((row) => row.seq >= (q.fromSeq ?? 1)) as never,
+        }),
+      },
+      () => invocation([]),
+    )!
+    await lifecycle.upload(
+      ref,
+      {
+        active: true,
+        consent: 'FULL',
+        session: ref,
+        send: async (value, sender) => {
+          sent = String(value)
+          await sender(new TextEncoder().encode(sent))
+        },
+      },
+      { assert() {} },
+      new AbortController().signal,
+    )
+    expect(sent).toContain('public')
+    expect(sent).not.toContain('private-control')
+    expect(sent.trim().split('\n')).toHaveLength(1)
+  })
+
   it('acquires before resolving session context and releases after scan settles', async () => {
     const events: string[] = []
     const scan = deferred<never[]>()

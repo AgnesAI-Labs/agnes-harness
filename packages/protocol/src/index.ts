@@ -753,6 +753,7 @@ export * from './model.js'
 export * from './model-slots.js'
 export { observeTokenUsage, TOKEN_BUCKETS } from './observed-usage.js'
 export type * from './observer.js'
+export { isObserverControlEvent, isPrivateControlEvent } from './observer.js'
 export * from './package-admin.js'
 export {
   automaticPermissionDecision,

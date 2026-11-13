@@ -140,6 +140,13 @@ it('round-trips current-product rows and original bytes through the public artif
         trust: 'trusted',
       },
     ])
+    await source.append([
+      source.ev(
+        'x/observer/identity',
+        { streamId: 'unverified-source', rulesDigest: 'a'.repeat(64), rulesEventSeq: 1 },
+        { ignorable: true },
+      ),
+    ])
     const rows = (await source.scan({ limit: 50 })) as EventEnvelope[]
     await store.confirm(scope, receipt.id)
     await store.confirm(scope, thumbnailReceipt.id)
@@ -223,6 +230,12 @@ it('round-trips current-product rows and original bytes through the public artif
         const body = await imported.scan({ fromSeq: 2, limit: 50 })
         // Imported rows keep their sequence but arrive as untrusted history, never under their own labels.
         expect(body.map((row) => row.seq)).toEqual(rows.slice(1).map((row) => row.seq))
+        expect(body.find((row) => row.type === 'x/agnes/import/unmapped')).toMatchObject({
+          origin: 'import:agnes',
+          trust: 'untrusted',
+          data: { originalType: 'x/observer/identity', raw: { streamId: 'unverified-source' } },
+        })
+        expect(body.some((row) => row.type.startsWith('x/observer/'))).toBe(false)
         for (const row of body) expect(row).toMatchObject({ origin: 'import:agnes', trust: 'untrusted' })
         expect(await imported.d.runtime.attachmentStore()?.pendingRoots()).toEqual({
           complete: true,

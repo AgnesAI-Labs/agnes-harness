@@ -46,6 +46,7 @@ export class WorkerSessionChannel {
       bundles?: readonly string[]
       systemPromptAppend?: string
       loop?: LoopSelection
+      backendPurpose?: 'observer'
       resume?: boolean
       parent?: { key: string; boundarySeq: number }
     }>,
@@ -453,6 +454,7 @@ export class WorkerLink {
       bundles?: readonly string[]
       systemPromptAppend?: string
       loop?: LoopSelection
+      backendPurpose?: 'observer'
       resume?: boolean
       parent?: { key: string; boundarySeq: number }
     }>,
@@ -545,6 +547,7 @@ export class WorkerLink {
       bundles?: readonly string[]
       systemPromptAppend?: string
       loop?: LoopSelection
+      backendPurpose?: 'observer'
       resume?: boolean
       parent?: { key: string; boundarySeq: number }
     }>,

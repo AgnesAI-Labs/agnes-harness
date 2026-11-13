@@ -43,6 +43,8 @@ import type { acquireOwnerLock } from './owner-lock.js'
 import type { SessionViewRead } from './session-reads.js'
 
 export type StartSupervisorOptions = {
+  /** Trusted background sender owner; omitted while no Observer coordinator is installed. */
+  observerFenceRequests?: (sessionId: string) => void
   config: DaemonConfig
   profile: ResolvedProfile
   /** `join(home, 'profiles', profile.name)`. Not derivable from `profile.dataDir`: a profile's

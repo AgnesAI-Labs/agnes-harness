@@ -890,3 +890,5 @@ export function canonicalFs(operation: string, path: string, recursive = false):
     throw Object.assign(new Error('Safe canonical filesystem is unavailable'), { code: 'ENOSYS' })
   return implementation(operation, filePath(path), recursive, 0o777)
 }
+
+export { type ObserverContinuityStore, openObserverContinuityStore } from './observer-continuity.js'

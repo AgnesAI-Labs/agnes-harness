@@ -106,6 +106,8 @@ export type WorkerHostLike = Host
 
 /** Host assembly uses the verified filesystem loader by default; tests may inject a loader. */
 export type WorkerHostDeps = {
+  /** Trusted executable composition; absent policy/continuity leaves Observer commands fail-closed. */
+  observer?: import('@agnes/host').ObserverAssemblyOptions
   loader?: PackageLoader
   extensionLoader?: { import(file: string): Promise<Record<string, unknown>> }
   hostRoot?: string
@@ -396,6 +398,7 @@ export async function runWorker(
     ? Promise.resolve(undefined)
     : deps.buildHost
       ? deps.buildHost(profile, prompter, {
+          ...(deps.observer ? { observer: deps.observer } : {}),
           decisionsChanged: (detail) => send({ kind: 'decisionsChanged', detail }),
           restoreGenerationExtension: generationExtensionRestorer(workerResourcesInput, sharedMcpOpener),
           boundWakes,
@@ -430,6 +433,7 @@ export async function runWorker(
                 }
               : createLoader({ cacheDir: profile.cacheDir, hostRoot, agnesVersion: '0.0.0' }))
           return createHost(profile, {
+            ...(deps.observer ? { observer: deps.observer } : {}),
             decisionsChanged: (detail) => send({ kind: 'decisionsChanged', detail }),
             restoreGenerationExtension: generationExtensionRestorer(workerResourcesInput, sharedMcpOpener),
             dataDir: profile.dataDir,
