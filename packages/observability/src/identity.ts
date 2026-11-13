@@ -6,6 +6,7 @@ import {
   hasPrivateDaclSync,
   openCanonicalFileSync,
   publishFileDurablySync,
+  syncDirectorySync,
 } from '@agnes/system-node'
 
 /** Constant private state; no destination/identifier history is retained. */
@@ -24,6 +25,8 @@ export function createObservabilityIdentity(home?: string) {
     const stat = lstatSync(directory)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !hasPrivateDaclSync(directory))
       throw Error('observabilityIdentityUnavailable')
+    // The admitted parent's new directory entry must survive with the seed inside it.
+    syncDirectorySync(root)
     const path = join(directory, 'identity.seed')
     try {
       lstatSync(path)

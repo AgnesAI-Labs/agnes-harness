@@ -38,9 +38,12 @@ export function exporterEvent(
   if (['request/header', 'request/sent', 'cost/ledger'].includes(event.type)) delete data.model
   const opaque = (kind: string, value: string) =>
     context && identity ? identity(context.scope.destinationKey, kind, value) : '<omitted>'
-  for (const field of ['toolUseId', 'effectId', 'parentEffectId']) {
+  for (const field of ['toolUseId', 'effectId', 'parentEffectId', 'requestId']) {
     if (typeof data[field] === 'string')
-      data[field] = opaque(field === 'toolUseId' ? 'call' : 'effect', data[field])
+      data[field] = opaque(
+        field === 'toolUseId' ? 'call' : field === 'requestId' ? 'request' : 'effect',
+        data[field],
+      )
   }
   if (
     event.type === 'effect/intent' &&
@@ -75,5 +78,37 @@ export function canonicalExporterBatch(
       endedAt: entry.endedAt,
       attributes: mapGenAiAttributes(entry.call),
     })),
+  }
+}
+
+/** A source-verified page still needs actual local owner methods, never JSON-shaped authority. */
+export function liveObservabilityContext(value: unknown): value is ObservabilityObservationContext {
+  if (!value || typeof value !== 'object') return false
+  try {
+    const scope = (value as Partial<ObservabilityObservationContext>).scope
+    return Boolean(
+      scope &&
+        scope.signal instanceof AbortSignal &&
+        !scope.signal.aborted &&
+        typeof scope.destinationKey === 'string' &&
+        /^[0-9a-f]{64}$/.test(scope.destinationKey) &&
+        typeof scope.authorizeSend === 'function' &&
+        typeof scope.beforeSend === 'function',
+    )
+  } catch {
+    return false
+  }
+}
+
+/** Producer capture also requires the current strictly synchronous owner fence. */
+export function captureObservabilityContext(value: unknown): value is ObservabilityObservationContext {
+  if (!liveObservabilityContext(value)) return false
+  const destination = value.scope.destinationKey
+  try {
+    const result: unknown = value.scope.beforeSend()
+    if (result instanceof Promise) void result.catch(() => undefined)
+    return result === true && liveObservabilityContext(value) && value.scope.destinationKey === destination
+  } catch {
+    return false
   }
 }

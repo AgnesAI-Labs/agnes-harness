@@ -11,6 +11,8 @@ import {
   observabilityDestinationKey,
   observabilityKind,
 } from '@agnes/observability'
+import type { ObserverReadPort } from '@agnes/observability/contract'
+import { createObserverCoordinator, filterObserverEvent } from '@agnes/observability/observer'
 import { memoryCollector } from '@agnes/observability/testkit'
 import type { EventEnvelope, ObserverCallView } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
@@ -436,6 +438,7 @@ it.each([false, true])(
         destinationKey: observabilityDestinationKey(config),
         authorizeSend: async () => {},
         beforeSend: () => true,
+        contentAllowed: () => true,
       },
     }
     const call: ObserverCallView = {
@@ -561,7 +564,9 @@ it.each([false, true])(
           })!.event,
       )
       expect((filtered[7]!.data as any).definitionFingerprint).toBe(memory ? undefined : '<redacted>')
-      await feed.deliver('s', filtered, privacy, new AbortController().signal, { sourceCut: 11 })
+      await feed.deliver('s', filtered.slice(0, 6), privacy, new AbortController().signal, { sourceCut: 6 })
+      await provider.flush()
+      await feed.deliver('s', filtered.slice(6), privacy, new AbortController().signal, { sourceCut: 11 })
       feed.stop()
       await provider.dispose()
       const payload = JSON.stringify(collector.requests)
@@ -616,3 +621,229 @@ it.each([false, true])(
     }
   },
 )
+
+it.each([
+  'metadata-default',
+  'content-denied',
+  'content-throw',
+  'content-async',
+  'content-thenable',
+  'content-rejection',
+  'content-allowed',
+  'raw-oversize',
+  'redacted-oversize',
+  'memory',
+  'family',
+  'revoked',
+  'destination',
+  'missing-reader',
+  'missing-scope',
+  'missing-send-hook',
+  'scope-async',
+  'scope-rejection',
+  'scope-refused',
+])('admits channel1 previews before every selected custom provider (%s)', async (mode) => {
+  const home = await mkdtemp(join(tmpdir(), 'agh-feed-preview-'))
+  const rows: EventEnvelope[] = [envelope('session/start', {})]
+  const seen: Readonly<EventEnvelope>[] = [],
+    local: Readonly<EventEnvelope>[] = []
+  const privacy = { workspace: '/work', privateRoots: [home], memory: mode === 'memory' }
+  const make = (type: string, data: Record<string, unknown>, seq: number): EventEnvelope => ({
+    ...envelope(type, data),
+    id: String(seq),
+    seq,
+    actor: {
+      id: 'synthetic',
+      org: 'local',
+      role: 'owner',
+      deptPath: ['actor-private-path'],
+      attrs: { note: 'actor-private-payload' },
+    },
+  })
+  if (mode === 'family')
+    rows.push(
+      make('tool/call', { toolUseId: 'prior', name: 'read', args: { path: join(home, 'private-file') } }, 2),
+    )
+  const controller = new AbortController()
+  const destination = observabilityDestinationKey({ enabled: true, endpoint: 'http://custom.invalid' })
+  let currentDestination = destination
+  const scope = {
+    signal: controller.signal,
+    destinationKey: destination,
+    authorizeSend: async () => {},
+    beforeSend: (() => {
+      if (mode === 'scope-async') return Promise.resolve(true)
+      if (mode === 'scope-rejection') return Promise.reject(Error('invalid async capture authority'))
+      return mode !== 'scope-refused' && !controller.signal.aborted && currentDestination === destination
+    }) as () => boolean,
+    ...(mode === 'metadata-default'
+      ? {}
+      : {
+          contentAllowed: (() => {
+            if (mode === 'content-throw') throw Error('content denied')
+            if (mode === 'content-async') return Promise.resolve(true)
+            if (mode === 'content-rejection') return Promise.reject(Error('invalid content hook'))
+            if (mode === 'content-thenable')
+              return {
+                // biome-ignore lint/suspicious/noThenProperty: deliberate invalid local owner callback.
+                then: () => {},
+              }
+            return (
+              mode !== 'content-denied' && !controller.signal.aborted && currentDestination === destination
+            )
+          }) as () => boolean,
+        }),
+  }
+  const custom: ObservabilityProvider = {
+    id: 'custom',
+    version: '1.0.0',
+    bindSession: () => () => {},
+    observe: (_key, event) => {
+      seen.push(event)
+    },
+    child: () => {},
+    lifecycle: () => {},
+    queueDepth: () => {},
+    correlation: () => undefined,
+    flush: async () => {},
+    dispose: async () => {},
+  }
+  const feed = await startObservabilityFeed({
+    kernel: { get: () => undefined, hooks: { on: () => () => {} } } as never,
+    providers: { catalog: () => [catalogEntry('custom', true)], select: () => {} } as never,
+    host: { bindHost: async () => custom } as never,
+    home,
+    dataDir: join(home, 'data'),
+    profileDir: join(home, 'profile'),
+    profileHash: 'pin',
+    ...(mode === 'missing-reader'
+      ? {}
+      : {
+          canonicalExport: async (_id: string, { sourceCut }: { sourceCut: number }) =>
+            ({
+              cut: {
+                streamId: 's',
+                turnId: 'a'.repeat(64),
+                turnStartSeq: mode === 'family' ? 3 : 2,
+                sourceCut,
+                rulesDigest: 'b'.repeat(64),
+              },
+              projectionGeneration: 'g',
+              sourceProof: { throughSeq: sourceCut, integrityDigest: 'c'.repeat(64) },
+              destinationId: 'operator',
+              page: { entries: [] },
+              context: {
+                scope:
+                  mode === 'missing-scope'
+                    ? undefined
+                    : mode === 'missing-send-hook'
+                      ? { ...scope, beforeSend: undefined }
+                      : scope,
+              },
+            }) as never,
+        }),
+  })
+  const read: ObserverReadPort = {
+    list: async () => ({ items: [{ sessionId: 's', lastSeq: rows.length }] }),
+    scan: async (_id, query) => {
+      const events = rows
+        .filter((row) => row.seq >= query.fromSeq && row.seq <= query.toSeq)
+        .slice(0, query.limit)
+      return { events, sourceBytes: JSON.stringify(events).length, nextSeq: events.at(-1)!.seq + 1 }
+    },
+    integrityAt: async () => 'd'.repeat(64),
+    privacy: async () => privacy,
+  }
+  const coordinator = createObserverCoordinator({
+    read,
+    yield: async () => {},
+    authorizeExport: async () => {},
+    onCommitted: async (batch) => {
+      local.push(...batch.events)
+    },
+    onExport: async (batch, signal) =>
+      feed.deliver(batch.sessionId, batch.events, batch.privacy, signal, { sourceCut: batch.toSeq }),
+  })
+  try {
+    await coordinator.tick()
+    if (mode === 'revoked') controller.abort()
+    if (mode === 'destination') {
+      currentDestination = observabilityDestinationKey({ enabled: true, endpoint: 'http://next.invalid' })
+      controller.abort()
+    }
+    const extension =
+      mode === 'raw-oversize'
+        ? { retained: 'raw-retained-marker', password: 'x'.repeat(20000) }
+        : mode === 'redacted-oversize'
+          ? { retained: 'redacted-retained-marker', body: 'ordinary material '.repeat(300) }
+          : { business: { prompt: 'ordinary-extension' } }
+    for (const [type, data] of [
+      ['turn/start', { turn: 1 }],
+      ['user/message', { turn: 1, content: 'ordinary-user' }],
+      ['assistant/message', { content: 'ordinary-assistant' }],
+      ['tool/call', { name: 'custom', toolUseId: 'call', args: { query: 'ordinary-args' } }],
+      ['tool/result', { toolUseId: 'call', content: 'ordinary-result' }],
+      ['request/header', { model: 'custom', request: { prompt: 'ordinary-request' } }],
+      ['x/demo/payload', extension],
+      ['turn/end', { reason: 'completed' }],
+    ] as const)
+      rows.push(make(type, data, rows.length + 1))
+    await coordinator.tick()
+    const payload = JSON.stringify(seen)
+    if (
+      [
+        'revoked',
+        'destination',
+        'missing-reader',
+        'missing-scope',
+        'missing-send-hook',
+        'scope-async',
+        'scope-rejection',
+        'scope-refused',
+      ].includes(mode)
+    ) {
+      expect(seen).toEqual([])
+      expect(feed.health().dropped).toBeGreaterThan(0)
+    } else {
+      expect(seen.length).toBeGreaterThan(0)
+      const content = ['content-allowed', 'raw-oversize', 'redacted-oversize'].includes(mode)
+      if (content) {
+        expect(payload).toContain('ordinary-user')
+        if (mode === 'content-allowed')
+          for (const text of [
+            'ordinary-assistant',
+            'ordinary-args',
+            'ordinary-result',
+            'ordinary-request',
+            'ordinary-extension',
+          ])
+            expect(payload).toContain(text)
+      } else
+        for (const text of [
+          'ordinary-user',
+          'ordinary-assistant',
+          'ordinary-args',
+          'ordinary-result',
+          'ordinary-request',
+          'ordinary-extension',
+        ])
+          expect(payload).not.toContain(text)
+      if (mode === 'raw-oversize') {
+        expect(payload).not.toContain('raw-retained-marker')
+        expect((local.find((row) => row.type === 'x/demo/payload')!.data as any).password).toHaveLength(20000)
+        expect(
+          JSON.stringify(
+            filterObserverEvent(rows.find((row) => row.type === 'x/demo/payload')!, privacy, false)?.event,
+          ),
+        ).toContain('raw-retained-marker')
+      }
+      if (mode === 'redacted-oversize') expect(payload).not.toContain('redacted-retained-marker')
+      expect(payload).not.toContain('actor-private-payload')
+      expect(payload).not.toContain('actor-private-path')
+    }
+  } finally {
+    await coordinator.dispose()
+    feed.stop()
+    await rm(home, { recursive: true, force: true })
+  }
+})

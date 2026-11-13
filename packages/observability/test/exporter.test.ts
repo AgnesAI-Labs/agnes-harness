@@ -995,3 +995,57 @@ it('prints reviewed builtin tool labels only for exact original versioned finger
   ])
     expect(map(proof)).toEqual({})
 })
+
+it('rechecks captured content permission after held owner authority while preserving metadata', async () => {
+  const config = { enabled: true, endpoint: 'http://content-scope.invalid', redaction: 'content' as const }
+  const requests: string[] = []
+  const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+    requests.push(String(init?.body))
+    return Response.json({})
+  })
+  vi.stubGlobal('fetch', fetch)
+  let allowed = true,
+    enter!: () => void,
+    resume!: () => void
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve
+  })
+  const held = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  const context = {
+    scope: {
+      signal: new AbortController().signal,
+      destinationKey: observabilityDestinationKey(config),
+      authorizeSend: async () => {
+        enter()
+        await held
+      },
+      beforeSend: () => true,
+      contentAllowed: () => allowed,
+    },
+  }
+  const provider = createObservability(config, { requireAuthorization: true })
+  const release = provider.bindSession('s')
+  try {
+    provider.observe('s', event(1, 'user/message', { content: 'permission-revoked-before-send' }), context)
+    const pending = provider.flush()
+    await entered
+    allowed = false
+    resume()
+    await pending
+    expect(fetch).not.toHaveBeenCalled()
+    provider.observe('s', event(2, 'user/message', { content: 'metadata-has-no-content' }), context)
+    await provider.flush()
+    expect(fetch).toHaveBeenCalled()
+    const payload = JSON.stringify(requests)
+    expect(payload).toContain('user/message')
+    expect(payload).not.toContain('permission-revoked-before-send')
+    expect(payload).not.toContain('metadata-has-no-content')
+  } finally {
+    resume()
+    release()
+    await provider.dispose()
+    vi.unstubAllGlobals()
+  }
+})

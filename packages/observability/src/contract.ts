@@ -32,12 +32,17 @@ export interface ObservabilityHealth {
 
 /** Live trusted owner authority. Serialized data never supplies these callbacks. */
 export interface ObservabilityExportScope {
+  /** Abort this lifetime when destination, grant epoch or content policy is invalidated. */
   readonly signal: AbortSignal
   /** Digest of the actual resolved traces/metrics/logs endpoint tuple. */
   readonly destinationKey: string
   authorizeSend(signal: AbortSignal): Promise<void>
-  /** Must synchronously return primitive true immediately before network dispatch. */
+  /** Reusable read-only current-authority predicate at capture and each send attempt.
+   * Never consumes a per-request ticket; must synchronously return primitive true.
+   */
   beforeSend(): boolean
+  /** Reusable read-only current destination content permission. Strict synchronous true only; missing means metadata. */
+  contentAllowed?(): boolean
 }
 export interface ObservabilityObservationContext {
   readonly scope: ObservabilityExportScope

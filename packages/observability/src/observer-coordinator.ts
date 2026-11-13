@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
 import type { EventEnvelope, ObserverStatus } from '@agnes/protocol'
+import { rawObservabilityPreview } from './content.js'
 import type { ObserverReadPort, ObserverWriterPort } from './observer-contract.js'
 import {
   filterObserverEvent,
@@ -33,7 +34,7 @@ export type ObserverCoordinatorOptions = {
   onContext?(batch: ObserverSourceBatch, signal: AbortSignal): Promise<void>
   /** Local raw new-cut facts, with explicit taint after complete reconstruction and fresh cut proof. */
   onCommitted(batch: ObserverSourceBatch, signal: AbortSignal): Promise<void>
-  /** Trusted adapter only: filtered new-cut candidates with explicit taint and current admission. */
+  /** Channel1 adapter only: bounded new-cut previews with explicit taint and current admission. */
   onExport?(batch: ObserverSourceBatch, signal: AbortSignal): Promise<void>
   authorizeExport?(id: string, seqs: readonly number[], signal: AbortSignal): Promise<void>
   signal?: AbortSignal
@@ -279,7 +280,12 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
             signal.throwIfAborted()
             const filtered: Readonly<EventEnvelope>[] = []
             for (const event of events) {
-              const result = filterObserverEvent(event, privacy, graph.has(id), options.secrets)
+              const result = filterObserverEvent(
+                rawObservabilityPreview(event),
+                privacy,
+                graph.has(id),
+                options.secrets,
+              )
               if (result) filtered.push(result.event)
               await cooperate()
             }

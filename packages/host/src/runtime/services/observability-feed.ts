@@ -15,13 +15,20 @@ import {
   mapReviewedToolAttributes,
   type ObservabilityProvider,
   type ObservabilitySession,
+  observabilityContentAllowed,
   observabilityKind,
+  selectedObservabilityPreview,
 } from '@agnes/observability'
 import type { ObserverReadPort } from '@agnes/observability/contract'
 import type { RowOriginLookup } from '@agnes/plugin-runtime/host'
 import { type EventEnvelope, isPrivateControlEvent } from '@agnes/protocol'
 import type { ExtensionServiceHost } from './author-port.js'
-import { canonicalExporterBatch, exporterEvent } from './observability-labels.js'
+import {
+  canonicalExporterBatch,
+  captureObservabilityContext,
+  exporterEvent,
+  liveObservabilityContext,
+} from './observability-labels.js'
 import type { ObserverAssemblyOptions, ObserverCanonicalExportPage } from './observer-assembly.js'
 
 /** Binding identity only. This kind grants no ledger or input authority. */
@@ -205,6 +212,10 @@ export async function startObservabilityFeed(input: {
         observerSecretText(observerEnvironmentSecrets(process.env))(key)
       )
         throw Error('observerPrivateResource')
+      if (!input.canonicalExport) {
+        dropped += events.length
+        return
+      }
       exporter ??= await openObservabilityExporter({
         providers: input.providers,
         host: input.host,
@@ -212,23 +223,6 @@ export async function startObservabilityFeed(input: {
         signal: controller.signal,
       })
       if (!exporter) return
-      if (!releases.has(key)) {
-        if (releases.size >= 512) {
-          const oldest = releases.keys().next().value!
-          try {
-            releases.get(oldest)?.()
-          } catch {
-            /* Passive bounded eviction. */
-          }
-          releases.delete(oldest)
-          dropped++
-        }
-        const generation = input.sessionGeneration?.(key)
-        const resource: ObservabilitySession = {
-          ...(generation ? { generation, pin: generation } : { pin: input.profileHash }),
-        }
-        releases.set(key, exporter.bindSession(key, resource))
-      }
       const deliver = async (action: () => unknown) => {
         try {
           const pending = Promise.resolve(action())
@@ -249,26 +243,31 @@ export async function startObservabilityFeed(input: {
           continue
         }
         let page: ObserverCanonicalExportPage | undefined
-        if (input.canonicalExport) {
+        try {
           page = await input.canonicalExport(key, { sourceCut: event.seq, limit: 64 }, joined)
-          if (
-            !page ||
-            page.cut.sourceCut !== event.seq ||
-            page.sourceProof.throughSeq < event.seq ||
-            page.page.entries.length > 64 ||
-            Buffer.byteLength(JSON.stringify(page.page)) > 1024 * 1024 ||
-            !(page.context.scope.signal instanceof AbortSignal) ||
-            page.context.scope.signal.aborted
-          ) {
-            dropped++
-            continue
-          }
-          try {
-            identity ??= createObservabilityIdentity(input.home)
-          } catch {
-            dropped++
-            continue
-          }
+        } catch {
+          joined.throwIfAborted()
+          dropped++
+          continue
+        }
+        if (
+          !page ||
+          page.cut?.sourceCut !== event.seq ||
+          !Number.isSafeInteger(page.sourceProof?.throughSeq) ||
+          page.sourceProof.throughSeq < event.seq ||
+          !Array.isArray(page.page?.entries) ||
+          page.page.entries.length > 64 ||
+          Buffer.byteLength(JSON.stringify(page.page)) > 1024 * 1024 ||
+          !liveObservabilityContext(page.context)
+        ) {
+          dropped++
+          continue
+        }
+        try {
+          identity ??= createObservabilityIdentity(input.home)
+        } catch {
+          dropped++
+          continue
         }
         signal.throwIfAborted()
         controller.signal.throwIfAborted()
@@ -277,8 +276,34 @@ export async function startObservabilityFeed(input: {
           structural: memoryPrivateEvent,
         })
         if (!safe) continue
-        const selected = exporterEvent(
+        const destination = page.context.scope.destinationKey
+        const preview = selectedObservabilityPreview(
           safe.event,
+          observabilityContentAllowed(page.context.scope),
+        )
+        if (!captureObservabilityContext(page.context) || page.context.scope.destinationKey !== destination) {
+          dropped++
+          continue
+        }
+        if (!releases.has(key)) {
+          if (releases.size >= 512) {
+            const oldest = releases.keys().next().value!
+            try {
+              releases.get(oldest)?.()
+            } catch {
+              /* Passive bounded eviction. */
+            }
+            releases.delete(oldest)
+            dropped++
+          }
+          const generation = input.sessionGeneration?.(key)
+          const resource: ObservabilitySession = {
+            ...(generation ? { generation, pin: generation } : { pin: input.profileHash }),
+          }
+          releases.set(key, exporter.bindSession(key, resource))
+        }
+        const selected = exporterEvent(
+          preview,
           page?.context,
           identity,
           page?.toolProof,
@@ -288,6 +313,10 @@ export async function startObservabilityFeed(input: {
         if (page && exporter.observeCanonical && identity) {
           let pages = 0
           while (page) {
+            if (!captureObservabilityContext(page.context)) {
+              dropped++
+              break
+            }
             await deliver(() =>
               exporter!.observeCanonical!(
                 key,
@@ -311,7 +340,9 @@ export async function startObservabilityFeed(input: {
               next.page.cursor === cursor ||
               next.cut.sourceCut !== event.seq ||
               next.projectionGeneration !== page.projectionGeneration ||
+              !liveObservabilityContext(next.context) ||
               next.context.scope !== page.context.scope ||
+              !Array.isArray(next.page?.entries) ||
               next.page.entries.length > 64 ||
               Buffer.byteLength(JSON.stringify(next.page)) > 1024 * 1024
             ) {

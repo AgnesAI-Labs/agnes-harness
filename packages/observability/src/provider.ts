@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { EventEnvelope } from '@agnes/protocol'
 import { isPrivateControlEvent } from '@agnes/protocol'
 import { type ObservabilityConfig, observabilityDestinationKey, validateObservability } from './config.js'
-import { exportContent } from './content.js'
+import { exportContent, observabilityContentAllowed } from './content.js'
 import type {
   ObservabilityObservationContext,
   ObservabilityProvider,
@@ -107,6 +107,7 @@ export function createObservability(
       },
       resource,
       context,
+      span.attributes.some((row) => row.key === 'agh.content'),
     )
   }
   const metric = (
@@ -262,6 +263,9 @@ export function createObservability(
           s.root.startTimeUnixNano = nanos(ms)
           s.rootBoundaryKnown = true
         }
+        const content =
+          config.redaction === 'content' &&
+          (!owner.requireAuthorization || Boolean(context && observabilityContentAllowed(context.scope)))
         const parent = () => s.step ?? s.turn ?? s.root
         const scrub = (value: unknown) => {
           if (s.privateContent) return '<omitted>'
@@ -308,12 +312,12 @@ export function createObservability(
             canonical.remember(key, event.seq, s.model)
             break
           case 'assistant/message':
-            if (s.model && config.redaction === 'content') putContent(s.model, scrub(d.content))
+            if (s.model && content) putContent(s.model, scrub(d.content))
             end(s.model, false, ms)
             s.model = undefined
             break
           case 'user/message':
-            if (config.redaction === 'content') putContent(parent(), scrub(d.content))
+            if (content) putContent(parent(), scrub(d.content))
             break
           case 'tool/call':
             // A result can echo private file contents without repeating its source path.
@@ -340,7 +344,7 @@ export function createObservability(
           case 'tool/result': {
             const span = s.tools.get(String(d.toolUseId))
             if (!span) break
-            if (config.redaction === 'content') putContent(span, scrub(d.content))
+            if (content) putContent(span, scrub(d.content))
             end(span, d.isError === true, ms)
             metric('agh.tool.duration', ms - Number(BigInt(span.startTimeUnixNano) / 1_000_000n), 'histogram')
             metric('agh.tool.calls', 1, 'sum', { error: d.isError === true })
@@ -367,7 +371,7 @@ export function createObservability(
             attributes: attributes({
               'event.name': event.type,
               'agh.ledger.seq': event.seq,
-              ...(config.redaction === 'content' &&
+              ...(content &&
               ['user/message', 'assistant/message', 'tool/call', 'tool/result'].includes(event.type)
                 ? { 'agh.content': scrub(d.content ?? d.args) }
                 : {}),
@@ -375,6 +379,7 @@ export function createObservability(
           },
           s.root.resource,
           context,
+          content && ['user/message', 'assistant/message', 'tool/call', 'tool/result'].includes(event.type),
         )
       } finally {
         captureContext = undefined

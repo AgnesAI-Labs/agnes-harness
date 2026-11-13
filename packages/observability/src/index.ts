@@ -14,6 +14,7 @@ export {
   observabilityDestinationKey,
   observabilityHome,
 } from './config.js'
+export { observabilityContentAllowed, selectedObservabilityPreview } from './content.js'
 export type {
   ObservabilityAttributes,
   ObservabilityCanonicalBatch,

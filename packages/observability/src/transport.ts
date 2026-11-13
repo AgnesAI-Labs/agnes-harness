@@ -6,6 +6,7 @@ import {
   resolveHeaders,
   validateObservability,
 } from './config.js'
+import { observabilityContentAllowed } from './content.js'
 import type {
   ObservabilityExportScope,
   ObservabilityHealth,
@@ -24,6 +25,7 @@ type Row = {
   queuedAt: number
   config: ObservabilityConfig
   generation: number
+  content: boolean
   scope?: ObservabilityExportScope
 }
 const attributes = (values: Resource) =>
@@ -135,6 +137,7 @@ export class OtlpTransport {
     value: unknown,
     resource: Resource = {},
     context?: ObservabilityObservationContext,
+    content = false,
   ): void {
     if (this.closed || this.closing || !this.config.enabled) return
     const scope = context?.scope
@@ -145,6 +148,10 @@ export class OtlpTransport {
           scope.signal.aborted ||
           scope.destinationKey !== observabilityDestinationKey(this.config)))
     ) {
+      this.dropped++
+      return
+    }
+    if (content && scope && !observabilityContentAllowed(scope)) {
       this.dropped++
       return
     }
@@ -171,6 +178,7 @@ export class OtlpTransport {
       queuedAt: performance.now(),
       config: this.config,
       generation: this.generation,
+      content,
       ...(scope ? { scope } : {}),
     })
     this.bytes += size
@@ -213,6 +221,7 @@ export class OtlpTransport {
           row.signal !== first.signal ||
           row.config !== first.config ||
           row.scope !== first.scope ||
+          row.content !== first.content ||
           JSON.stringify(row.resource) !== JSON.stringify(first.resource) ||
           rows.length >= Math.min(512, remaining, this.batchSize(first.config))
         )
@@ -312,6 +321,7 @@ export class OtlpTransport {
             row.scope.destinationKey !== observabilityDestinationKey(this.config)))
       )
         return count
+      if (row.content && row.scope && !observabilityContentAllowed(row.scope)) return count
       // This last owner check must be strictly synchronous. No await may separate it from fetch.
       if (row.scope) {
         try {
