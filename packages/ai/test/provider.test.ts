@@ -50,6 +50,7 @@ function mk(
     routes?: RouteTable
     models?: Record<string, ReturnType<typeof fakeModel>[]>
     trace?: ModelRequestTrace
+    monotonicClock?: () => number
   } = {},
 ) {
   const adapter = new FakeAdapter({
@@ -64,6 +65,7 @@ function mk(
     contract: new NullContractStore(),
     secrets: () => 'sk',
     clock: () => 1000,
+    ...(over.monotonicClock ? { monotonicClock: over.monotonicClock } : {}),
     ...(over.trace ? { trace: over.trace } : {}),
   })
   return { adapter, provider }
@@ -483,14 +485,17 @@ describe('createProvider', () => {
   it.each(['a', '<thi'])(
     'flushes %s and closes a stream without a terminal event as a retryable transport error',
     async (delta) => {
-      const { provider } = mk(() => [{ type: 'text_delta', delta }])
+      let monotonic = 0
+      const { provider } = mk(() => [{ type: 'text_delta', delta }], {
+        monotonicClock: () => (monotonic += 17),
+      })
       const events = await collect(provider.infer(body(), run()))
       expect(events.map((e) => e.type)).toEqual(['sent', 'text_delta', 'error'])
       expect(events.at(-1)).toMatchObject({
         type: 'error',
         code: 'TRANSPORT',
         retryable: true,
-        timing: { firstOutputMs: 0, outputMs: 0 },
+        timing: { firstOutputMs: 0, outputMs: 0, publicText: 'present', firstPublicTextMs: 17 },
       })
     },
   )

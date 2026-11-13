@@ -1,11 +1,7 @@
 import type { CostLedger, EventEnvelope, UINode, UITurn, UITurnCall, UITurnUsage } from '@agnes/protocol'
-import { callTiming } from './call-timing.js'
+import { callTiming, costTimingRefinement } from './call-timing.js'
 import { clipUtf16 } from './clip.js'
-import {
-  addPublicTextCall,
-  createPublicTextSelection,
-  selectedPublicTextTiming,
-} from './public-text-timing.js'
+import { createPublicTextIndex, indexedPublicTextTiming, setPublicTextCall } from './public-text-timing.js'
 import { createTraceState, hydrateTraceState, type TraceFoldState, traceFold } from './trace.js'
 import { applyUsageAccounting, createUsageAccountingState, usageAccountingView } from './usage-accounting.js'
 
@@ -39,46 +35,34 @@ const statusFor = (reason: TurnEndReason): UITurn['status'] => {
  */
 class UsageSum {
   private readonly accounting = createUsageAccountingState()
-  private readonly selection = createPublicTextSelection()
-  private readonly pending = new Set<string>()
-  private readonly invocationQueue: { effectId: string; order: number; ordinal: number }[] = []
-  private invocationHead = 0
+  private readonly selection = createPublicTextIndex()
   begin(effectId: string, order: number, ordinal: number): void {
-    this.pending.add(effectId)
-    this.invocationQueue.push({ effectId, order, ordinal })
+    setPublicTextCall(this.selection, effectId, { order, ordinal })
+  }
+  refine(call: UITurnCall): void {
+    if (call.purpose === 'title' || call.purpose === 'subagent') {
+      setPublicTextCall(this.selection, call.id)
+      return
+    }
+    setPublicTextCall(this.selection, call.id, {
+      order: call.invocationSeq ?? 0,
+      ordinal: call.callOrdinal ?? null,
+      ...(call.invocationSeq === undefined
+        ? { timing: { publicText: 'unknown' as const } }
+        : call.timing
+          ? { timing: call.timing }
+          : {}),
+    })
   }
   add(call: UITurnCall): void {
-    this.pending.delete(call.id)
     applyUsageAccounting(this.accounting, call.seq, 'main', { ...call, effectId: call.id })
-    if (!call.adjustment && call.purpose !== 'title' && call.purpose !== 'subagent')
-      addPublicTextCall(this.selection, {
-        order: call.invocationSeq ?? 0,
-        ordinal: call.callOrdinal ?? null,
-        ...(call.invocationSeq === undefined
-          ? { timing: { publicText: 'unknown' as const } }
-          : call.timing
-            ? { timing: call.timing }
-            : {}),
-      })
+    if (!call.adjustment) this.refine(call)
   }
   view(calls: UITurnCall[]): UITurnUsage {
-    while (
-      this.invocationHead < this.invocationQueue.length &&
-      !this.pending.has(this.invocationQueue[this.invocationHead]?.effectId ?? '')
-    )
-      this.invocationHead++
-    // Reclaim a consumed prefix only after it pays for copying the remaining suffix.
-    if (this.invocationHead > 0 && this.invocationHead * 2 >= this.invocationQueue.length) {
-      this.invocationQueue.splice(0, this.invocationHead)
-      this.invocationHead = 0
-    }
-    const selection = { ...this.selection }
-    const firstPending = this.invocationQueue[this.invocationHead]
-    if (firstPending) addPublicTextCall(selection, firstPending)
     return {
       ...usageAccountingView(this.accounting),
       calls,
-      publicTextTiming: selectedPublicTextTiming(selection),
+      publicTextTiming: indexedPublicTextTiming(this.selection),
     }
   }
 }
@@ -111,6 +95,7 @@ export class TurnProjection {
   private readonly effectOrdinals = new Map<string, number>()
   private readonly invocationCounts = new Map<string, number>()
   private readonly costTurns = new Map<number, string>()
+  private readonly callsBySeq = new Map<number, UITurnCall>()
   private readonly requestModels = new Map<number, string>()
   private readonly assistantRows = new Map<number, { id: string; model?: string }>()
   private pendingNodes: string[] = []
@@ -248,6 +233,7 @@ export class TurnProjection {
         if (!turn) break
         const usage = this.usageOf(turn)
         if (usage.counted.has(row.effectId)) break
+        const refinement = costTimingRefinement(event, row)
         const call = callFrom(event, row)
         const invocationSeq = row.invocationSeq ?? this.effectSequences.get(row.effectId)
         if (invocationSeq !== undefined) call.invocationSeq = invocationSeq
@@ -256,6 +242,14 @@ export class TurnProjection {
         turn.usage.calls.push(call)
         usage.counted.add(call.id)
         usage.sum.add(call)
+        if (!row.adjustment) this.callsBySeq.set(event.seq, call)
+        else if (refinement) {
+          const original = this.callsBySeq.get(row.adjustment.of)
+          if (original) {
+            original.timing = { ...original.timing, ...refinement }
+            usage.sum.refine(original)
+          }
+        }
         turn.usage = usage.sum.view(turn.usage.calls)
         if (!row.adjustment && row.purpose === 'inference' && turn.finalModel !== row.model)
           turn.finalModel = row.model

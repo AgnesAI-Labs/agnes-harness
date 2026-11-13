@@ -154,6 +154,38 @@ describe('canonical Observer turn usage', () => {
       event(8, 'turn/end', { reason: 'completed' }),
     ]
     expect(project(input(interleaved)).cost.credits).toBe(1)
+    const delayed = [
+      ...prefix(),
+      event(5, 'effect/intent', { effectId: 'old', kind: 'inference' }),
+      event(6, 'turn/end', { turn: 1, reason: 'completed' }),
+      event(7, 'turn/start', { turn: 2, trigger: 'prompt' }),
+      event(8, 'effect/intent', { effectId: 'new', kind: 'inference' }),
+      event(9, 'cost/ledger', cost('old', { invocationSeq: 5 })),
+      event(10, 'cost/ledger', cost('new', { invocationSeq: 8 })),
+      event(11, 'turn/end', { turn: 2, reason: 'completed' }),
+    ]
+    const oldTurn = (sourceCut: number) => project(input(delayed, sourceCut))
+    const newTurn = (sourceCut: number) => project({ ...input(delayed, sourceCut), turnStartSeq: 7 })
+    const live = new TurnProjection()
+    for (const source of delayed) live.apply(source)
+    expect(oldTurn(9).cost.credits).toBe(1)
+    expect(newTurn(11).cost.credits).toBe(1)
+    delayed[8] = event(9, 'cost/ledger', cost('old'))
+    expect(newTurn(11).cost.credits).toBe(1)
+    delayed[8] = event(9, 'cost/ledger', cost('old', { invocationSeq: 5 }))
+    expect(live.turns.map((turn) => turn.usage.credits?.amount)).toEqual([1, 1])
+    delayed.push(
+      event(12, 'cost/ledger', cost('old-adjust', { adjustment: { of: 9, delta: 0.5, reason: 'settled' } })),
+      event(
+        13,
+        'cost/ledger',
+        cost('new-adjust', { adjustment: { of: 10, delta: 0.25, reason: 'settled' } }),
+      ),
+    )
+    for (const source of delayed.slice(-2)) live.apply(source)
+    expect(oldTurn(12).cost.credits).toBe(1.5)
+    expect(newTurn(13).cost.credits).toBe(1.25)
+    expect(live.turns.map((turn) => turn.usage.credits?.amount)).toEqual([1.5, 1.25])
   })
 
   it('keeps unknown charges unknown and preserves real gateway zero', () => {
@@ -246,7 +278,7 @@ describe('canonical Observer turn usage', () => {
     ).toThrow('observerRecordInvalid')
   })
 
-  it('selects by invocation order, excludes tool-only output, and keeps earlier unknown presence unknown', () => {
+  it('selects and refines public-text timing only from owned validated invocation facts', () => {
     const events = [
       ...prefix(),
       event(5, 'effect/intent', { effectId: 'tool-only', kind: 'inference' }),
@@ -295,6 +327,8 @@ describe('canonical Observer turn usage', () => {
       callOrdinal: null,
       observation: 'unknown',
     })
+    const tiedUnknown = event(10, 'cost/ledger', cost('tied-unknown', { invocationSeq: 6, callOrdinal: 1 }))
+    expect(project(input([...events, tiedUnknown])).timing.observation).toBe('unknown')
     events[7] = event(
       8,
       'cost/ledger',
@@ -316,6 +350,95 @@ describe('canonical Observer turn usage', () => {
       callOrdinal: null,
       observation: 'unknown',
     })
+    {
+      const events = [
+        ...prefix(),
+        event(5, 'effect/intent', { effectId: 'earlier', kind: 'inference' }),
+        event(6, 'cost/ledger', cost('earlier', { timing: { publicText: 'unknown' } })),
+        event(7, 'turn/end', { reason: 'parked' }),
+        event(8, 'turn/start', { turn: 2, trigger: 'approval-resume', continues: { turn: 1, step: 1 } }),
+        event(9, 'effect/intent', { effectId: 'later', kind: 'inference' }),
+        event(10, 'cost/ledger', cost('later', { timing: { publicText: 'present', firstPublicTextMs: 40 } })),
+        event(11, 'turn/end', { reason: 'completed' }),
+      ]
+      const refine = (seq: number, effectId: string, timing: unknown) =>
+        event(
+          seq,
+          'cost/ledger',
+          cost(effectId, {
+            adjustment: { of: 6, delta: 0, reason: 'timing observed' },
+            invocationSeq: 99,
+            callOrdinal: 99,
+            timing,
+          }),
+        )
+      const live = new TurnProjection()
+      for (const source of events) live.apply(source)
+      expect(live.turns[0]?.usage.publicTextTiming?.observation).toBe('unknown')
+      for (const [seq, presence, ms, ordinal] of [
+        [12, 'absent', 40, 1],
+        [13, 'present', 42, 0],
+      ] as const) {
+        const adjustment = refine(
+          seq,
+          `refine-${presence}`,
+          presence === 'absent' ? { publicText: presence } : { publicText: presence, firstPublicTextMs: ms },
+        )
+        events.push(adjustment)
+        expect(live.apply(adjustment).changed).toContain('turn:1')
+        const cold = new TurnProjection()
+        for (const source of events) cold.apply(source)
+        const record = project(input(events))
+        expect(record.timing).toMatchObject({
+          firstPublicTextMs: ms,
+          callOrdinal: ordinal,
+          observation: 'observed',
+        })
+        expect(live.turns[0]?.usage.publicTextTiming).toEqual(record.timing)
+        expect(cold.turns[0]?.usage.publicTextTiming).toEqual(record.timing)
+        expect(record.cost.credits).toBe(2)
+        expect(live.turns[0]?.usage.credits?.amount).toBe(2)
+        expect(live.turns[0]?.usage.calls[0]?.invocationSeq).toBe(5)
+      }
+      const direct = [
+        ...events.slice(0, 11),
+        refine(12, 'direct-present', { publicText: 'present', firstPublicTextMs: 42 }),
+      ]
+      const directCold = new TurnProjection()
+      for (const source of direct) directCold.apply(source)
+      expect(directCold.turns[0]?.usage.publicTextTiming).toEqual(project(input(direct)).timing)
+      expect(directCold.turns[0]?.usage.publicTextTiming).toMatchObject({
+        firstPublicTextMs: 42,
+        callOrdinal: 0,
+        observation: 'observed',
+      })
+      const duplicate = refine(14, 'refine-present', { publicText: 'present', firstPublicTextMs: 1 })
+      expect(() => project(input([...events, duplicate]))).toThrow('observerRevisionBoundaryRequired')
+      expect(live.apply(duplicate).changed.size).toBe(0)
+      const unowned = event(14, 'x/observer/timing-finalized', {
+        effectId: 'earlier',
+        timing: { publicText: 'present', firstPublicTextMs: 1 },
+      })
+      expect(() => project(input([...events, unowned]))).toThrow('observerRevisionBoundaryRequired')
+      expect(live.apply(unowned).changed.size).toBe(0)
+      for (const invalid of [
+        {
+          ...refine(14, 'untrusted', { publicText: 'present', firstPublicTextMs: 1 }),
+          trust: 'untrusted' as const,
+        },
+        {
+          ...refine(14, 'principal', { publicText: 'present', firstPublicTextMs: 1 }),
+          origin: 'principal' as const,
+        },
+        refine(14, 'negative', { publicText: 'present', firstPublicTextMs: -1 }),
+        refine(14, 'unknown-key', { publicText: 'present', privateLabel: 'discard-me' }),
+      ]) {
+        expect(() => project(input([...events, invalid]))).toThrow('observerTimingInvalid')
+        const cold = new TurnProjection()
+        for (const source of events) cold.apply(source)
+        expect(() => cold.apply(invalid)).toThrow('observerTimingInvalid')
+      }
+    }
   })
 
   it('ignores inherited parent identity and spend when projecting a child own turn', () => {

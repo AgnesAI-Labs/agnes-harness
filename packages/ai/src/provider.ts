@@ -220,6 +220,11 @@ export async function* runInference(
     dstate = r.state
     return r.events
   }
+  const emitDecoded = (event: InferenceEvent): InferenceEvent => {
+    markFirstToken()
+    if (event.type === 'text_delta' && event.delta.length > 0) timing.publicText()
+    return event
+  }
   let terminal = false
   let outcome: Extract<InferenceEvent, { type: 'done' | 'error' }> | undefined
   try {
@@ -234,21 +239,13 @@ export async function* runInference(
           dctx,
         )
         dstate = r.state
-        for (const e of r.events) {
-          markFirstToken()
-          if (e.type === 'text_delta' && e.delta.length > 0) timing.publicText()
-          yield e
-        }
+        for (const e of r.events) yield emitDecoded(e)
         continue
       }
       // Anything that is not prose ends the run of prose. Whatever the chain is still holding was
       // text all along, and it has to leave before this event does - a held tail emitted after the
       // turn's usage, or after its terminal event, would be text appended to a finished turn.
-      for (const e of flush()) {
-        markFirstToken()
-        if (e.type === 'text_delta' && e.delta.length > 0) timing.publicText()
-        yield e
-      }
+      for (const e of flush()) yield emitDecoded(e)
       // The adapter reports the call it read off the wire; how it was recovered is this layer's to
       // say, and off a native protocol field the answer is `native`.
       if (ev.type === 'toolcall_end') {
@@ -336,10 +333,7 @@ export async function* runInference(
     }
     if (!sentEmitted) yield emitSent()
     if (!terminal) {
-      for (const e of flush()) {
-        timing.output()
-        yield e
-      }
+      for (const e of flush()) yield emitDecoded(e)
       recordEvent({ type: 'error', reason: 'error', code: 'TRANSPORT' })
       timing.ended()
       yield {

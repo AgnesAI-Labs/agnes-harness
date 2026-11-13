@@ -18,7 +18,14 @@ import {
   ObserverRulesEvent as RulesEventSchema,
   ObserverProjectionRules as RulesSchema,
 } from '@agnes/protocol/gen/session-v1'
-import { publicTextTiming } from './public-text-timing.js'
+import { costTimingRefinement } from './call-timing.js'
+import {
+  createPublicTextIndex,
+  indexedPublicTextTiming,
+  type PublicTextIndex,
+  publicTextTiming,
+  setPublicTextCall,
+} from './public-text-timing.js'
 import {
   applyUsageAccounting,
   createUsageAccountingState,
@@ -42,15 +49,22 @@ export type ObserverTurnState = {
   binding: string | null
   identity: { streamId: string; rulesDigest: string; rulesEventSeq: number } | null
   identityConflict: boolean
-  inferenceEffects: Record<string, number>
+  inferenceOrdinals: Record<string, number>
+  pendingInferences: Record<string, true>
+  pendingInferenceCount: number
+  nextOrdinal: number
+  timingIndex: PublicTextIndex
+  callIndexes: Record<string, number>
   lane: string | null
   startedAt: string | null
   endedAt: string | null
   endReason: ObserverUsageRecord['endReason']
   physicalTurns: number[]
+  invocationRanges: { start: number; end: number | null }[]
   active: boolean
   ended: boolean
   effects: Record<string, number>
+  foreignEffects: Record<string, true>
   accounting: UsageAccountingState
   calls: {
     seq: number
@@ -123,15 +137,22 @@ export function createObserverTurnState(input: {
     binding: null,
     identity: null,
     identityConflict: false,
-    inferenceEffects: {},
+    inferenceOrdinals: {},
+    pendingInferences: {},
+    pendingInferenceCount: 0,
+    nextOrdinal: 0,
+    timingIndex: createPublicTextIndex(),
+    callIndexes: {},
     lane: null,
     startedAt: null,
     endedAt: null,
     endReason: 'unknown',
     physicalTurns: [],
+    invocationRanges: [],
     active: false,
     ended: false,
     effects: {},
+    foreignEffects: {},
     accounting: createUsageAccountingState(),
     calls: [],
     tools: Object.fromEntries(
@@ -140,6 +161,30 @@ export function createObserverTurnState(input: {
     pendingTools: {},
     process: { steps: 0, retries: null, compactions: null },
   }
+}
+
+function ownsInvocation(state: ObserverTurnState, seq: number): boolean {
+  let low = 0
+  let high = state.invocationRanges.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if ((state.invocationRanges[middle]?.start ?? Infinity) <= seq) low = middle + 1
+    else high = middle
+  }
+  const range = state.invocationRanges[low - 1]
+  return !!range && (range.end === null || seq < range.end)
+}
+
+function ownsCost(state: ObserverTurnState, row: CostLedger): boolean {
+  if (Object.hasOwn(state.foreignEffects, row.effectId)) return false
+  if (row.invocationSeq !== undefined && !ownsInvocation(state, row.invocationSeq)) return false
+  if (row.sourceTurn !== undefined && !state.physicalTurns.includes(row.sourceTurn)) return false
+  return (
+    Object.hasOwn(state.effects, row.effectId) ||
+    row.invocationSeq !== undefined ||
+    row.sourceTurn !== undefined ||
+    state.active
+  )
 }
 
 function snapshot(state: ObserverTurnState, sourceCut: number): ObserverUsageRecord {
@@ -151,20 +196,9 @@ function snapshot(state: ObserverTurnState, sourceCut: number): ObserverUsageRec
   )
     throw new Error('projectionRulesUnavailable')
   const elapsed = Date.parse(state.endedAt) - Date.parse(state.startedAt)
-  const pending = Object.entries(state.inferenceEffects).filter(
-    ([effectId]) => !Object.hasOwn(state.accounting.effects, effectId),
-  )
-  const calls = [
-    ...state.calls,
-    ...pending.map(([effectId, order]) => ({
-      effectId,
-      order,
-      ordinal: Object.values(state.inferenceEffects).filter((seq) => seq < order).length,
-    })),
-  ].sort((a, b) => a.order - b.order)
   const cost = usageAccountingCost(state.accounting)
   const tokens = usageAccountingView(state.accounting).observedTokens
-  if (pending.length) {
+  if (state.pendingInferenceCount) {
     for (const key of TOKEN_BUCKETS) tokens[key] = { state: 'unknown', value: null }
     cost.credits = null
     cost.usdMicros = null
@@ -187,17 +221,7 @@ function snapshot(state: ObserverTurnState, sourceCut: number): ObserverUsageRec
     complete: state.ended && state.endReason !== 'parked',
     tokens,
     cost,
-    timing: publicTextTiming(
-      calls.map((call) => ({
-        order: 'orderKnown' in call && !call.orderKnown ? 0 : call.order,
-        ordinal: call.ordinal,
-        ...('orderKnown' in call && !call.orderKnown
-          ? { timing: { publicText: 'unknown' as const } }
-          : 'timing' in call && call.timing
-            ? { timing: call.timing }
-            : {}),
-      })),
-    ),
+    timing: indexedPublicTextTiming(state.timingIndex),
     tools: structuredClone(state.tools),
     process: { ...state.process },
   }
@@ -208,6 +232,20 @@ function snapshot(state: ObserverTurnState, sourceCut: number): ObserverUsageRec
   if (!validateAgainst(RecordSchema, record).ok) throw new Error('observerRecordInvalid')
   observerRecordBytes(record)
   return record
+}
+
+function settleInference(state: ObserverTurnState, effectId: string): void {
+  if (Object.hasOwn(state.pendingInferences, effectId)) {
+    delete state.pendingInferences[effectId]
+    state.pendingInferenceCount--
+  }
+}
+function selectCall(state: ObserverTurnState, call: ObserverTurnState['calls'][number]): void {
+  setPublicTextCall(state.timingIndex, call.effectId, {
+    order: call.orderKnown ? call.order : 0,
+    ordinal: call.ordinal,
+    ...(call.orderKnown && call.timing ? { timing: call.timing } : {}),
+  })
 }
 
 /** Apply one decoded page in source order, emitting each immutable revision boundary separately. */
@@ -278,6 +316,8 @@ export function foldObserverTurn(
     }
     if (event.type === 'turn/start') {
       if (state.lane !== null && (event.lane ?? 'main') !== state.lane) continue
+      const previous = state.invocationRanges.at(-1)
+      if (previous && previous.end === null) previous.end = event.seq
       if (event.seq === state.turnStartSeq) {
         if (data.trigger === 'approval-resume') throw new Error('observerLogicalTurnRequired')
         if (state.identityConflict || (state.identity && state.identity.streamId !== state.streamId))
@@ -293,18 +333,27 @@ export function foldObserverTurn(
         state.startedAt = event.ts
         state.lane = event.lane ?? 'main'
         state.physicalTurns.push(Number(data.turn))
+        state.invocationRanges.push({ start: event.seq, end: null })
         state.active = true
       } else if (
         data.trigger === 'approval-resume' &&
         state.physicalTurns.includes(Number((data.continues as { turn?: unknown } | undefined)?.turn))
       ) {
         state.physicalTurns.push(Number(data.turn))
+        state.invocationRanges.push({ start: event.seq, end: null })
         state.active = true
         state.ended = false
       } else state.active = false
       continue
     }
     const ownLane = state.lane !== null && (event.lane ?? 'main') === state.lane
+    if (event.type === 'effect/intent' && typeof data.effectId === 'string' && (!ownLane || !state.active))
+      Object.defineProperty(state.foreignEffects, data.effectId, {
+        value: true,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
     if (event.type === 'effect/intent' && ownLane && state.active && typeof data.effectId === 'string') {
       Object.defineProperty(state.effects, data.effectId, {
         value: event.seq,
@@ -312,27 +361,37 @@ export function foldObserverTurn(
         configurable: true,
         writable: true,
       })
-      if (['inference', 'side-call', 'compaction', 'media'].includes(String(data.kind)))
-        Object.defineProperty(state.inferenceEffects, data.effectId, {
-          value: event.seq,
+      if (['inference', 'side-call', 'compaction', 'media'].includes(String(data.kind))) {
+        const ordinal = state.nextOrdinal++
+        Object.defineProperty(state.inferenceOrdinals, data.effectId, {
+          value: ordinal,
           enumerable: true,
           configurable: true,
           writable: true,
         })
+        Object.defineProperty(state.pendingInferences, data.effectId, {
+          value: true,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        })
+        state.pendingInferenceCount++
+        setPublicTextCall(state.timingIndex, data.effectId, { order: event.seq, ordinal })
+      }
     }
     if (event.type === 'cost/ledger') {
       const row = event.data as CostLedger
       if (!row.adjustment && (row.purpose === 'title' || row.purpose === 'subagent')) {
-        delete state.inferenceEffects[row.effectId]
+        settleInference(state, row.effectId)
+        setPublicTextCall(state.timingIndex, row.effectId)
         continue
       }
       const owned = row.adjustment
         ? Object.hasOwn(state.accounting.originals, String(row.adjustment.of))
-        : ownLane &&
-          (Object.hasOwn(state.effects, row.effectId) ||
-            state.active ||
-            state.physicalTurns.includes(row.sourceTurn ?? -1))
-      if (!owned || !applyUsageAccounting(state.accounting, event.seq, event.lane ?? 'main', row)) continue
+        : ownLane && ownsCost(state, row)
+      if (!owned) continue
+      const refinement = costTimingRefinement(event, row)
+      if (!applyUsageAccounting(state.accounting, event.seq, event.lane ?? 'main', row)) continue
       if (!row.adjustment) {
         const accounting = createUsageAccountingState()
         applyUsageAccounting(accounting, event.seq, event.lane ?? 'main', row)
@@ -347,27 +406,28 @@ export function foldObserverTurn(
           orderKnown: row.invocationSeq !== undefined || Object.hasOwn(state.effects, row.effectId),
           ordinal:
             row.callOrdinal ??
-            (Object.hasOwn(state.inferenceEffects, row.effectId)
-              ? Object.values(state.inferenceEffects).filter(
-                  (seq) => seq < (state.inferenceEffects[row.effectId] ?? 0),
-                ).length
+            (Object.hasOwn(state.inferenceOrdinals, row.effectId)
+              ? (state.inferenceOrdinals[row.effectId] ?? null)
               : null),
           ...(row.timing ? { timing: structuredClone(row.timing) } : {}),
           accounting,
         })
+        state.callIndexes[String(event.seq)] = state.calls.length - 1
+        const call = state.calls[state.calls.length - 1]
+        if (call) selectCall(state, call)
+        settleInference(state, row.effectId)
       } else {
-        const call = state.calls.find((call) => call.seq === row.adjustment?.of)
-        if (call) applyUsageAccounting(call.accounting, event.seq, event.lane ?? 'main', row)
+        const index = state.callIndexes[String(row.adjustment.of)]
+        const call = index === undefined ? undefined : state.calls[index]
+        if (call) {
+          applyUsageAccounting(call.accounting, event.seq, event.lane ?? 'main', row)
+          if (refinement) {
+            call.timing = { ...call.timing, ...refinement }
+            selectCall(state, call)
+          }
+        }
       }
       if (state.ended) records.push(snapshot(state, event.seq))
-      continue
-    }
-    if (event.type === 'x/observer/timing-finalized' && typeof data.effectId === 'string') {
-      const call = state.calls.find((call) => call.effectId === data.effectId)
-      if (call && data.timing && typeof data.timing === 'object') {
-        call.timing = data.timing as Timing
-        if (state.ended) records.push(snapshot(state, event.seq))
-      }
       continue
     }
     if (!ownLane || !state.active) continue
@@ -419,6 +479,8 @@ export function foldObserverTurn(
         ? (reason as ObserverUsageRecord['endReason'])
         : 'unknown'
       state.endedAt = event.ts
+      const range = state.invocationRanges.at(-1)
+      if (range) range.end = event.seq
       state.active = false
       state.ended = true
       records.push(snapshot(state, event.seq))

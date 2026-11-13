@@ -105,6 +105,11 @@ ordinal. Unknown presence in an earlier invocation or missing timing in the sele
 the scalar unknown; a later measured call cannot replace it. Tool-only turns report `no_public_text`.
 Approval resumes retain the original logical turn. No text is retained to calculate this measurement.
 
+Timing may be refined by a trusted, schema-valid `cost/ledger` adjustment referencing the original
+cost row; a timing-only adjustment has zero monetary delta. It preserves that call's original
+invocation order and updates live and replay summaries at the same source cut. Generic extension
+payloads cannot finalize timing or create a canonical revision.
+
 The shared pure accounting projection deduplicates effects, applies adjustments only to their original
 rows, and keeps background and child own-spend separate from an exported turn's own spend. A local
 session view may explicitly include additional lanes in its totals and show their breakdown. Immutable

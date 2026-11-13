@@ -49,3 +49,78 @@ export function publicTextTiming(
   for (const call of calls) addPublicTextCall(state, call)
   return selectedPublicTextTiming(state)
 }
+
+export type PublicTextCall = { order: number; ordinal: number | null; timing?: Timing }
+export type PublicTextIndex = {
+  heap: (PublicTextCall & { id: string })[]
+  positions: Record<string, number>
+}
+export const createPublicTextIndex = (): PublicTextIndex => ({ heap: [], positions: {} })
+
+function position(state: PublicTextIndex, id: string, at: number): void {
+  Object.defineProperty(state.positions, id, {
+    value: at,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  })
+}
+function swap(state: PublicTextIndex, a: number, b: number): void {
+  const first = state.heap[a]
+  const second = state.heap[b]
+  if (!first || !second) throw new Error('observerTimingIndexInvalid')
+  state.heap[a] = second
+  state.heap[b] = first
+  position(state, first.id, b)
+  position(state, second.id, a)
+}
+function precedes(left: PublicTextCall | undefined, right: PublicTextCall | undefined): boolean {
+  if (!left) return false
+  if (!right) return true
+  return (
+    left.order < right.order ||
+    (left.order === right.order &&
+      left.timing?.publicText !== 'present' &&
+      right.timing?.publicText === 'present')
+  )
+}
+function repair(state: PublicTextIndex, at: number): void {
+  while (at > 0) {
+    const parent = Math.floor((at - 1) / 2)
+    if (!precedes(state.heap[at], state.heap[parent])) break
+    swap(state, parent, at)
+    at = parent
+  }
+  while (at * 2 + 1 < state.heap.length) {
+    const left = at * 2 + 1
+    const right = left + 1
+    const child = precedes(state.heap[right], state.heap[left]) ? right : left
+    if (!precedes(state.heap[child], state.heap[at])) break
+    swap(state, at, child)
+    at = child
+  }
+}
+
+/** Replace one invocation's evidence in O(log n); absent calls leave the candidate index. */
+export function setPublicTextCall(state: PublicTextIndex, id: string, call?: PublicTextCall): void {
+  const at = Object.hasOwn(state.positions, id) ? state.positions[id] : undefined
+  if (!call || call.timing?.publicText === 'absent') {
+    if (at === undefined) return
+    const last = state.heap.pop()
+    delete state.positions[id]
+    if (last && at < state.heap.length) {
+      state.heap[at] = last
+      position(state, last.id, at)
+      repair(state, at)
+    }
+    return
+  }
+  const index = at ?? state.heap.length
+  state.heap[index] = { id, ...call }
+  position(state, id, index)
+  repair(state, index)
+}
+
+export function indexedPublicTextTiming(state: Readonly<PublicTextIndex>): ObserverTiming {
+  return publicTextTiming(state.heap.slice(0, 1))
+}
