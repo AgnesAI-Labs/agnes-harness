@@ -17,6 +17,7 @@ import {
   createPrivateDirectorySync,
   createPrivateFileSync,
   hasPrivateDaclSync,
+  renameWriteThrough,
   syncDirectory,
   windowsAppendPrivateFileSync,
   windowsOpenPrivateFileSync,
@@ -28,6 +29,8 @@ import {
   releaseOwnerFileLock,
   takeOverOwnerFileLock,
 } from '@agnes/system-node/owner-lock'
+
+import type { UsageStorageAccount } from './usage-budget.js'
 
 const windows = process.platform === 'win32' // guards-allow-platform: private usage journal primitives.
 export const USAGE_SEGMENT_BYTES = 1024 * 1024
@@ -171,14 +174,20 @@ export async function createUsageFile(path: string): Promise<void> {
 }
 
 /** One writer across processes. Dead-owner recovery never removes an observed live owner. */
-export async function lockUsageDirectory(directory: string): Promise<() => void> {
+export async function lockUsageDirectory(
+  directory: string,
+  account?: UsageStorageAccount,
+): Promise<() => void> {
   const path = join(directory, 'writer.lock'),
-    token = randomUUID()
+    token = randomUUID(),
+    bytes = Buffer.from(JSON.stringify({ pid: process.pid, token }))
   for (let attempt = 0; attempt < 2; attempt++) {
+    account?.reserve(bytes.length, true)
+    let created = false
     try {
       const fd = createPrivateFileSync(path)
+      created = true
       try {
-        const bytes = Buffer.from(JSON.stringify({ pid: process.pid, token }))
         let offset = 0
         while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset)
         fsyncSync(fd)
@@ -188,6 +197,8 @@ export async function lockUsageDirectory(directory: string): Promise<() => void>
       await syncDirectory(directory)
       return () => releaseOwnerFileLock(path, token)
     } catch (error) {
+      if (created) account?.quarantine()
+      else account?.release(bytes.length)
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       readUsageFile(path, 4096)
       const owner = readLockOwner(path)
@@ -257,6 +268,39 @@ export class UsageSegments {
     this.files = this.files.filter((name) => join(this.directory, name) !== file)
     const last = this.files.at(-1)
     this.size = last ? readUsageFile(join(this.directory, last)).length : 0
+  }
+
+  /** Canonical derived bytes only; preparation and acceptance journals never call this. */
+  async rewrite(file: string, bytes: Uint8Array): Promise<void> {
+    this.signal?.throwIfAborted()
+    if (
+      this.prefix !== 'records' ||
+      !this.files.some((name) => join(this.directory, name) === file) ||
+      bytes.length > USAGE_SEGMENT_BYTES
+    )
+      throw usageFailure('usageRewriteInvalid')
+    this.reserve(bytes.length, this.control)
+    const temporary = join(this.directory, `.rewrite-${randomUUID()}`)
+    let failure: unknown
+    try {
+      await createUsageFile(temporary)
+      await appendUsageFile(temporary, bytes)
+      this.signal?.throwIfAborted()
+      await renameWriteThrough(temporary, file)
+      if (this.files.at(-1) === file.slice(this.directory.length + 1)) this.size = bytes.length
+    } catch (error) {
+      failure = error
+    }
+    try {
+      await removeUsageFile(temporary)
+    } catch (error) {
+      if (!isMissing(error))
+        failure = failure ? new AggregateError([failure, error], 'usageRewriteCleanupFailed') : error
+    }
+    if (failure) {
+      this.poisoned = true
+      throw failure
+    }
   }
 
   async append(bytes: Uint8Array): Promise<UsageLocation> {

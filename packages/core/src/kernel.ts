@@ -88,6 +88,7 @@ export const CORE_DIAG_NAMES = [
   'compaction-failed',
   'manual-compaction',
   'approval-callback-rejected',
+  'observer-local-admission-unavailable',
   'invariant',
   'preset-switch',
   'refine-rollback',
@@ -132,6 +133,8 @@ export type KernelOptions = {
    * the Host admits it as its own turn; without this port it runs unadmitted.
    */
   detachedChildRun?: <T>(run: () => Promise<T>) => Promise<T>
+  /** Trusted local admission before extension hooks, publication or the first turn. */
+  sessionAdmission?(session: SessionImpl, signal: AbortSignal): Promise<void>
   hooks?: HookPort
   /** The engine is session-owned but reads the Kernel's shared registration table. */
   hooksFactory?: (session: SessionImpl, hooks: HookEngine) => HookPort
@@ -242,6 +245,7 @@ export type SessionOptions = {
    */
   requireNew?: boolean
   skipSessionStartHooks?: boolean
+  skipBackgroundWriters?: boolean
   /** Written into a new session's session/start; an importer's record of where the ledger came from. */
   imported?: SessionStart['imported']
   delegation?: {
@@ -803,6 +807,15 @@ export class Kernel {
           ])
         creationSignal.throwIfAborted()
         forkChecks.get(log)?.()
+        if (
+          reason === 'new' &&
+          !forked &&
+          !so.parent &&
+          !so.imported &&
+          !so.skipSessionStartHooks &&
+          !so.skipBackgroundWriters
+        )
+          await this.o.sessionAdmission?.(session, creationSignal)
         if (!(so.skipSessionStartHooks && reason === 'new'))
           await session.hooks.sessionStart?.({ reason, preset: session.preset.name, cwd: so.cwd })
         creationSignal.throwIfAborted()

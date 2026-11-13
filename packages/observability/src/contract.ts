@@ -30,10 +30,50 @@ export interface ObservabilityHealth {
   lastExportAt?: string
 }
 
+/** Live trusted owner authority. Serialized data never supplies these callbacks. */
+export interface ObservabilityExportScope {
+  /** Abort this lifetime when destination, grant epoch or content policy is invalidated. */
+  readonly signal: AbortSignal
+  /** Digest of the actual resolved traces/metrics/logs endpoint tuple. */
+  readonly destinationKey: string
+  authorizeSend(signal: AbortSignal): Promise<void>
+  /** Reusable read-only current-authority predicate at capture and each send attempt.
+   * Never consumes a per-request ticket; must synchronously return primitive true.
+   */
+  beforeSend(): boolean
+  /** Reusable read-only current destination content permission. Strict synchronous true only; missing means metadata. */
+  contentAllowed?(): boolean
+}
+export interface ObservabilityObservationContext {
+  readonly scope: ObservabilityExportScope
+  readonly toolAttributes?: Readonly<{ 'gen_ai.tool.name': string }>
+}
+export type ObservabilityAttributes = Readonly<Record<string, string | number | boolean>>
+export interface ObservabilityCanonicalBatch {
+  readonly cutId: string
+  readonly sourceCut: number
+  readonly turnStartSeq: number
+  readonly calls: readonly {
+    readonly id: string
+    readonly seq: number
+    /** Unique committed request/sent, never a reused request/header. */
+    readonly requestSeq: number | null
+    readonly stepStartSeq: number | null
+    readonly startedAt: string | null
+    readonly endedAt: string | null
+    readonly attributes: ObservabilityAttributes
+  }[]
+}
+
 /** Passive committed-event consumer. Failure must never change execution or authorization. */
 export interface ObservabilityProvider extends ProviderIdentity {
   bindSession(key: string, resource?: ObservabilitySession): () => void
-  observe(key: string, event: Readonly<EventEnvelope>): void
+  observe(key: string, event: Readonly<EventEnvelope>, context?: ObservabilityObservationContext): void
+  observeCanonical?(
+    key: string,
+    batch: ObservabilityCanonicalBatch,
+    context?: ObservabilityObservationContext,
+  ): void
   child(parent: string, child: string, phase: 'start' | 'end', failed?: boolean): void
   lifecycle(
     component: 'daemon' | 'worker',

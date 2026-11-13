@@ -3860,6 +3860,114 @@
     },
     "ObserverStatus": {
       "$ref": "session-v1.json#/$defs/ObserverStatus"
+    },
+    "ObserverUsageLocalStatus": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "enum": [
+            "active",
+            "blocked",
+            "outOfScope",
+            "discarded"
+          ]
+        },
+        "sourceRetention": {"enum": ["held", "released", "unknown"]},
+        "reason": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "revision",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "ObserverUsageStatusParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "ObserverUsagePageParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "ObserverUsageMutationParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "sessionId",
+        "expectedRevision"
+      ],
+      "additionalProperties": false
+    },
+    "ObserverUsagePageResult": {
+      "type": "object",
+      "properties": {
+        "records": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "maxLength": 16384
+          }
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "status": {
+          "$ref": "#/$defs/ObserverUsageLocalStatus"
+        }
+      },
+      "required": [
+        "records",
+        "status"
+      ],
+      "additionalProperties": false
     }
   },
   "x-methods": {
@@ -3942,6 +4050,22 @@
     "_agnes/v1/admin.triggers": {
       "params": "WebhookRequest",
       "result": "WebhookResult"
+    },
+    "_agnes/v1/admin.observer.usagePage": {
+      "params": "ObserverUsagePageParams",
+      "result": "ObserverUsagePageResult"
+    },
+    "_agnes/v1/admin.observer.status": {
+      "params": "ObserverUsageStatusParams",
+      "result": "ObserverUsageLocalStatus"
+    },
+    "_agnes/v1/admin.observer.rebuild": {
+      "params": "ObserverUsageMutationParams",
+      "result": "ObserverUsageLocalStatus"
+    },
+    "_agnes/v1/admin.observer.discard": {
+      "params": "ObserverUsageMutationParams",
+      "result": "ObserverUsageLocalStatus"
     }
   },
   "x-public-error-copy": {

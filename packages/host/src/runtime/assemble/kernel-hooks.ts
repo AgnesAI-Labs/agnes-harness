@@ -41,6 +41,7 @@ export async function startKernelHooks(
         kernel,
         profileHash: ctx.profile.hash,
         ...(deps.observer?.notify ? { notify: deps.observer.notify } : {}),
+        ...(deps.observer?.canonicalExport ? { canonicalExport: deps.observer.canonicalExport } : {}),
         dataDir,
         profileDir: deps.profileDir,
         ...(ctx.profile.adapters.secrets.path ? { secretsDir: ctx.profile.adapters.secrets.path } : {}),
@@ -48,6 +49,8 @@ export async function startKernelHooks(
         ...(deps.sessionGeneration ? { sessionGeneration: deps.sessionGeneration } : {}),
       })
     : undefined
+  const deliver: Parameters<typeof createObserverBackend>[0]['deliver'] | undefined =
+    observabilityFeed?.deliver
   const backend = createObserverBackend({
     signal: ctx.abort.signal,
     raw: input.rawObserver,
@@ -57,8 +60,8 @@ export async function startKernelHooks(
     profileDir: deps.profileDir,
     options: deps.observer,
     ...(ctx.profile.adapters.secrets.path ? { secretsDir: ctx.profile.adapters.secrets.path } : {}),
-    deliver: (id, events, privacy, signal) =>
-      observabilityFeed?.deliver(id, events, privacy, signal) ?? Promise.resolve(),
+    deliver: (id, events, privacy, signal, metadata) =>
+      deliver?.(id, events, privacy, signal, metadata) ?? Promise.resolve(),
   })
   const observability = undefined
   const observeSession = observabilityFeed?.observeSession ?? (() => () => undefined)
@@ -95,19 +98,26 @@ export async function startKernelHooks(
     })
   }
   ecosystem.sessionTasks.current = createSessionTasks((ref) => extensionSessions.resolve(ref))
+  const observerCommand = assembleObserverAuthority(
+    kernel,
+    deps.observer
+      ? {
+          ...deps.observer,
+          source: backend.source,
+          integrityAt: backend.source.integrityAt,
+          localSourceSupported: !!input.rawObserver,
+        }
+      : undefined,
+    ctx.abort.signal,
+    env,
+  )
+  kernelStage.observerAdmission.current = observerCommand.initializeLocal
   return {
     observability,
     observeSession,
     observer: {
       observerBackend: backend.command,
-      observerCommand: assembleObserverAuthority(
-        kernel,
-        deps.observer
-          ? { ...deps.observer, source: backend.source, integrityAt: backend.source.integrityAt }
-          : undefined,
-        ctx.abort.signal,
-        env,
-      ),
+      observerCommand,
     },
   }
 }

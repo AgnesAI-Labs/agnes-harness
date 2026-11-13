@@ -1,12 +1,24 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { Kernel } from '@agnes/core'
-import type { ObserverWriterPort } from '@agnes/observability/contract'
+import type { Kernel, ObserverCanonicalCallContext, ObserverCanonicalCallCut } from '@agnes/core'
+import type { ObservabilityObservationContext, ObserverWriterPort } from '@agnes/observability/contract'
 import {
   createObserverAuthority,
   type ObserverAuthorityDeps,
   observerDenied,
   observerInput,
 } from './observer-authority.js'
+
+/** Trusted immutable evidence plus separately live owner authority; never accepted from client JSON. */
+export type ObserverCanonicalExportPage = Readonly<{
+  cut: ObserverCanonicalCallCut
+  projectionGeneration: string
+  sourceProof: Readonly<{ throughSeq: number; integrityDigest: string }>
+  destinationId: string
+  /** Original trusted source evidence, never forwarded to the selected provider. */
+  toolProof?: Readonly<{ callSeq: number; definitionFingerprint: string; version: 'sha256' }>
+  page: Readonly<{ entries: readonly ObserverCanonicalCallContext[]; cursor?: string }>
+  context: ObservabilityObservationContext
+}>
 
 export type ObserverAssemblyOptions = Omit<ObserverAuthorityDeps, 'session' | 'authorize'> & {
   /** Current owner policy; the credential comes only from the supervisor command context. */
@@ -19,12 +31,18 @@ export type ObserverAssemblyOptions = Omit<ObserverAuthorityDeps, 'session' | 'a
   privateRoot: string
   workspace?(id: string, signal: AbortSignal): Promise<string>
   notify?(id: string): void
+  /** Reads only already-verified indexed snapshots; never takes a source lease during export. */
+  canonicalExport?(
+    id: string,
+    input: { sourceCut: number; cursor?: string; limit: number },
+    signal: AbortSignal,
+  ): Promise<ObserverCanonicalExportPage | undefined>
   /** Current server-owned grant and logical-turn eligibility; missing means no exporter delivery. */
   authorizeExport?(id: string, seqs: readonly number[], signal: AbortSignal): Promise<void>
 }
 export type ObserverHostCommand = (
   id: string,
-  operation: keyof ObserverWriterPort | 'admitRequest',
+  operation: keyof ObserverWriterPort | 'admitRequest' | 'rebuildLocal' | 'reconcileLocal',
   input: unknown,
   context: { credential: unknown; signal: AbortSignal },
 ) => Promise<unknown>
@@ -34,7 +52,9 @@ export function assembleObserverAuthority(
   options: ObserverAssemblyOptions | undefined,
   signal: AbortSignal,
   env: NodeJS.ProcessEnv,
-): ObserverHostCommand {
+): ObserverHostCommand & {
+  initializeLocal(session: import('../lifecycle/host.js').HostSession, signal: AbortSignal): Promise<void>
+} {
   const contexts = new AsyncLocalStorage<{ credential: unknown }>()
   const telemetryOverride = env.AGH_TELEMETRY_DISABLED
   const authority = options
@@ -59,7 +79,7 @@ export function assembleObserverAuthority(
         },
       })
     : undefined
-  return async (id, operation, input, context) => {
+  const command: ObserverHostCommand = async (id, operation, input, context) => {
     signal.throwIfAborted()
     context.signal.throwIfAborted()
     if (!authority || !options) observerDenied('observerPolicyUnavailable')
@@ -81,6 +101,11 @@ export function assembleObserverAuthority(
         return authority.revoke(id, args.channel, args.destinationId, abort)
       }
       switch (operation) {
+        case 'reconcileLocal':
+          observerInput(input, [])
+          return authority.reconcileLocal(id, abort)
+        case 'rebuildLocal':
+          return authority.rebuildLocal(id, input as never, abort)
         case 'installRules':
           return authority.installRules(id, input as never, abort)
         case 'setRulesBoundary':
@@ -100,4 +125,9 @@ export function assembleObserverAuthority(
       }
     })
   }
+  return Object.assign(command, {
+    initializeLocal: async (session: import('../lifecycle/host.js').HostSession, abort: AbortSignal) => {
+      await authority?.initializeLocal(session, abort)
+    },
+  })
 }

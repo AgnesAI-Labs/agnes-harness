@@ -566,6 +566,7 @@ export async function createSession(
     ...(opts.lane ? { lane: opts.lane } : {}),
     ...(opts.requireNew ? { requireNew: true } : {}),
     ...(opts.skipSessionStartHooks ? { skipSessionStartHooks: true } : {}),
+    ...(opts.skipBackgroundWriters ? { skipBackgroundWriters: true } : {}),
     ...(opts.imported ? { imported: opts.imported } : {}),
     ...(workspace
       ? {

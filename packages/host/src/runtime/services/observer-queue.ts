@@ -5,7 +5,12 @@ export function queueObserverCommands(
   flush: (id: string, signal: AbortSignal) => Promise<void>,
 ): ObserverAuthority {
   const tails = new Map<string, Promise<unknown>>()
-  const enqueue = <T>(id: string, signal: AbortSignal, work: () => Promise<T>): Promise<T> => {
+  const enqueue = <T>(
+    id: string,
+    signal: AbortSignal,
+    work: () => Promise<T>,
+    witness = true,
+  ): Promise<T> => {
     signal.throwIfAborted()
     const previous = tails.get(id) ?? Promise.resolve()
     const pending = previous
@@ -14,11 +19,11 @@ export function queueObserverCommands(
         signal.throwIfAborted()
         try {
           const result = await work()
-          await flush(id, signal)
+          if (witness) await flush(id, signal)
           return result
         } catch (error) {
           // Best-effort witness reconciliation never hides the original failed operation.
-          await flush(id, signal).catch(() => undefined)
+          if (witness) await flush(id, signal).catch(() => undefined)
           throw error
         }
       })
@@ -38,6 +43,12 @@ export function queueObserverCommands(
     return enqueue(id, signal, () => work(copy))
   }
   return {
+    initializeLocal: port.initializeLocal,
+    reconcileLocal: (id, signal) => enqueue(id, signal, () => port.reconcileLocal(id, signal), false),
+    rebuildLocal: (id, input, signal) => {
+      const copy = structuredClone(input)
+      return enqueue(id, signal, () => port.rebuildLocal(id, copy, signal), false)
+    },
     installRules: (id, input, signal) =>
       submit(id, input, signal, (copy) => port.installRules(id, copy, signal)),
     setRulesBoundary: (id, input, signal) =>

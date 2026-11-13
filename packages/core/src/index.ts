@@ -178,6 +178,11 @@ export { projectDeliverableSources } from '@agnes/core-ledger/project/deliverabl
 export { projectFactChain } from '@agnes/core-ledger/project/fact-chain'
 export type { ProjectionCacheLine, ProjectionDef, ProjectionSnapshot } from '@agnes/core-ledger/project/named'
 export { ProjectionRegistry } from '@agnes/core-ledger/project/named'
+export type {
+  ObserverCanonicalCallContext,
+  ObserverCanonicalCallCut,
+  ObserverCanonicalChangedCallPage,
+} from '@agnes/core-ledger/project/observer-projection'
 export type { RlafDump, RlafRange } from '@agnes/core-ledger/project/rlaf'
 export { exportRlaf } from '@agnes/core-ledger/project/rlaf'
 export type { SurfaceNode } from '@agnes/core-ledger/project/surface'

@@ -7,6 +7,7 @@ import type { UsageStoreOptions } from '../src/usage-store.js'
 import { cleanupUsageFixtures, fixture, grant, hash, record } from './usage-store-fixtures.js'
 
 const recoverySyncFault = vi.hoisted(() => ({ file: undefined as string | undefined }))
+const quotaProbe = vi.hoisted(() => ({ measure: undefined as (() => number) | undefined, peak: 0 }))
 const publicationFault = vi.hoisted(() => ({ enabled: false }))
 const listingFault = vi.hoisted(() => ({ directory: undefined as string | undefined }))
 const cleanupFault = vi.hoisted(() => ({
@@ -53,6 +54,11 @@ vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   return {
     ...actual,
+    writeSync: (...args: Parameters<typeof actual.writeSync>) => {
+      const result = actual.writeSync(...args)
+      if (quotaProbe.measure) quotaProbe.peak = Math.max(quotaProbe.peak, quotaProbe.measure())
+      return result
+    },
     opendirSync: (...args: Parameters<typeof actual.opendirSync>) => {
       if (
         cleanupFault.measurementArmed &&
@@ -94,6 +100,8 @@ vi.mock('node:fs', async (importOriginal) => {
   }
 })
 afterEach(async () => {
+  quotaProbe.measure = undefined
+  quotaProbe.peak = 0
   recoverySyncFault.file = undefined
   publicationFault.enabled = false
   listingFault.directory = undefined
@@ -773,4 +781,175 @@ it('cancels cooperating owner work before close releases its writer and publishe
   expect(await cleanupRecovered.prepare(grant, [pair])).toEqual({
     firstPreparedAt: '2026-11-01T00:00:00.000Z',
   })
+})
+
+it('shares canonical and transactional projection quota and rolls back interrupted event state', async () => {
+  const { createUsageStorageBudget, openUsageProjection } = await import('../src/observer.js')
+  const f = await fixture()
+  const budget = createUsageStorageBudget(16 * 1024 * 1024)
+  const index = await openUsageProjection({ directory: join(f.root, 'projection'), budget })
+  const store = await f.open({ budget })
+  try {
+    await index.transaction(async () => {
+      for (let i = 0; i < 70; i++) await index.set(`event/${String(i).padStart(3, '0')}`, { i })
+    })
+    expect(await index.floor('event/', 'event/035')).toEqual(['event/035', { i: 35 }])
+    await expect(
+      index.transaction(async () => {
+        await index.set('cursor', 70)
+        await index.set('event/070', { i: 70 })
+        throw Error('interrupted')
+      }),
+    ).rejects.toThrow('interrupted')
+    expect(await index.get('cursor')).toBeUndefined()
+    expect(await index.get('event/070')).toBeUndefined()
+    const occupied = budget.account('synthetic-other-channel-part')
+    occupied.replace(15 * 1024 * 1024 - budget.used - 64)
+    await expect(store.put(record())).rejects.toThrow('storageBlocked')
+    expect(await readFile(join(f.root, 'source-pins.jsonl'), 'utf8')).toContain(record().recordId)
+    occupied.replace(0)
+    await store.put(record())
+    expect(await store.read(record().recordId)).toEqual(observerRecordBytes(record()))
+    expect(await store.discard(record().recordId)).toBe(false)
+  } finally {
+    await index.close()
+    await store.close()
+  }
+})
+
+it('inventories all reopened component bytes before control reconstruction can reserve space', async () => {
+  const api = await import('../src/observer.js')
+  const { lstatSync, readdirSync } = await import('node:fs')
+  const f = await fixture(),
+    signal = new AbortController().signal
+  const directories = [f.options.directory, join(f.root, 'projection'), join(f.root, 'control')] as const
+  const budget = api.createUsageStorageBudget(16 * 1024 * 1024)
+  const store = await f.open({ budget })
+  await store.put(record())
+  await store.close()
+  const projection = await api.openUsageProjection({ directory: directories[1], budget })
+  await projection.transaction(() => projection.set('existing', { value: 'retained' }))
+  await projection.close()
+  const control = await api.openUsageControl({ directory: directories[2], budget, signal })
+  for (let i = 0; i < 80; i++) await control.set(`hold/${i}`, { value: 'x'.repeat(512) })
+  await control.close()
+  for (const name of await readdir(directories[2]))
+    if (name.startsWith('metadata-')) await rm(join(directories[2], name))
+  const checkpoint = join(f.root, 'checkpoint.json')
+  const orphan = join(f.root, '.pending-00000000-0000-0000-0000-000000000000')
+  await writeFile(orphan, 'x'.repeat(256), { mode: 0o600 })
+  await writeFile(checkpoint, JSON.stringify({ evidence: 'x'.repeat(2048) }), { mode: 0o600 })
+  const physical = () =>
+    directories.reduce(
+      (sum, dir) => sum + readdirSync(dir).reduce((n, name) => n + lstatSync(join(dir, name)).size, 0),
+      lstatSync(checkpoint).size + lstatSync(orphan).size,
+    )
+  const padding = join(directories[0], 'quota-fixture')
+  await writeFile(padding, '', { mode: 0o600 })
+  await truncate(padding, budget.quota - physical() - 4096)
+  const reopened = api.createUsageStorageBudget(budget.quota)
+  let peak = physical()
+  const tracked: typeof reopened = {
+    get quota() {
+      return reopened.quota
+    },
+    get used() {
+      return reopened.used
+    },
+    account(name) {
+      const account = reopened.account(name)
+      return {
+        get used() {
+          return account.used
+        },
+        replace: account.replace,
+        release: account.release,
+        quarantine: account.quarantine,
+        reserve(bytes, isControl) {
+          account.reserve(bytes, isControl)
+          peak = Math.max(peak, physical(), reopened.used)
+        },
+      }
+    },
+  }
+  await api.inventoryUsageStorage({
+    budget: tracked,
+    directories,
+    files: [{ account: 'outside-preparation-checkpoint', path: checkpoint, pendingDirectory: f.root }],
+    signal,
+  })
+  expect(reopened.used).toBe(physical())
+  reopened.account('outside-preparation-checkpoint').replace(lstatSync(checkpoint).size)
+  expect(reopened.used).toBe(physical())
+  await expect(api.openUsageControl({ directory: directories[2], budget: tracked, signal })).rejects.toThrow(
+    'storageBlocked',
+  )
+  expect(peak).toBeLessThanOrEqual(budget.quota)
+  expect(physical()).toBeLessThanOrEqual(budget.quota)
+  // A full reopened budget must refuse even the writer-lock publication before any file grows.
+  await truncate(padding, lstatSync(padding).size + budget.quota - physical())
+  const full = api.createUsageStorageBudget(budget.quota)
+  await api.inventoryUsageStorage({
+    budget: full,
+    directories,
+    files: [{ account: 'outside-preparation-checkpoint', path: checkpoint, pendingDirectory: f.root }],
+    signal,
+  })
+  quotaProbe.measure = physical
+  quotaProbe.peak = physical()
+  await expect(api.openUsageControl({ directory: directories[2], budget: full, signal })).rejects.toThrow(
+    'storageBlocked',
+  )
+  expect(quotaProbe.peak).toBeLessThanOrEqual(budget.quota)
+  const refused = join(f.root, 'refused-checkpoint')
+  await symlink(checkpoint, refused)
+  const unknown = api.createUsageStorageBudget(budget.quota)
+  await expect(
+    api.inventoryUsageStorage({
+      budget: unknown,
+      directories,
+      files: [{ account: 'outside', path: refused }],
+      signal,
+    }),
+  ).rejects.toThrow('usageDirectoryUnsafe')
+  expect(() => unknown.account(directories[2]).reserve(1, true)).toThrow('storageBlocked')
+  await truncate(padding, lstatSync(padding).size - 1024 * 1024)
+  await writeFile(
+    join(directories[2], 'writer.lock'),
+    JSON.stringify({ pid: 2147483647, token: 'dead-owner' }),
+    { mode: 0o600 },
+  )
+  const recoveredBudget = api.createUsageStorageBudget(budget.quota)
+  await api.inventoryUsageStorage({
+    budget: recoveredBudget,
+    directories,
+    files: [{ account: 'outside-preparation-checkpoint', path: checkpoint, pendingDirectory: f.root }],
+    signal,
+  })
+  const recovered = await api.openUsageControl({ directory: directories[2], budget: recoveredBudget, signal })
+  expect(await recovered.get('hold/79')).toEqual({ value: 'x'.repeat(512) })
+  await recovered.close()
+  expect(quotaProbe.peak).toBeLessThanOrEqual(budget.quota)
+})
+
+it('physically discards only verified never-authorized local bytes and preserves a neighboring prepared record', async () => {
+  const f = await fixture(),
+    store = await f.open({
+      retention: async () => ({ state: 'neverAuthorized', at: '2026-11-01T00:00:00.000Z' }),
+    })
+  const first = await store.put(record()),
+    second = await store.put(record(3))
+  await store.prepare(grant, [second])
+  expect(await store.discard(second.recordId)).toBe(false)
+  expect(await store.discard(first.recordId)).toBe(true)
+  await expect(store.read(first.recordId)).rejects.toThrow('usageRecordMissing')
+  expect(await store.read(second.recordId)).toEqual(observerRecordBytes(record(3)))
+  await store.close()
+  const orphan = join(f.options.directory, '.rewrite-00000000-0000-4000-8000-000000000000')
+  await writeFile(orphan, observerRecordBytes(record()), { mode: 0o600 })
+  const reopened = await f.open()
+  expect((await readdir(f.options.directory)).some((name) => name.startsWith('.rewrite-'))).toBe(false)
+  await expect(reopened.read(first.recordId)).rejects.toThrow('usageRecordMissing')
+  expect(await reopened.read(second.recordId)).toEqual(observerRecordBytes(record(3)))
+  expect(await reopened.prepare(grant, [second])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
 })

@@ -8,7 +8,9 @@ import { createObserverBackendClient } from './observer-backend-client.js'
 import { observerCallbacks } from './observer-callbacks.js'
 import { createObserverContinuity } from './observer-continuity.js'
 import { createObserverRequestGate } from './observer-request-gate.js'
-import { createObserverSourceBudget, type ObserverWorkerOwner } from './observer-source-budget.js'
+import { createObserverRequests } from './observer-requests.js'
+import { createObserverSourceBudget } from './observer-source-budget.js'
+import { createObserverUsageOwner } from './observer-usage.js'
 import type { WorkerPool } from './worker-pool.js'
 
 /** This lifetime is created only after the canonical home's daemon lock has been acquired. */
@@ -77,7 +79,7 @@ export function createSupervisorObserver(
     return backend(id, operation, input, caller, owner)
   }
   const continuity = createObserverContinuity({
-    root: join(homedir(), '.agh-observer-continuity'),
+    root: state.o.observerContinuityRoot ?? join(homedir(), '.agh-observer-continuity'),
     managedRoots: [state.ownerHome, state.o.config.dataDir, state.o.profileDir],
     location: async () => {
       if (state.o.profile.persistence !== undefined) throw Error('observerContinuityUnavailable')
@@ -93,13 +95,37 @@ export function createSupervisorObserver(
       >,
     integrityAt: (id, seq, caller) => continuityRead(id, 'integrityAt', { seq }, caller) as Promise<string>,
   })
-  async function tick() {
+  const openUsage = () =>
+    createObserverUsageOwner({
+      home: state.ownerHome,
+      profile: state.o.profile.name,
+      ...(state.o.profile.persistence === undefined
+        ? { persistence: join(state.o.config.dataDir, 'sessions.db') }
+        : {}),
+      privateRoot: state.o.observerContinuityRoot ?? join(homedir(), '.agh-observer-continuity'),
+      read,
+      backend,
+      signal,
+      authority: withSourceBudget,
+      current: (id) => state.o.observerRequestAuthority?.current(id, 'usage'),
+    })
+  let usage = openUsage(),
+    usageGeneration: number | undefined
+  const ownerQueue = createOwnerQueue(signal),
+    serializeOwner = ownerQueue.run
+  const tick = () => serializeOwner(reconcile)
+  async function reconcile() {
     if (signal.aborted) return
     await pool.acquireSharedWorker()
     const generation = pool.businessWorker()?.generation
     if (!generation) return
     if (generation !== workerGeneration) {
       await coordinator?.dispose()
+      if (usageGeneration !== undefined && usageGeneration !== generation) {
+        await usage.close()
+        usage = openUsage()
+      }
+      usageGeneration = generation
       workerGeneration = generation
       coordinator = createObserverCoordinator({
         read,
@@ -110,10 +136,30 @@ export function createSupervisorObserver(
           backend(id, 'privacyParents', {}, caller) as Promise<
             readonly { key: string; throughSeq: number }[] | null
           >,
-        ...observerCallbacks(state.o, budget, backend),
+        ...observerCallbacks(
+          {
+            ...state.o,
+            observerContext: async (batch, caller) => {
+              await usage.consume(batch, caller)
+              await state.o.observerContext?.(batch, caller)
+            },
+            observerCommitted: async (batch, caller) => {
+              await usage.consume(batch, caller)
+              await state.o.observerCommitted?.(batch, caller)
+            },
+          },
+          budget,
+          backend,
+        ),
+        ...usageContextHooks(usage, (id, caller) =>
+          withSourceBudget(id, caller, async (abort) =>
+            (await session(id, abort)).observerCommand('reconcileLocal', {}, { kind: 'local' }, abort),
+          ),
+        ),
       })
     }
     await coordinator!.tick()
+    usage.sourceUnavailable(coordinator!.health().state === 'observerSourceUnsupported')
   }
   const ownerChanged = () => {
     gate.invalidate()
@@ -131,6 +177,12 @@ export function createSupervisorObserver(
         })
   }
   return {
+    get usage() {
+      return usage
+    },
+    reconcile: tick,
+    rebuildUsage: (...args: Parameters<typeof usage.rebuild>) => serializeOwner(() => usage.rebuild(...args)),
+    discardUsage: (...args: Parameters<typeof usage.discard>) => serializeOwner(() => usage.discard(...args)),
     start() {
       if (!timer) {
         timer = setInterval(wake, 5000)
@@ -145,68 +197,68 @@ export function createSupervisorObserver(
     ownerChanged,
     withSourceBudget,
     source: read,
-    async request(
-      id: string,
-      raw: unknown,
-      workerSignal: AbortSignal,
-      origin: ObserverWorkerOwner,
-    ): Promise<unknown> {
-      const caller = AbortSignal.any([signal, workerSignal])
-      caller.throwIfAborted()
-      const currentWorker = pool.businessWorker()
-      if (
-        !currentWorker ||
-        origin.link !== currentWorker.link ||
-        origin.generation !== currentWorker.generation
-      )
-        throw Error('observerOwnerChanged')
-      if (!raw || typeof raw !== 'object') throw Error('observerAuthorityDenied')
-      const { operation, input } = raw as { operation: string; input: Record<string, unknown> }
-      if (operation === 'notify') {
-        coordinator?.notify(id)
-        return {}
-      }
-      if (operation === 'fence') {
-        fence(id)
-        return {}
-      }
-      if (operation === 'workspace') return (await state.workspaceCatalog.restoreBinding(id)).canonicalRoot
-      const owner = state.sessionOwnership.resolve(id)
-      if (!owner?.active) throw Error('observerAuthorityDenied')
-      if (operation === 'export-admission') {
-        if (
-          !state.o.observerExportAuthority ||
-          !Array.isArray(input.seqs) ||
-          input.seqs.length > 64 ||
-          input.seqs.some((seq) => !Number.isSafeInteger(seq))
-        )
-          throw Error('observerGrantInactive')
-        return budget.callback(() => state.o.observerExportAuthority!(id, input.seqs as number[], caller))
-      }
-      if (operation === 'authorize') {
-        const credential = input?.credential as { kind?: string } | undefined
-        if (credential?.kind !== 'local') throw Error('observerAuthorityDenied')
-        return { revision: 0, telemetryDisabled: false, destinations: [] }
-      }
-      if (operation === 'continuity.inspect')
-        return budget.nested(id, origin, caller, () => continuity.inspect(id, caller))
-      if (operation === 'continuity.enroll' && typeof input.streamId === 'string')
-        return budget.nested(id, origin, caller, () =>
-          continuity.enroll(id, input.streamId as string, caller),
-        )
-      if (operation === 'continuity.witness')
-        return budget.nested(id, origin, caller, () =>
-          continuity.witness(id, input as Parameters<typeof continuity.witness>[1], caller),
-        )
-      throw Error('observerAuthorityDenied')
-    },
+    request: createObserverRequests({
+      state,
+      pool,
+      signal,
+      budget,
+      continuity,
+      notify: (id) => coordinator?.notify(id),
+      fence,
+    }),
     async dispose() {
       abort.abort()
       if (timer) clearInterval(timer)
       gate.close()
       await coordinator?.dispose()
       await pending
+      await ownerQueue.drain()
       await budget.drain()
+      await usage.close()
     },
+  }
+}
+
+function usageContextHooks(
+  usage: ReturnType<typeof createObserverUsageOwner>,
+  reconcile: (id: string, signal: AbortSignal) => Promise<unknown>,
+) {
+  return {
+    beforeContext: async (id: string, head: number, caller: AbortSignal) => {
+      // Only a live Host creation capability can enroll; local materialization does not depend on it.
+      try {
+        await usage.beforeContext(id, head, caller)
+        await reconcile(id, caller).catch(() => undefined)
+      } catch (error) {
+        await usage.blocked(id, error).catch(() => undefined)
+        throw error
+      }
+    },
+    afterContext: async (id: string, head: number, digest: string, caller: AbortSignal) => {
+      try {
+        await usage.afterContext(id, head, digest, caller)
+      } catch (error) {
+        await usage.blocked(id, error).catch(() => undefined)
+        throw error
+      }
+    },
+  }
+}
+
+function createOwnerQueue(signal: AbortSignal) {
+  let tail = Promise.resolve()
+  return {
+    run<T>(work: () => Promise<T>) {
+      const operation = tail.then(() => {
+        signal.throwIfAborted()
+        return work()
+      })
+      tail = operation.then(
+        () => {},
+        () => {},
+      )
+      return operation
+    },
+    drain: () => tail,
   }
 }

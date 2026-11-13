@@ -34,6 +34,11 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/doctor.run': 'admin',
   '_agnes/v1/admin.memory': 'admin',
   '_agnes/v1/admin.observability': 'admin',
+  '_agnes/v1/admin.observer.usagePage': 'admin',
+  '_agnes/v1/admin.observer.status': 'admin',
+  '_agnes/v1/admin.observer.rebuild': 'admin',
+  '_agnes/v1/admin.observer.discard': 'admin',
+
   '_agnes/v1/admin.triggers': 'admin',
   '_agnes/v1/plugins.candidates.list': 'admin',
   '_agnes/v1/plugins.candidates.show': 'admin',

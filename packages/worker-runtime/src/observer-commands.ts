@@ -3,6 +3,8 @@ import type { ObserverWriterPort } from '@agnes/observability/observer'
 
 const METHODS = [
   'admitRequest',
+  'rebuildLocal',
+  'reconcileLocal',
   'installRules',
   'setRulesBoundary',
   'bindLocalRebuild',
@@ -12,7 +14,7 @@ const METHODS = [
   'prepare',
   'acknowledge',
 ] as const
-export type ObserverCommand = keyof ObserverWriterPort | 'admitRequest'
+export type ObserverCommand = keyof ObserverWriterPort | 'admitRequest' | 'rebuildLocal' | 'reconcileLocal'
 
 /** Supervisor-only command, fitted to the real Host writer authority; never an append escape. */
 export async function observerCommand(

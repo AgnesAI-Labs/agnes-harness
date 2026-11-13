@@ -1,6 +1,10 @@
 import type { ObserverWriterPort } from '@agnes/observability/observer'
 
-const FIELDS: Record<keyof ObserverWriterPort, readonly string[]> = {
+type LocalRebuildPort = {
+  rebuildLocal(id: string, input: { expectedPolicyRevision: number }, signal: AbortSignal): Promise<unknown>
+}
+const FIELDS: Record<keyof ObserverWriterPort | 'rebuildLocal', readonly string[]> = {
+  rebuildLocal: ['expectedPolicyRevision'],
   installRules: ['rulesVersion'],
   setRulesBoundary: ['rulesDigest', 'expectedPolicyRevision'],
   bindLocalRebuild: ['rulesDigest'],
@@ -27,14 +31,19 @@ export function observerPorts(deps: {
     signal: AbortSignal,
   ): Promise<{
     observerCommand(
-      method: keyof ObserverWriterPort,
+      method: keyof ObserverWriterPort | 'rebuildLocal',
       input: unknown,
       credential: unknown,
       signal: AbortSignal,
     ): Promise<unknown>
   }>
-}): ObserverWriterPort {
-  const call = async (method: keyof ObserverWriterPort, id: string, input: unknown, signal: AbortSignal) => {
+}): ObserverWriterPort & LocalRebuildPort {
+  const call = async (
+    method: keyof ObserverWriterPort | 'rebuildLocal',
+    id: string,
+    input: unknown,
+    signal: AbortSignal,
+  ) => {
     signal.throwIfAborted()
     if (!input || typeof input !== 'object' || Array.isArray(input))
       throw new Error('observerAuthorityDenied')
@@ -58,6 +67,7 @@ export function observerPorts(deps: {
     return deps.withSourceBudget ? deps.withSourceBudget(id, signal, forward) : forward(signal)
   }
   return {
+    rebuildLocal: (id, input, signal) => call('rebuildLocal', id, input, signal),
     installRules: (id, input, signal) =>
       call('installRules', id, input, signal) as ReturnType<ObserverWriterPort['installRules']>,
     setRulesBoundary: (id, input, signal) =>

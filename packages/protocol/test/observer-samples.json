@@ -730,5 +730,24 @@
       }
     ],
     "note": "Closed writer-owned revocation, distinct from a grant."
+  },
+  "ObserverLocalAdmission": {
+    "valid": {
+      "schemaVersion": 1,
+      "rulesEventSeq": 1,
+      "identitySeq": 2,
+      "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "invalid": [
+      {},
+      {
+        "schemaVersion": 1,
+        "rulesEventSeq": 1,
+        "identitySeq": 2,
+        "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "grant": true
+      }
+    ],
+    "note": "Closed local scope fact, never external authorization"
   }
 }

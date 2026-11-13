@@ -683,6 +683,16 @@ it('reopens a pre-feature session and injects the outside witness root into its 
   expect(originalPrivacy.privateRoots).not.toContain(privateRoot)
   await first.host.close()
   let stream: string | undefined
+  const exportLifetime = new AbortController()
+  const exportContext: import('@agnes/observability/contract').ObservabilityObservationContext = {
+    scope: {
+      signal: exportLifetime.signal,
+      destinationKey: 'd'.repeat(64),
+      authorizeSend: async (abort) => abort.throwIfAborted(),
+      beforeSend: () => !exportLifetime.signal.aborted,
+    },
+  }
+  cleanups.push(async () => exportLifetime.abort())
   const next = await createTestHost({
     dataDir: root,
     packages,
@@ -690,6 +700,20 @@ it('reopens a pre-feature session and injects the outside witness root into its 
     observer: {
       privateRoot,
       authorizeExport: async () => {},
+      canonicalExport: async (_id, { sourceCut }) => ({
+        cut: {
+          streamId: 'synthetic-stream',
+          turnId: 'a'.repeat(64),
+          turnStartSeq: 1,
+          sourceCut,
+          rulesDigest: 'b'.repeat(64),
+        },
+        projectionGeneration: 'synthetic-generation',
+        sourceProof: { throughSeq: sourceCut, integrityDigest: 'c'.repeat(64) },
+        destinationId: 'synthetic-exporter',
+        page: { entries: [] },
+        context: exportContext,
+      }),
       authorize: async () => ({ actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }),
       rules: () => rules,
       integrityAt: async () => 'a'.repeat(64),
@@ -728,4 +752,207 @@ it('reopens a pre-feature session and injects the outside witness root into its 
   await expect(
     command(session.key, 'installRules', { rulesVersion: 'v1' }, { credential: { kind: 'local' }, signal }),
   ).resolves.toMatchObject({ rulesDigest: expect.any(String) })
+})
+
+it('commits original local admission before first-turn hooks without waiting for witness or supervisor authorization', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'observer-first-turn-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  let deferred = false,
+    enrollments = 0
+  const { host } = await createTestHost({
+    dataDir: root,
+    disableSessionTitle: true,
+    observer: {
+      privateRoot: join(root, 'outside'),
+      rules: (version) => (version === 'v1' ? rules : undefined),
+      authorize: async () => {
+        if (!deferred) throw Error('admission must not await supervisor')
+        return { actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }
+      },
+      continuity: {
+        inspect: async () =>
+          enrollments
+            ? { state: 'continuous', continuityId: 'synthetic' }
+            : { state: 'continuityUnavailable' },
+        enroll: async () => {
+          if (!deferred) throw Error('no witness in admission')
+          enrollments++
+        },
+        witness: async () => {
+          throw Error('no witness in admission')
+        },
+      },
+      integrityAt: async () => {
+        throw Error('no source reads in admission')
+      },
+      fenceRequests() {},
+    },
+  })
+  cleanups.push(() => host.close())
+  const session = await host.createSession({ key: 'first', cwd: root })
+  const rows = await session.scan({
+    type: ['x/observer/rules', 'x/observer/identity', 'x/observer/local-admission'],
+    limit: 10,
+  })
+  expect(rows.map((row) => row.type)).toEqual([
+    'x/observer/rules',
+    'x/observer/identity',
+    'x/observer/local-admission',
+  ])
+  expect(rows[2]?.data).toEqual({
+    schemaVersion: 1,
+    rulesEventSeq: rows[0]!.seq,
+    identitySeq: rows[1]!.seq,
+    rulesDigest: (rows[0]!.data as { rulesDigest: string }).rulesDigest,
+  })
+  expect(enrollments).toBe(0)
+  deferred = true
+  const context = { credential: { kind: 'local' }, signal: new AbortController().signal }
+  await host.observerCommand!('first', 'reconcileLocal', {}, context)
+  await host.observerCommand!('first', 'reconcileLocal', {}, context)
+  expect(enrollments).toBe(1)
+  for (const [key, extra] of [
+    ['raw', { skipBackgroundWriters: true }],
+    [
+      'import',
+      { skipSessionStartHooks: true, imported: { source: 'agnes', sourceId: 'synthetic', cwd: root } },
+    ],
+  ] as const) {
+    const bypass = await host.createSession({ key, cwd: root, ...extra })
+    expect(await bypass.scan({ type: 'x/observer/local-admission', limit: 1 })).toEqual([])
+    await host.observerCommand!(key, 'reconcileLocal', {}, context)
+    expect(enrollments).toBe(1)
+  }
+})
+
+it('bounds default admission owner state across closed sessions while continuity remains unavailable', async () => {
+  const { createObserverContext } = await import('../src/runtime/services/observer-writer.js')
+  const { initializeLocal } = await import('../src/runtime/services/observer-rules-commands.js')
+  const context = createObserverContext({
+    localSourceSupported: true,
+    rules: () => rules,
+    session: async () => {
+      throw Error('closed session')
+    },
+    authorize: async () => ({ actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }),
+    continuity: {
+      inspect: async () => ({ state: 'continuityUnavailable' }),
+      enroll: async () => {
+        throw Error('no witness')
+      },
+      witness: async () => {
+        throw Error('no witness')
+      },
+    },
+    integrityAt: async () => {
+      throw Error('no source')
+    },
+    fenceRequests() {},
+  })
+  for (let i = 0; i < 1100; i++) {
+    let lastSeq = 1,
+      closed = false
+    const session = {
+      key: `closed-${i}`,
+      get lastSeq() {
+        return lastSeq
+      },
+      get closingOrClosed() {
+        return closed
+      },
+      d: { log: {} },
+      ev: (type: string, data: unknown) => ({ type, data }),
+      locked: async (work: () => Promise<void>) => work(),
+      append: async (rows: unknown[], options: { commitCheck(): void }) => {
+        options.commitCheck()
+        lastSeq += rows.length
+      },
+      diag: async () => {
+        throw Error('unexpected admission failure')
+      },
+    } as unknown as Parameters<typeof initializeLocal>[1]
+    await initializeLocal(context, session, signal)
+    expect(lastSeq).toBe(4)
+    closed = true
+  }
+  expect(context.localAdmissions.size).toBeLessThanOrEqual(1024)
+  expect(context.blocked.size).toBe(0)
+  const f = await fixture()
+  context.deps.session = f.deps.session
+  context.deps.authorize = async () => ({
+    actor,
+    policy: {
+      revision: 0,
+      telemetryDisabled: false,
+      destinations: [{ channel: 'usage', destinationId: 'synthetic' }],
+    },
+  })
+  await initializeLocal(context, f.session, signal)
+  expect(context.localAdmissions.has('s')).toBe(false)
+  const { reconcileLocal } = await import('../src/runtime/services/observer-rules-commands.js')
+  const { activate } = await import('../src/runtime/services/observer-identity-commands.js')
+  await reconcileLocal(context, 's', signal)
+  await expect(
+    activate(
+      context,
+      's',
+      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 0 },
+      signal,
+    ),
+  ).rejects.toThrow('observerContinuityUnavailable')
+  expect(await f.session.scan({ type: 'x/observer/grant', limit: 1 })).toEqual([])
+})
+
+it('binds explicit local rebuild through the sole writer while the outside witness is unavailable', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'observer-local-rebuild-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const { host } = await createTestHost({
+    dataDir: root,
+    disableSessionTitle: true,
+    observer: {
+      privateRoot: join(root, 'outside'),
+      rules: () => rules,
+      authorize: async () => ({ actor, policy: { revision: 4, telemetryDisabled: false, destinations: [] } }),
+      continuity: {
+        inspect: async () => ({ state: 'continuityUnavailable' }),
+        enroll: async () => {
+          throw Error('outside unavailable')
+        },
+        witness: async () => {
+          throw Error('outside unavailable')
+        },
+      },
+      integrityAt: async () => {
+        throw Error('outside unavailable')
+      },
+      fenceRequests() {},
+    },
+  })
+  cleanups.push(() => host.close())
+  const session = await host.createSession({ key: 'legacy-local', cwd: root, skipBackgroundWriters: true })
+  const context = { credential: { kind: 'local' }, signal: new AbortController().signal }
+  await expect(
+    host.observerCommand!('legacy-local', 'rebuildLocal' as never, { expectedPolicyRevision: 3 }, context),
+  ).rejects.toThrow('observerPolicyChanged')
+  expect(await session.scan({ type: 'x/observer/rebuild-binding', limit: 10 })).toEqual([])
+  const result = await host.observerCommand!(
+    'legacy-local',
+    'rebuildLocal' as never,
+    { expectedPolicyRevision: 4 },
+    context,
+  )
+  expect(result).toMatchObject({
+    streamId: expect.any(String),
+    binding: { data: { fromSeq: 1 } },
+    rulesEvent: { data: { rules } },
+  })
+  expect(
+    await host.observerCommand!(
+      'legacy-local',
+      'rebuildLocal' as never,
+      { expectedPolicyRevision: 4 },
+      context,
+    ),
+  ).toEqual(result)
+  expect(await session.scan({ type: 'x/observer/grant', limit: 10 })).toEqual([])
 })

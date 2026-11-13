@@ -33,7 +33,10 @@ async function ensureRoot(path: string): Promise<void> {
 }
 
 /** Private atomic witnesses. The caller owns namespace/binding and managed-root separation. */
-export async function openObserverContinuityStore(input: { root: string }, signal: AbortSignal) {
+export async function openObserverContinuityStore(
+  input: { root: string; drainOnAbort?: boolean },
+  signal: AbortSignal,
+) {
   signal.throwIfAborted()
   if (!isAbsolute(input.root)) throw new Error('observerContinuityRootInvalid')
   await ensureRoot(input.root)
@@ -57,6 +60,10 @@ export async function openObserverContinuityStore(input: { root: string }, signa
         return work()
       })
     queues.set(root, pending)
+    if (input.drainOnAbort)
+      return pending.finally(() => {
+        if (queues.get(root) === pending) queues.delete(root)
+      })
     return new Promise<T>((resolve, reject) => {
       const onAbort = () => reject(combined.reason)
       combined.addEventListener('abort', onAbort, { once: true })

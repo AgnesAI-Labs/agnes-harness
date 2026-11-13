@@ -43,6 +43,8 @@ import type { acquireOwnerLock } from './owner-lock.js'
 import type { SessionViewRead } from './session-reads.js'
 
 export type StartSupervisorOptions = {
+  /** Trusted executable/test injection, never a client-selected witness path. */
+  observerContinuityRoot?: string
   /** Trusted local page callbacks. Never recursively read source or invoke a source-reading writer. */
   observerContext?(
     batch: import('@agnes/observability/observer').ObserverSourceBatch,

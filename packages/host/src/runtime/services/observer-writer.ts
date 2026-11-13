@@ -35,6 +35,7 @@ export type ObserverTransaction = {
 
 export function createObserverContext(deps: ObserverAuthorityDeps) {
   const blocked = new Set<string>()
+  const localAdmissions = new Map<string, { streamId: string; identitySeq: number }>()
   const pending = new Map<string, { seq: number; policyRevision: number }>()
   const transact = async <T>(
     id: string,
@@ -190,6 +191,17 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
     )
       observerDenied('observerGrantInactive')
   }
-  return { deps, blocked, transact, revision, witness, currentGrant, channelAllowed, flush, requireRules }
+  return {
+    deps,
+    blocked,
+    localAdmissions,
+    transact,
+    revision,
+    witness,
+    currentGrant,
+    channelAllowed,
+    flush,
+    requireRules,
+  }
 }
 export type ObserverContext = ReturnType<typeof createObserverContext>

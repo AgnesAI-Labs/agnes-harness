@@ -8334,6 +8334,33 @@ for (const name of [
   'ObserverStatus',
 ])
   AppSamples[name] = observerSamples[name] as Sample
+Object.assign(AppSamples, {
+  ObserverUsageLocalStatus: {
+    valid: { state: 'active', revision: 0 },
+    invalid: [{}, { state: 'active', revision: -1 }],
+    note: 'Local projection state',
+  },
+  ObserverUsageStatusParams: {
+    valid: { sessionId: 'local' },
+    invalid: [{}, { sessionId: 'local', streamId: 'forged' }],
+    note: 'Owner session scope',
+  },
+  ObserverUsagePageParams: {
+    valid: { sessionId: 'local', limit: 100 },
+    invalid: [{ sessionId: 'local', limit: 101 }],
+    note: 'Bounded local page',
+  },
+  ObserverUsageMutationParams: {
+    valid: { sessionId: 'local', expectedRevision: 0 },
+    invalid: [{ sessionId: 'local', rulesVersion: 'v1' }],
+    note: 'Owner CAS input',
+  },
+  ObserverUsagePageResult: {
+    valid: { records: [], status: { state: 'active', revision: 0 } },
+    invalid: [{ records: [] }],
+    note: 'Canonical persisted byte strings',
+  },
+})
 const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
   [
     'intelligent-ui.json',
@@ -8764,6 +8791,27 @@ describe('McpServerDescriptor: authorizationStatus field (mcp-oauth-authorizatio
 type MethodDefRef = { fileId: string; params: string; result?: string }
 
 const METHOD_DEF: Record<MethodName, MethodDefRef> = {
+  '_agnes/v1/admin.observer.usagePage': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ObserverUsagePageParams',
+    result: 'ObserverUsagePageResult',
+  },
+  '_agnes/v1/admin.observer.status': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ObserverUsageStatusParams',
+    result: 'ObserverUsageLocalStatus',
+  },
+  '_agnes/v1/admin.observer.rebuild': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ObserverUsageMutationParams',
+    result: 'ObserverUsageLocalStatus',
+  },
+  '_agnes/v1/admin.observer.discard': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ObserverUsageMutationParams',
+    result: 'ObserverUsageLocalStatus',
+  },
+
   '_agnes/v1/packages.skillImport': {
     fileId: 'https://agnes.ai/schema/package-admin.json',
     params: 'SkillImportParams',
@@ -9786,6 +9834,27 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
 }
 
 const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
+  '_agnes/v1/admin.observer.usagePage': {
+    valid: { sessionId: 'local' },
+    invalid: [{}, { sessionId: 'local', rulesVersion: 'v1' }],
+    note: 'Owner-only local canonical usage',
+  },
+  '_agnes/v1/admin.observer.status': {
+    valid: { sessionId: 'local' },
+    invalid: [{}, { sessionId: 'local', rulesVersion: 'v1' }],
+    note: 'Owner-only local canonical usage',
+  },
+  '_agnes/v1/admin.observer.rebuild': {
+    valid: { sessionId: 'local', expectedRevision: 0 },
+    invalid: [{}, { sessionId: 'local', rulesVersion: 'v1' }],
+    note: 'Owner-only local canonical usage',
+  },
+  '_agnes/v1/admin.observer.discard': {
+    valid: { sessionId: 'local', expectedRevision: 0 },
+    invalid: [{}, { sessionId: 'local', rulesVersion: 'v1' }],
+    note: 'Owner-only local canonical usage',
+  },
+
   '_agnes/v1/packages.skillImport': {
     valid: {
       profile: 'local-dev',
@@ -10670,6 +10739,27 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
 }
 
 const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
+  '_agnes/v1/admin.observer.usagePage': {
+    valid: { records: ['{}\n'], status: { state: 'active', revision: 0 } },
+    invalid: [{}],
+    note: 'Bounded local canonical result',
+  },
+  '_agnes/v1/admin.observer.status': {
+    valid: { state: 'active', revision: 0 },
+    invalid: [{}],
+    note: 'Bounded local canonical result',
+  },
+  '_agnes/v1/admin.observer.rebuild': {
+    valid: { state: 'active', revision: 0 },
+    invalid: [{}],
+    note: 'Bounded local canonical result',
+  },
+  '_agnes/v1/admin.observer.discard': {
+    valid: { state: 'active', revision: 0 },
+    invalid: [{}],
+    note: 'Bounded local canonical result',
+  },
+
   '_agnes/v1/packages.skillImport': {
     valid: { state: 'selection_required', candidates: ['archify'] },
     invalid: [{ state: 'executed' }, { state: 'prepared', actor: 'forged' }],

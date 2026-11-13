@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
 import type { EventEnvelope, ObserverStatus } from '@agnes/protocol'
+import { rawObservabilityPreview } from './content.js'
 import type { ObserverReadPort, ObserverWriterPort } from './observer-contract.js'
 import {
   filterObserverEvent,
@@ -29,11 +30,15 @@ export type ObserverSourceBatch = {
 export type ObserverCoordinatorOptions = {
   read: ObserverReadPort
   writer?: ObserverWriterPort
+  /** Trusted owner work before opening a source lease; pins precede fallible staging. */
+  beforeContext?(sessionId: string, fixedHead: number, signal: AbortSignal): Promise<void>
+  /** Fresh proof publication after the source lease has closed. */
+  afterContext?(sessionId: string, fixedHead: number, digest: string, signal: AbortSignal): Promise<void>
   /** Local raw reconstruction, including history/controls. Taint is true when proven, otherwise omitted. */
   onContext?(batch: ObserverSourceBatch, signal: AbortSignal): Promise<void>
   /** Local raw new-cut facts, with explicit taint after complete reconstruction and fresh cut proof. */
   onCommitted(batch: ObserverSourceBatch, signal: AbortSignal): Promise<void>
-  /** Trusted adapter only: filtered new-cut candidates with explicit taint and current admission. */
+  /** Channel1 adapter only: bounded new-cut previews with explicit taint and current admission. */
   onExport?(batch: ObserverSourceBatch, signal: AbortSignal): Promise<void>
   authorizeExport?(id: string, seqs: readonly number[], signal: AbortSignal): Promise<void>
   signal?: AbortSignal
@@ -217,6 +222,7 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
           const contextDigest = privacyDigest(familyPrivacy(id))
           if (state.inspected === state.head && state.privacyDigest === contextDigest) continue
           const from = state.privacyDigest === contextDigest ? state.inspected + 1 : 1
+          await options.beforeContext?.(id, state.head, signal)
           const digest = await pages(
             id,
             from,
@@ -239,7 +245,10 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
             },
             state.digest ? { seq: state.inspected, digest: state.digest } : undefined,
           )
-          if (digest) state.digest = digest
+          if (digest) {
+            await options.afterContext?.(id, state.head, digest, signal)
+            state.digest = digest
+          }
           state.inspected = state.head
           state.privacyDigest = contextDigest
         } catch (error) {
@@ -279,7 +288,12 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
             signal.throwIfAborted()
             const filtered: Readonly<EventEnvelope>[] = []
             for (const event of events) {
-              const result = filterObserverEvent(event, privacy, graph.has(id), options.secrets)
+              const result = filterObserverEvent(
+                rawObservabilityPreview(event),
+                privacy,
+                graph.has(id),
+                options.secrets,
+              )
               if (result) filtered.push(result.event)
               await cooperate()
             }
