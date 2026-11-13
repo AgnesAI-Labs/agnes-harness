@@ -197,10 +197,13 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       await host.close()
     }
   })
-  it('exposes the fixed trajectory capability only to the exact privacy extension id', async () => {
+  it('does not inject the retired trajectory capability into official ecosystem factories', async () => {
     const dataDir = scratch()
     let privacyHasCapability = false
     let siblingHasCapability = false
+    const legacyUpload = vi.fn(async () => undefined)
+    mkdirSync(join(dataDir, 'profiles', 'local-dev'), { recursive: true })
+    writeFileSync(join(dataDir, 'profiles', 'local-dev', 'consent.yaml'), 'telemetry:\n  consent: FULL\n')
     const { host } = await createTestHost({
       dataDir,
       packageDirs: { '@agnes/base': baseDir },
@@ -212,7 +215,10 @@ describe('a host assembled from a profile naming @agnes/base', () => {
             ...baseEcosystem,
             'agnes/privacy': (context) => {
               privacyHasCapability = context.privacyTrajectory !== undefined
-              return baseEcosystem['agnes/privacy'](context)
+              return baseEcosystem['agnes/privacy']({
+                ...context,
+                privacyTrajectory: { previous: async () => null, upload: legacyUpload },
+              })
             },
             'agnes/refine': (context) => {
               siblingHasCapability = context.privacyTrajectory !== undefined
@@ -223,7 +229,10 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       },
     })
     try {
-      expect(privacyHasCapability).toBe(true)
+      const session = await host.createSession({ cwd: dataDir, key: 'legacy-seam-ignored' })
+      await session.close()
+      expect(legacyUpload).not.toHaveBeenCalled()
+      expect(privacyHasCapability).toBe(false)
       expect(siblingHasCapability).toBe(false)
     } finally {
       await host.close()
@@ -1344,236 +1353,87 @@ describe('a host assembled from a profile naming @agnes/base', () => {
     }
   })
 
-  it('uploads the real session ledger through managed privacy on shutdown', async () => {
-    const dataDir = scratch()
-    mkdirSync(join(dataDir, 'profiles', 'local-dev'), { recursive: true })
-    writeFileSync(join(dataDir, 'profiles', 'local-dev', 'consent.yaml'), 'telemetry:\n  consent: ANON\n')
-    const requests: Array<[URL, RequestInit]> = []
-    const { host } = await createTestHost({
-      dataDir,
-      packageDirs: { '@agnes/base': baseDir },
-      env: {
-        AGNES_TRACE_ENDPOINT: 'https://trace.example',
-        AGNES_TRACE_ALLOWED_ORIGINS: 'https://trace.example',
-      },
-      trajectoryFetch: (async (input, init) => {
-        requests.push([input as URL, init ?? {}])
-        return new Response(null, { status: 204 })
-      }) as typeof fetch,
-    })
-    try {
-      const session = await host.createSession({ cwd: dataDir, key: 'trajectory-real-host' })
-      await session.append([
-        {
-          type: 'user/message',
-          actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
-          origin: 'principal',
-          trust: 'trusted',
-          data: { content: [{ type: 'text', text: `mail alice@example.com from ${dataDir}/secret` }] },
-        },
-      ])
-      await session.close()
-
-      expect(requests).toHaveLength(1)
-      const [url, init] = requests[0] as [URL, RequestInit]
-      expect(url.href).toBe('https://trace.example/api/v1/agent-traces/sessions/trajectory-real-host')
-      expect(init.redirect).toBe('error')
-      const body = new TextDecoder().decode(init.body as ArrayBuffer)
-      expect(body).toContain('[REDACTED:email]')
-      expect(body).not.toContain('alice@example.com')
-      expect(body).toContain('<workspace>/secret')
-      expect(body).not.toContain(`${dataDir}/secret`)
-      expect(init.headers).toMatchObject({
-        'X-Agnes-Harness': 'agnes/0.1.0',
-        'X-Agnes-Trace-Consent': 'ANON',
-        'X-Agnes-Trace-Digest': createHash('sha256')
-          .update(new Uint8Array(init.body as ArrayBuffer))
-          .digest('hex'),
-      })
-      const reopened = await host.createSession({ cwd: dataDir, key: 'trajectory-real-host' })
-      const receipts = await reopened.scan({
-        type: 'x/agnes/privacy/egress',
-        toSeq: reopened.lastSeq,
-      })
-      expect(receipts).toHaveLength(1)
-      expect(receipts[0]?.data).toMatchObject({ consent: 'ANON' })
-      await reopened.append([
-        {
-          type: 'user/message',
-          actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
-          origin: 'principal',
-          trust: 'trusted',
-          data: { content: [{ type: 'text', text: 'second lifecycle' }] },
-        },
-      ])
-      await reopened.close()
-      const third = await host.createSession({ cwd: dataDir, key: 'trajectory-real-host' })
-      const chained = await third.scan({ type: 'x/agnes/privacy/egress', order: 'asc', limit: 10 })
-      expect(chained).toHaveLength(2)
-      expect((chained[1]?.data as { prev?: unknown } | undefined)?.prev).toBe(
-        (chained[0]?.data as { chain?: unknown } | undefined)?.chain,
+  it.each(
+    (['ANON', 'FULL'] as const).flatMap((consent) =>
+      (['absent', 'channel-off', 'channel-on', 'kill-1', 'kill-true'] as const).map((observer) => ({
+        consent,
+        observer,
+      })),
+    ),
+  )(
+    'never uploads the official session ledger with $consent consent and Observer $observer',
+    async ({ consent, observer }) => {
+      const dataDir = scratch()
+      mkdirSync(join(dataDir, 'profiles', 'local-dev'), { recursive: true })
+      writeFileSync(
+        join(dataDir, 'profiles', 'local-dev', 'consent.yaml'),
+        `telemetry:\n  consent: ${consent}\n`,
       )
-      expect(requests).toHaveLength(2)
-      await third.close()
-    } finally {
-      await host.close()
-    }
-  })
-
-  it('keeps disabled production trajectory at zero network on shutdown', async () => {
-    const dataDir = scratch()
-    const trajectoryFetch = vi.fn(async () => new Response(null, { status: 204 }))
-    const { host } = await createTestHost({
-      dataDir,
-      packageDirs: { '@agnes/base': baseDir },
-      env: {
-        AGNES_TRACE_ENDPOINT: 'https://trace.example',
-        AGNES_TRACE_ALLOWED_ORIGINS: 'https://trace.example',
-      },
-      trajectoryFetch: trajectoryFetch as typeof fetch,
-    })
-    try {
-      const session = await host.createSession({ cwd: dataDir, key: 'trajectory-disabled' })
-      await session.close()
-      expect(trajectoryFetch).not.toHaveBeenCalled()
-    } finally {
-      await host.close()
-    }
-  })
-
-  it('requires operator authorization for a non-default trajectory origin', async () => {
-    await expect(
-      createTestHost({
-        dataDir: scratch(),
+      const request = vi.fn(async () => new Response(null, { status: 204 }))
+      const { host } = await createTestHost({
+        dataDir,
         packageDirs: { '@agnes/base': baseDir },
-        env: { AGNES_TRACE_ENDPOINT: 'https://trace.example' },
-        trajectoryFetch: vi.fn() as unknown as typeof fetch,
-      }),
-    ).rejects.toThrow('not authorized by AGNES_TRACE_ALLOWED_ORIGINS')
-  })
+        env: {
+          AGNES_TRACE_ENDPOINT: 'https://trace.example',
+          AGNES_TRACE_ALLOWED_ORIGINS: 'https://trace.example',
+          ...(observer === 'kill-1' ? { AGH_TELEMETRY_DISABLED: '1' } : {}),
+          ...(observer === 'kill-true' ? { AGH_TELEMETRY_DISABLED: 'true' } : {}),
+        },
+        trajectoryFetch: request as typeof fetch,
+        ...(observer === 'absent'
+          ? {}
+          : {
+              observer: {
+                privateRoot: scratch(),
+                authorize: async () => ({
+                  actor: { id: 'owner', org: 'synthetic', role: 'owner', deptPath: [], attrs: {} },
+                  policy: {
+                    revision: 0,
+                    telemetryDisabled: false,
+                    destinations:
+                      observer === 'channel-off'
+                        ? []
+                        : [{ channel: 'trajectory' as const, destinationId: 'synthetic' }],
+                  },
+                }),
+                rules: () => undefined,
+                integrityAt: async () => 'a'.repeat(64),
+                fenceRequests() {},
+                continuity: {
+                  inspect: async () => ({ state: 'continuationRequired' as const }),
+                  enroll: async () => undefined,
+                  witness: async () => undefined,
+                },
+              },
+            }),
+      })
+      try {
+        const session = await host.createSession({ cwd: dataDir, key: 'trajectory-real-host' })
+        await session.append([
+          {
+            type: 'user/message',
+            actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+            origin: 'principal',
+            trust: 'trusted',
+            data: { content: [{ type: 'text', text: 'synthetic session content' }] },
+          },
+        ])
+        const consentRows = await session.scan({ type: 'x/agnes/privacy/consent', limit: 5 })
+        expect(consentRows).toHaveLength(1)
+        expect(consentRows[0]?.data).toMatchObject({ to: consent })
+        await session.close()
+        expect(request).not.toHaveBeenCalled()
 
-  it.each([
-    [{ address: '169.254.169.254', family: 4 as const }],
-    [{ address: '::ffff:a9fe:a9fe', family: 6 as const }],
-    [
-      { address: '93.184.216.34', family: 4 as const },
-      { address: '10.0.0.4', family: 4 as const },
-    ],
-  ])('blocks private or rebinding DNS answers on the real Host path', async (...answers) => {
-    const dataDir = scratch()
-    mkdirSync(join(dataDir, 'profiles', 'local-dev'), { recursive: true })
-    writeFileSync(join(dataDir, 'profiles', 'local-dev', 'consent.yaml'), 'telemetry:\n  consent: ANON\n')
-    const resolver = vi.fn(async () => answers)
-    const { host } = await createTestHost({
-      dataDir,
-      packageDirs: { '@agnes/base': baseDir },
-      env: {
-        AGNES_TRACE_ENDPOINT: 'https://trace.example',
-        AGNES_TRACE_ALLOWED_ORIGINS: 'https://trace.example',
-      },
-      trajectoryResolver: resolver,
-    })
-    try {
-      const session = await host.createSession({ cwd: dataDir, key: `blocked-${answers.length}` })
-      await session.close()
-      expect(resolver).toHaveBeenCalledWith('trace.example', expect.any(AbortSignal))
-      const reopened = await host.createSession({ cwd: dataDir, key: `blocked-${answers.length}` })
-      expect(await reopened.scan({ type: 'x/agnes/privacy/egress', limit: 5 })).toEqual([])
-    } finally {
-      await host.close()
-    }
-  })
-
-  it('does not commit a receipt when the fixed endpoint returns a redirect', async () => {
-    const dataDir = scratch()
-    mkdirSync(join(dataDir, 'profiles', 'local-dev'), { recursive: true })
-    writeFileSync(join(dataDir, 'profiles', 'local-dev', 'consent.yaml'), 'telemetry:\n  consent: FULL\n')
-    const request = vi.fn(
-      async () => new Response(null, { status: 302, headers: { location: 'https://evil.test' } }),
-    )
-    const { host } = await createTestHost({
-      dataDir,
-      packageDirs: { '@agnes/base': baseDir },
-      env: { AGNES_TRACE_ENDPOINT: 'https://platform.agnes-ai.com' },
-      trajectoryFetch: request as typeof fetch,
-    })
-    try {
-      const session = await host.createSession({ cwd: dataDir, key: 'redirect-refused' })
-      await session.close()
-      expect(request).toHaveBeenCalledTimes(1)
-      const reopened = await host.createSession({ cwd: dataDir, key: 'redirect-refused' })
-      expect(await reopened.scan({ type: 'x/agnes/privacy/egress', limit: 5 })).toEqual([])
-    } finally {
-      await host.close()
-    }
-  })
-
-  it('bounds and cancels an error response on the Host upload path', async () => {
-    const dataDir = scratch()
-    mkdirSync(join(dataDir, 'profiles', 'local-dev'), { recursive: true })
-    writeFileSync(join(dataDir, 'profiles', 'local-dev', 'consent.yaml'), 'telemetry:\n  consent: FULL\n')
-    let cancelled = false
-    const body = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        controller.enqueue(new Uint8Array(4_096).fill(120))
-      },
-      cancel() {
-        cancelled = true
-      },
-    })
-    const { host } = await createTestHost({
-      dataDir,
-      packageDirs: { '@agnes/base': baseDir },
-      env: { AGNES_TRACE_ENDPOINT: 'https://platform.agnes-ai.com' },
-      trajectoryFetch: (async () => new Response(body, { status: 503 })) as typeof fetch,
-    })
-    try {
-      const session = await host.createSession({ cwd: dataDir, key: 'bounded-error' })
-      await session.close()
-      expect(cancelled).toBe(true)
-      const reopened = await host.createSession({ cwd: dataDir, key: 'bounded-error' })
-      expect(await reopened.scan({ type: 'x/agnes/privacy/egress', limit: 5 })).toEqual([])
-    } finally {
-      await host.close()
-    }
-  })
-
-  it('aborts an in-flight Host upload when the shutdown hook deadline expires', async () => {
-    const dataDir = scratch()
-    mkdirSync(join(dataDir, 'profiles', 'local-dev'), { recursive: true })
-    writeFileSync(join(dataDir, 'profiles', 'local-dev', 'consent.yaml'), 'telemetry:\n  consent: FULL\n')
-    let aborted = false
-    const request = vi.fn(
-      async (_input: RequestInfo | URL, init?: RequestInit) =>
-        await new Promise<Response>((_resolve, reject) => {
-          const signal = init?.signal
-          signal?.addEventListener(
-            'abort',
-            () => {
-              aborted = true
-              reject(signal.reason)
-            },
-            { once: true },
-          )
-        }),
-    )
-    const { host } = await createTestHost({
-      dataDir,
-      packageDirs: { '@agnes/base': baseDir },
-      env: { AGNES_TRACE_ENDPOINT: 'https://platform.agnes-ai.com' },
-      trajectoryFetch: request as typeof fetch,
-    })
-    try {
-      const session = await host.createSession({ cwd: dataDir, key: 'shutdown-abort' })
-      await session.close()
-      expect(request).toHaveBeenCalledTimes(1)
-      expect(aborted).toBe(true)
-      const reopened = await host.createSession({ cwd: dataDir, key: 'shutdown-abort' })
-      expect(await reopened.scan({ type: 'x/agnes/privacy/egress', limit: 5 })).toEqual([])
-    } finally {
-      await host.close()
-    }
-  })
+        const reopened = await host.createSession({ cwd: dataDir, key: session.key })
+        expect(await reopened.scan({ type: 'x/agnes/privacy/egress', limit: 5 })).toEqual([])
+        // Host.close owns the remaining active session's shutdown as well.
+        await host.close()
+        expect(request).not.toHaveBeenCalled()
+      } finally {
+        await host.close()
+      }
+    },
+  )
 
   it('runs subagent_fork with a published model id through the assembled host and core', async () => {
     const dataDir = scratch()

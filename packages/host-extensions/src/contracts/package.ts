@@ -118,7 +118,7 @@ export type SeamInitContext = {
   /** Safe descriptors, supplied to agnes/mcp-search without Skill-body access. A live view of the
    *  Skills generation agnes/skills currently serves. */
   skillDiscovery?: SkillRuntimeDiscovery
-  /** Host-owned fixed operation, populated only for the exact agnes/privacy factory. */
+  /** Legacy compatibility field. Official Host no longer supplies it; Base ignores it. */
   privacyTrajectory?: PrivacyTrajectoryCapability
   /** Exact trusted computer-use extension only; never supplied to another package or extension. */
   computerUseBackendProvider?: ComputerUseBackendProvider

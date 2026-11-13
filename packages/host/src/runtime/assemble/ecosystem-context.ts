@@ -30,7 +30,6 @@ export function createEcosystemContexts(
   const { adapters } = proc
   const { baseContext } = seamContexts
   const sessionTasks: { current?: SeamInitContext['sessionTasks'] } = {}
-  const privacyTrajectory: { current?: SeamInitContext['privacyTrajectory'] } = {}
   const storage = adapters.storage
   // Only the two primary-key calls subagent worktree binding needs, never the whole store. Like
   // sessionTasks it goes to every @agnes/base-owned context; Base's ecosystem map strips it from
@@ -88,13 +87,10 @@ export function createEcosystemContexts(
       ...(grant.workflowRuns
         ? { provideWorkflowRuns: (source) => refinement.provideWorkflowRuns(extensionId, source) }
         : {}),
-      ...(grant.privacyTrajectory && privacyTrajectory.current
-        ? { privacyTrajectory: privacyTrajectory.current }
-        : {}),
       ...computerUse.extensionContext(grant),
     }
   }
   const ecosystemContext = (owner: string, extensionId: string): SeamInitContext =>
     buildEcosystemContext(owner, extensionId, deps, undefined, pkgs.modules.get(owner))
-  return { buildEcosystemContext, ecosystemContext, privacyTrajectory, sessionTasks, refinement }
+  return { buildEcosystemContext, ecosystemContext, sessionTasks, refinement }
 }

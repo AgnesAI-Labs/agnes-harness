@@ -16,6 +16,7 @@ export type PrivacyTrajectoryCapability = {
   ): Promise<void>
 }
 
+/** Explicit lifecycle helper options; retained Host assembly fields no longer enable automatic upload. */
 export type TrajectoryAssemblyOptions = {
   agnesVersion?: string
   trajectoryFetch?: typeof fetch

@@ -22,6 +22,8 @@ AGH can execute tools, write files, and connect to external systems. Model text,
 
 Ordinary third-party Cordis plugins are trusted in-process code. Trusting one may let it use Node capabilities available to the process. The plugin facets constrain registrations, not arbitrary Node code. Review both source and declared capabilities before installing a third-party package.
 
+The official Host/Base composition no longer uploads session trajectories on shutdown. `AGNES_TRACE_ENDPOINT`, `AGNES_TRACE_ALLOWED_ORIGINS` and stored `telemetry.consent` values, including `ANON` and `FULL`, do not enable that retired uploader. Consent storage and CLI controls remain available for explicit plugin egress; those values do not authorize Observer channels. Trusted third-party plugins retain their own networking capabilities.
+
 <a id="审批"></a>
 
 ## Approvals

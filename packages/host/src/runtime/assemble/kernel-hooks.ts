@@ -1,6 +1,5 @@
 import { dirname } from 'node:path'
 import type { Kernel } from '@agnes/core'
-import { createTrajectoryLifecycle } from '@agnes/host-artifacts/trajectory-lifecycle'
 import { assertCompositionCompatible } from '@agnes/host-common/profile/composition'
 import { capabilityEnabled } from '../profile/session-capabilities.js'
 import { startObservabilityFeed } from '../services/observability-feed.js'
@@ -14,8 +13,7 @@ import type { createKernel } from './kernel-stage.js'
 import type { RuntimeTargetHost } from './runtime-target.js'
 
 /**
- * Once the kernel exists: the observability feed, the composition tool-call policy and the
- * privacy trajectory lifecycle the `agnes/privacy` extension is given.
+ * Once the kernel exists: the observability feed and the composition tool-call policy.
  */
 export async function startKernelHooks(
   ctx: AssemblyContext,
@@ -28,8 +26,7 @@ export async function startKernelHooks(
     runtimeTarget: RuntimeTargetHost
   }>,
 ) {
-  const { deps, rollback, env, workspaceInvocationFor } = ctx
-  const { publicationDispatch } = ctx.gates
+  const { deps, rollback, env } = ctx
   const { kernel, kernelStage, capabilities, ecosystem, runtimeTarget } = input
   const { extensionSessions, compositionLease } = kernelStage
   const { compositionForPreset, sessionCapabilities } = capabilities
@@ -98,15 +95,6 @@ export async function startKernelHooks(
     })
   }
   ecosystem.sessionTasks.current = createSessionTasks((ref) => extensionSessions.resolve(ref))
-  ecosystem.privacyTrajectory.current = createTrajectoryLifecycle(
-    {
-      ...deps,
-      env,
-      resolve: (ref) => extensionSessions.resolve(ref),
-    },
-    workspaceInvocationFor,
-    publicationDispatch,
-  )
   return {
     observability,
     observeSession,

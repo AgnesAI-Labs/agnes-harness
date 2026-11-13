@@ -27,7 +27,7 @@ import { mcpSearchExtension } from '../extensions/mcp-search/src/index.js'
 import { mcpCatalogHubFor } from '../extensions/mcp-server/src/catalog-hub.js'
 import planModeExtension from '../extensions/plan-mode/src/index.js'
 import pluginCreatorExtension from '../extensions/plugin-creator/src/index.js'
-import { createPrivacyExtension, sessionEgressAuthority } from '../extensions/privacy/src/index.js'
+import { createPrivacyExtension } from '../extensions/privacy/src/index.js'
 import { createRefineExtension } from '../extensions/refine/src/index.js'
 import { createScheduleExtension } from '../extensions/schedule/src/index.js'
 import { createSessionQueryExtension } from '../extensions/session-query/src/index.js'
@@ -54,7 +54,6 @@ const generatedHookMap = JSON.parse(
 export type HooksRunnerEcosystemDeps = Partial<HooksRunnerExtensionDeps>
 
 function privacyFactory(init: SeamInitContext): BundledPlugin {
-  const trajectory = init.privacyTrajectory
   return createPrivacyExtension({
     rules: {
       paths: {
@@ -63,15 +62,6 @@ function privacyFactory(init: SeamInitContext): BundledPlugin {
         username: basename(init.profile.homeDir),
       },
     },
-    ...(trajectory
-      ? {
-          trajectory: {
-            previous: trajectory.previous,
-            upload: (session, gate, signal) =>
-              trajectory.upload(session, gate, sessionEgressAuthority, signal),
-          },
-        }
-      : {}),
   })
 }
 

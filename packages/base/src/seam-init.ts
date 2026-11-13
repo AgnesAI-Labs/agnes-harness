@@ -207,7 +207,7 @@ export type SeamInitContext = {
   /** Safe Skill descriptors for cross-extension discovery (agnes/mcp-search); cannot read a Skill
    *  body. A live view: it follows the Skills generation agnes/skills currently serves. */
   skillDiscovery?: SkillRuntimeDiscovery
-  /** Host-owned fixed trajectory operation. The host supplies it only to agnes/privacy. */
+  /** Legacy compatibility field. Official Host no longer supplies it; Base ignores it. */
   privacyTrajectory?: {
     previous(session: SessionRef, signal: AbortSignal): Promise<string | null>
     upload(
