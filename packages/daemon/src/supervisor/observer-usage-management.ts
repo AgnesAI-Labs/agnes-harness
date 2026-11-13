@@ -122,6 +122,7 @@ export function createUsageManagement(
       })
     },
     async canonical(input: { sessionId: string; sourceCut: number; cursor?: string; limit: number }) {
+      if (!context.canPublish()) return
       const { index } = await ready(),
         proof = await index.get<{ generation: string; throughSeq: number; integrityDigest: string }>(
           `proof/${key(input.sessionId)}`,
@@ -172,7 +173,7 @@ export function createUsageManagement(
       return { records, ...(cursor ? { cursor } : {}), status: state }
     },
     async blocked(id: string, error: unknown) {
-      const { control } = await ready(),
+      const control = await context.controlReady(),
         old = await control.get<SessionState>(`session/${key(id)}`)
       const reason = usageFailureReason(error)
       await control.set(`session/${key(id)}`, {

@@ -1,5 +1,5 @@
 import { realpath, stat } from 'node:fs/promises'
-import { dirname, isAbsolute, relative, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import type { UsagePreparationCheckpoint, UsageStorageBudget } from '@agnes/observability/observer'
 import { jcs, sha256Hex } from '@agnes/protocol'
 import { openObserverContinuityStore } from '@agnes/system-node'
@@ -8,6 +8,17 @@ import { resolveObserverRoot } from './observer-root.js'
 type Control = {
   get<T>(key: string): Promise<T | undefined>
   set(key: string, value: unknown): Promise<void>
+}
+/** Side-effect-free path identity for quota admission before any witness/store bootstrap. */
+export function usagePreparationLocation(input: {
+  home: string
+  profile: string
+  persistence?: string
+  root: string
+}) {
+  const namespace = sha256Hex(jcs([input.home, input.profile, input.persistence ?? 'unsupported']))
+  const key = sha256Hex(jcs(['usage-preparation-v1', namespace]))
+  return { namespace, key, path: join(input.root, `${key}.json`) }
 }
 /** Journal evidence is distinct from session prepared IDs. Missing enrollment never means empty. */
 export function usagePreparationWitness(input: {
@@ -18,7 +29,7 @@ export function usagePreparationWitness(input: {
   control: Control
   budget: UsageStorageBudget
 }) {
-  const namespace = sha256Hex(jcs([input.home, input.profile, input.persistence ?? 'unsupported']))
+  const { namespace, key } = usagePreparationLocation(input)
   const account = input.budget.account('outside-preparation-checkpoint')
   const write = async (
     store: Awaited<ReturnType<typeof openObserverContinuityStore>>,
@@ -60,8 +71,7 @@ export function usagePreparationWitness(input: {
       homeIdentity: await identity(home),
       persistenceIdentity: await identity(persistence),
     }
-    const store = await openObserverContinuityStore({ root, drainOnAbort: true }, signal),
-      key = sha256Hex(jcs(['usage-preparation-v1', namespace]))
+    const store = await openObserverContinuityStore({ root, drainOnAbort: true }, signal)
     const local = await input.control.get<{ continuityId: string; binding: typeof binding }>(
       `preparation/${namespace}`,
     )

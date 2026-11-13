@@ -16,8 +16,8 @@ export async function openUsageControl(options: {
   signal: AbortSignal
 }) {
   await usageDirectory(options.directory)
-  const unlock = await lockUsageDirectory(options.directory),
-    account = options.budget.account(options.directory)
+  const account = options.budget.account(options.directory),
+    unlock = await lockUsageDirectory(options.directory, account)
   const measure = async () => {
     let size = 0
     for await (const name of usageNames(options.directory))

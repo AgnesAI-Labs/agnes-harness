@@ -32,6 +32,7 @@ export {
   type UsageStorageBudget,
 } from './usage-budget.js'
 export { openUsageControl } from './usage-control.js'
+export { inventoryUsageStorage } from './usage-inventory.js'
 export { openUsageProjection, type UsageProjection } from './usage-projection.js'
 export {
   openUsageStore,

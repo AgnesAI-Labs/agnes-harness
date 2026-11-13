@@ -113,7 +113,7 @@ export function* observerTurnEvent(
   state: ObserverTurnHeader,
   event: Readonly<EventEnvelope>,
 ): ProjectionWork<ObserverUsageRecord | undefined> {
-  if (state.version !== 1 || hash(state.rules) !== state.rulesDigest)
+  if (state.version !== 2 || hash(state.rules) !== state.rulesDigest)
     throw Error('projectionRulesUnavailable')
   if (event.seq <= state.lastSeq) throw Error('observerSourceOrder')
   state.lastSeq = event.seq

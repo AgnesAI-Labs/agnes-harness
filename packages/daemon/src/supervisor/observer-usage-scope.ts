@@ -33,6 +33,7 @@ export async function inspectUsageScope(
   let selected = false,
     grants = false,
     identity: ObserverIdentity | undefined,
+    bindingIdentity: ObserverIdentity | undefined,
     binding: NonNullable<RebuildSeed>['binding'] | undefined
   const digest = await scan((event) => {
     if (event.type === 'session/start') {
@@ -40,22 +41,26 @@ export async function inspectUsageScope(
       grants = false
       identity = undefined
       binding = undefined
+      bindingIdentity = undefined
     }
     if (event.origin !== 'system' || event.trust !== 'trusted') return
     if (event.type === 'x/observer/local-admission' || event.type === 'x/observer/rebuild-binding')
       selected = true
     if (event.type === 'x/observer/identity') identity = event.data as ObserverIdentity
-    if (event.type === 'x/observer/rebuild-binding' && !binding)
+    if (event.type === 'x/observer/rebuild-binding' && !binding) {
       binding = { seq: event.seq, data: event.data as NonNullable<RebuildSeed>['binding']['data'] }
+      bindingIdentity = identity
+    }
     if (event.type === 'x/observer/grant') grants = true
   })
   let rebuild: RebuildSeed
   if (binding) {
-    if (!identity) throw Error('projectionRulesUnavailable')
+    if (!bindingIdentity) throw Error('projectionRulesUnavailable')
     let rulesEvent: NonNullable<RebuildSeed>['rulesEvent'] | undefined
     const next = await scan((event) => {
       if (
         !rulesEvent &&
+        event.seq < binding!.seq &&
         event.type === 'x/observer/rules' &&
         event.origin === 'system' &&
         event.trust === 'trusted' &&
@@ -65,7 +70,7 @@ export async function inspectUsageScope(
     })
     if (next !== digest) throw Error('observerSourceChanged')
     if (!rulesEvent) throw Error('projectionRulesUnavailable')
-    rebuild = { rulesEvent, binding, streamId: identity.streamId }
+    rebuild = { rulesEvent, binding, streamId: bindingIdentity.streamId }
   }
   return { selected, grants, rebuild }
 }

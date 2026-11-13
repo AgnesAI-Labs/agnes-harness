@@ -801,6 +801,84 @@ it('commits original local admission before first-turn hooks without waiting for
   }
 })
 
+it('bounds default admission owner state across closed sessions while continuity remains unavailable', async () => {
+  const { createObserverContext } = await import('../src/runtime/services/observer-writer.js')
+  const { initializeLocal } = await import('../src/runtime/services/observer-rules-commands.js')
+  const context = createObserverContext({
+    localSourceSupported: true,
+    rules: () => rules,
+    session: async () => {
+      throw Error('closed session')
+    },
+    authorize: async () => ({ actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }),
+    continuity: {
+      inspect: async () => ({ state: 'continuityUnavailable' }),
+      enroll: async () => {
+        throw Error('no witness')
+      },
+      witness: async () => {
+        throw Error('no witness')
+      },
+    },
+    integrityAt: async () => {
+      throw Error('no source')
+    },
+    fenceRequests() {},
+  })
+  for (let i = 0; i < 1100; i++) {
+    let lastSeq = 1,
+      closed = false
+    const session = {
+      key: `closed-${i}`,
+      get lastSeq() {
+        return lastSeq
+      },
+      get closingOrClosed() {
+        return closed
+      },
+      d: { log: {} },
+      ev: (type: string, data: unknown) => ({ type, data }),
+      locked: async (work: () => Promise<void>) => work(),
+      append: async (rows: unknown[], options: { commitCheck(): void }) => {
+        options.commitCheck()
+        lastSeq += rows.length
+      },
+      diag: async () => {
+        throw Error('unexpected admission failure')
+      },
+    } as unknown as Parameters<typeof initializeLocal>[1]
+    await initializeLocal(context, session, signal)
+    expect(lastSeq).toBe(4)
+    closed = true
+  }
+  expect(context.localAdmissions.size).toBeLessThanOrEqual(1024)
+  expect(context.blocked.size).toBe(0)
+  const f = await fixture()
+  context.deps.session = f.deps.session
+  context.deps.authorize = async () => ({
+    actor,
+    policy: {
+      revision: 0,
+      telemetryDisabled: false,
+      destinations: [{ channel: 'usage', destinationId: 'synthetic' }],
+    },
+  })
+  await initializeLocal(context, f.session, signal)
+  expect(context.localAdmissions.has('s')).toBe(false)
+  const { reconcileLocal } = await import('../src/runtime/services/observer-rules-commands.js')
+  const { activate } = await import('../src/runtime/services/observer-identity-commands.js')
+  await reconcileLocal(context, 's', signal)
+  await expect(
+    activate(
+      context,
+      's',
+      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 0 },
+      signal,
+    ),
+  ).rejects.toThrow('observerContinuityUnavailable')
+  expect(await f.session.scan({ type: 'x/observer/grant', limit: 1 })).toEqual([])
+})
+
 it('binds explicit local rebuild through the sole writer while the outside witness is unavailable', async () => {
   const root = await mkdtemp(join(tmpdir(), 'observer-local-rebuild-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))

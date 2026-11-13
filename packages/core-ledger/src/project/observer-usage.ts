@@ -28,7 +28,7 @@ const categories = ['filesystem', 'shell', 'network', 'browser', 'delegation', '
 const hash = (value: unknown) => sha256Hex(jcs(value))
 
 export type ObserverTurnState = {
-  version: 1
+  version: 2
   streamId: string
   turnStartSeq: number
   rules: ObserverProjectionRules
@@ -101,7 +101,7 @@ export function createObserverTurnState(input: {
   )
     throw new Error('projectionRulesUnavailable')
   return {
-    version: 1,
+    version: 2,
     streamId: input.streamId,
     turnStartSeq: input.turnStartSeq,
     rules,
@@ -138,6 +138,7 @@ export function createObserverTurnState(input: {
 
 /** Apply source in order through the same transition used by the indexed runtime. */
 export function foldObserverTurn(state: ObserverTurnState, events: Iterable<Readonly<EventEnvelope>>) {
+  requireDerivedLayout(state)
   const records: ObserverUsageRecord[] = []
   for (const event of events) {
     const record = runProjection(observerTurnEvent(state, event), state.entries)
@@ -146,6 +147,7 @@ export function foldObserverTurn(state: ObserverTurnState, events: Iterable<Read
   return { state, records }
 }
 export function observerCallViews(state: Readonly<ObserverTurnState>): ObserverCallView[] {
+  requireDerivedLayout(state)
   const calls = Object.entries(state.entries)
     .filter(([key, value]) => key.startsWith('call/') && value)
     .map(([, value]) => value as ObserverProjectionCall)
@@ -257,4 +259,14 @@ export function assertObserverRecordReplay(
 ): void {
   if (record.recordId !== existing.recordId || observerRecordDigest(record) !== existing.recordDigest)
     throw new Error('projectionConflict')
+}
+
+function requireDerivedLayout(state: Readonly<ObserverTurnState>) {
+  if (
+    state.version !== 2 ||
+    !state.entries ||
+    typeof state.entries !== 'object' ||
+    Array.isArray(state.entries)
+  )
+    throw Error('observerDerivedStateIncompatible')
 }

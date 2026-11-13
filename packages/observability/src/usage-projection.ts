@@ -21,8 +21,8 @@ export async function openUsageProjection(options: {
   const lifetime = new AbortController(),
     signal = options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
   await usageDirectory(options.directory)
-  const unlock = await lockUsageDirectory(options.directory),
-    account = options.budget.account(options.directory)
+  const account = options.budget.account(options.directory),
+    unlock = await lockUsageDirectory(options.directory, account)
   const measure = async () => {
     let bytes = 0
     for await (const name of usageNames(options.directory))

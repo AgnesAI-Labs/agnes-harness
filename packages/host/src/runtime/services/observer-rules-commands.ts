@@ -137,7 +137,7 @@ export async function initializeLocal(
           if (session.lastSeq !== rulesEventSeq - 1) observerDenied('observerWriterMoved')
         },
       })
-      context.blocked.add(session.key)
+      // Initial local facts confer no send authority: every grant/send still requires verified continuity.
       if (context.localAdmissions.size < 1024)
         context.localAdmissions.set(session.key, { streamId, identitySeq })
     }, signal)

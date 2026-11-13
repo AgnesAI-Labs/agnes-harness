@@ -189,7 +189,9 @@ class FileUsageStore implements UsageStore {
     signal.throwIfAborted()
     await usageDirectory(options.directory)
     signal.throwIfAborted()
-    const unlock = await lockUsageDirectory(options.directory)
+    const budget = options.budget ?? createUsageStorageBudget(options.quotaBytes)
+    options = { ...options, budget }
+    const unlock = await lockUsageDirectory(options.directory, budget.account(options.directory))
     try {
       const store = new FileUsageStore(options, lifetime, signal, unlock)
       store.used = await store.measureBytes()

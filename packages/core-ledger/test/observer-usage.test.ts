@@ -496,6 +496,9 @@ describe('canonical Observer turn usage', () => {
       state = folded.state
       records.push(...folded.records)
     }
+    const incompatible = { ...state, version: 1, entries: undefined } as unknown as typeof state
+    expect(() => api.foldObserverTurn(incompatible, [])).toThrow('observerDerivedStateIncompatible')
+    expect(() => api.observerCallViews(incompatible)).toThrow('observerDerivedStateIncompatible')
     expect(records.map((record) => record.revision)).toEqual([6, 7])
     expect(records[1]).toEqual(project(input(events)))
     const first = records[0]

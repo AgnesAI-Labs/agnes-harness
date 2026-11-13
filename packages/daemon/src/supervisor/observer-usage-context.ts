@@ -8,12 +8,13 @@ import { observerRecordBytes } from '@agnes/core-ledger/project/observer-usage'
 import type { ObserverBackendCommand, ObserverReadPort } from '@agnes/observability/contract'
 import {
   createUsageStorageBudget,
-  openUsageControl,
+  type openUsageControl,
   openUsageProjection,
   openUsageStore,
   type UsageOrigin,
 } from '@agnes/observability/observer'
 import { jcs, type ObserverGrant, sha256Hex } from '@agnes/protocol'
+import { usageBootstrap } from './observer-usage-bootstrap.js'
 import type { RebuildSeed } from './observer-usage-scope.js'
 import { usagePreparationWitness } from './observer-usage-witness.js'
 export type UsageLocalStatus = {
@@ -54,11 +55,14 @@ export function createUsageContext(options: ObserverUsageOptions) {
     root = join(options.home, 'observability', 'usage')
   const lifetime = new AbortController(),
     signal = AbortSignal.any([lifetime.signal, options.signal])
+  const bootstrap = usageBootstrap(options, budget, signal)
+  let publicationBlocked = false,
+    publicationFailed = false
   let unavailable = false
   let resources: Promise<Awaited<ReturnType<typeof open>>> | undefined
   const key = (id: string) => sha256Hex(id)
   const open = async () => {
-    const control = await openUsageControl({ directory: join(root, 'control'), budget, signal })
+    const control = await bootstrap.control()
     let projection: Awaited<ReturnType<typeof openUsageProjection>> | undefined
     try {
       projection = await openUsageProjection({ directory: join(root, 'projection'), budget, signal })
@@ -116,7 +120,6 @@ export function createUsageContext(options: ObserverUsageOptions) {
       return { control, index, store }
     } catch (error) {
       await projection?.close()
-      await control.close()
       throw error
     }
   }
@@ -164,7 +167,7 @@ export function createUsageContext(options: ObserverUsageOptions) {
     await control.set(`hold/${hold.reasonId}`, { ...hold, state: 'active' })
   }
   const release = async (hold: Hold, caller: AbortSignal) => {
-    const { control } = await ready()
+    const control = await bootstrap.control()
     await control.set(`hold/${hold.reasonId}`, { ...hold, state: 'releasing' })
     await options.authority(hold.sessionId, caller, (signal) =>
       options.backend(hold.sessionId, 'retention.release', { reasonId: hold.reasonId }, signal),
@@ -172,7 +175,7 @@ export function createUsageContext(options: ObserverUsageOptions) {
     await control.set(`hold/${hold.reasonId}`, { ...hold, state: 'released' })
   }
   const status = async (id: string): Promise<UsageLocalStatus> => {
-    const { control } = await ready(),
+    const control = await bootstrap.control(),
       state = await control.get<SessionState>(`session/${key(id)}`)
     if (unavailable)
       return {
@@ -181,11 +184,16 @@ export function createUsageContext(options: ObserverUsageOptions) {
         reason: 'observerSourceUnsupported',
         sourceRetention: 'unknown',
       }
+    const hold = state?.hold ? await control.get<Hold>(`hold/${state.hold}`) : undefined
     return state
       ? {
           revision: state.revision,
           state: state.state,
-          sourceRetention: state.released ? 'released' : state.scope ? 'held' : 'unknown',
+          sourceRetention: state.released
+            ? 'released'
+            : hold?.state === 'active' || state.scope
+              ? 'held'
+              : 'unknown',
           ...(state.reason ? { reason: state.reason } : {}),
         }
       : { revision: 0, state: 'outOfScope' }
@@ -196,6 +204,19 @@ export function createUsageContext(options: ObserverUsageOptions) {
     generation,
     key,
     ready,
+    controlReady: bootstrap.control,
+    invalidatePublication() {
+      publicationBlocked = true
+    },
+    finishPreparation() {
+      publicationBlocked = false
+    },
+    failPublication() {
+      publicationFailed = true
+    },
+    canPublish() {
+      return !publicationBlocked && !publicationFailed
+    },
     projector,
     mutate,
     requireRevision,
@@ -210,11 +231,10 @@ export function createUsageContext(options: ObserverUsageOptions) {
       await mutation
       if (resources) {
         const value = await resources.catch(() => undefined)
-        if (!value) return
-        await value.store.close()
-        await value.index.close()
-        await value.control.close()
+        await value?.store.close()
+        await value?.index.close()
       }
+      await bootstrap.close()
     },
   }
 }

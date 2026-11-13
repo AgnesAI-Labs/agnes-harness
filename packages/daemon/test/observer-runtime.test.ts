@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createTestHost } from '@agnes/host/testkit'
@@ -261,7 +261,8 @@ it('materializes a first local turn discovered after completion through the actu
     redactionVersion: 'v1',
     toolCategories: [],
   }
-  let ownerWrite = false
+  let ownerWrite = false,
+    witnessAvailable = false
   const { host } = await createTestHost({
     dataDir: join(root, 'home', 'data'),
     workspaceRoot: root,
@@ -277,12 +278,15 @@ it('materializes a first local turn discovered after completion through the actu
         }
       },
       continuity: {
-        inspect: async () => ({ state: 'continuityUnavailable' }),
+        inspect: async () =>
+          witnessAvailable
+            ? { state: 'continuous', continuityId: 'test' }
+            : { state: 'continuityUnavailable' },
         enroll: async () => {
-          throw Error('no witness')
+          if (!witnessAvailable) throw Error('no witness')
         },
         witness: async () => {
-          throw Error('no witness')
+          if (!witnessAvailable) throw Error('no witness')
         },
       },
       integrityAt: async () => {
@@ -301,6 +305,7 @@ it('materializes a first local turn discovered after completion through the actu
       kind: 'prompt',
     })
     await session.run({ until: 'turn-end', signal })
+    const pinned: { id: string | undefined; toSeq: number }[] = []
     const link = {
       command: async (
         _method: string,
@@ -309,7 +314,12 @@ it('materializes a first local turn discovered after completion through the actu
           operation: Parameters<NonNullable<typeof host.observerBackend>>[1]
           input: unknown
         },
-      ) => host.observerBackend!(params.id, params.operation, params.input, signal),
+      ) => {
+        const result = await host.observerBackend!(params.id, params.operation, params.input, signal)
+        if (params.operation === 'retention.pin')
+          pinned.push({ id: params.id, toSeq: (params.input as { toSeq: number }).toSeq })
+        return result
+      },
     }
     const pool = { acquireSharedWorker: async () => link, businessWorker: () => ({ generation: 1, link }) }
     const state = {
@@ -367,6 +377,23 @@ it('materializes a first local turn discovered after completion through the actu
     ownerWrite = false
     const rebuilt = await runtime.usage.page({ sessionId: 'legacy' })
     expect(rebuilt.records.length).toBeGreaterThan(0)
+    ownerWrite = true
+    witnessAvailable = true
+    await host.observerCommand!(
+      'legacy',
+      'enrollContinuation',
+      { expectedPolicyRevision: 0, reason: 'restore' },
+      { credential: { kind: 'local' }, signal },
+    )
+    ownerWrite = false
+    witnessAvailable = false
+    await runtime.dispose()
+    await rm(join(root, 'home', 'observability', 'usage', 'projection'), { recursive: true, force: true })
+    runtime = createSupervisorObserver(state as never, pool as never, async () => {
+      throw Error('reconstruction must not acquire writer')
+    })
+    await runtime.reconcile()
+    expect((await runtime.usage.page({ sessionId: 'legacy' })).records).toEqual(rebuilt.records)
     expect(await legacy.scan({ type: 'x/observer/grant', limit: 10 })).toEqual([])
     expect(await runtime.usage.discard({ sessionId: 'local', expectedRevision: 0 }, signal)).toEqual({
       state: 'discarded',
@@ -413,6 +440,37 @@ it('materializes a first local turn discovered after completion through the actu
     expect(await runtime.usage.status({ sessionId: 'unsupported-rules' })).toMatchObject({
       state: 'blocked',
       reason: 'projectionRulesUnavailable',
+      sourceRetention: 'held',
+    })
+    const quotaSession = await host.createSession({ key: 'quota-held', cwd: root })
+    await quotaSession.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'first cut' }],
+      actor: quotaSession.d.actor,
+      kind: 'prompt',
+    })
+    await quotaSession.run({ until: 'turn-end', signal })
+    await runtime.reconcile()
+    const priorHead = quotaSession.lastSeq
+    expect((await runtime.usage.page({ sessionId: 'quota-held' })).records.length).toBeGreaterThan(0)
+    await runtime.dispose()
+    await quotaSession.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'new cut' }],
+      actor: quotaSession.d.actor,
+      kind: 'prompt',
+    })
+    await quotaSession.run({ until: 'turn-end', signal })
+    expect(quotaSession.lastSeq).toBeGreaterThan(priorHead)
+    const occupied = join(root, 'home', 'observability', 'usage', 'records', 'quota-fixture')
+    await writeFile(occupied, '', { mode: 0o600 })
+    await truncate(occupied, 255 * 1024 * 1024)
+    runtime = createSupervisorObserver(state as never, pool as never, async () => {
+      throw Error('no writer needed')
+    })
+    await runtime.reconcile()
+    expect(pinned).toContainEqual({ id: 'quota-held', toSeq: quotaSession.lastSeq })
+    expect(await runtime.usage.status({ sessionId: 'quota-held' })).toMatchObject({
+      state: 'blocked',
+      reason: 'storageBlocked',
       sourceRetention: 'held',
     })
   } finally {

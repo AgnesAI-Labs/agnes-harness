@@ -13,10 +13,8 @@ export function createUsageMaterializer(context: UsageContext) {
     async beforeContext(id: string, head: number, caller: AbortSignal) {
       caller = AbortSignal.any([signal, caller])
       if (!head) return
-      const { control, index } = await ready(),
-        old = await control.get<SessionState>(`session/${key(id)}`)
-      if (old?.state === 'discarded') return
-      await index.transaction(() => index.set(`proof/${key(id)}`, null))
+      context.invalidatePublication()
+      let control: Awaited<ReturnType<typeof context.controlReady>>, old: SessionState | undefined
       const hold: Hold = {
         sessionId: id,
         fromSeq: 1,
@@ -24,7 +22,30 @@ export function createUsageMaterializer(context: UsageContext) {
         reasonId: `usage:${sha256Hex(jcs([id, 'inspection', head]))}`,
         state: 'planned',
       }
-      await retain(control, hold, caller)
+      try {
+        control = await context.controlReady()
+        old = await control.get<SessionState>(`session/${key(id)}`)
+        if (old?.state === 'discarded') {
+          context.finishPreparation()
+          return
+        }
+        await control.set(`session/${key(id)}`, {
+          ...old,
+          revision: old?.revision ?? 0,
+          state: 'blocked',
+          reason: 'observerProjectionPending',
+          released: false,
+          head,
+          hold: hold.reasonId,
+        })
+        await retain(control, hold, caller)
+      } catch (error) {
+        context.failPublication()
+        throw error
+      }
+      context.finishPreparation()
+      const { index } = await ready()
+      await index.transaction(() => index.set(`proof/${key(id)}`, null))
       const { selected, grants, rebuild } = await inspectUsageScope(options.read, id, head, caller)
       if (rebuild) await index.transaction(() => index.set(`seed/${key(id)}`, rebuild))
       await control.set(`session/${key(id)}`, {
@@ -32,6 +53,7 @@ export function createUsageMaterializer(context: UsageContext) {
         revision: old?.revision ?? 0,
         state: selected ? 'active' : 'outOfScope',
         scope: selected,
+        released: false,
         head,
         grants,
         hold: hold.reasonId,

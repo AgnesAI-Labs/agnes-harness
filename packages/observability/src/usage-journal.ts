@@ -30,6 +30,8 @@ import {
   takeOverOwnerFileLock,
 } from '@agnes/system-node/owner-lock'
 
+import type { UsageStorageAccount } from './usage-budget.js'
+
 const windows = process.platform === 'win32' // guards-allow-platform: private usage journal primitives.
 export const USAGE_SEGMENT_BYTES = 1024 * 1024
 export const usageDigest = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
@@ -172,14 +174,20 @@ export async function createUsageFile(path: string): Promise<void> {
 }
 
 /** One writer across processes. Dead-owner recovery never removes an observed live owner. */
-export async function lockUsageDirectory(directory: string): Promise<() => void> {
+export async function lockUsageDirectory(
+  directory: string,
+  account?: UsageStorageAccount,
+): Promise<() => void> {
   const path = join(directory, 'writer.lock'),
-    token = randomUUID()
+    token = randomUUID(),
+    bytes = Buffer.from(JSON.stringify({ pid: process.pid, token }))
   for (let attempt = 0; attempt < 2; attempt++) {
+    account?.reserve(bytes.length, true)
+    let created = false
     try {
       const fd = createPrivateFileSync(path)
+      created = true
       try {
-        const bytes = Buffer.from(JSON.stringify({ pid: process.pid, token }))
         let offset = 0
         while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset)
         fsyncSync(fd)
@@ -189,6 +197,8 @@ export async function lockUsageDirectory(directory: string): Promise<() => void>
       await syncDirectory(directory)
       return () => releaseOwnerFileLock(path, token)
     } catch (error) {
+      if (created) account?.quarantine()
+      else account?.release(bytes.length)
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       readUsageFile(path, 4096)
       const owner = readLockOwner(path)
