@@ -3,8 +3,10 @@ export function pluginSource(
   runtime = '@agnes/plugin-runtime',
   modelSchema = '@agnes/protocol/gen/model',
   typebox = '@sinclair/typebox',
+  timing = { timers: 'node:timers/promises', clock: 'node:perf_hooks' },
 ): string {
-  return `import { setTimeout as delay } from 'node:timers/promises'
+  return `import { setTimeout as delay } from ${JSON.stringify(timing.timers)}
+import { performance } from ${JSON.stringify(timing.clock)}
 import { defineAgnesPlugin, defineModelAdapter, defineTool, modelAdapterKind, readOnlyTool } from ${JSON.stringify(runtime)}
 import { InferenceEvent } from ${JSON.stringify(modelSchema)}
 import { Type } from ${JSON.stringify(typebox)}
@@ -22,32 +24,59 @@ export const adapter = defineModelAdapter({
   capabilities: { imageInput: false, tools: true, streaming: true },
   create(config) {
     const lifetime = new AbortController()
+    const episodes = new Map()
+    const until = async (target, signal) => {
+      for (let remaining = target - performance.now(); remaining > 0; remaining = target - performance.now()) await delay(Math.ceil(remaining), undefined, { signal })
+      signal.throwIfAborted()
+    }
     const routes = structuredClone(config.routes.filter((r) => r.api === 'observer-bench'))
     return {
       id: 'observer-bench', routes: () => structuredClone(routes),
       models: (route) => structuredClone(routes.find((r) => r.route === route)?.models ?? []),
       async *stream(route, request, options) {
+        const startedAt = performance.now()
         const signal = AbortSignal.any([lifetime.signal, options.signal])
-        signal.throwIfAborted()
         if (route !== 'observer-bench' || request.route !== route || request.model !== 'fixed') throw new Error('Unknown benchmark route/model')
+        const key = options.sessionKey
+        if (typeof key !== 'string' || !key || key.length > 512) throw new Error('Benchmark session identity unavailable')
         let hasResult = false
         for (let i = request.messages.length - 1; i >= 0; i--) {
           if (request.messages[i].role === 'user') break
           if (request.messages[i].role === 'tool_result') hasResult = true
         }
-        if (hasResult) { yield usage(); yield { type: 'done', reason: 'stop' }; return }
-        if (!options.toolNames.includes('observer_bench_echo')) throw new Error('Benchmark tool unavailable')
-        await delay(20, undefined, { signal })
-        for (let i = 0; i < 32; i++) {
-          if (i) await delay(2, undefined, { signal })
-          signal.throwIfAborted()
-          yield { type: 'text_delta', delta: '0123456789abcdef0123456789abcdef' }
+        if (hasResult) {
+          const episode = episodes.get(key)
+          if (!episode || episode.phase !== 'awaiting-result') throw new Error('Unexpected benchmark inference without an active episode')
+          episode.phase = 'finishing'
+          try {
+            signal.throwIfAborted()
+            await until(episode.startedAt + 82, signal)
+            yield { type: 'text_delta', delta: '0123456789abcdef0123456789abcdef' }
+            yield usage()
+            yield { type: 'done', reason: 'stop' }
+          } finally { episode.clear() }
+          return
         }
-        yield { type: 'toolcall_end', call: { toolUseId: 'bench-' + request.derivedHash.slice(0, 24), name: 'observer_bench_echo', args: { message: 'synthetic' }, ordinal: 0 } }
-        yield usage()
-        yield { type: 'done', reason: 'toolUse' }
+        signal.throwIfAborted()
+        if (!options.toolNames.includes('observer_bench_echo')) throw new Error('Benchmark tool unavailable')
+        if (episodes.size) throw new Error('Unexpected benchmark inference while an episode is active')
+        const episode = { startedAt, phase: 'first', clear: () => { signal.removeEventListener('abort', episode.clear); if (episodes.get(key) === episode) episodes.delete(key) } }
+        episodes.set(key, episode)
+        signal.addEventListener('abort', episode.clear, { once: true })
+        let handedOff = false
+        try {
+          for (let i = 0; i < 31; i++) {
+            await until(startedAt + 20 + 2 * i, signal)
+            yield { type: 'text_delta', delta: '0123456789abcdef0123456789abcdef' }
+          }
+          yield { type: 'toolcall_end', call: { toolUseId: 'bench-' + request.derivedHash.slice(0, 24), name: 'observer_bench_echo', args: { message: 'synthetic' }, ordinal: 0 } }
+          yield usage()
+          episode.phase = 'awaiting-result'
+          handedOff = true
+          yield { type: 'done', reason: 'toolUse' }
+        } finally { if (!handedOff || signal.aborted) episode.clear() }
       },
-      dispose() { lifetime.abort() }
+      dispose() { lifetime.abort(); episodes.clear() }
     }
   }
 })

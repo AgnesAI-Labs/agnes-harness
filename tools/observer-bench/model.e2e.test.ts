@@ -7,7 +7,7 @@ import { expect, it } from 'vitest'
 import { pluginManifest, pluginSource, profilePatch } from './model.js'
 import { importPublic, resolvePublicExport } from './revision.js'
 
-it('runs a public model adapter: fixed chunks, one harmless tool, reported five buckets, then stops without extra text', async () => {
+it('runs a public model adapter: fixed chunks, one harmless tool, reported five buckets, and the existing final chunk after the tool', async () => {
   const root = mkdtempSync(join(tmpdir(), 'observer-model-'))
   try {
     const path = join(root, 'plugin.mjs')
@@ -48,7 +48,7 @@ it('runs a public model adapter: fixed chunks, one harmless tool, reported five 
     ))
       events.push(event)
     const text = events.filter((e) => e.type === 'text_delta')
-    expect(text).toHaveLength(32)
+    expect(text).toHaveLength(31)
     expect(text.every((e) => Buffer.byteLength(e.delta) === 32 && /^[\x20-\x7e]+$/.test(e.delta))).toBe(true)
     expect(events.filter((e) => e.type === 'toolcall_end')).toEqual([
       {
@@ -93,7 +93,22 @@ it('runs a public model adapter: fixed chunks, one harmless tool, reported five 
       options,
     ))
       end.push(event)
-    expect(end.map((e) => e.type)).toEqual(['usage', 'done'])
+    expect(end.map((e) => e.type)).toEqual(['text_delta', 'usage', 'done'])
+    expect([...text, ...end.filter((e) => e.type === 'text_delta')]).toHaveLength(32)
+    await expect(
+      instance
+        .stream(
+          'observer-bench',
+          {
+            route: 'observer-bench',
+            model: 'fixed',
+            messages: [...messages, { role: 'tool_result', toolUseId: 'new', content: result.content }],
+          },
+          options,
+        )
+        [Symbol.asyncIterator]()
+        .next(),
+    ).rejects.toThrow(/episode|inference/)
     expect(end.at(-1)).toEqual({ type: 'done', reason: 'stop' })
     instance.dispose()
     await expect(
@@ -160,7 +175,7 @@ it('validates legacy usage against the committed baseline public schema without 
           derivedHash: 'a'.repeat(64),
           messages: [{ role: 'user', content: [] }],
         },
-        { signal: new AbortController().signal, toolNames: ['observer_bench_echo'] },
+        { signal: new AbortController().signal, toolNames: ['observer_bench_echo'], sessionKey: 'legacy' },
       )) {
         if (event.type === 'usage') usage = event
       }
@@ -174,6 +189,97 @@ it('validates legacy usage against the committed baseline public schema without 
     } finally {
       instance.dispose()
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('keeps nominal chunk targets across the tool boundary, records late execution honestly, and clears abandoned episodes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'observer-model-clock-'))
+  try {
+    const clockPath = join(root, 'clock.mjs')
+    writeFileSync(
+      clockPath,
+      `let now = 0; export const performance = { now: () => now }; export async function setTimeout(ms, _value, options) { options.signal.throwIfAborted(); now += ms; } export function advance(ms) { now += ms; }`,
+    )
+    const clock = await import(pathToFileURL(clockPath).href)
+    const runtime = pathToFileURL(resolvePublicExport(process.cwd(), '@agnes/plugin-runtime')).href
+    const schema = pathToFileURL(resolvePublicExport(process.cwd(), '@agnes/protocol/gen/model')).href
+    const typebox = pathToFileURL(
+      createRequire(new URL('../../packages/cli/package.json', import.meta.url)).resolve('@sinclair/typebox'),
+    ).href
+    const path = join(root, 'plugin.mjs')
+    writeFileSync(
+      path,
+      pluginSource(runtime, schema, typebox, {
+        timers: pathToFileURL(clockPath).href,
+        clock: pathToFileURL(clockPath).href,
+      }),
+    )
+    const plugin = await import(pathToFileURL(path).href)
+    const instance = plugin.adapter.create({ routes: profilePatch().provider.routes })
+    const options = {
+      signal: new AbortController().signal,
+      toolNames: ['observer_bench_echo'],
+      sessionKey: 'clock',
+    }
+    const request = {
+      route: 'observer-bench',
+      model: 'fixed',
+      derivedHash: 'a'.repeat(64),
+      messages: [{ role: 'user', content: [] }],
+    }
+    for (const lateMs of [0, 40]) {
+      const start = clock.performance.now()
+      const times: number[] = []
+      for await (const event of instance.stream('observer-bench', request, options))
+        if (event.type === 'text_delta') times.push(clock.performance.now() - start)
+      expect(times).toEqual(Array.from({ length: 31 }, (_, i) => 20 + 2 * i))
+      clock.advance(lateMs)
+      let finalAt: number | undefined
+      const final = []
+      for await (const event of instance.stream(
+        'observer-bench',
+        {
+          ...request,
+          messages: [...request.messages, { role: 'tool_result', toolUseId: 'synthetic', content: [] }],
+        },
+        options,
+      )) {
+        final.push(event)
+        if (event.type === 'text_delta') finalAt = clock.performance.now() - start
+      }
+      expect(finalAt).toBe(lateMs === 0 ? 82 : 120)
+      expect(final.map((event) => event.type)).toEqual(['text_delta', 'usage', 'done'])
+    }
+    const partial = instance.stream('observer-bench', request, options)[Symbol.asyncIterator]()
+    await partial.next()
+    await partial.return()
+    const retry = instance.stream('observer-bench', request, options)[Symbol.asyncIterator]()
+    expect((await retry.next()).value.type).toBe('text_delta')
+    await retry.return()
+    for await (const _event of instance.stream('observer-bench', request, options)) {
+      /* Complete first handoff. */
+    }
+    const cancelled = new AbortController()
+    cancelled.abort()
+    await expect(
+      instance
+        .stream(
+          'observer-bench',
+          {
+            ...request,
+            messages: [...request.messages, { role: 'tool_result', toolUseId: 'cancelled', content: [] }],
+          },
+          { ...options, signal: cancelled.signal },
+        )
+        [Symbol.asyncIterator]()
+        .next(),
+    ).rejects.toThrow()
+    const afterCancellation = instance.stream('observer-bench', request, options)[Symbol.asyncIterator]()
+    expect((await afterCancellation.next()).value.type).toBe('text_delta')
+    await afterCancellation.return()
+    instance.dispose()
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
