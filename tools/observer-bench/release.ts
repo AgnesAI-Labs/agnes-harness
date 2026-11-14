@@ -263,28 +263,7 @@ export async function releaseSmoke(checkout: string, directory: string) {
           exit: await child.exited,
           identityAfter: await identity(child.pid),
         })
-        const processArtifacts = readdirSync(probeDirectory).filter((name) =>
-          /^[1-9][0-9]*-release\.jsonl$/.test(name),
-        )
-        const cleanup = []
-        for (const name of processArtifacts.slice(0, 16)) {
-          const pid = Number(name.split('-')[0])
-          const state = await identity(pid)
-          cleanup.push({
-            pid,
-            identityAfter: state,
-            path: join(probeDirectory, name),
-            sha256: fileHash(join(probeDirectory, name)),
-          })
-        }
-        note('observed-process-cleanup', {
-          processes: cleanup,
-          observedArtifactCount: processArtifacts.length,
-          status:
-            processArtifacts.length <= 16 && cleanup.every((item) => item.identityAfter.state === 'dead')
-              ? 'verified-observed-only'
-              : 'unverified',
-        })
+        note('observed-process-cleanup', await releaseProbeCleanup(probeDirectory, identity))
       }
     },
   )
@@ -303,5 +282,44 @@ export function releaseTransport(owner: { socketPath: string; pid: number; proce
     ...(owner.socketPath.startsWith('\\\\.\\pipe\\')
       ? { serverIdentity: { pid: owner.pid, processStartId: owner.processStartId } }
       : {}),
+  }
+}
+
+/** Provisional filenames are visible gaps, never proof of ownership or successful probe close. */
+export async function releaseProbeCleanup(directory: string, identity: ReadIdentity) {
+  const artifacts = readdirSync(directory).filter((name) =>
+    /^[1-9][0-9]*-release\.jsonl(?:\.pending)?$/.test(name),
+  )
+  const processes = []
+  for (const name of artifacts.slice(0, 16)) {
+    const pid = Number(name.split('-')[0]),
+      path = join(directory, name)
+    processes.push(
+      name.endsWith('.pending')
+        ? {
+            claimedPid: pid,
+            path,
+            artifactState: 'pending-unverified',
+            identityAfter: {
+              state: 'unknown',
+              reason: 'unpublished probe; owned generation not established',
+            },
+          }
+        : {
+            pid,
+            path,
+            artifactState: 'published-unvalidated',
+            identityAfter: await identity(pid),
+            sha256: fileHash(path),
+          },
+    )
+  }
+  return {
+    processes,
+    observedArtifactCount: artifacts.length,
+    status:
+      artifacts.length <= 16 && processes.every((p) => p.identityAfter.state === 'dead')
+        ? 'verified-observed-only'
+        : 'unverified',
   }
 }

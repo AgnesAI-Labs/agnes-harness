@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -54,4 +54,29 @@ it('uses the actual public SDK transport and model-selection contracts', async (
   ).not.toThrow()
   await selectFixedModel(session)
   expect(selected).toEqual({ sessionId: 's', slot: 'primary', route: 'observer-bench', model: 'fixed' })
+})
+
+it('retains unpublished release probes as unknown rather than completed ownership evidence', async () => {
+  const { releaseProbeCleanup } = await import('./release.js')
+  const root = mkdtempSync(join(tmpdir(), 'observer-provisional-probe-'))
+  try {
+    writeFileSync(join(root, '42-release.jsonl.pending'), '{"partial')
+    writeFileSync(join(root, 'foreign.txt'), 'ignored')
+    const result = await releaseProbeCleanup(root, async () => ({ state: 'dead' }))
+    expect(result).toMatchObject({
+      observedArtifactCount: 1,
+      status: 'unverified',
+      processes: [
+        {
+          claimedPid: 42,
+          artifactState: 'pending-unverified',
+          identityAfter: { state: 'unknown' },
+        },
+      ],
+    })
+    expect(result.processes[0]).not.toHaveProperty('pid')
+    expect(result.processes[0]).not.toHaveProperty('sha256')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

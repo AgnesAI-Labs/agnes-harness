@@ -88,15 +88,31 @@ describe('measurement evidence', () => {
     expect(probeCoverage([{ pid: 5, kind: 'final', lostRecords: 0 }], 4)).toMatchObject({
       status: 'unverified',
     })
-    expect(
-      probeCoverage(
-        [
-          { pid: 4, kind: 'start', lostRecords: 0 },
-          { pid: 4, kind: 'final', lostRecords: 0 },
-        ],
-        4,
-      ),
-    ).toMatchObject({ status: 'measured', finalGenerations: 1, lostRecords: 0 })
+    const rows = ['start', 'sample', 'final', 'footer'].map((kind, tick) => ({
+      pid: 4,
+      generation: 'owned',
+      kind,
+      tick,
+      lostRecords: 0,
+      ...(kind === 'footer' ? { coverage: 'measured', records: 3 } : {}),
+    }))
+    expect(probeCoverage(rows, 4)).toMatchObject({ status: 'unverified' })
+    expect(probeCoverage(rows, 4, true)).toMatchObject({
+      status: 'measured',
+      finalGenerations: 1,
+      lostRecords: 0,
+    })
+    for (const invalid of [
+      rows.slice(0, -1),
+      rows.slice(1),
+      [...rows, ...rows.slice(3)],
+      rows.map((r, n) => (n === 1 ? { ...r, generation: 'foreign' } : r)),
+      rows.map((r, n) => (n === 1 ? { ...r, tick: 5 } : r)),
+      rows.map((r, n) => (n === 1 ? { ...r, lostRecords: 1 } : r)),
+      rows.map((r, n) => (n === 3 ? { ...r, coverage: 'unverified' } : r)),
+      rows.map((r, n) => (n === 3 ? { ...r, records: 2 } : r)),
+    ])
+      expect(probeCoverage(invalid, 4, true)).toMatchObject({ status: 'unverified' })
   })
 
   it('streams bounded records with backpressure, and refuses oversized or concurrent loss', async () => {

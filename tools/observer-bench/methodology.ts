@@ -161,28 +161,61 @@ export class RawRecords {
   }
 }
 
+/** Only published .jsonl artifacts attest successful writer close. Pending data cannot qualify. */
 export function probeCoverage(
-  records: Iterable<{ pid: number; kind: string; lostRecords: number }>,
+  records: Iterable<{
+    pid: number
+    kind: string
+    lostRecords: number
+    generation?: string
+    tick?: number
+    coverage?: string
+    records?: number
+  }>,
   pid: number,
+  published = false,
 ) {
   let finalGenerations = 0,
     lostRecords = 0,
-    valid = true,
-    count = 0
+    valid = published,
+    count = 0,
+    footer = false
+  let generation: string | undefined
+  let prior = ''
   for (const record of records) {
     if (++count > 64) throw new Error('functional probe record bound exceeded')
     if (
       record.pid !== pid ||
-      finalGenerations > 0 ||
+      footer ||
+      record.tick !== count - 1 ||
+      !record.generation ||
+      (generation !== undefined && generation !== record.generation) ||
       !Number.isSafeInteger(record.lostRecords) ||
       record.lostRecords < 0
     )
       valid = false
-    lostRecords = Math.max(lostRecords, record.lostRecords)
-    if (record.kind === 'final') finalGenerations++
+    generation ??= record.generation
+    if (Number.isSafeInteger(record.lostRecords) && record.lostRecords >= 0)
+      lostRecords = Math.max(lostRecords, record.lostRecords)
+    else valid = false
+    if (
+      count === 1
+        ? record.kind !== 'start'
+        : record.kind !== 'sample' && record.kind !== 'final' && record.kind !== 'footer'
+    )
+      valid = false
+    if (record.kind === 'final') {
+      if (finalGenerations > 0) valid = false
+      finalGenerations++
+    }
+    if (record.kind === 'footer') {
+      footer = true
+      if (prior !== 'final' || record.coverage !== 'measured' || record.records !== count - 1) valid = false
+    } else if (finalGenerations > 0 && record.kind !== 'final') valid = false
+    prior = record.kind
   }
   return {
-    status: valid && finalGenerations === 1 && lostRecords === 0 ? 'measured' : 'unverified',
+    status: valid && footer && finalGenerations === 1 && lostRecords === 0 ? 'measured' : 'unverified',
     finalGenerations,
     lostRecords,
   }

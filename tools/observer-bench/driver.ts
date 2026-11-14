@@ -88,14 +88,17 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       )
       const result = await child.exited
       if (result.code !== 0) throw new Error('functional probe child failed')
-      for (const file of readdirSync(probeDirectory).filter((name) => name.endsWith('.jsonl'))) {
+      const probeFiles = readdirSync(probeDirectory)
+      if (probeFiles.some((name) => name.endsWith('.jsonl.pending')))
+        throw new Error('functional process probe has unpublished evidence')
+      for (const file of probeFiles.filter((name) => name.endsWith('.jsonl'))) {
         const path = join(probeDirectory, file)
         if (statSync(path).size > 1024 * 1024) throw new Error('functional probe file bound exceeded')
         const records = readFileSync(path, 'utf8')
           .trim()
           .split('\n')
           .map((line) => JSON.parse(line))
-        probeCoverage = verifyProbe(records, child.pid)
+        probeCoverage = verifyProbe(records, child.pid, true)
         if (probeCoverage.status !== 'measured')
           throw new Error('functional probe final/loss coverage unavailable')
         artifacts.push({ kind: 'process-probe', path, sha256: fileHash(path) })
