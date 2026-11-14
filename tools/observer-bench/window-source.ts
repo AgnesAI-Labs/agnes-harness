@@ -73,9 +73,12 @@ export function summarizeSource(
   const normal = fold.finish()
   reader.close()
   if (normal.gaps.includes('invalid-counter-stream')) gap('invalid-normalization')
+  const boundaries =
+    !!e.begin && !!e.end && e.exported && e.begin.receivedMs <= cuts.T0 && e.end.sentMs >= cuts.T1
+  if (!boundaries) gap('foreground-cuts-not-bracketed')
   return {
     sealed,
-    boundaries: !!e.begin && !!e.end && e.exported,
+    boundaries,
     summary: { generation: e.generation, role: e.role, sealed, cpu: normal, bracketP99: e.bracket ?? null },
   }
 }

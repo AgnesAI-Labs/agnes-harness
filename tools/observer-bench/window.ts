@@ -393,26 +393,24 @@ export class WindowController {
   }
   async finish(cuts: { T0: number; T1: number }) {
     if (this.finished) return this.finalResult
-    for (const owned of this.owned)
-      try {
-        await owned.drain()
-      } catch {
-        this.fail('owned-drain-unavailable')
-        return {
-          ...qualifyControl({
-            exported: false,
-            controllerSealed: false,
-            sourceSeals: false,
-            boundaries: false,
-            gaps: 1,
-          }),
-          gaps: [...this.gaps],
-          pending: true,
-        }
+    // Actual close includes pipe drain. Finalizing telemetry never authorizes product shutdown.
+    if ([...this.owned].some((owned) => !owned.closed()))
+      return {
+        ...qualifyControl({
+          exported: false,
+          controllerSealed: false,
+          sourceSeals: false,
+          boundaries: false,
+          gaps: 1,
+        }),
+        gaps: [...this.gaps, 'owned-close-unobserved'],
+        pending: true,
       }
+    let quietFiles = 0
     for (let pass = 0; pass < Math.max(1, this.entries.size) * 1025; pass++) {
       const r = await this.collect()
-      if (!r.progress) break
+      quietFiles = r.progress ? 0 : quietFiles + r.files
+      if (quietFiles >= this.entries.size) break
     }
     const summaries = []
     let sourceSeals = true,
@@ -423,7 +421,7 @@ export class WindowController {
       boundaries &&= source.boundaries
       summaries.push(source.summary)
     }
-    if (!finite(cuts.T0) || !finite(cuts.T1) || cuts.T1 <= cuts.T0) {
+    if (!finite(cuts.T0) || !finite(cuts.T1) || cuts.T0 < 0 || cuts.T1 <= cuts.T0) {
       this.gaps.add('invalid-cuts')
       boundaries = false
     }

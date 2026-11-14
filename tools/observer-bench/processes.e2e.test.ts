@@ -271,6 +271,8 @@ it.each([
   'late-inside',
   'late-outside',
   'wrong-identity',
+  'live-abort',
+  'live-refusal',
 ])('bounds private window control for actual owned child: %s', async (scenario) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'observer-window-'))),
     nonce = 'a'.repeat(32)
@@ -288,6 +290,8 @@ it.each([
         : defaultProcessIdentity,
   })
   const children: OwnedProcess[] = []
+  let provisional: unknown,
+    liveAfterFinish = false
   let T0 = performance.now(),
     T1 = T0 + 1
   try {
@@ -317,7 +321,13 @@ it.each([
     const admitted = await controller.admit(first, 'fixture')
     if (scenario === 'wrong-identity') expect(admitted).toBeUndefined()
     else expect(admitted).toBeTypeOf('string')
-    if (scenario === 'wrong-identity' || scenario === 'missing-ack') {
+    if (scenario.startsWith('live-')) {
+      controller.request(scenario === 'live-abort' ? 'abort' : 'end')
+      await pause(120)
+      provisional = await controller.finish({ T0, T1 })
+      liveAfterFinish = first.closed() === undefined
+      writeFileSync(join(root, 'done'), '')
+    } else if (scenario === 'wrong-identity' || scenario === 'missing-ack') {
       controller.request('begin')
       writeFileSync(join(root, 'done'), '')
     } else {
@@ -352,6 +362,11 @@ it.each([
       expect(await child.exited).toEqual({ code: 7, signal: null })
       expect(child.capturedOutput()?.bytes.toString()).toBe('original\n')
       expect(child.owner()).toBeUndefined()
+    }
+    if (scenario.startsWith('live-')) {
+      expect(liveAfterFinish).toBe(true)
+      expect(provisional).toMatchObject({ status: 'unverified', pending: true })
+      expect(existsSync(controller.path)).toBe(false)
     }
     if (scenario === 'revival') expect(readFileSync(join(root, 'revived'), 'utf8')).toBe('yes')
     const result = (await controller.finish({ T0, T1 })) as {

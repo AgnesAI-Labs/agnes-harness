@@ -160,10 +160,11 @@ it('records an admitted synthetic source without replacing the controller manife
     nonce,
     readIdentity: async () => ({ state: 'alive', startId: 'synthetic' }),
   })
+  let fixtureClosed = false
   const fake = {
     owner: () => ({ pid: 42, startId: 'synthetic', beforeSpawnMs: 1, spawnSeenMs: 2, identitySeenMs: 3 }),
     drain: async () => {},
-    closed: () => undefined,
+    closed: () => (fixtureClosed ? { code: 0, signal: null, observedMs: 0 } : undefined),
   } as unknown as OwnedProcess
   try {
     const row = {
@@ -189,7 +190,144 @@ it('records an admitted synthetic source without replacing the controller manife
       sourceGeneration: 'synthetic-source',
     })
   } finally {
+    fixtureClosed = true
     await controller.finish({ T0: 10, T1: 20 })
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+import { performance } from 'node:perf_hooks'
+import { ProbeOutput } from './probe-output.js'
+import type { Request } from './window-protocol.js'
+
+/** Pure serialized-source fixture: no real child or performance workload. */
+async function serializedWindow(root: string, count: number) {
+  const controller = createWindowController({
+    directory: root,
+    nonce,
+    readIdentity: async () => ({ state: 'alive', startId: 'synthetic' }),
+  })
+  const histogram = exportHistogram(createHistogram(), { frozen: true })
+  const sources: Array<{ ack(request: Request): void; seal(): void }> = []
+  for (let index = 0; index < count; index++) {
+    const pid = 100 + index,
+      generation = `synthetic-${index}`,
+      writer = new ProbeOutput(join(root, `${pid}-${nonce}.jsonl`), pid, generation)
+    let tick = 0,
+      cpu = 0,
+      closed = false,
+      phase = 'IDLE'
+    const base = (kind: string) => ({
+      pid,
+      generation,
+      tick: tick++,
+      kind,
+      lostRecords: 0,
+      ...point(performance.now(), cpu),
+      controlState: { nonce, windowId: nonce, phase },
+    })
+    writer.write(base('start'))
+    const fake = {
+      owner: () =>
+        closed
+          ? undefined
+          : { pid, startId: 'synthetic', beforeSpawnMs: 0, spawnSeenMs: 0, identitySeenMs: 0 },
+      closed: () => (closed ? { code: 0, signal: null, observedMs: performance.now() } : undefined),
+      drain: async () => {
+        throw new Error('fixture never authorizes telemetry shutdown')
+      },
+    } as unknown as OwnedProcess
+    expect(await controller.admit(fake, 'fixture')).toBe(generation)
+    sources.push({
+      ack(request: Request) {
+        phase = request.op === 'begin' ? 'ACTIVE' : request.op === 'end' ? 'FROZEN' : 'EXPORTED'
+        cpu += 10
+        const ack = {
+          v: 1,
+          nonce,
+          windowId: nonce,
+          seq: request.seq,
+          op: request.op,
+          phase,
+          realBegin: true,
+          realEnd: request.op !== 'begin',
+          ...point(performance.now(), cpu),
+          ...(request.op === 'export'
+            ? {
+                histogram,
+                population: 'begin-end-bracket',
+                exactWindowP99: { status: 'unverified', value: null },
+              }
+            : {}),
+        }
+        const row = { ...base('sample'), controlAck: ack }
+        expect(writer.write(row)).toBe(true)
+      },
+      seal() {
+        cpu += 10
+        expect(writer.finish(base('final'))).toBe(true)
+        closed = true
+      },
+    })
+  }
+  const send = async (op: 'begin' | 'end' | 'export') => {
+    const command = controller.request(op, op === 'export' ? { foregroundClosed: true } : {})
+    if (!command) throw new Error('fixture command refused')
+    for (const source of sources) source.ack(command)
+    // Complete cycles leave every reader caught up without depending on a private cursor.
+    for (let i = 0; i < count; i++) await controller.collect()
+    return command
+  }
+  const begin = await send('begin'),
+    T0 = performance.now(),
+    T1 = performance.now(),
+    end = await send('end')
+  await send('export')
+  return { controller, sources, begin, end, cuts: { T0, T1 } }
+}
+it.each(['valid-no-inner', 'before-begin-ack', 'after-end-send', 'negative-T0'])(
+  'binds actual required boundary ACKs to supplied cuts: %s',
+  async (scenario) => {
+    const root = fs.mkdtempSync(join(tmpdir(), 'window-cuts-'))
+    try {
+      const fixture = await serializedWindow(root, 1)
+      fixture.sources[0]?.seal()
+      const cuts = { ...fixture.cuts }
+      if (scenario === 'before-begin-ack') cuts.T0 = fixture.begin.sentMs - 1
+      if (scenario === 'after-end-send') cuts.T1 = fixture.end.sentMs + 1000
+      if (scenario === 'negative-T0') cuts.T0 = -1
+      const result = (await fixture.controller.finish(cuts)) as {
+        status: string
+        gaps: string[]
+        sources: Array<{ cpu: { gaps: string[] } }>
+      }
+      expect(result.status).toBe(scenario === 'valid-no-inner' ? 'complete-direct-control' : 'unverified')
+      if (scenario === 'valid-no-inner')
+        expect(result.sources[0]?.cpu.gaps).toContain('no-proved-inner-samples')
+      else
+        expect(result.gaps).toContain(
+          scenario === 'negative-T0' ? 'invalid-cuts' : 'foreground-cuts-not-bracketed',
+        )
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
+it('finishes all 17 drained sources when the first caught-up batch has no progress', async () => {
+  const root = fs.mkdtempSync(join(tmpdir(), 'window-sweep-'))
+  try {
+    const fixture = await serializedWindow(root, 17)
+    for (const source of fixture.sources.slice(0, 16)) source.seal()
+    for (let i = 0; i < 17; i++) await fixture.controller.collect()
+    fixture.sources[16]?.seal()
+    const result = (await fixture.controller.finish(fixture.cuts)) as {
+      status: string
+      sources: Array<{ sealed: boolean }>
+    }
+    expect(result.sources).toHaveLength(17)
+    expect(result.sources.every((source) => source.sealed)).toBe(true)
+    expect(result.status).toBe('complete-direct-control')
+  } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
