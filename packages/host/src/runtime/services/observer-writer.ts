@@ -25,26 +25,39 @@ const channelAllowed = (policy: ObserverPolicy, channel: ObserverChannel, destin
   !(policy.telemetryDisabled && channel !== 'otlp') &&
   policy.destinations.some((d) => d.channel === channel && d.destinationId === destinationId)
 
-export type ObserverTransaction = {
+export type ObserverTransaction<P extends ObserverPolicy | undefined = ObserverPolicy> = {
   session: HostSession
   facts: ObserverFacts
   actor: Actor
-  policy: ObserverPolicy
+  policy: P
   append(type: string, data: unknown): Promise<number>
+  generation(channel?: string): void
 }
 
 export function createObserverContext(deps: ObserverAuthorityDeps) {
   const blocked = new Set<string>()
   const localAdmissions = new Map<string, { streamId: string; identitySeq: number }>()
-  const pending = new Map<string, { seq: number; policyRevision: number }>()
-  const transact = async <T>(
+  const pending = new Map<string, { seq: number; sourcePolicyRevision: number }>()
+  const runTransaction = async <T, P extends ObserverPolicy | undefined>(
     id: string,
     signal: AbortSignal,
-    work: (ctx: ObserverTransaction) => Promise<T>,
-    query: ObserverFactQuery = {},
+    work: (ctx: ObserverTransaction<P>) => Promise<T>,
+    query: ObserverFactQuery,
+    authorize: () => Promise<{ actor: Actor; policy: P }>,
+    local = false,
   ): Promise<T> => {
     signal.throwIfAborted()
-    const initial = await deps.authorize(id, signal)
+    const generations = new Map(
+      [undefined, 'otlp', 'usage', 'trajectory'].map((channel) => [
+        channel,
+        deps.authorityGeneration?.(id, channel as never),
+      ]),
+    )
+    const generation = (channel?: string) => {
+      if (deps.authorityGeneration?.(id, channel as never) !== generations.get(channel))
+        observerDenied('observerAuthorityChanged')
+    }
+    const initial = await authorize()
     const session = await deps.session(id, signal)
     for (;;) {
       signal.throwIfAborted()
@@ -55,22 +68,36 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
 
         signal.throwIfAborted()
         if (session.closingOrClosed) observerDenied('observerSessionClosed')
-        const current = await deps.authorize(id, signal)
+        const current = await authorize()
         if (!sameActor(initial.actor, current.actor)) observerDenied()
         const policy = current.policy
-        if (
-          !policy ||
-          !Number.isSafeInteger(policy.revision) ||
-          policy.revision < 0 ||
-          typeof policy.telemetryDisabled !== 'boolean' ||
-          !Array.isArray(policy.destinations)
-        )
-          observerDenied('observerPolicyUnavailable')
+        if (!local) {
+          if (
+            !policy ||
+            !Number.isSafeInteger(policy.revision) ||
+            policy.revision < 0 ||
+            typeof policy.telemetryDisabled !== 'boolean' ||
+            !Array.isArray(policy.destinations) ||
+            (policy.policyNamespaceId !== undefined && !/^[0-9a-f]{64}$/.test(policy.policyNamespaceId)) ||
+            (policy.minimumGrantRevisionByChannel !== undefined &&
+              (!policy.minimumGrantRevisionByChannel ||
+                Object.keys(policy.minimumGrantRevisionByChannel).sort().join() !== 'otlp,trajectory,usage' ||
+                Object.values(policy.minimumGrantRevisionByChannel).some(
+                  (floor) => !Number.isSafeInteger(floor) || floor < 0 || floor > policy.revision,
+                )))
+          )
+            observerDenied('observerPolicyUnavailable')
+        }
         if (session.lastSeq !== head) return { retry: true as const }
         const append = async (type: string, data: unknown) => {
           signal.throwIfAborted()
-          const latest = await deps.authorize(id, signal)
-          if (!sameActor(latest.actor, current.actor) || jcs(latest.policy) !== jcs(policy))
+          if (
+            local &&
+            !['x/observer/rules', 'x/observer/identity', 'x/observer/rebuild-binding'].includes(type)
+          )
+            observerDenied()
+          const latest = await authorize()
+          if (!sameActor(latest.actor, current.actor) || jcs(latest.policy ?? null) !== jcs(policy ?? null))
             observerDenied('observerPolicyChanged')
           const row = {
             type,
@@ -112,29 +139,40 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
           if (cut !== undefined && cut !== expected - 1) observerDenied('observerWriterMoved')
           const result = await session.append([row as never], {
             beforeCommit: async () => {
-              const admitted = await deps.authorize(id, signal)
+              const admitted = await authorize()
               signal.throwIfAborted()
-              if (!sameActor(admitted.actor, current.actor) || jcs(admitted.policy) !== jcs(policy))
+              if (
+                !sameActor(admitted.actor, current.actor) ||
+                jcs(admitted.policy ?? null) !== jcs(policy ?? null)
+              )
                 observerDenied('observerAuthorityChanged')
             },
             commitCheck: () => {
               signal.throwIfAborted()
+              generation((data as { channel?: string }).channel)
               if (session.lastSeq !== expected - 1) observerDenied('observerWriterMoved')
             },
           })
           if (result.seqs[0] !== expected || result.seqs.length !== 1)
             observerDenied('observerFactNotPersisted')
+          facts.committed({
+            ...row,
+            v: 1,
+            seq: expected,
+            id: '00000000000000000000000000',
+            ts: new Date(0).toISOString(),
+          } as never)
           if (
             ['identity', 'grant', 'revoke', 'prepared', 'receipt'].some(
               (name) => type === `x/observer/${name}`,
             )
           ) {
             blocked.add(id)
-            pending.set(id, { seq: expected, policyRevision: policy.revision })
+            pending.set(id, { seq: expected, sourcePolicyRevision: facts.sourcePolicyRevision })
           }
           return expected
         }
-        if (policy.telemetryDisabled) {
+        if (policy?.telemetryDisabled) {
           for (const grant of facts.grants().filter((grant) => grant.channel !== 'otlp')) {
             deps.fenceRequests(id, grant.channel, grant.destinationId)
             const epoch = facts.epoch(grant.channel) + 1
@@ -151,26 +189,56 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
         }
         return {
           retry: false as const,
-          value: await work({ session, facts, actor: current.actor, policy, append }),
+          value: await work({ session, facts, actor: current.actor, policy, append, generation }),
         }
       }, signal)
       if (!outcome.retry) return outcome.value
     }
   }
+  const transact = <T>(
+    id: string,
+    signal: AbortSignal,
+    work: (ctx: ObserverTransaction) => Promise<T>,
+    query: ObserverFactQuery = {},
+  ) => runTransaction(id, signal, work, query, () => deps.authorize(id, signal))
+  const transactLocal = <T>(
+    id: string,
+    signal: AbortSignal,
+    work: (ctx: ObserverTransaction<undefined>) => Promise<T>,
+    query: ObserverFactQuery = {},
+  ) =>
+    runTransaction(
+      id,
+      signal,
+      work,
+      query,
+      async () => {
+        if (!deps.authorizeLocalRebuild) observerDenied('observerSourceUnsupported')
+        return { actor: await deps.authorizeLocalRebuild(id, signal), policy: undefined }
+      },
+      true,
+    )
   const revision = (policy: ObserverPolicy, expected: number) => {
     if (!Number.isSafeInteger(expected) || policy.revision !== expected)
       observerDenied('observerPolicyChanged')
   }
-  const witness = async (id: string, seq: number, policyRevision: number, signal: AbortSignal) => {
-    const digest = await deps.integrityAt(id, seq, signal)
+  const witness = async (id: string, signal: AbortSignal) => {
+    const head = await transact(id, signal, async ({ session, facts }) => ({
+      seq: session.lastSeq,
+      sourcePolicyRevision: facts.sourcePolicyRevision,
+    }))
+    const digest = await deps.integrityAt(id, head.seq, signal)
     if (!/^[0-9a-f]{64}$/.test(digest)) observerDenied('observerIntegrityUnavailable')
-    await deps.continuity.witness(id, { seq, integrityDigest: digest, policyRevision }, signal)
-    if ((pending.get(id)?.seq ?? Infinity) <= seq) pending.delete(id)
+    await deps.continuity.witness(
+      id,
+      { seq: head.seq, integrityDigest: digest, policyRevision: head.sourcePolicyRevision },
+      signal,
+    )
+    if ((pending.get(id)?.seq ?? Infinity) <= head.seq) pending.delete(id)
   }
   const flush = async (id: string, signal: AbortSignal) => {
-    const last = pending.get(id)
-    if (!last) return
-    await witness(id, last.seq, last.policyRevision, signal)
+    if (!pending.has(id)) return
+    await witness(id, signal)
     blocked.delete(id)
   }
   const requireRules = (facts: ObserverFacts, digest: string) => {
@@ -185,7 +253,8 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
     if (
       !current ||
       jcs(current) !== jcs(grant) ||
-      current.policyRevision !== policy.revision ||
+      current.policyRevision > policy.revision ||
+      current.policyRevision < (policy.minimumGrantRevisionByChannel?.[grant.channel] ?? policy.revision) ||
       !channelAllowed(policy, grant.channel, grant.destinationId) ||
       jcs(facts.grantActor(grant.channel)) !== jcs(actor)
     )
@@ -196,6 +265,7 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
     blocked,
     localAdmissions,
     transact,
+    transactLocal,
     revision,
     witness,
     currentGrant,

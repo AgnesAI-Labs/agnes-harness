@@ -33,6 +33,7 @@ const contains = (parent: string, child: string) => {
 export function createObserverContinuity(deps: {
   root: string
   managedRoots: readonly string[]
+  openPrivate?(): Promise<Awaited<ReturnType<typeof openObserverContinuityStore>>>
   location(id: string, signal: AbortSignal): Promise<Location>
   head(id: string, signal: AbortSignal): Promise<Head>
   integrityAt(id: string, seq: number, signal: AbortSignal): Promise<string>
@@ -48,7 +49,10 @@ export function createObserverContinuity(deps: {
     const root = await resolveObserverRoot(deps.root)
     if (roots.some((managed) => contains(managed, root) || contains(root, managed)))
       throw new Error('observerContinuityRootOverlap')
-    const store = await openObserverContinuityStore({ root: deps.root }, signal)
+    const store = deps.openPrivate
+      ? await deps.openPrivate()
+      : await openObserverContinuityStore({ root: deps.root }, signal)
+    signal.throwIfAborted()
     const identity = async (path: string) => {
       const info = await stat(path, { bigint: true })
       if (info.ino <= 0n || info.dev < 0n) throw new Error('observerFileIdentityUnavailable')
@@ -163,7 +167,7 @@ export function createObserverContinuity(deps: {
         !/^[0-9a-f]{64}$/.test(input.integrityDigest) ||
         input.seq < head.authoritySeq ||
         input.seq < row.seq ||
-        input.seq > head.seq ||
+        input.seq !== head.seq ||
         input.policyRevision < row.policyRevision ||
         input.policyRevision !== head.policyRevision ||
         (await deps.integrityAt(id, row.seq, signal)) !== row.integrityDigest ||

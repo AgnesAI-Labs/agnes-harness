@@ -20,11 +20,25 @@ export function sessionHostRoutes(
       if (!delivery) throw Error('observerDeliveryUnavailable')
       return delivery(id, operation, input, context)
     },
-    observerCommand: (id, operation, input, context) => {
-      const command = owner(id).observerCommand
-      if (!command) throw new Error('observerPolicyUnavailable')
-      return command(id, operation, input, context)
-    },
+    observerCommand: Object.assign(
+      (
+        id: string,
+        operation: Parameters<NonNullable<Host['observerCommand']>>[1],
+        input: unknown,
+        context: Parameters<NonNullable<Host['observerCommand']>>[3],
+      ) => {
+        const command = owner(id).observerCommand
+        if (!command) throw new Error('observerPolicyUnavailable')
+        return command(id, operation, input, context)
+      },
+      {
+        execute: (...args: Parameters<NonNullable<Host['observerCommand']>>) => {
+          const command = owner(args[0]).observerCommand
+          if (!command?.execute) throw Error('observerSourceUnsupported')
+          return command.execute(...args)
+        },
+      },
+    ),
     computerUse: computerUse
       ? {
           status: () => current().computerUse!.status(),

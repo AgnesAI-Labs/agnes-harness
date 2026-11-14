@@ -13,6 +13,7 @@ export {
   observabilityConfig,
   observabilityDestinationKey,
   observabilityHome,
+  validateObservability,
 } from './config.js'
 export { observabilityContentAllowed, selectedObservabilityPreview } from './content.js'
 export type {

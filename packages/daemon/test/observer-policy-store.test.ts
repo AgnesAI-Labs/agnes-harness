@@ -510,3 +510,232 @@ it('retains a failed private replacement reservation until durable cleanup is pr
     replacement.mockRestore()
   }
 })
+
+it('composes the real outside checkpoint with one admitted physical budget and cold read-only metadata', async () => {
+  const { mkdir, stat } = await import('node:fs/promises')
+  const { createObserverPolicyPhysicalStorage } = await import(
+    '../src/supervisor/observer-policy-checkpoint.js'
+  )
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-physical-policy-')))
+  roots.push(root)
+  const home = join(root, 'home'),
+    outside = join(root, 'outside')
+  await mkdir(home, { mode: 0o700 })
+  const persistence = join(home, 'sessions.db')
+  await writeFile(persistence, 'synthetic', { mode: 0o600 })
+  const open = () =>
+    createObserverPolicyPhysicalStorage({
+      home,
+      profile: 'synthetic',
+      persistence,
+      privateRoot: outside,
+      signal: new AbortController().signal,
+    })
+  const physical = open()
+  expect(await physical.store.read()).toEqual({})
+  await expect(stat(outside)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(stat(join(home, 'observability'))).rejects.toMatchObject({ code: 'ENOENT' })
+  const metadata = await physical.metadata()
+  const intent = await physical.store.beginSetup(metadata.bindingId, id(2), id(3))
+  await physical.store.finishSetup(intent, { ...target(), bindingId: metadata.bindingId })
+  expect((await physical.store.read()).policy?.revision).toBe(6)
+  const used = physical.budget.used
+  expect(used).toBeGreaterThan(0)
+  await physical.admit()
+  expect(physical.budget.used).toBe(used)
+  expect((await open().store.read()).policy?.revision).toBe(6)
+  const previous = await physical.store.read()
+  const next = structuredClone(previous.policy!)
+  next.revision++
+  next.minimumGrantRevisionByChannel.otlp = next.revision
+  next.channels.otlp = { enabled: false, routeGeneration: next.revision, configurationDigest: id(4) }
+  const entered = deferred(),
+    release = deferred(),
+    originalSync = system.syncDirectory
+  const barrier = vi.spyOn(system, 'syncDirectory').mockImplementation(async (directory) => {
+    if (directory === outside) {
+      entered.resolve()
+      await release.promise
+      expect(physical.isCurrent(previous.policy!, 'usage', previous.head)).toBe(true)
+      expect(physical.isCurrent(previous.policy!, 'otlp', previous.head)).toBe(false)
+    }
+    await originalSync(directory)
+  })
+  const committing = physical.store.commit(next, id(5), 'configure', previous.head)
+  try {
+    await entered.promise
+    expect(physical.budget.used).toBeGreaterThan(used)
+    expect(physical.isCurrent(previous.policy!, 'usage', previous.head)).toBe(true)
+    expect(physical.isCurrent(previous.policy!, 'otlp', previous.head)).toBe(false)
+  } finally {
+    release.resolve()
+    await committing
+    barrier.mockRestore()
+  }
+  expect(physical.isCurrent(next)).toBe(true)
+  const { createUsageContext } = await import('../src/supervisor/observer-usage-context.js')
+  const usageOptions = {
+    home,
+    profile: 'synthetic',
+    persistence,
+    privateRoot: outside,
+    signal: new AbortController().signal,
+    read: {} as never,
+    backend: async () => {
+      throw Error('no source read for control bootstrap')
+    },
+    authority: async <T>(_id: string, _signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>) =>
+      work(new AbortController().signal),
+    storage: physical,
+  }
+  let usage = createUsageContext(usageOptions)
+  await usage.controlReady()
+  await usage.close()
+  const beforeReopen = physical.budget.used
+  usage = createUsageContext(usageOptions)
+  await usage.controlReady()
+  await usage.close()
+  expect(physical.budget.used).toBeGreaterThanOrEqual(beforeReopen)
+  const pending = physical.budget.account('outside-registry:pending')
+  pending.reserve(4096, true)
+  await writeFile(join(outside, '.pending-22222222-2222-2222-2222-222222222222'), Buffer.alloc(4096), {
+    mode: 0o600,
+  })
+  pending.quarantine()
+  const heldCharge = physical.budget.used
+  usage = createUsageContext(usageOptions)
+  await expect(usage.controlReady()).rejects.toThrow('storageBlocked')
+  await usage.close()
+  expect(physical.budget.used).toBe(heldCharge)
+  expect(pending.used).toBe(4096)
+  const registry = JSON.parse(await readFile(join(outside, 'registry.json'), 'utf8'))
+  expect(registry).toMatchObject({ version: 1, continuityId: expect.any(String) })
+  await writeFile(
+    join(outside, 'registry.json'),
+    JSON.stringify({ version: 1, continuityId: '11111111-1111-1111-1111-111111111111' }) + '\n',
+    { mode: 0o600 },
+  )
+  expect(physical.isCurrent(next)).toBe(false)
+  await expect(physical.store.read()).rejects.toThrow('observerPolicyUnknown')
+  // A quota refusal must precede outside registry creation as well as checkpoint growth.
+  const deniedHome = join(root, 'denied')
+  await mkdir(deniedHome, { mode: 0o700 })
+  const deniedDb = join(deniedHome, 'sessions.db')
+  await writeFile(deniedDb, 'synthetic', { mode: 0o600 })
+  const deniedRoot = join(root, 'denied-outside')
+  const denied = createObserverPolicyPhysicalStorage({
+    home: deniedHome,
+    profile: 'synthetic',
+    persistence: deniedDb,
+    privateRoot: deniedRoot,
+    signal: new AbortController().signal,
+  })
+  await denied.admit()
+  denied.budget.account('synthetic-held-io').reserve(denied.budget.quota, true)
+  await expect(denied.store.beginSetup((await denied.metadata()).bindingId, id(2), id(3))).rejects.toThrow(
+    'storageBlocked',
+  )
+  await expect(stat(deniedRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it.each(['settled', 'target'] as const)(
+  'persists the fixed negative usage/trajectory pair through a %s checkpoint cut',
+  async (phase) => {
+    const f = await fixture(),
+      store = createObserverPolicyStore(f.options)
+    const initial = target()
+    initial.channels.usage = {
+      enabled: true,
+      destinationId: 'usage',
+      configurationDigest: id(4),
+      routeGeneration: initial.revision,
+    }
+    initial.channels.trajectory = {
+      enabled: true,
+      destinationId: 'trajectory',
+      routeGeneration: initial.revision,
+    }
+    // Setup itself remains all-denied; select each channel through ordinary exact CAS.
+    const intent = await store.beginSetup(id(1), id(2), id(3))
+    await store.finishSetup(intent, target())
+    for (const channel of ['usage', 'trajectory'] as const) {
+      const previous = await store.read(),
+        next = structuredClone(previous.policy!)
+      next.revision++
+      next.minimumGrantRevisionByChannel[channel] = next.revision
+      next.channels[channel] = { ...initial.channels[channel], routeGeneration: next.revision }
+      await store.commit(next, id(channel === 'usage' ? 4 : 5), 'configure', previous.head)
+    }
+    const previous = await store.read(),
+      next = structuredClone(previous.policy!)
+    next.revision++
+    for (const channel of ['usage', 'trajectory'] as const) {
+      next.minimumGrantRevisionByChannel[channel] = next.revision
+      next.channels[channel].routeGeneration = next.revision
+    }
+    const originalRead = f.options.checkpoint.read
+    let armed = phase === 'target'
+    f.options.checkpoint.read = async () => {
+      const head = (await originalRead()) as ObserverPolicyHead | undefined
+      if (armed && head?.operationId === id(6) && head.phase === 'target') {
+        armed = false
+        throw Error('checkpoint readback unavailable')
+      }
+      return head
+    }
+    if (phase === 'target')
+      await expect(store.commit(next, id(6), 'configure', previous.head)).rejects.toThrow(
+        'checkpoint readback unavailable',
+      )
+    else await store.commit(next, id(6), 'configure', previous.head)
+    const reopened = createObserverPolicyStore({
+      ...f.options,
+      budget: createUsageStorageBudget(16 * 1024 * 1024),
+      admit: async (account) => {
+        let bytes = Buffer.byteLength(`${jcs(f.head())}\n`)
+        for (const name of await readdir(f.directory))
+          bytes += (await readFile(join(f.directory, name))).length
+        account.reserve(bytes, true)
+      },
+    })
+    if (phase === 'target') {
+      expect((await reopened.read()).policy).toBeUndefined()
+      const pending = (await reopened.read()).head
+      expect(pending).toMatchObject({ phase: 'target', target: next })
+      await reopened.commit(next, id(6), 'configure', pending)
+    }
+    expect((await reopened.read()).policy).toEqual(next)
+    expect(next.channels.otlp).toEqual(previous.policy!.channels.otlp)
+    expect(next.minimumGrantRevisionByChannel.otlp).toBe(previous.policy!.minimumGrantRevisionByChannel.otlp)
+  },
+)
+
+it.each(['enable', 'destination', 'digest', 'otlp', 'floor', 'route'] as const)(
+  'refuses a negative pair that also changes %s',
+  async (mutation) => {
+    const f = await fixture(),
+      store = createObserverPolicyStore(f.options)
+    const intent = await store.beginSetup(id(1), id(2), id(3))
+    await store.finishSetup(intent, target())
+    const previous = await store.read(),
+      next = structuredClone(previous.policy!)
+    next.revision++
+    for (const channel of ['usage', 'trajectory'] as const) {
+      next.minimumGrantRevisionByChannel[channel] = next.revision
+      next.channels[channel].routeGeneration = next.revision
+    }
+    if (mutation === 'enable') next.channels.usage.enabled = true
+    if (mutation === 'destination') next.channels.trajectory.destinationId = 'changed'
+    if (mutation === 'digest') next.channels.usage.configurationDigest = id(4)
+    if (mutation === 'otlp') {
+      next.channels.otlp.routeGeneration = next.revision
+      next.minimumGrantRevisionByChannel.otlp = next.revision
+    }
+    if (mutation === 'floor') next.minimumGrantRevisionByChannel.trajectory--
+    if (mutation === 'route') next.channels.trajectory.routeGeneration--
+    await expect(store.commit(next, id(4), 'configure', previous.head)).rejects.toThrow(
+      'observerRevisionChanged',
+    )
+    expect((await store.read()).policy).toEqual(previous.policy)
+  },
+)

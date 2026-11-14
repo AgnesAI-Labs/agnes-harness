@@ -107,7 +107,13 @@ it('composes real writer facts and witness publication across revoke, rules chan
         return {
           seq: session.lastSeq,
           streamId: String((identity?.data as { streamId?: string })?.streamId ?? ''),
-          policyRevision: 1,
+          policyRevision: rows.reduce(
+            (maximum, row) =>
+              row.type === 'x/observer/grant' || row.type === 'x/observer/revoke'
+                ? Math.max(maximum, (row.data as { policyRevision: number }).policyRevision)
+                : maximum,
+            0,
+          ),
           authoritySeq: rows.findLast((row) => sensitive.has(row.type))?.seq ?? 0,
           preparedIds: [],
         }
@@ -181,6 +187,38 @@ it('composes real writer facts and witness publication across revoke, rules chan
     expect(await createObserverAuthority(deps).admitRequest('s', fourth, signal, () => 'sent')).toBe('sent')
   } finally {
     await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('refuses pairing an old source cut with a newer maximum and keeps full current witness checks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'observer-current-witness-'))
+  const home = join(root, 'home'),
+    signal = new AbortController().signal
+  await mkdir(home)
+  const persistence = join(home, 'sessions.db')
+  await writeFile(persistence, 'synthetic')
+  let head = { seq: 10, streamId: 'stream', policyRevision: 0, authoritySeq: 10, preparedIds: [] as string[] }
+  const continuity = createObserverContinuity({
+    root: join(root, 'outside'),
+    managedRoots: [home],
+    location: async () => ({ home, profile: 'synthetic', persistence }),
+    head: async () => head,
+    integrityAt: async () => 'a'.repeat(64),
+  })
+  try {
+    await continuity.enroll('s', 'stream', signal)
+    head = { ...head, seq: 11, policyRevision: 2 }
+    await expect(
+      continuity.witness('s', { seq: 10, policyRevision: 2, integrityDigest: 'a'.repeat(64) }, signal),
+    ).rejects.toThrow('observerContinuityWitnessMismatch')
+    await continuity.witness('s', { seq: 11, policyRevision: 2, integrityDigest: 'a'.repeat(64) }, signal)
+    expect(await continuity.inspect('s', signal)).toMatchObject({ state: 'continuous' })
+    head = { ...head, preparedIds: ['new-prepared'] }
+    expect(await continuity.inspect('s', signal)).toMatchObject({ state: 'continuationRequired' })
+    head = { ...head, preparedIds: [], authoritySeq: 12, seq: 12 }
+    expect(await continuity.inspect('s', signal)).toMatchObject({ state: 'continuationRequired' })
+  } finally {
     await rm(root, { recursive: true, force: true })
   }
 })

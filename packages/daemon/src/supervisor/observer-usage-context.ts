@@ -12,6 +12,7 @@ import {
   openUsageProjection,
   openUsageStore,
   type UsageOrigin,
+  type UsageStorageBudget,
 } from '@agnes/observability/observer'
 import { jcs, type ObserverGrant, sha256Hex } from '@agnes/protocol'
 import { usageBootstrap } from './observer-usage-bootstrap.js'
@@ -47,11 +48,19 @@ export type ObserverUsageOptions = {
   backend: ObserverBackendCommand
   authority<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T>
   current?(id: string): ObserverGrant | undefined
+  /** One admitted home lifetime, shared with policy and every replacement Worker context. */
+  storage?: {
+    budget: UsageStorageBudget
+    admit(): Promise<void>
+    openPrivate(): Promise<
+      Awaited<ReturnType<typeof import('@agnes/system-node').openObserverContinuityStore>>
+    >
+  }
 }
 /** Default local producer. All source/writer work is outside page callbacks. */
 export function createUsageContext(options: ObserverUsageOptions) {
   const generation = randomUUID(),
-    budget = createUsageStorageBudget(),
+    budget = options.storage?.budget ?? createUsageStorageBudget(),
     root = join(options.home, 'observability', 'usage')
   const lifetime = new AbortController(),
     signal = AbortSignal.any([lifetime.signal, options.signal])
@@ -106,6 +115,7 @@ export function createUsageContext(options: ObserverUsageOptions) {
           root: options.privateRoot,
           control,
           budget,
+          ...(options.storage ? { openPrivate: options.storage.openPrivate } : {}),
         }),
         retention: async (id) => {
           const full = await origin(id)

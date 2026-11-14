@@ -297,26 +297,69 @@ describe('WorkerLink command settlement', () => {
   ] as const)('clears the command deadline after a %s reply', async (_kind, reply) => {
     vi.useFakeTimers()
     const { link, socket } = setup()
-    const command = link.command('ping', {}, { timeoutMs: 31_000 })
+    let drained = false
+    const command = link.command(
+      'ping',
+      {},
+      {
+        timeoutMs: 31_000,
+        onReply: () => {
+          drained = true
+        },
+      },
+    )
+    expect(drained).toBe(false)
     expect(vi.getTimerCount()).toBe(1)
 
     socket.reply('s1', reply)
     if ('error' in reply) await expect(command).rejects.toEqual(reply.error)
     else await expect(command).resolves.toEqual(reply.result)
+    expect(drained).toBe(true)
     expect(vi.getTimerCount()).toBe(0)
   })
 
   it('clears every pending deadline when the link closes', async () => {
     vi.useFakeTimers()
     const { link } = setup()
-    const first = link.command('ping', {}, { timeoutMs: 31_000 })
+    let drained = false
+    const first = link.command(
+      'ping',
+      {},
+      {
+        timeoutMs: 31_000,
+        onReply: () => {
+          drained = true
+        },
+      },
+    )
     const second = link.command('ping', {}, { timeoutMs: 31_000 })
     expect(vi.getTimerCount()).toBe(2)
 
     link.close('test')
     await expect(first).rejects.toThrow('worker link closed')
     await expect(second).rejects.toThrow('worker link closed')
+    expect(drained).toBe(false)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not grant original-reply proof for a wrong-session or duplicate reply', async () => {
+    const { link, socket } = setup()
+    let drained = false
+    const command = link.commandForSession(
+      'original',
+      'ping',
+      {},
+      {
+        onReply: () => {
+          drained = true
+        },
+      },
+    )
+    socket.emit('data', encodeFrame({ kind: 'reply', requestId: 's1', sessionKey: 'foreign', result: {} }))
+    await expect(command).rejects.toThrow('worker reply session mismatch')
+    socket.emit('data', encodeFrame({ kind: 'reply', requestId: 's1', sessionKey: 'original', result: {} }))
+    await Promise.resolve()
+    expect(drained).toBe(false)
   })
 
   it('immediately notifies an exit observer registered after local close', () => {
@@ -330,13 +373,24 @@ describe('WorkerLink command settlement', () => {
   it('keeps timeout and late-reply settlement single-shot', async () => {
     vi.useFakeTimers()
     const { link, socket } = setup()
-    const command = link.command('ping', {}, { timeoutMs: 10 })
+    let drained = false
+    const command = link.command(
+      'ping',
+      {},
+      {
+        timeoutMs: 10,
+        onReply: () => {
+          drained = true
+        },
+      },
+    )
     const rejection = expect(command).rejects.toThrow('worker command ping timed out')
     await vi.advanceTimersByTimeAsync(10)
     await rejection
     expect(vi.getTimerCount()).toBe(0)
 
     socket.reply('s1', { result: { late: true } })
+    expect(drained).toBe(false)
     expect(vi.getTimerCount()).toBe(0)
   })
 })

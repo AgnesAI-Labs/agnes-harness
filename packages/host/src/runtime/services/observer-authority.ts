@@ -29,6 +29,8 @@ import {
 } from './observer-rules-commands.js'
 export type ObserverPolicy = Readonly<{
   revision: number
+  policyNamespaceId?: string
+  minimumGrantRevisionByChannel?: Readonly<Record<ObserverChannel, number>>
   telemetryDisabled: boolean
   destinations: readonly { channel: ObserverChannel; destinationId: string }[]
 }>
@@ -37,12 +39,16 @@ export type ObserverAuthorityDeps = {
   session(id: string, signal: AbortSignal): Promise<HostSession>
   /** Trusted owner and effective configuration lookup. Unknown policy must reject. */
   authorize(id: string, signal: AbortSignal): Promise<{ actor: Actor; policy: ObserverPolicy }>
+  /** Fixed local rebuild admission; it confers no external policy or grant authority. */
+  authorizeLocalRebuild?(id: string, signal: AbortSignal): Promise<Actor>
   rules(version: string): Readonly<ObserverProjectionRules> | undefined
   continuity: ObserverContinuityPort
   /** Backend-admitted original-byte source, supplied only by trusted executable composition. */
   source?: ObserverReadPort
   localSourceSupported?: boolean
   integrityAt(id: string, seq: number, signal: AbortSignal): Promise<string>
+  /** Strict synchronous executable incarnation/fence check; never a cached actor assertion. */
+  authorityGeneration?(id: string, channel?: ObserverChannel): string
   /** Synchronous sender-owner fence: invalidate admission before revoke can finish. */
   fenceRequests(id: string, channel: ObserverChannel, destinationId: string): void
   /** Internal capability checks, never a schema-only assertion or a network call. Missing means refuse. */
@@ -55,6 +61,13 @@ export type ObserverAuthorityDeps = {
 }
 export type ObserverExecution<T> = Readonly<{ result: Promise<T>; drained: Promise<void> }>
 export interface ObserverAuthority extends ObserverWriterPort {
+  /** Exact original private command execution, including witness cleanup after outward cancellation. */
+  executeCommand(
+    id: string,
+    operation: keyof ObserverWriterPort | 'admitRequest' | 'rebuildLocal' | 'reconcileLocal',
+    input: unknown,
+    signal: AbortSignal,
+  ): ObserverExecution<unknown>
   /** Private delivery lifetime on this exact producer, including its witness reconciliation. */
   executeDelivery(
     id: string,
@@ -66,7 +79,7 @@ export interface ObserverAuthority extends ObserverWriterPort {
   reconcileLocal(id: string, signal: AbortSignal): Promise<void>
   rebuildLocal(
     id: string,
-    input: { expectedPolicyRevision: number },
+    input: { expectedPolicyRevision?: number },
     signal: AbortSignal,
   ): ReturnType<typeof rebuildLocal>
   /** Unpublished new session capability, only available to trusted Host admission. */

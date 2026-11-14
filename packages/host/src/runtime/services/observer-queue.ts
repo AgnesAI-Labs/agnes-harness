@@ -1,7 +1,8 @@
 import type { ObserverAuthority, ObserverExecution } from './observer-authority.js'
+import { observerDenied, observerInput } from './observer-writer.js'
 
 export function queueObserverCommands(
-  port: Omit<ObserverAuthority, 'executeDelivery'>,
+  port: Omit<ObserverAuthority, 'executeDelivery' | 'executeCommand'>,
   flush: (id: string, signal: AbortSignal) => Promise<void>,
 ): ObserverAuthority {
   const tails = new Map<string, Promise<unknown>>()
@@ -52,6 +53,15 @@ export function queueObserverCommands(
     return enqueue(id, signal, () => work(copy))
   }
   return {
+    executeCommand: (id, operation, input, signal) => {
+      const copy = structuredClone(input)
+      return execute(
+        id,
+        signal,
+        () => forward(port, id, operation, copy, signal),
+        !['admitRequest', 'rebuildLocal', 'reconcileLocal'].includes(operation),
+      )
+    },
     executeDelivery: (id, operation, input, signal) => {
       const copy = structuredClone(input)
       return execute(id, signal, () =>
@@ -82,4 +92,33 @@ export function queueObserverCommands(
       submit(id, input, signal, (copy) => port.acknowledge(id, copy, signal)),
     admitRequest: port.admitRequest,
   }
+}
+
+function forward(
+  port: Omit<ObserverAuthority, 'executeDelivery' | 'executeCommand'>,
+  id: string,
+  operation: Parameters<ObserverAuthority['executeCommand']>[1],
+  input: unknown,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (operation === 'admitRequest') {
+    const args = observerInput(input as { grant: import('@agnes/protocol').ObserverGrant; attempt: string }, [
+      'grant',
+      'attempt',
+    ])
+    if (typeof args.attempt !== 'string' || args.attempt.length > 128) observerDenied()
+    return port.admitRequest(id, args.grant, signal, () => ({ attempt: args.attempt }))
+  }
+  if (operation === 'revoke') {
+    const args = observerInput(
+      input as { channel: Parameters<typeof port.revoke>[1]; destinationId: string },
+      ['channel', 'destinationId'],
+    )
+    return port.revoke(id, args.channel, args.destinationId, signal)
+  }
+  if (operation === 'reconcileLocal') {
+    observerInput(input, [])
+    return port.reconcileLocal(id, signal)
+  }
+  return port[operation](id, input as never, signal)
 }

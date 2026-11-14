@@ -28,6 +28,7 @@ export function usagePreparationWitness(input: {
   root: string
   control: Control
   budget: UsageStorageBudget
+  openPrivate?(): Promise<Awaited<ReturnType<typeof openObserverContinuityStore>>>
 }) {
   const { namespace, key } = usagePreparationLocation(input)
   const account = input.budget.account('outside-preparation-checkpoint')
@@ -71,7 +72,10 @@ export function usagePreparationWitness(input: {
       homeIdentity: await identity(home),
       persistenceIdentity: await identity(persistence),
     }
-    const store = await openObserverContinuityStore({ root, drainOnAbort: true }, signal)
+    const store = input.openPrivate
+      ? await input.openPrivate()
+      : await openObserverContinuityStore({ root, drainOnAbort: true }, signal)
+    signal.throwIfAborted()
     const local = await input.control.get<{ continuityId: string; binding: typeof binding }>(
       `preparation/${namespace}`,
     )

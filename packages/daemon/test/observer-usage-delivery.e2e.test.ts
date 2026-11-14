@@ -1,23 +1,13 @@
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, realpath, rename, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause, setImmediate as yieldControl } from 'node:timers/promises'
 import type { ConnectionOptions } from 'node:tls'
-import { fileURLToPath } from 'node:url'
-import type { ResolvedProfile } from '@agnes/host'
 import { validateIngestManifest } from '@agnes/observability/observer'
 import type { ObserverGrant } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
-import { workspaceBinding } from '../../daemon-foundation/test/workspace-authority.js'
-import { DEFAULT_LIMITS } from '../src/supervisor/config.js'
-import { createSupervisorObserver } from '../src/supervisor/observer.js'
-import { RemoteSession } from '../src/supervisor/remote-session.js'
-import { listenUnix } from '../src/supervisor/socket.js'
-import { WorkerPool } from '../src/supervisor/worker-pool.js'
-import { localSocketPath } from './local-socket-path.js'
+import { home, startObserverDeliveryReceiver } from './fixtures/observer-delivery-home.js'
 
 const routing = vi.hoisted(() => ({
   port: 0,
@@ -50,203 +40,10 @@ vi.mock('node:tls', async (original) => {
     },
   }
 })
-type Received = { kind: 'request'; header: string; body: string; authorizationLength: number; lost?: boolean }
-async function receiver(directory: string, mode = 'ack') {
-  const child = spawn(
-    process.execPath,
-    [
-      '--import',
-      'tsx',
-      fileURLToPath(
-        new URL('../../observability/test/fixtures/observer-delivery-receiver.ts', import.meta.url),
-      ),
-      directory,
-      mode,
-    ],
-    { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] },
-  )
-  let stderr = ''
-  child.stderr?.on('data', (data) => {
-    stderr += String(data)
-  })
-  const requests: Received[] = []
-  const waiters: (() => void)[] = []
-  child.on('message', (value) => {
-    if ((value as Received).kind === 'request') {
-      requests.push(value as Received)
-      for (const wake of waiters.splice(0)) wake()
-    }
-  })
-  const stop = async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return
-    const exited = once(child, 'exit')
-    child.kill('SIGKILL')
-    await exited
-  }
-  const ready = await Promise.race([
-    once(child, 'message').then(([value]) => value as { port: number; runtime: string }),
-    once(child, 'exit').then(() => {
-      throw Error(`receiver exited: ${stderr}`)
-    }),
-  ])
-  routing.port = ready.port
-  expect(ready.runtime).toBe(process.version)
-  return {
-    requests,
-    stop,
-    async next() {
-      if (!requests.length) await new Promise<void>((resolve) => waiters.push(resolve))
-      return requests[0]!
-    },
-  }
-}
-async function home(root: string, current: () => ObserverGrant | undefined, permitted: () => boolean) {
-  const ownerHome = join(root, 'home'),
-    dataDir = join(ownerHome, 'data'),
-    file = join(root, 'profile.json'),
-    profile = {
-      name: 'test',
-      dataDir,
-      cacheDir: join(ownerHome, 'cache'),
-      packages: [],
-      adapters: { secrets: { kind: 'env' } },
-      hash: `sha256-${'0'.repeat(64)}`,
-    } as unknown as ResolvedProfile
-  await writeFile(file, JSON.stringify(profile))
-  let runtime: ReturnType<typeof createSupervisorObserver> | undefined, remote: RemoteSession | undefined
-  let stderr = ''
-  const pool = new WorkerPool({
-    config: {
-      home: ownerHome,
-      profileName: 'test',
-      dataDir,
-      socketPath: localSocketPath(join(root, 'c.sock')),
-      workersSocketPath: localSocketPath(join(root, 'w.sock')),
-      limits: { ...DEFAULT_LIMITS, workerStartupMs: 30_000 },
-    },
-    profile,
-    profileFile: file,
-    execPath: process.execPath,
-    execArgv: ['--import', 'tsx'],
-    workerEntry: fileURLToPath(new URL('./fixtures/observer-delivery-worker.ts', import.meta.url)),
-    clock: Date.now,
-    spawn: ((...args: Parameters<typeof spawn>) => {
-      const child = spawn(args[0], Array.isArray(args[1]) ? args[1] : [], {
-        ...args[2],
-        stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'ipc'],
-      })
-      child.stderr?.on('data', (data) => {
-        stderr += String(data)
-      })
-      return child
-    }) as typeof spawn,
-    onEvent: (_id, event) => remote?.observe(event),
-    onRequest: async () => undefined,
-    onObserverRequest: (id, frame, signal, origin) => runtime!.request(id, frame.params, signal, origin),
-    notices: { emit() {} },
-  })
-  const listener = await listenUnix(localSocketPath(join(root, 'w.sock')), (socket) => pool.adopt(socket))
-  const state = {
-    lock: { owner: { generation: 'fixture-daemon' } },
-    ownerHome,
-    sessionOwnership: { resolve: () => ({ active: true }) },
-    workspaceCatalog: { restoreBinding: async () => ({ canonicalRoot: root }) },
-    o: {
-      config: { dataDir },
-      profile,
-      profileDir: ownerHome,
-      observerContinuityRoot: join(root, 'witness'),
-      observerRequestAuthority: {
-        current,
-        credential: async () => ({ kind: 'local' }),
-        policy: async () => ({
-          revision: 0,
-          telemetryDisabled: false,
-          destinations: [{ channel: 'usage', destinationId: 'fixture' }],
-        }),
-      },
-      observerUsageReceiver: {
-        destination: {
-          id: 'fixture',
-          origin: 'https://receiver.example',
-          channels: ['usage'],
-          secretRef: 'synthetic',
-        },
-        contractVersion: 'agh-observer-ingest/1',
-        generation: 'synthetic-fixture-v1',
-        verify: async () => permitted(),
-        current: permitted,
-        resolveSecret: async () => 's'.repeat(8192),
-      },
-    },
-  }
-  runtime = createSupervisorObserver(state as never, pool, async () => remote!)
-  try {
-    const binding = await workspaceBinding('s', root),
-      channel = await pool.acquire('s', { cwd: root, binding, resume: true })
-    await channel.hello
-    remote = new RemoteSession('s', 'fixture', pool.businessWorker()!.generation, channel, root)
-    const signal = new AbortController().signal
-    const command = (operation: Parameters<RemoteSession['observerCommand']>[0], input: unknown) =>
-      runtime!.withSourceBudget('s', signal, (abort) =>
-        remote!.observerCommand(operation, input, { kind: 'local' }, abort),
-      )
-
-    return {
-      runtime,
-      pool,
-      remote,
-      command,
-      async turns(count: number, first = 1) {
-        const actor = { id: 'owner', org: 'test', role: 'owner', deptPath: [], attrs: {} }
-        const tx = Array.from({ length: count }, (_, index) => first + index).flatMap((turn) => [
-          {
-            type: 'turn/start',
-            data: { turn, trigger: 'prompt' },
-            actor,
-            origin: 'system',
-            trust: 'trusted',
-            lane: 'main',
-          },
-          {
-            type: 'cost/ledger',
-            data: {
-              purpose: 'inference',
-              effectId: `synthetic-${turn}`,
-              model: 'synthetic',
-              creditSource: 'gateway',
-              tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
-              billing: { usdMicros: 1, source: 'gateway', subscription: false },
-            },
-            actor,
-            origin: 'system',
-            trust: 'trusted',
-            lane: 'main',
-          },
-          {
-            type: 'turn/end',
-            data: { reason: 'completed', lastAssistantSeq: null },
-            actor,
-            origin: 'system',
-            trust: 'trusted',
-            lane: 'main',
-          },
-        ])
-        await channel.command('append', { tx })
-      },
-      async close() {
-        await runtime!.dispose()
-        await pool.closeAll(2000)
-        await pool.waitForExitRecovery()
-        await listener.close()
-      },
-    }
-  } catch (error) {
-    await runtime.dispose()
-    await pool.closeAll(2000)
-    await listener.close()
-    throw Error(`${String(error)}\n${stderr}`)
-  }
+const receiver = async (directory: string, mode = 'ack') => {
+  const server = await startObserverDeliveryReceiver(directory, mode)
+  routing.port = server.port
+  return server
 }
 it('recovers original canonical selection over real TLS after response loss and receiver/Worker restart, with 64 records and an 8 KiB Bearer', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-real-delivery-')))
@@ -468,3 +265,874 @@ it('keeps delivery close pending on the original real Host writer drain while th
     await rm(root, { recursive: true, force: true })
   }
 }, 30_000)
+
+it('composes default policy, actual source maximum, channel floors and priority fence ACK with the real issuer and receiver', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-default-delivery-')))
+  routing.ca = readFileSync(
+    new URL('../../../tools/test-fixtures/tls/telemetry-receiver-cert.pem', import.meta.url),
+    'utf8',
+  )
+  let server: Awaited<ReturnType<typeof receiver>> | undefined,
+    app: Awaited<ReturnType<typeof home>> | undefined
+  let stage = 'opening'
+  let releaseBudget!: () => void, releaseTransport!: () => void
+  try {
+    server = await receiver(join(root, 'receiver'))
+    app = await home(
+      root,
+      () => undefined,
+      () => true,
+      true,
+    )
+    const signal = new AbortController().signal,
+      context = { conn: { credential: { kind: 'local' }, principalId: 'local-owner' } }
+    let readOnly = false
+    const ports = app.runtime.policy.admin(async () => ({ readOnly }))
+    let snapshot = await ports.observer.get({ sessionId: 's' }, context)
+    expect(snapshot).toMatchObject({ state: 'unknown', canNewNamespace: true, canFirstSetup: false })
+    if (snapshot.state !== 'unknown' || !snapshot.precondition)
+      throw Error('missing explicit replacement challenge')
+    stage = 'namespace enrollment'
+    snapshot = await ports.observer.enrollPolicy(
+      { mode: 'newNamespace', precondition: snapshot.precondition, abandonPreviousObserverPermissions: true },
+      context,
+    )
+    if (snapshot.state !== 'ready') throw Error('default setup not ready')
+    expect(snapshot.revision).toBe(1)
+    expect(Object.values(snapshot.channels).every((channel) => channel.enabled === false)).toBe(true)
+    stage = 'usage configuration'
+    snapshot = await ports.observer.configure(
+      {
+        expectedPolicyNamespaceId: snapshot.policyNamespaceId,
+        expectedPolicyRevision: snapshot.revision,
+        channel: 'usage',
+        enabled: true,
+        destinationId: 'fixture',
+      },
+      context,
+    )
+    if (snapshot.state !== 'ready') throw Error('default configure not ready')
+    stage = 'usage activation'
+    const activationWorker = app.pool.businessWorker()!,
+      originalCommand = activationWorker.link.command.bind(activationWorker.link)
+    let hostIncarnation: string | undefined
+    activationWorker.link.command = (method, params, options) =>
+      originalCommand(method, params, options).then((reply) => {
+        if (method === 'observer.policy')
+          hostIncarnation = (reply as { hostIncarnation: string }).hostIncarnation
+        return reply
+      })
+    await writeFile(join(root, 'hold-owner-authorization'), 'synthetic')
+    const activating = ports.observer.activate(
+      {
+        expectedPolicyNamespaceId: snapshot.policyNamespaceId,
+        expectedPolicyRevision: snapshot.revision,
+        sessionId: 's',
+        channel: 'usage',
+        destinationId: 'fixture',
+      },
+      context,
+    )
+    const deadline = Date.now() + 10_000
+    while (!existsSync(join(root, 'owner-authorization-entered'))) {
+      if (Date.now() > deadline) throw Error('owner authorization did not enter')
+      await pause(10)
+    }
+    const originalContext = JSON.parse(readFileSync(join(root, 'owner-authorization-entered'), 'utf8')) as {
+      operation: string
+      runId: string
+      inputDigest: string
+    }
+    const commandContext = { ...originalContext, hostIncarnation }
+    for (const foreign of [
+      { id: 's', command: { ...commandContext, runId: 'observer:foreign' } },
+      { id: 's', command: { ...commandContext, operation: 'enrollContinuation' } },
+      { id: 's', command: { ...commandContext, inputDigest: 'f'.repeat(64) } },
+      { id: 'foreign', command: commandContext },
+      { id: 's', command: { ...commandContext, hostIncarnation: 'f'.repeat(64) } },
+    ])
+      await expect(
+        app.runtime.request(
+          foreign.id,
+          {
+            operation: 'authorize',
+            input: { credential: context.conn.credential, command: foreign.command },
+          },
+          signal,
+          activationWorker,
+        ),
+      ).rejects.toThrow()
+    await rm(join(root, 'hold-owner-authorization'))
+    snapshot = await activating
+    activationWorker.link.command = originalCommand
+    await expect(
+      app.runtime.request(
+        's',
+        { operation: 'authorize', input: { credential: context.conn.credential, command: commandContext } },
+        signal,
+        activationWorker,
+      ),
+    ).rejects.toThrow('observerSourceReentryDenied')
+    await expect(
+      app.runtime.request(
+        's',
+        { operation: 'authorize', input: { credential: context.conn.credential, command: commandContext } },
+        signal,
+        { ...activationWorker, generation: activationWorker.generation + 1 },
+      ),
+    ).rejects.toThrow('observerOwnerChanged')
+    expect(snapshot).toMatchObject({
+      state: 'ready',
+      channels: { usage: { state: 'active', canRevoke: true } },
+    })
+    const grant = app.runtime.policy.authority.current('s', 'usage')!
+    expect(grant.policyRevision).toBe(2)
+    const retained = JSON.stringify(grant)
+    stage = 'legacy draft'
+    await ports.observability({ settings: { enabled: false, endpoint: 'https://otlp.example' } }, context)
+    expect(JSON.stringify(app.runtime.policy.authority.current('s', 'usage'))).toBe(retained)
+    snapshot = await ports.observer.get({ sessionId: 's' }, context)
+    expect(snapshot).toMatchObject({ state: 'ready', revision: 3, channels: { usage: { state: 'active' } } })
+    stage = 'source projection'
+    await app.turns(1)
+    await app.runtime.reconcile()
+    await app.runtime.delivery.drain('s')
+    expect(server.requests).toHaveLength(1)
+    expect(await app.remote.scan({ type: 'x/observer/receipt', limit: 64 })).toHaveLength(1)
+    let transportEntered!: () => void
+    const entered = new Promise<void>((resolve) => {
+      transportEntered = resolve
+    })
+    stage = 'request admission'
+    const transport = app.runtime.gate.admit('s', grant, signal, async (_signal, beforeSend) => {
+      transportEntered()
+      await new Promise<void>((resolve) => {
+        releaseTransport = resolve
+      })
+      return beforeSend()
+    })
+    await entered
+    let budgetEntered!: () => void
+    const occupying = new Promise<void>((resolve) => {
+      budgetEntered = resolve
+    })
+    const held = app.runtime.withSourceBudget('s', signal, async () => {
+      budgetEntered()
+      await new Promise<void>((resolve) => {
+        releaseBudget = resolve
+      })
+    })
+    await occupying
+    const worker = app.pool.businessWorker()!,
+      original = worker.link.command.bind(worker.link)
+    let acknowledged!: (reply: unknown) => void
+    const ack = new Promise<unknown>((resolve) => {
+      acknowledged = resolve
+    })
+    worker.link.command = (method, params, options) =>
+      original(method, params, options).then((reply) => {
+        if (method === 'observer.policy') acknowledged(reply)
+        return reply
+      })
+    if (snapshot.state !== 'ready') throw Error('missing current CAS')
+    let completed = false
+    stage = 'revocation'
+    const revoking = ports.observer
+      .revoke(
+        {
+          expectedPolicyNamespaceId: snapshot.policyNamespaceId,
+          expectedPolicyRevision: snapshot.revision,
+          sessionId: 's',
+          channel: 'usage',
+          destinationId: 'fixture',
+        },
+        context,
+      )
+      .then((value) => {
+        completed = true
+        return value
+      })
+    expect(await ack).toMatchObject({
+      workerGeneration: worker.generation,
+      ownerGeneration: app.ownerGeneration,
+      hostIncarnation: expect.any(String),
+    })
+    expect(completed).toBe(false)
+    expect(app.runtime.policy.authority.current('s', 'usage')).toBeUndefined()
+    releaseTransport()
+    expect(await transport).toBe(false)
+    releaseBudget()
+    await held
+    snapshot = await revoking
+    worker.link.command = original
+    expect(snapshot).toMatchObject({ state: 'ready', channels: { usage: { canRevoke: false } } })
+    if (snapshot.state !== 'ready') throw Error('missing ready policy')
+    stage = 'explicit continuation'
+    snapshot = await ports.observer.enrollContinuation(
+      {
+        expectedPolicyNamespaceId: snapshot.policyNamespaceId,
+        expectedPolicyRevision: snapshot.revision,
+        sessionId: 's',
+        reason: 'restore',
+      },
+      context,
+    )
+    expect(snapshot).toMatchObject({
+      state: 'ready',
+      channels: { usage: { state: 'local', canActivate: true, canRevoke: false } },
+    })
+    if (snapshot.state !== 'ready') throw Error('continuation not ready')
+    const oldNamespace = snapshot.policyNamespaceId
+    stage = 'namespace replacement'
+    const fresh = await ports.observer.get({}, context)
+    if (fresh.state !== 'ready') throw Error('missing new challenge')
+    stage = 'namespace enrollment'
+    snapshot = await ports.observer.enrollPolicy(
+      { mode: 'newNamespace', precondition: fresh.precondition, abandonPreviousObserverPermissions: true },
+      context,
+    )
+    expect(snapshot).toMatchObject({ state: 'ready', revision: 4 })
+    if (snapshot.state !== 'ready') throw Error('replacement not ready')
+    expect(snapshot.policyNamespaceId).not.toBe(oldNamespace)
+    expect(app.runtime.policy.authority.current('s', 'usage')).toBeUndefined()
+    readOnly = true
+    await expect(
+      ports.observer.configure(
+        {
+          expectedPolicyNamespaceId: snapshot.policyNamespaceId,
+          expectedPolicyRevision: snapshot.revision,
+          channel: 'usage',
+          enabled: false,
+        },
+        context,
+      ),
+    ).rejects.toThrow('E_ADMIN_READ_ONLY')
+    expect((await ports.observer.get({ sessionId: 's' }, context)).readOnly).toBe(true)
+    readOnly = false
+    stage = 'continuation original owner race'
+    const originalWorker = app.pool.businessWorker()!,
+      originalSessionCommand = originalWorker.link.commandForSession.bind(originalWorker.link)
+    originalWorker.link.commandForSession = (id, method, params, options) =>
+      originalSessionCommand(id, method, params, options).then(async (result) => {
+        if (method === 'observer.command' && params.operation === 'enrollContinuation') {
+          app!.pool.retireWorker('synthetic-continuation-owner-replacement')
+          await app!.pool.acquireSharedWorker()
+        }
+        return result
+      })
+    await expect(
+      ports.observer.enrollContinuation(
+        {
+          expectedPolicyNamespaceId: snapshot.policyNamespaceId,
+          expectedPolicyRevision: snapshot.revision,
+          sessionId: 's',
+          reason: 'restore',
+        },
+        context,
+      ),
+    ).rejects.toThrow('observerOwnerChanged')
+    expect((await ports.observer.get({ sessionId: 's' }, context)).state).toBe('unknown')
+    expect(app.runtime.policy.authority.current('s', 'usage')).toBeUndefined()
+  } catch (error) {
+    throw Error(`Default owner failure during ${stage}`, { cause: error })
+  } finally {
+    releaseTransport?.()
+    releaseBudget?.()
+    await rm(join(root, 'hold-owner-authorization'), { force: true })
+    await app?.close()
+    await server?.stop()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 90_000)
+
+it('rebuilds the local view through the default owner without an external policy or outside witness', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-local-policy-')))
+  let app: Awaited<ReturnType<typeof home>> | undefined
+  try {
+    app = await home(
+      root,
+      () => undefined,
+      () => false,
+      true,
+    )
+    const signal = new AbortController().signal,
+      context = { conn: { credential: { kind: 'local' }, principalId: 'local-owner' } }
+    let readOnly = false,
+      authenticated = true
+    const ports = app.runtime.policy.admin(async () => {
+      if (!authenticated) throw Error('observerAuthorityDenied')
+      return { readOnly }
+    })
+    await writeFile(join(root, 'source-witness-unavailable'), 'synthetic')
+    await app.turns(1)
+    await app.runtime.reconcile()
+    const before = await app.remote.scan({ order: 'asc', limit: 64 })
+    expect((await ports.observer.get({ sessionId: 's' }, context)).state).toBe('unknown')
+    await expect(
+      app.runtime.rebuildUsage(
+        { sessionId: 's', expectedRevision: 0 },
+        () => ports.rebuildLocal('s', context),
+        signal,
+      ),
+    ).resolves.toMatchObject({ state: 'active', revision: 1 })
+    const after = await app.remote.scan({ order: 'asc', limit: 64 })
+    const controls = after.filter(
+      (row) => row.seq > (before.at(-1)?.seq ?? 0) && row.type.startsWith('x/observer/'),
+    )
+    expect(controls.length).toBeGreaterThan(0)
+    expect(
+      controls.every((row) =>
+        ['x/observer/rules', 'x/observer/identity', 'x/observer/rebuild-binding'].includes(row.type),
+      ),
+    ).toBe(true)
+    expect(
+      after.filter((row) => row.type === 'x/observer/grant' || row.type === 'x/observer/revoke'),
+    ).toEqual([])
+    expect((await app.runtime.usage.page({ sessionId: 's' })).records.length).toBeGreaterThan(0)
+    const { readdir } = await import('node:fs/promises')
+    const outside = await readdir(join(root, 'witness'))
+    for (const file of outside.filter((name) => name.endsWith('.json'))) {
+      const value = JSON.parse(readFileSync(join(root, 'witness', file), 'utf8')) as {
+        sessionId?: string
+        head?: unknown
+      }
+      expect(value.sessionId).toBeUndefined()
+      expect(value.head).toBeUndefined()
+    }
+    readOnly = true
+    await expect(
+      app.runtime.rebuildUsage(
+        { sessionId: 's', expectedRevision: 1 },
+        () => ports.rebuildLocal('s', context),
+        signal,
+      ),
+    ).rejects.toThrow('E_ADMIN_READ_ONLY')
+    readOnly = false
+    authenticated = false
+    await expect(
+      app.runtime.rebuildUsage(
+        { sessionId: 's', expectedRevision: 1 },
+        () => ports.rebuildLocal('s', context),
+        signal,
+      ),
+    ).rejects.toThrow('observerAuthorityDenied')
+    expect(await app.remote.scan({ order: 'asc', limit: 64 })).toEqual(after)
+    expect(await readdir(join(root, 'witness'))).toEqual(outside)
+  } finally {
+    await app?.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 30_000)
+
+it.each(['ordinary', 'override1', 'overrideTrue', 'routeOrigin', 'authGeneration'] as const)(
+  'restores only continuously authorized default-owner retries after %s restart',
+  async (mode) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-default-restart-')))
+    routing.ca = readFileSync(
+      new URL('../../../tools/test-fixtures/tls/telemetry-receiver-cert.pem', import.meta.url),
+      'utf8',
+    )
+    let app: Awaited<ReturnType<typeof home>> | undefined,
+      server: Awaited<ReturnType<typeof receiver>> | undefined
+    const context = { conn: { credential: { kind: 'local' }, principalId: 'local-owner' } }
+    try {
+      server = await receiver(join(root, 'receiver'), 'drop')
+      app = await home(
+        root,
+        () => undefined,
+        () => true,
+        true,
+      )
+      const ports = app.runtime.policy.admin(async () => ({ readOnly: false }))
+      const initial = await ports.observer.get({}, context)
+      if (initial.state !== 'unknown' || !initial.precondition) throw Error('missing setup')
+      let policy = await ports.observer.enrollPolicy(
+        {
+          mode: 'newNamespace',
+          precondition: initial.precondition,
+          abandonPreviousObserverPermissions: true,
+        },
+        context,
+      )
+      if (policy.state !== 'ready') throw Error('missing policy')
+      policy = await ports.observer.configure(
+        {
+          expectedPolicyNamespaceId: policy.policyNamespaceId,
+          expectedPolicyRevision: policy.revision,
+          channel: 'usage',
+          enabled: true,
+          destinationId: 'fixture',
+        },
+        context,
+      )
+      if (policy.state !== 'ready') throw Error('missing route')
+      await ports.observer.activate(
+        {
+          expectedPolicyNamespaceId: policy.policyNamespaceId,
+          expectedPolicyRevision: policy.revision,
+          sessionId: 's',
+          channel: 'usage',
+          destinationId: 'fixture',
+        },
+        context,
+      )
+      const grant = app.runtime.policy.authority.current('s', 'usage')!
+      const originalOwner = app.ownerGeneration
+      await app.turns(1)
+      await app.runtime.reconcile()
+      const sending = app.runtime.delivery.drain('s')
+      const first = await Promise.race([
+        server.next(),
+        sending.then(() => {
+          throw Error('original delivery did not start')
+        }),
+      ])
+      app.runtime.delivery.fence('s')
+      await sending
+      expect(first.lost).toBe(true)
+      const [prepared] = await app.remote.scan({ type: 'x/observer/prepared', limit: 64 })
+      expect(await app.remote.scan({ type: 'x/observer/receipt', limit: 64 })).toEqual([])
+      await app.close()
+      app = undefined
+      await server.stop()
+      server = await receiver(join(root, 'receiver'))
+      const previousOverride = process.env.AGH_TELEMETRY_DISABLED
+      if (mode === 'override1' || mode === 'overrideTrue')
+        process.env.AGH_TELEMETRY_DISABLED = mode === 'override1' ? '1' : 'true'
+      const changedRoute =
+        mode === 'routeOrigin'
+          ? { origin: 'https://changed.example' }
+          : mode === 'authGeneration'
+            ? { generation: 'synthetic-fixture-v2' }
+            : {}
+      try {
+        app = await home(
+          root,
+          () => undefined,
+          () => true,
+          true,
+          changedRoute,
+        )
+      } finally {
+        if (previousOverride === undefined) delete process.env.AGH_TELEMETRY_DISABLED
+        else process.env.AGH_TELEMETRY_DISABLED = previousOverride
+      }
+      expect(app.ownerGeneration).not.toBe(originalOwner)
+      await app.runtime.reconcile()
+      if (mode !== 'ordinary') {
+        expect(app.runtime.policy.authority.current('s', 'usage')).toBeUndefined()
+        await app.runtime.delivery.drain('s')
+        expect(server.requests).toEqual([])
+        const reopened = app.runtime.policy.admin(async () => ({ readOnly: false }))
+        const denied = await reopened.observer.get({}, context)
+        expect(denied).toMatchObject({ state: 'ready', channels: { usage: { enabled: true } } })
+        if (denied.state !== 'ready') throw Error('missing denied policy')
+        if (mode.startsWith('override')) {
+          expect(denied.revision).toBeGreaterThan(policy.revision)
+          const persisted = JSON.parse(
+            readFileSync(join(root, 'home/observability/policy/observer-policy.json'), 'utf8'),
+          )
+          expect(persisted.minimumGrantRevisionByChannel).toEqual({
+            otlp: 1,
+            usage: denied.revision,
+            trajectory: denied.revision,
+          })
+          expect(persisted.channels.usage.enabled).toBe(true)
+          expect(persisted.channels.otlp).toEqual({ enabled: false, routeGeneration: 1 })
+          expect((await app.runtime.usage.page({ sessionId: 's' })).records.length).toBeGreaterThan(0)
+          await app.close()
+          app = await home(
+            root,
+            () => undefined,
+            () => true,
+            true,
+          )
+          await app.runtime.reconcile()
+          expect(app.runtime.policy.authority.current('s', 'usage')).toBeUndefined()
+          await app.runtime.delivery.drain('s')
+          expect(server.requests).toEqual([])
+        } else {
+          const configured = await reopened.observer.configure(
+            {
+              expectedPolicyNamespaceId: denied.policyNamespaceId,
+              expectedPolicyRevision: denied.revision,
+              channel: 'usage',
+              enabled: true,
+              destinationId: 'fixture',
+            },
+            context,
+          )
+          if (configured.state !== 'ready') throw Error('missing configured policy')
+          expect(configured.revision).toBeGreaterThan(denied.revision)
+        }
+        expect(await app.remote.scan({ type: 'x/observer/grant', limit: 64 })).toHaveLength(1)
+        expect(await app.remote.scan({ type: 'x/observer/receipt', limit: 64 })).toEqual([])
+        return
+      }
+      expect(app.runtime.policy.authority.current('s', 'usage')).toEqual(grant)
+      await app.runtime.delivery.drain('s')
+      expect(server.requests[0]).toMatchObject({ header: first.header, body: first.body })
+      expect(await app.remote.scan({ type: 'x/observer/grant', limit: 64 })).toHaveLength(1)
+      expect(await app.remote.scan({ type: 'x/observer/prepared', limit: 64 })).toEqual([prepared])
+      expect(await app.remote.scan({ type: 'x/observer/receipt', limit: 64 })).toHaveLength(1)
+    } finally {
+      await app?.close()
+      await server?.stop()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  60_000,
+)
+
+it.each(['reply', 'capturedExit'] as const)(
+  'retains the exact default-owner source command until original %s proof after outward reply loss',
+  async (proof) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-owner-drain-')))
+    let app: Awaited<ReturnType<typeof home>> | undefined
+    let activating: Promise<unknown> | undefined, waiting: Promise<unknown> | undefined
+    try {
+      app = await home(
+        root,
+        () => undefined,
+        () => true,
+        true,
+      )
+      const context = { conn: { credential: { kind: 'local' }, principalId: 'local-owner' } }
+      const ports = app.runtime.policy.admin(async () => ({ readOnly: false }))
+      const initial = await ports.observer.get({}, context)
+      if (initial.state !== 'unknown' || !initial.precondition) throw Error('missing setup')
+      let selected = await ports.observer.enrollPolicy(
+        {
+          mode: 'newNamespace',
+          precondition: initial.precondition,
+          abandonPreviousObserverPermissions: true,
+        },
+        context,
+      )
+      if (selected.state !== 'ready') throw Error('missing policy')
+      selected = await ports.observer.configure(
+        {
+          expectedPolicyNamespaceId: selected.policyNamespaceId,
+          expectedPolicyRevision: selected.revision,
+          channel: 'usage',
+          destinationId: 'fixture',
+          enabled: true,
+        },
+        context,
+      )
+      if (selected.state !== 'ready') throw Error('missing selection')
+      const owner = app.pool.businessWorker()!,
+        original = owner.link.commandForSession.bind(owner.link)
+      let actualResult: Promise<unknown> | undefined
+      owner.link.commandForSession = (id, method, input, options) => {
+        if (method !== 'observer.command' || input.operation !== 'activate')
+          return original(id, method, input, options)
+        actualResult = original(
+          id,
+          method,
+          input,
+          proof === 'capturedExit'
+            ? Object.fromEntries(Object.entries(options ?? {}).filter(([key]) => key !== 'onReply'))
+            : options,
+        )
+        void actualResult.catch(() => undefined)
+        return Promise.reject(Error('syntheticOutwardLostReply'))
+      }
+      await writeFile(join(root, 'hold-owner-authorization'), 'synthetic')
+      let finished = false,
+        admitted = false
+      activating = ports.observer.activate(
+        {
+          expectedPolicyNamespaceId: selected.policyNamespaceId,
+          expectedPolicyRevision: selected.revision,
+          sessionId: 's',
+          channel: 'usage',
+          destinationId: 'fixture',
+        },
+        context,
+      )
+      void activating
+        .finally(() => {
+          finished = true
+        })
+        .catch(() => undefined)
+      const deadline = Date.now() + 10_000
+      while (!existsSync(join(root, 'owner-authorization-entered'))) {
+        if (Date.now() > deadline) throw Error('original authorization not entered')
+        await pause(10)
+      }
+      waiting = app.runtime.withSourceBudget('s', new AbortController().signal, async () => {
+        admitted = true
+      })
+      await owner.link.command('ping', {})
+      expect(finished).toBe(false)
+      expect(admitted).toBe(false)
+      expect(app.runtime.policy.authority.current('s', 'usage')).toBeUndefined()
+      await rm(join(root, 'hold-owner-authorization'))
+      await actualResult?.catch(() => undefined)
+      if (proof === 'capturedExit') {
+        await owner.link.command('ping', {})
+        expect(finished).toBe(false)
+        expect(admitted).toBe(false)
+        app.pool.retireWorker('synthetic-owned-generation-exit')
+      }
+      await expect(activating).rejects.toThrow('syntheticOutwardLostReply')
+      await waiting
+      expect(admitted).toBe(true)
+      if (proof === 'reply') {
+        expect(app.pool.businessWorker()?.generation).toBe(owner.generation)
+        expect(owner.link.alive).toBe(true)
+      }
+    } finally {
+      await rm(join(root, 'hold-owner-authorization'), { force: true })
+      if (proof === 'capturedExit') app?.pool.retireWorker('synthetic-test-cleanup')
+      await Promise.allSettled([activating, waiting].filter(Boolean))
+      await app?.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
+
+it('keeps original matched-reply drain proof when caller cancellation arrives after the authenticated reply', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-reply-abort-')))
+  let app: Awaited<ReturnType<typeof home>> | undefined
+  try {
+    app = await home(
+      root,
+      () => undefined,
+      () => false,
+    )
+    const owner = app.pool.businessWorker()!,
+      original = owner.link.commandForSession.bind(owner.link)
+    const caller = new AbortController()
+    owner.link.commandForSession = (id, method, input, options) =>
+      original(id, method, input, options).then((reply) => {
+        if (method === 'observer.command' && input.operation === 'installRules')
+          caller.abort(Error('syntheticAfterKnownReply'))
+        return reply
+      })
+    let drained: Promise<void> | undefined
+    const operation = app.runtime.withSourceBudget('s', caller.signal, (abort) =>
+      app!.remote.observerCommand(
+        'installRules',
+        { rulesVersion: 'v1' },
+        { kind: 'local' },
+        abort,
+        (_runId, execution) => {
+          drained = execution.drained
+        },
+      ),
+    )
+    await expect(operation).rejects.toThrow('syntheticAfterKnownReply')
+    await expect(drained).resolves.toBeUndefined()
+    expect(owner.link.alive).toBe(true)
+    await owner.link.command('ping', {})
+    expect(await app.remote.scan({ type: 'x/observer/rules', limit: 64 })).toHaveLength(1)
+  } finally {
+    await app?.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 30_000)
+
+it.each(['inventory', 'retainedWriter'] as const)(
+  'refuses the actual selected source replaced during %s admission',
+  async (phase) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-source-replaced-')))
+    let app: Awaited<ReturnType<typeof home>> | undefined
+    try {
+      app = await home(
+        root,
+        () => undefined,
+        () => true,
+        true,
+      )
+      const context = { conn: { credential: { kind: 'local' }, principalId: 'local-owner' } }
+      const ports = app.runtime.policy.admin(async () => ({ readOnly: false }))
+      await app.turns(1)
+      const initial = await ports.observer.get({}, context)
+      if (initial.state !== 'unknown' || !initial.precondition) throw Error('missing setup')
+      const path = join(root, 'home/data/sessions.db')
+      const replace = async () => {
+        await rename(path, `${path}.retained`)
+        await copyFile(`${path}.retained`, path)
+      }
+      if (phase === 'inventory') {
+        const original = app.runtime.source.snapshot!.bind(app.runtime.source)
+        let replaced = false
+        app.runtime.source.snapshot = async (...args) => {
+          const lease = await original(...args)
+          return {
+            ...lease,
+            scan: async (...query) => {
+              const result = await lease.scan(...query)
+              if (!replaced) {
+                replaced = true
+                await replace()
+              }
+              return result
+            },
+          }
+        }
+        await expect(
+          ports.observer.enrollPolicy(
+            {
+              mode: 'newNamespace',
+              precondition: initial.precondition,
+              abandonPreviousObserverPermissions: true,
+            },
+            context,
+          ),
+        ).rejects.toThrow()
+        expect(replaced).toBe(true)
+        expect((await ports.observer.get({}, context)).state).toBe('unknown')
+      } else {
+        let selected = await ports.observer.enrollPolicy(
+          {
+            mode: 'newNamespace',
+            precondition: initial.precondition,
+            abandonPreviousObserverPermissions: true,
+          },
+          context,
+        )
+        if (selected.state !== 'ready') throw Error('missing policy')
+        selected = await ports.observer.configure(
+          {
+            expectedPolicyNamespaceId: selected.policyNamespaceId,
+            expectedPolicyRevision: selected.revision,
+            channel: 'usage',
+            enabled: true,
+            destinationId: 'fixture',
+          },
+          context,
+        )
+        if (selected.state !== 'ready') throw Error('missing selection')
+        await ports.observer.activate(
+          {
+            expectedPolicyNamespaceId: selected.policyNamespaceId,
+            expectedPolicyRevision: selected.revision,
+            sessionId: 's',
+            channel: 'usage',
+            destinationId: 'fixture',
+          },
+          context,
+        )
+        expect(app.runtime.policy.authority.current('s', 'usage')).toBeDefined()
+        await replace()
+        expect(app.runtime.policy.authority.current('s', 'usage')).toBeUndefined()
+        await expect(
+          ports.observer.activate(
+            {
+              expectedPolicyNamespaceId: selected.policyNamespaceId,
+              expectedPolicyRevision: selected.revision,
+              sessionId: 's',
+              channel: 'usage',
+              destinationId: 'fixture',
+            },
+            context,
+          ),
+        ).rejects.toThrow()
+        expect((await ports.observer.get({}, context)).state).toBe('unknown')
+      }
+      expect(app.runtime.policy.authority.current('s', 'usage')).toBeUndefined()
+      // The retained writer remains a live original process; its existence does not admit the new path.
+      await app.pool.businessWorker()!.link.command('ping', {})
+    } finally {
+      await app?.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
+
+it.each(['readOnly', 'unknown', 'quota'] as const)(
+  'keeps a failed startup override denied without claiming a durable transition (%s)',
+  async (failure) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-override-denied-')))
+    let app: Awaited<ReturnType<typeof home>> | undefined
+    const prior = process.env.AGH_TELEMETRY_DISABLED
+    try {
+      app = await home(
+        root,
+        () => undefined,
+        () => true,
+        true,
+      )
+      const context = { conn: { credential: { kind: 'local' }, principalId: 'local-owner' } }
+      const ports = app.runtime.policy.admin(async () => ({ readOnly: false }))
+      const initial = await ports.observer.get({}, context)
+      if (initial.state !== 'unknown' || !initial.precondition) throw Error('missing setup')
+      let selected = await ports.observer.enrollPolicy(
+        {
+          mode: 'newNamespace',
+          precondition: initial.precondition,
+          abandonPreviousObserverPermissions: true,
+        },
+        context,
+      )
+      if (selected.state !== 'ready') throw Error('missing policy')
+      selected = await ports.observer.configure(
+        {
+          expectedPolicyNamespaceId: selected.policyNamespaceId,
+          expectedPolicyRevision: selected.revision,
+          channel: 'usage',
+          enabled: true,
+          destinationId: 'fixture',
+        },
+        context,
+      )
+      if (selected.state !== 'ready') throw Error('missing selection')
+      await ports.observer.activate(
+        {
+          expectedPolicyNamespaceId: selected.policyNamespaceId,
+          expectedPolicyRevision: selected.revision,
+          sessionId: 's',
+          channel: 'usage',
+          destinationId: 'fixture',
+        },
+        context,
+      )
+      await app.turns(1)
+      await app.runtime.reconcile()
+      await app.close()
+      app = undefined
+      const path = join(root, 'home/observability/policy/observer-policy.json')
+      if (failure === 'unknown') await writeFile(path, '{"version":2}\n', { mode: 0o600 })
+      if (failure === 'quota') {
+        const occupied = join(root, 'home/observability/usage/records/synthetic-held')
+        await writeFile(occupied, '', { mode: 0o600 })
+        await truncate(occupied, 256 * 1024 * 1024)
+      }
+      const before = readFileSync(path, 'utf8')
+      process.env.AGH_TELEMETRY_DISABLED = '1'
+      try {
+        app = await home(
+          root,
+          () => undefined,
+          () => true,
+          true,
+          { readOnly: failure === 'readOnly' },
+        )
+      } finally {
+        if (prior === undefined) delete process.env.AGH_TELEMETRY_DISABLED
+        else process.env.AGH_TELEMETRY_DISABLED = prior
+      }
+      await app.runtime.reconcile().catch(() => undefined)
+      expect(app.runtime.policy.authority.current('s', 'usage')).toBeUndefined()
+      expect(
+        await app.runtime.policy
+          .admin(async () => ({ readOnly: failure === 'readOnly' }))
+          .observer.get({}, context),
+      ).toMatchObject({ state: 'unknown', telemetryDisabled: true })
+      expect(readFileSync(path, 'utf8')).toBe(before)
+      expect(await app.remote.scan({ type: 'x/observer/grant', limit: 64 })).toHaveLength(1)
+      expect(await app.remote.scan({ type: 'x/observer/revoke', limit: 64 })).toEqual([])
+    } finally {
+      if (prior === undefined) delete process.env.AGH_TELEMETRY_DISABLED
+      else process.env.AGH_TELEMETRY_DISABLED = prior
+      await app?.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)

@@ -75,6 +75,7 @@ export type WorkerMethod =
   | 'observer.delivery.inspect'
   | 'observer.delivery.reconcile'
   | 'observer.cancel'
+  | 'observer.policy'
   | 'ping'
   | 'pluginGenerations.status'
   | 'pluginGenerations.publicationStatus'

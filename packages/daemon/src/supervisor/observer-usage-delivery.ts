@@ -25,6 +25,8 @@ import type { WorkerPool } from './worker-pool.js'
 export type ObserverUsageReceiver = {
   destination: TelemetryDestination
   contractVersion: 'agh-observer-ingest/1'
+  /** Authoritative route/auth/secret-version generation, including changes under the same secretRef.
+   * verify/current must refuse if that version evidence is unavailable or stale. */
   generation: string
   verify(id: string, grant: ObserverGrant, signal: AbortSignal): Promise<boolean>
   /** Strict synchronous current route/proof/owner fence, retained through network setup. */
@@ -252,12 +254,12 @@ export function createObserverUsageDelivery(options: Options) {
       }
       void drain(id).catch(() => undefined)
     },
+    fenceAll() {
+      for (const entry of active.values()) fenceDelivery(entry)
+    },
     fence(id: string) {
       const entry = active.get(id)
-      if (!entry) return
-      entry.fenced = true
-      entry.again = false
-      void entry.sender?.stop().catch(() => undefined)
+      if (entry) fenceDelivery(entry)
     },
     async close() {
       lifetime.abort()
@@ -296,4 +298,10 @@ export function createHomeUsageDelivery(
         caller,
       ) as ReturnType<Options['recovery']>,
   })
+}
+
+function fenceDelivery(entry: ActiveDelivery) {
+  entry.fenced = true
+  entry.again = false
+  void entry.sender?.stop().catch(() => undefined)
 }

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { closeSync, fstatSync, fsyncSync, readSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, fsyncSync, lstatSync, readSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { UsageStorageAccount } from '@agnes/observability/observer'
 import { jcs } from '@agnes/protocol'
@@ -52,7 +52,7 @@ function policy(v: unknown): v is ObserverPolicyDocument {
         keys(selected, 'enabled,routeGeneration,configurationDigest') ||
         keys(selected, 'enabled,routeGeneration,destinationId,configurationDigest')) &&
       (selected.configurationDigest === undefined ||
-        (name === 'otlp' && hex(selected.configurationDigest))) &&
+        ((name === 'otlp' || name === 'usage') && hex(selected.configurationDigest))) &&
       typeof selected.enabled === 'boolean' &&
       safeRevision(selected.routeGeneration) &&
       selected.routeGeneration <= (v.revision as number) &&
@@ -119,6 +119,13 @@ function validate<T>(v: unknown, check: (v: unknown) => v is T, limit: number): 
   return v
 }
 function readPolicyFile(directory: string, name: 'policy' | 'marker'): unknown | undefined {
+  try {
+    const info = lstatSync(directory)
+    if (!info.isDirectory() || info.isSymbolicLink()) throw policyFailure('observerBindingUnsafe')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
   if (!hasPrivateDaclSync(directory)) throw policyFailure('observerBindingUnsafe')
   const path = join(directory, name === 'policy' ? 'observer-policy.json' : 'observer-policy-marker.json')
   let fd: number
@@ -480,7 +487,8 @@ export function createObserverPolicyStore(options: ObserverPolicyStoreOptions): 
               throw policyFailure('observerRevisionChanged')
           }
         }
-        if (changed !== 1) throw policyFailure('observerRevisionChanged')
+        if (changed !== 1 && !(changed === 2 && negativeTelemetryPair(before, target)))
+          throw policyFailure('observerRevisionChanged')
         const next: ObserverPolicyHead = {
           version: 1,
           bindingId: target.bindingId,
@@ -498,4 +506,20 @@ export function createObserverPolicyStore(options: ObserverPolicyStoreOptions): 
         await settle(next, target, charged)
       }),
   }
+}
+
+export { head as isObserverPolicyHead, marker as isObserverPolicyMarker, policy as isObserverPolicyDocument }
+
+/** The only multi-channel transition is a fixed loss of usage/trajectory eligibility. */
+function negativeTelemetryPair(before: ObserverPolicyDocument, target: ObserverPolicyDocument) {
+  return (
+    jcs(before.channels.otlp) === jcs(target.channels.otlp) &&
+    before.minimumGrantRevisionByChannel.otlp === target.minimumGrantRevisionByChannel.otlp &&
+    (['usage', 'trajectory'] as const).every(
+      (channel) =>
+        jcs(target.channels[channel]) ===
+          jcs({ ...before.channels[channel], routeGeneration: target.revision }) &&
+        target.minimumGrantRevisionByChannel[channel] === target.revision,
+    )
+  )
 }

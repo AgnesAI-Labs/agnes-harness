@@ -9,6 +9,7 @@ import type {
 import { jcs, sha256Hex } from '@agnes/protocol'
 import type { HostSession } from '../lifecycle/host.js'
 import { createControlReader } from './observer-control-read.js'
+import { observerSourceRevision } from './observer-source-revision.js'
 
 type Fact<T> = { seq: number; data: T }
 export type ObserverFactQuery = { rulesDigest?: string; batchId?: string; rebuild?: boolean }
@@ -36,7 +37,10 @@ export async function observerFacts(
   const latest = new Map<string, EventEnvelope>(),
     epochs = new Map<string, number>(),
     revoked = new Set<string>()
-  for await (const row of read.rows(['x/observer/grant', 'x/observer/revoke'], lower)) {
+  let sourcePolicyRevision = 0
+  for await (const row of read.rows(['x/observer/grant', 'x/observer/revoke'])) {
+    sourcePolicyRevision = observerSourceRevision(sourcePolicyRevision, row)
+    if (row.seq < lower) continue
     const data = row.data as { channel: string; epoch: number }
     if (!latest.has(data.channel)) latest.set(data.channel, row)
     epochs.set(data.channel, Math.max(epochs.get(data.channel) ?? 0, data.epoch))
@@ -77,6 +81,12 @@ export async function observerFacts(
     return !revoked.has(channel) && row?.type === 'x/observer/grant' ? (row.data as ObserverGrant) : undefined
   }
   return {
+    get sourcePolicyRevision() {
+      return sourcePolicyRevision
+    },
+    committed(row: EventEnvelope) {
+      sourcePolicyRevision = observerSourceRevision(sourcePolicyRevision, row)
+    },
     identity,
     rules,
     grant,

@@ -17,18 +17,20 @@ export function usageBootstrap(
   let opened: Promise<Awaited<ReturnType<typeof openUsageControl>>> | undefined
   const open = async () => {
     const checkpoint = usagePreparationLocation({ ...options, root: options.privateRoot })
-    await inventoryUsageStorage({
-      budget,
-      signal,
-      directories: ['control', 'projection', 'records'].map((name) => join(root, name)),
-      files: [
-        {
-          account: 'outside-preparation-checkpoint',
-          path: checkpoint.path,
-          pendingDirectory: options.privateRoot,
-        },
-      ],
-    })
+    if (options.storage) await options.storage.admit()
+    else
+      await inventoryUsageStorage({
+        budget,
+        signal,
+        directories: ['control', 'projection', 'records'].map((name) => join(root, name)),
+        files: [
+          {
+            account: 'outside-preparation-checkpoint',
+            path: checkpoint.path,
+            pendingDirectory: options.privateRoot,
+          },
+        ],
+      })
     return openUsageControl({ directory: join(root, 'control'), budget, signal })
   }
   return {

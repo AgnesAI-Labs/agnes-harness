@@ -27,6 +27,8 @@ export type WorkerCommandOptions = {
   historySignal?: AbortSignal
   timeoutMs?: number
   onHistoryProgress?: (progress: { verifiedSeq: number; lastSeq: number }) => void
+  /** Private local hook after authenticated matching reply; never invoked by link failure/timeout. */
+  onReply?: () => void
 }
 
 /** Session-scoped view of the shared process connection. */
@@ -111,6 +113,7 @@ export class WorkerLink {
       resolve: (value: unknown) => void
       reject: (error: unknown) => void
       onHistoryProgress?: WorkerCommandOptions['onHistoryProgress']
+      onReply?: WorkerCommandOptions['onReply']
       timer?: ReturnType<typeof setTimeout>
     }
   >()
@@ -334,6 +337,11 @@ export class WorkerLink {
       this.settle(frame.requestId, (pending) => {
         if (pending.sessionKey !== replySessionKey)
           return pending.reject(new Error('worker reply session mismatch'))
+        try {
+          pending.onReply?.()
+        } catch {
+          /* Preserve the authenticated reply outcome if a private hook fails. */
+        }
         if (frame.error) pending.reject(frame.error)
         else pending.resolve(frame.result)
       })
@@ -404,6 +412,7 @@ export class WorkerLink {
   private settle(
     requestId: string,
     complete: (pending: {
+      onReply?: WorkerCommandOptions['onReply']
       sessionKey?: string
       resolve: (value: unknown) => void
       reject: (error: unknown) => void
@@ -473,12 +482,14 @@ export class WorkerLink {
         resolve: (value: unknown) => void
         reject: (error: unknown) => void
         onHistoryProgress?: WorkerCommandOptions['onHistoryProgress']
+        onReply?: WorkerCommandOptions['onReply']
         timer?: ReturnType<typeof setTimeout>
       } = {
         sessionKey,
         resolve: (value) => resolve(value as SessionOpenResult),
         reject,
         ...(options.onHistoryProgress ? { onHistoryProgress: options.onHistoryProgress } : {}),
+        ...(options.onReply ? { onReply: options.onReply } : {}),
       }
       this.pending.set(requestId, pending)
       if (options.timeoutMs) {
@@ -523,6 +534,7 @@ export class WorkerLink {
         resolve: (value: unknown) => void
         reject: (error: unknown) => void
         onHistoryProgress?: WorkerCommandOptions['onHistoryProgress']
+        onReply?: WorkerCommandOptions['onReply']
         timer?: ReturnType<typeof setTimeout>
       } = { sessionKey, resolve, reject }
       this.pending.set(requestId, pending)
@@ -576,12 +588,14 @@ export class WorkerLink {
         resolve: (value: unknown) => void
         reject: (error: unknown) => void
         onHistoryProgress?: WorkerCommandOptions['onHistoryProgress']
+        onReply?: WorkerCommandOptions['onReply']
         timer?: ReturnType<typeof setTimeout>
       } = {
         ...(sessionKey ? { sessionKey } : {}),
         resolve,
         reject,
         ...(options.onHistoryProgress ? { onHistoryProgress: options.onHistoryProgress } : {}),
+        ...(options.onReply ? { onReply: options.onReply } : {}),
       }
       this.pending.set(requestId, pending)
       if (options.timeoutMs) {

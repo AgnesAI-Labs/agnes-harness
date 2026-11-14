@@ -46,7 +46,7 @@ export async function prepare(
     { batchId: manifest.batchId },
   )
   blocked.add(id)
-  await witness(id, written.seq, written.revision, signal)
+  await witness(id, signal)
   blocked.delete(id)
   return { seq: written.seq }
 }
@@ -99,7 +99,7 @@ export async function acknowledge(
     },
     { batchId: receipt.batchId },
   )
-  await witness(id, written.seq, written.revision, signal)
+  await witness(id, signal)
   blocked.delete(id)
   return { seq: written.seq }
 }
@@ -135,31 +135,36 @@ export async function admitRequest<T>(
       observerDenied('observerSourceUnsupported')
     if (blocked.has(id) || (await deps.continuity.inspect(id, signal)).state !== 'continuous')
       observerDenied('observerContinuityUnavailable')
-    const result = await transact(id, signal, async ({ session, facts, policy, actor, append }) => {
-      if (blocked.has(id)) observerDenied('observerContinuityUnavailable')
-      if (session.lastSeq !== sourceHead) return { retry: true as const }
-      if (policy.telemetryDisabled && grant.channel !== 'otlp') {
-        deps.fenceRequests(id, grant.channel, grant.destinationId)
-        if (facts.grant(grant.channel))
-          await append('x/observer/revoke', {
-            channel: grant.channel,
-            destinationId: grant.destinationId,
-            streamId: grant.streamId,
-            epoch: facts.epoch(grant.channel) + 1,
-            policyRevision: policy.revision,
-            reason: 'environment',
-          })
-        observerDenied('observerPolicyDisabled')
-      }
-      const latest = await deps.authorize(id, signal)
-      if (jcs(latest.actor) !== jcs(actor) || jcs(latest.policy) !== jcs(policy))
-        observerDenied('observerAuthorityChanged')
-      if (session.lastSeq !== sourceHead) return { retry: true as const }
-      if (deps.source !== source) observerDenied('observerSourceUnsupported')
-      currentGrant(facts, policy, grant, actor)
-      signal.throwIfAborted()
-      return { retry: false as const, pending: start() }
-    }).catch(async (error) => {
+    const result = await transact(
+      id,
+      signal,
+      async ({ session, facts, policy, actor, append, generation }) => {
+        if (blocked.has(id)) observerDenied('observerContinuityUnavailable')
+        if (session.lastSeq !== sourceHead) return { retry: true as const }
+        if (policy.telemetryDisabled && grant.channel !== 'otlp') {
+          deps.fenceRequests(id, grant.channel, grant.destinationId)
+          if (facts.grant(grant.channel))
+            await append('x/observer/revoke', {
+              channel: grant.channel,
+              destinationId: grant.destinationId,
+              streamId: grant.streamId,
+              epoch: facts.epoch(grant.channel) + 1,
+              policyRevision: policy.revision,
+              reason: 'environment',
+            })
+          observerDenied('observerPolicyDisabled')
+        }
+        const latest = await deps.authorize(id, signal)
+        if (jcs(latest.actor) !== jcs(actor) || jcs(latest.policy) !== jcs(policy))
+          observerDenied('observerAuthorityChanged')
+        if (session.lastSeq !== sourceHead) return { retry: true as const }
+        if (deps.source !== source) observerDenied('observerSourceUnsupported')
+        currentGrant(facts, policy, grant, actor)
+        signal.throwIfAborted()
+        generation(grant.channel)
+        return { retry: false as const, pending: start() }
+      },
+    ).catch(async (error) => {
       await context.flush(id, signal).catch(() => undefined)
       throw error
     })

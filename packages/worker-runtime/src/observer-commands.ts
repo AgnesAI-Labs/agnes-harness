@@ -24,7 +24,7 @@ export async function observerCommand(
   aborts: Map<string, AbortController>,
 ) {
   if (
-    !host.observerCommand ||
+    !host.observerCommand?.execute ||
     !Object.keys(params).every((key) => ['operation', 'input', 'credential', 'runId'].includes(key)) ||
     !METHODS.includes(params.operation as ObserverCommand) ||
     !params.credential ||
@@ -38,14 +38,21 @@ export async function observerCommand(
   session.ac.signal.addEventListener('abort', stop, { once: true })
   if (session.ac.signal.aborted) stop()
   aborts.set(params.runId, abort)
+  let execution: ReturnType<NonNullable<NonNullable<Host['observerCommand']>['execute']>> | undefined
   try {
-    return await host.observerCommand(session.key, params.operation as ObserverCommand, params.input, {
+    execution = host.observerCommand.execute(session.key, params.operation as ObserverCommand, params.input, {
       credential: params.credential,
+      runId: params.runId,
       signal: abort.signal,
     })
+    return await execution.result
   } finally {
-    aborts.delete(params.runId)
-    session.ac.signal.removeEventListener('abort', stop)
+    try {
+      await execution?.drained
+    } finally {
+      aborts.delete(params.runId)
+      session.ac.signal.removeEventListener('abort', stop)
+    }
   }
 }
 

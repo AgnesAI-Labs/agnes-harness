@@ -31,7 +31,7 @@ export async function installRules(
   )
   if (result.streamId) {
     await deps.continuity.enroll(id, result.streamId, signal)
-    await witness(id, result.identitySeq, result.revision, signal)
+    await witness(id, signal)
     blocked.delete(id)
   }
   return { seq: result.seq, rulesDigest: result.rulesDigest }
@@ -154,38 +154,53 @@ export async function initializeLocal(
 export async function rebuildLocal(
   context: ObserverContext,
   id: string,
-  raw: { expectedPolicyRevision: number },
+  raw: { expectedPolicyRevision?: number },
   signal: AbortSignal,
 ) {
-  const input = observerInput(raw, ['expectedPolicyRevision'])
+  const input = observerInput(raw, Object.keys(raw).length ? ['expectedPolicyRevision'] : [])
+  if (
+    input.expectedPolicyRevision !== undefined &&
+    (!Number.isSafeInteger(input.expectedPolicyRevision) || input.expectedPolicyRevision < 0)
+  )
+    observerDenied()
   const fallback = resolveRules(context, 'v1')
+  const work = async ({
+    session,
+    facts,
+    append,
+  }: Pick<import('./observer-writer.js').ObserverTransaction, 'session' | 'facts' | 'append'>) => {
+    const bound = facts.boundRules(),
+      existing = facts.rebuild()
+    const rulesEvent = bound
+      ? context.requireRules(facts, bound.digest)
+      : { seq: await append('x/observer/rules', fallback), data: fallback }
+    if (existing && existing.data.rulesDigest !== rulesEvent.data.rulesDigest)
+      observerDenied('observerRebuildAlreadyBound')
+    let streamId = facts.identity?.streamId
+    if (!streamId) {
+      if (facts.imported || session.d.log.parent) observerDenied('observerContinuationRequired')
+      streamId = randomUUID()
+      await append('x/observer/identity', {
+        streamId,
+        rulesDigest: rulesEvent.data.rulesDigest,
+        rulesEventSeq: rulesEvent.seq,
+      })
+    }
+    const data = { rulesDigest: rulesEvent.data.rulesDigest, fromSeq: 1, toSeq: session.lastSeq }
+    const binding = existing ?? { seq: await append('x/observer/rebuild-binding', data), data }
+    return { rulesEvent, binding, streamId }
+  }
+  const query = { rulesDigest: fallback.rulesDigest, rebuild: true }
+  if (context.deps.authorizeLocalRebuild) return context.transactLocal(id, signal, work, query)
   return context.transact(
     id,
     signal,
-    async ({ session, facts, policy, append }) => {
-      context.revision(policy, input.expectedPolicyRevision)
-      const bound = facts.boundRules(),
-        existing = facts.rebuild()
-      const rulesEvent = bound
-        ? context.requireRules(facts, bound.digest)
-        : { seq: await append('x/observer/rules', fallback), data: fallback }
-      if (existing && existing.data.rulesDigest !== rulesEvent.data.rulesDigest)
-        observerDenied('observerRebuildAlreadyBound')
-      let streamId = facts.identity?.streamId
-      if (!streamId) {
-        if (facts.imported || session.d.log.parent) observerDenied('observerContinuationRequired')
-        streamId = randomUUID()
-        await append('x/observer/identity', {
-          streamId,
-          rulesDigest: rulesEvent.data.rulesDigest,
-          rulesEventSeq: rulesEvent.seq,
-        })
-      }
-      const data = { rulesDigest: rulesEvent.data.rulesDigest, fromSeq: 1, toSeq: session.lastSeq }
-      const binding = existing ?? { seq: await append('x/observer/rebuild-binding', data), data }
-      return { rulesEvent, binding, streamId }
+    async (tx) => {
+      if (input.expectedPolicyRevision === undefined) observerDenied('observerPolicyUnavailable')
+      context.revision(tx.policy, input.expectedPolicyRevision)
+      return work(tx)
     },
-    { rulesDigest: fallback.rulesDigest, rebuild: true },
+    query,
   )
 }
 

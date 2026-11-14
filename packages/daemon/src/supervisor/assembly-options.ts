@@ -62,12 +62,23 @@ export type StartSupervisorOptions = {
       channel: import('@agnes/protocol').ObserverGrant['channel'],
     ): import('@agnes/protocol').ObserverGrant | undefined
     credential(id: string, signal: AbortSignal): Promise<unknown>
+    authorizeLocalRebuild?(
+      id: string,
+      credential: unknown,
+      signal: AbortSignal,
+      command: { operation: string; inputDigest: string; runId?: string; hostIncarnation?: string },
+    ): Promise<void>
     policy?(
       id: string,
       credential: unknown,
       signal: AbortSignal,
+      command?: { operation: string; inputDigest: string; runId?: string; hostIncarnation?: string },
     ): Promise<{
       revision: number
+      policyNamespaceId?: string
+      minimumGrantRevisionByChannel?: Readonly<
+        Record<import('@agnes/protocol').ObserverGrant['channel'], number>
+      >
       telemetryDisabled: boolean
       destinations: readonly {
         channel: import('@agnes/protocol').ObserverGrant['channel']
