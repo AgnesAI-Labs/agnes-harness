@@ -26,9 +26,9 @@ Observer 控制事实只能由既有会话写者产生。Host 的内部专用命
 
 `ObserverAssemblyOptions` 是可信可执行程序的组装输入，经 Worker 启动和 Host 组装传播。它提供所有者和当前策略校验、固定规则查找、连续性、源完整性、发送者 fencing，以及内部清单和回执能力验证。缺失或未知的外部策略会拒绝 grant。请求准入还必须注入后端正式接纳的 `ObserverReadPort`，不能用会话控制扫描代替。完整性和隐私读取在轮次锁之外进行，请求开始前再检查当前 head、grant 和所有者。
 
-缺失清单或接收端证明时，prepare 和 acknowledge 默认拒绝；JSON 通过 schema 校验不等于通过权限验证。`AGH_TELEMETRY_DISABLED=1` 或 `true` 在进程启动时固定，禁止 usage 和 trajectory 外发；其他非空值会让外部目的地不可用。已知的仅本机策略仍可初始化本机规则和身份。
+缺失清单或接收端证明时，prepare 和 acknowledge 默认拒绝；JSON 通过 schema 校验不等于通过权限验证。`AGH_TELEMETRY_DISABLED=1` 或 `true` 在进程启动时固定，禁止 usage 和 trajectory 外发；其他非空值属于配置错误。已知的仅本机策略仍可初始化本机规则和身份。
 
-守护进程在既有 home 所有权锁下安装一个后台协调器。追加、会话和子任务钩子只提交有界唤醒提示；每五秒的对账也会发现丢失的提示。源读取通过经过认证的专用 Worker 请求/回复通道，使用实际选中的持久化 provider。缺少或不完整的 Observer 能力会拒绝观察，但不会切换数据库或阻止普通会话。可执行程序只提供没有启用外部目的地的已知本机策略，不伪造凭据或外发同意。
+守护进程在既有 home 所有权锁下安装一个后台协调器。追加、会话和子任务钩子只提交有界唤醒提示；每五秒的对账也会发现丢失的提示。源读取通过经过认证的专用 Worker 请求/回复通道，使用实际选中的持久化 provider。缺少或不完整的 Observer 能力会拒绝观察，但不会切换数据库或阻止普通会话。可执行程序在既有 home 独占锁下安装所有者；缺失或不可信策略保持未知，直到显式登记，不伪造 revision、凭据或外发同意。
 
 原始与规范化源都可选地提供固定 cut 的显式只读事务快照。操作串行执行，每页最多 64 行、1 MiB，单行最多 4 MiB；JSON 遍历最多深度 64、65,536 个节点。同一事务内的完整性验证只向前推进。验证游标与连续读取游标独立：先验证末尾后，第一次扫描仍可从序号 1 开始。只能查询当前已验证 cut 的摘要。关闭或取消会停止并排空操作，在读取另一个会话前释放事务；已经返回的摘要仍标识原有精确 cut，但不能证明新事务的内容。没有快照能力的 provider 保留正确的有界分页语义，不获得可扩展追赶性能承诺。
 
@@ -48,6 +48,18 @@ home 请求闸门保存一次性尝试，绑定精确 grant、所有者代际、
 
 所有者设置、首个原始逻辑轮的正向外发资格及接收端/网络组装仍是后续依赖。默认会话外发路径因此保持停用；在安装真实接收证明之前，外部 usage 和 trajectory 仍只在本机处理。本次变更不宣称完整功能或性能验收。完整机器或虚拟机连同 home 外的登记一起复制，可能与普通重启无法区分；操作者必须在继续使用克隆前显式登记新分支。本机见证不是防克隆的分布式 fencing 服务。
 
+
+## Home 策略与当前 usage 权限
+
+六个所有者管理方法共享全局 namespace/revision CAS，并分别维护三个通道的最小 grant revision。完整 grant 保留原签发修订：其他通道的配置不会改变它；受影响通道要求 floor ≤ 签发 revision ≤ 当前 revision，且原始 stream、epoch、cut、目的地及 actor 全部匹配。namespace 登记盘点所选源的所有历史身份，只从有效、特权的 grant/revoke 事实取最大值；rules、identity、prepared 和 receipt 不会把 UI 修订写成源最大值。home 外见证绑定完整的当前提交 head 及其源最大值。
+
+默认 daemon 所有者接入既有 usage issuer 和请求闸门。冷状态只读有界的已有元数据及当前所有者的温热状态，不启动 Worker、不扫描源、不修复存储、不探测接收端。缺少 OTLP 上下文准入或 trajectory catalog 证明时，正向操作明确拒绝。usage 必须具有可执行组装层提供的真实接收契约和最新路由/认证证明；标准安装不预置外部接收批准。持久指纹绑定规范目的地、契约版本以及权威的路由/认证/secret-version generation，只包含 secret 引用标识，不含 secret 值。即使目的地 ID 与 enabled 未变，证明变化仍要求显式配置并提升受影响通道 floor。
+
+普通后台恢复只在核对当前源连续性、实时 Host actor/owner、接收端、namespace、floor 及原 Worker/Host 后恢复同一个完整 grant 和原 prepared 重试，不追加 grant。启动时 `AGH_TELEMETRY_DISABLED=1` 或 `true` 会立即拒绝 usage 和 trajectory，取得私有优先级 Worker ACK，再通过同一所有者队列及精确 checkpoint CAS 原子提升两个 floor，保留 enabled 选择、独立 OTLP 和本机用量。移除覆盖值后必须重新激活，旧 grant/batch 不恢复资格。未知、只读或配额失败继续拒绝，不报告持久覆盖成功；其他非空环境值属于配置错误。
+
+home 生命周期内只有一个物理预算，覆盖 usage control/projection/records、policy、准备 checkpoint，以及由这些路径引起的 registry 和临时峰值，最多十六个固定账户并保留既有 1 MiB 控制预留。Worker 换代复用已准入盘点，未知计费不得重置。每会话源连续性见证属于源授权存储，不纳入此派生 usage 配额。私有 checkpoint envelope 连同 wrapper 总计最多 16 KiB，并绑定实际 home 外 registry。不安全、未来版本或绑定不符的元数据不会被修复成权限。同步 current 检查会读取有界的私有元数据和物理身份；本次不作性能验收声明。
+
+私有所有者源命令精确绑定 operation、input、run ID、credential、session、namespace/revision 及原 Worker/Host。对外结果未知会立即撤去权限，但仍占用 home 源预算，直到原认证回复及 drain，或预先捕获的原进程真实退出证明完成。网络 current/请求开始检查不能借用这个临时命令上下文。既有异步 Host 授权仍可能占用普通父 mutex，优先策略拒绝不能穿透该普通 held-lock 限制。物理绑定检查拒绝普通所选文件替换，但不能证明未观察到的文件系统 ABA，也不能区分包含 registry 的整机克隆。
 
 ## 本机规范用量
 

@@ -7,6 +7,8 @@ import type { StoresState } from './assembly-stores.js'
 import { createObserverBackendClient } from './observer-backend-client.js'
 import { observerCallbacks } from './observer-callbacks.js'
 import { createObserverContinuity } from './observer-continuity.js'
+import { createObserverPolicyPhysicalStorage } from './observer-policy-checkpoint.js'
+import { createObserverPolicyRuntime } from './observer-policy-runtime.js'
 import { createHomeObserverRequestGate } from './observer-request-gate.js'
 import { createObserverRequests } from './observer-requests.js'
 import { createObserverSourceBudget } from './observer-source-budget.js'
@@ -22,20 +24,13 @@ export function createSupervisorObserver(
 ) {
   const abort = new AbortController(),
     signal = abort.signal
+  const physical = createObserverPolicyPhysicalStorage({ ...observerLocation(state), signal })
   let delivery: ReturnType<typeof createHomeUsageDelivery>
   let timer: ReturnType<typeof setInterval> | undefined, pending: Promise<void> | undefined
   let coordinator: ReturnType<typeof createObserverCoordinator> | undefined,
     workerGeneration: number | undefined
   const { backend, read: rawRead, fence: cancelDeliveries } = createObserverBackendClient(pool, signal)
-  const budget = createObserverSourceBudget({
-    owner: () => pool.businessWorker(),
-    acquireOwner: async () => {
-      await pool.acquireSharedWorker()
-      const owner = pool.businessWorker()
-      if (!owner) throw Error('observerOwnerChanged')
-      return owner
-    },
-  })
+  const budget = homeObserverSourceBudget(pool)
   const read = budget.source(rawRead)
   const withSourceBudget = <T>(
     id: string,
@@ -64,6 +59,7 @@ export function createSupervisorObserver(
   }
   const continuity = createObserverContinuity({
     root: state.o.observerContinuityRoot ?? join(homedir(), '.agh-observer-continuity'),
+    openPrivate: physical.openPrivate,
     managedRoots: [state.ownerHome, state.o.config.dataDir, state.o.profileDir],
     location: async () => {
       if (state.o.profile.persistence !== undefined) throw Error('observerContinuityUnavailable')
@@ -79,38 +75,41 @@ export function createSupervisorObserver(
       >,
     integrityAt: (id, seq, caller) => continuityRead(id, 'integrityAt', { seq }, caller) as Promise<string>,
   })
+  const policy = createObserverPolicyRuntime({
+    state,
+    pool,
+    signal,
+    storage: physical,
+    read,
+    continuity,
+    inspectContinuity: (id, caller) => {
+      const owner = pool.businessWorker()
+      if (!owner) throw Error('observerOwnerChanged')
+      return budget.nested(id, owner, caller, () => continuity.inspect(id, caller))
+    },
+    head: (id, caller, owner) =>
+      backend(id, 'head', {}, caller, owner) as Promise<
+        import('./observer-policy-recovery.js').ObserverPolicyRecoveryHead
+      >,
+    session,
+    withSourceBudget,
+    notify: (id) => coordinator?.notify(id),
+    fence: policyFence(gate, () => delivery, cancelDeliveries),
+  })
+  state.o.observerRequestAuthority ??= policy.authority
   const openUsage = () =>
-    createObserverUsageOwner({
-      home: state.ownerHome,
-      profile: state.o.profile.name,
-      ...(state.o.profile.persistence === undefined
-        ? { persistence: join(state.o.config.dataDir, 'sessions.db') }
-        : {}),
-      privateRoot: state.o.observerContinuityRoot ?? join(homedir(), '.agh-observer-continuity'),
-      read,
-      backend,
-      signal,
-      authority: withSourceBudget,
-      current: (id) => state.o.observerRequestAuthority?.current(id, 'usage'),
-    })
+    openSupervisorUsage(state, { read, backend, signal, storage: physical, authority: withSourceBudget })
   let usage = openUsage(),
     usageGeneration: number | undefined
-  const openDelivery = () =>
-    createHomeUsageDelivery({
-      state,
-      pool,
-      view: usage.delivery,
-      gate,
-      signal,
-      withSourceBudget,
-      backend,
-    })
+  const deliveryOptions = { state, pool, gate, signal, withSourceBudget, backend }
+  const openDelivery = () => createHomeUsageDelivery({ ...deliveryOptions, view: usage.delivery })
   delivery = openDelivery()
   const ownerQueue = createOwnerQueue(signal),
     serializeOwner = ownerQueue.run
   const tick = () => serializeOwner(reconcile)
   async function reconcile() {
     if (signal.aborted) return
+    await policy.prepare()
     await pool.acquireSharedWorker()
     const generation = pool.businessWorker()?.generation
     if (!generation) return
@@ -155,6 +154,7 @@ export function createSupervisorObserver(
               (await session(id, abort)).observerCommand('reconcileLocal', {}, { kind: 'local' }, abort),
             ),
           (id) => delivery.wake(id),
+          (id) => policy.sourceReady(id),
         ),
       })
     }
@@ -162,6 +162,7 @@ export function createSupervisorObserver(
     usage.sourceUnavailable(coordinator!.health().state === 'observerSourceUnsupported')
   }
   const ownerChanged = () => {
+    policy.ownerChanged()
     gate.invalidate()
     void delivery.close().catch(() => undefined)
     workerGeneration = undefined
@@ -178,6 +179,7 @@ export function createSupervisorObserver(
         })
   }
   return {
+    policy,
     get delivery() {
       return delivery
     },
@@ -220,6 +222,7 @@ export function createSupervisorObserver(
       await ownerQueue.drain()
       await budget.drain()
       await usage.close()
+      await policy.close()
     },
   }
 }
@@ -228,6 +231,7 @@ function usageContextHooks(
   usage: ReturnType<typeof createObserverUsageOwner>,
   reconcile: (id: string, signal: AbortSignal) => Promise<unknown>,
   wake: (id: string) => void,
+  sourceReady: (id: string) => Promise<void>,
 ) {
   return {
     beforeContext: async (id: string, head: number, caller: AbortSignal) => {
@@ -243,6 +247,7 @@ function usageContextHooks(
     afterContext: async (id: string, head: number, digest: string, caller: AbortSignal) => {
       try {
         await usage.afterContext(id, head, digest, caller)
+        await sourceReady(id)
         wake(id)
       } catch (error) {
         await usage.blocked(id, error).catch(() => undefined)
@@ -268,4 +273,58 @@ function createOwnerQueue(signal: AbortSignal) {
     },
     drain: () => tail,
   }
+}
+
+function observerLocation(state: AssemblyBase) {
+  return {
+    home: state.ownerHome,
+    profile: state.o.profile.name,
+    ...(state.o.profile.persistence === undefined
+      ? { persistence: join(state.o.config.dataDir, 'sessions.db') }
+      : {}),
+    privateRoot: state.o.observerContinuityRoot ?? join(homedir(), '.agh-observer-continuity'),
+  }
+}
+function openSupervisorUsage(
+  state: AssemblyBase,
+  options: Pick<
+    import('./observer-usage-context.js').ObserverUsageOptions,
+    'read' | 'backend' | 'signal' | 'storage' | 'authority'
+  >,
+) {
+  return createObserverUsageOwner({
+    ...observerLocation(state),
+    ...options,
+    current: (id) => state.o.observerRequestAuthority?.current(id, 'usage'),
+  })
+}
+function policyFence(
+  gate: ReturnType<typeof createHomeObserverRequestGate>,
+  delivery: () => ReturnType<typeof createHomeUsageDelivery>,
+  cancel: (id: string) => void,
+) {
+  return (
+    affected: readonly import('./observer-policy-contract.js').ObserverPolicyChannel[],
+    id?: string,
+  ) => {
+    if (id) gate.fence(id, affected)
+    else gate.invalidate(affected)
+    if (affected.includes('usage')) {
+      if (id) delivery()?.fence(id)
+      else delivery()?.fenceAll()
+    }
+    if (affected.includes('otlp') && id) cancel(id)
+  }
+}
+
+function homeObserverSourceBudget(pool: WorkerPool) {
+  return createObserverSourceBudget({
+    owner: () => pool.businessWorker(),
+    acquireOwner: async () => {
+      await pool.acquireSharedWorker()
+      const owner = pool.businessWorker()
+      if (!owner) throw Error('observerOwnerChanged')
+      return owner
+    },
+  })
 }

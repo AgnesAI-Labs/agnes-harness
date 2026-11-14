@@ -135,6 +135,7 @@ export class RemoteSession {
     input: unknown,
     credential: unknown,
     signal: AbortSignal,
+    onDispatch?: (runId: string, execution: { drained: Promise<void> }) => void,
   ): Promise<unknown> {
     signal.throwIfAborted()
     const runId = `observer:${randomUUID()}`
@@ -142,8 +143,22 @@ export class RemoteSession {
       void this.link.command('abort', { runId }).catch(() => undefined)
     }
     signal.addEventListener('abort', abort, { once: true })
+    let finish!: () => void
+    const drained = new Promise<void>((resolve) => {
+      finish = resolve
+    })
     try {
-      const result = await this.link.command('observer.command', { operation, input, credential, runId })
+      try {
+        onDispatch?.(runId, { drained })
+      } catch (error) {
+        finish()
+        throw error
+      }
+      const result = await this.link.command(
+        'observer.command',
+        { operation, input, credential, runId },
+        { onReply: finish },
+      )
       signal.throwIfAborted()
       return result
     } finally {

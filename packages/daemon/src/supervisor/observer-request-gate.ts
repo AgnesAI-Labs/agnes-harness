@@ -11,18 +11,22 @@ export function createObserverRequestGate(deps: {
   verify(id: string, grant: ObserverGrant, attempt: string, signal: AbortSignal): Promise<void>
 }) {
   const revisions = new Map<string, number>(),
-    pending = new Map<string, { id: string; abort: AbortController }>()
+    pending = new Map<string, { id: string; channel: ObserverGrant['channel']; abort: AbortController }>()
   let closed = false
   const fail = (): never => {
     throw Error('observerRequestFenced')
   }
   return {
-    fence(id: string): void {
-      revisions.set(id, (revisions.get(id) ?? 0) + 1)
-      for (const value of pending.values()) if (value.id === id) value.abort.abort()
+    fence(id: string, channels: readonly ObserverGrant['channel'][] = ['otlp', 'usage', 'trajectory']): void {
+      for (const channel of channels) {
+        const key = `${id}:${channel}`
+        revisions.set(key, (revisions.get(key) ?? 0) + 1)
+      }
+      for (const value of pending.values())
+        if (value.id === id && channels.includes(value.channel)) value.abort.abort()
     },
-    invalidate(): void {
-      for (const entry of pending.values()) entry.abort.abort()
+    invalidate(channels: readonly ObserverGrant['channel'][] = ['otlp', 'usage', 'trajectory']): void {
+      for (const entry of pending.values()) if (channels.includes(entry.channel)) entry.abort.abort()
     },
     async admit<T>(
       id: string,
@@ -33,7 +37,7 @@ export function createObserverRequestGate(deps: {
       if (closed || pending.size >= 6 || signal.aborted) fail()
       const grant = structuredClone(input),
         generation = deps.generation(),
-        revision = revisions.get(id) ?? 0
+        revision = revisions.get(`${id}:${grant.channel}`) ?? 0
       const exact = () => {
         const current = deps.current(id, grant.channel)
         return current && jcs(current) === jcs(grant)
@@ -42,7 +46,7 @@ export function createObserverRequestGate(deps: {
       const attempt = randomUUID(),
         abort = new AbortController(),
         joined = AbortSignal.any([abort.signal, signal])
-      pending.set(attempt, { id, abort })
+      pending.set(attempt, { id, channel: grant.channel, abort })
       try {
         await deps.verify(id, grant, attempt, joined)
         if (
@@ -50,7 +54,7 @@ export function createObserverRequestGate(deps: {
           joined.aborted ||
           !pending.has(attempt) ||
           generation !== deps.generation() ||
-          revision !== (revisions.get(id) ?? 0) ||
+          revision !== (revisions.get(`${id}:${grant.channel}`) ?? 0) ||
           !exact()
         )
           fail()
@@ -65,7 +69,7 @@ export function createObserverRequestGate(deps: {
             !joined.aborted &&
             pending.has(attempt) &&
             generation === deps.generation() &&
-            revision === (revisions.get(id) ?? 0) &&
+            revision === (revisions.get(`${id}:${grant.channel}`) ?? 0) &&
             !!exact()
           )
         }

@@ -528,3 +528,86 @@ it('reacquires a durable source hold after an interrupted release that already r
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('installs the default policy owner cold without acquiring a Worker or creating metadata', async () => {
+  const { mkdir, stat } = await import('node:fs/promises')
+  const root = await mkdtemp(join(tmpdir(), 'observer-default-policy-'))
+  const home = await realpath(root),
+    data = join(home, 'data'),
+    outside = join(home, '..', `${home.split('/').at(-1)}-outside`)
+  await mkdir(data, { mode: 0o700 })
+  await writeFile(join(data, 'sessions.db'), 'synthetic', { mode: 0o600 })
+  const state = {
+    ownerHome: home,
+    lock: { owner: { generation: 'actual-owner' } },
+    o: {
+      profile: { name: 'synthetic' },
+      config: { dataDir: data },
+      profileDir: home,
+      observerContinuityRoot: outside,
+    },
+  }
+  const pool = {
+    businessWorker: () => undefined,
+    acquireSharedWorker: async () => {
+      throw Error('cold Worker acquisition')
+    },
+  }
+  const runtime = createSupervisorObserver(state as never, pool as never, async () => {
+    throw Error('cold session open')
+  })
+  try {
+    const ports = runtime.policy.admin(async () => ({ readOnly: false }))
+    const snapshot = await ports.observer.get({}, {})
+    expect(snapshot).toMatchObject({ state: 'unknown', canFirstSetup: false, canNewNamespace: true })
+    expect(state.o).toHaveProperty('observerRequestAuthority.policy', expect.any(Function))
+    await expect(stat(outside)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(join(home, 'observability'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(
+      ports.observability({ settings: { enabled: true, endpoint: 'https://otlp.example' } }, {}),
+    ).rejects.toThrow('observerPolicyUnavailable')
+    await expect(stat(join(home, 'observability.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    if (snapshot.state === 'unknown' && snapshot.precondition)
+      await expect(
+        ports.observer.enrollPolicy(
+          {
+            mode: 'newNamespace',
+            precondition: snapshot.precondition,
+            abandonPreviousObserverPermissions: true,
+          },
+          {},
+        ),
+      ).rejects.toThrow('observerFenceUnavailable')
+    await expect(stat(outside)).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await runtime.dispose()
+    await rm(home, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
+})
+
+it.each(['0', 'false', 'TRUE', 'yes', ' '])(
+  'rejects the nonempty unsupported telemetry override %j as a configuration error',
+  (value) => {
+    const prior = process.env.AGH_TELEMETRY_DISABLED
+    process.env.AGH_TELEMETRY_DISABLED = value
+    try {
+      expect(() =>
+        createSupervisorObserver(
+          {
+            ownerHome: '/synthetic',
+            lock: { owner: { generation: 'test' } },
+            o: { profile: { name: 'test' }, config: { dataDir: '/synthetic/data' } },
+          } as never,
+          {} as never,
+          async () => {
+            throw Error('must not open')
+          },
+        ),
+      ).toThrow('AGH_TELEMETRY_DISABLED must be 1, true, or empty')
+    } finally {
+      if (prior === undefined) delete process.env.AGH_TELEMETRY_DISABLED
+      else process.env.AGH_TELEMETRY_DISABLED = prior
+    }
+  },
+)

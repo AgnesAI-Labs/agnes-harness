@@ -152,6 +152,48 @@ it('installs the real executable backend lane, reads cold facts without a run, a
     hold = true
     const reading = command('observer.backend', { runId: 'held', id: 's', operation: 'privacy', input: {} })
     await started
+    const fence = {
+      version: 1,
+      ownerGeneration: 'synthetic-owner',
+      workerGeneration: 1,
+      nonce: 'a'.repeat(64),
+      sequence: 1,
+      policyNamespaceId: null,
+      policyRevision: null,
+      channels: ['usage'],
+    }
+    const ack = await command('observer.policy', fence)
+    expect(ack.error).toBeUndefined()
+    expect(ack.result).toMatchObject({
+      nonce: fence.nonce,
+      sequence: 1,
+      workerGeneration: 1,
+      ownerGeneration: fence.ownerGeneration,
+      hostIncarnation: expect.stringMatching(/^[a-f0-9]{64}$/),
+    })
+    expect((await command('observer.policy', fence)).error).toBeDefined()
+    expect(
+      (await command('observer.policy', { ...fence, sequence: 2, workerGeneration: 2 })).error,
+    ).toBeDefined()
+    expect(
+      (await command('observer.policy', { ...fence, sequence: 2, channels: ['unknown'] })).error,
+    ).toBeDefined()
+    const named = {
+      ...fence,
+      sequence: 2,
+      nonce: 'c'.repeat(64),
+      policyNamespaceId: 'd'.repeat(64),
+      policyRevision: 1,
+    }
+    expect((await command('observer.policy', named)).error).toBeDefined()
+    expect(
+      (await command('observer.policy', { ...fence, sequence: 2, channels: ['otlp', 'usage', 'trajectory'] }))
+        .error,
+    ).toBeUndefined()
+    expect((await command('observer.policy', { ...named, sequence: 3 })).error).toBeUndefined()
+    expect(
+      (await command('observer.policy', { ...named, sequence: 4, policyRevision: 0 })).error,
+    ).toBeDefined()
     expect((await command('observer.cancel', { runId: 'held' })).error).toBeUndefined()
     expect((await reading).error).toBeDefined()
     const opening = command('observer.backend', {

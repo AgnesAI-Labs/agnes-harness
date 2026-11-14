@@ -43,6 +43,7 @@ async function fixture(imported = false) {
     failWitness = false
   let witnessHold: Promise<void> | undefined
   let stream: string | undefined
+  const witnesses: { seq: number; policyRevision: number }[] = []
   const deps: ObserverAuthorityDeps = {
     session: async (id) => {
       if (id !== 's') throw new Error('owner required')
@@ -78,7 +79,8 @@ async function fixture(imported = false) {
       enroll: async (_id, value) => {
         stream = value
       },
-      witness: async () => {
+      witness: async (_id, value) => {
+        witnesses.push(value)
         await witnessHold
         if (failWitness) throw new Error('witness failed')
       },
@@ -98,6 +100,7 @@ async function fixture(imported = false) {
     host,
     session,
     deps,
+    witnesses,
     authority,
     install,
     activate,
@@ -136,6 +139,56 @@ it('installs immutable rules and assigns grant/upgrade/rebuild cuts on the ownin
   const rebuild = await f.authority.bindLocalRebuild('s', { rulesDigest: installed.rulesDigest }, signal)
   expect(rebuild).toMatchObject({ fromSeq: 1, toSeq: rebuild.seq - 1 })
   expect(await f.session.scan({ type: 'x/observer/grant', limit: 64 })).toHaveLength(1)
+})
+
+it('witnesses only committed source grant/revoke revisions across identity replacement', async () => {
+  const f = await fixture()
+  await f.install()
+  expect(f.witnesses.at(-1)).toMatchObject({ seq: f.session.lastSeq, policyRevision: 0 })
+  await f.activate()
+  expect(f.witnesses.at(-1)).toMatchObject({ seq: f.session.lastSeq, policyRevision: 1 })
+  f.policy(2)
+  await f.authority.enrollContinuation('s', { expectedPolicyRevision: 2, reason: 'restore' }, signal)
+  expect(f.witnesses.at(-1)).toMatchObject({ seq: f.session.lastSeq, policyRevision: 1 })
+  await f.install()
+  expect(f.witnesses.at(-1)?.policyRevision).toBe(1)
+  await f.activate()
+  expect(f.witnesses.at(-1)?.policyRevision).toBe(2)
+  f.policy(3)
+  await f.authority.revoke('s', 'usage', 'synthetic', signal)
+  expect(f.witnesses.at(-1)).toMatchObject({ seq: f.session.lastSeq, policyRevision: 3 })
+})
+
+it('keeps an unchanged whole grant through unrelated policy CAS and fences an affected floor', async () => {
+  const f = await fixture()
+  const authorize = f.deps.authorize
+  let floor = 1
+  f.deps.authorize = async (...args) => {
+    const current = await authorize(...args)
+    return {
+      ...current,
+      policy: {
+        ...current.policy,
+        policyNamespaceId: 'a'.repeat(64),
+        minimumGrantRevisionByChannel: { otlp: 1, usage: floor, trajectory: 1 },
+      },
+    }
+  }
+  await f.install()
+  const grant = await f.activate()
+  const retained = structuredClone(grant)
+  f.policy(2)
+  expect(await f.authority.admitRequest('s', grant, signal, () => 'sent')).toBe('sent')
+  expect(grant).toEqual(retained)
+  floor = 2
+  await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow(
+    'observerGrantInactive',
+  )
+  floor = 0
+  f.deps.authorize = authorize
+  await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow(
+    'observerGrantInactive',
+  )
 })
 
 it('refuses unknown rules, caller-owned authority fields, stale policy and child scope', async () => {
@@ -285,6 +338,22 @@ it.each(['prepared', 'receipt'] as const)(
     }
     const prepared = await f.authority.prepare('s', manifest, signal)
     expect(prepared.seq).toBeGreaterThan(grant.grantCut)
+    const authorize = f.deps.authorize
+    f.deps.authorize = async (...args) => {
+      const current = await authorize(...args)
+      return {
+        ...current,
+        policy: {
+          ...current.policy,
+          policyNamespaceId: 'a'.repeat(64),
+          minimumGrantRevisionByChannel: { otlp: 2, usage: 1, trajectory: 1 },
+        },
+      }
+    }
+    f.policy(2)
+    await f.session.locked(() => f.session.append([f.session.ev('x/test/later', {}, { ignorable: true })]))
+    expect(await f.authority.prepare('s', manifest, signal)).toEqual(prepared)
+    expect(f.witnesses.at(-1)).toMatchObject({ seq: f.session.lastSeq, policyRevision: 1 })
     const receipt = {
       version: manifest.version,
       channel: manifest.channel,
@@ -569,7 +638,7 @@ it('reconstructs exact referenced facts beyond 4096 controls without a whole-his
         destinationId: 'synthetic',
         streamId: 'stream',
         epoch: seq,
-        policyRevision: 1,
+        policyRevision: seq === 20 ? 9 : 1,
         reason: 'owner',
       },
     }
@@ -592,6 +661,7 @@ it('reconstructs exact referenced facts beyond 4096 controls without a whole-his
     },
   }
   const facts = await observerFacts(source as never, signal, { batchId: manifest.batchId })
+  expect(facts.sourcePolicyRevision).toBe(9)
   expect(facts.grant('usage')).toEqual(lastGrant)
   expect(facts.grant('otlp')).toBeUndefined()
   expect(facts.epoch('usage')).toBe(5001)
@@ -932,13 +1002,13 @@ it('binds explicit local rebuild through the sole writer while the outside witne
   const session = await host.createSession({ key: 'legacy-local', cwd: root, skipBackgroundWriters: true })
   const context = { credential: { kind: 'local' }, signal: new AbortController().signal }
   await expect(
-    host.observerCommand!('legacy-local', 'rebuildLocal' as never, { expectedPolicyRevision: 3 }, context),
-  ).rejects.toThrow('observerPolicyChanged')
+    host.observerCommand!('legacy-local', 'rebuildLocal' as never, { expectedPolicyRevision: -1 }, context),
+  ).rejects.toThrow('observerAuthorityDenied')
   expect(await session.scan({ type: 'x/observer/rebuild-binding', limit: 10 })).toEqual([])
   const result = await host.observerCommand!(
     'legacy-local',
     'rebuildLocal' as never,
-    { expectedPolicyRevision: 4 },
+    { expectedPolicyRevision: 3 },
     context,
   )
   expect(result).toMatchObject({
@@ -950,51 +1020,57 @@ it('binds explicit local rebuild through the sole writer while the outside witne
     await host.observerCommand!(
       'legacy-local',
       'rebuildLocal' as never,
-      { expectedPolicyRevision: 4 },
+      { expectedPolicyRevision: 3 },
       context,
     ),
   ).toEqual(result)
   expect(await session.scan({ type: 'x/observer/grant', limit: 10 })).toEqual([])
 })
 
-it('keeps the exact delivery writer execution draining after caller cancellation', async () => {
-  const f = await fixture()
-  await f.install()
-  const grant = await f.activate()
-  const manifest = {
-    version: 'agh-observer-ingest/1' as const,
-    channel: 'usage' as const,
-    destinationId: grant.destinationId,
-    streamId: grant.streamId,
-    epoch: grant.epoch,
-    batchId: 'a'.repeat(64),
-    rulesDigest: grant.rulesDigest,
-    firstPreparedAt: '2026-11-13T00:00:00.000Z',
-    records: [{ recordId: 'b'.repeat(64), recordDigest: 'c'.repeat(64) }],
-  }
-  f.deps.verifyPrepared = () => true
-  let release!: () => void
-  f.holdWitness(
-    new Promise<void>((resolve) => {
-      release = resolve
-    }),
-  )
-  const abort = new AbortController()
-  const execution = f.authority.executeDelivery('s', 'prepare', manifest, abort.signal)
-  const rejected = expect(execution.result).rejects.toThrow('cancel delivery')
-  while (!(await f.session.scan({ type: 'x/observer/prepared', limit: 1 })).length)
-    await new Promise<void>((resolve) => setImmediate(resolve))
-  let drained = false
-  const completion = execution.drained.then(() => {
-    drained = true
-  })
-  abort.abort(Error('cancel delivery'))
-  await rejected
-  expect(drained).toBe(false)
-  release()
-  await completion
-  expect(drained).toBe(true)
-})
+it.each(['delivery', 'command'] as const)(
+  'keeps the exact %s writer execution draining after caller cancellation',
+  async (kind) => {
+    const f = await fixture()
+    await f.install()
+    const grant = await f.activate()
+    const manifest = {
+      version: 'agh-observer-ingest/1' as const,
+      channel: 'usage' as const,
+      destinationId: grant.destinationId,
+      streamId: grant.streamId,
+      epoch: grant.epoch,
+      batchId: 'a'.repeat(64),
+      rulesDigest: grant.rulesDigest,
+      firstPreparedAt: '2026-11-13T00:00:00.000Z',
+      records: [{ recordId: 'b'.repeat(64), recordDigest: 'c'.repeat(64) }],
+    }
+    f.deps.verifyPrepared = () => true
+    let release!: () => void
+    f.holdWitness(
+      new Promise<void>((resolve) => {
+        release = resolve
+      }),
+    )
+    const abort = new AbortController()
+    const execution =
+      kind === 'delivery'
+        ? f.authority.executeDelivery('s', 'prepare', manifest, abort.signal)
+        : f.authority.executeCommand('s', 'prepare', manifest, abort.signal)
+    const rejected = expect(execution.result).rejects.toThrow('cancel delivery')
+    while (!(await f.session.scan({ type: 'x/observer/prepared', limit: 1 })).length)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    let drained = false
+    const completion = execution.drained.then(() => {
+      drained = true
+    })
+    abort.abort(Error('cancel delivery'))
+    await rejected
+    expect(drained).toBe(false)
+    release()
+    await completion
+    expect(drained).toBe(true)
+  },
+)
 
 it('recovers one ledger batch only with matching original source and a covering continuity witness', async () => {
   const { readUsageDeliveryRecovery } = await import('../src/runtime/services/observer-usage-recovery.js')

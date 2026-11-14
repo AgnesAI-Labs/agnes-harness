@@ -528,33 +528,37 @@ function registerAdminEndpoints(
     scheduler,
   } = state
   const { cx } = context
+  const authority =
+    transport === 'unix'
+      ? (effectivePackageAdmin?.unixAuthority ?? localPackageAdminAuthority())
+      : (effectivePackageAdmin?.webAuthority ?? denyPackageAdminAuthority)
+  const readOnly = (caller: CallContext) =>
+    configurationReadOnly(async () =>
+      effectivePackageAdmin?.service.call(
+        '_agnes/v1/packages.list',
+        { profile: o.profile.name },
+        localPackageAdminAuthority(['packages.read'])(caller),
+      ),
+    )
+  const policy = state.observer.policy.admin(async (raw, write, id) => {
+    const caller = raw as CallContext
+    caller.signal.throwIfAborted()
+    requireLocalAdminAuthority(caller, authority, write)
+    if (id !== undefined) requireSessionOwner(cx)('observer', id, caller)
+    return { readOnly: await readOnly(caller) }
+  })
   registerDiagnostics(ep, {
+    observer: policy.observer,
+    observability: policy.observability,
     usage: {
       status: (input) => state.observer.usage.status(input),
       page: (input) => state.observer.usage.page(input),
       rebuild: (input, caller) =>
-        state.observer.rebuildUsage(
-          input,
-          () =>
-            context
-              .observerWriter(caller)
-              .rebuildLocal(input.sessionId, { expectedPolicyRevision: 0 }, caller.signal),
-          caller.signal,
-        ),
+        state.observer.rebuildUsage(input, () => policy.rebuildLocal(input.sessionId, caller), caller.signal),
       discard: (input, caller) => state.observer.discardUsage(input, caller.signal),
     },
-    authority:
-      transport === 'unix'
-        ? (effectivePackageAdmin?.unixAuthority ?? localPackageAdminAuthority())
-        : (effectivePackageAdmin?.webAuthority ?? denyPackageAdminAuthority),
-    readOnly: (context) =>
-      configurationReadOnly(async () =>
-        effectivePackageAdmin?.service.call(
-          '_agnes/v1/packages.list',
-          { profile: o.profile.name },
-          localPackageAdminAuthority(['packages.read'])(context),
-        ),
-      ),
+    authority,
+    readOnly,
     requireSessionOwner: requireSessionOwner(cx),
     registry: cx.registry,
     sessionSnapshot: (key) => workspaces.metadata(key),

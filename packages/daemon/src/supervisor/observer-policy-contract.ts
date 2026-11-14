@@ -140,7 +140,7 @@ export interface ObserverPolicyOwnerOptions {
   destination?(
     channel: ObserverPolicyChannel,
     destinationId: string,
-  ): { endpointHost: string; approved: boolean } | undefined
+  ): { endpointHost: string; approved: boolean; configurationDigest?: string } | undefined
   telemetryDisabled?: boolean
   restartRequired?: boolean
 }

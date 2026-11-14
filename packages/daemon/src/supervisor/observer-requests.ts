@@ -51,10 +51,20 @@ export function createObserverRequests(input: {
         throw Error('observerGrantInactive')
       return budget.callback(() => state.o.observerExportAuthority!(id, input.seqs as number[], caller))
     }
+    if (operation === 'authorize.local-rebuild') {
+      const local = state.o.observerRequestAuthority?.authorizeLocalRebuild
+      if (!local) throw Error('observerSourceUnsupported')
+      return budget.nested(id, origin, caller, async () => {
+        await local(id, input?.credential, caller, input?.command as never)
+        return {}
+      })
+    }
     if (operation === 'authorize') {
       const credential = input?.credential as { kind?: string } | undefined
       if (state.o.observerRequestAuthority?.policy)
-        return state.o.observerRequestAuthority.policy(id, input?.credential, caller)
+        return budget.nested(id, origin, caller, () =>
+          state.o.observerRequestAuthority!.policy!(id, input?.credential, caller, input?.command as never),
+        )
       if (credential?.kind !== 'local') throw Error('observerAuthorityDenied')
       return { revision: 0, telemetryDisabled: false, destinations: [] }
     }

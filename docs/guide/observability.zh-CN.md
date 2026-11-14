@@ -116,3 +116,5 @@ Token 的五个桶新增可选观测元数据：`reported`、带版本化规则�
 本身不会启用 Observer 外发；真实接收端的验证仍是独立前提。
 
 v1 side-call API 仍要求数值 credits。费用未观测时，其冻结的旧报价带有 `creditObservation: 'quote'`，未知价格的兼容零值也带此标记。它仅用于兼容；规范费用保持不完整，预算保留未知支出。terminal 与 cost 行必须和已提交的原报价一致。
+
+当前 daemon 策略所有者在经过认证的上下文通道不可用时拒绝正向 OTLP 保存与测试；关闭状态草稿仍可通过受保护的旧管理方法保存。usage 和 trajectory 分别维护策略 floor。标准安装不提供外部 usage 接收批准，必须由可执行组装层验证真实接收契约。冷策略读取不会启动 Worker 或执行恢复。启动时 `AGH_TELEMETRY_DISABLED=1` 或 `true` 在所有者 checkpoint 转换成功后持久使既有 usage/trajectory grant 失效；移除覆盖值后必须重新激活。其他非空值属于配置错误。重启、配额及失败边界见[后端授权](../develop/observer-authority.zh-CN.md)。

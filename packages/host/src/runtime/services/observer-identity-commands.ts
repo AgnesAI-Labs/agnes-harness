@@ -67,7 +67,7 @@ export async function activate(
       return commit(tx)
     })
   }
-  await witness(id, written.seq, written.grant.policyRevision, signal)
+  await witness(id, signal)
   await transact(id, signal, async ({ facts, policy, actor }) => {
     currentGrant(facts, policy, written.grant, actor)
   })
@@ -117,7 +117,7 @@ export async function enrollContinuation(
     return { streamId, inheritedThrough, seq: session.lastSeq, revision: policy.revision }
   })
   await deps.continuity.enroll(id, result.streamId, signal)
-  await witness(id, result.seq, result.revision, signal)
+  await witness(id, signal)
   blocked.delete(id)
   return { streamId: result.streamId, inheritedThrough: result.inheritedThrough }
 }

@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { configurationReadOnly, type PackageAdminAuthority } from '@agnes/daemon-admin/packages/index'
 import type { ReclaimRecord } from '@agnes/daemon-foundation/lease/reclaim'
 import type { DirectoryPort } from '@agnes/daemon-foundation/local/ports'
 import {
@@ -132,6 +133,22 @@ export async function startSupervisor(
     )
     const { ready: runtime } = await lifetime.assemble((owner) =>
       initializeRuntime({ ...base, ...stores, ...workers, ...dispatch }, owner),
+    )
+    const observerReadAuthority: PackageAdminAuthority = Object.freeze({
+      audience: 'admin',
+      principalId: `observer-owner:${lock.owner.generation}:${o.profile.name}`,
+      clientId: `observer-background:${lock.owner.generation}`,
+      permissions: ['packages.read'] as const,
+      methods: ['_agnes/v1/packages.list'] as const,
+    })
+    workers.observer.policy.installConfigurationReadOnly(() =>
+      configurationReadOnly(async () =>
+        runtime.effectivePackageAdmin?.service.call(
+          '_agnes/v1/packages.list',
+          { profile: o.profile.name },
+          observerReadAuthority,
+        ),
+      ),
     )
     const ready = { ...base, ...stores, ...workers, ...listener, ...dispatch, ...runtime }
     await lifetime.assemble((owner) => rebuildClientModules(ready, owner))

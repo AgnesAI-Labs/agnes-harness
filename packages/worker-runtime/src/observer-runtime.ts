@@ -1,8 +1,9 @@
+import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Host, ObserverAssemblyOptions } from '@agnes/host'
 import type { ObserverBackendOperation } from '@agnes/observability/contract'
-import type { ObserverProjectionRules } from '@agnes/protocol'
+import { inspectJsonData, type ObserverProjectionRules } from '@agnes/protocol'
 import type { SupervisorToWorker, WorkerMethod } from './frames.js'
 import { createWorkerDeliveryLane } from './observer-delivery-capabilities.js'
 import type { SharedSessionChannel } from './shared-session-channel.js'
@@ -21,6 +22,7 @@ const rules: ObserverProjectionRules = {
 export function workerObserverOptions(
   channel: SharedSessionChannel,
   host: () => Host,
+  hostIncarnation?: string,
 ): ObserverAssemblyOptions {
   const call = (id: string, operation: string, input: unknown, signal: AbortSignal) =>
     channel.run(id, () => channel.request('observer', { operation, input }, signal))
@@ -39,13 +41,28 @@ export function workerObserverOptions(
   return {
     privateRoot: join(homedir(), '.agh-observer-continuity'),
     rules: (version) => (version === rules.rulesVersion ? rules : undefined),
-    async authorize(id, credential, signal) {
+    async authorize(id, credential, signal, command) {
       const actor = await host().resolveActor(credential, 'session')
       if (actor.role !== 'owner') throw Error('observerAuthorityDenied')
-      const policy = (await call(id, 'authorize', { credential }, signal)) as Awaited<
-        ReturnType<ObserverAssemblyOptions['authorize']>
-      >['policy']
+      const policy = (await call(
+        id,
+        'authorize',
+        { credential, ...(command ? { command: { ...command, hostIncarnation } } : {}) },
+        signal,
+      )) as Awaited<ReturnType<ObserverAssemblyOptions['authorize']>>['policy']
       return { actor, policy }
+    },
+    async authorizeLocalRebuild(id, credential, signal, command) {
+      if (command.operation !== 'rebuildLocal') throw Error('observerAuthorityDenied')
+      const actor = await host().resolveActor(credential, 'session')
+      if (actor.role !== 'owner') throw Error('observerAuthorityDenied')
+      await call(
+        id,
+        'authorize.local-rebuild',
+        { credential, command: { ...command, hostIncarnation } },
+        signal,
+      )
+      return actor
     },
     authorizeExport: async (id, seqs, signal) => {
       await call(id, 'export-admission', { seqs }, signal)
@@ -129,6 +146,7 @@ export function createWorkerObserverRuntime(
     if (!value) throw Error('observerSourceUnsupported')
     return value
   }
+  const policy = workerPolicyFence(host, generation)
   const delivery = createWorkerDeliveryLane(host, generation),
     backend = workerObserverBackend(host)
   return {
@@ -141,7 +159,20 @@ export function createWorkerObserverRuntime(
         throw Error('observerDeliveryUnavailable')
       },
       cancelFrame(frame: SupervisorToWorker, send: (frame: unknown) => void): boolean {
-        if (!('kind' in frame) || frame.kind !== 'command' || frame.method !== 'observer.cancel') return false
+        if (!('kind' in frame) || frame.kind !== 'command') return false
+        if (frame.method === 'observer.policy') {
+          try {
+            send({ kind: 'reply', requestId: frame.requestId, result: policy.fence(frame.params) })
+          } catch {
+            send({
+              kind: 'reply',
+              requestId: frame.requestId,
+              error: { code: 'E_WORKER', message: 'Worker operation failed.' },
+            })
+          }
+          return true
+        }
+        if (frame.method !== 'observer.cancel') return false
         backend.cancel(frame.params.runId)
         delivery.cancel(frame.params.runId)
         send({ kind: 'reply', requestId: frame.requestId, result: {} })
@@ -153,9 +184,107 @@ export function createWorkerObserverRuntime(
       },
     },
     observer: {
-      ...(options ?? workerObserverOptions(channel, host)),
+      ...(options ?? workerObserverOptions(channel, host, policy.incarnation)),
+      authorityGeneration: policy.current,
       verifyPrepared: delivery.verifyPrepared,
       verifyReceipt: delivery.verifyReceipt,
+    },
+  }
+}
+
+/** This private frame is admitted before ordinary Worker/Host queues. It only removes authority. */
+function workerPolicyFence(host: () => Host, workerGeneration: number) {
+  const hostIncarnation = randomBytes(32).toString('hex')
+  const global = { otlp: 0, usage: 0, trajectory: 0 }
+  const sessions = new Map<string, typeof global>()
+  let namespace: string | null | undefined,
+    revision: number | null | undefined,
+    replacement = false
+  let owner: string | undefined,
+    sequence = 0,
+    instance: Host | undefined
+  const fail = (): never => {
+    throw Error('observerFenceUnavailable')
+  }
+  const current = (id: string, channel?: keyof typeof global): string => {
+    if (instance && instance !== host()) fail()
+    const local = sessions.get(id)
+    return channel
+      ? `${hostIncarnation}:${global[channel]}:${local?.[channel] ?? 0}`
+      : ['otlp', 'usage', 'trajectory'].map((name) => current(id, name as keyof typeof global)).join('/')
+  }
+  return {
+    incarnation: hostIncarnation,
+    current,
+    fence(raw: unknown) {
+      if (!inspectJsonData(raw, 16 * 1024).ok) fail()
+      const input = raw as {
+        version: number
+        ownerGeneration: string
+        workerGeneration: number
+        nonce: string
+        sequence: number
+        policyNamespaceId: string | null
+        policyRevision: number | null
+        channels: (keyof typeof global)[]
+        sessionId?: string
+      }
+      const keys = Object.keys(input).sort().join()
+      if (
+        (keys !==
+          'channels,nonce,ownerGeneration,policyNamespaceId,policyRevision,sequence,version,workerGeneration' &&
+          keys !==
+            'channels,nonce,ownerGeneration,policyNamespaceId,policyRevision,sequence,sessionId,version,workerGeneration') ||
+        input.version !== 1 ||
+        input.workerGeneration !== workerGeneration ||
+        typeof input.ownerGeneration !== 'string' ||
+        !input.ownerGeneration ||
+        input.ownerGeneration.length > 128 ||
+        (owner !== undefined && owner !== input.ownerGeneration) ||
+        typeof input.nonce !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(input.nonce) ||
+        !Number.isSafeInteger(input.sequence) ||
+        input.sequence <= sequence ||
+        (input.policyNamespaceId !== null &&
+          (typeof input.policyNamespaceId !== 'string' || !/^[a-f0-9]{64}$/.test(input.policyNamespaceId))) ||
+        (input.policyRevision !== null &&
+          (!Number.isSafeInteger(input.policyRevision) || input.policyRevision < 0)) ||
+        (input.policyNamespaceId === null) !== (input.policyRevision === null) ||
+        !Array.isArray(input.channels) ||
+        !input.channels.length ||
+        input.channels.length > 3 ||
+        new Set(input.channels).size !== input.channels.length ||
+        input.channels.some((name) => typeof name !== 'string' || !Object.hasOwn(global, name)) ||
+        (input.sessionId !== undefined &&
+          (typeof input.sessionId !== 'string' || !input.sessionId || input.sessionId.length > 1024))
+      )
+        fail()
+      const wholeFence = input.sessionId === undefined && input.channels.length === 3
+      if (namespace !== undefined && input.policyNamespaceId !== namespace && !replacement && !wholeFence)
+        fail()
+      if (
+        input.policyNamespaceId === namespace &&
+        revision !== null &&
+        revision !== undefined &&
+        (input.policyRevision === null || input.policyRevision < revision)
+      )
+        fail()
+      const actual = host()
+      if (instance && instance !== actual) fail()
+      let target = global
+      if (input.sessionId !== undefined) {
+        if (!sessions.has(input.sessionId) && sessions.size >= 1024) fail()
+        target = sessions.get(input.sessionId) ?? { otlp: 0, usage: 0, trajectory: 0 }
+        sessions.set(input.sessionId, target)
+      }
+      for (const channel of input.channels) target[channel] = input.sequence
+      instance = actual
+      owner = input.ownerGeneration
+      sequence = input.sequence
+      namespace = input.policyNamespaceId
+      revision = input.policyRevision
+      replacement = wholeFence
+      return { nonce: input.nonce, sequence, workerGeneration, ownerGeneration: owner, hostIncarnation }
     },
   }
 }

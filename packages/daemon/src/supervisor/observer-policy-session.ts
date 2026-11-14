@@ -63,7 +63,11 @@ export function observerPolicyChannelSnapshot(
     : undefined
   const overridden = channel !== 'otlp' && options.telemetryDisabled === true
   const denied = !selected.enabled || overridden
-  const routeSupported = !selected.destinationId || destination?.approved === true
+  const routeSupported =
+    !selected.destinationId ||
+    (destination?.approved === true &&
+      (destination.configurationDigest === undefined ||
+        destination.configurationDigest === selected.configurationDigest))
   const reason = overridden
     ? 'telemetryDisabled'
     : denied

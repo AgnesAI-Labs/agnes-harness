@@ -14,6 +14,7 @@ import {
   safeRevision,
 } from './observer-policy-namespace.js'
 
+import { persistObserverTelemetryOverride } from './observer-policy-overrides.js'
 import { observerPolicyChannelSnapshot, observerPolicySessionSnapshot } from './observer-policy-session.js'
 
 type LegacyPort = import('./observer-policy-contract.js').ObserverPolicyLegacyPort
@@ -121,12 +122,14 @@ function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
       | 'revoke'
       | 'enrollContinuation'
       | 'enrollPolicy'
-      | 'legacyObservability',
+      | 'legacyObservability'
+      | 'telemetryOverride',
     input: unknown,
     context: unknown,
     action: () => Promise<T>,
   ): Promise<T> {
     if (
+      operation !== 'telemetryOverride' &&
       !validateMethod(
         operation === 'legacyObservability'
           ? '_agnes/v1/admin.observability'
@@ -290,11 +293,17 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
           !options.destination?.(input.channel, input.destinationId)?.approved
         )
           throw policyFailure('receiverUnverified')
+        const configurationDigest = input.destinationId
+          ? options.destination?.(input.channel, input.destinationId)?.configurationDigest
+          : undefined
+        if (configurationDigest !== undefined && !/^[a-f0-9]{64}$/.test(configurationDigest))
+          throw policyFailure('observerPolicyUnavailable')
         if (view.pending) {
           const selected = view.policy.channels[input.channel]
           if (
             selected.enabled !== input.enabled ||
             selected.destinationId !== input.destinationId ||
+            selected.configurationDigest !== configurationDigest ||
             view.policy.minimumGrantRevisionByChannel[input.channel] !== view.policy.revision
           )
             throw policyFailure('observerRevisionChanged')
@@ -306,7 +315,11 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
         await fence([input.channel])
         const target = structuredClone(view.policy)
         const previous = target.channels[input.channel]
-        if (previous.enabled !== input.enabled || previous.destinationId !== input.destinationId) {
+        if (
+          previous.enabled !== input.enabled ||
+          previous.destinationId !== input.destinationId ||
+          previous.configurationDigest !== configurationDigest
+        ) {
           if (!safeRevision(target.revision + 1)) throw policyFailure('observerRevisionChanged')
           target.revision++
           target.minimumGrantRevisionByChannel[input.channel] = target.revision
@@ -314,6 +327,7 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
             enabled: input.enabled,
             ...(input.destinationId ? { destinationId: input.destinationId } : {}),
             routeGeneration: target.revision,
+            ...(configurationDigest ? { configurationDigest } : {}),
           }
           await options.store.commit(target, policyId(), 'configure', view.stored.head)
         }
@@ -331,7 +345,12 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
           (input.channel !== 'otlp' && options.telemetryDisabled)
         )
           throw policyFailure('telemetryDisabled')
-        if (!options.destination?.(input.channel, input.destinationId)?.approved)
+        const destination = options.destination?.(input.channel, input.destinationId)
+        if (
+          !destination?.approved ||
+          (destination.configurationDigest !== undefined &&
+            selection.configurationDigest !== destination.configurationDigest)
+        )
           throw policyFailure('receiverUnverified')
         if (!options.session) throw policyFailure('observerSourceUnsupported')
         await fence([input.channel], input.sessionId)
@@ -466,4 +485,19 @@ export function createObserverPolicyLegacyAdapter(owner: ObserverOwnerAdminPort,
       throw policyFailure('observerPolicyUnavailable')
     return result
   }
+}
+
+/** Same owner queue and checkpoint CAS as the six public operations, without a new RPC. */
+export async function reconcileObserverTelemetryOverride(
+  owner: ObserverOwnerAdminPort,
+  context: unknown,
+  settled: () => Promise<void>,
+) {
+  const owned = ownerStates.get(owner)
+  if (owned?.options.telemetryDisabled !== true) throw policyFailure('observerPolicyUnavailable')
+  const { options, state } = owned
+  await state.mutate('telemetryOverride', {}, context, async () => {
+    await persistObserverTelemetryOverride(options, { inspect: state.inspect, fence: state.fence, settled })
+    state.unblock()
+  })
 }
