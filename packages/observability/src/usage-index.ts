@@ -286,6 +286,7 @@ export class UsageMetadataIndex {
   async next<T>(prefix: string, after = prefix): Promise<[string, T] | undefined> {
     let cursor = after
     for (;;) {
+      const start = cursor
       await this.cooperate()
       const found = this.leaf(cursor, true)
       if (!found) return undefined
@@ -296,7 +297,7 @@ export class UsageMetadataIndex {
         if (value !== null) return [key, value as T]
       }
       const last = found.page.rows.at(-1)?.[0]
-      if (!last || last <= after) return undefined
+      if (!last || last <= start) return undefined
       cursor = last
     }
   }
