@@ -221,20 +221,27 @@ describe('SQLite Observer source', () => {
       }
     },
   )
-  it.each(['walk', 'range'])('drains original %s close before an aborted next can settle', async (kind) => {
+  it.each([
+    ['walk', 'during'],
+    ['range', 'during'],
+    ['walk', 'before'],
+    ['range', 'before'],
+  ])('drains original %s close before an aborted next can settle (%s)', async (kind, timing) => {
     const started = deferred<void>(),
       closing = deferred<void>(),
       finish = deferred<void>(),
       result = deferred<never>()
     const lifetime = new ProviderLifetime('persistence', 'controlled-strict')
+    let originalStarted = false
     const original = {
       next: async () => {
+        originalStarted = true
         started.resolve()
         return result.promise
       },
       close: async () => {
         closing.resolve()
-        result.reject(Error('original next canceled'))
+        if (originalStarted) result.reject(Error('original next canceled'))
         await finish.promise
       },
     }
@@ -246,31 +253,47 @@ describe('SQLite Observer source', () => {
       },
       lifetime,
     )
+    const walk = port.openVerifiedWalk,
+      range = port.openAnchoredRange
+    if (!walk || !range) throw Error('expected strict source methods')
     const handle =
       kind === 'walk'
-        ? await port.openVerifiedWalk!('one', 1, signal)
-        : await port.openAnchoredRange!('one', { fromSeq: 1, toSeq: 1, endDigest: 'a'.repeat(64) }, signal)
+        ? await walk.call(port, 'one', 1, signal)
+        : await range.call(port, 'one', { fromSeq: 1, toSeq: 1, endDigest: 'a'.repeat(64) }, signal)
     const caller = new AbortController()
-    const pending = handle.next(caller.signal)
-    const rejection = expect(pending).rejects.toThrow()
-    let settled = false
-    void pending.then(
-      () => {
-        settled = true
-      },
-      () => {
-        settled = true
-      },
-    )
+    if (timing === 'before') caller.abort(Error('caller already canceled'))
+    let pending: Promise<unknown> | undefined
     try {
-      await started.promise
-      caller.abort(Error('caller canceled'))
+      expect(() => {
+        pending = handle.next(caller.signal)
+      }).not.toThrow()
+      if (!pending) throw Error('expected original next Promise')
+      const rejection = expect(pending).rejects.toThrow()
+      let settled = false
+      void pending.then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        },
+      )
+      if (timing === 'during') {
+        await started.promise
+        caller.abort(Error('caller canceled'))
+      }
+      const later = handle.next(signal)
+      await expect(later).rejects.toThrow(/closed|busy/)
       await closing.promise
       await new Promise<void>((resolve) => setImmediate(resolve))
       expect(settled).toBe(false)
-    } finally {
       finish.resolve()
       await rejection
+      await expect(handle.next(signal)).rejects.toThrow(/closed/)
+    } finally {
+      finish.resolve()
+      await pending?.catch(() => undefined)
+      await handle.close().catch(() => undefined)
       await lifetime.close().catch(() => undefined)
     }
   })
@@ -447,14 +470,22 @@ describe('SQLite Observer source', () => {
       }
     },
   )
-  it.each(['walk', 'range'])(
-    'owns late %s constructor results through original close after unload',
-    async (kind) => {
+  it.each([
+    ['walk', false],
+    ['range', false],
+    ['walk', true],
+    ['range', true],
+  ] as const)(
+    'owns late %s constructor results through original close after unload (closeFailure=%s)',
+    async (kind, fails) => {
       const created = deferred<void>(),
         allowReturn = deferred<void>(),
         closing = deferred<void>(),
         allowClose = deferred<void>()
       const lifetime = new ProviderLifetime('persistence', 'late-strict')
+      const closeFailure = Error('original late strict close failed')
+      const containsOriginal = (error: unknown): boolean =>
+        error === closeFailure || (error instanceof AggregateError && error.errors.some(containsOriginal))
       const factory = async () => {
         created.resolve()
         await allowReturn.promise
@@ -465,6 +496,7 @@ describe('SQLite Observer source', () => {
           close: async () => {
             closing.resolve()
             await allowClose.promise
+            if (fails) throw closeFailure
           },
         }
       }
@@ -472,10 +504,13 @@ describe('SQLite Observer source', () => {
         { ...storage.observer, openVerifiedWalk: factory, openAnchoredRange: factory },
         lifetime,
       )
+      const walk = port.openVerifiedWalk,
+        range = port.openAnchoredRange
+      if (!walk || !range) throw Error('expected strict source methods')
       const pending =
         kind === 'walk'
-          ? port.openVerifiedWalk!('one', 1, signal)
-          : port.openAnchoredRange!('one', { fromSeq: 1, toSeq: 1, endDigest: 'a'.repeat(64) }, signal)
+          ? walk.call(port, 'one', 1, signal)
+          : range.call(port, 'one', { fromSeq: 1, toSeq: 1, endDigest: 'a'.repeat(64) }, signal)
       const rejection = expect(pending).rejects.toThrow()
       let returned = false,
         disposed = false
@@ -488,20 +523,34 @@ describe('SQLite Observer source', () => {
         },
       )
       await created.promise
-      const disposal = lifetime.close().then(() => {
-        disposed = true
-      })
+      const disposal = lifetime.close()
+      const outcome = fails ? expect(disposal).rejects.toThrow() : expect(disposal).resolves.toBeUndefined()
+      void disposal.then(
+        () => {
+          disposed = true
+        },
+        () => {
+          disposed = true
+        },
+      )
       try {
         allowReturn.resolve()
         await closing.promise
         await new Promise<void>((resolve) => setImmediate(resolve))
         expect(returned).toBe(false)
         expect(disposed).toBe(false)
+        await expect(walk.call(port, 'later', 1, signal)).rejects.toThrow(/unloaded/)
       } finally {
         allowReturn.resolve()
         allowClose.resolve()
         await rejection
-        await disposal
+        await outcome
+      }
+      expect(lifetime.close()).toBe(disposal)
+      if (fails) {
+        expect(containsOriginal(await pending.catch((error: unknown) => error))).toBe(true)
+        expect(containsOriginal(await disposal.catch((error: unknown) => error))).toBe(true)
+        await expect(walk.call(port, 'after-failure', 1, signal)).rejects.toThrow(/unloaded/)
       }
     },
   )

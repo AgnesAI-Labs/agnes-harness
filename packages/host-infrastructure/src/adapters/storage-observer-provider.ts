@@ -119,20 +119,25 @@ function strictReferences(
         return {
           next(caller: AbortSignal) {
             if (closed || active) return Promise.reject(Error('strict source closed or busy'))
-            const work = run(caller, async (signal) => {
-              if (closed) throw Error('strict source closed')
-              const cancelNext = () => {
-                void closeOriginal().catch(() => undefined)
-              }
-              signal.addEventListener('abort', cancelNext, { once: true })
-              try {
-                return await original.next(signal)
-              } finally {
-                signal.removeEventListener('abort', cancelNext)
-              }
-            }).finally(() => {
-              active = undefined
-            })
+            if (caller.aborted) closed = true
+            const work = Promise.resolve()
+              .then(() =>
+                run(caller, async (signal) => {
+                  if (closed) throw Error('strict source closed')
+                  const cancelNext = () => {
+                    void closeOriginal().catch(() => undefined)
+                  }
+                  signal.addEventListener('abort', cancelNext, { once: true })
+                  try {
+                    return await original.next(signal)
+                  } finally {
+                    signal.removeEventListener('abort', cancelNext)
+                  }
+                }),
+              )
+              .finally(() => {
+                active = undefined
+              })
             active = work
             return work.catch(async (error) => {
               try {

@@ -78,7 +78,7 @@ export class ProviderLifetime {
         const results = await Promise.allSettled([...this.resources].map((dispose) => dispose()))
         results.push(...cancellations)
         results.push(...(await Promise.allSettled([Promise.resolve().then(() => cleanup?.())])))
-        this.resources.clear()
+        // Fulfilled releases remove themselves; failed originals remain owned after unload.
         const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason)
         if (errors.length) throw new AggregateError(errors, `${this.kind} provider cleanup failed`)
       })
