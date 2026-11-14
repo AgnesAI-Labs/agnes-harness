@@ -1,6 +1,7 @@
 // Opt-in benchmark preload. Output lives outside Observer's private root and never uses product IPC.
 import { join } from 'node:path'
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks'
+import { attachControl } from './probe-control.js'
 import { ProbeOutput } from './probe-output.js'
 import { installWriteProbe } from './writes.js'
 
@@ -25,9 +26,21 @@ function runProbe(directory: string, token: string) {
   const started = performance.now()
   let tick = 0,
     ending = false
-  function record(kind: string) {
+  let control: ReturnType<typeof attachControl> | undefined
+  const snapshot = () => {
+    const beforeMs = performance.now()
     const cpu = process.cpuUsage(),
       memory = process.memoryUsage()
+    return {
+      beforeMs,
+      afterMs: performance.now(),
+      cpuUs: cpu.user + cpu.system,
+      rssBytes: memory.rss,
+      heapBytes: memory.heapUsed,
+    }
+  }
+  function record(kind: string) {
+    const point = snapshot()
     return {
       kind,
       pid: process.pid,
@@ -35,9 +48,8 @@ function runProbe(directory: string, token: string) {
       generation,
       tick: tick++,
       elapsedMs: performance.now() - started,
-      cpuUs: cpu.user + cpu.system,
-      rssBytes: memory.rss,
-      heapBytes: memory.heapUsed,
+      ...point,
+      controlState: control?.state(),
       eventLoop: {
         resolutionMs: 1,
         count: String(loop.count),
@@ -53,22 +65,45 @@ function runProbe(directory: string, token: string) {
       probeCost: 'included; matched uninstrumented control required',
     }
   }
+  const controlPath = process.env.AGH_BENCH_CONTROL_FILE
+  if (controlPath) {
+    const nonce = process.env.AGH_BENCH_CONTROL_NONCE ?? ''
+    const windowId = process.env.AGH_BENCH_WINDOW_ID ?? ''
+    const dev = process.env.AGH_BENCH_CONTROL_DEV ?? '',
+      ino = process.env.AGH_BENCH_CONTROL_INO ?? ''
+    control = attachControl({
+      path: controlPath,
+      nonce,
+      windowId,
+      expected: { dev, ino },
+      originalHistogram: loop,
+      snapshot,
+      emit(ack) {
+        const row = { ...record('sample'), controlAck: ack }
+        return output.write(row)
+      },
+    })
+  }
   const sample = (kind: string) => {
     try {
-      output.write(record(kind))
+      if (!output.write(record(kind))) output.invalidate()
     } catch {
       output.invalidate()
     }
   }
-  const timer = setInterval(() => sample('sample'), 100)
+  const timer = setInterval(() => {
+    control?.tick()
+    sample('sample')
+  }, 100)
   timer.unref()
   const finish = () => {
     if (ending) return
     ending = true
     clearInterval(timer)
     try {
+      control?.dispose()
       loop.disable()
-      output.finish(record('final'))
+      if (!output.finish(record('final'))) output.invalidate()
     } catch {
       output.invalidate()
       // Still close the owned FD; failed evidence remains unpublished.

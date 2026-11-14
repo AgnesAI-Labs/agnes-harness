@@ -63,7 +63,8 @@ export async function measureTurn(session: SessionPort, now = () => performance.
       failure = error
       await session.cancel().catch(() => undefined)
     })
-    clock.start(now())
+    const startedMs = now()
+    clock.start(startedMs)
     const result = await session.prompt('synthetic benchmark turn', { unattended: true, signal: lifetime })
     const finished = now()
     await Promise.race([
@@ -73,7 +74,16 @@ export async function measureTurn(session: SessionPort, now = () => performance.
       }),
     ])
     if (failure) throw failure
-    return { ...clock.finish(result, finished), toolCalls, toolResults, toolErrors, usageRecords, textBytes }
+    return {
+      ...clock.finish(result, finished),
+      startedMs,
+      finishedMs: finished,
+      toolCalls,
+      toolResults,
+      toolErrors,
+      usageRecords,
+      textBytes,
+    }
   } catch (error) {
     await session.cancel().catch(() => undefined)
     throw failure ?? error

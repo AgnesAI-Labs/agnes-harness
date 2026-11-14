@@ -256,3 +256,190 @@ it('keeps an abruptly killed owned child unverified even with provisional start 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+import { writeFileSync } from 'node:fs'
+import { performance } from 'node:perf_hooks'
+import { HostCommands } from './host-command.js'
+import { createWindowController } from './window.js'
+
+const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+it.each([
+  'normal',
+  'revival',
+  'controller-loss',
+  'missing-ack',
+  'late-inside',
+  'late-outside',
+  'wrong-identity',
+])('bounds private window control for actual owned child: %s', async (scenario) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'observer-window-'))),
+    nonce = 'a'.repeat(32)
+  const { defaultProcessIdentity } = await importPublic(
+    process.cwd(),
+    '@agnes/host-infrastructure/adapters/process-identity-default',
+    'packages/host/package.json',
+  )
+  const controller = createWindowController({
+    directory: root,
+    nonce,
+    readIdentity:
+      scenario === 'wrong-identity'
+        ? async () => ({ state: 'alive', startId: 'foreign' })
+        : defaultProcessIdentity,
+  })
+  const children: OwnedProcess[] = []
+  let T0 = performance.now(),
+    T1 = T0 + 1
+  try {
+    const preload = await prepareProbe(root)
+    const launch = async (suffix: string, busy = false) => {
+      const script = busy
+        ? `const end=performance.now()+300;while(performance.now()<end){};process.stdout.write('original\\n');process.exitCode=7`
+        : `const fs=require('node:fs');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(`done${suffix}`)})){clearInterval(timer);process.stdout.write('original\\n');process.exitCode=7}},20);${scenario === 'revival' ? `process.once('beforeExit',()=>setTimeout(()=>fs.writeFileSync('revived','yes'),70));` : ''}`
+      const child = await OwnedProcess.start([process.execPath, '--import', preload.path, '-e', script], {
+        cwd: root,
+        env: { ...controller.environment(), AGH_BENCH_WRITE_ROOT: root },
+        identity: defaultProcessIdentity,
+        captureBytes: 4096,
+      })
+      children.push(child)
+      const pending = join(root, `${child.pid}-${nonce}.jsonl.pending`),
+        deadline = performance.now() + 2000
+      while (
+        (!existsSync(pending) || !readFileSync(pending, 'utf8').includes('\n')) &&
+        performance.now() < deadline
+      )
+        await pause(5)
+      expect(readFileSync(pending, 'utf8')).toContain('\n')
+      return child
+    }
+    const first = await launch('', scenario === 'missing-ack')
+    const admitted = await controller.admit(first, 'fixture')
+    if (scenario === 'wrong-identity') expect(admitted).toBeUndefined()
+    else expect(admitted).toBeTypeOf('string')
+    if (scenario === 'wrong-identity' || scenario === 'missing-ack') {
+      controller.request('begin')
+      writeFileSync(join(root, 'done'), '')
+    } else {
+      const begin = controller.request('begin')
+      if (!begin) throw new Error('missing begin request')
+      expect(await controller.waitForAcks(begin.seq, { outsideMeasuredTurns: true })).toBe(true)
+      T0 = performance.now()
+      if (scenario === 'late-inside')
+        expect(await controller.admit(await launch('late'), 'fixture')).toBeTypeOf('string')
+      await pause(120)
+      T1 = performance.now()
+      if (scenario === 'controller-loss') {
+        rmSync(`${controller.path}.pending`)
+        await pause(120)
+      } else {
+        const end = controller.request('end')
+        if (!end) throw new Error('missing end request')
+        expect(await controller.waitForAcks(end.seq, { outsideMeasuredTurns: true })).toBe(true)
+        const exported = controller.request('export', { foregroundClosed: true })
+        if (!exported) throw new Error('missing exported request')
+        expect(await controller.waitForAcks(exported.seq, { outsideMeasuredTurns: true })).toBe(true)
+        if (scenario === 'late-outside') {
+          writeFileSync(join(root, 'done'), '')
+          await first.exited
+          expect(await controller.admit(await launch('late'), 'fixture')).toBeTypeOf('string')
+        }
+      }
+      writeFileSync(join(root, 'done'), '')
+      writeFileSync(join(root, 'donelate'), '')
+    }
+    for (const child of children) {
+      expect(await child.exited).toEqual({ code: 7, signal: null })
+      expect(child.capturedOutput()?.bytes.toString()).toBe('original\n')
+      expect(child.owner()).toBeUndefined()
+    }
+    if (scenario === 'revival') expect(readFileSync(join(root, 'revived'), 'utf8')).toBe('yes')
+    const result = (await controller.finish({ T0, T1 })) as {
+      status: string
+      exactForegroundP99: unknown
+      controllerSealed: boolean
+      sources: Array<{ sealed: boolean; cpu?: { upperCpuUs: number | null }; bracketP99?: unknown }>
+    }
+    expect(result.status).toBe(
+      ['normal', 'revival', 'late-outside'].includes(scenario) ? 'complete-direct-control' : 'unverified',
+    )
+    expect(result.exactForegroundP99).toMatchObject({ status: 'unverified', value: null })
+    if (scenario === 'controller-loss') expect(result.controllerSealed).toBe(false)
+    if (scenario === 'normal' || scenario === 'revival') {
+      expect(result.sources[0]).toMatchObject({ sealed: true, bracketP99: { status: 'bounded' } })
+      expect(result.sources[0]?.cpu?.upperCpuUs).toBeGreaterThan(0)
+      const rows = readFileSync(join(root, `${first.pid}-${nonce}.jsonl`), 'utf8')
+        .trim()
+        .split('\n')
+        .map((s) => JSON.parse(s))
+      expect(rows.at(-2).writes.logicalBytes).toBe(scenario === 'normal' ? 0 : 3)
+    }
+  } finally {
+    for (const child of children) await child.drain()
+    await controller.finish({ T0, T1 })
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.each(['stdout', 'stderr'])(
+  'bounds metadata helper output for %s and retains unknown original ownership until actual drain',
+  async (stream) => {
+    const root = mkdtempSync(join(tmpdir(), 'observer-helper-'))
+    const { defaultProcessIdentity } = await importPublic(
+      process.cwd(),
+      '@agnes/host-infrastructure/adapters/process-identity-default',
+      'packages/host/package.json',
+    )
+    try {
+      const commands = new HostCommands(defaultProcessIdentity, root)
+      const echo = await commands.run(
+        process.execPath,
+        ['-e', 'process.stdin.pipe(process.stdout)'],
+        Buffer.from('filtered input'),
+      )
+      expect(echo.status).toBe('captured')
+      expect(echo.bytes?.toString()).toBe('filtered input')
+      const overflow = await commands.run(process.execPath, [
+        '-e',
+        `process.${stream}.write('x'.repeat(65537))`,
+      ])
+      expect(overflow).toMatchObject({ status: 'unverified', bytes: null })
+      let release: ((value: { state: 'alive'; startId: string }) => void) | undefined
+      const delayed = new HostCommands(
+        () =>
+          new Promise((r) => {
+            release = r
+          }),
+        root,
+        100,
+      )
+      expect(await delayed.run(process.execPath, ['-e', 'setTimeout(()=>{},200)'])).toMatchObject({
+        status: 'unverified',
+        reason: 'undrained-helper',
+      })
+      expect(
+        await delayed.run(process.execPath, ['-e', "require('node:fs').writeFileSync('must-not-launch','')"]),
+      ).toMatchObject({ reason: 'undrained-helper' })
+      await pause(250)
+      expect(await delayed.drain()).toBe(false)
+      release?.({ state: 'alive', startId: 'late-and-ended' })
+      await pause(0)
+      expect(await delayed.drain()).toBe(true)
+      expect(existsSync(join(root, 'must-not-launch'))).toBe(false)
+      const child = OwnedProcess.launch([process.execPath, '-e', ''], {
+        cwd: root,
+        env: {},
+        identity: async () => {
+          await pause(100)
+          return { state: 'alive', startId: 'ended' }
+        },
+      })
+      await child.exited
+      await child.ready
+      expect(child.owner()).toBeUndefined()
+      expect(await child.stop()).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)

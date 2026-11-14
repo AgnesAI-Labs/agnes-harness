@@ -71,6 +71,8 @@ it('attaches real public SDK listeners before a synchronous preview and validate
   expect(await measureTurn(session, () => now)).toMatchObject({
     ttftMs: 20,
     turnMs: 80,
+    startedMs: 100,
+    finishedMs: 180,
     lastSeq: 2,
     textBytes: 6,
   })
