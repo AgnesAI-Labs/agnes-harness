@@ -70,7 +70,30 @@ prefixes and logical sessions, including cleanup by older format-compatible bina
 handle cancels and drains its reads but preserves durable pins. Deliberately removing this state or
 clearing its verification marker with external SQL is outside that protection.
 
-These source operations do not enable external delivery. The current implementation rehashes the
-prefix per request and keeps a WAL read snapshot until completion or cancellation. It yields between
+These source operations do not enable external delivery. Ordinary stateless reads rehash the
+prefix per request; explicit snapshots retain their WAL read transaction until original close. It yields between
 pages and after approximately 5 ms of cooperative work, but an individual SQLite call or bounded JSON
 parse is not interruptible. Source size bounds alone do not establish end-to-end throughput or latency.
+
+### Optional strict continuations
+
+`PersistenceObserverReadPort` may independently implement `openVerifiedWalk(key, toSeq, signal)` and
+`openAnchoredRange(key, { fromSeq, toSeq, endDigest }, signal)`. Without the actual method, that
+capability is unavailable; ordinary persistence and Observer access remain usable, with no switch
+to SQLite. Strict reads require protected nonnull integrity, keys of at most 256 UTF-8 bytes and
+at most 64 ancestry levels. Rows retain original encoded bytes and their physical owning sessionKey.
+
+A walk verifies forward from sequence 1 and returns `verifiedPrefix` pages. Range pages are
+`unverifiedPage` until a separate `verifiedEnd` certifies the whole range. The caller must already
+have authenticated endDigest as the original ledger chain endpoint, distinct from a payload hash.
+The last page, early close, lost result and cancellation never substitute for endpoint verification;
+even success still requires original `close()`. This proof does not establish historical privacy
+context, current permission or rows outside the range, and does not enable trajectory delivery.
+
+Each constructor and next closes its original read transaction and connection before returning.
+Between calls, each selected instance retains at most two metadata handles of at most 32 KiB each,
+with no idle connection. Existing snapshots and other source reads share local admission: handles
+may alternate calls, snapshots must close first, and direct overlapping admission refuses.
+Uncertain original close retains ownership and blocks subsequent source reads. Unload cancels and
+drains original calls and close. This local bound does not install the application's home budget,
+continuity or current-owner checks.

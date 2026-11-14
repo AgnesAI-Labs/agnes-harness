@@ -8,7 +8,7 @@ import { expect, it, vi } from 'vitest'
 import { ev } from '../../../host/test/adapters/events.js'
 import { createSqliteStorage } from '../../src/adapters/storage-sqlite.js'
 
-it('enforces the actual encoded 1 MiB page and 4 MiB event boundaries', async () => {
+it('enforces the actual encoded 1 MiB page and 4 MiB event boundaries for ordinary and strict source', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agnes-observer-limits-'))
   const storage = createSqliteStorage({ file: join(dir, 'sessions.db') })
   const signal = new AbortController().signal
@@ -25,12 +25,13 @@ it('enforces the actual encoded 1 MiB page and 4 MiB event boundaries', async ()
         events: inputs,
         integrity: integrity.entries,
       })
+      return integrity.state.headDigest!
     }
     await seed('overhead', 0)
     const overhead = (await storage.observer.scanBounded('overhead', query, signal)).sourceBytes
     await seed('normal', query.maxBytes - overhead)
     expect((await storage.observer.scanBounded('normal', query, signal)).sourceBytes).toBe(query.maxBytes)
-    await seed('large', query.maxEventBytes - overhead, 2)
+    const largeDigest = await seed('large', query.maxEventBytes - overhead, 2)
     const first = await storage.observer.scanBounded('large', { ...query, toSeq: 2 }, signal)
     expect(first.rows).toHaveLength(1)
     expect(first.sourceBytes).toBe(query.maxEventBytes)
@@ -48,6 +49,45 @@ it('enforces the actual encoded 1 MiB page and 4 MiB event boundaries', async ()
     ).rejects.toThrow(/eventTooLarge/)
     await seed('pair', Math.floor(query.maxBytes * 0.6), 2)
     expect((await storage.observer.scanBounded('pair', { ...query, toSeq: 2 }, signal)).rows).toHaveLength(1)
+    const walk = await storage.observer.openVerifiedWalk!('normal', 1, signal)
+    try {
+      const page = await walk.next(signal)
+      expect(page.state).toBe('verifiedPrefix')
+      if (page.state === 'verifiedEnd') throw Error('expected strict page')
+      expect(page.sourceBytes).toBe(query.maxBytes)
+      expect((await walk.next(signal)).state).toBe('verifiedEnd')
+    } finally {
+      await walk.close()
+    }
+    const range = await storage.observer.openAnchoredRange!(
+      'large',
+      { fromSeq: 1, toSeq: 2, endDigest: largeDigest },
+      signal,
+    )
+    try {
+      for (const nextSeq of [2, 3]) {
+        const page = await range.next(signal)
+        expect(page.state).toBe('unverifiedPage')
+        if (page.state === 'verifiedEnd') throw Error('expected strict range page')
+        expect(page.rows).toHaveLength(1)
+        expect(page.sourceBytes).toBe(query.maxEventBytes)
+        expect(page.nextSeq).toBe(nextSeq)
+      }
+      expect(await range.next(signal)).toEqual({
+        state: 'verifiedEnd',
+        fromSeq: 1,
+        toSeq: 2,
+        digest: largeDigest,
+      })
+    } finally {
+      await range.close()
+    }
+    const oversized = await storage.observer.openVerifiedWalk!('too-large', 1, signal)
+    try {
+      await expect(oversized.next(signal)).rejects.toThrow(/eventTooLarge/)
+    } finally {
+      await oversized.close()
+    }
   } finally {
     await storage.close()
     rmSync(dir, { recursive: true, force: true })

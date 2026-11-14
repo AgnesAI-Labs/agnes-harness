@@ -1,7 +1,7 @@
-import { DatabaseSync } from 'node:sqlite'
-import { setImmediate } from 'node:timers/promises'
+import type { DatabaseSync } from 'node:sqlite'
 import type { IntegrityState } from '@agnes/core-ledger/log/integrity'
 import type { PersistenceObserverReadPort } from '@agnes/extension-api'
+import { type ObserverReadCall, observerReadAdmission } from './storage-observer-admission.js'
 import { observerPrivacyParents } from './storage-observer-ancestry.js'
 import {
   type Cooperate,
@@ -9,9 +9,10 @@ import {
   OBSERVER_EVENT_BYTES,
   OBSERVER_PAGE_BYTES,
 } from './storage-observer-encoding.js'
-import { assertObserverPinState, type SourceRange } from './storage-observer-retention.js'
+import type { SourceRange } from './storage-observer-retention.js'
 import { observerSources, page, verify } from './storage-observer-scan.js'
 import { openObserverSnapshot } from './storage-observer-snapshot.js'
+import { strictObserverReads } from './storage-observer-walk.js'
 
 export { observerSources } from './storage-observer-scan.js'
 
@@ -23,11 +24,9 @@ export function observerRead(
 ): Omit<PersistenceObserverReadPort, 'pin' | 'release'> & { drain(): Promise<void> } {
   const pending = new Set<Promise<unknown>>()
   const leases = new Set<{ close(): Promise<void> }>()
-  function snapshot<T>(
-    signal: AbortSignal,
-    operation: (db: DatabaseSync, cooperate: Cooperate) => Promise<T>,
-  ): Promise<T> {
-    const work = readSnapshot(signal, operation)
+  const admission = observerReadAdmission(file, lifetime)
+  const snapshot: ObserverReadCall = (signal, operation, strict) => {
+    const work = admission.run(signal, operation, strict)
     pending.add(work)
     void work.then(
       () => pending.delete(work),
@@ -35,32 +34,7 @@ export function observerRead(
     )
     return work
   }
-  async function readSnapshot<T>(
-    signal: AbortSignal,
-    operation: (db: DatabaseSync, cooperate: Cooperate) => Promise<T>,
-  ): Promise<T> {
-    const joined = AbortSignal.any([signal, lifetime])
-    joined.throwIfAborted()
-    const db = new DatabaseSync(file, { readOnly: true })
-    let yieldedAt = performance.now()
-    const cooperate: Cooperate = async (force = false) => {
-      joined.throwIfAborted()
-      if (force || performance.now() - yieldedAt >= 5) {
-        await setImmediate(undefined, { signal: joined })
-        yieldedAt = performance.now()
-      }
-      joined.throwIfAborted()
-    }
-    try {
-      db.exec('BEGIN')
-      assertObserverPinState(db)
-      const result = await operation(db, cooperate)
-      await cooperate(true)
-      return result
-    } finally {
-      db.close()
-    }
-  }
+  const strict = strictObserverReads(snapshot, lifetime, admission.unavailable)
   async function prefix(
     db: DatabaseSync,
     sources: SourceRange[],
@@ -87,22 +61,69 @@ export function observerRead(
     return state
   }
   async function openLease(key: string, cut: number, signal: AbortSignal) {
-    const lease = await openObserverSnapshot(file, lifetime, key, cut, signal, (lease) =>
-      leases.delete(lease),
-    )
+    signal.throwIfAborted()
+    const release = admission.enter()
+    let original: Awaited<ReturnType<typeof openObserverSnapshot>>
+    try {
+      original = await openObserverSnapshot(
+        file,
+        lifetime,
+        key,
+        cut,
+        signal,
+        () => {},
+        (db, failure) => {
+          admission.quarantine({ connection: db, failure })
+        },
+      )
+    } catch (error) {
+      release()
+      throw error
+    }
+    let closing: Promise<void> | undefined
+    const lease = {
+      scan: original.scan.bind(original),
+      integrityAt: original.integrityAt.bind(original),
+      close() {
+        if (!closing)
+          closing = Promise.resolve()
+            .then(() => original.close())
+            .then(() => {
+              signal.removeEventListener('abort', cancel)
+              lifetime.removeEventListener('abort', cancel)
+              leases.delete(lease)
+              release()
+            })
+            .catch((error) => {
+              admission.quarantine()
+              throw error
+            })
+        return closing
+      },
+    }
+    const cancel = () => {
+      void lease.close().catch(() => undefined)
+    }
+    leases.add(lease)
+    signal.addEventListener('abort', cancel, { once: true })
+    lifetime.addEventListener('abort', cancel, { once: true })
     if (signal.aborted || lifetime.aborted) {
       await lease.close()
       signal.throwIfAborted()
       lifetime.throwIfAborted()
     }
-    leases.add(lease)
     return lease
   }
   return {
+    ...strict.methods,
     snapshot: openLease,
     async drain() {
-      await Promise.all([...leases].map((lease) => lease.close()))
+      const results = await Promise.allSettled([strict.close(), ...[...leases].map((lease) => lease.close())])
       while (pending.size) await Promise.allSettled([...pending])
+      const errors = results.filter((r) => r.status === 'rejected').map((r) => r.reason)
+      const uncertain = admission.uncertainty()
+      if (uncertain) errors.push(uncertain.failure ?? Error('Observer source original drain unavailable'))
+      if (errors.length) throw new AggregateError(errors, 'Observer source drain failed')
     },
     async list(cursor, limit, signal) {
       if (!positive(limit)) throw new RangeError('observer discovery requires a positive limit')
