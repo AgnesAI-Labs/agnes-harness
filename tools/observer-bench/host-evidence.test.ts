@@ -12,9 +12,9 @@ const facts = (): CapturedHost => ({
   node: { platform: 'darwin', arch: 'arm64', model: 'Apple M4', logicalCpus: 10, memoryBytes: 17179869184 },
   runtime: {
     version: 'v24.20.0',
-    execPath: '/Users/private-account/toolchain/node',
+    execPath: '/observer-fixture/private-account/toolchain/node',
     sha256: 'b'.repeat(64),
-    home: '/Users/private-account',
+    home: '/observer-fixture/private-account',
   },
   osVersion: '15.6.1\n',
   osBuild: '24G90\n',
@@ -103,7 +103,7 @@ it('never emits secret mutations as model/power/path metadata or raw command err
   const input = facts()
   input.node.model = 'private-secret'
   input.power = { source: 'private-secret', lowPowerMode: 0 } as unknown as NonNullable<CapturedHost['power']>
-  input.runtime.execPath = '/Users/private-account/private-secret/node'
+  input.runtime.execPath = '/observer-fixture/private-account/private-secret/node'
   const result = filterHostEvidence(input, salt)
   expect(result.qualification).toBe('unverified')
   expect(JSON.stringify(result)).not.toContain('private-secret')
