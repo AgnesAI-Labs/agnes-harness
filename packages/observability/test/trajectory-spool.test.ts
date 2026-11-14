@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFile, rm } from 'node:fs/promises'
+import { readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { jcs, sha256Hex } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -28,7 +28,12 @@ vi.mock('../src/usage-control.js', async (original) => {
         get(target, property) {
           if (property === 'next')
             return async (prefix: string, after = prefix) => {
-              if (fault.minimumQ && prefix.startsWith('q|') && after < fault.minimumQ)
+              if (
+                fault.minimumQ &&
+                prefix.startsWith('q|') &&
+                fault.minimumQ.startsWith(prefix) &&
+                after < fault.minimumQ
+              )
                 throw Error('historical queue seek refused by bounded fixture')
               return target.next(prefix, after)
             }
@@ -191,19 +196,77 @@ it('latches a known reserve-without-draft gap after abort instead of permitting 
   f.firstEver = false
   await expect(f.open()).rejects.toThrow('replayWindowUnknown')
 })
-it('keeps the original selected identity on retry and refuses wire-only preparation/202 receipt as cleanup authority', async () => {
-  const f = await fixture(),
-    store = await f.open(),
-    s = await selection(f)
-  const batch = await store.stage(s.admission, s.open, f.options.signal)
-  expect(await store.stage(s.admission, s.open, f.options.signal)).toEqual(batch)
-  expect(s.opened).toBe(1)
-  await expect(
-    store.markPrepared(batch, { batchId: batch.frame0.batchId }, f.options.signal),
-  ).rejects.toThrow('sourceUnavailable')
-  await expect(store.reclaim(batch, { status: 202 }, f.options.signal)).rejects.toThrow('sourceUnavailable')
-  expect(await store.readManifest(batch.frame0.batchId, f.options.signal)).toEqual(batch)
-})
+it.each(['caller abort', 'store close'] as const)(
+  'keeps the original selected identity on retry and drains held duplicate proof through %s',
+  async (mode) => {
+    const f = await fixture(),
+      store = await f.open(),
+      s = await selection(f)
+    const batch = await store.stage(s.admission, s.open, f.options.signal)
+    expect(await store.stage(s.admission, s.open, f.options.signal)).toEqual(batch)
+    expect(s.opened).toBe(1)
+    await expect(
+      store.markPrepared(batch, { batchId: batch.frame0.batchId }, f.options.signal),
+    ).rejects.toThrow('sourceUnavailable')
+    await expect(store.reclaim(batch, { status: 202 }, f.options.signal)).rejects.toThrow('sourceUnavailable')
+    expect(await store.readManifest(batch.frame0.batchId, f.options.signal)).toEqual(batch)
+    const signal = f.options.signal,
+      before = await f.owner.read(signal),
+      file = join(f.options.directory, 'payload', `payload-${batch.intentId}.bin`),
+      bytes = await readFile(file)
+    const entered = gate(),
+      release = gate(),
+      abort = new AbortController(),
+      verify = f.owner.verifyStored
+    let proofSignal: AbortSignal | undefined,
+      settled = false,
+      closed = false
+    f.owner.verifyStored = async (value, seen) => {
+      await verify(value, seen)
+      expect(value).toEqual(batch)
+      proofSignal = seen
+      entered.resolve()
+      await release.promise
+    }
+    const duplicate = store.stage(s.admission, s.open, abort.signal).finally(() => {
+        settled = true
+      }),
+      outcome = duplicate.then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      )
+    let closing: Promise<void> | undefined
+    try {
+      await Promise.race([entered.promise, duplicate])
+      if (mode === 'caller abort') abort.abort(Error('cancel duplicate proof'))
+      else
+        closing = store.close().then(() => {
+          closed = true
+        })
+      expect(proofSignal?.aborted).toBe(true)
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      expect(closed).toBe(false)
+    } finally {
+      release.resolve()
+    }
+    const result = await outcome
+    await closing
+    expect(result).toHaveProperty('error')
+    if ('error' in result)
+      expect((result.error as Error).message).toBe(
+        mode === 'caller abort' ? 'cancel duplicate proof' : 'trajectorySpoolClosed',
+      )
+    expect(await f.owner.read(signal)).toEqual(before)
+    expect(await readFile(file)).toEqual(bytes)
+    expect(s.opened).toBe(1)
+    if (mode === 'store close') {
+      f.firstEver = false
+      const reopened = await f.open()
+      expect(await reopened.readManifest(batch.frame0.batchId, signal)).toEqual(batch)
+    } else expect(await store.readManifest(batch.frame0.batchId, signal)).toEqual(batch)
+  },
+)
 it('fences the whole spool after unknown source close before any new clock or preparation work', async () => {
   const f = await fixture(),
     store = await f.open(),
@@ -529,37 +592,118 @@ it('refuses two absent files without positive first-ever inventory and does not 
   ).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-it('retains verified continuation across a settled backlog and restart without historical queue rewinds', async () => {
+it('retains bounded pages after whole receipts across a real multi-page settled catalog and restart', async () => {
   const f = await fixture(),
-    signal = f.options.signal
-  let store = await f.open()
-  f.owner.verifyReceipt = async () => {}
-  for (let seq = 6; seq < 14; seq++) {
-    const selected = await selection(f, seq),
-      batch = await store.stage(selected.admission, selected.open, signal)
-    await store.reclaim(batch, Symbol('whole settled receipt'), signal)
+    signal = f.options.signal,
+    receipt = Symbol('original whole receipt and witness'),
+    prepared = Symbol('original preparation and witness')
+  let store = await f.open(),
+    receiptedB: string | undefined
+  // Recovery re-reads the same persisted whole receipt/witness; wire/202 never supplies that fact.
+  f.owner.verifyReceipt = async (batch, proof) => {
+    if ((proof !== receipt && proof !== undefined) || batch.frame0.batchId !== receiptedB)
+      throw Error('sourceUnavailable')
   }
-  const selected = await selection(f, 14),
-    batch = await store.stage(selected.admission, selected.open, signal)
+  // 24 original m/b/q triples retain 72 distinct tombstone keys, beyond one 64-key page.
+  for (let seq = 6; seq < 30; seq++) {
+    const source = await selection(f, seq),
+      batch = await store.stage(source.admission, source.open, signal)
+    receiptedB = batch.frame0.batchId
+    await store.reclaim(batch, receipt, signal)
+  }
+  // Observable fixture precondition only; no page IDs/layout supply selection or proof.
+  const pageFiles = (await readdir(join(f.options.directory, 'catalog'))).filter((name) =>
+    /^metadata-v1-[0-9]{10}\.page$/.test(name),
+  )
+  expect(pageFiles.length).toBeGreaterThan(1)
+  const originalSource = await selection(f, 30),
+    original = await store.stage(originalSource.admission, originalSource.open, signal)
+  const laterSource = await selection(f, 31),
+    later = await store.stage(laterSource.admission, laterSource.open, signal)
+  const lastSource = await selection(f, 32),
+    last = await store.stage(lastSource.admission, lastSource.open, signal)
+  const batches = [original, later, last],
+    digest = original.grantDigest,
+    prefix = `q|${digest}|`
+  f.owner.verifyPrepared = async (batch, proof) => {
+    if (proof !== prepared || !batches.some((value) => jcs(value) === jcs(batch)))
+      throw Error('sourceUnavailable')
+  }
+  let floor = 30
+  const setFloor = (value: number) => {
+    floor = value
+    fault.minimumQ = prefix + String(value).padStart(16, '0')
+  }
+  setFloor(30)
+  f.owner.seekStart = async (input) => {
+    const current = await store.recover(signal) // proof runs outside the storage tail
+    expect(input.catalog.id).toBe(current.head.catalog.id)
+    if (sha256Hex(jcs(input.grant)) !== digest) return { state: 'seekUnavailable' }
+    const after = input.cursor?.after,
+      afterSeq = after ? Number(after.slice(prefix.length, prefix.length + 16)) : undefined
+    return {
+      state: 'ready',
+      position:
+        after && afterSeq !== undefined && afterSeq >= floor
+          ? { kind: 'after', qKey: after }
+          : { kind: 'before', fromSeq: floor },
+    }
+  }
+  const first = await store.find(original.grant, undefined, 1, signal)
+  expect(first.items).toEqual([
+    { intentId: original.intentId, manifestDigest: sha256Hex(jcs(original)), state: 'staged' },
+  ])
+  expect(Object.isFrozen(first.items)).toBe(true)
+  expect(Object.isFrozen(first.items[0])).toBe(true)
+  await store.markPrepared(original, prepared, signal)
+  const before202 = await f.owner.read(signal)
+  await expect(
+    store.reclaim(original, { status: 202, acceptedThrough: original.frame0.toSeq }, signal),
+  ).rejects.toThrow('sourceUnavailable')
+  expect(await f.owner.read(signal)).toEqual(before202)
+  expect((await store.find(original.grant, undefined, 1, signal)).items[0]?.intentId).toBe(original.intentId)
+  expect(await store.readManifest(original.frame0.batchId, signal)).toEqual(original)
+  const second = await store.find(original.grant, first.cursor, 1, signal),
+    third = await store.find(original.grant, second.cursor, 1, signal)
+  expect(second.items).toEqual([
+    { intentId: later.intentId, manifestDigest: sha256Hex(jcs(later)), state: 'staged' },
+  ])
+  expect(third.items).toEqual([
+    { intentId: last.intentId, manifestDigest: sha256Hex(jcs(last)), state: 'staged' },
+  ])
+  expect((await store.find(original.grant, third.cursor, 1, signal)).items).toEqual([])
+  receiptedB = original.frame0.batchId
+  await store.reclaim(original, receipt, signal)
+  setFloor(31)
+  await expect(store.readManifest(original.frame0.batchId, signal)).rejects.toThrow(
+    'trajectoryBatchUnavailable',
+  )
+  expect((await store.find(original.grant, first.cursor, 1, signal)).items[0]?.intentId).toBe(later.intentId)
+  await store.markPrepared(later, prepared, signal)
+  await store.markPrepared(last, prepared, signal)
+  expect((await store.recover(signal)).head.unpreparedCount).toBe(0)
+  expect((await store.find(original.grant, undefined, 1, signal)).items[0]?.intentId).toBe(later.intentId)
+  receiptedB = later.frame0.batchId
+  await store.reclaim(later, receipt, signal)
+  setFloor(32)
+  expect((await store.find(original.grant, second.cursor, 1, signal)).items[0]?.intentId).toBe(last.intentId)
+  receiptedB = last.frame0.batchId
+  await store.reclaim(last, receipt, signal)
+  setFloor(33)
+  const retained = third.cursor
+  for (let poll = 0; poll < 2; poll++)
+    expect((await store.find(original.grant, retained, 1, signal)).items).toEqual([])
   await store.close()
   f.firstEver = false
   store = await f.open()
-  f.owner.seekStart = async (input) => ({
-    state: 'ready',
-    position: input.cursor ? { kind: 'after', qKey: input.cursor.after } : { kind: 'before', fromSeq: 14 },
-  })
-  fault.minimumQ = `q|${batch.grantDigest}|${String(14).padStart(16, '0')}`
-  const page = await store.find(batch.grant, undefined, 1, signal)
-  expect(page.items.map((item) => item.intentId)).toEqual([batch.intentId])
-  for (let poll = 0; poll < 3; poll++)
-    expect((await store.find(batch.grant, page.cursor, 64, signal)).items).toEqual([])
-  fault.minimumQ = ''
-  const later = await selection(f, 15),
-    next = await store.stage(later.admission, later.open, signal)
-  fault.minimumQ = `q|${batch.grantDigest}|${String(14).padStart(16, '0')}`
-  expect((await store.find(batch.grant, page.cursor, 1, signal)).items.map((item) => item.intentId)).toEqual([
-    next.intentId,
+  expect((await store.find(original.grant, retained, 1, signal)).items).toEqual([])
+  const nextSource = await selection(f, 33),
+    next = await store.stage(nextSource.admission, nextSource.open, signal)
+  const atBound = await store.find(original.grant, retained, 1, signal)
+  expect(atBound.items).toEqual([
+    { intentId: next.intentId, manifestDigest: sha256Hex(jcs(next)), state: 'staged' },
   ])
+  expect(JSON.parse(atBound.cursor as string).catalogId).toBe(JSON.parse(retained as string).catalogId)
 })
 it('reverifies an affected grant outside the tail when an earlier insertion changes the captured revision', async () => {
   const f = await fixture(),
@@ -597,6 +741,52 @@ it('reverifies an affected grant outside the tail when an earlier insertion chan
   const result = await outcome
   if ('error' in result) throw result.error
   expect(result.value.items.map((item) => item.intentId)).toEqual([earlier?.intentId, batch.intentId])
+  const aDigest = batch.grantDigest
+  const bSource = await selection(f, 9, 2),
+    b = await store.stage(bSource.admission, bSource.open, signal)
+  let aFloor = 7,
+    invalidAfter: string | undefined
+  f.owner.seekStart = async (input) => {
+    await store.recover(signal) // both grant proofs remain outside the tail
+    const digest = sha256Hex(jcs(input.grant))
+    if (digest !== aDigest && digest !== b.grantDigest) return { state: 'seekUnavailable' }
+    if (digest === aDigest && input.cursor?.after === invalidAfter && invalidAfter !== undefined)
+      return { state: 'seekUnavailable' }
+    return {
+      state: 'ready',
+      position: input.cursor
+        ? { kind: 'after', qKey: input.cursor.after }
+        : { kind: 'before', fromSeq: digest === aDigest ? aFloor : 9 },
+    }
+  }
+  fault.minimumQ = `q|${aDigest}|${String(aFloor).padStart(16, '0')}`
+  const retainedA = await store.find(batch.grant, undefined, 1, signal),
+    retainedB = await store.find(b.grant, undefined, 1, signal)
+  expect(retainedA.items[0]?.intentId).toBe(earlier?.intentId)
+  expect(retainedB.items[0]?.intentId).toBe(b.intentId)
+  const bLaterSource = await selection(f, 10, 2),
+    bLater = await store.stage(bLaterSource.admission, bLaterSource.open, signal)
+  const insertion = await selection(f, 6),
+    verify = f.owner.verifyStage
+  f.owner.verifyStage = async (value, seen) => {
+    await verify(value, seen)
+    invalidAfter = JSON.parse(retainedA.cursor as string).after
+    aFloor = 6
+    fault.minimumQ = `q|${aDigest}|${String(aFloor).padStart(16, '0')}`
+  }
+  const inserted = await store.stage(insertion.admission, insertion.open, signal)
+  await expect(store.find(batch.grant, retainedA.cursor, 1, signal)).rejects.toThrow('seekUnavailable')
+  expect((await store.find(b.grant, retainedB.cursor, 1, signal)).items.map((item) => item.intentId)).toEqual(
+    [bLater.intentId],
+  )
+  const rederived = await store.find(batch.grant, undefined, 64, signal)
+  expect(rederived.items.map((item) => item.intentId)).toEqual([
+    inserted.intentId,
+    earlier?.intentId,
+    batch.intentId,
+  ])
+  expect((await store.find(batch.grant, rederived.cursor, 1, signal)).items).toEqual([])
+  expect((await store.find(b.grant, retainedB.cursor, 1, signal)).items[0]?.intentId).toBe(bLater.intentId)
 })
 it('refuses cursor namespace, catalog generation, whole grant and canonical size substitutions', async () => {
   const f = await fixture(),

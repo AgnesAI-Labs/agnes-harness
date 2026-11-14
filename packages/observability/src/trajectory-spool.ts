@@ -422,6 +422,7 @@ export async function openTrajectorySpool(input: TrajectorySpoolOptions): Promis
               throw usageFailure('trajectorySelectionConflict')
             await observe(joined, prior.frame0.firstPreparedAt)
             await owner.verifyStored(prior, joined)
+            joined.throwIfAborted()
             if (!files.present(prior.intentId))
               await files.write(
                 prior.intentId,
