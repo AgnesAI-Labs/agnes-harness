@@ -97,3 +97,34 @@ locks until original writes, CAS and cleanup drain.
 This helper does not install a source owner, grant, spool or sender. Those owners
 remain responsible for verified initialization, current policy and source proof,
 outside continuity, and recovery of an uncertain CAS result.
+
+## Trajectory spool library
+
+The internal trajectory spool stores one original selection in its checkpointed
+catalog and bounded derivative payload files. It streams the shared mandatory
+privacy filter/projector, preserves exact preparation identities and times, and
+closes the original source iterator and snapshot before publishing a batch. A
+source preparation and witness mark the whole batch prepared; a source receipt
+and witness or verified whole-grant abandonment permit cleanup. Trajectory
+frame-stored/HTTP202 responses leave the whole batch unresolved.
+
+Construction requires the same owning continuity writer, complete private-file
+inventory and shared channel budget, current grant/context/source proof, actual
+provider pins and a trusted finite queue seek. Cursors survive ordinary catalog
+prefix advances and bind the exact grant and catalog generation. Missing proof,
+unknown I/O or uncertain source cleanup blocks progress and retains charges.
+
+Complete catalog loss is reconstructable only with outside count zero/no intent,
+positive complete source and continuity proof, and verified physical absence.
+The same enrollment marker remains in intent while real header and per-batch
+compare-and-set operations rebuild original preparations. One source-ordered
+walk and indexed batch lookups resume the same generation after interruption.
+Original context and an eligible target within the authenticated original source
+prefix must be re-proven; matching payload bytes alone supply no permission.
+Unknown old payloads remain charged. Partial or unknown surviving catalogs block.
+
+The original reconstruction gate closes each source lease before storage work,
+fences operator revocation immediately, and retains its original work through
+close. The same ordinary control owner drains and repairs an interrupted ready
+marker before release. This library has synthetic owner/failure tests; it does
+not install a production source owner, activation path, receiver or sender.
