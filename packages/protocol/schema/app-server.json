@@ -3869,23 +3869,15 @@
           "minimum": 0
         },
         "state": {
-          "enum": [
-            "active",
-            "blocked",
-            "outOfScope",
-            "discarded"
-          ]
+          "enum": ["active", "blocked", "outOfScope", "discarded"]
         },
-        "sourceRetention": {"enum": ["held", "released", "unknown"]},
+        "sourceRetention": { "enum": ["held", "released", "unknown"] },
         "reason": {
           "type": "string",
           "maxLength": 128
         }
       },
-      "required": [
-        "revision",
-        "state"
-      ],
+      "required": ["revision", "state"],
       "additionalProperties": false
     },
     "ObserverUsageStatusParams": {
@@ -3897,9 +3889,7 @@
           "maxLength": 1024
         }
       },
-      "required": [
-        "sessionId"
-      ],
+      "required": ["sessionId"],
       "additionalProperties": false
     },
     "ObserverUsagePageParams": {
@@ -3920,9 +3910,7 @@
           "maximum": 100
         }
       },
-      "required": [
-        "sessionId"
-      ],
+      "required": ["sessionId"],
       "additionalProperties": false
     },
     "ObserverUsageMutationParams": {
@@ -3938,10 +3926,7 @@
           "minimum": 0
         }
       },
-      "required": [
-        "sessionId",
-        "expectedRevision"
-      ],
+      "required": ["sessionId", "expectedRevision"],
       "additionalProperties": false
     },
     "ObserverUsagePageResult": {
@@ -3963,11 +3948,460 @@
           "$ref": "#/$defs/ObserverUsageLocalStatus"
         }
       },
-      "required": [
-        "records",
-        "status"
-      ],
+      "required": ["records", "status"],
       "additionalProperties": false
+    },
+    "ObserverAdminGetParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": []
+    },
+    "ObserverAdminConfigureParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expectedPolicyNamespaceId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "expectedPolicyRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "channel": {
+          "enum": ["usage", "trajectory"]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "destinationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": ["expectedPolicyNamespaceId", "expectedPolicyRevision", "channel", "enabled"]
+    },
+    "ObserverAdminActivateParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expectedPolicyNamespaceId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "expectedPolicyRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "channel": {
+          "enum": ["otlp", "usage", "trajectory"]
+        },
+        "destinationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "expectedPolicyNamespaceId",
+        "expectedPolicyRevision",
+        "sessionId",
+        "channel",
+        "destinationId"
+      ]
+    },
+    "ObserverAdminRevokeParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expectedPolicyNamespaceId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "expectedPolicyRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "channel": {
+          "enum": ["otlp", "usage", "trajectory"]
+        },
+        "destinationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "expectedPolicyNamespaceId",
+        "expectedPolicyRevision",
+        "sessionId",
+        "channel",
+        "destinationId"
+      ]
+    },
+    "ObserverAdminContinuationParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expectedPolicyNamespaceId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "expectedPolicyRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "reason": {
+          "enum": ["restore", "copy", "import", "fork"]
+        }
+      },
+      "required": ["expectedPolicyNamespaceId", "expectedPolicyRevision", "sessionId", "reason"]
+    },
+    "ObserverAdminSetupPrecondition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ownerInstanceId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "bindingId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "observedPolicyNamespaceId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "setupToken": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerInstanceId", "bindingId", "observedPolicyNamespaceId", "setupToken"]
+    },
+    "ObserverAdminEnrollPolicyParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "firstSetup"
+            },
+            "precondition": {
+              "$ref": "#/$defs/ObserverAdminSetupPrecondition"
+            }
+          },
+          "required": ["mode", "precondition"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "newNamespace"
+            },
+            "precondition": {
+              "$ref": "#/$defs/ObserverAdminSetupPrecondition"
+            },
+            "abandonPreviousObserverPermissions": {
+              "const": true
+            }
+          },
+          "required": ["mode", "precondition", "abandonPreviousObserverPermissions"]
+        }
+      ]
+    },
+    "ObserverAdminChannel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "destinationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "endpointHost": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^[a-zA-Z0-9.:[\\]-]+$"
+        },
+        "state": {
+          "enum": ["denied", "local", "active", "pending", "blocked", "discarded"]
+        },
+        "reason": {
+          "enum": [
+            "observerPolicyUnavailable",
+            "observerPolicyRequired",
+            "observerPolicyUnknown",
+            "observerBindingUnsafe",
+            "observerFormatUnsupported",
+            "observerInventoryIncomplete",
+            "observerRevisionChanged",
+            "observerSetupChanged",
+            "observerMutationPending",
+            "observerFenceUnavailable",
+            "observerContinuationRequired",
+            "observerSourceUnsupported",
+            "receiverUnverified",
+            "storageBlocked",
+            "telemetryDisabled",
+            "restartRequired",
+            "pending",
+            "blocked",
+            "discarded"
+          ]
+        },
+        "canActivate": {
+          "type": "boolean"
+        },
+        "canRevoke": {
+          "type": "boolean"
+        },
+        "canConfigure": {
+          "type": "boolean"
+        }
+      },
+      "required": ["enabled", "state", "canActivate", "canRevoke", "canConfigure"]
+    },
+    "ObserverAdminSnapshot": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "const": "ready"
+            },
+            "readOnly": {
+              "type": "boolean"
+            },
+            "telemetryDisabled": {
+              "type": "boolean"
+            },
+            "restartRequired": {
+              "type": "boolean"
+            },
+            "policyNamespaceId": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "channels": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "otlp": {
+                  "$ref": "#/$defs/ObserverAdminChannel"
+                },
+                "usage": {
+                  "$ref": "#/$defs/ObserverAdminChannel"
+                },
+                "trajectory": {
+                  "$ref": "#/$defs/ObserverAdminChannel"
+                }
+              },
+              "required": ["otlp", "usage", "trajectory"]
+            },
+            "canEnrollContinuation": {
+              "type": "boolean"
+            },
+            "precondition": {
+              "$ref": "#/$defs/ObserverAdminSetupPrecondition"
+            },
+            "canFirstSetup": {
+              "type": "boolean"
+            },
+            "canNewNamespace": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "readOnly",
+            "telemetryDisabled",
+            "restartRequired",
+            "policyNamespaceId",
+            "revision",
+            "channels",
+            "canEnrollContinuation",
+            "precondition",
+            "canFirstSetup",
+            "canNewNamespace"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "const": "required"
+            },
+            "readOnly": {
+              "type": "boolean"
+            },
+            "telemetryDisabled": {
+              "type": "boolean"
+            },
+            "restartRequired": {
+              "type": "boolean"
+            },
+            "reason": {
+              "enum": [
+                "observerPolicyUnavailable",
+                "observerPolicyRequired",
+                "observerPolicyUnknown",
+                "observerBindingUnsafe",
+                "observerFormatUnsupported",
+                "observerInventoryIncomplete",
+                "observerRevisionChanged",
+                "observerSetupChanged",
+                "observerMutationPending",
+                "observerFenceUnavailable",
+                "observerContinuationRequired",
+                "observerSourceUnsupported",
+                "receiverUnverified",
+                "storageBlocked",
+                "telemetryDisabled",
+                "restartRequired",
+                "pending",
+                "blocked",
+                "discarded"
+              ]
+            },
+            "precondition": {
+              "$ref": "#/$defs/ObserverAdminSetupPrecondition"
+            },
+            "canFirstSetup": {
+              "type": "boolean"
+            },
+            "canNewNamespace": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "readOnly",
+            "telemetryDisabled",
+            "restartRequired",
+            "reason",
+            "precondition",
+            "canFirstSetup",
+            "canNewNamespace"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "const": "unknown"
+            },
+            "readOnly": {
+              "type": "boolean"
+            },
+            "telemetryDisabled": {
+              "type": "boolean"
+            },
+            "restartRequired": {
+              "type": "boolean"
+            },
+            "reason": {
+              "enum": [
+                "observerPolicyUnavailable",
+                "observerPolicyRequired",
+                "observerPolicyUnknown",
+                "observerBindingUnsafe",
+                "observerFormatUnsupported",
+                "observerInventoryIncomplete",
+                "observerRevisionChanged",
+                "observerSetupChanged",
+                "observerMutationPending",
+                "observerFenceUnavailable",
+                "observerContinuationRequired",
+                "observerSourceUnsupported",
+                "receiverUnverified",
+                "storageBlocked",
+                "telemetryDisabled",
+                "restartRequired",
+                "pending",
+                "blocked",
+                "discarded"
+              ]
+            },
+            "precondition": {
+              "$ref": "#/$defs/ObserverAdminSetupPrecondition"
+            },
+            "canFirstSetup": {
+              "type": "boolean"
+            },
+            "canNewNamespace": {
+              "type": "boolean"
+            }
+          },
+          "required": ["state", "readOnly", "telemetryDisabled", "restartRequired", "reason"]
+        }
+      ]
     }
   },
   "x-methods": {
@@ -4066,6 +4500,30 @@
     "_agnes/v1/admin.observer.discard": {
       "params": "ObserverUsageMutationParams",
       "result": "ObserverUsageLocalStatus"
+    },
+    "_agnes/v1/admin.observer.get": {
+      "params": "ObserverAdminGetParams",
+      "result": "ObserverAdminSnapshot"
+    },
+    "_agnes/v1/admin.observer.configure": {
+      "params": "ObserverAdminConfigureParams",
+      "result": "ObserverAdminSnapshot"
+    },
+    "_agnes/v1/admin.observer.activate": {
+      "params": "ObserverAdminActivateParams",
+      "result": "ObserverAdminSnapshot"
+    },
+    "_agnes/v1/admin.observer.revoke": {
+      "params": "ObserverAdminRevokeParams",
+      "result": "ObserverAdminSnapshot"
+    },
+    "_agnes/v1/admin.observer.enrollContinuation": {
+      "params": "ObserverAdminContinuationParams",
+      "result": "ObserverAdminSnapshot"
+    },
+    "_agnes/v1/admin.observer.enrollPolicy": {
+      "params": "ObserverAdminEnrollPolicyParams",
+      "result": "ObserverAdminSnapshot"
     }
   },
   "x-public-error-copy": {

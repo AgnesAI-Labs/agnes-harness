@@ -43,6 +43,7 @@ import { PromptRows } from './system-prompt.js'
 export type RuntimeSettingsContext = {
   api: PluginAdminApi | undefined
   canSave: boolean
+  currentSessionId?: string
   /** Whether leftover plugin files may be released (the plugin removal permission). */
   canRelease?: boolean
   /** Whether workspace plugins may be trusted (the package trust permission). */
@@ -251,6 +252,8 @@ const definitions: readonly [
     81,
     (c, t) => (
       <DiagnosticsPanel
+        canSave={c.canSave}
+        sessionId={c.currentSessionId}
         maintenance={
           <SettingsDrill
             id="plugin-file-cleanup"

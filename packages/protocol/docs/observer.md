@@ -23,3 +23,4 @@ Generated from schema/session-v1.json by tools/gen-docs.ts. Do not edit by hand.
 | `ObserverLocalAdmission` | `schemaVersion`, `rulesEventSeq`, `identitySeq`, `rulesDigest` |
 | `ObserverIdentity` | `lineage?`, `streamId`, `rulesDigest`, `rulesEventSeq` |
 | `ObserverRevoke` | `channel`, `destinationId`, `streamId`, `epoch`, `policyRevision`, `reason` |
+| `ObserverChildOrigin` | `schemaVersion`, `childSessionId`, `creationId`, `parentLane`, `parentPhysicalTurn`, `parentTurnStartSeq`, `parentTurnStartedAt`, `parentStepStartSeq`, `parentSourceCut`, `parentSourceDigest`, `parentIntentRecordedAt`, `source` |

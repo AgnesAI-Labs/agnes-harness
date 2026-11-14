@@ -749,5 +749,106 @@
       }
     ],
     "note": "Closed local scope fact, never external authorization"
+  },
+  "ObserverChildOrigin": {
+    "valid": {
+      "schemaVersion": 1,
+      "childSessionId": "owned-child",
+      "creationId": "creation",
+      "parentLane": "main",
+      "parentPhysicalTurn": 1,
+      "parentTurnStartSeq": 2,
+      "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+      "parentStepStartSeq": 3,
+      "parentSourceCut": 5,
+      "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+      "source": {
+        "kind": "tool",
+        "effectId": "effect",
+        "intentSeq": 5,
+        "toolCallSeq": 4
+      }
+    },
+    "invalid": [
+      {
+        "schemaVersion": 1,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": 3,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "tool",
+          "effectId": "effect",
+          "intentSeq": 5,
+          "toolCallSeq": 4
+        },
+        "permission": true
+      },
+      {
+        "schemaVersion": 2,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": 3,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "tool",
+          "effectId": "effect",
+          "intentSeq": 5,
+          "toolCallSeq": 4
+        }
+      },
+      {
+        "schemaVersion": 1,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": 3,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "loop",
+          "invocationId": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+          "intentSeq": 5
+        }
+      },
+      {
+        "schemaVersion": 1,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": 3,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "tool",
+          "effectId": "effect",
+          "intentSeq": 5,
+          "toolCallSeq": 4,
+          "args": {}
+        }
+      }
+    ],
+    "note": "Reserved structural provenance only; source ordering and actual authority require owning proof"
   }
 }

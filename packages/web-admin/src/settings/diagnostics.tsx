@@ -31,7 +31,7 @@ import {
 import { errorDrillId, errorsEntry, RecentErrors } from './diagnostics-errors.js'
 import { DIAGNOSTICS_NAMESPACE, diagnosticsCatalog } from './diagnostics-locale.js'
 import { DoctorRows } from './doctor.js'
-import { ObservabilityPanel } from './observability.js'
+import { ObserverPanel } from './observer.js'
 import { useSettingsOverlay } from './overlay.js'
 
 const browserApi = diagnosticsApi()
@@ -48,7 +48,11 @@ export function DiagnosticsPanel({
   download = downloadDiagnostics,
   integrations,
   maintenance,
+  canSave = true,
+  sessionId,
 }: {
+  canSave?: boolean
+  sessionId?: string | undefined
   api?: DiagnosticsApi
   download?: (bundle: DiagnosticsExportResult) => void
   /** More rows of Integrations (the runtime details), given by the page. */
@@ -330,7 +334,7 @@ export function DiagnosticsPanel({
         </SettingsDrill>
       </SettingsBlock>
       <SettingsBlock label={t('integrations')} data-testid="diagnostics-runtime">
-        <ObservabilityPanel />
+        <ObserverPanel canSave={canSave} sessionId={sessionId} />
         {integrations}
       </SettingsBlock>
       <Dialog

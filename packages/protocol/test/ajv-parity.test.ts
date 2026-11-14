@@ -8335,6 +8335,177 @@ for (const name of [
 ])
   AppSamples[name] = observerSamples[name] as Sample
 Object.assign(AppSamples, {
+  ObserverAdminGetParams: {
+    valid: {},
+    invalid: [
+      {
+        authority: true,
+      },
+    ],
+    note: 'Closed owner administration; backend capabilities are never JSON',
+  },
+  ObserverAdminConfigureParams: {
+    valid: {
+      expectedPolicyNamespaceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      expectedPolicyRevision: 1,
+      channel: 'usage',
+      enabled: false,
+    },
+    invalid: [
+      {
+        expectedPolicyNamespaceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        expectedPolicyRevision: 1,
+        channel: 'usage',
+        enabled: false,
+        authority: true,
+      },
+    ],
+    note: 'Closed owner administration; backend capabilities are never JSON',
+  },
+  ObserverAdminActivateParams: {
+    valid: {
+      expectedPolicyNamespaceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      expectedPolicyRevision: 1,
+      channel: 'usage',
+      sessionId: 'owned',
+      destinationId: 'approved',
+    },
+    invalid: [
+      {
+        expectedPolicyNamespaceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        expectedPolicyRevision: 1,
+        channel: 'usage',
+        sessionId: 'owned',
+        destinationId: 'approved',
+        authority: true,
+      },
+    ],
+    note: 'Closed owner administration; backend capabilities are never JSON',
+  },
+  ObserverAdminRevokeParams: {
+    valid: {
+      expectedPolicyNamespaceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      expectedPolicyRevision: 1,
+      channel: 'usage',
+      sessionId: 'owned',
+      destinationId: 'approved',
+    },
+    invalid: [
+      {
+        expectedPolicyNamespaceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        expectedPolicyRevision: 1,
+        channel: 'usage',
+        sessionId: 'owned',
+        destinationId: 'approved',
+        authority: true,
+      },
+    ],
+    note: 'Closed owner administration; backend capabilities are never JSON',
+  },
+  ObserverAdminContinuationParams: {
+    valid: {
+      expectedPolicyNamespaceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      expectedPolicyRevision: 1,
+      sessionId: 'owned',
+      reason: 'restore',
+    },
+    invalid: [
+      {
+        expectedPolicyNamespaceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        expectedPolicyRevision: 1,
+        sessionId: 'owned',
+        reason: 'restore',
+        authority: true,
+      },
+    ],
+    note: 'Closed owner administration; backend capabilities are never JSON',
+  },
+  ObserverAdminEnrollPolicyParams: {
+    valid: {
+      mode: 'newNamespace',
+      precondition: {
+        ownerInstanceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        bindingId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        observedPolicyNamespaceId: null,
+        setupToken: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      },
+      abandonPreviousObserverPermissions: true,
+    },
+    invalid: [
+      {
+        mode: 'newNamespace',
+        precondition: {
+          ownerInstanceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          bindingId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          observedPolicyNamespaceId: null,
+          setupToken: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        },
+        abandonPreviousObserverPermissions: true,
+        authority: true,
+      },
+    ],
+    note: 'Closed owner administration; backend capabilities are never JSON',
+  },
+  ObserverAdminSetupPrecondition: {
+    valid: {
+      ownerInstanceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      bindingId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      observedPolicyNamespaceId: null,
+      setupToken: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    },
+    invalid: [
+      {
+        ownerInstanceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        bindingId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        observedPolicyNamespaceId: null,
+        setupToken: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        authority: true,
+      },
+    ],
+    note: 'Closed owner administration; backend capabilities are never JSON',
+  },
+  ObserverAdminChannel: {
+    valid: {
+      enabled: false,
+      state: 'denied',
+      canActivate: false,
+      canRevoke: false,
+      canConfigure: false,
+    },
+    invalid: [
+      {
+        enabled: false,
+        state: 'denied',
+        canActivate: false,
+        canRevoke: false,
+        canConfigure: false,
+        authority: true,
+      },
+    ],
+    note: 'Closed owner administration; backend capabilities are never JSON',
+  },
+  ObserverAdminSnapshot: {
+    valid: {
+      state: 'unknown',
+      reason: 'observerPolicyUnknown',
+      readOnly: false,
+      telemetryDisabled: false,
+      restartRequired: false,
+    },
+    invalid: [
+      {
+        state: 'unknown',
+        reason: 'observerPolicyUnknown',
+        readOnly: false,
+        telemetryDisabled: false,
+        restartRequired: false,
+        authority: true,
+      },
+    ],
+    note: 'Closed owner administration; backend capabilities are never JSON',
+  },
+})
+Object.assign(AppSamples, {
   ObserverUsageLocalStatus: {
     valid: { state: 'active', revision: 0 },
     invalid: [{}, { state: 'active', revision: -1 }],
@@ -8791,6 +8962,37 @@ describe('McpServerDescriptor: authorizationStatus field (mcp-oauth-authorizatio
 type MethodDefRef = { fileId: string; params: string; result?: string }
 
 const METHOD_DEF: Record<MethodName, MethodDefRef> = {
+  '_agnes/v1/admin.observer.get': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ObserverAdminGetParams',
+    result: 'ObserverAdminSnapshot',
+  },
+  '_agnes/v1/admin.observer.configure': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ObserverAdminConfigureParams',
+    result: 'ObserverAdminSnapshot',
+  },
+  '_agnes/v1/admin.observer.activate': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ObserverAdminActivateParams',
+    result: 'ObserverAdminSnapshot',
+  },
+  '_agnes/v1/admin.observer.revoke': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ObserverAdminRevokeParams',
+    result: 'ObserverAdminSnapshot',
+  },
+  '_agnes/v1/admin.observer.enrollContinuation': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ObserverAdminContinuationParams',
+    result: 'ObserverAdminSnapshot',
+  },
+  '_agnes/v1/admin.observer.enrollPolicy': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ObserverAdminEnrollPolicyParams',
+    result: 'ObserverAdminSnapshot',
+  },
+
   '_agnes/v1/admin.observer.usagePage': {
     fileId: 'https://agnes.ai/schema/app-server-v1',
     params: 'ObserverUsagePageParams',
@@ -9834,6 +10036,68 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
 }
 
 const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
+  '_agnes/v1/admin.observer.get': {
+    valid: {},
+    invalid: [{ arbitrary: true }],
+    note: 'Closed owner policy administration',
+  },
+  '_agnes/v1/admin.observer.configure': {
+    valid: {
+      expectedPolicyNamespaceId: 'a'.repeat(64),
+      expectedPolicyRevision: 1,
+      channel: 'usage',
+      enabled: false,
+    },
+    invalid: [{ arbitrary: true }],
+    note: 'Closed owner policy administration',
+  },
+  '_agnes/v1/admin.observer.activate': {
+    valid: {
+      expectedPolicyNamespaceId: 'a'.repeat(64),
+      expectedPolicyRevision: 1,
+      sessionId: 'owned',
+      channel: 'usage',
+      destinationId: 'approved',
+    },
+    invalid: [{ arbitrary: true }],
+    note: 'Closed owner policy administration',
+  },
+  '_agnes/v1/admin.observer.revoke': {
+    valid: {
+      expectedPolicyNamespaceId: 'a'.repeat(64),
+      expectedPolicyRevision: 1,
+      sessionId: 'owned',
+      channel: 'trajectory',
+      destinationId: 'approved',
+    },
+    invalid: [{ arbitrary: true }],
+    note: 'Closed owner policy administration',
+  },
+  '_agnes/v1/admin.observer.enrollContinuation': {
+    valid: {
+      expectedPolicyNamespaceId: 'a'.repeat(64),
+      expectedPolicyRevision: 1,
+      sessionId: 'owned',
+      reason: 'restore',
+    },
+    invalid: [{ arbitrary: true }],
+    note: 'Closed owner policy administration',
+  },
+  '_agnes/v1/admin.observer.enrollPolicy': {
+    valid: {
+      mode: 'newNamespace',
+      precondition: {
+        ownerInstanceId: 'a'.repeat(64),
+        bindingId: 'b'.repeat(64),
+        observedPolicyNamespaceId: null,
+        setupToken: 'c'.repeat(64),
+      },
+      abandonPreviousObserverPermissions: true,
+    },
+    invalid: [{ arbitrary: true }],
+    note: 'Closed owner policy administration',
+  },
+
   '_agnes/v1/admin.observer.usagePage': {
     valid: { sessionId: 'local' },
     invalid: [{}, { sessionId: 'local', rulesVersion: 'v1' }],
@@ -10739,6 +11003,13 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
 }
 
 const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
+  '_agnes/v1/admin.observer.get': AppSamples.ObserverAdminSnapshot as Sample,
+  '_agnes/v1/admin.observer.configure': AppSamples.ObserverAdminSnapshot as Sample,
+  '_agnes/v1/admin.observer.activate': AppSamples.ObserverAdminSnapshot as Sample,
+  '_agnes/v1/admin.observer.revoke': AppSamples.ObserverAdminSnapshot as Sample,
+  '_agnes/v1/admin.observer.enrollContinuation': AppSamples.ObserverAdminSnapshot as Sample,
+  '_agnes/v1/admin.observer.enrollPolicy': AppSamples.ObserverAdminSnapshot as Sample,
+
   '_agnes/v1/admin.observer.usagePage': {
     valid: { records: ['{}\n'], status: { state: 'active', revision: 0 } },
     invalid: [{}],

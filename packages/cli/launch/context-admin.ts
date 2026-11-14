@@ -8,6 +8,7 @@ import {
   validateMethod,
 } from '@agnes/protocol'
 import { DaemonUnavailableError, daemonUnavailableBody } from './daemon-link.js'
+import { type ObserverAdminInvoker, observerAdmin } from './observer-admin.js'
 
 /** Exact-origin HTTP compatibility adapter; daemon owns context config and workspace authority. */
 export function contextAdmin(
@@ -24,8 +25,11 @@ export function contextAdmin(
   feedback?: (
     input: AppServerParams<'_agnes/v1/admin.feedback'>,
   ) => Promise<AppServerResult<'_agnes/v1/admin.feedback'>>,
+  observer?: ObserverAdminInvoker,
 ) {
+  const handleObserver = observer ? observerAdmin(origin, observer) : undefined
   return async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
+    if (handleObserver && (await handleObserver(request, response))) return true
     const url = new URL(request.url ?? '/', origin)
     const isFeedback = url.pathname === '/api/feedback' && feedback !== undefined
     const isMemory = url.pathname === '/api/memory' && memory !== undefined
