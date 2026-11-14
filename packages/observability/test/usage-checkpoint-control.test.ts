@@ -183,10 +183,27 @@ it('keeps ordinary control bytes compatible and publishes new canonical transact
   expect(candidate.next.endOffset).toBe(bytes.length)
   expect(Object.isFrozen(candidate)).toBe(true)
   expect(Object.isFrozen(candidate.next)).toBe(true)
+  expect(await store.next('', 'a')).toEqual(['b', 2])
+  expect(await store.next('b', 'b')).toBeUndefined() // A different prefix is not an eligible successor.
+  expect(await store.next('', 'b')).toBeUndefined() // Skip the retained null tail in a root leaf.
+  await store.prepare(
+    [
+      { key: 'a', value: null },
+      { key: 'b', value: null },
+    ],
+    required(store.prefix),
+    f.signal,
+  )
+  await f.publish(store)
+  expect(await store.get('a')).toBeNull()
+  expect(await store.next('')).toBeUndefined() // All rows remain literal null values, not deletions.
+  expect(await store.next('', 'a')).toBeUndefined()
+  expect(await store.next('c')).toBeUndefined()
   await store.close()
   await expect(f.open(null)).rejects.toThrow()
   const reopened = await f.open()
-  expect(await reopened.get('b')).toBe(2)
+  expect(await reopened.get('b')).toBeNull()
+  expect(await reopened.next('')).toBeUndefined()
   await ordinary.close()
   const ordinaryReopen = await openUsageControl({
     directory: join(f.root, 'ordinary'),
