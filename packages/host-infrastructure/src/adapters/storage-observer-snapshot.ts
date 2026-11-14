@@ -13,6 +13,7 @@ export async function openObserverSnapshot(
   cut: number,
   signal: AbortSignal,
   onClose: (lease: { close(): Promise<void> }) => void,
+  onUncertain: (db: DatabaseSync, failure: unknown) => void,
 ) {
   if (!positive(cut)) throw new RangeError('observer snapshot requires a positive cut')
   const controller = new AbortController(),
@@ -23,6 +24,8 @@ export async function openObserverSnapshot(
   let active: Promise<unknown> | undefined,
     closed = false,
     disposed = false,
+    cleanupFailure: unknown,
+    closing: Promise<void> | undefined,
     nextRead: number | undefined,
     yieldedAt = performance.now()
   let sources: SourceRange[]
@@ -31,7 +34,13 @@ export async function openObserverSnapshot(
     assertObserverPinState(db)
     sources = observerSources(db, key, cut)
   } catch (error) {
-    db.close()
+    try {
+      db.close()
+    } catch (cleanup) {
+      const failure = new AggregateError([error, cleanup], 'Observer snapshot construction failed')
+      onUncertain(db, failure)
+      throw failure
+    }
     throw error
   }
   const cooperate: Cooperate = async (force = false) => {
@@ -43,33 +52,57 @@ export async function openObserverSnapshot(
     joined.throwIfAborted()
   }
   const dispose = () => {
+    if (cleanupFailure) throw cleanupFailure
     if (!disposed) {
+      try {
+        db.close()
+      } catch (error) {
+        cleanupFailure = error
+        onUncertain(db, error)
+        throw error
+      }
       disposed = true
-      db.close()
       onClose(lease)
       joined.removeEventListener('abort', stop)
     }
   }
   const stop = () => {
     closed = true
-    if (!active) dispose()
+    if (!active) {
+      try {
+        dispose()
+      } catch {
+        /* Original close retains the failure; an abort listener never throws. */
+      }
+    }
   }
   const run = <T>(operationSignal: AbortSignal, operation: () => Promise<T>): Promise<T> => {
     if (closed || joined.aborted || operationSignal.aborted || active)
       return Promise.reject(new Error('observer snapshot closed or busy'))
     const cancel = () => controller.abort(operationSignal.reason)
     operationSignal.addEventListener('abort', cancel, { once: true })
+    const finish = () => {
+      operationSignal.removeEventListener('abort', cancel)
+      active = undefined
+      if (closed) dispose()
+    }
     const work = Promise.resolve()
       .then(operation)
-      .catch((error) => {
-        closed = true
-        throw error
-      })
-      .finally(() => {
-        operationSignal.removeEventListener('abort', cancel)
-        active = undefined
-        if (closed) dispose()
-      })
+      .then(
+        (value) => {
+          finish()
+          return value
+        },
+        (error) => {
+          closed = true
+          try {
+            finish()
+          } catch (cleanup) {
+            throw new AggregateError([error, cleanup], 'Observer snapshot operation failed')
+          }
+          throw error
+        },
+      )
     active = work
     return work
   }
@@ -135,11 +168,14 @@ export async function openObserverSnapshot(
         return state.headDigest
       })
     },
-    async close() {
+    close(): Promise<void> {
       closed = true
+      closing ??= Promise.resolve().then(async () => {
+        await active?.catch(() => undefined)
+        dispose()
+      })
       controller.abort()
-      await active?.catch(() => undefined)
-      dispose()
+      return closing
     },
   }
   joined.addEventListener('abort', stop, { once: true })

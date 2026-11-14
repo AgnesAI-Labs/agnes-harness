@@ -1,12 +1,14 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Event, PreparedEvent } from '@agnes/core'
 import { type IntegrityState, prepareIntegrity } from '@agnes/core-ledger/log/integrity'
 import type { PersistenceObserverReadPort } from '@agnes/extension-api'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ProviderLifetime } from '@agnes/host-common/assemble/provider-lifetime'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ev } from '../../../host/test/adapters/events.js'
+import { observerWithLifetime } from '../../src/adapters/storage-observer-provider.js'
 import { openConfiguredPersistence, sqlitePersistenceProvider } from '../../src/adapters/storage-provider.js'
 import { createSqliteStorage, type SqliteStorage } from '../../src/adapters/storage-sqlite.js'
 
@@ -16,6 +18,15 @@ const query = { fromSeq: 1, toSeq: 1, limit: 64, maxBytes: 1024 * 1024, maxEvent
 function admitted(port: PersistenceObserverReadPort | undefined): PersistenceObserverReadPort {
   if (!port) throw new Error('expected an admitted Observer source')
   return port
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (reason: unknown) => void
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
 }
 
 describe('SQLite Observer source', () => {
@@ -40,6 +51,612 @@ describe('SQLite Observer source', () => {
     await storage.commit(key, { expectedWriterRunId: 'writer', events: inputs, integrity: integrity.entries })
     return { events, state: integrity.state }
   }
+  it('streams strict physical source pages and certifies only a separate original endpoint', async () => {
+    const parent = await append('parent', [ev('x/test', { n: 1 }), ev('x/test', { n: 2 })])
+    await storage.createChild('parent', 2, 'child')
+    const child = await append(
+      'child',
+      Array.from({ length: 128 }, (_, n) => ev('x/test', { n })),
+      parent.state,
+    )
+    expect(storage.observer.openVerifiedWalk).toBeTypeOf('function')
+    expect(storage.observer.openAnchoredRange).toBeTypeOf('function')
+    const walk = await storage.observer.openVerifiedWalk!('child', 130, signal)
+    const range = await storage.observer.openAnchoredRange!(
+      'child',
+      {
+        fromSeq: 65,
+        toSeq: 130,
+        endDigest: child.state.headDigest!,
+      },
+      signal,
+    )
+    try {
+      const page = await walk.next(signal)
+      expect(page.state).toBe('verifiedPrefix')
+      if (page.state === 'verifiedEnd') throw Error('expected page')
+      expect(page.rows).toHaveLength(64)
+      expect(page.rows.slice(0, 3).map((r) => [r.sessionKey, r.seq])).toEqual([
+        ['parent', 1],
+        ['parent', 2],
+        ['child', 3],
+      ])
+      expect(page.sourceBytes).toBe(page.rows.reduce((n, r) => n + r.encoded.byteLength, 0))
+      expect(JSON.parse(Buffer.from(page.rows[2]!.encoded).toString())).toEqual(child.events[0])
+      const rangePage = await range.next(signal)
+      expect(rangePage.state).toBe('unverifiedPage')
+      if (rangePage.state === 'verifiedEnd') throw Error('expected range page')
+      expect(rangePage.rows.map((r) => r.seq)).toEqual(Array.from({ length: 64 }, (_, n) => n + 65))
+      await append('child', [ev('x/test', { later: true })], child.state)
+      expect((await walk.next(signal)).state).toBe('verifiedPrefix')
+      expect((await range.next(signal)).state).toBe('unverifiedPage')
+      expect(await range.next(signal)).toEqual({
+        state: 'verifiedEnd',
+        fromSeq: 65,
+        toSeq: 130,
+        digest: child.state.headDigest,
+      })
+      expect((await walk.next(signal)).state).toBe('verifiedPrefix')
+      expect(await walk.next(signal)).toEqual({
+        state: 'verifiedEnd',
+        fromSeq: 1,
+        toSeq: 130,
+        digest: child.state.headDigest,
+      })
+      await expect(range.next(signal)).rejects.toThrow()
+      await expect(walk.next(signal)).rejects.toThrow()
+    } finally {
+      await walk.close()
+      await range.close()
+    }
+  })
+  it('holds no strict source connection between calls and shares admission with snapshots', async () => {
+    await append('one', [ev('x/test', {})])
+    expect(storage.observer.openVerifiedWalk).toBeTypeOf('function')
+    const opened = new Set<DatabaseSync>()
+    const execute = DatabaseSync.prototype.exec
+    const close = DatabaseSync.prototype.close
+    const beginSpy = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (
+      this: DatabaseSync,
+      sql,
+    ) {
+      if (sql === 'BEGIN') opened.add(this)
+      return execute.call(this, sql)
+    })
+    const closeSpy = vi.spyOn(DatabaseSync.prototype, 'close').mockImplementation(function (
+      this: DatabaseSync,
+    ) {
+      close.call(this)
+      opened.delete(this)
+    })
+    try {
+      const walk = await storage.observer.openVerifiedWalk!('one', 1, signal)
+      expect(opened.size).toBe(0)
+      const lease = await storage.observer.snapshot!('one', 1, signal)
+      expect(opened.size).toBe(1)
+      await expect(walk.next(signal)).rejects.toThrow(/busy/i)
+      await expect(storage.observer.integrityAt('one', 1, signal)).rejects.toThrow(/busy/i)
+      await lease.close()
+      expect(opened.size).toBe(0)
+      await walk.close()
+      const replacement = await storage.observer.openVerifiedWalk!('one', 1, signal)
+      expect((await replacement.next(signal)).state).toBe('verifiedPrefix')
+      expect(opened.size).toBe(0)
+      expect((await replacement.next(signal)).state).toBe('verifiedEnd')
+      expect(opened.size).toBe(0)
+      await replacement.close()
+    } finally {
+      beginSpy.mockRestore()
+      closeSpy.mockRestore()
+    }
+  })
+  it.each([false, true])(
+    'refuses replacement generations, including after metadata close (%s)',
+    async (openedBefore) => {
+      await append('one', [ev('x/test', {})])
+      if (openedBefore) {
+        const walk = await storage.observer.openVerifiedWalk!('one', 1, signal)
+        await walk.close()
+      }
+      const original = join(dir, 'original.db')
+      renameSync(storage.file, original)
+      copyFileSync(original, storage.file)
+      try {
+        await expect(storage.observer.openVerifiedWalk!('one', 1, signal)).rejects.toThrow(
+          /generation|binding/i,
+        )
+      } finally {
+        unlinkSync(storage.file)
+        renameSync(original, storage.file)
+      }
+    },
+  )
+  it('rejects unclosed range inputs before source work or metadata allocation', async () => {
+    const one = await append('one', [ev('x/test', {})])
+    const base = { fromSeq: 1, toSeq: 1, endDigest: one.state.headDigest! }
+    for (const input of [
+      { fromSeq: 1, toSeq: 1 },
+      { ...base, importedCarry: {} },
+      { ...base, key: 'other' },
+    ]) {
+      await expect(storage.observer.openAnchoredRange!('one', input as typeof base, signal)).rejects.toThrow()
+    }
+    const walk = await storage.observer.openVerifiedWalk!('one', 1, signal)
+    const range = await storage.observer.openAnchoredRange!('one', base, signal)
+    await walk.close()
+    await range.close()
+  })
+  it.each(['missing', 'invalid'])(
+    'keeps %s strict methods unsupported on a usable custom source',
+    async (mode) => {
+      const custom = {
+        ...sqlitePersistenceProvider,
+        id: 'old-observer',
+        async open(options: Parameters<typeof sqlitePersistenceProvider.open>[0]) {
+          const store = await sqlitePersistenceProvider.open(options)
+          return {
+            ...store,
+            observer: {
+              ...admitted(store.observer),
+              openVerifiedWalk: mode === 'missing' ? undefined : 42,
+              openAnchoredRange: undefined,
+            } as unknown as PersistenceObserverReadPort,
+          }
+        },
+      }
+      const selected = await openConfiguredPersistence({
+        dataDir: join(dir, 'old'),
+        providerId: custom.id,
+        providers: [custom],
+      })
+      try {
+        expect(admitted(selected.observer).openVerifiedWalk).toBeUndefined()
+        expect(admitted(selected.observer).openAnchoredRange).toBeUndefined()
+        expect((await admitted(selected.observer).list(undefined, 1, signal)).items).toEqual([])
+        expect(await selected.open('ordinary', { writerRunId: 'writer', ttlMs: 1000 })).toMatchObject({
+          created: true,
+        })
+      } finally {
+        await selected.close()
+      }
+    },
+  )
+  it.each([
+    ['walk', 'during'],
+    ['range', 'during'],
+    ['walk', 'before'],
+    ['range', 'before'],
+  ])('drains original %s close before an aborted next can settle (%s)', async (kind, timing) => {
+    const started = deferred<void>(),
+      closing = deferred<void>(),
+      finish = deferred<void>(),
+      result = deferred<never>()
+    const lifetime = new ProviderLifetime('persistence', 'controlled-strict')
+    let originalStarted = false
+    const original = {
+      next: async () => {
+        originalStarted = true
+        started.resolve()
+        return result.promise
+      },
+      close: async () => {
+        closing.resolve()
+        if (originalStarted) result.reject(Error('original next canceled'))
+        await finish.promise
+      },
+    }
+    const port = observerWithLifetime(
+      {
+        ...storage.observer,
+        openVerifiedWalk: async () => original,
+        openAnchoredRange: async () => original,
+      },
+      lifetime,
+    )
+    const walk = port.openVerifiedWalk,
+      range = port.openAnchoredRange
+    if (!walk || !range) throw Error('expected strict source methods')
+    const handle =
+      kind === 'walk'
+        ? await walk.call(port, 'one', 1, signal)
+        : await range.call(port, 'one', { fromSeq: 1, toSeq: 1, endDigest: 'a'.repeat(64) }, signal)
+    const caller = new AbortController()
+    if (timing === 'before') caller.abort(Error('caller already canceled'))
+    let pending: Promise<unknown> | undefined
+    try {
+      expect(() => {
+        pending = handle.next(caller.signal)
+      }).not.toThrow()
+      if (!pending) throw Error('expected original next Promise')
+      const rejection = expect(pending).rejects.toThrow()
+      let settled = false
+      void pending.then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        },
+      )
+      if (timing === 'during') {
+        await started.promise
+        caller.abort(Error('caller canceled'))
+      }
+      const later = handle.next(signal)
+      await expect(later).rejects.toThrow(/closed|busy/)
+      await closing.promise
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(settled).toBe(false)
+      finish.resolve()
+      await rejection
+      await expect(handle.next(signal)).rejects.toThrow(/closed/)
+    } finally {
+      finish.resolve()
+      await pending?.catch(() => undefined)
+      await handle.close().catch(() => undefined)
+      await lifetime.close().catch(() => undefined)
+    }
+  })
+  it.each(['body', 'predecessor', 'endpoint', 'gap', 'legacy'])(
+    'refuses strict range %s corruption without certifying an endpoint',
+    async (kind) => {
+      const source = await append('one', [
+        ev('x/test', { n: 1 }),
+        ev('x/test', { n: 2 }),
+        ev('x/test', { n: 3 }),
+      ])
+      const range = await storage.observer.openAnchoredRange!(
+        'one',
+        {
+          fromSeq: 2,
+          toSeq: 3,
+          endDigest: kind === 'endpoint' ? 'a'.repeat(64) : source.state.headDigest!,
+        },
+        signal,
+      )
+      const raw = new DatabaseSync(storage.file)
+      try {
+        if (kind === 'body') raw.prepare('UPDATE events SET data = ? WHERE seq = 2').run('{"changed":true}')
+        else if (kind === 'predecessor')
+          raw.prepare('UPDATE events SET integrity_prev = ? WHERE seq = 2').run('b'.repeat(64))
+        else if (kind === 'gap') raw.exec('DELETE FROM events WHERE seq = 2')
+        else if (kind === 'legacy')
+          raw.exec(
+            'UPDATE events SET integrity_mode = NULL, integrity_prev = NULL, integrity_digest = NULL WHERE seq = 2',
+          )
+        if (kind === 'endpoint') {
+          expect((await range.next(signal)).state).toBe('unverifiedPage')
+          await expect(range.next(signal)).rejects.toThrow(/endpoint/i)
+        } else await expect(range.next(signal)).rejects.toThrow(/integrity|sequence|source/i)
+      } finally {
+        raw.close()
+        await range.close()
+      }
+    },
+  )
+  it('authenticates a selected range without rehashing unrelated earlier source bytes', async () => {
+    const source = await append(
+      'one',
+      Array.from({ length: 66 }, (_, n) => ev('x/test', { n })),
+    )
+    const raw = new DatabaseSync(storage.file)
+    raw.prepare('UPDATE events SET data = ? WHERE seq = 1').run('{"unrelated":true}')
+    raw.close()
+    const range = await storage.observer.openAnchoredRange!(
+      'one',
+      { fromSeq: 65, toSeq: 66, endDigest: source.state.headDigest! },
+      signal,
+    )
+    try {
+      const page = await range.next(signal)
+      expect(page.state).toBe('unverifiedPage')
+      if (page.state === 'verifiedEnd') throw Error('expected range page')
+      expect(page.rows.map((r) => r.seq)).toEqual([65, 66])
+      expect(await range.next(signal)).toEqual({
+        state: 'verifiedEnd',
+        fromSeq: 65,
+        toSeq: 66,
+        digest: source.state.headDigest,
+      })
+      await expect(
+        storage.observer.scanBounded('one', { ...query, fromSeq: 65, toSeq: 66 }, signal),
+      ).rejects.toThrow(/integrity/i)
+    } finally {
+      await range.close()
+    }
+  })
+  it('reserves at most two metadata handles until original close, including completed and aborted ranges', async () => {
+    const source = await append('one', [ev('x/test', {})])
+    const input = { fromSeq: 1, toSeq: 1, endDigest: source.state.headDigest! }
+    const canceled = new AbortController()
+    const partial = storage.observer.openVerifiedWalk!('one', 1, canceled.signal)
+    canceled.abort()
+    await expect(partial).rejects.toThrow()
+    const walk = await storage.observer.openVerifiedWalk!('one', 1, signal)
+    const range = await storage.observer.openAnchoredRange!('one', input, signal)
+    expect((await range.next(signal)).state).toBe('unverifiedPage')
+    expect((await range.next(signal)).state).toBe('verifiedEnd')
+    await expect(storage.observer.openVerifiedWalk!('one', 1, signal)).rejects.toThrow(/metadata limit/)
+    const first = range.close()
+    expect(range.close()).toBe(first)
+    await first
+    const caller = new AbortController()
+    const replacement = await storage.observer.openAnchoredRange!('one', input, caller.signal)
+    caller.abort()
+    await expect(replacement.next(signal)).rejects.toThrow()
+    await replacement.close()
+    await walk.close()
+    const final = await storage.observer.openVerifiedWalk!('one', 1, signal)
+    await final.close()
+  })
+  it('rejects strict oversized keys and symlink bindings without changing ordinary reads', async () => {
+    await append('x'.repeat(257), [ev('x/test', {})])
+    await expect(storage.observer.openVerifiedWalk!('x'.repeat(257), 1, signal)).rejects.toThrow()
+    expect((await storage.observer.scanBounded('x'.repeat(257), query, signal)).rows).toHaveLength(1)
+    const original = join(dir, 'real.db')
+    renameSync(storage.file, original)
+    symlinkSync(original, storage.file)
+    try {
+      await expect(storage.observer.openVerifiedWalk!('x', 1, signal)).rejects.toThrow()
+    } finally {
+      unlinkSync(storage.file)
+      renameSync(original, storage.file)
+    }
+  })
+  it('withholds verifiedEnd when cancellation wins during original connection cleanup', async () => {
+    const source = await append('one', [ev('x/test', {})])
+    const range = await storage.observer.openAnchoredRange!(
+      'one',
+      { fromSeq: 1, toSeq: 1, endDigest: source.state.headDigest! },
+      signal,
+    )
+    expect((await range.next(signal)).state).toBe('unverifiedPage')
+    const caller = new AbortController(),
+      original = DatabaseSync.prototype.close
+    const spy = vi.spyOn(DatabaseSync.prototype, 'close').mockImplementation(function (this: DatabaseSync) {
+      caller.abort(Error('lost endpoint reply'))
+      return original.call(this)
+    })
+    try {
+      await expect(range.next(caller.signal)).rejects.toThrow()
+      await range.close()
+    } finally {
+      spy.mockRestore()
+    }
+    const next = await storage.observer.openVerifiedWalk!('one', 1, signal)
+    await next.close()
+  })
+  it.each(['strict', 'ordinary'])(
+    'retains unknown original %s reader close and the original verification error',
+    async (mode) => {
+      const source = await append('one', [ev('x/test', { n: 1 }), ev('x/test', { n: 2 })])
+      const range =
+        mode === 'strict'
+          ? await storage.observer.openAnchoredRange!(
+              'one',
+              { fromSeq: 1, toSeq: 2, endDigest: source.state.headDigest! },
+              signal,
+            )
+          : undefined
+      const raw = new DatabaseSync(storage.file)
+      raw.prepare('UPDATE events SET data = ? WHERE seq = 1').run('{"changed":true}')
+      raw.close()
+      const original = DatabaseSync.prototype.close,
+        closeFailure = Error('original connection close failed')
+      let leaked: DatabaseSync | undefined
+      const spy = vi.spyOn(DatabaseSync.prototype, 'close').mockImplementation(function (this: DatabaseSync) {
+        if (!leaked) {
+          leaked = this
+          throw closeFailure
+        }
+        return original.call(this)
+      })
+      try {
+        const operation = range
+          ? range.next(signal)
+          : storage.observer.scanBounded('one', { ...query, toSeq: 2 }, signal)
+        const failure = await operation.catch((error: unknown) => error)
+        expect(failure).toBeInstanceOf(AggregateError)
+        expect((failure as AggregateError).errors).toContain(closeFailure)
+        expect((failure as AggregateError).errors.some((e) => String(e).includes('digest mismatch'))).toBe(
+          true,
+        )
+        await expect(storage.observer.list(undefined, 1, signal)).rejects.toThrow(/drain unavailable/)
+        if (range) await expect(range.close()).rejects.toThrow(/drain unavailable/)
+        await expect(storage.close()).rejects.toThrow(/drain/)
+      } finally {
+        spy.mockRestore()
+        if (leaked) original.call(leaked)
+      }
+    },
+  )
+  it.each([
+    ['walk', false],
+    ['range', false],
+    ['walk', true],
+    ['range', true],
+  ] as const)(
+    'owns late %s constructor results through original close after unload (closeFailure=%s)',
+    async (kind, fails) => {
+      const created = deferred<void>(),
+        allowReturn = deferred<void>(),
+        closing = deferred<void>(),
+        allowClose = deferred<void>()
+      const lifetime = new ProviderLifetime('persistence', 'late-strict')
+      const closeFailure = Error('original late strict close failed')
+      const containsOriginal = (error: unknown): boolean =>
+        error === closeFailure || (error instanceof AggregateError && error.errors.some(containsOriginal))
+      const factory = async () => {
+        created.resolve()
+        await allowReturn.promise
+        return {
+          next: async (): Promise<never> => {
+            throw Error('unused')
+          },
+          close: async () => {
+            closing.resolve()
+            await allowClose.promise
+            if (fails) throw closeFailure
+          },
+        }
+      }
+      const port = observerWithLifetime(
+        { ...storage.observer, openVerifiedWalk: factory, openAnchoredRange: factory },
+        lifetime,
+      )
+      const walk = port.openVerifiedWalk,
+        range = port.openAnchoredRange
+      if (!walk || !range) throw Error('expected strict source methods')
+      const pending =
+        kind === 'walk'
+          ? walk.call(port, 'one', 1, signal)
+          : range.call(port, 'one', { fromSeq: 1, toSeq: 1, endDigest: 'a'.repeat(64) }, signal)
+      const rejection = expect(pending).rejects.toThrow()
+      let returned = false,
+        disposed = false
+      void pending.then(
+        () => {
+          returned = true
+        },
+        () => {
+          returned = true
+        },
+      )
+      await created.promise
+      const disposal = lifetime.close()
+      const outcome = fails ? expect(disposal).rejects.toThrow() : expect(disposal).resolves.toBeUndefined()
+      void disposal.then(
+        () => {
+          disposed = true
+        },
+        () => {
+          disposed = true
+        },
+      )
+      try {
+        allowReturn.resolve()
+        await closing.promise
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(returned).toBe(false)
+        expect(disposed).toBe(false)
+        await expect(walk.call(port, 'later', 1, signal)).rejects.toThrow(/unloaded/)
+      } finally {
+        allowReturn.resolve()
+        allowClose.resolve()
+        await rejection
+        await outcome
+      }
+      expect(lifetime.close()).toBe(disposal)
+      if (fails) {
+        expect(containsOriginal(await pending.catch((error: unknown) => error))).toBe(true)
+        expect(containsOriginal(await disposal.catch((error: unknown) => error))).toBe(true)
+        await expect(walk.call(port, 'after-failure', 1, signal)).rejects.toThrow(/unloaded/)
+      }
+    },
+  )
+  it('does not release old snapshot admission when its original constructor close is unknown', async () => {
+    await append('one', [ev('x/test', {})])
+    const raw = new DatabaseSync(storage.file)
+    raw.exec('PRAGMA ignore_check_constraints = ON; UPDATE observer_pin_meta_v1 SET version = 2')
+    const original = DatabaseSync.prototype.close
+    let leaked: DatabaseSync | undefined
+    const spy = vi.spyOn(DatabaseSync.prototype, 'close').mockImplementation(function (this: DatabaseSync) {
+      if (!leaked) {
+        leaked = this
+        throw Error('original snapshot constructor close failed')
+      }
+      return original.call(this)
+    })
+    try {
+      await expect(storage.observer.snapshot!('one', 1, signal)).rejects.toThrow()
+      raw.exec('UPDATE observer_pin_meta_v1 SET version = 1')
+      await expect(storage.observer.list(undefined, 1, signal)).rejects.toThrow(/drain unavailable/)
+      await expect(storage.close()).rejects.toThrow(/drain/)
+    } finally {
+      spy.mockRestore()
+      if (leaked) original.call(leaked)
+      raw.close()
+    }
+  })
+  it('rejects non-data strict range inputs without invoking accessors', async () => {
+    const source = await append('one', [ev('x/test', {})])
+    let invoked = 0
+    const accessor = Object.defineProperty({ fromSeq: 1, toSeq: 1 }, 'endDigest', {
+      enumerable: true,
+      get() {
+        invoked++
+        return source.state.headDigest
+      },
+    })
+    await expect(
+      storage.observer.openAnchoredRange!(
+        'one',
+        accessor as { fromSeq: number; toSeq: number; endDigest: string },
+        signal,
+      ),
+    ).rejects.toThrow()
+    expect(invoked).toBe(0)
+    const array = Object.assign([], { fromSeq: 1, toSeq: 1, endDigest: source.state.headDigest! })
+    await expect(storage.observer.openAnchoredRange!('one', array, signal)).rejects.toThrow()
+  })
+  it('keeps strict UTF-8 key and physical ancestry metadata bounded without changing ordinary capabilities', async () => {
+    const parent = await append('é'.repeat(128), [ev('x/test', {})])
+    const walk = await storage.observer.openVerifiedWalk!('é'.repeat(128), 1, signal)
+    expect((await walk.next(signal)).state).toBe('verifiedPrefix')
+    await walk.close()
+    await append('é'.repeat(129), [ev('x/test', {})])
+    await storage.createChild('é'.repeat(129), 1, 'child')
+    await expect(storage.observer.openVerifiedWalk!('child', 1, signal)).rejects.toThrow(/ancestry/)
+    expect((await storage.observer.scanBounded('child', query, signal)).rows).toHaveLength(1)
+    let key = 'level-1'
+    await append(key, [ev('x/test', {})])
+    for (let level = 2; level <= 64; level++) {
+      const child = 'level-' + level
+      await storage.createChild(key, 1, child)
+      key = child
+    }
+    const limit = await storage.observer.openVerifiedWalk!(key, 1, signal)
+    const page = await limit.next(signal)
+    if (page.state === 'verifiedEnd') throw Error('expected inherited row')
+    expect(page.rows.map((r) => r.sessionKey)).toEqual(['level-1'])
+    await limit.close()
+    await storage.createChild(key, 1, 'level-65')
+    await expect(storage.observer.openVerifiedWalk!('level-65', 1, signal)).rejects.toThrow(/ancestry/)
+    expect(parent.state.headDigest).toMatch(/^[a-f0-9]{64}$/)
+  })
+  it('refuses changed ancestry even when the physical contributing prefix remains the same', async () => {
+    await append('root', [ev('x/test', {})])
+    await storage.createChild('root', 1, 'middle')
+    await storage.createChild('middle', 1, 'leaf')
+    const walk = await storage.observer.openVerifiedWalk!('leaf', 1, signal)
+    const raw = new DatabaseSync(storage.file)
+    raw.prepare('UPDATE sessions SET parent_key = ? WHERE session_key = ?').run('root', 'leaf')
+    raw.close()
+    try {
+      await expect(walk.next(signal)).rejects.toThrow(/binding|ancestry/)
+    } finally {
+      await walk.close()
+    }
+  })
+  it('refuses oversized strict metadata while ordinary bounded source remains usable', async () => {
+    let key = 'a'.repeat(253) + '001'
+    let source = await append(key, [ev('x/test', {})])
+    for (let level = 2; level <= 64; level++) {
+      const child = 'a'.repeat(253) + String(level).padStart(3, '0')
+      await storage.createChild(key, level - 1, child)
+      source = await append(child, [ev('x/test', {})], source.state)
+      key = child
+    }
+    await expect(storage.observer.openVerifiedWalk!(key, 64, signal)).rejects.toThrow(/metadata limit/)
+    const page = await storage.observer.scanBounded(key, { ...query, toSeq: 64 }, signal)
+    expect(page.rows).toHaveLength(64)
+    expect(page.nextSeq).toBe(65)
+    const firstKey = 'a'.repeat(253) + '001'
+    const one = await storage.observer.openVerifiedWalk!(firstKey, 1, signal)
+    const two = await storage.observer.openVerifiedWalk!(firstKey, 1, signal)
+    await one.close()
+    await two.close()
+  })
   it('discovers stable keyset pages and returns original bounded bytes with verified cuts', async () => {
     const a = await append('a', [ev('x/test', { text: '雪\\"\n' }, { lane: 'lane\u0000雪' })])
     await append('b', [ev('x/test', { value: 2 })])
@@ -220,10 +837,28 @@ describe('SQLite Observer source', () => {
         events: [input],
         integrity: integrity.entries,
       })
+      expect(first.observer!.openVerifiedWalk).toBeTypeOf('function')
+      expect(first.observer!.openAnchoredRange).toBeTypeOf('function')
+      const inputRange = { fromSeq: 1, toSeq: 1, endDigest: integrity.state.headDigest! }
+      const openingRange = first.observer!.openAnchoredRange!('leased', inputRange, signal)
+      inputRange.toSeq = 99
+      const retainedRange = await openingRange
+      expect((await retainedRange.next(signal)).state).toBe('unverifiedPage')
+      expect(await retainedRange.next(signal)).toEqual({
+        state: 'verifiedEnd',
+        fromSeq: 1,
+        toSeq: 1,
+        digest: integrity.state.headDigest,
+      })
+      await retainedRange.close()
+      const walk = await first.observer!.openVerifiedWalk!('leased', 1, signal)
+      expect((await walk.next(signal)).state).toBe('verifiedPrefix')
       const lease = await first.observer!.snapshot!('leased', 1, signal)
       expect(await lease.integrityAt(1, signal)).toBe(integrity.state.headDigest)
       await first.close()
       await expect(lease.integrityAt(1, signal)).rejects.toThrow(/closed|unloaded/i)
+      await expect(walk.next(signal)).rejects.toThrow(/closed|unloaded/i)
+      await walk.close()
       await lease.close()
       await expect(admitted(first.observer).list(undefined, 1, signal)).rejects.toThrow(/closed|unloaded/i)
       expect((await admitted(second.observer).list(undefined, 1, signal)).items).toEqual([

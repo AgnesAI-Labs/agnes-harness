@@ -13,7 +13,10 @@ import { assertStoredHead } from './storage-sqlite-head.js'
 
 export type Query = Parameters<PersistenceObserverReadPort['scanBounded']>[1]
 type EncodedRow = Awaited<ReturnType<PersistenceObserverReadPort['scanBounded']>>['rows'][number]
-export type SourceRow = EncodedRow & { key: string }
+export type SourceRow = Omit<EncodedRow, 'integrity'> & {
+  key: string
+  integrity: NonNullable<EncodedRow['integrity']>
+}
 
 /** Oldest physical source first. The same 64-level ancestry boundary is used by ordinary ledger reads. */
 export function observerSources(db: DatabaseSync, key: string, cut?: number): SourceRange[] {
@@ -69,7 +72,11 @@ export function observerSources(db: DatabaseSync, key: string, cut?: number): So
   }
 }
 
-function rowIntegrity(db: DatabaseSync, key: string, seq: number): EncodedRow['integrity'] {
+export function rowIntegrity(
+  db: DatabaseSync,
+  key: string,
+  seq: number,
+): NonNullable<EncodedRow['integrity']> {
   // Even corrupt metadata is transferred with fixed bounds; source payload columns are never selected here.
   const row = db
     .prepare(`SELECT substr(integrity_mode, 1, 7) AS mode,
@@ -98,6 +105,30 @@ function rowIntegrity(db: DatabaseSync, key: string, seq: number): EncodedRow['i
   )
     integrityFailure('missing or malformed integrity evidence')
   return { mode: row.mode, previousDigest: row.previousDigest, digest: row.digest }
+}
+
+/** Check strict key bounds before the ordinary ancestry verifier transfers parent strings. */
+export function strictObserverSources(db: DatabaseSync, key: string, cut: number) {
+  const seen = new Set<string>()
+  const ancestry: { key: string; boundary: number | null }[] = []
+  for (let current: string | null = key; current !== null; ) {
+    if (Buffer.byteLength(current) > 256 || seen.has(current) || seen.size >= 64)
+      integrityFailure('strict source ancestry unavailable')
+    seen.add(current)
+    const row = db
+      .prepare(`SELECT
+      CASE WHEN octet_length(parent_key) <= 256 THEN parent_key END AS parent,
+      (parent_key IS NULL OR octet_length(parent_key) <= 256) AS valid,
+      CASE WHEN typeof(boundary_seq) = 'integer' AND boundary_seq BETWEEN 0 AND 9007199254740991
+        THEN boundary_seq END AS boundary
+      FROM sessions WHERE session_key = ?`)
+      .get(current) as { parent: string | null; valid: number; boundary: number | null } | undefined
+    if (row?.valid !== 1 || (row.parent !== null && typeof row.parent !== 'string'))
+      integrityFailure('strict source ancestry unavailable')
+    ancestry.push({ key: current, boundary: row.boundary })
+    current = row.parent
+  }
+  return { sources: observerSources(db, key, cut), ancestry }
 }
 
 export async function page(db: DatabaseSync, sources: SourceRange[], query: Query, cooperate: Cooperate) {

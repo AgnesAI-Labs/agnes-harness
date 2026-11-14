@@ -6,6 +6,10 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ### Added
 
+- Optional Observer `openVerifiedWalk` and `openAnchoredRange` continuations preserve physical
+  source keys and bounded original bytes. They release each original reader between calls; range
+  pages require a separate authenticated endpoint result and original close. Missing methods leave
+  ordinary providers usable. These data-integrity primitives confer no delivery or policy authority.
 - Optional persistence `observer` capability and `PersistenceObserverReadPort` for stable discovery,
   byte-bounded original-row reads, verified integrity, ancestry and source retention. Providers that
   omit it remain usable; Observer source access is unavailable without an explicit capability.

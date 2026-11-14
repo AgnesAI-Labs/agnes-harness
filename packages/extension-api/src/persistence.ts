@@ -246,7 +246,57 @@ export interface PersistenceObserverSnapshot {
   close(): Promise<void>
 }
 
+export type PersistenceObserverStrictRow = {
+  sessionKey: string
+  seq: number
+  encoded: Uint8Array
+  integrity: NonNullable<PersistenceIntegrityRow['integrity']>
+}
+export type PersistenceObserverSourcePage = {
+  rows: readonly PersistenceObserverStrictRow[]
+  nextSeq: number
+  sourceBytes: number
+}
+export type PersistenceObserverVerifiedEnd = {
+  state: 'verifiedEnd'
+  fromSeq: number
+  toSeq: number
+  digest: string
+}
+/**
+ * Instance-owned metadata only between calls: at most two handles/selected instance, each <=32 KiB.
+ * Every constructor/next drains its original transaction and connection before returning. Calls
+ * are serial and share admission with retained snapshots. close is idempotent and drains original
+ * work; endpoint success never replaces it. Unknown cleanup blocks new source admission.
+ * Strict keys use <=256 UTF-8 bytes, ancestry <=64 levels; covered legacy/null evidence refuses.
+ * This selected-instance bound does not install a home-wide budget or current-owner permission.
+ */
+export interface PersistenceObserverVerifiedWalk {
+  next(
+    signal: AbortSignal,
+  ): Promise<
+    | (PersistenceObserverSourcePage & { state: 'verifiedPrefix'; digest: string })
+    | PersistenceObserverVerifiedEnd
+  >
+  close(): Promise<void>
+}
+/** Pages remain unverified until the distinct trusted-endpoint result. close is still required. */
+export interface PersistenceObserverAnchoredRange {
+  next(
+    signal: AbortSignal,
+  ): Promise<(PersistenceObserverSourcePage & { state: 'unverifiedPage' }) | PersistenceObserverVerifiedEnd>
+  close(): Promise<void>
+}
+
 export interface PersistenceObserverReadPort {
+  /** Optional strict protected-prefix traversal; missing support never selects another provider. */
+  openVerifiedWalk?(key: string, toSeq: number, signal: AbortSignal): Promise<PersistenceObserverVerifiedWalk>
+  /** endDigest must already be authenticated by the owning caller; it is not payloadDigest. */
+  openAnchoredRange?(
+    key: string,
+    input: { fromSeq: number; toSeq: number; endDigest: string },
+    signal: AbortSignal,
+  ): Promise<PersistenceObserverAnchoredRange>
   /** One explicit immutable read transaction; never a proof cached across transactions. */
   snapshot?(key: string, toSeq: number, signal: AbortSignal): Promise<PersistenceObserverSnapshot>
   list(
