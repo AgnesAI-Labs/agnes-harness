@@ -62,11 +62,14 @@ it.each([
   'records',
   'bytes',
   'identity',
+  'reused-descriptor',
+  'unknown-descriptor',
 ])('keeps %s output unpublished and coverage unverified', (failure) => {
   const root = fs.mkdtempSync(join(tmpdir(), 'probe-output-error-'))
   const path = join(root, 'probe.jsonl')
   let openFd: number | undefined
   let partial = false
+  let unknownDescriptor = false
   try {
     const output = new ProbeOutput(
       path,
@@ -77,6 +80,10 @@ it.each([
         openSync(...args) {
           openFd = fs.openSync(...args)
           return openFd
+        },
+        fstatSync(fd) {
+          if (unknownDescriptor) throw new Error('controlled identity unavailable')
+          return fs.fstatSync(fd)
         },
         writeSync(fd, bytes, offset, length) {
           if (failure === 'zero') return 0
@@ -103,6 +110,14 @@ it.each([
         maxBytes: failure === 'bytes' ? 600 : 4096,
       },
     )
+    const admittedFd = openFd as number
+    if (failure === 'reused-descriptor') {
+      fs.closeSync(admittedFd)
+      openFd = fs.openSync(join(root, 'product'), 'wx', 0o600)
+      expect(openFd).toBe(admittedFd)
+    }
+    const retainedFd = openFd as number
+    unknownDescriptor = failure === 'unknown-descriptor'
     if (failure === 'identity') {
       fs.renameSync(`${path}.pending`, join(root, 'original'))
       fs.writeFileSync(`${path}.pending`, 'foreign')
@@ -118,9 +133,60 @@ it.each([
     expect(output.coverage()).toMatchObject({ status: 'unverified' })
     expect(fs.existsSync(path)).toBe(false)
     if (failure === 'partial-error') expect(fs.readFileSync(`${path}.pending`, 'utf8')).toBe('{"')
-    if (failure === 'identity') expect(fs.readFileSync(`${path}.pending`, 'utf8')).toBe('foreign')
+    if (failure === 'identity') {
+      expect(fs.readFileSync(`${path}.pending`, 'utf8')).toBe('foreign')
+      expect(() => fs.fstatSync(admittedFd)).toThrow(expect.objectContaining({ code: 'EBADF' }))
+    }
+    if (failure === 'reused-descriptor' || failure === 'unknown-descriptor') {
+      expect(fs.writeSync(retainedFd, 'retained')).toBe(8)
+      expect(fs.fstatSync(retainedFd).size).toBeGreaterThanOrEqual(8)
+    }
   } finally {
     if (openFd !== undefined) fs.closeSync(openFd)
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+it.each(['unknown', 'reused'])(
+  'relinquishes an admitted number when constructor descriptor is %s',
+  (failure) => {
+    const root = fs.mkdtempSync(join(tmpdir(), 'probe-admission-unknown-'))
+    let fd: number | undefined
+    let admittedFd: number | undefined
+    let replaced = false
+    try {
+      expect(
+        () =>
+          new ProbeOutput(join(root, 'probe.jsonl'), 42, 'owned', {
+            ...fs,
+            openSync(...args) {
+              fd = fs.openSync(...args)
+              admittedFd = fd
+              return fd
+            },
+            fstatSync(current) {
+              if (failure === 'unknown') throw new Error('controlled identity unavailable')
+              if (!replaced) {
+                fs.closeSync(current)
+                fd = fs.openSync(join(root, 'product'), 'wx', 0o600)
+                replaced = true
+              }
+              return fs.fstatSync(current)
+            },
+          }),
+      ).toThrow()
+      if (failure === 'reused') expect(fd).toBe(admittedFd)
+      expect(fs.writeSync(fd as number, 'retained')).toBe(8)
+      expect(fs.fstatSync(fd as number).size).toBe(8)
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd)
+        } catch {
+          /* A failing assertion may have already demonstrated that this descriptor was closed. */
+        }
+      }
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  },
+)

@@ -24,7 +24,7 @@ const limits = { maxRecordBytes: 65536, maxRecords: 65536, maxBytes: 64 * 1024 *
 /** One FD, no queued writes. Only a successful close publishes .jsonl; .pending is never evidence. */
 export class ProbeOutput {
   private fd: number | undefined
-  private identity: fs.Stats
+  private identity: fs.Stats | undefined
   private records = 0
   private bytes = 0
   private failed = false
@@ -51,15 +51,14 @@ export class ProbeOutput {
     this.assertAbsent()
     this.fd = io.openSync(this.pending, 'wx', 0o600)
     try {
-      this.identity = io.fstatSync(this.fd)
+      const descriptor = io.fstatSync(this.fd)
+      const named = io.lstatSync(this.pending)
+      if (descriptor.dev !== named.dev || descriptor.ino !== named.ino)
+        throw new Error('probe admission identity changed')
+      this.identity = descriptor
       this.assertIdentity()
     } catch (error) {
-      try {
-        io.closeSync(this.fd)
-      } catch {
-        /* The owning process still closes its FD at exit. */
-      }
-      this.fd = undefined
+      this.closeOwned()
       throw error
     }
   }
@@ -72,16 +71,41 @@ export class ProbeOutput {
     }
     throw new Error('probe output already exists')
   }
+  private ownedDescriptor(): number | undefined {
+    const fd = this.fd
+    if (fd === undefined) return undefined
+    try {
+      if (this.identity) {
+        const current = this.io.fstatSync(fd)
+        if (current.dev === this.identity.dev && current.ino === this.identity.ino) return fd
+      }
+    } catch {
+      /* Unknown identity must not authorize closing a stored number. */
+    }
+    this.fd = undefined
+    this.failed = true
+    return undefined
+  }
+  private closeOwned(): void {
+    const fd = this.ownedDescriptor()
+    this.fd = undefined // Close errors have unknown state; never retry a possibly reused number.
+    if (fd === undefined) return
+    try {
+      this.io.closeSync(fd)
+    } catch {
+      this.failed = true
+    }
+  }
   private assertIdentity() {
+    const identity = this.identity
+    if (!identity || (this.fd !== undefined && this.ownedDescriptor() === undefined))
+      throw new Error('probe descriptor identity changed')
     const stat = this.io.lstatSync(this.pending)
-    const descriptor = this.fd === undefined ? stat : this.io.fstatSync(this.fd)
     if (
-      descriptor.dev !== this.identity.dev ||
-      descriptor.ino !== this.identity.ino ||
       !stat.isFile() ||
       stat.nlink !== 1 ||
-      stat.dev !== this.identity.dev ||
-      stat.ino !== this.identity.ino ||
+      stat.dev !== identity.dev ||
+      stat.ino !== identity.ino ||
       (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))
     )
       throw new Error('probe identity changed')
@@ -146,9 +170,8 @@ export class ProbeOutput {
         true,
       )
       this.assertIdentity()
-      const fd = this.fd as number
-      this.fd = undefined // A failed close has unknown state; never retry a possibly reused descriptor.
-      this.io.closeSync(fd)
+      this.closeOwned()
+      if (this.failed) throw new Error('probe close unavailable')
       this.assertIdentity()
       this.assertAbsent()
       this.io.renameSync(this.pending, this.path)
@@ -157,15 +180,7 @@ export class ProbeOutput {
       this.failed = true
     } finally {
       this.closed = true
-      if (this.fd !== undefined) {
-        const fd = this.fd
-        this.fd = undefined
-        try {
-          this.io.closeSync(fd)
-        } catch {
-          this.failed = true
-        }
-      }
+      this.closeOwned()
     }
     return this.published
   }
