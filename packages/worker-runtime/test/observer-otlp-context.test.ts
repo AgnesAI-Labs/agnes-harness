@@ -48,31 +48,83 @@ function fixture(
     },
   }
 }
-it('installs one immutable local scope across pages, refuses async content permission, and joins original seal drain', async () => {
-  const t = fixture(),
-    install = t.frame(1)
-  const ack = await t.lane.control(install)
-  expect(await t.lane.control(install)).toEqual(ack)
-  const first = t.lane.context(hash('4'), 'root')!
-  expect(t.lane.context(hash('4'), 'root')!.scope).toBe(first.scope)
-  expect(first.scope.beforeSend()).toBe(true)
-  expect(first.scope.contentAllowed!()).toBe(false)
-  t.lane.finish(first.scope, t.drained)
-  await t.lane.control(t.frame(2, 'seal'))
-  expect(t.lane.context(hash('4'), 'root')).toBeUndefined()
-  expect(first.scope.beforeSend()).toBe(true)
-  let retired = false
-  const retiring = t.lane.control(t.frame(3, 'retire')).then(() => {
-    retired = true
-  })
-  await Promise.resolve()
-  expect(retired).toBe(false)
-  t.resolve()
-  await retiring
-  expect(first.scope.beforeSend()).toBe(false)
-  expect(t.lane.health().records).toBe(0)
-  expect(t.lane.context(hash('4'), 'root')).toBeUndefined()
-})
+it.each(['before-retire', 'after-retire'] as const)(
+  'installs one immutable local scope and joins original auth plus original seal drain arriving %s',
+  async (arrival) => {
+    const { setImmediate: yieldControl } = await import('node:timers/promises')
+    let releaseAuth!: () => void, enteredAuth!: () => void
+    const authEntered = new Promise<void>((resolve) => {
+      enteredAuth = resolve
+    })
+    const originalAuth = new Promise<void>((resolve) => {
+      releaseAuth = resolve
+    })
+    const t = fixture(undefined, () => {
+        enteredAuth()
+        return originalAuth
+      }),
+      install = t.frame(1)
+    const ack = await t.lane.control(install)
+    expect(await t.lane.control(install)).toEqual(ack)
+    const first = t.lane.context(hash('4'), 'root')!
+    expect(t.lane.context(hash('4'), 'root')!.scope).toBe(first.scope)
+    expect(first.scope.beforeSend()).toBe(true)
+    expect(first.scope.contentAllowed!()).toBe(false)
+    const authorization = first.scope.authorizeSend(new AbortController().signal).then(
+      () => 'authorized',
+      () => 'refused',
+    )
+    await authEntered
+    try {
+      if (arrival === 'before-retire') t.lane.finish(first.scope, t.drained)
+      await t.lane.control(t.frame(2, arrival === 'before-retire' ? 'seal' : 'fence'))
+      expect(t.lane.context(hash('4'), 'root')).toBeUndefined()
+      expect(first.scope.beforeSend()).toBe(arrival === 'before-retire')
+      let retired = false
+      const retiring = t.lane.control(t.frame(3, 'retire')).then(() => {
+        retired = true
+      })
+      await yieldControl()
+      expect(retired).toBe(false)
+      expect(t.lane.health().records).toBe(1)
+      if (arrival === 'after-retire') {
+        t.lane.finish({ ...first.scope }, Promise.resolve())
+        t.lane.finish(first.scope)
+        await yieldControl()
+        expect(retired).toBe(false)
+        t.lane.finish(first.scope, t.drained)
+        await yieldControl()
+        expect(retired).toBe(false)
+      }
+      if (arrival === 'after-retire') {
+        releaseAuth()
+        await authorization
+        await yieldControl()
+        expect(retired).toBe(false)
+        expect(t.lane.health().records).toBe(1)
+      }
+      t.resolve()
+      await t.drained
+      if (arrival === 'before-retire') {
+        await yieldControl()
+        expect(retired).toBe(false)
+        expect(t.lane.health().records).toBe(1)
+        releaseAuth()
+        await authorization
+      }
+      expect(
+        await Promise.race([retiring.then(() => 'retired'), yieldControl().then(() => 'retained')]),
+      ).toBe('retired')
+      expect(first.scope.beforeSend()).toBe(false)
+      expect(t.lane.health().records).toBe(0)
+      expect(t.lane.context(hash('4'), 'root')).toBeUndefined()
+    } finally {
+      t.resolve()
+      releaseAuth()
+      await authorization
+    }
+  },
+)
 it.each(['gap', 'conflict', 'host'] as const)(
   'fences old local closures on %s and never replays positive work',
   async (kind) => {

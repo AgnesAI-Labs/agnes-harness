@@ -26,6 +26,8 @@ type RecordScope = {
   state: 'installing' | 'active' | 'sealing' | 'fenced' | 'retired'
   bytes: number
   originalDrain?: Promise<void>
+  drainReady: Promise<void>
+  acceptDrain(): void
   proof?: ObserverLocalOtlpGuard
   jobs: Map<string, { bytes: number; sourceSeq: number }>
   authorizations: Set<Promise<void>>
@@ -124,9 +126,15 @@ export function createWorkerOtlpContexts(options: {
     const size = Buffer.byteLength(jcs(descriptor)) + 2 * otlpAuthorizationBytes(descriptor)
     if (records.has(input.scopeId) || records.size + jobCount >= 512 || bytes + size > 1024 * 1024) fail()
     const abort = new AbortController()
+    let acceptDrain!: () => void
+    const drainReady = new Promise<void>((resolve) => {
+      acceptDrain = resolve
+    })
     const record = {
       descriptor,
       abort,
+      drainReady,
+      acceptDrain,
       state: 'installing',
       bytes: size,
       jobs: new Map(),
@@ -232,7 +240,12 @@ export function createWorkerOtlpContexts(options: {
             }
           }
           if (input.operation === 'retire') {
-            await (record.originalDrain ?? new Promise<void>(() => {}))
+            // Arrival only wakes this counted retirement; the exact original promise is
+            // still required and awaited separately before any cleanup credit.
+            await record.drainReady
+            const original = record.originalDrain
+            if (!original) throw Error('observerOtlpControlRefused')
+            await original
             record.state = 'retired'
             record.abort.abort()
             await Promise.allSettled(record.authorizations)
@@ -317,7 +330,10 @@ export function createWorkerOtlpContexts(options: {
       for (const record of records.values())
         if (record.context.scope === scope) {
           if (record.state === 'active') record.state = 'sealing'
-          if (drained && !record.originalDrain) record.originalDrain = drained
+          if (drained instanceof Promise && !record.originalDrain) {
+            record.originalDrain = drained
+            record.acceptDrain()
+          }
           return
         }
     },

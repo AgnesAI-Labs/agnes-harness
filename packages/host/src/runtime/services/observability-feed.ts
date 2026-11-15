@@ -263,7 +263,9 @@ export async function startObservabilityFeed(input: {
         logicalTurnId: string,
       ) => {
         try {
-          const installed = binding.streaming(scope, key, logicalTurnId)
+          const installed = binding.wasInstalled(scope)
+          if (installed && !binding.streaming(scope, key, logicalTurnId))
+            throw Error('observerOtlpAuthorityRefused')
           // Register before invoking either original authorization or the selected SPI callback.
           // The microtask schedules admission; only original work settlement proves its drain.
           const pending = installed

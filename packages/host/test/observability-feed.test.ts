@@ -1051,6 +1051,8 @@ it.each([
   'failed-callback',
   'auth-denied',
   'auth-held',
+  'native-denied',
+  'registration-removed',
 ] as const)(
   'streams every authenticated indexed page and holds logical finish behind the original eighteenth callback (%s)',
   async (mode) => {
@@ -1128,10 +1130,23 @@ it.each([
     })
     const exportScope = mode === 'clone' ? Object.freeze({ ...scope }) : scope
     const observed: number[] = [],
-      finished: unknown[] = []
+      finished: unknown[] = [],
+      selectedSPI: string[] = []
+    let nativeCurrent = true
     const provider = acquireObservability(home)
-    provider.observe = () => {}
+    const bindSession = provider.bindSession.bind(provider)
+    provider.bindSession = (...args) => {
+      const release = bindSession(...args)
+      // This selected callback runs after the feed's earlier context check and before delivery.
+      if (mode === 'native-denied') nativeCurrent = false
+      if (mode === 'registration-removed') native.abort()
+      return release
+    }
+    provider.observe = () => {
+      selectedSPI.push('observe')
+    }
     provider.observeCanonical = async (_id, batch) => {
+      selectedSPI.push('canonical')
       observed.push(batch.calls[0]!.attributes['gen_ai.usage.output_tokens'] as number)
       if (observed.length === 18 && ['complete', 'failed-callback'].includes(mode)) {
         last()
@@ -1153,7 +1168,9 @@ it.each([
       host: { bindHost: async () => provider } as never,
       // Component native-source/physical ports only; actual installation is separately exercised
       // by the owning daemon/Worker/Host e2e, not established by these synthetic current callbacks.
-      sourceCurrent: { bind: () => ({ signal: native.signal, current: () => true, release() {} }) } as never,
+      sourceCurrent: {
+        bind: () => ({ signal: native.signal, current: () => nativeCurrent, release() {} }),
+      } as never,
       policyCurrent: { bind: () => ({ signal: native.signal, current: () => true }) } as never,
       canonicalExport: async (_id, { cursor }) => {
         const ordinal = cursor ? Number(cursor) : 0
@@ -1250,6 +1267,13 @@ it.each([
         { privateRoots: ['/synthetic-private'], memory: false },
         new AbortController().signal,
       )
+      if (mode === 'native-denied' || mode === 'registration-removed') {
+        await expect(delivering).rejects.toThrow()
+        expect(selectedSPI).toEqual([])
+        expect(observed).toEqual([])
+        expect(finished).toEqual([])
+        return
+      }
       if (mode === 'auth-denied') {
         await expect(delivering).rejects.toThrow('actual owner denied SPI')
         expect(observed).toEqual([])

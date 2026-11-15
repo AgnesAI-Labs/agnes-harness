@@ -27,6 +27,9 @@ export function createObservabilityExportBinding(options: {
   let exporter: ObservabilityProvider | undefined,
     binding: { revision: number; current(): boolean } | undefined,
     strict = false
+  // Identity-only negative classification survives streaming permission removal. It cannot
+  // authorize a scope; active descriptor/guard metadata is still explicitly removed below.
+  const installed = new WeakSet<ObservabilityExportScope>()
   const streaming = new WeakMap<
     ObservabilityExportScope,
     {
@@ -76,6 +79,7 @@ export function createObservabilityExportBinding(options: {
     selected,
     prepare,
     finishStreaming,
+    wasInstalled: (scope: ObservabilityExportScope) => installed.has(scope),
     streaming(scope: ObservabilityExportScope, sessionId: string, logicalTurnId: string) {
       const original = streaming.get(scope)
       if (
@@ -105,7 +109,7 @@ export function createObservabilityExportBinding(options: {
         (!Object.isFrozen(scope) ||
           scope.signal !== signal ||
           scope.destinationKey !== value.destinationKey ||
-          streaming.has(scope))
+          installed.has(scope))
       )
         throw Error('observerOtlpProviderUnavailable')
       const configuration = await prepare(
@@ -139,6 +143,7 @@ export function createObservabilityExportBinding(options: {
       if (guard.current() !== true) throw Error('observerOtlpProviderUnavailable')
       if (scope) {
         const remove = () => finishStreaming(scope)
+        installed.add(scope)
         streaming.set(scope, {
           guard,
           descriptor: value,

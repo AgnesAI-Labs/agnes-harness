@@ -49,14 +49,18 @@ export function acquireObservability(
             identity = jcs(next)
           if (runtimes.get(home) !== runtime || runtime!.revision !== revision) return
           if (runtime!.config !== identity) {
+            runtime!.revision = revision + 1
             provider.configure(next)
             runtime!.config = identity
           }
         } catch {
           if (runtimes.get(home) !== runtime || runtime!.revision !== revision) return
-          provider.configure({ enabled: false })
-          runtime!.config = ''
-          /* Invalid live configuration stops capture until a valid snapshot is available. */
+          if (runtime!.config !== '') {
+            runtime!.revision = revision + 1
+            provider.configure({ enabled: false })
+            runtime!.config = ''
+          }
+          /* Invalid live configuration fences old bindings until a fresh binding is acquired. */
         } finally {
           reading = false
         }

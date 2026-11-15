@@ -1266,40 +1266,83 @@ it('forwards the original scope and lifetime promises through every facade with 
   }
 })
 
-it('binds immediate configuration readiness to the exact live original provider and preserves identical-config scopes', async () => {
-  const { configureExporter, registerObservabilityFacade } = await import('../src/runtime.js')
-  const home = await mkdtemp(join(tmpdir(), 'observer-config-binding-'))
-  const first = acquireObservability(home),
-    second = acquireObservability(home)
-  const a = observability.validateObservability({ enabled: true, endpoint: 'http://first.invalid' })
-  const b = observability.validateObservability({ enabled: true, endpoint: 'http://second.invalid' })
-  try {
-    expect(configureExporter(`${home}/absent`, a, first)).toBeUndefined()
-    expect(configureExporter(home, a, { ...first })).toBeUndefined()
-    const foreign = { ...first }
-    registerObservabilityFacade({}, foreign, () => true)
-    expect(configureExporter(home, a, foreign)).toBeUndefined()
-    let live = true
-    const serviceFacade = { ...first }
-    registerObservabilityFacade(first, serviceFacade, () => live)
-    const serviceBinding = configureExporter(home, a, serviceFacade)
-    expect(serviceBinding?.current()).toBe(true)
-    live = false
-    expect(serviceBinding?.current()).toBe(false)
-    expect(configureExporter(home, a, serviceFacade)).toBeUndefined()
-    const binding = configureExporter(home, a, first)
-    expect(binding?.current()).toBe(true)
-    const same = configureExporter(home, { ...a }, second)
-    expect(same?.current()).toBe(true)
-    expect(binding?.current()).toBe(true)
-    expect(configureExporter(home, b, first)?.current()).toBe(true)
-    expect(binding?.current()).toBe(false)
-    expect(same?.current()).toBe(false)
-    await first.dispose()
-    expect(configureExporter(home, a, first)).toBeUndefined()
-  } finally {
-    await first.dispose()
-    await second.dispose()
-    await rm(home, { recursive: true, force: true })
-  }
-})
+it.each(['observed-change', 'observed-invalid'] as const)(
+  'binds immediate configuration readiness to the exact live original provider and preserves identical-config scopes (%s)',
+  async (transition) => {
+    const { configureExporter, registerObservabilityFacade } = await import('../src/runtime.js')
+    const configModule = await import('../src/config.js')
+    const reads = vi.spyOn(configModule, 'readObservabilityConfig')
+    vi.useFakeTimers()
+    const home = await mkdtemp(join(tmpdir(), 'observer-config-binding-'))
+    const first = acquireObservability(home),
+      second = acquireObservability(home)
+    const a = observability.validateObservability({ enabled: true, endpoint: 'http://first.invalid' })
+    const b = observability.validateObservability({ enabled: true, endpoint: 'http://second.invalid' })
+    const poll = async () => {
+      const next = reads.mock.results.length
+      await vi.advanceTimersByTimeAsync(1000)
+      const original = reads.mock.results[next]
+      if (original?.type !== 'return') throw Error('owning configuration poll did not start')
+      // Join the actual filesystem read (including its finally); fake time only triggers polling.
+      await original.value.catch(() => undefined)
+    }
+    try {
+      expect(configureExporter(`${home}/absent`, a, first)).toBeUndefined()
+      expect(configureExporter(home, a, { ...first })).toBeUndefined()
+      const foreign = { ...first }
+      registerObservabilityFacade({}, foreign, () => true)
+      expect(configureExporter(home, a, foreign)).toBeUndefined()
+      let live = true
+      const serviceFacade = { ...first }
+      registerObservabilityFacade(first, serviceFacade, () => live)
+      const serviceBinding = configureExporter(home, a, serviceFacade)
+      expect(serviceBinding?.current()).toBe(true)
+      live = false
+      expect(serviceBinding?.current()).toBe(false)
+      expect(configureExporter(home, a, serviceFacade)).toBeUndefined()
+      const binding = configureExporter(home, a, first)
+      expect(binding?.current()).toBe(true)
+      const same = configureExporter(home, { ...a }, second)
+      expect(same?.current()).toBe(true)
+      expect(binding?.current()).toBe(true)
+      expect(configureExporter(home, b, first)?.current()).toBe(true)
+      expect(binding?.current()).toBe(false)
+      expect(same?.current()).toBe(false)
+      const originalA = configureExporter(home, a, first)
+      expect(originalA?.current()).toBe(true)
+      if (transition === 'observed-change') {
+        await writeFile(join(home, 'observability.json'), JSON.stringify(b), { mode: 0o600 })
+        await poll()
+        await vi.waitFor(() => expect(originalA?.current()).toBe(false))
+        const observedB = configureExporter(home, b, first)
+        expect(observedB?.current()).toBe(true)
+        await writeFile(join(home, 'observability.json'), JSON.stringify(a), { mode: 0o600 })
+        await poll()
+        await vi.waitFor(() => expect(observedB?.current()).toBe(false))
+      } else {
+        await writeFile(join(home, 'observability.json'), '{invalid', { mode: 0o600 })
+        await poll()
+        await vi.waitFor(() => expect(originalA?.current()).toBe(false))
+        expect(first.health?.().status).toBe('disabled')
+        await writeFile(join(home, 'observability.json'), JSON.stringify(a), { mode: 0o600 })
+        await poll()
+        expect(first.health?.().status).toBe('idle')
+      }
+      expect(originalA?.current()).toBe(false)
+      const renewed = configureExporter(home, a, first)
+      expect(renewed?.current()).toBe(true)
+      await poll()
+      await poll()
+      expect(renewed?.current()).toBe(true)
+      await first.dispose()
+      expect(configureExporter(home, a, first)).toBeUndefined()
+    } finally {
+      await first.dispose()
+      await second.dispose()
+      await second.lifetimeDrained
+      vi.useRealTimers()
+      reads.mockRestore()
+      await rm(home, { recursive: true, force: true })
+    }
+  },
+)
