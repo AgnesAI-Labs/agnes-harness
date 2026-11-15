@@ -53,6 +53,12 @@ export interface ObservabilityCanonicalBatch {
   readonly cutId: string
   readonly sourceCut: number
   readonly turnStartSeq: number
+  readonly revision?: Readonly<{
+    sourceSeq: number
+    changeDigest: string
+    originalTurnId: string
+    mode: 'replacement'
+  }>
   readonly calls: readonly {
     readonly id: string
     readonly seq: number
@@ -74,6 +80,13 @@ export interface ObservabilityProvider extends ProviderIdentity {
     batch: ObservabilityCanonicalBatch,
     context?: ObservabilityObservationContext,
   ): void
+  observeCanonicalRevision?(
+    key: string,
+    batch: ObservabilityCanonicalBatch & { revision: NonNullable<ObservabilityCanonicalBatch['revision']> },
+    context?: ObservabilityObservationContext,
+  ): void
+  drainScope?(scope: ObservabilityExportScope): Promise<void>
+  readonly lifetimeDrained?: Promise<void>
   child(parent: string, child: string, phase: 'start' | 'end', failed?: boolean): void
   lifecycle(
     component: 'daemon' | 'worker',
@@ -97,3 +110,6 @@ export const observabilityKind = defineKind<ObservabilityProvider, ServicePorts>
   bind: { cardinality: 'single', instanceScope: 'process', ports: [] },
   scope: 'process',
 })
+
+export { createOriginalObserverTurnAdmission } from './observer-admission.js'
+export { isOtlpScopeDescriptor, type OtlpScopeDescriptor } from './observer-otlp-descriptor.js'

@@ -1,0 +1,141 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
+import { inspectJsonData, jcs, sha256Hex } from '@agnes/protocol'
+import { readOtlpConfiguration } from '../../src/supervisor/observer-otlp-policy.js'
+import { createObserverOtlpRuntime } from '../../src/supervisor/observer-otlp-runtime.js'
+
+/** Owning-protocol fixture only; it supplies no production source/provider permission proof. */
+export async function otlpOwnerFixture(retire?: () => Promise<void>) {
+  const home = await mkdtemp(join(tmpdir(), 'otlp-owner-contract-'))
+  await writeFile(
+    join(home, 'observability.json'),
+    JSON.stringify({ enabled: true, endpoint: 'http://collector.invalid', batchSize: 1 }),
+    { mode: 0o600 },
+  )
+  const hash = 'a'.repeat(64),
+    configuration = readOtlpConfiguration(home)!
+  const grant = {
+    channel: 'otlp' as const,
+    destinationId: configuration.destinationId,
+    streamId: hash,
+    epoch: 1,
+    policyRevision: 3,
+    rulesDigest: hash,
+    grantCut: 5,
+    rulesEventSeq: 2,
+    continuityId: hash,
+  }
+  const rows = new Map<string, unknown>(),
+    delivered: { seq: number; completion?: string; revision?: unknown }[] = []
+  const index = {
+    get: async <T>(key: string) => structuredClone(rows.get(key)) as T | undefined,
+    set: async (key: string, value: unknown) => {
+      if (!inspectJsonData(value, 1024 * 1024).ok) throw Error('invalid indexed JSON')
+      if (value === null) rows.delete(key)
+      else rows.set(key, structuredClone(value))
+    },
+    next: async <T>(prefix: string, after?: string) =>
+      [...rows.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .find(([key]) => key.startsWith(prefix) && (!after || key > after)) as [string, T] | undefined,
+    transaction: async <T>(work: () => Promise<T>) => work(),
+  }
+  let originalExited!: (value: boolean) => void
+  const exit = new Promise<boolean>((resolve) => {
+    originalExited = resolve
+  })
+  const worker = {
+    generation: 1,
+    link: {
+      command: async (_method: string, value: Record<string, unknown>) => {
+        if (value.operation === 'retire') await retire?.()
+        const { descriptor: _, ...ack } = value
+        return ack
+      },
+    },
+  }
+  const policy = { policyNamespaceId: hash, channels: { otlp: { routeGeneration: 3 } } }
+  let head = 6,
+    waited = false,
+    runtime: ReturnType<typeof createObserverOtlpRuntime>
+  const proof = () => ({ throughSeq: head, integrityDigest: hash })
+  const cut = (sourceCut: number) => ({
+    streamId: hash,
+    turnId: sha256Hex(jcs([hash, 7])),
+    turnStartSeq: 7,
+    sourceCut,
+    rulesDigest: hash,
+  })
+  const backend = async (_id: string | undefined, operation: string, input: unknown) => {
+    if (operation === 'otlp.root')
+      return {
+        supported: true,
+        ...proof(),
+        startDigest: hash,
+        otlpGrants: 1,
+        sourceBinding: hash,
+        grantActorDigest: hash,
+        grant,
+      }
+    if (operation !== 'deliver') throw Error('unexpected source operation')
+    const wire = (input as { otlpJobs: { jobId: string; sourceSeq: number; completion?: string }[] })
+      .otlpJobs[0]!
+    await runtime.request('s', 'export-admission', { jobs: [wire.jobId], seqs: [wire.sourceSeq] }, worker)
+    const page = (await runtime.request('s', 'otlp.page', { ...wire, ordinal: 0, limit: 64 }, worker)) as {
+      revision?: unknown
+    }
+    delivered.push({
+      seq: wire.sourceSeq,
+      ...(wire.completion ? { completion: wire.completion } : {}),
+      ...(page.revision ? { revision: page.revision } : {}),
+    })
+    return {}
+  }
+  runtime = createObserverOtlpRuntime({
+    home,
+    ownerGeneration: 'owner',
+    pool: {
+      businessWorker: () => worker,
+      waitForGenerationExit: () => exit,
+    } as never,
+    signal: new AbortController().signal,
+    backend,
+    source: (_id, signal, work) => work(signal),
+    policy: () =>
+      ({
+        otlpCandidate: () => ({ grant, policy, worker, host: hash }),
+        acknowledgeCaptureFence: async () => {},
+      }) as never,
+    usage: () =>
+      ({
+        otlpIndex: async () => ({ generation: 'g', index }),
+        canonical: async (input: { sourceCut: number }) => {
+          if (input.sourceCut === 10 && !waited) {
+            waited = true
+            while (runtime.health().scopes) await setImmediate()
+          }
+          return {
+            cut: cut(input.sourceCut),
+            projectionGeneration: 'g',
+            sourceProof: proof(),
+            entries: [8, 10].includes(input.sourceCut) ? [{ call: { seq: 8, effectId: 'synthetic' } }] : [],
+          }
+        },
+      }) as never,
+  })
+  runtime.beforeProjectionOpen('g')
+  await runtime.activate('s', grant)
+  return {
+    home,
+    runtime,
+    originalExited,
+    delivered,
+    proof,
+    setHead: (value: number) => {
+      head = value
+    },
+    close: () => rm(home, { recursive: true, force: true }),
+  }
+}

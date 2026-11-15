@@ -2,10 +2,13 @@ import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Host, ObserverAssemblyOptions } from '@agnes/host'
+import { observabilityConfig, observabilityDestinationKey } from '@agnes/observability'
 import type { ObserverBackendOperation } from '@agnes/observability/contract'
-import { inspectJsonData, type ObserverProjectionRules } from '@agnes/protocol'
+import { inspectJsonData, jcs, type ObserverProjectionRules, sha256Hex } from '@agnes/protocol'
 import type { SupervisorToWorker, WorkerMethod } from './frames.js'
 import { createWorkerDeliveryLane } from './observer-delivery-capabilities.js'
+import { createWorkerOtlpContexts } from './observer-otlp-context.js'
+import { createWorkerOtlpPages } from './observer-otlp-pages.js'
 import type { SharedSessionChannel } from './shared-session-channel.js'
 
 const rules: ObserverProjectionRules = {
@@ -106,6 +109,7 @@ export function workerObserverBackend(host: () => Host) {
       const backend = host().observerBackend
       if (
         !backend ||
+        params.operation === 'otlp.prepare.local' ||
         typeof params.operation !== 'string' ||
         typeof params.runId !== 'string' ||
         (params.id !== undefined && typeof params.id !== 'string') ||
@@ -146,13 +150,111 @@ export function createWorkerObserverRuntime(
     if (!value) throw Error('observerSourceUnsupported')
     return value
   }
-  const policy = workerPolicyFence(host, generation)
+  const call = (id: string, operation: string, input: unknown, signal: AbortSignal) =>
+    channel.run(id, () => channel.request('observer', { operation, input }, signal))
+  const configCurrent = (descriptor: import('./observer-otlp-context.js').OtlpScopeDescriptor) => {
+    const config = observabilityConfig(),
+      selected = policy.binding()
+    return (
+      !!selected &&
+      selected.policyNamespaceId === descriptor.policyNamespaceId &&
+      descriptor.grant.policyRevision <= selected.policyRevision &&
+      descriptor.routeGeneration <= selected.policyRevision &&
+      config.enabled &&
+      observabilityDestinationKey(config) === descriptor.destinationKey &&
+      sha256Hex(jcs(config)) === descriptor.configurationDigest &&
+      sha256Hex(jcs({ redaction: config.redaction ?? 'metadata' })) === descriptor.contentDigest
+    )
+  }
+  const hostIncarnation = randomBytes(32).toString('hex')
+  const otlp = createWorkerOtlpContexts({
+    workerGeneration: generation,
+    hostIncarnation,
+    host,
+    prepare: async (descriptor, signal, ownerGeneration, scope) => {
+      const actual = host(),
+        backend = actual.observerBackend
+      if (!backend || policy.binding()?.ownerGeneration !== ownerGeneration)
+        throw Error('observerOtlpProviderUnavailable')
+      const expected = {
+        configurationDigest: descriptor.configurationDigest,
+        destinationKey: descriptor.destinationKey,
+        contentDigest: descriptor.contentDigest,
+      }
+      const prepared = (await backend(
+        descriptor.sessionId,
+        'otlp.prepare.local',
+        descriptor,
+        signal,
+        scope,
+      )) as import('@agnes/host').ObserverLocalOtlpPreparation
+      const receipt = prepared?.configuration
+      if (
+        actual !== host() ||
+        policy.binding()?.ownerGeneration !== ownerGeneration ||
+        !configCurrent(descriptor) ||
+        !receipt ||
+        receipt.configurationDigest !== expected.configurationDigest ||
+        receipt.destinationKey !== expected.destinationKey ||
+        receipt.contentDigest !== expected.contentDigest ||
+        !Number.isSafeInteger(receipt.revision) ||
+        receipt.revision < 0
+      )
+        throw Error('observerOtlpProviderUnavailable')
+      return prepared.guard
+    },
+    current: configCurrent,
+    // Configuration does not prove current whole-family content/taint permission.
+    contentAllowed: () => false,
+    authorize: async (descriptor, signal, scopeId) => {
+      const actual = host()
+      if (typeof channel.observerAuthorization !== 'function') await new Promise<void>(() => {})
+      const execution = channel.run(descriptor.sessionId, () =>
+        channel.observerAuthorization({ descriptor, scopeId }, signal),
+      )
+      if (!(execution?.result instanceof Promise) || !(execution.drained instanceof Promise))
+        await new Promise<void>(() => {})
+      let credential: unknown
+      try {
+        credential = await execution.result
+      } finally {
+        // Outward cancellation/link loss is never original daemon handler completion.
+        await execution.drained
+      }
+      signal.throwIfAborted()
+      const actor = await actual.resolveActor(credential, 'session')
+      signal.throwIfAborted()
+      if (!inspectJsonData(actor, 16 * 1024).ok) throw Error('observerAuthorityDenied')
+      if (
+        actor.role !== 'owner' ||
+        sha256Hex(jcs(actor)) !== descriptor.grantActorDigest ||
+        actual !== host() ||
+        !configCurrent(descriptor)
+      )
+        throw Error('observerAuthorityDenied')
+    },
+  })
+  const policy = workerPolicyFence(host, generation, (id) => otlp.fence(id), hostIncarnation)
   const delivery = createWorkerDeliveryLane(host, generation),
     backend = workerObserverBackend(host)
+  const sourceOptions = options ?? workerObserverOptions(channel, host, policy.incarnation)
+  const pages = createWorkerOtlpPages(otlp, (id, input, signal) => call(id, 'otlp.page', input, signal))
   return {
     observerBackend: {
       command(method: WorkerMethod, params: Record<string, unknown>) {
-        if (method === 'observer.backend') return backend.call(params)
+        if (method === 'observer.backend') {
+          const input = params.input as
+            | { otlpJobs?: unknown; events?: readonly import('@agnes/protocol').EventEnvelope[] }
+            | undefined
+          if (
+            params.operation === 'deliver' &&
+            input &&
+            Object.hasOwn(input, 'otlpJobs') &&
+            typeof params.id === 'string'
+          )
+            return pages.run(params.id, input.otlpJobs, () => backend.call(params), input.events)
+          return backend.call(params)
+        }
         if (method === 'observer.delivery') return delivery.execute(params)
         if (method === 'observer.delivery.inspect') return delivery.inspect()
         if (method === 'observer.delivery.reconcile') return delivery.reconcile(params)
@@ -160,6 +262,18 @@ export function createWorkerObserverRuntime(
       },
       cancelFrame(frame: SupervisorToWorker, send: (frame: unknown) => void): boolean {
         if (!('kind' in frame) || frame.kind !== 'command') return false
+        if (frame.method === 'observer.otlp.context') {
+          void otlp.control(frame.params).then(
+            (result) => send({ kind: 'reply', requestId: frame.requestId, result }),
+            () =>
+              send({
+                kind: 'reply',
+                requestId: frame.requestId,
+                error: { code: 'E_WORKER', message: 'Worker operation failed.' },
+              }),
+          )
+          return true
+        }
         if (frame.method === 'observer.policy') {
           try {
             send({ kind: 'reply', requestId: frame.requestId, result: policy.fence(frame.params) })
@@ -179,12 +293,30 @@ export function createWorkerObserverRuntime(
         return true
       },
       async close() {
+        otlp.fence()
         backend.close()
         await delivery.close()
       },
     },
     observer: {
-      ...(options ?? workerObserverOptions(channel, host, policy.incarnation)),
+      ...sourceOptions,
+      fenceRequests(
+        id: string,
+        channel: Parameters<ObserverAssemblyOptions['fenceRequests']>[1],
+        destinationId: string,
+      ) {
+        if (channel === 'otlp') otlp.fence(id)
+        sourceOptions.fenceRequests(id, channel, destinationId)
+      },
+      ...(options
+        ? {}
+        : {
+            canonicalExport: pages.page,
+            finishCanonicalExport: otlp.finish,
+            authorizeExport: async (id: string, seqs: readonly number[], signal: AbortSignal) => {
+              await call(id, 'export-admission', { seqs, jobs: pages.admission(id, seqs) }, signal)
+            },
+          }),
       authorityGeneration: policy.current,
       verifyPrepared: delivery.verifyPrepared,
       verifyReceipt: delivery.verifyReceipt,
@@ -193,8 +325,12 @@ export function createWorkerObserverRuntime(
 }
 
 /** This private frame is admitted before ordinary Worker/Host queues. It only removes authority. */
-function workerPolicyFence(host: () => Host, workerGeneration: number) {
-  const hostIncarnation = randomBytes(32).toString('hex')
+function workerPolicyFence(
+  host: () => Host,
+  workerGeneration: number,
+  fenceOtlp: (id?: string) => void,
+  hostIncarnation: string,
+) {
   const global = { otlp: 0, usage: 0, trajectory: 0 }
   const sessions = new Map<string, typeof global>()
   let namespace: string | null | undefined,
@@ -216,6 +352,10 @@ function workerPolicyFence(host: () => Host, workerGeneration: number) {
   return {
     incarnation: hostIncarnation,
     current,
+    binding() {
+      if (!owner || instance !== host() || namespace == null || revision == null) return
+      return { ownerGeneration: owner, policyNamespaceId: namespace, policyRevision: revision }
+    },
     fence(raw: unknown) {
       if (!inspectJsonData(raw, 16 * 1024).ok) fail()
       const input = raw as {
@@ -277,6 +417,7 @@ function workerPolicyFence(host: () => Host, workerGeneration: number) {
         target = sessions.get(input.sessionId) ?? { otlp: 0, usage: 0, trajectory: 0 }
         sessions.set(input.sessionId, target)
       }
+      if (input.channels.includes('otlp')) fenceOtlp(input.sessionId)
       for (const channel of input.channels) target[channel] = input.sequence
       instance = actual
       owner = input.ownerGeneration

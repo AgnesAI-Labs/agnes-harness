@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http'
 import { createRequire } from 'node:module'
 import { connect } from 'node:net'
 import { Client } from 'undici'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import {
   createDeploymentFetch,
   deploymentProxyHosts,
@@ -292,4 +292,106 @@ it('accepts keepAliveTimeoutMs from 1 to 600000 and rejects anything else when t
     expect(() => createDeploymentFetch({ keepAliveTimeoutMs: value }, {})).toThrow(
       new TypeError('Keep-alive timeout must be an integer from 1 to 600000 milliseconds'),
     )
+})
+
+it.each(['string', 'buffer'] as const)(
+  'tracks original deployment execution through healthy %s upload and held body cleanup',
+  async (kind) => {
+    let end!: () => void
+    const endpoint = await listen(
+      createServer((request, response) => {
+        request.resume()
+        request.on('end', () => {
+          response.writeHead(200, { 'content-type': 'application/json' })
+          response.write('{"ok":')
+          end = () => response.end('true}')
+        })
+      }),
+    )
+    const client = createDeploymentFetch({}, {})
+    clients.push(client)
+    expect(client.execute).toBeTypeOf('function')
+    const execution = client.execute!(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      body: kind === 'string' ? '{"value":1}' : Buffer.from('{"value":1}'),
+    })
+    let drained = false
+    void execution.drained.then(() => {
+      drained = true
+    })
+    try {
+      const response = await execution.result
+      const body = response.text()
+      expect(drained).toBe(false)
+      end()
+      expect(await body).toBe('{"ok":true}')
+      await execution.drained
+      expect(drained).toBe(true)
+    } finally {
+      end?.()
+    }
+  },
+)
+
+it('retains an early deployment response while the original upload has not terminated', async () => {
+  let release!: () => void, uploadReturned!: () => void
+  const held = new Promise<void>((resolve) => {
+      release = resolve
+    }),
+    returned = new Promise<void>((resolve) => {
+      uploadReturned = resolve
+    })
+  const endpoint = await listen(
+    createServer((request, response) => {
+      request.resume()
+      response.end('{"ok":true}')
+    }),
+  )
+  const dispatch = Client.prototype.dispatch
+  const interception = vi.spyOn(Client.prototype, 'dispatch').mockImplementation(function (
+    this: Client,
+    options,
+    handler,
+  ) {
+    if (options.method === 'POST' && options.body && Symbol.asyncIterator in Object(options.body)) {
+      const original = options.body as AsyncIterable<Uint8Array>
+      const body = (async function* () {
+        try {
+          for await (const bytes of original) {
+            yield bytes.subarray(0, 1)
+            await held
+            if (bytes.length > 1) yield bytes.subarray(1)
+          }
+        } finally {
+          uploadReturned()
+        }
+      })()
+      return dispatch.call(
+        this,
+        { ...options, body: body as unknown as NonNullable<typeof options.body> },
+        handler,
+      )
+    }
+    return dispatch.call(this, options, handler)
+  })
+  const client = createDeploymentFetch({}, {})
+  clients.push(client)
+  try {
+    expect(client.execute).toBeTypeOf('function')
+    const execution = client.execute!(endpoint, { method: 'POST', redirect: 'error', body: '{"value":1}' })
+    let drained = false
+    void execution.drained.then(() => {
+      drained = true
+    })
+    expect(await (await execution.result).text()).toBe('{"ok":true}')
+    expect(drained).toBe(false)
+    release()
+    await returned
+    // Early response can abort the pinned writer; outward success alone never credits it.
+    expect(drained).toBe(false)
+  } finally {
+    release()
+    interception.mockRestore()
+  }
 })

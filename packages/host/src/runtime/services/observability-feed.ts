@@ -10,25 +10,31 @@ import { memoryPrivateEvent, type ProviderCatalogEntry } from '@agnes/extension-
 import type { ProvidersService } from '@agnes/host-common/assemble/provider-registry'
 import { type ServiceCall, serviceBindingScope } from '@agnes/host-common/assemble/service-binding'
 import {
+  configureExporter,
   createObservabilityIdentity,
   mapGenAiAttributes,
   mapReviewedToolAttributes,
   type ObservabilityProvider,
   type ObservabilitySession,
+  observabilityConfig,
   observabilityContentAllowed,
+  observabilityDestinationKey,
   observabilityKind,
+  registerObservabilityFacade,
   selectedObservabilityPreview,
 } from '@agnes/observability'
 import type { ObserverReadPort } from '@agnes/observability/contract'
 import type { RowOriginLookup } from '@agnes/plugin-runtime/host'
-import { type EventEnvelope, isPrivateControlEvent } from '@agnes/protocol'
+import { type EventEnvelope, isPrivateControlEvent, jcs, sha256Hex } from '@agnes/protocol'
 import type { ExtensionServiceHost } from './author-port.js'
+import { createObservabilityExportBinding } from './observability-export-binding.js'
 import {
   canonicalExporterBatch,
   captureObservabilityContext,
   exporterEvent,
   liveObservabilityContext,
 } from './observability-labels.js'
+import { createObservabilityScopeDrain } from './observability-scope-drain.js'
 import type { ObserverAssemblyOptions, ObserverCanonicalExportPage } from './observer-assembly.js'
 
 /** Binding identity only. This kind grants no ledger or input authority. */
@@ -50,7 +56,12 @@ export function installObservabilityService(
   root: Context,
   origins: RowOriginLookup,
 ): void {
-  host.install(root, observabilityKind, { ports: [], audience: 'host' }, origins)
+  host.install(
+    root,
+    observabilityKind,
+    { ports: [], audience: 'host', observabilityLifecycle: { onFacade: registerObservabilityFacade } },
+    origins,
+  )
 }
 
 /** Active exporter, otherwise the sole candidate. Several unselected candidates export nothing. */
@@ -135,13 +146,39 @@ export async function startObservabilityFeed(input: {
   sessionGeneration?: (sessionKey: string) => string | undefined
   notify?: (key: string) => void
   canonicalExport?: ObserverAssemblyOptions['canonicalExport']
+  finishCanonicalExport?: ObserverAssemblyOptions['finishCanonicalExport']
+  sourceCurrent?: ReturnType<typeof import('./observer-source-current.js').createObserverSourceCurrent>
+  policyCurrent?: ReturnType<typeof import('./observer-policy-current.js').createHostObserverPolicyCurrent>
 }) {
   const controller = new AbortController(),
     observations = new Map<string, () => void>()
   const releases = new Map<string, () => void>()
+  const scopeDrain = createObservabilityScopeDrain(input.finishCanonicalExport)
   let identity: ReturnType<typeof createObservabilityIdentity> | undefined,
     dropped = 0
   let exporter: ObservabilityProvider | undefined, activeDelivery: Promise<unknown> | undefined
+  const binding = createObservabilityExportBinding({
+    signal: controller.signal,
+    configuration: () => {
+      const config = observabilityConfig({}, { ...process.env, AGH_HOME: input.home })
+      return {
+        enabled: config.enabled,
+        configure: (original: ObservabilityProvider) => configureExporter(input.home, config, original),
+        configurationDigest: sha256Hex(jcs(config)),
+        destinationKey: observabilityDestinationKey(config),
+        contentDigest: sha256Hex(jcs({ redaction: config.redaction ?? 'metadata' })),
+      }
+    },
+    ...(input.sourceCurrent ? { sourceCurrent: input.sourceCurrent } : {}),
+    ...(input.policyCurrent ? { policyCurrent: input.policyCurrent } : {}),
+    open: () =>
+      openObservabilityExporter({
+        providers: input.providers,
+        host: input.host,
+        home: input.home,
+        signal: controller.signal,
+      }),
+  })
   const wake = (key: string) => {
     if (!controller.signal.aborted) input.notify?.(key)
   }
@@ -195,6 +232,8 @@ export async function startObservabilityFeed(input: {
   const hooks = [offSession, offShutdown, offStart, offEnd]
   return {
     observeSession,
+    prepare: binding.prepare,
+    prepareLocal: binding.prepareLocal,
     health: () => ({ dropped, bound: releases.size, observed: observations.size }),
     /** Called exclusively by the serialized background owner, never an append/run/hook callback. */
     async deliver(
@@ -216,140 +255,235 @@ export async function startObservabilityFeed(input: {
         dropped += events.length
         return
       }
-      exporter ??= await openObservabilityExporter({
-        providers: input.providers,
-        host: input.host,
-        home: input.home,
-        signal: controller.signal,
-      })
+      exporter ??= await binding.selected()
       if (!exporter) return
-      const deliver = async (action: () => unknown) => {
+      const deliver = async (
+        action: () => unknown,
+        scope: import('@agnes/observability/contract').ObservabilityExportScope,
+        logicalTurnId: string,
+      ) => {
         try {
-          const pending = Promise.resolve(action())
+          const installed = binding.streaming(scope, key, logicalTurnId)
+          // Register before invoking either original authorization or the selected SPI callback.
+          // The microtask schedules admission; only original work settlement proves its drain.
+          const pending = installed
+            ? Promise.resolve().then(async () => {
+                if (!scope.authorizeSend) throw Error('observerOtlpAuthorityRefused')
+                await scope.authorizeSend(AbortSignal.any([joined, scope.signal]))
+                joined.throwIfAborted()
+                scope.signal.throwIfAborted()
+                if (!binding.streaming(scope, key, logicalTurnId) || !captureObservabilityContext({ scope }))
+                  throw Error('observerOtlpAuthorityRefused')
+                return action()
+              })
+            : Promise.resolve(action())
           activeDelivery = pending
+          scopeDrain.track(scope, pending)
           void pending
             .finally(() => {
               if (activeDelivery === pending) activeDelivery = undefined
             })
             .catch(() => undefined)
           await awaitDelivery(pending, joined)
-        } catch {
+        } catch (error) {
           joined.throwIfAborted()
+          if (input.finishCanonicalExport) throw error
         }
       }
-      for (const event of events) {
-        if (metadata && event.seq > metadata.sourceCut) {
-          dropped++
-          continue
-        }
-        let page: ObserverCanonicalExportPage | undefined
-        try {
-          page = await input.canonicalExport(key, { sourceCut: event.seq, limit: 64 }, joined)
-        } catch {
-          joined.throwIfAborted()
-          dropped++
-          continue
-        }
-        if (
-          !page ||
-          page.cut?.sourceCut !== event.seq ||
-          !Number.isSafeInteger(page.sourceProof?.throughSeq) ||
-          page.sourceProof.throughSeq < event.seq ||
-          !Array.isArray(page.page?.entries) ||
-          page.page.entries.length > 64 ||
-          Buffer.byteLength(JSON.stringify(page.page)) > 1024 * 1024 ||
-          !liveObservabilityContext(page.context)
-        ) {
-          dropped++
-          continue
-        }
-        try {
-          identity ??= createObservabilityIdentity(input.home)
-        } catch {
-          dropped++
-          continue
-        }
-        signal.throwIfAborted()
-        controller.signal.throwIfAborted()
-        const safe = mandatoryObserverEvent<Readonly<EventEnvelope>>(event, privacy, false, {
-          private: isPrivateControlEvent,
-          structural: memoryPrivateEvent,
-        })
-        if (!safe) continue
-        const destination = page.context.scope.destinationKey
-        const preview = selectedObservabilityPreview(
-          safe.event,
-          observabilityContentAllowed(page.context.scope),
-        )
-        if (!captureObservabilityContext(page.context) || page.context.scope.destinationKey !== destination) {
-          dropped++
-          continue
-        }
-        if (!releases.has(key)) {
-          if (releases.size >= 512) {
-            const oldest = releases.keys().next().value!
-            try {
-              releases.get(oldest)?.()
-            } catch {
-              /* Passive bounded eviction. */
-            }
-            releases.delete(oldest)
+      const touched = new Set<import('@agnes/observability/contract').ObservabilityExportScope>()
+      const completed = new Set<import('@agnes/observability/contract').ObservabilityExportScope>()
+      try {
+        for (const event of events) {
+          if (metadata && event.seq > metadata.sourceCut) {
             dropped++
+            continue
           }
-          const generation = input.sessionGeneration?.(key)
-          const resource: ObservabilitySession = {
-            ...(generation ? { generation, pin: generation } : { pin: input.profileHash }),
+          let page: ObserverCanonicalExportPage | undefined
+          try {
+            page = await input.canonicalExport(key, { sourceCut: event.seq, limit: 64 }, joined)
+          } catch {
+            joined.throwIfAborted()
+            dropped++
+            continue
           }
-          releases.set(key, exporter.bindSession(key, resource))
-        }
-        const selected = exporterEvent(
-          preview,
-          page?.context,
-          identity,
-          page?.toolProof,
-          mapReviewedToolAttributes,
-        )
-        await deliver(() => exporter!.observe(key, selected.event, selected.context))
-        if (page && exporter.observeCanonical && identity) {
-          let pages = 0
-          while (page) {
-            if (!captureObservabilityContext(page.context)) {
+          if (
+            !page ||
+            (page.sourceSeq ?? page.cut?.sourceCut) !== event.seq ||
+            !Number.isSafeInteger(page.sourceProof?.throughSeq) ||
+            page.sourceProof.throughSeq < event.seq ||
+            !Array.isArray(page.page?.entries) ||
+            page.page.entries.length > 64 ||
+            Buffer.byteLength(JSON.stringify(page.page)) > 1024 * 1024 ||
+            !liveObservabilityContext(page.context)
+          ) {
+            dropped++
+            continue
+          }
+          try {
+            identity ??= createObservabilityIdentity(input.home)
+          } catch {
+            dropped++
+            continue
+          }
+          signal.throwIfAborted()
+          controller.signal.throwIfAborted()
+          const safe = mandatoryObserverEvent<Readonly<EventEnvelope>>(event, privacy, false, {
+            private: isPrivateControlEvent,
+            structural: memoryPrivateEvent,
+          })
+          if (!safe) continue
+          const ownerContext = page.context
+          const actualContext = binding.context(ownerContext)
+          if (!actualContext || !scopeDrain.capture(ownerContext.scope, exporter)) {
+            dropped++
+            continue
+          }
+          page = { ...page, context: actualContext }
+          touched.add(ownerContext.scope)
+          const destination = page.context.scope.destinationKey
+          if (
+            !captureObservabilityContext(page.context) ||
+            page.context.scope.destinationKey !== destination
+          ) {
+            dropped++
+            continue
+          }
+          if (!releases.has(key)) {
+            if (releases.size >= 512) {
+              const oldest = releases.keys().next().value!
+              try {
+                releases.get(oldest)?.()
+              } catch {
+                /* Passive bounded eviction. */
+              }
+              releases.delete(oldest)
               dropped++
-              break
             }
-            await deliver(() =>
-              exporter!.observeCanonical!(
+            const generation = input.sessionGeneration?.(key)
+            const resource: ObservabilitySession = {
+              ...(generation ? { generation, pin: generation } : { pin: input.profileHash }),
+            }
+            releases.set(key, exporter.bindSession(key, resource))
+          }
+          // A late accounting revision must never borrow the current generic turn/span.
+          if (!page.revision) {
+            const original = page
+            await deliver(
+              () => {
+                const preview = selectedObservabilityPreview(
+                  safe.event,
+                  observabilityContentAllowed(original.context.scope),
+                )
+                const selected = exporterEvent(
+                  preview,
+                  original.context,
+                  identity,
+                  original.toolProof,
+                  mapReviewedToolAttributes,
+                )
+                return exporter!.observe(key, selected.event, selected.context)
+              },
+              page.context.scope,
+              page.cut.turnId,
+            )
+          }
+          if (page.revision && !exporter.observeCanonicalRevision)
+            throw Error('observerCanonicalRevisionUnsupported')
+          if (
+            !exporter.observeCanonical &&
+            !page.revision &&
+            !page.page.entries.length &&
+            !page.page.cursor &&
+            page.completion
+          )
+            completed.add(ownerContext.scope)
+          if (
+            page &&
+            (page.revision ? exporter.observeCanonicalRevision : exporter.observeCanonical) &&
+            identity
+          ) {
+            let pages = 0,
+              lastCallSeq = 0
+            const streaming = binding.streaming(ownerContext.scope, key, page.cut.turnId)
+            while (page) {
+              if (
+                !captureObservabilityContext(page.context) ||
+                (streaming && !binding.streaming(ownerContext.scope, key, page.cut.turnId))
+              ) {
+                dropped++
+                if (input.finishCanonicalExport) throw Error('observerCanonicalPageCurrent')
+                break
+              }
+              if (streaming) {
+                // The original changed snapshot is ordered by unique source call seq. One scalar
+                // bounds termination by the authenticated source cut without retaining old pages.
+                for (const entry of page.page.entries) {
+                  if (
+                    !Number.isSafeInteger(entry.call.seq) ||
+                    entry.call.seq <= lastCallSeq ||
+                    entry.call.seq > page.cut.sourceCut
+                  )
+                    throw Error('observerCanonicalPageOrder')
+                  lastCallSeq = entry.call.seq
+                }
+                if (page.page.cursor && !page.page.entries.length) throw Error('observerCanonicalPageOrder')
+              }
+              const batch = canonicalExporterBatch(page, identity, mapGenAiAttributes)
+              await deliver(
+                () =>
+                  page!.revision
+                    ? exporter!.observeCanonicalRevision!(
+                        key,
+                        batch as typeof batch & { revision: NonNullable<typeof batch.revision> },
+                        page!.context,
+                      )
+                    : exporter!.observeCanonical!(key, batch, page!.context),
+                page.context.scope,
+                page.cut.turnId,
+              )
+              const cursor = page.page.cursor
+              if (!cursor) {
+                if (page.completion) completed.add(ownerContext.scope)
+                break
+              }
+              if (++pages >= 16 && !streaming) {
+                dropped++
+                if (input.finishCanonicalExport) throw Error('observerCanonicalPageLimit')
+                break
+              }
+              const next = await input.canonicalExport!(
                 key,
-                canonicalExporterBatch(page!, identity!, mapGenAiAttributes),
-                page!.context,
-              ),
-            )
-            const cursor = page.page.cursor
-            if (!cursor) break
-            if (++pages >= 16) {
-              dropped++
-              break
+                { sourceCut: event.seq, cursor, limit: 64 },
+                joined,
+              )
+              if (
+                !next ||
+                next.page.cursor === cursor ||
+                (next.sourceSeq ?? next.cut.sourceCut) !== event.seq ||
+                next.projectionGeneration !== page.projectionGeneration ||
+                !liveObservabilityContext(next.context) ||
+                next.context.scope !== page.context.scope ||
+                !Array.isArray(next.page?.entries) ||
+                next.page.entries.length > 64 ||
+                Buffer.byteLength(JSON.stringify(next.page)) > 1024 * 1024
+              ) {
+                dropped++
+                if (input.finishCanonicalExport) throw Error('observerCanonicalPageChanged')
+                break
+              }
+              page = next
+              if (streaming) await new Promise<void>((resolve) => setImmediate(resolve))
             }
-            const next = await input.canonicalExport!(
-              key,
-              { sourceCut: event.seq, cursor, limit: 64 },
-              joined,
-            )
-            if (
-              !next ||
-              next.page.cursor === cursor ||
-              next.cut.sourceCut !== event.seq ||
-              next.projectionGeneration !== page.projectionGeneration ||
-              !liveObservabilityContext(next.context) ||
-              next.context.scope !== page.context.scope ||
-              !Array.isArray(next.page?.entries) ||
-              next.page.entries.length > 64 ||
-              Buffer.byteLength(JSON.stringify(next.page)) > 1024 * 1024
-            ) {
-              dropped++
-              break
-            }
-            page = next
+          }
+        }
+      } catch (error) {
+        for (const scope of touched) binding.finishStreaming(scope)
+        throw error
+      } finally {
+        for (const scope of touched) {
+          if (completed.has(scope) || joined.aborted || scope.signal.aborted) {
+            binding.finishStreaming(scope)
+            scopeDrain.seal(scope)
           }
         }
       }
@@ -360,6 +494,7 @@ export async function startObservabilityFeed(input: {
       for (const off of observations.values()) off()
       observations.clear()
       controller.abort()
+      scopeDrain.close()
       for (const release of releases.values()) {
         try {
           release()

@@ -3,6 +3,7 @@ import { setImmediate } from 'node:timers/promises'
 import type { EventEnvelope, ObserverStatus } from '@agnes/protocol'
 import { rawObservabilityPreview } from './content.js'
 import type { ObserverReadPort, ObserverWriterPort } from './observer-contract.js'
+import { type ObserverExportProof, readDetachedObserverPage } from './observer-export-page.js'
 import {
   filterObserverEvent,
   type ObserverPrivacy,
@@ -27,6 +28,7 @@ export type ObserverSourceBatch = {
  * reconstruct source must be scheduled outside callback context after its snapshot closes.
  * The executable budget rejects recursive acquisition instead of deadlocking.
  */
+export type ObserverExportAcceptance = Readonly<{ acceptedThrough: number }>
 export type ObserverCoordinatorOptions = {
   read: ObserverReadPort
   writer?: ObserverWriterPort
@@ -38,9 +40,26 @@ export type ObserverCoordinatorOptions = {
   onContext?(batch: ObserverSourceBatch, signal: AbortSignal): Promise<void>
   /** Local raw new-cut facts, with explicit taint after complete reconstruction and fresh cut proof. */
   onCommitted(batch: ObserverSourceBatch, signal: AbortSignal): Promise<void>
+  /** Trusted bounded metadata staging only; no source, writer or network work under the lease. */
+  stageExport?(batch: ObserverSourceBatch, signal: AbortSignal): void
+  /** Owning ordered walk over EVERY verified detached page, including filtered-empty pages. */
+  onDetachedPage?(
+    batch: ObserverSourceBatch,
+    signal: AbortSignal,
+    proof: ObserverExportProof,
+  ): Promise<void | ObserverExportAcceptance>
   /** Channel1 adapter only: bounded new-cut previews with explicit taint and current admission. */
-  onExport?(batch: ObserverSourceBatch, signal: AbortSignal): Promise<void>
-  authorizeExport?(id: string, seqs: readonly number[], signal: AbortSignal): Promise<void>
+  onExport?(
+    batch: ObserverSourceBatch,
+    signal: AbortSignal,
+    proof?: ObserverExportProof,
+  ): Promise<void | ObserverExportAcceptance>
+  authorizeExport?(
+    id: string,
+    seqs: readonly number[],
+    signal: AbortSignal,
+    proof?: ObserverExportProof,
+  ): Promise<void>
   signal?: AbortSignal
   clock?: () => number
   yield?: () => Promise<void>
@@ -58,7 +77,14 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
   const wakes = new Set<string>(),
     states = new Map<
       string,
-      { head: number; inspected: number; delivered: number; digest?: string; privacyDigest?: string }
+      {
+        head: number
+        inspected: number
+        delivered: number
+        committed: number
+        digest?: string
+        privacyDigest?: string
+      }
     >()
   const views = new Map<string, ObserverPrivacy>()
   const graph = new ObserverPrivacyGraph(),
@@ -174,7 +200,7 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
           item.sessionId,
           state
             ? { ...state, head: item.lastSeq }
-            : { head: item.lastSeq, inspected: 0, delivered: item.lastSeq },
+            : { head: item.lastSeq, inspected: 0, delivered: item.lastSeq, committed: item.lastSeq },
         )
       }
       cursor = page.cursor
@@ -272,49 +298,117 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
     for (const [id, state] of states) {
       if (withheld.has(id)) continue
       try {
-        await pages(
-          id,
-          state.delivered + 1,
-          state.head,
-          async (events, privacy) => {
-            const batch = {
-              sessionId: id,
-              fromSeq: events[0]!.seq,
-              toSeq: events.at(-1)!.seq,
-              events,
-              privacy: { ...privacy, tainted: graph.has(id) },
-            }
-            await options.onCommitted(batch, signal)
-            signal.throwIfAborted()
-            const filtered: Readonly<EventEnvelope>[] = []
-            for (const event of events) {
-              const result = filterObserverEvent(
-                rawObservabilityPreview(event),
-                privacy,
-                graph.has(id),
-                options.secrets,
+        for (let from = state.delivered + 1; from <= state.head; ) {
+          const privacy = familyPrivacy(id)
+          for (const member of graph.connected(id)) {
+            const current = requireObserverPrivacy(await options.read.privacy(member, signal))
+            if (privacyDigest(current) !== privacyDigest(views.get(member)!))
+              throw Error('observerPrivacyChanged')
+          }
+          const detached = await readDetachedObserverPage({
+            read: options.read,
+            id,
+            from,
+            through: state.head,
+            signal,
+            ...(state.digest ? { expected: { seq: state.inspected, digest: state.digest } } : {}),
+            local: async (events) => {
+              options.stageExport?.(
+                {
+                  sessionId: id,
+                  fromSeq: events[0]!.seq,
+                  toSeq: events.at(-1)!.seq,
+                  events,
+                  privacy: { ...privacy, tainted: graph.has(id) },
+                },
+                signal,
               )
-              if (result) filtered.push(result.event)
-              await cooperate()
-            }
-            if (filtered.length && options.authorizeExport && options.onExport) {
-              try {
-                await options.authorizeExport(
-                  id,
-                  filtered.map((event) => event.seq),
+              const fresh = events.filter((event) => event.seq > state.committed)
+              if (fresh.length) {
+                await options.onCommitted(
+                  {
+                    sessionId: id,
+                    fromSeq: fresh[0]!.seq,
+                    toSeq: fresh.at(-1)!.seq,
+                    events: fresh,
+                    privacy: { ...privacy, tainted: graph.has(id) },
+                  },
                   signal,
                 )
-                signal.throwIfAborted()
-                await options.onExport({ ...batch, events: filtered }, signal)
-              } catch {
-                signal.throwIfAborted() /* Refused/failed export cannot stop local recording. */
+                state.committed = fresh.at(-1)!.seq
               }
+            },
+          })
+          signal.throwIfAborted()
+          for (const member of graph.connected(id)) {
+            const current = requireObserverPrivacy(await options.read.privacy(member, signal))
+            if (privacyDigest(current) !== privacyDigest(views.get(member)!))
+              throw Error('observerPrivacyChanged')
+          }
+          const filtered: Readonly<EventEnvelope>[] = []
+          for (const event of detached.events) {
+            const safe = filterObserverEvent(
+              rawObservabilityPreview(event),
+              privacy,
+              graph.has(id),
+              options.secrets,
+            )
+            if (safe) filtered.push(safe.event)
+            await cooperate()
+          }
+          let acceptance: void | ObserverExportAcceptance
+          acceptance = undefined
+          if (options.onDetachedPage) {
+            acceptance = await options.onDetachedPage(
+              {
+                sessionId: id,
+                fromSeq: detached.events[0]!.seq,
+                toSeq: detached.events.at(-1)!.seq,
+                events: filtered,
+                privacy: { ...privacy, tainted: graph.has(id) },
+              },
+              signal,
+              detached.proof,
+            )
+          }
+          if (!options.onDetachedPage && filtered.length && options.authorizeExport && options.onExport) {
+            try {
+              await options.authorizeExport(
+                id,
+                filtered.map((event) => event.seq),
+                signal,
+                detached.proof,
+              )
+              signal.throwIfAborted()
+              acceptance = await options.onExport(
+                {
+                  sessionId: id,
+                  fromSeq: detached.events[0]!.seq,
+                  toSeq: detached.events.at(-1)!.seq,
+                  events: filtered,
+                  privacy: { ...privacy, tainted: graph.has(id) },
+                },
+                signal,
+                detached.proof,
+              )
+            } catch {
+              signal.throwIfAborted()
             }
-            signal.throwIfAborted()
-            state.delivered = events.at(-1)!.seq
-          },
-          state.digest ? { seq: state.inspected, digest: state.digest } : undefined,
-        )
+          }
+          const last = detached.events.at(-1)!.seq
+          if (
+            acceptance !== undefined &&
+            (Object.keys(acceptance).join() !== 'acceptedThrough' ||
+              !Number.isSafeInteger(acceptance.acceptedThrough) ||
+              acceptance.acceptedThrough < from - 1 ||
+              acceptance.acceptedThrough > last)
+          )
+            throw Error('observerExportAcceptanceInvalid')
+          state.delivered = acceptance?.acceptedThrough ?? last
+          if (state.delivered < last) break
+          from = detached.nextSeq
+          await yieldWork()
+        }
       } catch (error) {
         signal.throwIfAborted()
         fail(error)

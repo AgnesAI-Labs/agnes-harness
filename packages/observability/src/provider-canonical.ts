@@ -76,6 +76,98 @@ export function createCanonicalTelemetry(transport: OtlpTransport) {
       ...(span.resource ? { resource: span.resource } : {}),
     })
   }
+  const observe = (
+    key: string,
+    batch: ObservabilityCanonicalBatch,
+    context?: ObservabilityObservationContext,
+    replacement = false,
+  ) => {
+    if (
+      !/^[0-9a-f]{64}$/.test(batch.cutId) ||
+      !Number.isSafeInteger(batch.sourceCut) ||
+      !Number.isSafeInteger(batch.turnStartSeq) ||
+      batch.calls.length > 64
+    ) {
+      transport.dropped++
+      return
+    }
+    let previous = cuts.get(key)
+    if (previous && batch.sourceCut < previous.cut) return
+    if (!previous || batch.sourceCut > previous.cut) {
+      if (!previous && cuts.size >= 512) {
+        transport.dropped++
+        return
+      }
+      identities -= previous?.ids.size ?? 0
+      previous = { cut: batch.sourceCut, ids: new Set() }
+      cuts.set(key, previous)
+    }
+    for (const call of batch.calls) {
+      if (!/^[0-9a-f]{64}$/.test(call.id) || !Number.isSafeInteger(call.seq) || call.seq > batch.sourceCut) {
+        transport.dropped++
+        continue
+      }
+      if (previous.ids.has(call.id)) continue
+      if (identities >= 1024) {
+        transport.dropped++
+        continue
+      }
+      previous.ids.add(call.id)
+      identities++
+      const span =
+        (call.requestSeq === null ? undefined : associations.get(`${key}:${call.requestSeq}`)) ??
+        associations.get(`${key}:${batch.turnStartSeq}`)
+      if (!span && !replacement) {
+        transport.dropped++
+        continue
+      }
+      const values = safeAttributes(call.attributes)
+      const tags = {
+        'agh.call.id': call.id,
+        ...(replacement ? { 'agh.turn.id': batch.revision!.originalTurnId } : {}),
+      }
+      const ms = call.endedAt === null ? NaN : Date.parse(call.endedAt)
+      const time = Number.isFinite(ms) ? String(BigInt(Math.max(0, Math.floor(ms))) * 1_000_000n) : undefined
+      transport.add(
+        'logs',
+        {
+          ...(time ? { timeUnixNano: time } : {}),
+          severityNumber: 9,
+          ...(span ? { traceId: span.traceId, spanId: span.spanId } : {}),
+          body: { stringValue: 'agh.accounting.call' },
+          attributes: wireAttributes({
+            ...values,
+            ...tags,
+            'agh.accounting.cut': batch.cutId,
+            'agh.accounting.source_cut': batch.sourceCut,
+          }),
+        },
+        span?.resource,
+        context,
+      )
+      if (!time) continue
+      for (const [name, value] of Object.entries(values)) {
+        if (typeof value !== 'number' || !numeric.has(name)) continue
+        transport.add(
+          'metrics',
+          {
+            name,
+            unit:
+              name === 'agh.cost.usd_micros'
+                ? 'usd_micros'
+                : name === 'agh.cost.credits'
+                  ? 'credits'
+                  : '{token}',
+            gauge: {
+              dataPoints: [{ timeUnixNano: time, attributes: wireAttributes(tags), asDouble: value }],
+            },
+          },
+          span?.resource,
+          context,
+        )
+      }
+    }
+  }
   return {
     remember,
     clear() {
@@ -83,96 +175,27 @@ export function createCanonicalTelemetry(transport: OtlpTransport) {
       cuts.clear()
       identities = 0
     },
-    observe(key: string, batch: ObservabilityCanonicalBatch, context?: ObservabilityObservationContext) {
+    observe,
+    observeRevision(
+      key: string,
+      batch: ObservabilityCanonicalBatch,
+      context?: ObservabilityObservationContext,
+    ) {
+      const revision = batch.revision
       if (
-        !/^[0-9a-f]{64}$/.test(batch.cutId) ||
-        !Number.isSafeInteger(batch.sourceCut) ||
-        !Number.isSafeInteger(batch.turnStartSeq) ||
-        batch.calls.length > 64
+        !revision ||
+        Object.keys(revision).sort().join() !== 'changeDigest,mode,originalTurnId,sourceSeq' ||
+        revision.mode !== 'replacement' ||
+        !Number.isSafeInteger(revision.sourceSeq) ||
+        revision.sourceSeq < 1 ||
+        revision.sourceSeq !== batch.sourceCut ||
+        !/^[a-f0-9]{64}$/.test(revision.changeDigest) ||
+        !/^[a-f0-9]{64}$/.test(revision.originalTurnId)
       ) {
         transport.dropped++
         return
       }
-      let previous = cuts.get(key)
-      if (previous && batch.sourceCut < previous.cut) return
-      if (!previous || batch.sourceCut > previous.cut) {
-        if (!previous && cuts.size >= 512) {
-          transport.dropped++
-          return
-        }
-        identities -= previous?.ids.size ?? 0
-        previous = { cut: batch.sourceCut, ids: new Set() }
-        cuts.set(key, previous)
-      }
-      for (const call of batch.calls) {
-        if (
-          !/^[0-9a-f]{64}$/.test(call.id) ||
-          !Number.isSafeInteger(call.seq) ||
-          call.seq > batch.sourceCut
-        ) {
-          transport.dropped++
-          continue
-        }
-        if (previous.ids.has(call.id)) continue
-        if (identities >= 1024) {
-          transport.dropped++
-          continue
-        }
-        previous.ids.add(call.id)
-        identities++
-        const span =
-          (call.requestSeq === null ? undefined : associations.get(`${key}:${call.requestSeq}`)) ??
-          associations.get(`${key}:${batch.turnStartSeq}`)
-        if (!span) {
-          transport.dropped++
-          continue
-        }
-        const values = safeAttributes(call.attributes)
-        const tags = { 'agh.call.id': call.id }
-        const ms = call.endedAt === null ? NaN : Date.parse(call.endedAt)
-        const time = Number.isFinite(ms)
-          ? String(BigInt(Math.max(0, Math.floor(ms))) * 1_000_000n)
-          : undefined
-        transport.add(
-          'logs',
-          {
-            ...(time ? { timeUnixNano: time } : {}),
-            severityNumber: 9,
-            traceId: span.traceId,
-            spanId: span.spanId,
-            body: { stringValue: 'agh.accounting.call' },
-            attributes: wireAttributes({
-              ...values,
-              ...tags,
-              'agh.accounting.cut': batch.cutId,
-              'agh.accounting.source_cut': batch.sourceCut,
-            }),
-          },
-          span.resource,
-          context,
-        )
-        if (!time) continue
-        for (const [name, value] of Object.entries(values)) {
-          if (typeof value !== 'number' || !numeric.has(name)) continue
-          transport.add(
-            'metrics',
-            {
-              name,
-              unit:
-                name === 'agh.cost.usd_micros'
-                  ? 'usd_micros'
-                  : name === 'agh.cost.credits'
-                    ? 'credits'
-                    : '{token}',
-              gauge: {
-                dataPoints: [{ timeUnixNano: time, attributes: wireAttributes(tags), asDouble: value }],
-              },
-            },
-            span.resource,
-            context,
-          )
-        }
-      }
+      observe(key, batch, context, true)
     },
   }
 }

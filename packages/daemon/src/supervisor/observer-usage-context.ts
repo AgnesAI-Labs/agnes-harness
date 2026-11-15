@@ -48,6 +48,8 @@ export type ObserverUsageOptions = {
   backend: ObserverBackendCommand
   authority<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T>
   current?(id: string): ObserverGrant | undefined
+  /** Private synchronous capture fencing before every actual disposable index reset. */
+  beforeProjectionOpen?(newUsageGeneration: string): void
   /** One admitted home lifetime, shared with policy and every replacement Worker context. */
   storage?: {
     budget: UsageStorageBudget
@@ -74,6 +76,7 @@ export function createUsageContext(options: ObserverUsageOptions) {
     const control = await bootstrap.control()
     let projection: Awaited<ReturnType<typeof openUsageProjection>> | undefined
     try {
+      options.beforeProjectionOpen?.(generation)
       projection = await openUsageProjection({ directory: join(root, 'projection'), budget, signal })
       const index = projection
       const origin = async (id: string) => index.get<ObserverRecordOrigin>(`origin/${id}`)

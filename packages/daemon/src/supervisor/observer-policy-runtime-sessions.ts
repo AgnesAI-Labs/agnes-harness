@@ -12,6 +12,7 @@ type SessionContext = {
   options: RuntimeOptions
   live: RuntimeLive
   active: RuntimeActive
+  otlpActive: RuntimeActive
   source: RuntimeSource
   receiver: RuntimeOptions['state']['o']['observerUsageReceiver']
   route: string
@@ -24,7 +25,19 @@ type SessionContext = {
 export function createPolicySessions(
   ctx: SessionContext,
 ): NonNullable<import('./observer-policy-contract.js').ObserverPolicyOwnerOptions['session']> {
-  const { options, live, active, source, receiver, route, approved, current, credential, command } = ctx
+  const {
+    options,
+    live,
+    active,
+    otlpActive,
+    source,
+    receiver,
+    route,
+    approved,
+    current,
+    credential,
+    command,
+  } = ctx
   const { state, pool, signal } = options
   return {
     snapshot: async (id, selected): Promise<ObserverPolicySessionSnapshot | undefined> => {
@@ -43,7 +56,14 @@ export function createPolicySessions(
         policyNamespaceId: selected.policyNamespaceId,
         policyRevision: selected.revision,
         channels: {
-          otlp: blocked,
+          otlp: options.otlp
+            ? {
+                state: current(id, 'otlp') ? 'active' : continuous ? 'local' : 'blocked',
+                ...(!continuous ? { reason: 'observerSourceUnsupported' as const } : {}),
+                canActivate: continuous,
+                canRevoke: !!current(id, 'otlp'),
+              }
+            : blocked,
           trajectory: blocked,
           usage: {
             state: grant ? 'active' : continuous ? 'local' : 'blocked',
@@ -63,9 +83,17 @@ export function createPolicySessions(
       }
     },
     async activate(input, selected, context) {
-      if (input.channel !== 'usage' || !approved(input.destinationId))
+      const otlp = input.channel === 'otlp',
+        configuration = options.otlp?.configuration()
+      if (
+        otlp
+          ? !options.otlp || configuration?.destinationId !== input.destinationId
+          : input.channel !== 'usage' || !approved(input.destinationId)
+      )
         throw Error('observerSourceUnsupported')
-      if (!active.has(input.sessionId) && active.size >= 1024) throw Error('observerMutationPending')
+      const selectedActive = otlp ? otlpActive : active
+      if (!selectedActive.has(input.sessionId) && selectedActive.size >= 1024)
+        throw Error('observerMutationPending')
       const value = credential(context)
       if (state.sessionOwnership.resolve(input.sessionId)?.principalId !== value.principal)
         throw Error('observerAuthorityDenied')
@@ -79,17 +107,23 @@ export function createPolicySessions(
       )
         throw Error('observerOwnerChanged')
       live.policy = selected
+      if (otlp) await options.otlp!.beforeActivate(input.sessionId)
       await command(input.sessionId, 'installRules', { rulesVersion: 'v1' }, context)
       await command(input.sessionId, 'reconcileLocal', {}, context)
       const grant = (await command(
         input.sessionId,
         'activate',
-        { channel: 'usage', destinationId: input.destinationId, expectedPolicyRevision: selected.revision },
+        {
+          channel: input.channel,
+          destinationId: input.destinationId,
+          expectedPolicyRevision: selected.revision,
+        },
         context,
       )) as ObserverGrant
       if (
-        receiver?.current(input.sessionId, grant) !== true ||
-        (await receiver.verify(input.sessionId, grant, signal)) !== true
+        !otlp &&
+        (receiver?.current(input.sessionId, grant) !== true ||
+          (await receiver.verify(input.sessionId, grant, signal)) !== true)
       ) {
         await command(
           input.sessionId,
@@ -104,17 +138,25 @@ export function createPolicySessions(
         pool.businessWorker()?.link !== origin.link ||
         pool.businessWorker()?.generation !== origin.generation ||
         live.ack?.host !== originAck.host ||
-        !options.storage.isCurrent(selected, 'usage', live.policyHead)
+        !options.storage.isCurrent(selected, input.channel, live.policyHead)
       )
         throw Error('observerOwnerChanged')
-      active.set(input.sessionId, {
+      selectedActive.set(input.sessionId, {
         grant: structuredClone(grant),
         hostIncarnation: originAck.host,
         namespace: selected.policyNamespaceId,
-        route,
+        route: otlp ? configuration!.configurationDigest : route,
         generation: `${state.lock.owner.generation}:${origin.generation}`,
         ...value,
       })
+      if (otlp) {
+        try {
+          await options.otlp!.activate(input.sessionId, grant, selected)
+        } catch (error) {
+          selectedActive.delete(input.sessionId)
+          throw error
+        }
+      }
       source.set(input.sessionId, { generation: origin.generation, state: 'continuous' })
       options.notify(input.sessionId)
     },

@@ -68,7 +68,7 @@ export type Assembled = {
   routes: RouteTable | undefined
   /** Read-only metadata for installed model adapter factories. */
   modelAdapterCatalog(): ReturnType<typeof modelAdapterCatalog>
-  observerBackend: import('@agnes/observability/contract').ObserverBackendCommand
+  observerBackend: import('../services/observer-assembly.js').ObserverLocalBackendCommand
   observerCommand: import('../services/observer-assembly.js').ObserverHostCommand
   observeSession(key: string): () => void
   observability?: import('@agnes/observability').ObservabilityProvider

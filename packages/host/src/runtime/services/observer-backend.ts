@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { Kernel } from '@agnes/core'
 import type { PersistenceObserverReadPort } from '@agnes/extension-api'
 import { privateStateRoots } from '@agnes/host-common/paths'
-import type { ObserverBackendCommand, ObserverReadPort } from '@agnes/observability/contract'
+import type { ObserverReadPort } from '@agnes/observability/contract'
 import type { EventEnvelope } from '@agnes/protocol'
-import type { ObserverAssemblyOptions } from './observer-assembly.js'
+import type { ObserverAssemblyOptions, ObserverLocalBackendCommand } from './observer-assembly.js'
 import { observerHead } from './observer-head.js'
+import { readObserverRoot } from './observer-root-admission.js'
 import { normalizeObserverSource } from './observer-source.js'
 import { readUsageDeliveryRecovery } from './observer-usage-recovery.js'
 
@@ -17,6 +18,15 @@ export function createObserverBackend(input: {
   profileDir: string
   secretsDir?: string
   options?: ObserverAssemblyOptions | undefined
+  /** Minted only by the actual owning Kernel.create assembly. */
+  prepareLocalOtlp?(
+    input: unknown,
+    signal: AbortSignal,
+    scope?: import('@agnes/observability/contract').ObservabilityExportScope,
+  ): Promise<import('./observer-assembly.js').ObserverLocalOtlpPreparation>
+  sourceCurrent?: ReturnType<typeof import('./observer-source-current.js').createObserverSourceCurrent>
+  prepareOtlp?(input: unknown, signal: AbortSignal): Promise<unknown>
+  root?(id: string, signal: AbortSignal): Promise<NonNullable<ReturnType<Kernel['get']>>>
   signal: AbortSignal
   deliver(
     id: string,
@@ -57,11 +67,15 @@ export function createObserverBackend(input: {
     },
     { once: true },
   )
-  const command: ObserverBackendCommand = async (id, operation, args, signal) => {
+  const command: ObserverLocalBackendCommand = async (id, operation, args, signal, localScope) => {
     signal.throwIfAborted()
     if (operation === 'list') {
       const query = args as { cursor?: string; limit: number }
       return source.list(query.cursor, query.limit, signal)
+    }
+    if (operation === 'otlp.prepare') {
+      if (!input.prepareOtlp) throw Error('observerOtlpProviderUnavailable')
+      return input.prepareOtlp(args, signal)
     }
     if (!id) throw Error('observerSourceUnsupported')
     if (operation === 'snapshot.open') {
@@ -143,6 +157,11 @@ export function createObserverBackend(input: {
         signal,
       )
     }
+    if (operation === 'otlp.prepare.local') {
+      if (!input.prepareLocalOtlp) throw Error('observerOtlpProviderUnavailable')
+      return input.prepareLocalOtlp(args, signal, localScope)
+    }
+    if (operation === 'otlp.root') return readObserverRoot(input, source, id, signal, args)
     if (operation === 'head') {
       const session = input.kernel.get(id)
       if (!session) throw Error('observerWriterUnavailable')

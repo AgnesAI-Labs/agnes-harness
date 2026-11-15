@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { HostSession, Prompter } from '@agnes/host'
-import { samePermissionContext } from '@agnes/protocol'
+import {
+  isOtlpScopeDescriptor,
+  type OtlpScopeDescriptor,
+  otlpAuthorizationBytes,
+} from '@agnes/observability/observer'
+import { inspectJsonData, samePermissionContext } from '@agnes/protocol'
 import type { RequestFrame, SessionReplyFrame, WorkerReplyFrame } from './frames.js'
 
 type SessionContext = Readonly<{ sessionKey: string }>
@@ -38,8 +43,16 @@ export class SharedSessionChannel {
   private readonly context = new AsyncLocalStorage<SessionContext>()
   private readonly pending = new Map<
     string,
-    { sessionKey: string; cancel(): void; resolve(value: unknown): void; reject(error: unknown): void }
+    {
+      sessionKey: string
+      cancel(): void
+      resolve(value: unknown): void
+      reject(error: unknown): void
+      originalReply?(): void
+    }
   >()
+  private authorizationRecords = 0
+  private authorizationBytes = 0
   private nextRequestId = 1
 
   constructor(
@@ -82,6 +95,75 @@ export class SharedSessionChannel {
     correlation?: { traceId: string; spanId: string },
   ): void {
     this.send({ ...correlation, kind: 'log', sessionKey: this.currentSessionKey(), level, message })
+  }
+
+  /** Only this readonly handler replies after its original authorization/finally has settled. */
+  observerAuthorization(
+    input: { descriptor: OtlpScopeDescriptor; scopeId: string },
+    signal: AbortSignal,
+  ): { result: Promise<unknown>; drained: Promise<void> } {
+    const sessionKey = this.currentSessionKey()
+    if (this.closed || signal.aborted) throw Error('observerOtlpAuthorityRefused')
+    if (
+      !inspectJsonData(input, 16 * 1024).ok ||
+      Object.keys(input).sort().join() !== 'descriptor,scopeId' ||
+      !isOtlpScopeDescriptor(input.descriptor) ||
+      input.descriptor.sessionId !== sessionKey ||
+      !/^[a-f0-9]{64}$/.test(input.scopeId)
+    )
+      throw Error('observerOtlpAuthorityRefused')
+    const size = otlpAuthorizationBytes(input.descriptor)
+    if (this.authorizationRecords >= 512 || this.authorizationBytes + size > 1024 * 1024)
+      throw Error('observerOtlpAuthorityRetained')
+    this.authorizationRecords++
+    this.authorizationBytes += size
+    const requestId = `w${this.nextRequestId++}`
+    let originalReply!: () => void
+    const drained = new Promise<void>((resolve) => {
+      originalReply = resolve
+    })
+    const result = new Promise<unknown>((resolve, reject) => {
+      const cancel = () => {
+        signal.removeEventListener('abort', onAbort)
+        reject(signal.reason ?? Error('observerOtlpAuthorityRefused'))
+      }
+      const onAbort = () => cancel()
+      const cleanup = () => signal.removeEventListener('abort', onAbort)
+      this.pending.set(requestId, {
+        sessionKey,
+        cancel,
+        resolve: (value) => {
+          cleanup()
+          if (!inspectJsonData(value, 16 * 1024).ok) reject(Error('observerOtlpAuthorityRefused'))
+          else resolve(value)
+        },
+        reject: (error) => {
+          cleanup()
+          reject(error)
+        },
+        originalReply: () => {
+          cleanup()
+          this.authorizationRecords--
+          this.authorizationBytes -= size
+          originalReply()
+        },
+      })
+      signal.addEventListener('abort', onAbort, { once: true })
+      try {
+        this.send({
+          kind: 'request',
+          sessionKey,
+          requestId,
+          method: 'observer',
+          params: { operation: 'otlp.authorize', input },
+        } satisfies RequestFrame)
+      } catch (error) {
+        // A throwing transport may already have dispatched. Keep the original counted entry.
+        cleanup()
+        reject(error)
+      }
+    })
+    return { result, drained }
   }
 
   request(method: RequestFrame['method'], params: unknown, signal: AbortSignal): Promise<unknown> {
@@ -229,13 +311,19 @@ export class SharedSessionChannel {
     const sessionKey = 'sessionKey' in frame ? frame.sessionKey : undefined
     if (sessionKey !== pending.sessionKey) throw new Error('supervisor reply session mismatch')
     this.pending.delete(frame.requestId)
+    pending.originalReply?.()
     if (frame.error) {
       if (frame.permissionEvidence?.length && this.permissions)
         void this.permissions.record(pending.sessionKey, frame.permissionEvidence).then(
           () => pending.reject(frame.error),
           (error) => pending.reject(error),
         )
-      else pending.reject(frame.error)
+      else
+        pending.reject(
+          pending.originalReply && !inspectJsonData(frame.error, 16 * 1024).ok
+            ? Error('observerOtlpAuthorityRefused')
+            : frame.error,
+        )
     } else pending.resolve(frame.result)
     return true
   }

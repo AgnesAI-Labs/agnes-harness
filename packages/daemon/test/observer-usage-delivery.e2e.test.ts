@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { copyFile, mkdtemp, realpath, rename, rm, truncate, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause, setImmediate as yieldControl } from 'node:timers/promises'
@@ -1133,6 +1134,220 @@ it.each(['readOnly', 'unknown', 'quota'] as const)(
       await app?.close()
       await rm(root, { recursive: true, force: true })
     }
+  },
+  30_000,
+)
+
+it.each(['normal', 'managed reset', 'revoke reactivation'])(
+  'exports normal default-owner OTLP through authenticated original scopes and indexed pages to the owned collector (%s)',
+  async (mode) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-default-otlp-')))
+    const received: unknown[] = []
+    let first!: () => void
+    let arrived = new Promise<void>((resolve) => {
+      first = resolve
+    })
+    const collector = createServer(async (request, response) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(Buffer.from(chunk))
+      received.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      response.writeHead(200)
+      response.end('{}')
+      if (JSON.stringify(received).includes('agh.accounting.call')) first()
+    })
+    await new Promise<void>((resolve) => collector.listen(0, '127.0.0.1', resolve))
+    const address = collector.address()
+    if (!address || typeof address === 'string') throw Error('missing owned collector')
+    let app: Awaited<ReturnType<typeof home>> | undefined, bodyFailure: unknown, cleanupFailure: unknown
+    const phase = async <T>(name: string, work: Promise<T>): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        return await Promise.race([
+          work,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  Error(
+                    `default OTLP phase timed out: ${name}; received=${received.length}; status=${JSON.stringify(app?.runtime.otlpHealth())}`,
+                  ),
+                ),
+              8000,
+            )
+          }),
+        ])
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+    }
+    try {
+      app = await phase(
+        'home',
+        home(
+          root,
+          () => undefined,
+          () => true,
+          true,
+          { otlp: true },
+        ),
+      )
+      const context = { conn: { credential: { kind: 'local' }, principalId: 'local-owner' } }
+      const ports = app.runtime.policy.admin(async () => ({ readOnly: false }))
+      const initial = await ports.observer.get({}, context)
+      if (initial.state !== 'unknown' || !initial.precondition) throw Error('missing setup')
+      await phase(
+        'enroll',
+        ports.observer.enrollPolicy(
+          {
+            mode: 'newNamespace',
+            precondition: initial.precondition,
+            abandonPreviousObserverPermissions: true,
+          },
+          context,
+        ),
+      )
+      const saved = await phase(
+        'configure',
+        ports.observability(
+          { settings: { enabled: true, endpoint: `http://127.0.0.1:${address.port}`, batchSize: 1 } },
+          context,
+        ),
+      )
+      expect(saved.settings.enabled).toBe(true)
+      const policy = await ports.observer.get({ sessionId: 's' }, context)
+      if (policy.state !== 'ready') throw Error('missing OTLP policy')
+      await phase(
+        'activate',
+        ports.observer.activate(
+          {
+            expectedPolicyNamespaceId: policy.policyNamespaceId,
+            expectedPolicyRevision: policy.revision,
+            channel: 'otlp',
+            sessionId: 's',
+            destinationId: policy.channels.otlp.destinationId!,
+          },
+          context,
+        ),
+      )
+      await phase('reconcile', app.runtime.reconcile())
+      await phase('turn', app.turns(1))
+      await phase('reconcile', app.runtime.reconcile())
+      await phase('collector', arrived)
+      expect(JSON.stringify(received)).toContain('agh.accounting.call')
+      const originalGrant = app.runtime.policy.authority.current('s', 'otlp')
+      expect(originalGrant?.channel).toBe('otlp')
+      expect(app.runtime.otlpHealth().retainedNative).toBe(0)
+      if (mode === 'revoke reactivation') {
+        try {
+          await expect.poll(() => app!.runtime.otlpHealth().scopes, { timeout: 5000, interval: 5 }).toBe(0)
+        } catch (error) {
+          throw Error(`original OTLP scope drain withheld: ${JSON.stringify(app.runtime.otlpHealth())}`, {
+            cause: error,
+          })
+        }
+        await phase(
+          'revoke',
+          ports.observer.revoke(
+            {
+              expectedPolicyNamespaceId: policy.policyNamespaceId,
+              expectedPolicyRevision: policy.revision,
+              channel: 'otlp',
+              sessionId: 's',
+              destinationId: policy.channels.otlp.destinationId!,
+            },
+            context,
+          ),
+        )
+        expect(app.runtime.policy.authority.current('s', 'otlp')).toBeUndefined()
+        const receivedBeforeDenied = received.length
+        await phase('denied-turn', app.turns(1, 2))
+        await phase('denied-reconcile', app.runtime.reconcile())
+        expect(received).toHaveLength(receivedBeforeDenied)
+        const current = await ports.observer.get({ sessionId: 's' }, context)
+        if (current.state !== 'ready') throw Error('missing revoke selection')
+        await phase(
+          'reactivate',
+          ports.observer.activate(
+            {
+              expectedPolicyNamespaceId: current.policyNamespaceId,
+              expectedPolicyRevision: current.revision,
+              channel: 'otlp',
+              sessionId: 's',
+              destinationId: current.channels.otlp.destinationId!,
+            },
+            context,
+          ),
+        )
+        const fresh = app.runtime.policy.authority.current('s', 'otlp')!
+        expect(fresh.epoch).toBeGreaterThan(originalGrant!.epoch)
+        expect(fresh.grantCut).toBeGreaterThan(originalGrant!.grantCut)
+        expect(await app.remote.scan({ type: 'x/observer/grant', limit: 64 })).toHaveLength(2)
+        arrived = new Promise<void>((resolve) => {
+          first = resolve
+        })
+        await phase('fresh-turn', app.turns(1, 3))
+        await phase('fresh-reconcile', app.runtime.reconcile())
+        await phase('fresh-collector', arrived)
+        expect(app.runtime.policy.authority.current('s', 'otlp')).toEqual(fresh)
+      }
+      if (mode === 'managed reset') {
+        await phase('restart', app.restartWorker())
+        expect(app.runtime.policy.authority.current('s', 'otlp')).toBeUndefined()
+        await phase('reset-reconcile', app.runtime.reconcile())
+        expect(app.runtime.policy.authority.current('s', 'otlp')).toEqual(originalGrant)
+        expect(await app.remote.scan({ type: 'x/observer/grant', limit: 64 })).toHaveLength(1)
+        const before = (JSON.stringify(received).match(/agh\.accounting\.call/g) ?? []).length
+        arrived = new Promise<void>((resolve) => {
+          first = resolve
+        })
+        await phase('new-turn', app.turns(1, 2))
+        await phase('new-reconcile', app.runtime.reconcile())
+        await phase('new-collector', arrived)
+        expect((JSON.stringify(received).match(/agh\.accounting\.call/g) ?? []).length).toBeGreaterThan(
+          before,
+        )
+      }
+    } catch (error) {
+      bodyFailure = error
+      console.info('OTLP first body failure', {
+        mode,
+        error: String(error),
+        health: app?.runtime.otlpHealth(),
+      })
+      throw error
+    } finally {
+      console.info('OTLP body settled', {
+        mode,
+        success: bodyFailure === undefined,
+        home: root,
+        health: app?.runtime.otlpHealth(),
+        originals: app?.originalStatus(),
+      })
+      try {
+        await app?.close()
+      } catch (error) {
+        cleanupFailure = error
+      } finally {
+        try {
+          await new Promise<void>((resolve, reject) =>
+            collector.close((error) => (error ? reject(error) : resolve())),
+          )
+          console.info('OTLP collector original close complete', { mode })
+        } catch (error) {
+          cleanupFailure ??= error
+        } finally {
+          if (app?.cleanupStatus().originalExits === 'complete') {
+            try {
+              await rm(root, { recursive: true, force: true })
+              console.info('OTLP owned home cleanup complete', { mode })
+            } catch (error) {
+              cleanupFailure ??= error
+            }
+          }
+        }
+      }
+    }
+    if (cleanupFailure !== undefined) throw cleanupFailure
   },
   30_000,
 )

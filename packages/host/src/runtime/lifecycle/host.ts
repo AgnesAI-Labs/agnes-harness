@@ -91,7 +91,7 @@ export type HostOptions = Omit<AssembleDeps, 'audit' | 'loader'> & {
 }
 
 export interface Host {
-  observerBackend?: import('@agnes/observability/contract').ObserverBackendCommand
+  observerBackend?: import('../services/observer-assembly.js').ObserverLocalBackendCommand
   observerCommand?: import('../services/observer-assembly.js').ObserverHostCommand
   observerDelivery?: import('../services/observer-assembly.js').ObserverHostDelivery
 

@@ -531,6 +531,14 @@ it('composes the real outside checkpoint with one admitted physical budget and c
       privateRoot: outside,
       signal: new AbortController().signal,
     })
+  const { createObserverPolicyCurrent } = await import('@agnes/system-node/observer-policy-current')
+  const local = createObserverPolicyCurrent({
+    home,
+    profile: 'synthetic',
+    persistence,
+    privateRoot: outside,
+    canonical: jcs,
+  })
   const physical = open()
   expect(await physical.store.read()).toEqual({})
   await expect(stat(outside)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -557,7 +565,9 @@ it('composes the real outside checkpoint with one admitted physical budget and c
       entered.resolve()
       await release.promise
       expect(physical.isCurrent(previous.policy!, 'usage', previous.head)).toBe(true)
+      expect(local.current(previous.policy!, 'usage', previous.head)).toBe(true)
       expect(physical.isCurrent(previous.policy!, 'otlp', previous.head)).toBe(false)
+      expect(local.current(previous.policy!, 'otlp', previous.head)).toBe(false)
     }
     await originalSync(directory)
   })
@@ -566,13 +576,17 @@ it('composes the real outside checkpoint with one admitted physical budget and c
     await entered.promise
     expect(physical.budget.used).toBeGreaterThan(used)
     expect(physical.isCurrent(previous.policy!, 'usage', previous.head)).toBe(true)
+    expect(local.current(previous.policy!, 'usage', previous.head)).toBe(true)
     expect(physical.isCurrent(previous.policy!, 'otlp', previous.head)).toBe(false)
+    expect(local.current(previous.policy!, 'otlp', previous.head)).toBe(false)
   } finally {
     release.resolve()
     await committing
     barrier.mockRestore()
   }
   expect(physical.isCurrent(next)).toBe(true)
+  expect(local.current(next)).toBe(true)
+  expect(local.check(next).settled?.policy).toEqual(next)
   const { createUsageContext } = await import('../src/supervisor/observer-usage-context.js')
   const usageOptions = {
     home,
@@ -616,6 +630,7 @@ it('composes the real outside checkpoint with one admitted physical budget and c
     { mode: 0o600 },
   )
   expect(physical.isCurrent(next)).toBe(false)
+  expect(local.current(next)).toBe(false)
   await expect(physical.store.read()).rejects.toThrow('observerPolicyUnknown')
   // A quota refusal must precede outside registry creation as well as checkpoint growth.
   const deniedHome = join(root, 'denied')

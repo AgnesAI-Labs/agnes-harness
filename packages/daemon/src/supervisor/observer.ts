@@ -7,6 +7,7 @@ import type { StoresState } from './assembly-stores.js'
 import { createObserverBackendClient } from './observer-backend-client.js'
 import { observerCallbacks } from './observer-callbacks.js'
 import { createObserverContinuity } from './observer-continuity.js'
+import { createObserverOtlpRuntime } from './observer-otlp-runtime.js'
 import { createObserverPolicyPhysicalStorage } from './observer-policy-checkpoint.js'
 import { createObserverPolicyRuntime } from './observer-policy-runtime.js'
 import { createHomeObserverRequestGate } from './observer-request-gate.js'
@@ -41,41 +42,24 @@ export function createSupervisorObserver(
     return budget.authority(id, joined, () => operation(joined))
   }
   const gate = createHomeObserverRequestGate(state, pool, withSourceBudget, session)
-  const fence = (id: string) => {
-    gate.fence(id)
-    cancelDeliveries(id)
-    delivery?.fence(id)
-  }
+  const fence = createSessionFence(gate, cancelDeliveries, () => delivery)
   state.o.observerFenceRequests = fence
-  const continuityRead = (
-    id: string,
-    operation: ObserverBackendOperation,
-    input: unknown,
-    caller: AbortSignal,
-  ) => {
-    const owner = pool.businessWorker()
-    budget.requireNested(id, owner)
-    return backend(id, operation, input, caller, owner)
-  }
-  const continuity = createObserverContinuity({
-    root: state.o.observerContinuityRoot ?? join(homedir(), '.agh-observer-continuity'),
-    openPrivate: physical.openPrivate,
-    managedRoots: [state.ownerHome, state.o.config.dataDir, state.o.profileDir],
-    location: async () => {
-      if (state.o.profile.persistence !== undefined) throw Error('observerContinuityUnavailable')
-      return {
-        home: state.ownerHome,
-        profile: state.o.profile.name,
-        persistence: join(state.o.config.dataDir, 'sessions.db'),
-      }
-    },
-    head: (id, caller) =>
-      continuityRead(id, 'head', {}, caller) as ReturnType<
-        Parameters<typeof createObserverContinuity>[0]['head']
-      >,
-    integrityAt: (id, seq, caller) => continuityRead(id, 'integrityAt', { seq }, caller) as Promise<string>,
+  const continuity = createSupervisorContinuity(state, pool, physical, budget, backend)
+
+  let policy: ReturnType<typeof createObserverPolicyRuntime>
+  let usage: ReturnType<typeof createObserverUsageOwner>
+  const otlp = createObserverOtlpRuntime({
+    home: state.ownerHome,
+    ownerGeneration: String(state.lock.owner.generation),
+    pool,
+    signal,
+    backend,
+    source: withSourceBudget,
+    policy: () => policy,
+    usage: () => usage,
   })
-  const policy = createObserverPolicyRuntime({
+  policy = createObserverPolicyRuntime({
+    otlp,
     state,
     pool,
     signal,
@@ -98,9 +82,16 @@ export function createSupervisorObserver(
   })
   state.o.observerRequestAuthority ??= policy.authority
   const openUsage = () =>
-    openSupervisorUsage(state, { read, backend, signal, storage: physical, authority: withSourceBudget })
-  let usage = openUsage(),
-    usageGeneration: number | undefined
+    openSupervisorUsage(state, {
+      read,
+      backend,
+      signal,
+      storage: physical,
+      authority: withSourceBudget,
+      beforeProjectionOpen: otlp.beforeProjectionOpen,
+    })
+  usage = openUsage()
+  let usageGeneration: number | undefined
   const deliveryOptions = { state, pool, gate, signal, withSourceBudget, backend }
   const openDelivery = () => createHomeUsageDelivery({ ...deliveryOptions, view: usage.delivery })
   delivery = openDelivery()
@@ -116,8 +107,11 @@ export function createSupervisorObserver(
     if (generation !== workerGeneration) {
       await coordinator?.dispose()
       if (usageGeneration !== undefined && usageGeneration !== generation) {
+        otlp.ownerChanged()
+        await otlp.prepareReset()
         await delivery.close()
         await usage.close()
+        otlp.projectionClosed()
         usage = openUsage()
         delivery = openDelivery()
       }
@@ -147,6 +141,9 @@ export function createSupervisorObserver(
           budget,
           backend,
         ),
+        ...(state.o.observerExportAuthority
+          ? {}
+          : { stageExport: otlp.stage, onDetachedPage: otlp.detached }),
         ...usageContextHooks(
           usage,
           (id, caller) =>
@@ -154,7 +151,10 @@ export function createSupervisorObserver(
               (await session(id, abort)).observerCommand('reconcileLocal', {}, { kind: 'local' }, abort),
             ),
           (id) => delivery.wake(id),
-          (id) => policy.sourceReady(id),
+          async (id) => {
+            await policy.sourceReady(id)
+            await otlp.recover(id)
+          },
         ),
       })
     }
@@ -180,6 +180,7 @@ export function createSupervisorObserver(
   }
   return {
     policy,
+    otlpHealth: () => ({ ...otlp.health(), coordinator: coordinator?.health() }),
     get delivery() {
       return delivery
     },
@@ -211,6 +212,7 @@ export function createSupervisorObserver(
       continuity,
       notify: (id) => coordinator?.notify(id),
       fence,
+      otlp: otlp.request,
     }),
     async dispose() {
       abort.abort()
@@ -221,6 +223,7 @@ export function createSupervisorObserver(
       await pending
       await ownerQueue.drain()
       await budget.drain()
+      await otlp.close()
       await usage.close()
       await policy.close()
     },
@@ -289,7 +292,7 @@ function openSupervisorUsage(
   state: AssemblyBase,
   options: Pick<
     import('./observer-usage-context.js').ObserverUsageOptions,
-    'read' | 'backend' | 'signal' | 'storage' | 'authority'
+    'read' | 'backend' | 'signal' | 'storage' | 'authority' | 'beforeProjectionOpen'
   >,
 ) {
   return createObserverUsageOwner({
@@ -327,4 +330,53 @@ function homeObserverSourceBudget(pool: WorkerPool) {
       return owner
     },
   })
+}
+
+function createSupervisorContinuity(
+  state: AssemblyBase & StoresState,
+  pool: WorkerPool,
+  physical: ReturnType<typeof createObserverPolicyPhysicalStorage>,
+  budget: ReturnType<typeof homeObserverSourceBudget>,
+  backend: ReturnType<typeof createObserverBackendClient>['backend'],
+) {
+  const continuityRead = (
+    id: string,
+    operation: ObserverBackendOperation,
+    input: unknown,
+    caller: AbortSignal,
+  ) => {
+    const owner = pool.businessWorker()
+    budget.requireNested(id, owner)
+    return backend(id, operation, input, caller, owner)
+  }
+  return createObserverContinuity({
+    root: state.o.observerContinuityRoot ?? join(homedir(), '.agh-observer-continuity'),
+    openPrivate: physical.openPrivate,
+    managedRoots: [state.ownerHome, state.o.config.dataDir, state.o.profileDir],
+    location: async () => {
+      if (state.o.profile.persistence !== undefined) throw Error('observerContinuityUnavailable')
+      return {
+        home: state.ownerHome,
+        profile: state.o.profile.name,
+        persistence: join(state.o.config.dataDir, 'sessions.db'),
+      }
+    },
+    head: (id, caller) =>
+      continuityRead(id, 'head', {}, caller) as ReturnType<
+        Parameters<typeof createObserverContinuity>[0]['head']
+      >,
+    integrityAt: (id, seq, caller) => continuityRead(id, 'integrityAt', { seq }, caller) as Promise<string>,
+  })
+}
+
+function createSessionFence(
+  gate: ReturnType<typeof createHomeObserverRequestGate>,
+  cancel: (id: string) => void,
+  delivery: () => ReturnType<typeof createHomeUsageDelivery> | undefined,
+) {
+  return (id: string) => {
+    gate.fence(id)
+    cancel(id)
+    delivery()?.fence(id)
+  }
 }

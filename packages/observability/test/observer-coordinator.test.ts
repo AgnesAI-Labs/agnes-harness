@@ -380,3 +380,207 @@ it('blocks missing family privacy while an unrelated family continues', async ()
   expect(f.delivered.map((batch) => batch.sessionId).sort()).toEqual(['child', 'other', 's'])
   await coordinator.dispose()
 })
+
+it('publishes only after the original delivery snapshot closes while raw local facts keep their lease contract', async () => {
+  const f = fixture(),
+    external: Array<{ open: boolean; seq: number; proof: unknown }> = [],
+    local: number[] = []
+  let active = false,
+    committed = false,
+    release!: () => void,
+    entered!: () => void
+  const held = new Promise<void>((resolve) => {
+      release = resolve
+    }),
+    closing = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+  f.read.snapshot = async (_id, toSeq) => {
+    active = true
+    return {
+      scan: (query, signal) => f.read.scan('s', { ...query, toSeq }, signal),
+      integrityAt: async () => 'a'.repeat(64),
+      close: async () => {
+        if (committed) {
+          entered()
+          await held
+        }
+        active = false
+      },
+    }
+  }
+  const coordinator = f.open({
+    onCommitted: async (batch) => {
+      local.push(...batch.events.map((row) => row.seq))
+      expect(active).toBe(true)
+      committed = true
+    },
+    onExport: async (batch, _signal, proof) => {
+      external.push({ open: active, seq: batch.events[0]!.seq, proof })
+    },
+  })
+  let tick: Promise<void> | undefined
+  try {
+    await coordinator.tick()
+    f.rows.get('s')!.push(event(2, 'user/message', { text: 'new' }))
+    tick = coordinator.tick()
+    await closing
+    expect(local).toEqual([2])
+    expect(external).toEqual([])
+    release()
+    await tick
+    expect(external).toEqual([
+      { open: false, seq: 2, proof: { throughSeq: 2, integrityDigest: 'a'.repeat(64) } },
+    ])
+  } finally {
+    release()
+    await tick
+    await coordinator.dispose()
+  }
+})
+
+it('resumes unadmitted source work without repeating raw local new-cut hooks', async () => {
+  const f = fixture(),
+    local: number[] = [],
+    accepted: number[] = []
+  let capacity = false
+  const coordinator = f.open({
+    onCommitted: async (batch) => {
+      local.push(...batch.events.map((event) => event.seq))
+    },
+    onExport: async (batch) => {
+      const through = capacity ? batch.toSeq : 2
+      accepted.push(...batch.events.filter((event) => event.seq <= through).map((event) => event.seq))
+      return { acceptedThrough: through }
+    },
+  })
+  try {
+    await coordinator.tick()
+    f.rows.get('s')!.push(event(2, 'user/message', {}), event(3, 'assistant/message', {}))
+    await coordinator.tick()
+    expect(accepted).toEqual([2])
+    expect(local).toEqual([2, 3])
+    capacity = true
+    await coordinator.tick()
+    expect(accepted).toEqual([2, 3])
+    expect(local).toEqual([2, 3])
+  } finally {
+    await coordinator.dispose()
+  }
+})
+
+it.each(['zero', 'below', 'above', 'noninteger', 'extra'] as const)(
+  'keeps the original cut pending for %s export acceptance',
+  async (mode) => {
+    const f = fixture(),
+      local: number[] = [],
+      accepted: number[] = []
+    let resume = false
+    const coordinator = f.open({
+      onCommitted: async (batch) => {
+        local.push(...batch.events.map((event) => event.seq))
+      },
+      onExport: async (batch) => {
+        if (resume) {
+          accepted.push(...batch.events.map((event) => event.seq))
+          return
+        }
+        return mode === 'extra'
+          ? ({ acceptedThrough: 2, extra: true } as never)
+          : {
+              acceptedThrough: mode === 'zero' ? 1 : mode === 'below' ? 0 : mode === 'above' ? 3 : 1.5,
+            }
+      },
+    })
+    try {
+      await coordinator.tick()
+      f.rows.get('s')!.push(event(2, 'user/message', {}))
+      await coordinator.tick()
+      expect(accepted).toEqual([])
+      resume = true
+      await coordinator.tick()
+      expect(accepted).toEqual([2])
+      expect(local).toEqual([2])
+    } finally {
+      await coordinator.dispose()
+    }
+  },
+)
+
+it('retries a failed raw local callback without claiming its cut committed or exporting it early', async () => {
+  const f = fixture(),
+    committed: number[] = [],
+    exported: number[] = []
+  let refuse = true
+  const coordinator = f.open({
+    onCommitted: async (batch) => {
+      if (refuse) throw Error('local write refused')
+      committed.push(...batch.events.map((event) => event.seq))
+    },
+    onExport: async (batch) => {
+      exported.push(...batch.events.map((event) => event.seq))
+    },
+  })
+  try {
+    await coordinator.tick()
+    f.rows.get('s')!.push(event(2, 'user/message', {}))
+    await coordinator.tick()
+    expect(committed).toEqual([])
+    expect(exported).toEqual([])
+    refuse = false
+    await coordinator.tick()
+    expect(committed).toEqual([2])
+    expect(exported).toEqual([2])
+  } finally {
+    await coordinator.dispose()
+  }
+})
+
+it('hands filtered-empty pages to the detached owner after original close, with no legacy double sender', async () => {
+  const f = fixture(),
+    ranges: number[][] = [],
+    local: number[] = []
+  let open = false,
+    capacity = false
+  f.read.snapshot = async (_id, toSeq) => {
+    open = true
+    return {
+      scan: (query, signal) => f.read.scan('s', { ...query, toSeq }, signal),
+      integrityAt: async () => 'a'.repeat(64),
+      close: async () => {
+        open = false
+      },
+    }
+  }
+  const coordinator = f.open({
+    onCommitted: async (batch) => {
+      expect(open).toBe(true)
+      local.push(...batch.events.map((row) => row.seq))
+    },
+    onDetachedPage: async (batch, _signal, proof) => {
+      expect(open).toBe(false)
+      expect(batch.events).toEqual([])
+      expect(proof.throughSeq).toBe(66)
+      ranges.push([batch.fromSeq, batch.toSeq])
+      return { acceptedThrough: capacity ? batch.toSeq : batch.fromSeq - 1 }
+    },
+  })
+  try {
+    await coordinator.tick()
+    for (let seq = 2; seq <= 66; seq++) f.rows.get('s')!.push(event(seq, 'x/observer/status', {}))
+    await coordinator.tick()
+    expect(ranges).toEqual([[2, 65]])
+    expect(f.delivered).toEqual([])
+    capacity = true
+    await coordinator.tick()
+    expect(ranges).toEqual([
+      [2, 65],
+      [2, 65],
+      [66, 66],
+    ])
+    expect(local).toHaveLength(65)
+    expect(f.delivered).toEqual([])
+  } finally {
+    await coordinator.dispose()
+  }
+})

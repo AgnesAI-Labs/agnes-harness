@@ -137,11 +137,12 @@ export function createUsageManagement(
       const projection = await projector(input.sessionId),
         page = await projection.changedCalls(input.sourceCut, input.cursor, input.limit)
       if (!page) return
+      const toolProof = await projection.toolProof(input.sourceCut)
       return {
         ...page,
         projectionGeneration: generation,
         sourceProof: { throughSeq: proof.throughSeq, integrityDigest: proof.integrityDigest },
-        toolProof: await projection.toolProof(input.sourceCut),
+        ...(toolProof ? { toolProof } : {}),
       }
     },
     status: async (input: { sessionId: string }) => status(input.sessionId),

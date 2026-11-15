@@ -1,0 +1,402 @@
+import { inspectJsonData } from '@agnes/protocol'
+import { expect, it } from 'vitest'
+import { createOtlpControl } from '../src/supervisor/observer-otlp-control.js'
+
+function controlFixture() {
+  let exited!: (value: boolean) => void, reply!: () => void
+  const exit = new Promise<boolean>((resolve) => {
+    exited = resolve
+  })
+  const held = new Promise<void>((resolve) => {
+    reply = resolve
+  })
+  const commands: Record<string, unknown>[] = []
+  const old = {
+    generation: 1,
+    link: {
+      async command(_method: string, input: Record<string, unknown>) {
+        commands.push(input)
+        if (input.operation === 'retire') await held
+        const { descriptor: _, ...ack } = input
+        return ack
+      },
+    },
+  }
+  let current = old
+  const pool = { businessWorker: () => current, waitForGenerationExit: () => exit }
+  const controls = createOtlpControl(pool as never, 'owner')
+  return {
+    old,
+    commands,
+    controls,
+    link: controls.capture(old as never, 'a'.repeat(64)),
+    reply,
+    exited,
+    replace: () => {
+      current = { generation: 2, link: { command: old.link.command } }
+    },
+  }
+}
+it.each(['reply', 'exit'] as const)(
+  'retains original retirement through replacement until captured %s proof',
+  async (proof) => {
+    const t = controlFixture(),
+      scope = 'b'.repeat(64)
+    let drained = false
+    const pending = t.link.retire(scope, false).then(() => {
+      drained = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    t.replace()
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    if (proof === 'reply') t.reply()
+    else t.exited(true)
+    await pending
+    expect(drained).toBe(true)
+    if (proof === 'exit') t.reply()
+  },
+)
+it('reserves one priority slot across ordinary controls and the actual policy fence lane', async () => {
+  const t = controlFixture(),
+    held: Promise<unknown>[] = []
+  for (let index = 0; index < 7; index++) held.push(t.link.send('retire', String(index).padStart(64, '0')))
+  await expect(t.link.send('seal', 'c'.repeat(64))).rejects.toThrow('observerOtlpCapacity')
+  let release!: () => void
+  const priority = t.controls.priority(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve
+      }),
+  )
+  await expect(t.controls.priority(async () => {})).rejects.toThrow('observerOtlpCapacity')
+  release()
+  await priority
+  t.reply()
+  await Promise.all(held)
+})
+it('resumes a counted retirement after ordinary control capacity drains, without waiting for process exit', async () => {
+  const t = controlFixture(),
+    held: Promise<unknown>[] = []
+  for (let index = 0; index < 7; index++) held.push(t.link.send('retire', String(index).padStart(64, '0')))
+  let retired = false
+  const pending = t.link.retire('d'.repeat(64), false).then(() => {
+    retired = true
+  })
+  await Promise.resolve()
+  expect(retired).toBe(false)
+  t.reply()
+  await Promise.all(held)
+  await pending
+  expect(retired).toBe(true)
+})
+
+it.each(['drain', 'missing', 'corrupt', 'unclosed', 'source', 'epoch'] as const)(
+  'requires the captured reset receipt and original obligations before new baseline (%s)',
+  async (mode) => {
+    const { createOtlpProgress, createOtlpRecordBudget } = await import(
+      '../src/supervisor/observer-otlp-progress.js'
+    )
+    const { createOtlpReset } = await import('../src/supervisor/observer-otlp-reset.js')
+    const hash = 'a'.repeat(64),
+      grant = {
+        channel: 'otlp',
+        destinationId: hash,
+        streamId: hash,
+        epoch: 1,
+        policyRevision: 1,
+        rulesDigest: hash,
+        grantCut: 1,
+        rulesEventSeq: 1,
+        continuityId: hash,
+      }
+    const oldRows = new Map<string, unknown>(),
+      nextRows = new Map<string, unknown>()
+    const index = (rows: Map<string, unknown>) => ({
+      get: async <T>(key: string) => rows.get(key) as T | undefined,
+      set: async (key: string, value: unknown) => {
+        if (value === null) rows.delete(key)
+        else {
+          if (!inspectJsonData(value, 1024 * 1024).ok) throw Error('invalid indexed JSON')
+          rows.set(key, structuredClone(value))
+        }
+      },
+      next: async <T>(prefix: string, after?: string) =>
+        [...rows.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .find(([key]) => key.startsWith(prefix) && (!after || key > after)) as [string, T] | undefined,
+      transaction: async <T>(work: () => Promise<T>) => work(),
+    })
+    const budget = createOtlpRecordBudget(),
+      progress = createOtlpProgress({
+        index: index(oldRows),
+        budget,
+        key: 's',
+        sourceBinding: hash,
+        projectionGeneration: 'old',
+      })
+    await progress.baseline(10, { throughSeq: 10, integrityDigest: hash })
+    const job = await progress.scan(
+      11,
+      { cut: {}, changeDigest: hash },
+      { throughSeq: 11, integrityDigest: hash },
+    )
+    progress.fence()
+    let release!: () => void
+    const original = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const root = {
+      supported: true,
+      throughSeq: 12,
+      integrityDigest: hash,
+      startDigest: hash,
+      sourceBinding: hash,
+      grantActorDigest: hash,
+      otlpGrants: 1,
+      grant,
+    }
+    const old = {
+      root,
+      grant,
+      progress,
+      scopes: new Map(),
+      epoch: 1,
+      generation: 'old',
+      control: {},
+      fenced: true,
+      resetOriginals: [original],
+    }
+    const sessions = new Map([['s', old]])
+    let epoch = 1,
+      generation = 'old'
+    const candidate = { grant, worker: { generation: 2, link: {} }, host: hash }
+    const reset = createOtlpReset({
+      ownerGeneration: 'owner',
+      sessions: sessions as never,
+      budget,
+      controls: { capture: () => ({ current: () => true }) } as never,
+      policy: () => ({ recoverOtlp: async () => {}, otlpCandidate: () => candidate }) as never,
+      usage: () => ({ otlpIndex: async () => ({ generation: 'next', index: index(nextRows) }) }) as never,
+      epoch: () => epoch,
+      generation: () => generation,
+      root: async () =>
+        ({ ...root, ...(mode === 'source' ? { sourceBinding: 'b'.repeat(64) } : {}) }) as never,
+    })
+    if (mode === 'missing') oldRows.delete('otlp/progress/s')
+    if (mode === 'corrupt') oldRows.set('otlp/progress/s', { version: 2 })
+    await reset.prepare()
+    if (mode !== 'unclosed') reset.closed()
+    epoch = 2
+    generation = 'next'
+    const pending = reset.recover('s')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(sessions.get('s')!.fenced).toBe(true)
+    expect(nextRows.size).toBe(0)
+    expect(budget.health().records).toBe(2)
+    if (mode === 'epoch') epoch = 3
+    if (mode === 'missing' || mode === 'corrupt') await expect(progress.drained(job!)).rejects.toThrow()
+    else await progress.drained(job!)
+    release()
+    if (mode === 'source' || mode === 'epoch') await expect(pending).rejects.toThrow()
+    else await pending
+    if (mode === 'drain') {
+      expect(sessions.get('s')!.fenced).toBe(false)
+      expect(sessions.get('s')!.grant).toEqual(grant)
+      expect(sessions.get('s')!.progress.snapshot()).toMatchObject({
+        A: 12,
+        D: 12,
+        scanThrough: 12,
+        projectionGeneration: 'next',
+      })
+      expect(budget.health().records).toBe(1)
+    } else {
+      expect(sessions.get('s')).toBe(old)
+      expect(nextRows.size).toBe(0)
+      expect(budget.health().records).toBe(2)
+    }
+  },
+)
+
+it('allows only explicit known-owner fresh activation after original settlement, while H advances over denied local facts', async () => {
+  const { prepareOtlpActivation, settleOtlpActivation } = await import(
+    '../src/supervisor/observer-otlp-activation.js'
+  )
+  const { createOtlpProgress, createOtlpRecordBudget } = await import(
+    '../src/supervisor/observer-otlp-progress.js'
+  )
+  const hash = 'a'.repeat(64),
+    rows = new Map<string, unknown>(),
+    budget = createOtlpRecordBudget()
+  const index = {
+    get: async <T>(key: string) => rows.get(key) as T | undefined,
+    set: async (key: string, value: unknown) => {
+      if (value === null) rows.delete(key)
+      else {
+        if (!inspectJsonData(value, 1024 * 1024).ok) throw Error('invalid indexed JSON')
+        rows.set(key, structuredClone(value))
+      }
+    },
+    next: async <T>(prefix: string, after?: string) =>
+      [...rows.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .find(([key]) => key.startsWith(prefix) && (!after || key > after)) as [string, T] | undefined,
+    transaction: async <T>(work: () => Promise<T>) => work(),
+  }
+  const progress = createOtlpProgress({
+    index,
+    budget,
+    key: 's',
+    sourceBinding: hash,
+    projectionGeneration: 'g',
+  })
+  await progress.baseline(10, { throughSeq: 10, integrityDigest: hash })
+  const id = await progress.scan(
+    11,
+    { cut: {}, changeDigest: hash },
+    { throughSeq: 11, integrityDigest: hash },
+  )
+  progress.fence()
+  let release!: () => void,
+    read = false
+  const original = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const grant = { epoch: 1, grantCut: 1, streamId: hash }
+  const prior = {
+    root: { startDigest: hash, otlpGrants: 1 },
+    grant,
+    progress,
+    scopes: new Map([['original', { retiring: original }]]),
+    fenced: true,
+  } as never
+  const preparing = prepareOtlpActivation(prior, async (input) => {
+    expect(input).toEqual({ sourceProof: { throughSeq: 11, integrityDigest: hash } })
+    read = true
+    return {
+      supported: true,
+      startDigest: hash,
+      throughSeq: 15,
+      integrityDigest: hash,
+      otlpGrants: 1,
+    } as never
+  })
+  await Promise.resolve()
+  expect(read).toBe(false)
+  expect(budget.health().records).toBe(2)
+  await progress.drained(id!)
+  release()
+  await preparing
+  Object.assign(prior, { nativeRetained: { settled: false, drained: new Promise<void>(() => {}) } })
+  await expect(
+    prepareOtlpActivation(prior, async () => {
+      throw Error('unexpected source read with retained native ownership')
+    }),
+  ).rejects.toThrow('observerOtlpNativeRetained')
+  delete (prior as { nativeRetained?: unknown }).nativeRetained
+  const fresh = { ...grant, epoch: 2, grantCut: 17 }
+  await settleOtlpActivation(
+    prior,
+    {
+      supported: true,
+      startDigest: hash,
+      throughSeq: 18,
+      integrityDigest: hash,
+      otlpGrants: 2,
+      grant: fresh,
+    } as never,
+    fresh as never,
+  )
+  expect(budget.health().records).toBe(0)
+  await expect(
+    prepareOtlpActivation(undefined, async () => ({ supported: true, otlpGrants: 1 }) as never),
+  ).rejects.toThrow('observerOtlpActivationUnproved')
+})
+
+it('classifies a new late source revision as accounting-only even when the detached batch contains the old original start', async () => {
+  const { otlpOwnerFixture } = await import('./fixtures/observer-otlp-owner.js')
+  const f = await otlpOwnerFixture(),
+    signal = new AbortController().signal
+  try {
+    f.setHead(10)
+    const event = (seq: number, type: string, data: unknown) => ({
+      seq,
+      type,
+      data,
+      lane: 'main',
+      origin: 'system',
+      trust: 'trusted',
+    })
+    const batch = {
+      sessionId: 's',
+      fromSeq: 7,
+      toSeq: 10,
+      privacy: { privateRoots: ['/synthetic-private'], memory: false, tainted: false },
+      events: [
+        event(7, 'turn/start', { turn: 1, trigger: 'prompt' }),
+        event(8, 'cost/ledger', {}),
+        event(9, 'turn/end', { reason: 'completed', lastAssistantSeq: null }),
+        event(10, 'cost/ledger', {}),
+      ],
+    }
+    f.runtime.stage(batch as never)
+    expect(await f.runtime.detached(batch as never, signal, f.proof())).toEqual({ acceptedThrough: 10 })
+    expect(f.delivered.find((value) => value.seq === 10)).toMatchObject({
+      completion: 'revision',
+      revision: { sourceSeq: 10, mode: 'replacement' },
+    })
+  } finally {
+    await f.close()
+  }
+})
+
+it('removes completed original-control waiters across more than 512 scopes without retaining Worker-exit history', async () => {
+  const t = controlFixture()
+  t.reply()
+  for (let index = 0; index < 514; index++) {
+    await t.link.retire(index.toString(16).padStart(64, '0'), false)
+    expect(t.controls.health()).toMatchObject({ outstanding: 0, exitWaiters: 0, slotWaiters: 0 })
+  }
+  const off = Array.from({ length: 512 }, () => t.link.watchExit(() => {}))
+  try {
+    expect(() => t.link.watchExit(() => {})).toThrow('observerOtlpCapacity')
+  } finally {
+    for (const remove of off) remove()
+  }
+  expect(t.controls.health().exitWaiters).toBe(0)
+})
+
+it('retains an unpublished original source stage until the captured original Worker really exits', async () => {
+  const { otlpOwnerFixture } = await import('./fixtures/observer-otlp-owner.js')
+  const f = await otlpOwnerFixture()
+  try {
+    const batch = {
+      sessionId: 's',
+      fromSeq: 7,
+      toSeq: 7,
+      privacy: { privateRoots: ['/synthetic-private'], memory: false },
+      events: [
+        {
+          seq: 7,
+          type: 'turn/start',
+          data: { turn: 1, trigger: 'prompt' },
+          origin: 'system',
+          trust: 'trusted',
+          lane: 'main',
+        },
+      ],
+    }
+    f.runtime.stage(batch as never)
+    expect(f.runtime.health().stages).toBe(1)
+    f.runtime.ownerChanged()
+    await Promise.resolve()
+    expect(f.runtime.health().stages).toBe(1)
+    f.originalExited(true)
+    await expect.poll(() => f.runtime.health().stages).toBe(0)
+    expect(f.runtime.health().records).toBe(1) // Original Session frontier remains owned and charged.
+  } finally {
+    await f.close()
+  }
+})

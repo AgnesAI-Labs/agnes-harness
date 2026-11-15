@@ -2,7 +2,10 @@ import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
+import { defaultLoopPlugin } from '@agnes/base'
 import { createTestHost } from '@agnes/host/testkit'
+import { observabilityPlugin } from '@agnes/observability'
+import { normalizePluginExport } from '@agnes/plugin-runtime/host'
 import { runWorkerExecutable } from '@agnes/worker-runtime'
 
 await runWorkerExecutable({
@@ -13,8 +16,45 @@ await runWorkerExecutable({
     host = (
       await createTestHost({
         dataDir: profile.dataDir,
+        ...(existsSync(join(root, 'enable-otel-fixture'))
+          ? { homeDir: dirname(profile.dataDir), profileInputs: { user: { name: profile.name } } }
+          : {}),
         workspaceRoot: root,
         disableSessionTitle: true,
+        ...(existsSync(join(root, 'enable-otel-fixture'))
+          ? {
+              packages: {
+                '@agnes/base': {
+                  plugins: [
+                    {
+                      declaration: {
+                        id: 'loop:agnes.default',
+                        export: 'defaultLoopPlugin',
+                        apiRange: '^5.0.0',
+                        default: true,
+                        inject: ['loops'],
+                        provide: [],
+                        runtime: 'in-process' as const,
+                      },
+                      entry: normalizePluginExport(defaultLoopPlugin),
+                    },
+                    {
+                      declaration: {
+                        id: 'observability:otel',
+                        export: 'observabilityPlugin',
+                        apiRange: '^5.0.0',
+                        default: true,
+                        inject: ['providers'],
+                        provide: [],
+                        runtime: 'in-process' as const,
+                      },
+                      entry: normalizePluginExport(observabilityPlugin),
+                    },
+                  ],
+                },
+              },
+            }
+          : {}),
         observer: {
           ...observer,
           privateRoot: join(root, 'witness'),

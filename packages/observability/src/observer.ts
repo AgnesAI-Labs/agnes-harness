@@ -15,7 +15,7 @@ export {
   validateIngestManifest,
 } from './ingest-contract.js'
 export { createIngestTransport } from './ingest-transport.js'
-export { observerTurnAdmission } from './observer-admission.js'
+export { createOriginalObserverTurnAdmission, observerTurnAdmission } from './observer-admission.js'
 export type {
   ActivateObserverInput,
   ObserverChannel,
@@ -28,9 +28,16 @@ export type {
 export {
   createObserverCoordinator,
   type ObserverCoordinatorOptions,
+  type ObserverExportAcceptance,
   type ObserverSourceBatch,
   type ObserverSourcePrivacy,
 } from './observer-coordinator.js'
+export type { ObserverExportProof } from './observer-export-page.js'
+export {
+  isOtlpScopeDescriptor,
+  type OtlpScopeDescriptor,
+  otlpAuthorizationBytes,
+} from './observer-otlp-descriptor.js'
 export { filterObserverEvent, requireObserverPrivacy } from './observer-privacy.js'
 export {
   createUsageStorageBudget,

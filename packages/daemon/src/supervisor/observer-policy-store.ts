@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { closeSync, fstatSync, fsyncSync, lstatSync, readSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { UsageStorageAccount } from '@agnes/observability/observer'
@@ -9,6 +9,7 @@ import {
   openCanonicalFileSync,
   renameWriteThroughSync,
 } from '@agnes/system-node'
+import { createObserverPolicyValidation } from '@agnes/system-node/observer-policy-current'
 import type {
   ObserverPolicyDocument,
   ObserverPolicyHead,
@@ -17,102 +18,16 @@ import type {
   ObserverPolicyStorage,
   ObserverPolicyStoreOptions,
 } from './observer-policy-contract.js'
-import { policyFailure, safeRevision } from './observer-policy-namespace.js'
+import { policyFailure } from './observer-policy-namespace.js'
 
 const POLICY_LIMIT = 64 * 1024
 const CONTROL_LIMIT = 16 * 1024
-const hex = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
-const keys = (v: unknown, names: string): v is Record<string, unknown> =>
-  !!v &&
-  typeof v === 'object' &&
-  !Array.isArray(v) &&
-  Object.keys(v).sort().join() === names.split(',').sort().join()
 const channels = ['otlp', 'usage', 'trajectory'] as const
 const encode = (v: unknown) => `${jcs(v)}\n`
-export const observerPolicyDigest = (v: unknown) => createHash('sha256').update(encode(v)).digest('hex')
-function policy(v: unknown): v is ObserverPolicyDocument {
-  if (
-    !keys(v, 'version,bindingId,policyNamespaceId,revision,minimumGrantRevisionByChannel,channels') ||
-    v.version !== 1 ||
-    !hex(v.bindingId) ||
-    !hex(v.policyNamespaceId) ||
-    !safeRevision(v.revision as number) ||
-    !keys(v.channels, channels.join()) ||
-    !keys(v.minimumGrantRevisionByChannel, channels.join())
-  )
-    return false
-  return channels.every((name) => {
-    const selected = (v.channels as ObserverPolicyDocument['channels'])[name]
-    const floor = (
-      v.minimumGrantRevisionByChannel as ObserverPolicyDocument['minimumGrantRevisionByChannel']
-    )[name]
-    return (
-      (keys(selected, 'enabled,routeGeneration') ||
-        keys(selected, 'enabled,routeGeneration,destinationId') ||
-        keys(selected, 'enabled,routeGeneration,configurationDigest') ||
-        keys(selected, 'enabled,routeGeneration,destinationId,configurationDigest')) &&
-      (selected.configurationDigest === undefined ||
-        ((name === 'otlp' || name === 'usage') && hex(selected.configurationDigest))) &&
-      typeof selected.enabled === 'boolean' &&
-      safeRevision(selected.routeGeneration) &&
-      selected.routeGeneration <= (v.revision as number) &&
-      (selected.destinationId === undefined ||
-        (typeof selected.destinationId === 'string' &&
-          selected.destinationId.length > 0 &&
-          selected.destinationId.length <= 256)) &&
-      safeRevision(floor) &&
-      floor <= (v.revision as number)
-    )
-  })
-}
-function head(v: unknown): v is ObserverPolicyHead {
-  if (
-    !keys(
-      v,
-      'version,bindingId,policyNamespaceId,operationId,phase,baseDigest,baseRevision,targetDigest,revision,kind,target',
-    ) ||
-    v.version !== 1 ||
-    !hex(v.bindingId) ||
-    !hex(v.policyNamespaceId) ||
-    !hex(v.operationId) ||
-    !(v.baseDigest === null || hex(v.baseDigest)) ||
-    !(v.baseRevision === null || safeRevision(v.baseRevision as number)) ||
-    !['setup', 'configure'].includes(v.kind as string)
-  )
-    return false
-  if (v.phase === 'intent')
-    return v.kind === 'setup' && v.target === null && v.targetDigest === null && v.revision === null
-  if (
-    !['target', 'settled'].includes(v.phase as string) ||
-    !policy(v.target) ||
-    !safeRevision(v.revision as number) ||
-    !hex(v.targetDigest)
-  )
-    return false
-  if (
-    v.target.bindingId !== v.bindingId ||
-    v.target.policyNamespaceId !== v.policyNamespaceId ||
-    v.target.revision !== v.revision ||
-    observerPolicyDigest(v.target) !== v.targetDigest
-  )
-    return false
-  const target = v.target as ObserverPolicyDocument
-  return (
-    v.kind !== 'setup' ||
-    channels.every(
-      (name) => !target.channels[name].enabled && target.minimumGrantRevisionByChannel[name] === v.revision,
-    )
-  )
-}
-function marker(v: unknown): v is ObserverPolicyMarker {
-  return (
-    keys(v, 'version,operationId,headDigest,phase') &&
-    v.version === 1 &&
-    hex(v.operationId) &&
-    hex(v.headDigest) &&
-    ['intent', 'settled'].includes(v.phase as string)
-  )
-}
+const { policy, head, marker, digest: observerPolicyDigest } = createObserverPolicyValidation(jcs)
+
+export { observerPolicyDigest }
+
 function validate<T>(v: unknown, check: (v: unknown) => v is T, limit: number): T {
   if ((v as { version?: unknown })?.version !== 1) throw policyFailure('observerFormatUnsupported')
   if (!check(v) || Buffer.byteLength(encode(v)) > limit) throw policyFailure('observerPolicyUnknown')

@@ -578,7 +578,13 @@ export {
   type UserSkillRevocation,
   uninstallSkillForUser,
 } from './runtime/refinement/skill-review.js'
-export type { ObserverAssemblyOptions, ObserverHostCommand, ObserverCanonicalExportPage } from './runtime/services/observer-assembly.js'
+export type {
+  ObserverAssemblyOptions,
+  ObserverCanonicalExportPage,
+  ObserverHostCommand,
+  ObserverLocalOtlpGuard,
+  ObserverLocalOtlpPreparation,
+} from './runtime/services/observer-assembly.js'
 export {
   createObserverAuthority,
   type ObserverAuthority,

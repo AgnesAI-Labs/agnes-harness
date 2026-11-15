@@ -5,6 +5,44 @@ import type { WorkerPool } from './worker-pool.js'
 /** Authenticated existing Worker link; leases never reconnect to a replacement Worker. */
 export function createObserverBackendClient(pool: WorkerPool, signal: AbortSignal) {
   const deliveries = new Map<string, Set<() => void>>()
+  const exits = new WeakMap<object, Map<number, Promise<boolean>>>()
+  const captureExit = (owner: NonNullable<ReturnType<WorkerPool['businessWorker']>>) => {
+    let generations = exits.get(owner.link)
+    if (!generations) {
+      generations = new Map()
+      exits.set(owner.link, generations)
+    }
+    let proof = generations.get(owner.generation)
+    if (!proof) {
+      proof =
+        typeof pool.waitForGenerationExit === 'function'
+          ? pool.waitForGenerationExit('@shared', owner.generation)
+          : new Promise<boolean>(() => {})
+      generations.set(owner.generation, proof)
+    }
+    return proof
+  }
+  const afterUnknown = async (proof: Promise<boolean>, error: unknown): Promise<never> => {
+    if ((await proof) !== true) await new Promise<void>(() => {})
+    throw error
+  }
+  const closeOriginal = async (
+    id: string | undefined,
+    leaseId: string,
+    owner: NonNullable<ReturnType<WorkerPool['businessWorker']>>,
+    proof: Promise<boolean>,
+  ) => {
+    try {
+      await owner.link.command('observer.backend', {
+        id,
+        operation: 'snapshot.close',
+        input: { leaseId },
+        runId: randomUUID(),
+      })
+    } catch (error) {
+      await afterUnknown(proof, error)
+    }
+  }
   const backend = async (
     id: string | undefined,
     operation: ObserverBackendOperation,
@@ -23,6 +61,10 @@ export function createObserverBackendClient(pool: WorkerPool, signal: AbortSigna
       (!cleanup && pool.businessWorker()?.generation !== current.generation)
     )
       throw Error('observerOwnerChanged')
+    const exit =
+      operation === 'snapshot.open' || operation === 'snapshot.close' || operation === 'otlp.root'
+        ? captureExit(current)
+        : undefined
     const runId = randomUUID()
     const cancel = () => {
       void link.command('observer.cancel', { runId }).catch(() => undefined)
@@ -39,7 +81,12 @@ export function createObserverBackendClient(pool: WorkerPool, signal: AbortSigna
     let result: unknown
     try {
       caller.throwIfAborted()
-      result = await link.command('observer.backend', { id, operation, input, runId })
+      try {
+        result = await link.command('observer.backend', { id, operation, input, runId })
+      } catch (error) {
+        if (exit) await afterUnknown(exit, error)
+        throw error
+      }
     } finally {
       caller.removeEventListener('abort', cancel)
       if (id) {
@@ -53,15 +100,7 @@ export function createObserverBackendClient(pool: WorkerPool, signal: AbortSigna
         operation === 'snapshot.open' && result && typeof result === 'object'
           ? (result as { leaseId?: string }).leaseId
           : undefined
-      if (leaseId)
-        await link
-          .command('observer.backend', {
-            id,
-            operation: 'snapshot.close',
-            input: { leaseId },
-            runId: randomUUID(),
-          })
-          .catch(() => undefined)
+      if (leaseId && exit) await closeOriginal(id, leaseId, current, exit)
       if (pool.businessWorker()?.generation !== current.generation) throw Error('observerOwnerChanged')
     }
     caller.throwIfAborted()
@@ -88,12 +127,13 @@ export function createObserverBackendClient(pool: WorkerPool, signal: AbortSigna
         integrityAt: (seq, abort) => read.integrityAt(id, seq, abort),
         close: async () => {},
       }
-    const leaseId = opened.leaseId
+    const leaseId = opened.leaseId,
+      exit = captureExit(owner)
     let closed: Promise<void> | undefined
     const close = () =>
-      (closed ??= backend(id, 'snapshot.close', { leaseId }, new AbortController().signal, owner)
-        .then(() => undefined)
-        .finally(() => caller.removeEventListener('abort', cancel)))
+      (closed ??= closeOriginal(id, leaseId, owner, exit).finally(() =>
+        caller.removeEventListener('abort', cancel),
+      ))
     const cancel = () => {
       void close().catch(() => undefined)
     }
