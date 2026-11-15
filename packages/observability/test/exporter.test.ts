@@ -1201,7 +1201,8 @@ it('seals scope capture without flushing and retains its slot through the origin
     finish()
     next.abort()
     await transport.dispose()
-    deploymentFetch.execute = previous
+    if (previous === undefined) delete deploymentFetch.execute
+    else deploymentFetch.execute = previous
     vi.useRealTimers()
   }
 })

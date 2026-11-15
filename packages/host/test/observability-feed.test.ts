@@ -1198,11 +1198,11 @@ it.each([
                   ordinal,
                   model: 'gpt-4.1',
                   tokens: {
-                    input: { state: 'unknown' },
+                    input: { state: 'unknown', value: null },
                     output: { state: 'reported', value: ordinal },
-                    cacheRead: { state: 'unknown' },
-                    cacheWrite: { state: 'unknown' },
-                    reasoning: { state: 'unknown' },
+                    cacheRead: { state: 'unknown', value: null },
+                    cacheWrite: { state: 'unknown', value: null },
+                    reasoning: { state: 'unknown', value: null },
                   },
                   cost: {
                     usdMicros: 0,
