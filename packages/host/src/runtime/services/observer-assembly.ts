@@ -9,12 +9,35 @@ import {
   observerDenied,
 } from './observer-authority.js'
 
+/** Local Host callable only; the wire/data backend contract remains four arguments. */
+export type ObserverLocalBackendCommand = (
+  ...args: [
+    ...Parameters<import('@agnes/observability/contract').ObserverBackendCommand>,
+    localScope?: ObservabilityObservationContext['scope'],
+  ]
+) => Promise<unknown>
+
+/** Locally constructed SAME-process proof. It is never a wire response or client JSON capability. */
+export type ObserverLocalOtlpGuard = Readonly<{ signal: AbortSignal; current(): unknown }>
+export type ObserverLocalOtlpPreparation = Readonly<{
+  configuration: Readonly<{
+    configurationDigest: string
+    destinationKey: string
+    contentDigest: string
+    revision: number
+  }>
+  guard: ObserverLocalOtlpGuard
+}>
+
 /** Trusted immutable evidence plus separately live owner authority; never accepted from client JSON. */
 export type ObserverCanonicalExportPage = Readonly<{
   cut: ObserverCanonicalCallCut
+  sourceSeq?: number
   projectionGeneration: string
   sourceProof: Readonly<{ throughSeq: number; integrityDigest: string }>
   destinationId: string
+  completion?: 'turn-end' | 'revision'
+  revision?: Readonly<{ sourceSeq: number; changeDigest: string; mode: 'replacement' }>
   /** Original trusted source evidence, never forwarded to the selected provider. */
   toolProof?: Readonly<{ callSeq: number; definitionFingerprint: string; version: 'sha256' }>
   page: Readonly<{ entries: readonly ObserverCanonicalCallContext[]; cursor?: string }>
@@ -48,6 +71,8 @@ export type ObserverAssemblyOptions = Omit<
     input: { sourceCut: number; cursor?: string; limit: number },
     signal: AbortSignal,
   ): Promise<ObserverCanonicalExportPage | undefined>
+  /** Trusted in-process completion; the promise belongs to the original selected provider. */
+  finishCanonicalExport?(scope: ObservabilityObservationContext['scope'], originalDrain?: Promise<void>): void
   /** Current server-owned grant and logical-turn eligibility; missing means no exporter delivery. */
   authorizeExport?(id: string, seqs: readonly number[], signal: AbortSignal): Promise<void>
 }
@@ -150,10 +175,7 @@ export function assembleObserverAuthority(
 }
 
 /** The public command facade never carries the private delivery member. */
-export function observerHostPorts(
-  command: ObserverHostCommand,
-  backend: import('@agnes/observability/contract').ObserverBackendCommand,
-) {
+export function observerHostPorts(command: ObserverHostCommand, backend: ObserverLocalBackendCommand) {
   const observerDelivery: ObserverHostDelivery = (...args) => {
     const delivery = command.delivery
     if (!delivery) throw Error('observerDeliveryUnavailable')

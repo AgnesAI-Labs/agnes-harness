@@ -70,7 +70,13 @@ export async function home(
   current: () => ObserverGrant | undefined,
   permitted: () => boolean,
   actualPolicy = false,
-  route: { origin?: string; generation?: string; secretRef?: string; readOnly?: boolean } = {},
+  route: {
+    origin?: string
+    generation?: string
+    secretRef?: string
+    readOnly?: boolean
+    otlp?: boolean
+  } = {},
 ) {
   const ownerHome = join(root, 'home'),
     dataDir = join(ownerHome, 'data'),
@@ -84,8 +90,19 @@ export async function home(
       hash: `sha256-${'0'.repeat(64)}`,
     } as unknown as ResolvedProfile
   await writeFile(file, JSON.stringify(profile))
+  if (route.otlp) await writeFile(join(root, 'enable-otel-fixture'), 'synthetic')
   let runtime: ReturnType<typeof createSupervisorObserver> | undefined, remote: RemoteSession | undefined
   let stderr = ''
+  const originals: Array<{
+    pid: number | undefined
+    settled: boolean
+    code: number | null | undefined
+    signal: NodeJS.Signals | null | undefined
+    exit: Promise<void>
+  }> = []
+  const cleanup: Record<string, 'pending' | 'complete' | 'failed'> = {}
+  const originalStatus = () =>
+    originals.map(({ pid, settled, code, signal }) => ({ pid, settled, code, signal }))
   const pool = new WorkerPool({
     config: {
       home: ownerHome,
@@ -106,6 +123,23 @@ export async function home(
         ...args[2],
         stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'ipc'],
       })
+      const original = {
+        pid: child.pid,
+        settled: false,
+        code: undefined as number | null | undefined,
+        signal: undefined as NodeJS.Signals | null | undefined,
+        exit: Promise.resolve(),
+      }
+      original.exit = new Promise<void>((resolve) => {
+        child.once('exit', (code, signal) => {
+          original.settled = true
+          original.code = code
+          original.signal = signal
+          if (route.otlp) console.info('OTLP original exit', { pid: original.pid, code, signal })
+          resolve()
+        })
+      })
+      originals.push(original)
       child.stderr?.on('data', (data) => {
         stderr += String(data)
       })
@@ -155,8 +189,8 @@ export async function home(
   runtime = createSupervisorObserver(state as never, pool, async () => remote!)
   runtime.policy.installConfigurationReadOnly(async () => route.readOnly === true)
   try {
-    const binding = await workspaceBinding('s', root),
-      channel = await pool.acquire('s', { cwd: root, binding, resume: true })
+    const binding = await workspaceBinding('s', root)
+    let channel = await pool.acquire('s', { cwd: root, binding, resume: true })
     await channel.hello
     remote = new RemoteSession('s', 'fixture', pool.businessWorker()!.generation, channel, root)
     const signal = new AbortController().signal
@@ -169,8 +203,24 @@ export async function home(
       runtime,
       ownerGeneration: state.lock.owner.generation,
       pool,
-      remote,
+      originalStatus,
+      cleanupStatus: () => ({ ...cleanup }),
+      get remote() {
+        return remote!
+      },
       command,
+      async restartWorker() {
+        runtime!.ownerChanged()
+        const original = pool.businessWorker()
+        if (!original) throw Error('missing original Worker')
+        const exit = pool.waitForGenerationExit('@shared', original.generation)
+        pool.retireWorker('synthetic-managed-reset')
+        if ((await exit) !== true) throw Error('missing original Worker exit')
+        await pool.waitForExitRecovery()
+        channel = await pool.acquire('s', { cwd: root, binding, resume: true })
+        await channel.hello
+        remote = new RemoteSession('s', 'fixture', pool.businessWorker()!.generation, channel, root)
+      },
       async turns(count: number, first = 1) {
         const actor = { id: 'owner', org: 'test', role: 'owner', deptPath: [], attrs: {} }
         const tx = Array.from({ length: count }, (_, index) => first + index).flatMap((turn) => [
@@ -209,10 +259,40 @@ export async function home(
         await channel.command('append', { tx })
       },
       async close() {
-        await runtime!.dispose()
-        await pool.closeAll(2000)
-        await pool.waitForExitRecovery()
-        await listener.close()
+        // Capture THIS original set before shutdown. No replacement/generation lookup is proof.
+        const exits = originals.map((original) => original.exit)
+        let first: unknown
+        const step = async (name: string, work: () => Promise<unknown>) => {
+          cleanup[name] = 'pending'
+          if (route.otlp) console.info('OTLP cleanup begin', { name, originals: originalStatus() })
+          try {
+            await work()
+            cleanup[name] = 'complete'
+          } catch (error) {
+            cleanup[name] = 'failed'
+            first ??= error
+          }
+          if (route.otlp)
+            console.info('OTLP cleanup settled', { name, result: cleanup[name], originals: originalStatus() })
+        }
+        try {
+          await step('runtime', () => runtime!.dispose())
+        } finally {
+          try {
+            await step('pool', () => pool.closeAll(2000))
+          } finally {
+            try {
+              await step('originalExits', () => Promise.all(exits))
+            } finally {
+              try {
+                await step('recovery', () => pool.waitForExitRecovery())
+              } finally {
+                await step('listener', () => listener.close())
+              }
+            }
+          }
+        }
+        if (first !== undefined) throw first
       },
     }
   } catch (error) {

@@ -242,7 +242,14 @@ it('retains an Observer facade lease until original-owner close drains across a 
   })
   const make = (name: string) => ({
     kernel: {},
-    observerBackend: async (_id: string | undefined, operation: string, input: unknown) => {
+    observerBackend: async (
+      _id: string | undefined,
+      operation: string,
+      input: unknown,
+      actualSignal: AbortSignal,
+      scope?: unknown,
+    ) => {
+      if (operation === 'otlp.prepare.local') return { scope, signal: actualSignal }
       if (operation === 'snapshot.open') {
         live++
         peak = Math.max(peak, live)
@@ -266,6 +273,18 @@ it('retains an Observer facade lease until original-owner close drains across a 
     () => owner as never,
   ).observerBackend!
   const signal = new AbortController().signal
+  const originalScope = Object.freeze({
+    signal,
+    destinationKey: 'a'.repeat(64),
+    beforeSend: () => true,
+    authorizeSend: async () => {},
+  })
+  const prepared = (await route('s', 'otlp.prepare.local', {}, signal, originalScope)) as {
+    scope?: unknown
+    signal?: unknown
+  }
+  expect(prepared.scope).toBe(originalScope)
+  expect(prepared.signal).toBe(originalScope.signal)
   const lease = (await route('s', 'snapshot.open', { toSeq: 1 }, signal)) as { leaseId: string }
   owner = make('opened')
   const close = route('s', 'snapshot.close', lease, signal)

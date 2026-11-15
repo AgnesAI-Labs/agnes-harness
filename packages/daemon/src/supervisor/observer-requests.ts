@@ -11,8 +11,14 @@ export function createObserverRequests(input: {
   continuity: ReturnType<typeof createObserverContinuity>
   notify(id: string): void
   fence(id: string): void
+  otlp?(
+    id: string,
+    operation: string,
+    input: Record<string, unknown>,
+    origin: ObserverWorkerOwner,
+  ): Promise<unknown>
 }) {
-  const { state, pool, signal, budget, continuity, notify, fence } = input
+  const { state, pool, signal, budget, continuity, notify, fence, otlp } = input
   return async (
     id: string,
     raw: unknown,
@@ -41,6 +47,14 @@ export function createObserverRequests(input: {
     if (operation === 'workspace') return (await state.workspaceCatalog.restoreBinding(id)).canonicalRoot
     const owner = state.sessionOwnership.resolve(id)
     if (!owner?.active) throw Error('observerAuthorityDenied')
+    if (
+      operation === 'otlp.page' ||
+      operation === 'otlp.authorize' ||
+      (operation === 'export-admission' && input?.jobs)
+    ) {
+      if (!otlp) throw Error('observerSourceUnsupported')
+      return otlp(id, operation, input, origin)
+    }
     if (operation === 'export-admission') {
       if (
         !state.o.observerExportAuthority ||

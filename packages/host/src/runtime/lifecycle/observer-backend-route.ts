@@ -1,18 +1,18 @@
-import type { ObserverBackendCommand } from '@agnes/observability/contract'
+import type { ObserverLocalBackendCommand } from '../services/observer-assembly.js'
 import type { Host } from './host.js'
 
 /** One live source lease per facade. Existing leases retain their exact inner Host through drain. */
-export function observerBackendRoute(owner: (id: string | undefined) => Host): ObserverBackendCommand {
+export function observerBackendRoute(owner: (id: string | undefined) => Host): ObserverLocalBackendCommand {
   let opening = false
   type Lease = {
     id: string
     leaseId: string
-    backend: ObserverBackendCommand
+    backend: ObserverLocalBackendCommand
     close(): Promise<unknown>
     closing?: Promise<unknown>
   }
   let bound: Lease | undefined
-  return async (id, operation, input, signal) => {
+  return async (id, operation, input, signal, localScope) => {
     signal.throwIfAborted()
     if (operation.startsWith('snapshot.') && operation !== 'snapshot.open') {
       const lease = bound
@@ -30,7 +30,14 @@ export function observerBackendRoute(owner: (id: string | undefined) => Host): O
     const host = owner(id)
     const backend = host.observerBackend?.bind(host)
     if (!backend) throw Error('observerSourceUnsupported')
-    if (operation !== 'snapshot.open') return backend(id, operation, input, signal)
+    if (operation !== 'snapshot.open')
+      return backend(
+        id,
+        operation,
+        input,
+        signal,
+        operation === 'otlp.prepare.local' ? localScope : undefined,
+      )
     if (opening || bound) throw Error('observerSnapshotBusy')
     opening = true
     try {

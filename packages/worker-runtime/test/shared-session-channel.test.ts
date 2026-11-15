@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionReplyFrame } from '../src/frames.js'
 import { SharedSessionChannel } from '../src/shared-session-channel.js'
+import { descriptor } from './fixtures/observer-otlp.js'
 
 describe('SharedSessionChannel', () => {
   it.each(['abort', 'close', 'closeAll'])('cancels a pending install prompt on %s', async (way) => {
@@ -270,4 +271,83 @@ it('rejects new authority requests immediately after worker transport closure', 
   await expect(
     channel.run('closed', () => channel.request('permission-revoke', {}, new AbortController().signal)),
   ).rejects.toThrow('worker channel closed')
+})
+
+it.each(['reply', 'remote-error', 'abort', 'close', 'closeAll', 'send-error'])(
+  'joins only the authenticated original readonly OTLP authorization on %s',
+  async (way) => {
+    const sent: Array<{ requestId: string; sessionKey: string; method: string; params: unknown }> = []
+    const channel = new SharedSessionChannel((frame) => {
+      sent.push(frame as (typeof sent)[number])
+      if (way === 'send-error') throw Error('transport lost')
+    })
+    const abort = new AbortController()
+    const execution = channel.run('root', () =>
+      channel.observerAuthorization({ descriptor, scopeId: '4'.repeat(64) }, abort.signal),
+    )
+    let drained = false
+    void execution.drained.then(() => {
+      drained = true
+    })
+    expect(sent[0]).toMatchObject({
+      method: 'observer',
+      params: { operation: 'otlp.authorize', input: { descriptor } },
+    })
+    const reply = {
+      kind: 'reply' as const,
+      sessionKey: 'root',
+      requestId: sent[0]!.requestId,
+      ...(way === 'remote-error'
+        ? { error: { code: 'E_AUTH', message: 'denied' } }
+        : { result: 'credential' }),
+    }
+    expect(() => channel.settle({ ...reply, sessionKey: 'foreign' })).toThrow('session mismatch')
+    if (way === 'abort') abort.abort(Error('cancelled'))
+    else if (way === 'close') channel.closeSession('root')
+    else if (way === 'closeAll') channel.closeAll()
+    else if (way === 'reply' || way === 'remote-error') channel.settle(reply)
+    if (way === 'reply') await expect(execution.result).resolves.toBe('credential')
+    else await expect(execution.result).rejects.toBeDefined()
+    await Promise.resolve()
+    expect(drained).toBe(way === 'reply' || way === 'remote-error')
+    if (way === 'abort' || way === 'send-error') {
+      expect(channel.hasPending('root')).toBe(true)
+      expect(channel.settle(reply)).toBe(true)
+      await execution.drained
+      expect(drained).toBe(true)
+    } else if (way === 'close' || way === 'closeAll') {
+      expect(channel.settle(reply)).toBe(false)
+      expect(drained).toBe(false)
+    }
+  },
+)
+
+it('refuses malformed authorization input and retains bounded unknown records without retry credit', async () => {
+  const sent: Array<{ requestId: string }> = []
+  const channel = new SharedSessionChannel((frame) => sent.push(frame as (typeof sent)[number]))
+  const input = { descriptor, scopeId: '4'.repeat(64) },
+    signal = new AbortController().signal
+  expect(() =>
+    channel.run('root', () =>
+      channel.observerAuthorization({ ...input, operation: 'other' } as never, signal),
+    ),
+  ).toThrow()
+  expect(() => channel.run('foreign', () => channel.observerAuthorization(input, signal))).toThrow()
+  const held: Array<{ result: Promise<unknown>; drained: Promise<void> }> = []
+  for (let count = 0; count < 512; count++) {
+    try {
+      held.push(channel.run('root', () => channel.observerAuthorization(input, signal)))
+    } catch {
+      break
+    }
+  }
+  expect(held.length).toBeGreaterThan(0)
+  expect(held.length).toBeLessThanOrEqual(512)
+  channel.closeSession('root')
+  await Promise.all(held.map((item) => item.result.catch(() => undefined)))
+  expect(() => channel.run('root', () => channel.observerAuthorization(input, signal))).toThrow('Retained')
+  for (const frame of sent)
+    expect(
+      channel.settle({ kind: 'reply', sessionKey: 'root', requestId: frame.requestId, result: null }),
+    ).toBe(false)
 })

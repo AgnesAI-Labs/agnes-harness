@@ -37,7 +37,7 @@ import {
 } from '@agnes/intelligent-ui-contract'
 import { deferredProducerKind, deferredQueueKind } from '@agnes/plugin-runtime/deferred-contract'
 import { type Actor, rpcError } from '@agnes/protocol'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   FEEDBACK_DESCRIPTOR,
   FEEDBACK_OWNER,
@@ -2240,4 +2240,139 @@ it('rolls back a failed public owner claim and permits the same id after row dis
   expect(host.packageFor(kind, pluginRowSource(rowId))).toBeUndefined()
   expect(root.providers.catalog().filter((entry) => entry.kind === kind.kind)).toHaveLength(0)
   await root.fiber.dispose()
+})
+
+it('preserves original observability cleanup promises through the real service facade after revocation', async () => {
+  const { observabilityKind } = await import('@agnes/observability/contract')
+  let release!: () => void,
+    endLifetime!: () => void,
+    active = true
+  const original = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const lifetimeDrained = new Promise<void>((resolve) => {
+    endLifetime = resolve
+  })
+  let captured: object | undefined, current: (() => boolean) | undefined
+  const raw = {
+    id: 'official-fixture',
+    version: '1',
+    mark: () => 'ok',
+    authority: { token: 'private' },
+    lifetimeDrained,
+    drainScope(this: unknown) {
+      expect(this).toBe(raw)
+      return original
+    },
+    async late() {
+      await original
+      return 'late'
+    },
+    dispose() {
+      endLifetime()
+    },
+  }
+  const mounted = await mount({
+    kind: observabilityKind as never,
+    descriptor: {
+      ports: [],
+      audience: 'host',
+      observabilityLifecycle: {
+        onFacade(actual: object, facade: object, live: () => boolean) {
+          expect(actual).toBe(raw)
+          captured = facade
+          current = live
+        },
+      },
+    },
+    entries: [{ id: 'official-fixture', packageId, open: () => raw }],
+  })
+  let bound: typeof raw | undefined
+  try {
+    bound = (await mounted.bindings.bind(
+      mounted.kind,
+      call({ processKey: '/fixture', live: () => ({ owner, active }) }),
+      {},
+    )) as unknown as typeof raw
+    expect(captured).toBe(bound)
+    expect(current?.()).toBe(true)
+    expect(bound).not.toHaveProperty('authority')
+    expect(bound.lifetimeDrained).toBe(lifetimeDrained)
+    const draining = bound.drainScope()
+    expect(draining).toBe(original)
+    const late = bound.late(),
+      rejected = expect(late).rejects.toThrow('service binding is closed')
+    active = false
+    expect(current?.()).toBe(false)
+    expect(() => bound!.drainScope()).toThrow('service binding is closed')
+    release()
+    await expect(draining).resolves.toBeUndefined()
+    await rejected
+    active = true
+    await bound.dispose()
+    expect(bound.lifetimeDrained).toBe(lifetimeDrained)
+    await lifetimeDrained
+  } finally {
+    active = true
+    release()
+    endLifetime()
+    await bound?.dispose()
+    await finish(mounted.root)
+  }
+})
+
+it('does not grant original observability promise fitting to an unrelated service kind', () => {
+  const root = new Context(),
+    bindings = new ServiceBindings(() => root.providers)
+  expect(() =>
+    bindings.install(root, sampleKind({ instanceScope: 'process' }), {
+      ports: [],
+      audience: 'host',
+      observabilityLifecycle: { onFacade() {} },
+    }),
+  ).toThrow('service descriptor')
+})
+
+it('starts original observability disposal before joining a scope drain that requires that disposal', async () => {
+  vi.useFakeTimers()
+  const { observabilityKind } = await import('@agnes/observability/contract')
+  let release!: () => void
+  const original = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const raw = {
+    id: 'official-fixture',
+    version: '1',
+    mark: () => 'ok',
+    drainScope: () => original,
+    dispose() {
+      release()
+    },
+  }
+  const mounted = await mount({
+    kind: observabilityKind as never,
+    descriptor: { ports: [], audience: 'host', observabilityLifecycle: { onFacade() {} } },
+    entries: [{ id: raw.id, packageId, open: () => raw }],
+  })
+  let closing: Promise<void> | undefined
+  try {
+    const bound = (await mounted.bindings.bind(
+      mounted.kind,
+      call({ processKey: '/fixture' }),
+      {},
+    )) as unknown as typeof raw
+    expect(bound.drainScope()).toBe(original)
+    closing = bound.dispose() as unknown as Promise<void>
+    const completed = Promise.race([
+      closing.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 10)),
+    ])
+    await vi.advanceTimersByTimeAsync(10)
+    expect(await completed).toBe(true)
+  } finally {
+    release()
+    await closing
+    await finish(mounted.root)
+    vi.useRealTimers()
+  }
 })

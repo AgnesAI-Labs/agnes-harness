@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createTestHost } from '@agnes/host/testkit'
 import type { ObserverGrant, ObserverProjectionRules } from '@agnes/protocol'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { createSupervisorObserver } from '../src/supervisor/observer.js'
 import { createObserverBackendClient } from '../src/supervisor/observer-backend-client.js'
 import { observerLifecycle } from '../src/supervisor/observer-lifecycle.js'
@@ -565,7 +565,7 @@ it('installs the default policy owner cold without acquiring a Worker or creatin
     await expect(stat(join(home, 'observability'))).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(
       ports.observability({ settings: { enabled: true, endpoint: 'https://otlp.example' } }, {}),
-    ).rejects.toThrow('observerPolicyUnavailable')
+    ).rejects.toThrow('observerPolicyUnknown')
     await expect(stat(join(home, 'observability.json'))).rejects.toMatchObject({ code: 'ENOENT' })
     if (snapshot.state === 'unknown' && snapshot.precondition)
       await expect(
@@ -611,3 +611,181 @@ it.each(['0', 'false', 'TRUE', 'yes', ' '])(
     }
   },
 )
+
+it('retains the original source lease admission after a lost close reply until the captured old process exits', async () => {
+  let exited!: (proven: boolean) => void, closeEntered!: () => void
+  const exit = new Promise<boolean>((resolve) => {
+      exited = resolve
+    }),
+    entered = new Promise<void>((resolve) => {
+      closeEntered = resolve
+    })
+  const link = {
+    command: async (_method: string, params: { operation: string }) => {
+      if (params.operation === 'snapshot.open') return { supported: true, leaseId: 'original' }
+      if (params.operation === 'snapshot.close') {
+        closeEntered()
+        throw Error('syntheticLostOriginalCloseReply')
+      }
+      return {}
+    },
+  }
+  let owner = { generation: 1, link }
+  const pool = {
+    acquireSharedWorker: async () => owner.link,
+    businessWorker: () => owner,
+    waitForGenerationExit: (_key: string, generation: number) => {
+      if (generation !== 1) throw Error('replacement-exit-is-not-proof')
+      return exit
+    },
+  }
+  const { createObserverSourceBudget } = await import('../src/supervisor/observer-source-budget.js')
+  const budget = createObserverSourceBudget({ owner: () => owner, acquireOwner: async () => owner })
+  const client = createObserverBackendClient(pool as never, new AbortController().signal)
+  const source = budget.source(client.read),
+    signal = new AbortController().signal
+  const lease = await source.snapshot!('s', 1, signal)
+  const closing = lease.close().catch((error) => error)
+  await entered
+  owner = {
+    generation: 2,
+    link: {
+      command: async () => {
+        throw Error('must-not-close-through-new-owner')
+      },
+    },
+  }
+  let admitted = false
+  const waiting = budget.authority('s', signal, async () => {
+    admitted = true
+  })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  try {
+    expect(admitted).toBe(false)
+    exited(true)
+    expect(await closing).toMatchObject({ message: 'syntheticLostOriginalCloseReply' })
+    await waiting
+    expect(admitted).toBe(true)
+  } finally {
+    exited(true)
+    await closing
+    await waiting
+  }
+})
+
+it('notifies the owning capture fence synchronously before any disposable projection open', async () => {
+  const { createUsageContext } = await import('../src/supervisor/observer-usage-context.js')
+  const { stat } = await import('node:fs/promises')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-projection-fence-')))
+  const generations: string[] = []
+  let refuse = true
+  const options = {
+    home: root,
+    profile: 'test',
+    privateRoot: join(root, 'outside'),
+    signal: new AbortController().signal,
+    read: {} as never,
+    backend: async () => {
+      throw Error('unexpected source access')
+    },
+    authority: async <T>(_id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>) =>
+      work(signal),
+    beforeProjectionOpen(generation: string) {
+      generations.push(generation)
+      if (refuse) throw Error('fenced before reset')
+    },
+  }
+  let context = createUsageContext(options)
+  try {
+    await context.controlReady()
+    expect(generations).toEqual([])
+    await expect(context.ready()).rejects.toThrow('fenced before reset')
+    await expect(stat(join(root, 'observability', 'usage', 'projection'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    await context.close()
+    refuse = false
+    context = createUsageContext(options)
+    await context.ready()
+    expect(generations).toHaveLength(2)
+    expect(generations[0]).not.toBe(generations[1])
+  } finally {
+    await context.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('keeps supervisor disposal pending until its original OTLP scope retirement settles before closing the index/link owner', async () => {
+  const { otlpOwnerFixture } = await import('./fixtures/observer-otlp-owner.js')
+  const otlpModule = await import('../src/supervisor/observer-otlp-runtime.js')
+  let release!: () => void, entered!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const original = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const owner = await otlpOwnerFixture(() => {
+    entered()
+    return held
+  })
+  const factory = vi.spyOn(otlpModule, 'createObserverOtlpRuntime').mockReturnValue(owner.runtime)
+  const state = {
+    ownerHome: owner.home,
+    lock: { owner: { generation: 'owner' } },
+    o: {
+      profile: { name: 'test' },
+      config: { dataDir: join(owner.home, 'data') },
+      profileDir: owner.home,
+      observerContinuityRoot: join(owner.home, 'outside'),
+    },
+  }
+  const supervisor = createSupervisorObserver(
+    state as never,
+    { businessWorker: () => undefined } as never,
+    async () => {
+      throw Error('no source during disposal')
+    },
+  )
+  let closing: Promise<void> | undefined
+  try {
+    owner.setHead(8)
+    const batch = {
+      sessionId: 's',
+      fromSeq: 7,
+      toSeq: 8,
+      privacy: { privateRoots: ['/synthetic-private'], memory: false, tainted: false },
+      events: [
+        {
+          seq: 7,
+          type: 'turn/start',
+          data: { turn: 1, trigger: 'prompt' },
+          lane: 'main',
+          origin: 'system',
+          trust: 'trusted',
+        },
+        { seq: 8, type: 'cost/ledger', data: {}, lane: 'main', origin: 'system', trust: 'trusted' },
+      ],
+    }
+    owner.runtime.stage(batch as never)
+    await owner.runtime.detached(batch as never, new AbortController().signal, owner.proof())
+    expect(owner.runtime.health().scopes).toBe(1)
+    let disposed = false
+    closing = supervisor.dispose().then(() => {
+      disposed = true
+    })
+    expect(await Promise.race([closing.then(() => 'closed'), original.then(() => 'original-held')])).toBe(
+      'original-held',
+    )
+    expect(disposed).toBe(false)
+    expect(owner.runtime.health().scopes).toBe(1)
+    release()
+    await closing
+    expect(owner.runtime.health().scopes).toBe(0)
+  } finally {
+    release()
+    await closing
+    factory.mockRestore()
+    await owner.close()
+  }
+})

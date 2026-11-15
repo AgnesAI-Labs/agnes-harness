@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto'
 import { dirname } from 'node:path'
-import { type ApprovalGrantsPort, type HookPort, Kernel, type SessionImpl } from '@agnes/core'
+import {
+  type ApprovalGrantsPort,
+  type HookPort,
+  hasChildControl,
+  Kernel,
+  type SessionImpl,
+} from '@agnes/core'
 import {
   type LeaseView,
   type MemorySession,
@@ -181,13 +187,6 @@ export async function createKernel(
   const extensionSessions = new ExtensionSessions<HookPort>()
   const { compaction, loop, systemPromptProvider } = await selectCoreProviders(ctx, pluginTree, view)
   const memory = sessionMemory(ctx, pluginTree, input.refinement)
-  const toolProviderCatalog = (kind: 'tool-runtime' | 'tool-policy') =>
-    Object.freeze(
-      pluginTree.root.providers
-        .catalog()
-        .filter((entry) => entry.kind === kind)
-        .map(({ id, version, sourcePackage }) => Object.freeze({ id, version, sourcePackage })),
-    )
   const observerAdmission: { current?: (session: SessionImpl, signal: AbortSignal) => Promise<void> } = {}
   const kernel = Kernel.create({
     sessionAdmission: (session, signal) => observerAdmission.current?.(session, signal) ?? Promise.resolve(),
@@ -218,13 +217,13 @@ export async function createKernel(
       register: (source, provider) =>
         pluginTree.root.providers.registerHost(toolRuntimeKind, source, provider),
       resolve: (id) => pluginTree.root.providers.resolve(toolRuntimeKind, id),
-      catalog: () => toolProviderCatalog('tool-runtime'),
+      catalog: () => toolProviderCatalog(pluginTree, 'tool-runtime'),
     },
     toolPolicies: {
       register: (source, provider) =>
         pluginTree.root.providers.registerHost(toolPolicyKind, source, provider),
       resolve: (id) => pluginTree.root.providers.resolve(toolPolicyKind, id),
-      catalog: () => toolProviderCatalog('tool-policy'),
+      catalog: () => toolProviderCatalog(pluginTree, 'tool-policy'),
     },
     loopEvents: {
       on: (event, handler) => pluginTree.root.loopEvents.on(event, handler),
@@ -335,5 +334,48 @@ export async function createKernel(
   ctx.live.kernel.set(kernel)
   rollback.push('kernel', () => kernel.close())
   input.refinement.bindKernel(kernel)
-  return { kernel, extensionSessions, compositionLease, systemPromptProvider, memory, observerAdmission }
+  return {
+    kernel,
+    extensionSessions,
+    compositionLease,
+    systemPromptProvider,
+    memory,
+    observerAdmission,
+    observerRoot: createObserverRoot(kernel, adapters.storage, ctx.abort.signal),
+  }
+}
+
+/** Bound only to the SAME actual Kernel.create and selected storage above. */
+function createObserverRoot(
+  kernel: Kernel,
+  storage: ProcessServices['adapters']['storage'],
+  owner: AbortSignal,
+) {
+  return async (id: string, signal: AbortSignal) => {
+    const session = kernel.get(id)
+    const current = () => {
+      signal.throwIfAborted()
+      owner.throwIfAborted()
+      return (
+        !!session &&
+        !session.closingOrClosed &&
+        kernel.get(id) === session &&
+        session.d.log.storage === storage &&
+        !session.d.log.parent
+      )
+    }
+    if (!current() || !hasChildControl(storage)) throw Error('observerSourceUnsupported')
+    if (await storage.lookupByKey(id)) throw Error('observerSourceUnsupported')
+    if (!current()) throw Error('observerSourceUnsupported')
+    return session!
+  }
+}
+
+function toolProviderCatalog(pluginTree: HostPluginTreeBase, kind: 'tool-runtime' | 'tool-policy') {
+  return Object.freeze(
+    pluginTree.root.providers
+      .catalog()
+      .filter((entry) => entry.kind === kind)
+      .map(({ id, version, sourcePackage }) => Object.freeze({ id, version, sourcePackage })),
+  )
 }

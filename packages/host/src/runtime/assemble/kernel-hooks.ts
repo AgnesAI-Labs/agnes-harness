@@ -1,10 +1,14 @@
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Kernel } from '@agnes/core'
 import { assertCompositionCompatible } from '@agnes/host-common/profile/composition'
+import { jcs } from '@agnes/protocol'
+import { createObserverPolicyCurrent } from '@agnes/system-node/observer-policy-current'
 import { capabilityEnabled } from '../profile/session-capabilities.js'
 import { startObservabilityFeed } from '../services/observability-feed.js'
 import { assembleObserverAuthority } from '../services/observer-assembly.js'
 import { createObserverBackend } from '../services/observer-backend.js'
+import { createHostObserverPolicyCurrent } from '../services/observer-policy-current.js'
+import { createObserverSourceCurrent } from '../services/observer-source-current.js'
 import { createSessionTasks } from '../sessions/session-tasks.js'
 import type { createCapabilities } from './capabilities.js'
 import type { AssemblyContext } from './context.js'
@@ -32,16 +36,34 @@ export async function startKernelHooks(
   const { compositionForPreset, sessionCapabilities } = capabilities
   const dataDir = ctx.dataDir
   const home = deps.homeDir ?? dirname(dirname(deps.profileDir))
+  const sourceCurrent = createObserverSourceCurrent(kernel, ctx.abort.signal)
+  const policyCurrent =
+    deps.observer && ctx.profile.persistence === undefined
+      ? createHostObserverPolicyCurrent(
+          createObserverPolicyCurrent({
+            home,
+            profile: ctx.profile.name,
+            persistence: join(dataDir, 'sessions.db'),
+            privateRoot: deps.observer.privateRoot,
+            canonical: jcs,
+          }),
+        )
+      : undefined
   const observabilityHost = runtimeTarget.extensionServices.current
   const observabilityFeed = observabilityHost
     ? await startObservabilityFeed({
         providers: runtimeTarget.pluginTree.root.providers,
+        sourceCurrent,
+        ...(policyCurrent ? { policyCurrent } : {}),
         host: observabilityHost,
         home,
         kernel,
         profileHash: ctx.profile.hash,
         ...(deps.observer?.notify ? { notify: deps.observer.notify } : {}),
         ...(deps.observer?.canonicalExport ? { canonicalExport: deps.observer.canonicalExport } : {}),
+        ...(deps.observer?.finishCanonicalExport
+          ? { finishCanonicalExport: deps.observer.finishCanonicalExport }
+          : {}),
         dataDir,
         profileDir: deps.profileDir,
         ...(ctx.profile.adapters.secrets.path ? { secretsDir: ctx.profile.adapters.secrets.path } : {}),
@@ -54,6 +76,11 @@ export async function startKernelHooks(
   const backend = createObserverBackend({
     signal: ctx.abort.signal,
     raw: input.rawObserver,
+    root: input.kernelStage.observerRoot,
+    sourceCurrent,
+    ...(observabilityFeed
+      ? { prepareOtlp: observabilityFeed.prepare, prepareLocalOtlp: observabilityFeed.prepareLocal }
+      : {}),
     kernel,
     home,
     dataDir,

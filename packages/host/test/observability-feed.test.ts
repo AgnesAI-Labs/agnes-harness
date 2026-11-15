@@ -847,3 +847,479 @@ it.each([
     await rm(home, { recursive: true, force: true })
   }
 })
+
+it.each([true, false])(
+  'seals only after original delivery and forwards exact provider drain proof (available=%s)',
+  async (available) => {
+    const home = await mkdtemp(join(tmpdir(), 'agh-feed-drain-'))
+    let deliver!: () => void, entered!: () => void, release!: () => void
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const active = new Promise<void>((resolve) => {
+      deliver = resolve
+    })
+    const originalDrain = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const scope = {
+      signal: new AbortController().signal,
+      destinationKey: 'a'.repeat(64),
+      beforeSend: () => true,
+      authorizeSend: async () => {},
+    }
+    const finishes: (Promise<void> | undefined)[] = []
+    let finished!: () => void
+    const completion = new Promise<void>((resolve) => {
+      finished = resolve
+    })
+    const provider: ObservabilityProvider = {
+      id: 'custom',
+      version: '1',
+      bindSession: () => () => {},
+      observe() {
+        entered()
+        return active as never
+      },
+      child() {},
+      lifecycle() {},
+      queueDepth() {},
+      correlation: () => undefined,
+      flush: async () => {},
+      dispose: async () => {},
+      ...(available
+        ? {
+            drainScope(this: ObservabilityProvider, value: unknown) {
+              expect(this).toBe(provider)
+              expect(value).toBe(scope)
+              return originalDrain
+            },
+          }
+        : {}),
+    }
+    const feed = await startObservabilityFeed({
+      home,
+      dataDir: home,
+      profileDir: home,
+      profileHash: 'pin',
+      kernel: { get: () => undefined, hooks: { on: () => () => {} } } as never,
+      providers: { catalog: () => [catalogEntry('custom', true)], select: () => {} } as never,
+      host: { bindHost: async () => provider } as never,
+      canonicalExport: async () => ({
+        cut: {
+          streamId: 's',
+          turnId: 'b'.repeat(64),
+          turnStartSeq: 1,
+          sourceCut: 1,
+          rulesDigest: 'c'.repeat(64),
+        },
+        projectionGeneration: 'g',
+        sourceProof: { throughSeq: 2, integrityDigest: 'd'.repeat(64) },
+        destinationId: 'operator',
+        page: { entries: [] },
+        context: { scope },
+      }),
+      finishCanonicalExport: (actual, drained) => {
+        expect(actual).toBe(scope)
+        finishes.push(drained)
+        finished()
+      },
+    })
+    const abort = new AbortController()
+    try {
+      const pending = feed.deliver(
+        's',
+        [envelope('user/message', {})],
+        { privateRoots: ['/private'], memory: false },
+        abort.signal,
+      )
+      await started
+      abort.abort(Error('stop'))
+      await expect(pending).rejects.toThrow('stop')
+      expect(finishes).toEqual([])
+      deliver()
+      await completion
+      expect(finishes).toEqual([available ? originalDrain : undefined])
+    } finally {
+      deliver()
+      release()
+      feed.stop()
+      await rm(home, { recursive: true, force: true })
+    }
+  },
+)
+
+it.each(['completion', 'invalidation'])(
+  'keeps one live scope across partial cuts and seals on authenticated %s',
+  async (mode) => {
+    const home = await mkdtemp(join(tmpdir(), 'agh-feed-live-scope-'))
+    const scopeAbort = new AbortController()
+    const scope = {
+      signal: scopeAbort.signal,
+      destinationKey: 'a'.repeat(64),
+      beforeSend: () => true,
+      authorizeSend: async () => {},
+    }
+    const observed: unknown[] = [],
+      finished: unknown[] = []
+    const original = new Promise<void>(() => {})
+    const provider: ObservabilityProvider = {
+      id: 'custom',
+      version: '1',
+      bindSession: () => () => {},
+      observe: (_id, _event, context) => {
+        observed.push(context?.scope)
+      },
+      child() {},
+      lifecycle() {},
+      queueDepth() {},
+      correlation: () => undefined,
+      flush: async () => {},
+      dispose: async () => {},
+      drainScope: () => original,
+    }
+    const feed = await startObservabilityFeed({
+      home,
+      dataDir: home,
+      profileDir: home,
+      profileHash: 'pin',
+      kernel: { get: () => undefined, hooks: { on: () => () => {} } } as never,
+      providers: { catalog: () => [catalogEntry('custom', true)], select: () => {} } as never,
+      host: { bindHost: async () => provider } as never,
+      canonicalExport: async (_id, { sourceCut }) => ({
+        cut: {
+          streamId: 's',
+          turnId: 'b'.repeat(64),
+          turnStartSeq: 1,
+          sourceCut,
+          rulesDigest: 'c'.repeat(64),
+        },
+        projectionGeneration: 'g',
+        sourceProof: { throughSeq: 3, integrityDigest: 'd'.repeat(64) },
+        destinationId: 'operator',
+        page: { entries: [] },
+        context: { scope },
+        ...(sourceCut === 3 ? { completion: 'turn-end' as const } : {}),
+      }),
+      finishCanonicalExport: (_scope, proof) => {
+        finished.push(proof)
+      },
+    })
+    try {
+      const privacy = { privateRoots: ['/private'], memory: false }
+      await feed.deliver(
+        's',
+        [{ ...envelope('turn/start', { turn: 1, trigger: 'user' }), seq: 1 }],
+        privacy,
+        new AbortController().signal,
+      )
+      await feed.deliver(
+        's',
+        [{ ...envelope('assistant/message', { text: 'safe' }), seq: 2 }],
+        privacy,
+        new AbortController().signal,
+      )
+      expect(observed).toEqual([scope, scope])
+      expect(finished).toEqual([])
+      if (mode === 'invalidation') {
+        scopeAbort.abort()
+        await Promise.resolve()
+        expect(finished).toEqual([original])
+        return
+      }
+      await feed.deliver(
+        's',
+        [{ ...envelope('turn/end', { turn: 1 }), seq: 3 }],
+        privacy,
+        new AbortController().signal,
+      )
+      expect(observed).toEqual([scope, scope, scope])
+      expect(finished).toEqual([original])
+    } finally {
+      feed.stop()
+      await rm(home, { recursive: true, force: true })
+    }
+  },
+)
+
+it.each([
+  'complete',
+  'clone',
+  'unbound',
+  'repeated',
+  'refused',
+  'failed-callback',
+  'auth-denied',
+  'auth-held',
+  'native-denied',
+  'registration-removed',
+] as const)(
+  'streams every authenticated indexed page and holds logical finish behind the original eighteenth callback (%s)',
+  async (mode) => {
+    const { writeFile } = await import('node:fs/promises')
+    const { acquireObservability, observabilityConfig } = await import('@agnes/observability')
+    const { jcs, sha256Hex } = await import('@agnes/protocol')
+    const home = await mkdtemp(join(tmpdir(), 'agh-feed-long-page-'))
+    await writeFile(
+      join(home, 'observability.json'),
+      JSON.stringify({ enabled: true, endpoint: 'http://collector.invalid' }),
+      { mode: 0o600 },
+    )
+    const config = observabilityConfig({}, { ...process.env, AGH_HOME: home }),
+      destination = observabilityDestinationKey(config)
+    const controller = new AbortController(),
+      native = new AbortController(),
+      hash = 'a'.repeat(64)
+    const descriptor = {
+      sessionId: 's',
+      logicalTurnId: sha256Hex(jcs([hash, 2])),
+      grantActorDigest: hash,
+      policyNamespaceId: hash,
+      destinationKey: destination,
+      configurationDigest: sha256Hex(jcs(config)),
+      contentDigest: sha256Hex(jcs({ redaction: config.redaction ?? 'metadata' })),
+      sourceBinding: hash,
+      privacyDigest: hash,
+      routeGeneration: 1,
+      projectionGeneration: 'g',
+      captureEpoch: 1,
+      grant: {
+        channel: 'otlp' as const,
+        destinationId: destination,
+        streamId: hash,
+        epoch: 1,
+        policyRevision: 1,
+        rulesDigest: hash,
+        grantCut: 1,
+        rulesEventSeq: 1,
+        continuityId: hash,
+      },
+    }
+    let guard: { current(): unknown } | undefined,
+      last!: () => void,
+      releaseLast!: () => void,
+      releaseDrain!: () => void,
+      authEntered!: () => void,
+      releaseAuth!: () => void
+    const entered = new Promise<void>((resolve) => {
+        last = resolve
+      }),
+      held = new Promise<void>((resolve) => {
+        releaseLast = resolve
+      })
+    const authorizing = new Promise<void>((resolve) => {
+        authEntered = resolve
+      }),
+      heldAuth = new Promise<void>((resolve) => {
+        releaseAuth = resolve
+      })
+    const originalDrain = new Promise<void>((resolve) => {
+      releaseDrain = resolve
+    })
+    const scope = Object.freeze({
+      signal: controller.signal,
+      destinationKey: destination,
+      beforeSend: () => guard?.current() === true,
+      authorizeSend: async () => {
+        if (mode === 'auth-denied') throw Error('actual owner denied SPI')
+        if (mode === 'auth-held') {
+          authEntered()
+          await heldAuth
+        }
+      },
+    })
+    const exportScope = mode === 'clone' ? Object.freeze({ ...scope }) : scope
+    const observed: number[] = [],
+      finished: unknown[] = [],
+      selectedSPI: string[] = []
+    let nativeCurrent = true
+    const provider = acquireObservability(home)
+    const bindSession = provider.bindSession.bind(provider)
+    provider.bindSession = (...args) => {
+      const release = bindSession(...args)
+      // This selected callback runs after the feed's earlier context check and before delivery.
+      if (mode === 'native-denied') nativeCurrent = false
+      if (mode === 'registration-removed') native.abort()
+      return release
+    }
+    provider.observe = () => {
+      selectedSPI.push('observe')
+    }
+    provider.observeCanonical = async (_id, batch) => {
+      selectedSPI.push('canonical')
+      observed.push(batch.calls[0]!.attributes['gen_ai.usage.output_tokens'] as number)
+      if (observed.length === 18 && ['complete', 'failed-callback'].includes(mode)) {
+        last()
+        await held
+        if (mode === 'failed-callback') throw Error('original SPI callback failed')
+      }
+    }
+    provider.drainScope = (actual) => {
+      expect(actual).toBe(exportScope)
+      return originalDrain
+    }
+    const feed = await startObservabilityFeed({
+      home,
+      dataDir: home,
+      profileDir: home,
+      profileHash: 'pin',
+      kernel: { get: () => undefined, hooks: { on: () => () => {} } } as never,
+      providers: { catalog: () => [catalogEntry('agnes.otel', true)], select: () => {} } as never,
+      host: { bindHost: async () => provider } as never,
+      // Component native-source/physical ports only; actual installation is separately exercised
+      // by the owning daemon/Worker/Host e2e, not established by these synthetic current callbacks.
+      sourceCurrent: {
+        bind: () => ({ signal: native.signal, current: () => nativeCurrent, release() {} }),
+      } as never,
+      policyCurrent: { bind: () => ({ signal: native.signal, current: () => true }) } as never,
+      canonicalExport: async (_id, { cursor }) => {
+        const ordinal = cursor ? Number(cursor) : 0
+        if (mode === 'refused' && ordinal === 1) return
+        return {
+          sourceSeq: 40,
+          cut: {
+            streamId: hash,
+            turnId: descriptor.logicalTurnId,
+            turnStartSeq: 2,
+            sourceCut: 40,
+            rulesDigest: hash,
+          },
+          projectionGeneration: 'g',
+          sourceProof: { throughSeq: 40, integrityDigest: hash },
+          destinationId: destination,
+          completion: 'turn-end',
+          context: { scope: exportScope },
+          page: {
+            entries: [
+              {
+                call: {
+                  effectId: `effect-${ordinal}`,
+                  seq: ordinal + 3,
+                  ordinal,
+                  model: 'gpt-4.1',
+                  tokens: {
+                    input: { state: 'unknown', value: null },
+                    output: { state: 'reported', value: ordinal },
+                    cacheRead: { state: 'unknown', value: null },
+                    cacheWrite: { state: 'unknown', value: null },
+                    reasoning: { state: 'unknown', value: null },
+                  },
+                  cost: {
+                    usdMicros: 0,
+                    credits: 0,
+                    unit: 'credits',
+                    source: 'unknown',
+                    creditSource: 'unknown',
+                    complete: false,
+                    creditsComplete: false,
+                  },
+                  timing: {
+                    firstPublicTextMs: null,
+                    callOrdinal: null,
+                    measurement: 'provider_entry_to_first_public_text',
+                    observation: 'unknown',
+                  },
+                },
+                requestSeq: null,
+                stepStartSeq: null,
+                startedAt: null,
+                endedAt: null,
+              },
+            ],
+            ...(ordinal < 17 ? { cursor: mode === 'repeated' ? '1' : String(ordinal + 1) } : {}),
+          },
+        }
+      },
+      finishCanonicalExport: (_scope, proof) => {
+        finished.push(proof)
+      },
+    })
+    const { createObserverBackend } = await import('../src/runtime/services/observer-backend.js')
+    const { sessionHostRoutes } = await import('../src/runtime/lifecycle/session-host-routes.js')
+    const backend = createObserverBackend({
+      kernel: { get: () => undefined } as never,
+      home,
+      dataDir: home,
+      profileDir: home,
+      signal: new AbortController().signal,
+      prepareLocalOtlp: feed.prepareLocal,
+      deliver: async () => {},
+    })
+    const actualHost = { observerBackend: backend.command }
+    const routed = sessionHostRoutes(
+      () => actualHost as never,
+      () => actualHost as never,
+      () => actualHost as never,
+    ).observerBackend!
+    let delivering: Promise<void> | undefined
+    try {
+      guard =
+        mode === 'unbound'
+          ? { current: () => true }
+          : (
+              (await routed('s', 'otlp.prepare.local', descriptor, controller.signal, scope)) as {
+                guard: { current(): unknown }
+              }
+            ).guard
+      delivering = feed.deliver(
+        's',
+        [{ ...envelope('turn/end', { reason: 'completed', lastAssistantSeq: null }), seq: 40 }],
+        { privateRoots: ['/synthetic-private'], memory: false },
+        new AbortController().signal,
+      )
+      if (mode === 'native-denied' || mode === 'registration-removed') {
+        await expect(delivering).rejects.toThrow()
+        expect(selectedSPI).toEqual([])
+        expect(observed).toEqual([])
+        expect(finished).toEqual([])
+        return
+      }
+      if (mode === 'auth-denied') {
+        await expect(delivering).rejects.toThrow('actual owner denied SPI')
+        expect(observed).toEqual([])
+        expect(finished).toEqual([])
+        return
+      }
+      if (mode === 'auth-held') {
+        expect(
+          await Promise.race([authorizing.then(() => 'auth-held'), delivering.then(() => 'finished')]),
+        ).toBe('auth-held')
+        expect(observed).toEqual([])
+        controller.abort()
+        expect(finished).toEqual([])
+        releaseAuth()
+        await expect(delivering).rejects.toThrow()
+        expect(observed).toEqual([])
+        expect(finished).toEqual([originalDrain])
+        return
+      }
+      if (['clone', 'unbound', 'repeated', 'refused'].includes(mode)) {
+        await expect(delivering).rejects.toThrow(/observerCanonicalPage/)
+        expect(observed.length).toBeLessThan(18)
+        expect(finished).toEqual([])
+        return
+      }
+      expect(await Promise.race([entered.then(() => 'last-held'), delivering.then(() => 'finished')])).toBe(
+        'last-held',
+      )
+      expect(observed).toEqual(Array.from({ length: 18 }, (_, index) => index))
+      expect(finished).toEqual([])
+      releaseLast()
+      if (mode === 'failed-callback') {
+        await expect(delivering).rejects.toThrow('original SPI callback failed')
+        expect(finished).toEqual([])
+      } else {
+        await delivering
+        expect(finished).toEqual([originalDrain])
+      }
+    } finally {
+      releaseLast()
+      releaseDrain()
+      await delivering?.catch(() => {})
+      feed.stop()
+      await provider.dispose()
+      await provider.lifetimeDrained
+      await rm(home, { recursive: true, force: true })
+    }
+  },
+)

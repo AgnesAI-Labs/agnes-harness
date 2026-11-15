@@ -43,6 +43,10 @@ export interface ServiceDescriptor {
   readonly projectionNames?: readonly string[]
   readonly audience?: ServiceAudience
   readonly delivery?: ServiceDelivery
+  /** Host-installed observability lifecycle fitting; no object or call capability is exposed. */
+  readonly observabilityLifecycle?: {
+    onFacade(raw: object, facade: object, current: () => boolean): void
+  }
   /** Business dependencies the generic ports do not carry. The host attaches them on every bind. */
   readonly capabilities?: (call: ServiceCall, binding: ServiceBinding) => object
   /** Replaces the caller input factory for this kind, including bindOwn and bindHost. */
@@ -336,6 +340,7 @@ export class ServiceBindings {
       (promise) => {
         disposeOnce = promise
       },
+      descriptor.observabilityLifecycle,
     )
   }
 
@@ -466,6 +471,21 @@ function freezeDescriptor(
       kind: kind.kind,
       operation: 'install',
     })
+  const observabilityLifecycle = descriptor.observabilityLifecycle
+  if (
+    observabilityLifecycle &&
+    (kind.kind !== 'observability' ||
+      kind.scope !== 'process' ||
+      kind.instanceScope !== 'process' ||
+      audience !== 'host' ||
+      descriptor.ports.length !== 0 ||
+      typeof observabilityLifecycle.onFacade !== 'function' ||
+      Object.keys(observabilityLifecycle).join() !== 'onFacade')
+  )
+    throw new ProviderError('E_PROVIDER_INVALID', 'service descriptor lifecycle is invalid', {
+      kind: kind.kind,
+      operation: 'install',
+    })
   const granted = new Set(descriptor.ports)
   const eventNames = Object.freeze([...(descriptor.eventNames ?? [])])
   const projectionNames = Object.freeze([...(descriptor.projectionNames ?? [])])
@@ -500,6 +520,9 @@ function freezeDescriptor(
     projectionNames,
     ...(capabilities === undefined ? {} : { capabilities }),
     ...(input === undefined ? {} : { input }),
+    ...(observabilityLifecycle
+      ? { observabilityLifecycle: Object.freeze({ onFacade: observabilityLifecycle.onFacade }) }
+      : {}),
   })
 }
 
@@ -705,6 +728,7 @@ function facade<S extends ServiceInstance>(
   enter: (operation: string) => void,
   current: () => Promise<void> | undefined,
   setDispose: (promise: Promise<void>) => void,
+  observabilityLifecycle?: ServiceDescriptor['observabilityLifecycle'],
 ): S {
   const target: Record<string, unknown> = {}
   // Identity fields only. Objects stay on the raw instance so the facade cannot carry authority.
@@ -717,22 +741,63 @@ function facade<S extends ServiceInstance>(
   for (const key of methodNames(raw)) {
     const fn = (raw as Record<string, unknown>)[key]
     if (typeof fn !== 'function') continue
+    if (observabilityLifecycle && key === 'drainScope') {
+      target[key] = (...args: unknown[]) => {
+        enter(key)
+        const original = Reflect.apply(fn, raw, args) as unknown
+        if (!(original instanceof Promise)) throw closed('observability', key)
+        return lifetime.track(original)
+      }
+      continue
+    }
     target[key] = (...args: unknown[]) => {
       return guardedCall(fn as (...args: unknown[]) => unknown, raw, args, key, enter, lifetime)
     }
+  }
+  if (observabilityLifecycle) {
+    try {
+      const original = (raw as Record<string, unknown>).lifetimeDrained
+      if (original instanceof Promise)
+        Object.defineProperty(target, 'lifetimeDrained', { value: original, enumerable: true })
+    } catch {
+      /* Absent original lifetime proof remains unsupported. */
+    }
+  }
+  let originalDispose: Promise<void> | undefined
+  const beginOriginalDispose = () => {
+    if (originalDispose) return
+    try {
+      const dispose = raw.dispose
+      const result = typeof dispose === 'function' ? dispose.call(raw) : undefined
+      originalDispose = result instanceof Promise ? result : Promise.resolve()
+    } catch (error) {
+      originalDispose = Promise.reject(error)
+    }
+    void originalDispose.catch(() => undefined)
   }
   target.dispose = () => {
     const existing = current()
     if (existing) return existing
     enter('dispose')
-    const promise = lifetime.close(() => {
-      const dispose = raw.dispose
-      return typeof dispose === 'function' ? dispose.call(raw) : undefined
-    })
+    const promise = observabilityLifecycle
+      ? lifetime.close(() => originalDispose, beginOriginalDispose)
+      : lifetime.close(() => {
+          const dispose = raw.dispose
+          return typeof dispose === 'function' ? dispose.call(raw) : undefined
+        })
     setDispose(promise)
     return promise
   }
-  return Object.freeze(target) as S
+  const bound = Object.freeze(target) as S
+  observabilityLifecycle?.onFacade(raw, bound, () => {
+    try {
+      enter('current')
+      return true
+    } catch {
+      return false
+    }
+  })
+  return bound
 }
 
 async function disposeRaw(value: unknown): Promise<void> {

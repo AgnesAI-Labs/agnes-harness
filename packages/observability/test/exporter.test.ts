@@ -3,17 +3,34 @@ import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { EventEnvelope, ObserverCallView } from '@agnes/protocol'
+import { deploymentFetch } from '@agnes/system-node/deployment-network'
 import { expect, it, vi } from 'vitest'
 import type { ObservabilityExportScope } from '../src/contract.js'
 import * as observability from '../src/index.js'
 import { mapGenAiAttributes, observabilityDestinationKey } from '../src/index.js'
+import * as providerModule from '../src/provider.js'
 import { createObservability } from '../src/provider.js'
+import { createCanonicalTelemetry } from '../src/provider-canonical.js'
 import { acquireObservability } from '../src/runtime.js'
 import { OtlpTransport } from '../src/transport.js'
 import { memoryCollector } from '../testkit/index.js'
 
 const event = (seq: number, type: string, data = {}): EventEnvelope =>
   ({ seq, type, data, ts: new Date().toISOString() }) as EventEnvelope
+/** Pure fixed-response mock only: no upload/socket callbacks exist. Transport still joins its
+ * own original body/send finally. This does not advertise native HTTP cleanup support. */
+function mockScopeExecution(fetch: typeof globalThis.fetch) {
+  return vi.spyOn(deploymentFetch, 'execute').mockImplementation((...args) => {
+    const result = fetch(...args)
+    return {
+      result,
+      drained: result.then(
+        () => {},
+        () => {},
+      ),
+    }
+  })
+}
 type WireRecord = { name?: string; spanId: string; parentSpanId?: string; traceId: string }
 type WireScope = { spans?: WireRecord[]; logRecords?: WireRecord[] }
 // Collector assertions inspect wire contracts, including OTLP log/span correlation.
@@ -794,6 +811,7 @@ it.each([
 ])('requires live production send authority immediately before dispatch (%s)', async (mode) => {
   const fetch = vi.fn(async () => Response.json({}))
   vi.stubGlobal('fetch', fetch)
+  const execution = mockScopeExecution(fetch)
   const config = { enabled: true, endpoint: 'http://scope.invalid' }
   const transport = new OtlpTransport(config, { requireAuthorization: true })
   const gateController = new AbortController()
@@ -824,6 +842,7 @@ it.each([
     if (mode !== 'valid') expect(transport.health().dropped).toBe(1)
   } finally {
     await transport.dispose()
+    execution.mockRestore()
     vi.unstubAllGlobals()
   }
 })
@@ -838,6 +857,7 @@ it('fences authorization await and retains revoked in-flight capacity until sett
       }),
   )
   vi.stubGlobal('fetch', fetch)
+  const execution = mockScopeExecution(fetch)
   const transport = new OtlpTransport(config, { requireAuthorization: true })
   const first = new AbortController()
   const scope: ObservabilityExportScope = {
@@ -881,6 +901,7 @@ it('fences authorization await and retains revoked in-flight capacity until sett
   } finally {
     resumeRequest?.(Response.json({}))
     await transport.dispose()
+    execution.mockRestore()
     vi.unstubAllGlobals()
   }
 })
@@ -1004,6 +1025,7 @@ it('rechecks captured content permission after held owner authority while preser
     return Response.json({})
   })
   vi.stubGlobal('fetch', fetch)
+  const execution = mockScopeExecution(fetch)
   let allowed = true,
     enter!: () => void,
     resume!: () => void
@@ -1046,6 +1068,282 @@ it('rechecks captured content permission after held owner authority while preser
     resume()
     release()
     await provider.dispose()
+    execution.mockRestore()
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['present', 'evicted'] as const)(
+  'emits stable late accounting replacements when the original random association is %s',
+  (mode) => {
+    const wire: Array<{ signal: string; value: unknown; resource: unknown }> = []
+    const canonical = createCanonicalTelemetry({
+      add(signal: string, value: unknown, resource: unknown) {
+        wire.push({ signal, value, resource })
+      },
+      dropped: 0,
+    } as unknown as OtlpTransport)
+    canonical.remember('s', 4, {
+      traceId: 'original-trace',
+      spanId: 'original-span',
+      resource: { 'session.id': 'original-session' },
+    })
+    if (mode === 'evicted')
+      for (let i = 0; i < 1030; i++)
+        canonical.remember('s', i + 10, { traceId: 'other-trace', spanId: `other-${i}` })
+    const batch = {
+      cutId: 'a'.repeat(64),
+      sourceCut: 2000,
+      turnStartSeq: 1,
+      revision: {
+        sourceSeq: 2000,
+        changeDigest: 'd'.repeat(64),
+        originalTurnId: 'c'.repeat(64),
+        mode: 'replacement' as const,
+      },
+      calls: [
+        {
+          id: 'b'.repeat(64),
+          seq: 6,
+          requestSeq: 4,
+          stepStartSeq: 2,
+          startedAt: null,
+          endedAt: '2026-01-01T00:00:00.000Z',
+          attributes: { 'agh.cost.usd_micros': 12 },
+        },
+      ],
+    }
+    expect(canonical.observeRevision).toBeTypeOf('function')
+    canonical.observeRevision('s', batch)
+    canonical.observeRevision('s', batch)
+    canonical.observeRevision('s', {
+      ...batch,
+      sourceCut: 2001,
+      revision: { ...batch.revision, sourceSeq: 2001, changeDigest: 'e'.repeat(64) },
+      calls: [{ ...batch.calls[0]!, attributes: { 'agh.cost.usd_micros': 15 } }],
+    })
+    canonical.observeRevision('s', batch)
+    const logs = wire.filter((row) => row.signal === 'logs')
+    expect(logs).toHaveLength(2)
+    for (const row of logs) {
+      expect(row.value).toMatchObject({
+        body: { stringValue: 'agh.accounting.call' },
+        attributes: expect.arrayContaining([
+          { key: 'agh.call.id', value: { stringValue: 'b'.repeat(64) } },
+          { key: 'agh.turn.id', value: { stringValue: 'c'.repeat(64) } },
+        ]),
+      })
+      if (mode === 'evicted') {
+        expect(row.value).not.toHaveProperty('traceId')
+        expect(row.value).not.toHaveProperty('spanId')
+        expect(row.resource).toBeUndefined()
+      } else expect(row.value).toMatchObject({ traceId: 'original-trace', spanId: 'original-span' })
+    }
+    expect(wire.filter((row) => row.signal === 'metrics').map((row) => row.value)).toMatchObject(
+      [12, 15].map((asDouble) => ({ gauge: { dataPoints: [{ asDouble }] } })),
+    )
+    expect(wire.some((row) => row.signal === 'traces')).toBe(false)
+  },
+)
+
+it('seals scope capture without flushing and retains its slot through the original request drain', async () => {
+  vi.useFakeTimers()
+  const previous = deploymentFetch.execute
+  let finish!: () => void
+  const original = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const requests: string[] = []
+  deploymentFetch.execute = (_input, init) => {
+    requests.push(String(init?.body))
+    return { result: Promise.resolve(Response.json({})), drained: original }
+  }
+  const config = { enabled: true, endpoint: 'http://scope.invalid', queueSize: 2 }
+  const transport = new OtlpTransport(config, { requireAuthorization: true })
+  const controller = new AbortController(),
+    next = new AbortController()
+  const scope = {
+    signal: controller.signal,
+    destinationKey: observabilityDestinationKey(config),
+    authorizeSend: async () => {},
+    beforeSend: () => true,
+  }
+  const nextScope = { ...scope, signal: next.signal }
+  try {
+    expect(transport.drainScope).toBeTypeOf('function')
+    transport.add('logs', { body: { stringValue: 'original' } }, {}, { scope })
+    const draining = transport.drainScope(scope)
+    expect(transport.drainScope(scope)).toBe(draining)
+    let done = false
+    void draining.then(() => {
+      done = true
+    })
+    transport.add('logs', { body: { stringValue: 'sealed' } }, {}, { scope })
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(requests).toEqual([])
+    expect(done).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(requests).toHaveLength(1)
+    expect(done).toBe(false)
+    controller.abort()
+    transport.add('logs', { body: { stringValue: 'must-wait' } }, {}, { scope: nextScope })
+    transport.add('logs', { body: { stringValue: 'cannot-borrow-held-slot' } }, {}, { scope: nextScope })
+    expect(transport.health()).toMatchObject({ queued: 1, dropped: 3 })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(requests).toHaveLength(1)
+    expect(done).toBe(false)
+    finish()
+    await draining
+    expect(done).toBe(true)
+    transport.add('logs', { body: { stringValue: 'after-drain' } }, {}, { scope: nextScope })
+    expect(transport.health().queued).toBe(2)
+  } finally {
+    finish()
+    next.abort()
+    await transport.dispose()
+    if (previous === undefined) delete deploymentFetch.execute
+    else deploymentFetch.execute = previous
+    vi.useRealTimers()
+  }
+})
+
+it('forwards the original scope and lifetime promises through every facade with the actual provider receiver', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'observer-facade-drain-'))
+  const actual = createObservability({ enabled: false }, { requireAuthorization: true })
+  const originalDispose = actual.dispose.bind(actual)
+  let scopeDone!: () => void,
+    lifetimeDone!: () => void,
+    closed = false
+  const scopeDrain = new Promise<void>((resolve) => {
+      scopeDone = resolve
+    }),
+    lifetime = new Promise<void>((resolve) => {
+      lifetimeDone = resolve
+    })
+  actual.drainScope = function (this: typeof actual) {
+    if (this !== actual) throw Error('wrong original provider receiver')
+    return scopeDrain
+  }
+  Object.defineProperty(actual, 'lifetimeDrained', { value: lifetime })
+  actual.dispose = async () => {
+    closed = true
+  }
+  const factory = vi.spyOn(providerModule, 'createObservability').mockReturnValue(actual)
+  const first = acquireObservability(home),
+    second = acquireObservability(home)
+  const scope = {
+    signal: new AbortController().signal,
+    destinationKey: 'a'.repeat(64),
+    beforeSend: () => true,
+    authorizeSend: async () => {},
+  }
+  try {
+    expect(first.drainScope?.(scope)).toBe(scopeDrain)
+    expect(second.drainScope?.(scope)).toBe(scopeDrain)
+    expect(first.lifetimeDrained).toBe(lifetime)
+    expect(second.lifetimeDrained).toBe(lifetime)
+    let drained = false
+    void lifetime.then(() => {
+      drained = true
+    })
+    await first.dispose()
+    expect(closed).toBe(false)
+    expect(drained).toBe(false)
+    await second.dispose()
+    expect(closed).toBe(true)
+    expect(drained).toBe(false)
+    scopeDone()
+    lifetimeDone()
+    await lifetime
+    expect(drained).toBe(true)
+  } finally {
+    scopeDone()
+    lifetimeDone()
+    await first.dispose()
+    await second.dispose()
+    factory.mockRestore()
+    await originalDispose()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+it.each(['observed-change', 'observed-invalid'] as const)(
+  'binds immediate configuration readiness to the exact live original provider and preserves identical-config scopes (%s)',
+  async (transition) => {
+    const { configureExporter, registerObservabilityFacade } = await import('../src/runtime.js')
+    const configModule = await import('../src/config.js')
+    const reads = vi.spyOn(configModule, 'readObservabilityConfig')
+    vi.useFakeTimers()
+    const home = await mkdtemp(join(tmpdir(), 'observer-config-binding-'))
+    const first = acquireObservability(home),
+      second = acquireObservability(home)
+    const a = observability.validateObservability({ enabled: true, endpoint: 'http://first.invalid' })
+    const b = observability.validateObservability({ enabled: true, endpoint: 'http://second.invalid' })
+    const poll = async () => {
+      const next = reads.mock.results.length
+      await vi.advanceTimersByTimeAsync(1000)
+      const original = reads.mock.results[next]
+      if (original?.type !== 'return') throw Error('owning configuration poll did not start')
+      // Join the actual filesystem read (including its finally); fake time only triggers polling.
+      await original.value.catch(() => undefined)
+    }
+    try {
+      expect(configureExporter(`${home}/absent`, a, first)).toBeUndefined()
+      expect(configureExporter(home, a, { ...first })).toBeUndefined()
+      const foreign = { ...first }
+      registerObservabilityFacade({}, foreign, () => true)
+      expect(configureExporter(home, a, foreign)).toBeUndefined()
+      let live = true
+      const serviceFacade = { ...first }
+      registerObservabilityFacade(first, serviceFacade, () => live)
+      const serviceBinding = configureExporter(home, a, serviceFacade)
+      expect(serviceBinding?.current()).toBe(true)
+      live = false
+      expect(serviceBinding?.current()).toBe(false)
+      expect(configureExporter(home, a, serviceFacade)).toBeUndefined()
+      const binding = configureExporter(home, a, first)
+      expect(binding?.current()).toBe(true)
+      const same = configureExporter(home, { ...a }, second)
+      expect(same?.current()).toBe(true)
+      expect(binding?.current()).toBe(true)
+      expect(configureExporter(home, b, first)?.current()).toBe(true)
+      expect(binding?.current()).toBe(false)
+      expect(same?.current()).toBe(false)
+      const originalA = configureExporter(home, a, first)
+      expect(originalA?.current()).toBe(true)
+      if (transition === 'observed-change') {
+        await writeFile(join(home, 'observability.json'), JSON.stringify(b), { mode: 0o600 })
+        await poll()
+        await vi.waitFor(() => expect(originalA?.current()).toBe(false))
+        const observedB = configureExporter(home, b, first)
+        expect(observedB?.current()).toBe(true)
+        await writeFile(join(home, 'observability.json'), JSON.stringify(a), { mode: 0o600 })
+        await poll()
+        await vi.waitFor(() => expect(observedB?.current()).toBe(false))
+      } else {
+        await writeFile(join(home, 'observability.json'), '{invalid', { mode: 0o600 })
+        await poll()
+        await vi.waitFor(() => expect(originalA?.current()).toBe(false))
+        expect(first.health?.().status).toBe('disabled')
+        await writeFile(join(home, 'observability.json'), JSON.stringify(a), { mode: 0o600 })
+        await poll()
+        expect(first.health?.().status).toBe('idle')
+      }
+      expect(originalA?.current()).toBe(false)
+      const renewed = configureExporter(home, a, first)
+      expect(renewed?.current()).toBe(true)
+      await poll()
+      await poll()
+      expect(renewed?.current()).toBe(true)
+      await first.dispose()
+      expect(configureExporter(home, a, first)).toBeUndefined()
+    } finally {
+      await first.dispose()
+      await second.dispose()
+      await second.lifetimeDrained
+      vi.useRealTimers()
+      reads.mockRestore()
+      await rm(home, { recursive: true, force: true })
+    }
+  },
+)

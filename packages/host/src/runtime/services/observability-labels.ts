@@ -69,6 +69,9 @@ export function canonicalExporterBatch(
     cutId: hash('cut', JSON.stringify([page.cut, page.projectionGeneration])),
     sourceCut: page.cut.sourceCut,
     turnStartSeq: page.cut.turnStartSeq,
+    ...(page.revision
+      ? { revision: { ...page.revision, originalTurnId: hash('turn', page.cut.turnId) } }
+      : {}),
     calls: page.page.entries.map((entry) => ({
       id: hash('effect', entry.call.effectId),
       seq: entry.call.seq,

@@ -34,6 +34,34 @@ const attributes = (values: Resource) =>
 /** One bounded queue, including in-flight records. Collector failures never escape to execution. */
 export class OtlpTransport {
   private queue: Row[] = []
+  private readonly seals = new WeakMap<
+    ObservabilityExportScope,
+    { promise: Promise<void>; resolve(): void }
+  >()
+  private readonly drainingScopes = new Set<ObservabilityExportScope>()
+  readonly lifetimeDrained?: Promise<void>
+  private resolveLifetime: (() => void) | undefined
+  drainScope(scope: ObservabilityExportScope): Promise<void> {
+    const previous = this.seals.get(scope)
+    if (previous) return previous.promise
+    if (this.drainingScopes.size >= 512) return Promise.reject(Error('observerScopeCapacity'))
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => {
+      resolve = done
+    })
+    this.seals.set(scope, { promise, resolve })
+    this.drainingScopes.add(scope)
+    this.completedScopes()
+    return promise
+  }
+  private completedScopes(): void {
+    for (const scope of this.drainingScopes) {
+      if (this.inFlight?.scope === scope || this.queue.some((row) => row.scope === scope)) continue
+      this.drainingScopes.delete(scope)
+      this.seals.get(scope)?.resolve()
+    }
+    if (this.closed && !this.pending && !this.inFlight && !this.queue.length) this.resolveLifetime?.()
+  }
   private bytes = 0
   private inFlight:
     | { generation: number; count: number; bytes: number; retired: boolean; scope?: ObservabilityExportScope }
@@ -59,6 +87,10 @@ export class OtlpTransport {
     private readonly owner: { requireAuthorization?: boolean } = {},
   ) {
     this.config = validateObservability(config)
+    if (owner.requireAuthorization)
+      this.lifetimeDrained = new Promise((resolve) => {
+        this.resolveLifetime = resolve
+      })
     this.schedule()
   }
   configure(config: ObservabilityConfig): void {
@@ -130,6 +162,7 @@ export class OtlpTransport {
     this.dropped += removed.length
     if (this.inFlight?.scope === scope) this.inFlight.retired = true
     this.releaseScopeListeners()
+    this.completedScopes()
     this.schedule()
   }
   add(
@@ -141,6 +174,10 @@ export class OtlpTransport {
   ): void {
     if (this.closed || this.closing || !this.config.enabled) return
     const scope = context?.scope
+    if (scope && this.seals.has(scope)) {
+      this.dropped++
+      return
+    }
     if (
       (this.owner.requireAuthorization && !scope) ||
       (scope &&
@@ -206,6 +243,7 @@ export class OtlpTransport {
     clearTimeout(this.timer)
     this.pending = this.drain().finally(() => {
       this.pending = undefined
+      this.completedScopes()
       this.schedule()
     })
     return this.pending
@@ -263,6 +301,7 @@ export class OtlpTransport {
         result = await this.send(first, body, rows.length)
       } finally {
         this.inFlight = undefined
+        this.completedScopes()
       }
       if (generation !== this.generation || reservation.retired) return
       if (result === 'retry') {
@@ -277,6 +316,7 @@ export class OtlpTransport {
       this.queue.splice(0, rows.length)
       this.bytes -= reservation.bytes
       this.releaseScopeListeners()
+      this.completedScopes()
       if (first.signal === 'metrics' && result === 0)
         aggregateMetrics(
           rows.map((row) => row.value),
@@ -295,6 +335,7 @@ export class OtlpTransport {
     }
   }
   private async send(row: Row, body: string, count: number): Promise<number | 'retry'> {
+    let originalDrain: Promise<void> | undefined
     try {
       const config = row.config
       const endpoint = observabilityEndpoints(config)[['traces', 'metrics', 'logs'].indexOf(row.signal)]!
@@ -342,13 +383,11 @@ export class OtlpTransport {
         (row.scope && row.scope.destinationKey !== observabilityDestinationKey(this.config))
       )
         return count
-      const response = await deploymentFetch(endpoint, {
-        method: 'POST',
-        headers,
-        body,
-        redirect: 'error',
-        signal,
-      })
+      const request: RequestInit = { method: 'POST', headers, body, redirect: 'error', signal }
+      const execution = row.scope ? deploymentFetch.execute?.(endpoint, request) : undefined
+      if (row.scope && !execution) return count
+      if (execution) originalDrain = execution.drained
+      const response = await (execution?.result ?? deploymentFetch(endpoint, request))
       if (!response.ok) {
         await response.body?.cancel()
         return [429, 502, 503, 504].includes(response.status) ? 'retry' : count
@@ -397,6 +436,9 @@ export class OtlpTransport {
       return row.signal === 'metrics' && rejected > 0 ? count : Math.min(count, rejected)
     } catch {
       return 'retry'
+    } finally {
+      // This is the SAME original HTTP/body execution; unknown completion cannot start a retry.
+      await originalDrain
     }
   }
   dispose(): Promise<void> {
@@ -428,6 +470,7 @@ export class OtlpTransport {
       this.queue = []
       this.bytes = 0
       this.clearScopeListeners()
+      this.completedScopes()
     }
   }
 }

@@ -80,3 +80,73 @@ it('binds the first physical turn start and its immutable rules, never resume or
     ),
   ).toThrow('observerLogicalTurnRequired')
 })
+
+it.each([
+  'valid',
+  'pregrant',
+  'resume',
+  'untrusted',
+  'import',
+  'otherlane',
+  'redefined',
+  'boundary',
+  'gap',
+  'duplicate',
+] as const)(
+  'streams original-target admission across bounded pages without changing legacy decisions (%s)',
+  async (mode) => {
+    const { createOriginalObserverTurnAdmission } = await import('../src/contract.js')
+    const grant: ObserverGrant = {
+      channel: 'otlp',
+      destinationId: 'destination',
+      streamId: 'stream',
+      epoch: 1,
+      grantCut: mode === 'pregrant' ? 900 : 2,
+      policyRevision: 1,
+      rulesDigest: 'a'.repeat(64),
+      rulesEventSeq: 1,
+      continuityId: 'witness',
+    }
+    const row = (seq: number, type: string, data: object): EventEnvelope =>
+      ({ seq, type, data, lane: 'main', origin: 'system', trust: 'trusted' }) as EventEnvelope
+    const target = {
+      ...row(900, 'turn/start', {
+        turn: 999,
+        trigger: mode === 'resume' ? 'approval-resume' : 'prompt',
+        ...(mode === 'resume' ? { continues: { turn: 1 } } : {}),
+      }),
+      ...(mode === 'untrusted' || mode === 'import'
+        ? {
+            origin: mode === 'import' ? ('import:agnes' as const) : ('model' as const),
+            trust: 'untrusted' as const,
+          }
+        : {}),
+      ...(mode === 'otherlane' ? { lane: 'other' } : {}),
+    }
+    const events = Array.from({ length: 901 }, (_, i) => row(i + 1, 'x/test/structural', {}))
+    events[0] = row(1, 'x/observer/rules', { rulesDigest: grant.rulesDigest })
+    events[1] = row(2, 'x/observer/identity', { streamId: grant.streamId, rulesDigest: grant.rulesDigest })
+    for (let seq = 3; seq < 899; seq++)
+      events[seq - 1] = row(seq, 'turn/start', { turn: seq - 2, trigger: 'prompt' })
+    events[899] = target
+    if (mode === 'redefined') events[898] = row(899, 'x/observer/rules', { rulesDigest: grant.rulesDigest })
+    if (mode === 'boundary')
+      events[898] = row(899, 'x/observer/rules-boundary', {
+        rulesDigest: 'b'.repeat(64),
+        effectiveAfterSeq: 898,
+      })
+    if (mode === 'duplicate') events[900] = row(901, 'turn/start', { turn: 999, trigger: 'prompt' })
+    const source = mode === 'gap' ? events.filter((event) => event.seq !== 500) : events
+    const admission = createOriginalObserverTurnAdmission(grant, 'main', target, 901)
+    const fold = () => {
+      for (let from = 0; from < source.length; from += 64) admission.fold(source.slice(from, from + 64))
+    }
+    if (mode === 'gap' || mode === 'duplicate') expect(fold).toThrow()
+    else {
+      fold()
+      expect(admission.result().eligible).toBe(mode === 'valid')
+      if (mode !== 'resume')
+        expect(admission.result()).toEqual(observerTurnAdmission(events, grant, 'main', 999))
+    }
+  },
+)

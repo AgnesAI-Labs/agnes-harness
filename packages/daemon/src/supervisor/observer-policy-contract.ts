@@ -6,40 +6,20 @@ import type {
   ObserverAdminRevokeParams,
 } from '@agnes/protocol/gen/app-server'
 
-export type ObserverPolicyChannel = 'otlp' | 'usage' | 'trajectory'
-export type ObserverPolicySelection = {
-  enabled: boolean
-  destinationId?: string
-  routeGeneration: number
-  configurationDigest?: string
-}
-export type ObserverPolicyDocument = {
-  version: 1
-  bindingId: string
-  policyNamespaceId: string
-  revision: number
-  minimumGrantRevisionByChannel: Record<ObserverPolicyChannel, number>
-  channels: Record<ObserverPolicyChannel, ObserverPolicySelection>
-}
-export type ObserverPolicyHead = {
-  version: 1
-  bindingId: string
-  policyNamespaceId: string
-  operationId: string
-  phase: 'intent' | 'target' | 'settled'
-  baseDigest: string | null
-  baseRevision: number | null
-  targetDigest: string | null
-  revision: number | null
-  kind: 'setup' | 'configure'
-  target: ObserverPolicyDocument | null
-}
-export type ObserverPolicyMarker = {
-  version: 1
-  operationId: string
-  headDigest: string
-  phase: 'intent' | 'settled'
-}
+export type {
+  ObserverPolicyChannel,
+  ObserverPolicyDocument,
+  ObserverPolicyHead,
+  ObserverPolicyMarker,
+  ObserverPolicySelection,
+} from '@agnes/system-node/observer-policy-current'
+
+import type {
+  ObserverPolicyChannel,
+  ObserverPolicyDocument,
+  ObserverPolicyHead,
+  ObserverPolicyMarker,
+} from '@agnes/system-node/observer-policy-current'
 /** A checkpoint operation retains its original lifetime even when its result rejects early. */
 export type ObserverPolicyIO<T> = { result: Promise<T>; drained: Promise<void> }
 /** Trusted structural port. Installation requires the owning checkpoint's real absent-only method. */

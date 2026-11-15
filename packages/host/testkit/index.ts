@@ -148,6 +148,8 @@ export type TestHostOptions = {
   currentRuntime?: import('@agnes/core').KernelOptions['currentRuntime']
   serviceAuthority?: import('@agnes/host-extensions/ext-host/service-invocation').ServiceAuthority
   dataDir: string
+  /** Explicit isolated deployment home when a fixture separates home from session data. */
+  homeDir?: string
   workspaceRoot?: string
   /** Builtin template loaded by the real resolver; omitted uses local-dev. */
   template?: string
@@ -422,7 +424,7 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
     ]),
     profileDir,
     workspaceRoot: o.workspaceRoot ?? o.dataDir,
-    homeDir: o.dataDir,
+    homeDir: o.homeDir ?? o.dataDir,
     hostRoot: process.cwd(),
     loader,
     log,

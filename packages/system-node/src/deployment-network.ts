@@ -1,5 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Client, Dispatcher, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
+import {
+  type DeploymentExecution,
+  DeploymentExecutionTrace,
+  type DeploymentFetch,
+} from './deployment-execution.js'
+
+export type { DeploymentExecution, DeploymentFetch } from './deployment-execution.js'
 
 export type DeploymentTimeouts = {
   requestMs?: number
@@ -92,7 +99,11 @@ export function createDeploymentFetch(
     ...(keepAliveMs === undefined ? {} : { keepAliveTimeout: keepAliveMs }),
     clientFactory: (origin, options) => new Client(origin, { ...options, headersTimeout, bodyTimeout: 0 }),
   })
-  const request: typeof globalThis.fetch = async (input, init) => {
+  const requestWithExecution = async (
+    input: Parameters<typeof globalThis.fetch>[0],
+    init?: RequestInit,
+    execution?: DeploymentExecutionTrace,
+  ): Promise<Response> => {
     const controller = new AbortController()
     const inherited = init?.signal ?? (input instanceof Request ? input.signal : undefined)
     const abort = () => controller.abort(inherited?.reason)
@@ -113,7 +124,7 @@ export function createDeploymentFetch(
       const response = await globalThis.fetch(input, {
         ...init,
         signal: controller.signal,
-        dispatcher,
+        dispatcher: execution?.wrap(dispatcher) ?? dispatcher,
       } as RequestInit)
       // MCP's long-lived stream is a GET event-stream. Silence is normal, and a transport
       // error retires the server, so this response keeps neither the idle timer nor the
@@ -124,6 +135,7 @@ export function createDeploymentFetch(
         (response.headers.get('content-type') ?? '').toLowerCase().startsWith('text/event-stream')
       if (sseGet) clearTimeout(total)
       if (!response.body) {
+        execution?.bodyEnded()
         clear()
         return response
       }
@@ -137,10 +149,12 @@ export function createDeploymentFetch(
       resetIdle(firstByteMs)
       const stream = new ReadableStream<Uint8Array>({
         async pull(sink) {
+          const complete = execution?.enter()
           try {
             const next = await reader.read()
             if (next.done) {
               clear()
+              execution?.bodyEnded()
               sink.close()
             } else {
               resetIdle(idleMs)
@@ -148,14 +162,23 @@ export function createDeploymentFetch(
             }
           } catch (error) {
             clear()
+            execution?.fail()
             sink.error(error)
+          } finally {
+            complete?.()
           }
         },
         async cancel(reason) {
+          execution?.fail()
+          const complete = execution?.enter()
           controller.abort(reason)
           clear()
           // Aborting the socket may reject its reader; explicit body cancellation must still succeed.
-          await reader.cancel(reason).catch(() => undefined)
+          try {
+            await reader.cancel(reason).catch(() => undefined)
+          } finally {
+            complete?.()
+          }
         },
       })
       const wrapped = new Response(stream, {
@@ -171,11 +194,23 @@ export function createDeploymentFetch(
       return wrapped
     } catch (error) {
       clear()
+      execution?.fail()
       throw error
     }
   }
+  const execute = (...args: Parameters<typeof globalThis.fetch>): DeploymentExecution => {
+    const execution = new DeploymentExecutionTrace(...args)
+    const result = requestWithExecution(args[0], args[1], execution)
+    execution.observeResult(result)
+    return { result, drained: execution.drained }
+  }
+  const request: DeploymentFetch = Object.assign(
+    (...args: Parameters<typeof globalThis.fetch>) => requestWithExecution(...args),
+    { execute },
+  )
   return {
     fetch: request,
+    execute,
     run: <T>(fn: () => T): T => requestDispatcher.run(dispatcher, fn),
     close: () => dispatcher.close(),
   }
@@ -183,7 +218,8 @@ export function createDeploymentFetch(
 
 let shared: ReturnType<typeof createDeploymentFetch> | undefined
 /** One process-owned pool for MCP, package downloads and telemetry. */
-export const deploymentFetch: typeof globalThis.fetch = (input, init) => {
-  shared ??= createDeploymentFetch()
-  return shared.fetch(input, init)
-}
+const sharedOwner = () => (shared ??= createDeploymentFetch())
+export const deploymentFetch: DeploymentFetch = Object.assign(
+  (...args: Parameters<typeof globalThis.fetch>) => sharedOwner().fetch(...args),
+  { execute: (...args: Parameters<typeof globalThis.fetch>) => sharedOwner().execute(...args) },
+)

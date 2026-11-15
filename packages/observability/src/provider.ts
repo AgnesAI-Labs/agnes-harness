@@ -393,6 +393,27 @@ export function createObservability(
       }
       canonical.observe(key, batch, context)
     },
+    observeCanonicalRevision(key, batch, context) {
+      if (!config.enabled || closed || !identity || !acceptsContext(context)) {
+        transport.dropped++
+        return
+      }
+      canonical.observeRevision(key, batch, context)
+    },
+    drainScope(scope) {
+      for (const state of sessions.values()) {
+        if (state.turn?.context?.scope === scope) state.turn = undefined
+        if (state.step?.context?.scope === scope) state.step = undefined
+        if (state.model?.context?.scope === scope) state.model = undefined
+        for (const [id, tool] of state.tools) if (tool.context?.scope === scope) state.tools.delete(id)
+        if (state.root.context?.scope === scope) {
+          delete state.root.context
+          state.rootBoundaryKnown = false
+        }
+      }
+      return transport.drainScope(scope)
+    },
+    ...(transport.lifetimeDrained ? { lifetimeDrained: transport.lifetimeDrained } : {}),
     child(parent, child, phase, failed) {
       if (!config.enabled || closed || !identity) return
       const s = state(parent)

@@ -10,6 +10,7 @@ export function createObserverUsageOwner(options: ObserverUsageOptions) {
     materializer = createUsageMaterializer(context)
   return {
     ...materializer,
+    otlpIndex: async () => ({ generation: context.generation, index: (await context.ready()).index }),
     delivery: createUsageDeliveryView(context),
     ...createUsageManagement(context, materializer),
     sourceUnavailable: context.sourceUnavailable,

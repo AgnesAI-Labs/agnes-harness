@@ -1140,3 +1140,219 @@ it('recovers one ledger batch only with matching original source and a covering 
   f.deps.continuity.inspect = async () => ({ state: 'continuationRequired' })
   await expect(read()).rejects.toThrow('observerContinuityUnavailable')
 })
+
+it.each(['root', 'import', 'child', 'missing-lookup', 'failed-lookup', 'closed'] as const)(
+  'classifies only the actual default-factory physical root (%s)',
+  async (mode) => {
+    const f = await fixture(mode === 'import')
+    const storage = f.session.d.log.storage as unknown as { lookupByKey?: unknown },
+      original = storage.lookupByKey
+    if (mode === 'child') storage.lookupByKey = async () => ({ childKey: 's' })
+    if (mode === 'missing-lookup') storage.lookupByKey = undefined
+    if (mode === 'failed-lookup')
+      storage.lookupByKey = async () => {
+        throw Error('owning child lookup unavailable')
+      }
+    if (mode === 'closed') await f.session.close()
+    try {
+      const result = await f.host.observerBackend!('s', 'otlp.root', {}, signal)
+      if (mode !== 'root') expect(result).toEqual({ supported: false })
+      else
+        expect(result).toMatchObject({
+          supported: true,
+          throughSeq: expect.any(Number),
+          integrityDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+          startDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        })
+    } finally {
+      storage.lookupByKey = original
+    }
+  },
+)
+
+it('invalidates local source-current OTLP evidence synchronously on the actual privileged revoke while usage stays independent', async () => {
+  const { createObserverSourceCurrent } = await import('../src/runtime/services/observer-source-current.js')
+  const f = await fixture(),
+    original = f.deps.authorize
+  f.deps.authorize = async (...args) => {
+    const value = await original(...args)
+    return {
+      ...value,
+      policy: {
+        ...value.policy,
+        destinations: [
+          ...value.policy.destinations,
+          { channel: 'otlp' as const, destinationId: 'synthetic' },
+        ],
+      },
+    }
+  }
+  await f.install()
+  const grant = await f.authority.activate(
+    's',
+    { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+    signal,
+  )
+  const source = createObserverSourceCurrent({ get: () => f.session } as never, signal)
+  const token = source.begin('s', f.session)
+  const { sha256Hex, jcs } = await import('@agnes/protocol')
+  const grantActorDigest = sha256Hex(jcs(actor))
+  const bindingId = token.publish(grant, 'a'.repeat(64), grantActorDigest)
+  const binding = source.bind('s', grant, bindingId!, grantActorDigest)
+  expect(binding?.current()).toBe(true)
+  await f.activate()
+  expect(binding?.current()).toBe(true)
+  await f.authority.revoke('s', 'otlp', 'synthetic', signal)
+  expect(binding?.current()).toBe(false)
+  expect(binding?.signal.aborted).toBe(true)
+  expect(source.bind('s', grant, bindingId!, grantActorDigest)).toBeUndefined()
+  binding?.release()
+})
+
+it.each(['matching', 'mismatch', 'future', 'extra'] as const)(
+  'checks the exact old Root source prefix before a fresh verified head (%s)',
+  async (mode) => {
+    const f = await fixture()
+    const old = (await f.host.observerBackend!('s', 'otlp.root', {}, signal)) as {
+      supported: boolean
+      throughSeq: number
+      integrityDigest: string
+    }
+    expect(old.supported).toBe(true)
+    await f.session.append([
+      f.session.ev('turn/start', { turn: 1, trigger: 'prompt' }),
+      f.session.ev('turn/end', { reason: 'completed', lastAssistantSeq: null }),
+    ])
+    const query = {
+      sourceProof: {
+        throughSeq: mode === 'future' ? f.session.lastSeq + 1 : old.throughSeq,
+        integrityDigest: mode === 'mismatch' ? '0'.repeat(64) : old.integrityDigest,
+      },
+      ...(mode === 'extra' ? { trusted: true } : {}),
+    }
+    const result = (await f.host.observerBackend!('s', 'otlp.root', query, signal)) as {
+      supported: boolean
+      throughSeq?: number
+    }
+    if (mode === 'matching') {
+      expect(result.supported).toBe(true)
+      expect(result.throughSeq).toBeGreaterThan(old.throughSeq)
+    } else expect(result).toEqual({ supported: false })
+  },
+)
+
+it('keeps ordinary Root reads evidence-only and publishes target guards only after original source close', async () => {
+  const { createObserverSourceCurrent } = await import('../src/runtime/services/observer-source-current.js')
+  const { readObserverRoot } = await import('../src/runtime/services/observer-root-admission.js')
+  const { jcs, sha256Hex } = await import('@agnes/protocol')
+  const f = await fixture(),
+    authorize = f.deps.authorize
+  f.deps.authorize = async (...args) => {
+    const value = await authorize(...args)
+    return {
+      ...value,
+      policy: {
+        ...value.policy,
+        destinations: [
+          ...value.policy.destinations,
+          { channel: 'otlp' as const, destinationId: 'synthetic' },
+        ],
+      },
+    }
+  }
+  await f.install()
+  const grant = await f.authority.activate(
+    's',
+    { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+    signal,
+  )
+  const originalStart = f.session.lastSeq + 1
+  await f.session.append([
+    f.session.ev('turn/start', { turn: 1, trigger: 'prompt' }),
+    f.session.ev('turn/end', { reason: 'completed', lastAssistantSeq: null }),
+  ])
+  const owner = new AbortController(),
+    sourceCurrent = createObserverSourceCurrent(f.host.kernel, owner.signal)
+  let closeHold: Promise<void> | undefined, closing: (() => void) | undefined
+  const backend = f.host.observerBackend!
+  const source = {
+    snapshot: async (_id: string, head: number, signal: AbortSignal) => {
+      const lease = (await backend('s', 'snapshot.open', { toSeq: head }, signal)) as { leaseId: string }
+      return {
+        scan: (query: unknown, signal: AbortSignal) =>
+          backend('s', 'snapshot.scan', { ...lease, query }, signal),
+        integrityAt: (seq: number, signal: AbortSignal) =>
+          backend('s', 'snapshot.integrity', { ...lease, seq }, signal),
+        close: async () => {
+          closing?.()
+          await closeHold
+          await backend('s', 'snapshot.close', lease, new AbortController().signal)
+        },
+      }
+    },
+  } as unknown as ObserverReadPort
+  const input = { kernel: f.host.kernel, sourceCurrent, root: async () => f.session }
+  const actorDigest = sha256Hex(jcs(actor))
+  let release!: () => void
+  try {
+    const first = await readObserverRoot(input, source, 's', signal)
+    expect(first.supported).toBe(true)
+    if (!first.supported || !first.sourceBinding) throw Error('missing verified Root evidence')
+    expect(sourceCurrent.bind('s', grant, first.sourceBinding, actorDigest)).toBeUndefined()
+    expect(sourceCurrent.health().records).toBe(0)
+    await readObserverRoot(input, source, 's', signal, {
+      sourceProof: { throughSeq: first.throughSeq, integrityDigest: first.integrityDigest },
+    })
+    expect(sourceCurrent.health().records).toBe(0)
+    const entered = new Promise<void>((resolve) => {
+      closing = resolve
+    })
+    closeHold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const target = {
+      grant,
+      turnStartSeq: originalStart,
+      turnId: sha256Hex(jcs([grant.streamId, originalStart])),
+      sourceProof: { throughSeq: first.throughSeq, integrityDigest: first.integrityDigest },
+    }
+    const pending = readObserverRoot(input, source, 's', signal, target)
+    await entered
+    expect(sourceCurrent.bind('s', grant, first.sourceBinding, actorDigest)).toBeUndefined()
+    release()
+    closeHold = undefined
+    closing = undefined
+    expect((await pending).supported).toBe(true)
+    const bound = sourceCurrent.bind('s', grant, first.sourceBinding, actorDigest)
+    expect(bound?.current()).toBe(true)
+    await readObserverRoot(input, source, 's', signal)
+    expect(bound?.current()).toBe(true)
+    expect(bound?.signal.aborted).toBe(false)
+    const otherStart = f.session.lastSeq + 1
+    await f.session.append([
+      f.session.ev('turn/start', { turn: 1, trigger: 'prompt' }, { lane: 'other' }),
+      f.session.ev('turn/end', { reason: 'completed', lastAssistantSeq: null }, { lane: 'other' }),
+    ])
+    const current = await readObserverRoot(input, source, 's', signal)
+    if (!current.supported) throw Error('missing current Root evidence')
+    const other = await readObserverRoot(input, source, 's', signal, {
+      grant,
+      turnStartSeq: otherStart,
+      turnId: sha256Hex(jcs([grant.streamId, otherStart])),
+      sourceProof: { throughSeq: current.throughSeq, integrityDigest: current.integrityDigest },
+    })
+    expect(other.supported).toBe(false)
+    expect(bound?.current()).toBe(true)
+    const refused = await readObserverRoot(input, source, 's', signal, {
+      ...target,
+      sourceProof: { ...target.sourceProof, integrityDigest: '0'.repeat(64) },
+    })
+    expect(refused.supported).toBe(false)
+    expect(bound?.current()).toBe(false)
+    bound?.release()
+    expect(sourceCurrent.health().records).toBe(0)
+  } finally {
+    release?.()
+    owner.abort()
+  }
+})
