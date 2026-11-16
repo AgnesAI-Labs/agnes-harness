@@ -9,6 +9,7 @@ import type {
   Receipt,
   Slot,
 } from './origin.js'
+import { readObserverBirth, retireObserverBirth } from './origin-birth.js'
 import type { OriginSeal, OriginSealBinding } from './origin-seal.js'
 
 type Access = {
@@ -55,6 +56,28 @@ export function createOriginRecovery(producer: Producer, access: Access): Observ
     return { cell, owner, seal }
   }
   return {
+    birth(session) {
+      return readObserverBirth(producer, session, binding(session))?.descriptor
+    },
+    restoreBirth(session) {
+      const cell = binding(session)
+      if (!readObserverBirth(producer, session, cell)) throw Error('observerOriginIssuerRequired')
+      if (cell.generation?.alive()) return
+      const key = JSON.stringify([cell.log.key, cell.lane])
+      const owner = producer.owners.get(key) ?? {
+        key,
+        producer,
+        identity: Object.freeze({}),
+        slots: new Set<Slot>(),
+      }
+      owner.current?.close()
+      const generation = access.create(owner, cell.log, cell.lane)
+      generation.bindLoop(session.d.loopSourcePackage)
+      owner.current = generation
+      producer.owners.set(key, owner)
+      cell.generation = generation
+      cell.install(generation)
+    },
     baseline(session, context) {
       const { seal } = certified(session, context)
       return seal
@@ -92,6 +115,7 @@ export function createOriginRecovery(producer: Producer, access: Access): Observ
       const operation = Object.freeze({})
       let completed = false
       let candidate: OriginSeal | undefined
+      const born = readObserverBirth(producer, session, binding(session))
       return {
         verify(query) {
           if (!current() || access.actual(session) !== generation) return false
@@ -130,6 +154,7 @@ export function createOriginRecovery(producer: Producer, access: Access): Observ
           }
           completed = true
           if (candidate) generation.owner.certified = candidate
+          if (candidate) retireObserverBirth(producer, born?.token)
           for (const slot of generation.owner.slots) {
             if (
               slot.kind !== 'receipt' ||

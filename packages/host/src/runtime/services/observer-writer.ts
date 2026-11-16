@@ -38,7 +38,10 @@ export type ObserverTransaction<P extends ObserverPolicy | undefined = ObserverP
 
 export function createObserverContext(deps: ObserverAuthorityDeps) {
   const blocked = new Set<string>()
-  const localAdmissions = new Map<string, { streamId: string; identitySeq: number }>()
+  const localAdmissions = new Map<
+    string,
+    { streamId?: string; identitySeq?: number; initial?: boolean; birth?: object; generation: number }
+  >()
   const dirty = deps.originState ?? createObserverOriginState()
   let recovery: ObserverOriginRecovery | undefined
   const pending = new Map<string, { seq: number; session: HostSession; origin: boolean }>()
@@ -85,6 +88,17 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
     (port) => {
       recovery = port
       dirty.bindOwner(port.owner)
+    },
+    {
+      register(session, retain) {
+        if (localAdmissions.has(session.key) || localAdmissions.size >= 1024) return
+        const record = { generation: 0 } as { generation: number; birth?: object }
+        localAdmissions.set(session.key, record)
+        const token = retain()
+        if (token) record.birth = token
+        else if (localAdmissions.get(session.key) === record) localAdmissions.delete(session.key)
+      },
+      lookup: (session) => localAdmissions.get(session.key)?.birth,
     },
   )
   const runTransaction = async <T, P extends ObserverPolicy | undefined>(

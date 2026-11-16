@@ -2,7 +2,9 @@ import {
   discoverObserverChildHead,
   isObserverOriginChild,
   readObserverOriginGap,
+  revalidateObserverBirthParent,
   revalidateObserverOriginHead,
+  verifyObserverBirthSource,
   verifyObserverChildBirth,
   verifyObserverOriginSource,
 } from '@agnes/observability/observer'
@@ -75,13 +77,35 @@ export function createObserverOriginRecovery(options: {
       current()
     }
     const seal = proof.from.originSeal
+    let birthProof: Awaited<ReturnType<typeof verifyObserverBirthSource>> | undefined
+    if (!seal) {
+      current()
+      const original = await options.client.backend(
+        id,
+        'origin.child',
+        { version: 3, kind: 'own-birth' },
+        signal,
+        owner,
+      )
+      current()
+      if (
+        !isObserverOriginChild(original) ||
+        original.version !== 3 ||
+        original.sessionId !== id ||
+        !original.record
+      )
+        throw Error('observerBirthMismatch')
+      birthProof = await verifyObserverBirthSource(source, id, proof.target.seq, original.record, signal)
+      current()
+      if (birthProof.streamId !== proof.target.streamId) throw Error('observerBirthMismatch')
+    }
     const baseline = seal
       ? {
           throughSeq: seal.coveredSeq,
           integrityDigest: seal.integrityDigest,
           policyRevision: seal.policyRevision,
         }
-      : { throughSeq: 0, policyRevision: 0 }
+      : birthProof!.prefix
     let after = baseline.throughSeq
     let gap = await readObserverOriginGap(
       source,
@@ -143,6 +167,7 @@ export function createObserverOriginRecovery(options: {
       )
       current()
     }
+    if (birthProof) await revalidateObserverBirthParent(source, birthProof, signal)
     let marked = false
     return () => {
       if (marked) return

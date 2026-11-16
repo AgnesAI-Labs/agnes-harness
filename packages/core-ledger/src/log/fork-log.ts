@@ -14,10 +14,15 @@ import {
   LedgerIntegrityFailure,
   verifyIntegrityRows,
 } from './integrity.js'
-import type { OpenLogOptions, SessionLogImpl } from './session-log.js'
+import type { AppendOptions, OpenLogOptions, SessionLogImpl } from './session-log.js'
 import type { IntegrityRow, StorageAdapter } from './storage.js'
 
 type ForkOpeners = {
+  appendCreated(
+    child: SessionLogImpl,
+    events: EventInput[],
+    options: AppendOptions,
+  ): ReturnType<SessionLogImpl['append']>
   cold(options: OpenLogOptions): Promise<SessionLogImpl>
   live(
     options: OpenLogOptions,
@@ -142,7 +147,8 @@ export async function forkInto(
       checkParent()
       return child
     }
-    await child.append(
+    await openers.appendCreated(
+      child,
       [
         {
           type: 'session/start',

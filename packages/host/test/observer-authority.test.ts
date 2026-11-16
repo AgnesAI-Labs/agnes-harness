@@ -971,6 +971,20 @@ it('bounds default admission owner state across closed sessions while continuity
     ),
   ).rejects.toThrow('observerContinuityUnavailable')
   expect(await f.session.scan({ type: 'x/observer/grant', limit: 1 })).toEqual([])
+  const { readObserverOwnBirth } = await import('@agnes/core')
+  context.deps.ownsSession = (actual) => f.host.kernel.get(actual.key) === actual
+  const slot = f.host.kernel.o.observerOrigin
+  if (!slot) throw Error('missing actual Kernel observer slot')
+  slot.current = context.origin
+  const overflow = await f.host.createSession({
+    key: 'real-overflow',
+    cwd: f.session.d.cwd,
+    skipBackgroundWriters: true,
+  })
+  expect(context.localAdmissions.size).toBe(1024)
+  expect(readObserverOwnBirth(context.origin, overflow)).toBeUndefined()
+  await overflow.append([overflow.ev('x/test/ordinary-progress', {}, { ignorable: true })])
+  expect(overflow.d.log.faulted).toBe(false)
 })
 
 it('binds explicit local rebuild through the sole writer while the outside witness is unavailable', async () => {
@@ -1575,6 +1589,9 @@ it.each([
   'reopen-dirty',
   'reopen-invalid',
   'reopen-foreign',
+  'fork-root',
+  'fork-delegated',
+  'seed-close',
 ] as const)(
   'uses the actual Host loop producer for a null-step origin with every external channel disabled (%s)',
   async (change) => {
@@ -1594,7 +1611,8 @@ it.each([
     let witnessEntered: (() => void) | undefined
     let childKey: string | undefined,
       childOrdinal = 0,
-      initialEnrollment = true
+      initialEnrollment = true,
+      ordinaryWitness = false
     const driver = (ctx: import('@agnes/extension-api').LoopContext) => ({
       checkpoint: () => codec.encode('ready'),
       cancel() {},
@@ -1674,12 +1692,18 @@ it.each([
           policy: { revision: 0, telemetryDisabled: true, destinations: [] },
         }),
         continuity: {
-          inspect: async () => ({ state: anchor ? 'continuous' : 'continuationRequired' }),
+          inspect: async () => ({
+            state: anchor ? 'continuous' : 'continuationRequired',
+            ...(anchor ? { continuityId: anchor.continuityId } : {}),
+          }),
           enroll: async () => {
             if (!initialEnrollment) throw Error('origin repair must not enroll across dirty')
           },
-          witness: async () => {
-            throw Error('origin repair must use original owned execution')
+          witness: async (id, input) => {
+            if (!ordinaryWitness) throw Error('origin repair must use original owned execution')
+            const head = (await backend!(id, 'head', {}, signal)) as { streamId: string }
+            if (!anchor || anchor.version !== 2) throw Error('missing original outside fixture binding')
+            anchor = { ...anchor, ...input, streamId: head.streamId, version: 2, originSeal: null }
           },
           executeRecovery: (_id, operation, input) => {
             const result = Promise.resolve().then(() => {
@@ -1708,7 +1732,7 @@ it.each([
             }
           },
         },
-        integrityAt: async () => 'a'.repeat(64),
+        integrityAt: async (id, seq, abort) => backend!(id, 'integrityAt', { seq }, abort) as Promise<string>,
         fenceRequests: () => undefined,
       },
     })
@@ -1736,7 +1760,154 @@ it.each([
       preparedDigest: sha256Hex(jcs([])),
       anchorDigest: 'a'.repeat(64),
     }
+    if (change === 'unchanged') {
+      const { verifyObserverBirthSource, isObserverOriginChild, isObserverOriginChildQuery } = await import(
+        '@agnes/observability/contract'
+      )
+      const originalBirth = await backend(
+        parent.key,
+        'origin.child',
+        { version: 3, kind: 'own-birth' },
+        signal,
+      )
+      if (!isObserverOriginChild(originalBirth) || originalBirth.version !== 3 || !originalBirth.record)
+        throw Error('missing real birth descriptor')
+      for (const invalid of [
+        { ...originalBirth, extra: true },
+        { ...originalBirth, version: 2 },
+        { ...originalBirth, sessionId: 'x'.repeat(257) },
+        { ...originalBirth, record: { ...originalBirth.record, ownStartSeq: 0 } },
+        { ...originalBirth, record: { ...originalBirth.record, ownStartDigest: 'A'.repeat(64) } },
+        {
+          ...originalBirth,
+          record: { ...originalBirth.record, parent: { sessionId: 'x'.repeat(257), boundarySeq: 1 } },
+        },
+        { ...originalBirth, record: { ...originalBirth.record, lane: 'x'.repeat(65) } },
+        { ...originalBirth, record: { ...originalBirth.record, extra: true } },
+      ])
+        expect(isObserverOriginChild(invalid)).toBe(false)
+      expect(
+        isObserverOriginChildQuery({ version: 3, kind: 'own-birth', record: originalBirth.record }),
+      ).toBe(false)
+      const source: ObserverReadPort = {
+        list: (cursor, limit, abort) =>
+          backend('', 'list', { cursor, limit }, abort) as ReturnType<ObserverReadPort['list']>,
+        scan: (id, query, abort) => backend(id, 'scan', query, abort) as ReturnType<ObserverReadPort['scan']>,
+        privacy: (id, abort) => backend(id, 'privacy', {}, abort) as ReturnType<ObserverReadPort['privacy']>,
+        integrityAt: (id, seq, abort) => backend(id, 'integrityAt', { seq }, abort) as Promise<string>,
+        snapshot: async (id, toSeq, abort) => {
+          const opened = (await backend(id, 'snapshot.open', { toSeq }, abort)) as {
+            supported: boolean
+            leaseId: string
+          }
+          if (!opened.supported || !opened.leaseId) throw Error('missing actual snapshot')
+          const leaseId = opened.leaseId
+          return {
+            scan: (query, inner) =>
+              backend(id, 'snapshot.scan', { leaseId, query }, inner) as ReturnType<
+                import('@agnes/observability/contract').ObserverReadSnapshot['scan']
+              >,
+            integrityAt: (seq, inner) =>
+              backend(id, 'snapshot.integrity', { leaseId, seq }, inner) as Promise<string>,
+            close: async () => {
+              await backend(id, 'snapshot.close', { leaseId }, signal)
+            },
+          }
+        },
+      }
+      for (const mutation of [
+        { ownStartSeq: 2 },
+        { ownStartDigest: '0'.repeat(64) },
+        { lane: 'foreign' },
+        { parent: { sessionId: parent.key, boundarySeq: 1 } },
+      ])
+        await expect(
+          verifyObserverBirthSource(
+            source,
+            parent.key,
+            parent.lastSeq,
+            { ...originalBirth.record, ...mutation },
+            signal,
+          ),
+        ).rejects.toThrow()
+      expect(
+        (await verifyObserverBirthSource(source, parent.key, parent.lastSeq, originalBirth.record, signal))
+          .prefix,
+      ).toMatchObject({
+        throughSeq: 1,
+        integrityDigest: originalBirth.record.ownStartDigest,
+        policyRevision: 0,
+      })
+      expect(parent.d.log.faulted).toBe(false)
+      expect(
+        await backend(parent.key, 'origin.child', { version: 3, kind: 'own-birth' }, signal),
+      ).toMatchObject({
+        version: 3,
+        kind: 'own-birth',
+        sessionId: parent.key,
+        record: {
+          lane: 'main',
+          ownStartSeq: 1,
+          ownStartDigest: await backend(parent.key, 'integrityAt', { seq: 1 }, signal),
+          parent: null,
+        },
+      })
+      for (const query of [
+        { version: 3, kind: 'own-birth', sessionId: parent.key },
+        { version: 3, kind: 'foreign' },
+        { version: 3, kind: 'own-birth', extra: true },
+      ])
+        await expect(backend(parent.key, 'origin.child', query, signal)).rejects.toThrow(
+          'observerSourceUnsupported',
+        )
+    }
+    if (change === 'seed-close') {
+      let releaseSeed!: () => void
+      witnessDrain = new Promise<void>((resolve) => {
+        releaseSeed = resolve
+      })
+      const entered = new Promise<void>((resolve) => {
+        witnessEntered = resolve
+      })
+      const seeding = observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal })
+      const refused = expect(seeding).rejects.toThrow('observerWriterMoved')
+      try {
+        await entered
+        await parent.enqueue('next-turn', {
+          actor: parent.d.actor,
+          content: [{ type: 'text', text: 'child while first seal cleanup held' }],
+        })
+        expect(await parent.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'completed' })
+        expect(await parent.scan({ type: 'x/observer/child-origin', toSeq: parent.lastSeq })).toHaveLength(1)
+        const head = parent.lastSeq
+        await parent.close()
+        expect(host.kernel.get(parent.key)).toBeUndefined()
+        parent = await host.createSession({ key: parent.key, cwd: root, loop })
+        releaseSeed()
+        await refused
+        expect(await backend(parent.key, 'otlp.root', {}, signal)).toEqual({ supported: false })
+        witnessDrain = undefined
+        witnessEntered = undefined
+        await observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal })
+        expect(parent.lastSeq).toBe(head)
+        expect(await backend(parent.key, 'otlp.root', {}, signal)).toMatchObject({
+          supported: true,
+          throughSeq: head,
+        })
+        expect(
+          await backend(parent.key, 'origin.child', { version: 3, kind: 'own-birth' }, signal),
+        ).toMatchObject({ record: null })
+      } finally {
+        releaseSeed()
+        await seeding.catch(() => undefined)
+      }
+      return
+    }
     await observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal })
+    if (change === 'unchanged')
+      expect(
+        await backend(parent.key, 'origin.child', { version: 3, kind: 'own-birth' }, signal),
+      ).toMatchObject({ record: null })
     initialEnrollment = false
     await parent.enqueue('next-turn', { actor: parent.d.actor, content: [{ type: 'text', text: 'go' }] })
     expect(await parent.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'completed' })
@@ -1954,6 +2125,86 @@ it.each([
       await expect(backend(parent.key, 'origin.child', originQuery, signal)).rejects.toThrow(
         'observerOriginIssuerRequired',
       ) // Covered attestation is not a replayable capability.
+      if (change === 'fork-root' || change === 'fork-delegated') {
+        const base = parent,
+          boundarySeq = base.lastSeq
+        parent = await host.createSession({
+          key: 'user-fork',
+          cwd: root,
+          loop: { id: loop.id, version: loop.version },
+          parent: { key: base.key, boundarySeq },
+          skipBackgroundWriters: true,
+          ...(change === 'fork-delegated'
+            ? {
+                delegation: {
+                  kind: 'fork' as const,
+                  creationId: 'actual-kernel-delegated-birth',
+                  rootTaskId: 'kernel-birth-only',
+                  generationDepth: 1,
+                },
+              }
+            : {}),
+        })
+        expect(
+          await backend(parent.key, 'origin.child', { version: 3, kind: 'own-birth' }, signal),
+        ).toMatchObject({
+          sessionId: parent.key,
+          record: { ownStartSeq: boundarySeq + 1, parent: { sessionId: base.key, boundarySeq } },
+        })
+        expect(
+          await parent.scan({ type: 'session/start', fromSeq: boundarySeq + 1, toSeq: boundarySeq + 1 }),
+        ).toMatchObject([
+          { seq: boundarySeq + 1, data: { key: parent.key, parent: { key: base.key, boundarySeq } } },
+        ])
+        initialEnrollment = true
+        ordinaryWitness = true
+        try {
+          await observer(parent.key, 'installRules', { rulesVersion: 'v1' }, { credential: 'local', signal })
+          await observer(
+            parent.key,
+            'enrollContinuation',
+            { reason: 'fork', expectedPolicyRevision: 0 },
+            { credential: 'local', signal },
+          )
+        } finally {
+          initialEnrollment = false
+          ordinaryWitness = false
+        }
+        if (change === 'fork-delegated') {
+          await observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal })
+          expect(anchor).toMatchObject({
+            version: 2,
+            originSeal: { sessionId: parent.key, coveredSeq: parent.lastSeq },
+          })
+          expect(await backend(parent.key, 'otlp.root', {}, signal)).toEqual({ supported: false })
+          expect(
+            await backend(parent.key, 'origin.child', { version: 3, kind: 'own-birth' }, signal),
+          ).toMatchObject({ record: null })
+          return
+        }
+        expect(await backend(parent.key, 'otlp.root', {}, signal)).toMatchObject({ supported: true })
+        await parent.enqueue('next-turn', {
+          actor: parent.d.actor,
+          content: [{ type: 'text', text: 'a real child from the independently enrolled user fork' }],
+        })
+        expect(await parent.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'completed' })
+        expect(
+          await parent.scan({
+            type: 'x/observer/child-origin',
+            fromSeq: boundarySeq + 1,
+            toSeq: parent.lastSeq,
+          }),
+        ).toHaveLength(1)
+        await observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal })
+        expect(anchor).toMatchObject({
+          version: 2,
+          originSeal: { sessionId: parent.key, coveredSeq: parent.lastSeq },
+        })
+        expect(await backend(parent.key, 'otlp.root', {}, signal)).toMatchObject({
+          supported: true,
+          throughSeq: parent.lastSeq,
+        })
+      }
       if (change.startsWith('reopen-')) {
         expect(anchor).toMatchObject({
           version: 2,

@@ -92,6 +92,8 @@ Core 仅从正常提交的 intent 及实际消耗的工具 permit 或 loop recei
 
 同一 producer 关闭后重开只转移未完成义务，不复制正向 guard。全部 Core 槽位真实排空后，既有 continuity 行中的私有版本化前缀 seal 允许后台重新接入同一 producer；替换 Host 无法认证它。seal 通过每个 producer 的私有 MAC 绑定原物理 continuity 与已验证正常前缀，不授予权限，也不证明旧 I/O 清理。即使更晚的普通 witness 携带较旧 seal，修复仍从 seal 认证的覆盖前缀开始，每个后续 origin 仍需原始 receipt。旧 guard 永久失效，重开会话须等全新来源验证及原 full-head CAS、fsync、清理排空后才恢复正向。版本 1 continuity 仍可读取，但缺少 seal 时不能恢复已丢失的 origin owner。不会保留关闭会话历史或永久配额槽。
 
+own birth 仅从真实首个正常会话头提交捕获。fork 使用全新 opaque construction handle 和规范的一次性 receipt，existing-child 返回、复制字段或 callback 都不能填充证明；普通新根使用真实私有会话头 append scope。既有有界 local-admission holder 只保留一个小型 birth token，直到原初始化及 birth-only full-head seal 真正排空，零 child 会话也如此。fork 仍须独立建立 continuation 和 local admission。后台通过闭合私有 birth descriptor，先排空父前缀，再读取自身来源，核验正常会话头摘要及完整 policy 最大值。已验证自身域之前的继承 origin 关联不属于新 owner 的 issuer 扫描。birth 来源不使委派会话成为普通根，也不转移 grant。
+
 只有原私有 continuity producer 能以精确旧行 CAS 推进严格完整当前 head 见证。它验证全部中间 origin，以及混合 prepared/receipt 的原保留来源、规范 preparation 和字节、真实 transport receipt 或持久 accepted journal；不重放 Host 一次性 verifier，也不签发替代回执。同一 home 所有者最多接纳七个普通工作，保留第八槽供 fence；元数据仍共用原 512 条/1 MiB 预算。最多两个尚未完成的 usage proof 句柄，各在捕获前预留 64 条和 128 KiB；只有原 client 工作排空且原 witness 写入、fsync、cleanup 真正成功后才释放。私有同 client 的 never-issued-write 证明可在原工作排空后释放未使用捕获。失联、取消或 false exit 结果都不是 drain；caller Worker 真实退出也只证明该 Worker 工作结束，不能证明 daemon I/O 完成。这些本机元数据证明不授予发送或内容权限，父子 grant 和当前隐私仍各自独立。
 
 ## 经过认证的 OTLP scope

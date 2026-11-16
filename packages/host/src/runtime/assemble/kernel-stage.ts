@@ -6,6 +6,7 @@ import {
   hasChildControl,
   Kernel,
   type ObserverOriginSlot,
+  readObserverOwnBirth,
   type SessionImpl,
   verifyObserverChildOrigin,
 } from '@agnes/core'
@@ -384,6 +385,12 @@ function observerChildLookup(
       kernel.get(id) === parent &&
       parent.d.log.storage === storage
     if (!current() || !hasChildControl(storage)) throw Error('observerSourceUnsupported')
+    if (query.version === 3) {
+      const record = parent && readObserverOwnBirth(slot.current, parent)
+      const result = { ...query, sessionId: id, record: record ?? null }
+      if (!current() || !isObserverOriginChild(result)) throw Error('observerSourceUnsupported')
+      return result
+    }
     const issued = () =>
       query.version === 1 || (!!parent && verifyObserverChildOrigin(slot.current, parent, query))
     if (!issued()) throw Error('observerOriginIssuerRequired')

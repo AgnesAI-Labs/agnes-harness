@@ -2,7 +2,13 @@ import { defaultIds } from '@agnes/core-common/ids'
 import type { Event, EventInput, Seq } from '@agnes/core-common/types'
 import { describe, expect, it } from 'vitest'
 import { MemoryStorage } from '../src/log/memory-storage.js'
-import { SessionLogImpl, type Timers } from '../src/log/session-log.js'
+import {
+  createForkBirthCapture,
+  readForkBirthReceipt,
+  SessionLogImpl,
+  type Timers,
+  takeForkBirthReceipt,
+} from '../src/log/session-log.js'
 
 const actor = {
   id: 'u',
@@ -44,13 +50,110 @@ const textOf = (event: Event): string | undefined =>
   (event.data as { content?: Array<{ text?: string }> } | null)?.content?.[0]?.text
 
 describe('SessionLogImpl.forkInto', () => {
+  it('keeps closed and copied captures unfilled and consumes a shared capture only once', async () => {
+    const storage = new MemoryStorage(),
+      parent = await openParent(storage)
+    await parent.append([user('base')])
+    const closed = createForkBirthCapture(),
+      shared = createForkBirthCapture()
+    closed.close()
+    const logs: SessionLogImpl[] = []
+    try {
+      const noProof = await parent.forkInto(1, 'closed', { ...opener, birthCapture: closed.capture })
+      logs.push(noProof)
+      expect(
+        takeForkBirthReceipt(closed.capture, noProof, {
+          ...opener,
+          parent,
+          storage,
+          key: 'closed',
+          boundarySeq: 1,
+        }),
+      ).toBeUndefined()
+      const copy = structuredClone(shared.capture)
+      const copied = await parent.forkInto(1, 'copied', { ...opener, birthCapture: copy })
+      logs.push(copied)
+      expect(
+        takeForkBirthReceipt(copy, copied, { ...opener, parent, storage, key: 'copied', boundarySeq: 1 }),
+      ).toBeUndefined()
+      const [first, second] = await Promise.all(
+        ['first', 'second'].map((key) =>
+          parent.forkInto(1, key, { ...opener, birthCapture: shared.capture }),
+        ),
+      )
+      if (!first || !second) throw Error('missing actual parallel fork logs')
+      logs.push(first, second)
+      expect(
+        takeForkBirthReceipt(shared.capture, first, {
+          ...opener,
+          parent,
+          storage,
+          key: 'first',
+          boundarySeq: 1,
+        }),
+      ).toBeDefined()
+      expect(
+        takeForkBirthReceipt(shared.capture, second, {
+          ...opener,
+          parent,
+          storage,
+          key: 'second',
+          boundarySeq: 1,
+        }),
+      ).toBeUndefined()
+      await parent.append([user('ordinary parent still usable')])
+      expect(parent.faulted).toBe(false)
+    } finally {
+      shared.close()
+      for (const log of logs) await log.close()
+      await parent.close()
+    }
+  })
   it('opens a child on the immutable parent prefix and writes session/start.parent first', async () => {
     const storage = new MemoryStorage()
     const parentEvents: Event[] = []
     const parent = await openParent(storage, 'parent', (events) => parentEvents.push(...events))
     await parent.append([user('one'), user('two'), user('excluded')])
 
-    const child = await parent.forkInto(2, 'child', opener)
+    const scope = createForkBirthCapture()
+    const child = await parent.forkInto(2, 'child', { ...opener, birthCapture: scope.capture })
+    const expected = { ...opener, parent, storage, key: 'child', boundarySeq: 2 }
+    const receipt = takeForkBirthReceipt(scope.capture, child, expected)
+    if (!receipt) throw Error('missing actual normal fork receipt')
+    const [normal] = await storage.scanIntegrity('child', { fromSeq: 3, toSeq: 3, limit: 1 })
+    expect(readForkBirthReceipt(receipt, child, expected)).toEqual({
+      ownStartSeq: 3,
+      ownStartDigest: normal?.integrity?.digest,
+    })
+    expect(readForkBirthReceipt(structuredClone(receipt), child, expected)).toBeUndefined()
+    expect(readForkBirthReceipt(receipt, parent, expected)).toBeUndefined()
+    const { createForkBirthRecorder } = await import('../src/log/fork-birth-capture.js')
+    const foreign = createForkBirthRecorder(),
+      forged = foreign.create()
+    const recording = foreign.claim(forged.capture, expected)
+    if (!normal?.integrity) throw Error('missing actual integrity')
+    recording?.record(child, opener.writerRunId, normal.event, normal.integrity.digest, normal.event.data, 3)
+    const foreignReceipt = foreign.take(forged.capture, child, expected)
+    if (!foreignReceipt) throw Error('foreign registry did not create its own fixture receipt')
+    expect(readForkBirthReceipt(foreignReceipt, child, expected)).toBeUndefined()
+    forged.close()
+    for (const altered of [
+      { key: 'foreign' },
+      { boundarySeq: 1 },
+      { lane: 'foreign' },
+      { writerRunId: 'foreign' },
+      {
+        delegation: { kind: 'fork' as const, creationId: 'foreign', rootTaskId: 'root', generationDepth: 1 },
+      },
+      { storage: new MemoryStorage() },
+    ])
+      expect(readForkBirthReceipt(receipt, child, { ...expected, ...altered })).toBeUndefined()
+    expect(
+      readForkBirthReceipt(receipt, child, { ...expected, actor: { ...actor, id: 'foreign' } }),
+    ).toBeUndefined()
+    expect(takeForkBirthReceipt(scope.capture, child, expected)).toBeUndefined()
+    scope.close()
+    expect(readForkBirthReceipt(receipt, child, expected)).toBeUndefined()
 
     expect(child.parent).toEqual({ key: 'parent', boundarySeq: 2 })
     expect(child.lastSeq).toBe(5)
@@ -146,7 +249,19 @@ describe('SessionLogImpl.forkInto', () => {
     expect(first.latest('inbox')).toBeUndefined()
     await first.close()
 
-    const second = await parent.forkInto(1, 'child', { ...opener, writerRunId: 'child-run-2' })
+    const captured = createForkBirthCapture()
+    const secondOpener = { ...opener, writerRunId: 'child-run-2', birthCapture: captured.capture }
+    const second = await parent.forkInto(1, 'child', secondOpener)
+    expect(
+      takeForkBirthReceipt(captured.capture, second, {
+        ...secondOpener,
+        parent,
+        storage,
+        key: 'child',
+        boundarySeq: 1,
+      }),
+    ).toBeUndefined()
+    captured.close()
     await second.close()
     const third = await parent.forkInto(1, 'child', { ...opener, writerRunId: 'child-run-3' })
     const own = await third.scan({ fromSeq: 2, limit: 20 })

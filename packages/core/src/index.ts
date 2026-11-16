@@ -240,6 +240,7 @@ export {
   type ObserverOriginBridge,
   type ObserverOriginRecovery,
   type ObserverOriginSlot,
+  readObserverOwnBirth,
   verifyObserverChildOrigin,
 } from './observer/origin.js'
 export {

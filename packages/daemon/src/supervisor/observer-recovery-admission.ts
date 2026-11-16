@@ -9,7 +9,7 @@ export function admitObserverRecovery<T>(
   original: () => Promise<T>,
 ): Promise<T> {
   return controls.operation(async () => {
-    const release = budget.reserve(input, 1, 6 * 16 * 1024 + 2048)
+    const release = budget.reserve(input, 1, 8 * 16 * 1024 + 3072)
     try {
       return await original()
     } finally {

@@ -52,9 +52,11 @@ import {
   bindObserverOrigin,
   type ObserverOriginSlot,
   type OriginGeneration,
+  observerBirthReady,
   openObserverOrigin,
   openObserverTracked,
 } from './observer/origin.js'
+import { forkObserverSession, observerForkModels } from './observer/origin-birth.js'
 import type { RefinementDeps } from './refinement/scheduler.js'
 import type { RefinementTriggerSink } from './refinement/triggers.js'
 import { HookRegistry } from './registry/hooks.js'
@@ -510,6 +512,7 @@ export class Kernel {
     const fsOps = so.workspaceRuntime?.fs ?? this.o.fsOps
     await assertFsEnforces(fsOps, fitted.sandbox.fsPolicy())
     let forked: Awaited<ReturnType<SessionImpl['d']['log']['forkInto']>> | undefined
+    let forkBirth: object | undefined
     const requestedLoop = async () =>
       so.loop ??
       (typeof so.defaultLoop === 'function' ? await so.defaultLoop() : so.defaultLoop) ??
@@ -524,39 +527,30 @@ export class Kernel {
         throw new CoreError('E_DEPTH_EXCEEDED', `parent session ${so.parent.key} is not open`, {
           parent: so.parent.key,
         })
-      forked = await parent.d.log.forkInto(so.parent.boundarySeq, key, {
-        commitCheck: () => {
-          if (parent.closingOrClosed) throw new CoreError('E_CLOSED', 'parent session closed')
+      const opening = await forkObserverSession(
+        this.o.observerOrigin?.current,
+        parent.d.log,
+        so.parent.boundarySeq,
+        key,
+        {
+          commitCheck: () => {
+            if (parent.closingOrClosed) throw new CoreError('E_CLOSED', 'parent session closed')
+          },
+          actor: so.actor,
+          agnesVersion: this.o.agnesVersion ?? '0.0.0',
+          preset: preset.name,
+          ...(preset.permission ? { permission: preset.permission } : {}),
+          resolvedProfileHash: so.resolvedProfileHash,
+          ...(so.resolvedPresetHash ? { resolvedPresetHash: so.resolvedPresetHash } : {}),
+          writerRunId: so.writerRunId,
+          lane,
+          loop: selection,
+          modelSelections: observerForkModels(preset),
+          ...(so.delegation ? { delegation: so.delegation } : {}),
         },
-        actor: so.actor,
-        agnesVersion: this.o.agnesVersion ?? '0.0.0',
-        preset: preset.name,
-        ...(preset.permission ? { permission: preset.permission } : {}),
-        resolvedProfileHash: so.resolvedProfileHash,
-        ...(so.resolvedPresetHash ? { resolvedPresetHash: so.resolvedPresetHash } : {}),
-        writerRunId: so.writerRunId,
-        lane,
-        loop: selection,
-        modelSelections: Object.entries(preset.model.id).flatMap(([slot, model]) => {
-          const route = preset.model.route[slot]
-          return model && route
-            ? [
-                {
-                  slot,
-                  route,
-                  model,
-                  ...(preset.model.thinking[slot] === undefined
-                    ? {}
-                    : { thinking: preset.model.thinking[slot] }),
-                  ...(preset.model.contextWindow?.[slot] === undefined
-                    ? {}
-                    : { contextWindow: preset.model.contextWindow[slot] }),
-                },
-              ]
-            : []
-        }),
-        ...(so.delegation ? { delegation: so.delegation } : {}),
-      })
+      )
+      forked = opening.log
+      forkBirth = opening.birth
       const path = forkPaths.get(forked)
       forkPaths.delete(forked)
       if (path?.path === 'cold-open')
@@ -593,7 +587,13 @@ export class Kernel {
       throw error
     }
     const { log, tracker, surface, ui, registersRebuilt } = tracked
-    originGeneration = openObserverOrigin(this.o.observerOrigin?.current, log, lane, previousOriginSession)
+    originGeneration = openObserverOrigin(
+      this.o.observerOrigin?.current,
+      log,
+      lane,
+      previousOriginSession,
+      forkBirth,
+    )
     let session!: SessionImpl
     let memory: import('@agnes/extension-api').MemorySession | undefined
     let factoryPort: HookPort | undefined
@@ -816,6 +816,7 @@ export class Kernel {
         const reason = forked ? 'new' : session.state.session ? 'resume' : 'new'
         resumed = reason === 'resume'
         await session.start()
+        observerBirthReady(session)
         if (so.roleDelegation && !capturedRole)
           await log.append([
             session.ev(ROLE_DELEGATION, so.roleDelegation, { register: ROLE_DELEGATION, ignorable: true }),

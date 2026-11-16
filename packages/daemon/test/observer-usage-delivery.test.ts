@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Duplex } from 'node:stream'
@@ -57,7 +57,8 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
   const signal = new AbortController().signal
   let childKey: string | undefined,
     injectedOrigin = false,
-    receiptCommitted = false
+    receiptCommitted = false,
+    warmOriginCount: number | undefined
   const pending = new Map<
     string,
     { resolve(value: unknown): void; reject(error: unknown): void; onReply?(): void }
@@ -128,7 +129,7 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
             content: [{ type: 'text', text: 'delegate while original receipt witness waits' }],
           })
           expect(await parent.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'completed' })
-          expect(await parent.scan({ type: 'x/observer/child-origin', limit: 64 })).toHaveLength(1)
+          warmOriginCount = (await parent.scan({ type: 'x/observer/child-origin', limit: 64 })).length
         }
       }
       return new Promise<unknown>((resolve, reject) => {
@@ -291,6 +292,37 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
       destinationId: 'fixture',
       expectedPolicyRevision: 0,
     })) as ObserverGrant
+    const originalSession = host!.kernel.get('s')!
+    expect(await originalSession.scan({ type: 'x/observer/child-origin', limit: 64 })).toEqual([])
+    const zeroOriginHead = originalSession.lastSeq
+    let seeded = false
+    for (const entry of await readdir(witness, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name === 'registry.json') continue
+      const row = JSON.parse(await readFile(join(witness, entry.name), 'utf8')) as {
+        sessionId?: string
+        version?: number
+        seq?: number
+        originSeal?: { sessionId: string; coveredSeq: number; integrityDigest: string }
+      }
+      if (row.sessionId !== 's') continue
+      expect(row.version).toBe(2)
+      expect(row.seq).toBe(zeroOriginHead)
+      if (!row.originSeal || !host?.observerBackend) throw Error('missing actual persisted birth-only seal')
+      expect(row.originSeal.sessionId).toBe('s')
+      expect(row.originSeal.coveredSeq).toBeGreaterThan(0)
+      expect(row.originSeal.coveredSeq).toBeLessThanOrEqual(zeroOriginHead)
+      expect(row.originSeal.integrityDigest).toBe(
+        await host.observerBackend('s', 'integrityAt', { seq: row.originSeal.coveredSeq }, signal),
+      )
+      seeded = true
+    }
+    expect(seeded).toBe(true)
+    await originalSession.close()
+    expect(host!.kernel.get('s')).toBeUndefined() // Real generation wrapper deletion, no direct Kernel reuse.
+    const replacementSession = await host!.createSession({ key: 's', cwd: root })
+    expect(replacementSession).not.toBe(originalSession)
+    expect(replacementSession.lastSeq).toBe(zeroOriginHead)
+    expect(await replacementSession.scan({ type: 'x/observer/child-origin', limit: 64 })).toEqual([])
     const session = host!.kernel.get('s')!
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'synthetic usage' }],
@@ -324,6 +356,15 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
     await runtime.delivery.drain('s', signal)
     const rootRead = host?.observerBackend
     if (!host || !rootRead) throw Error('missing actual root reader')
+    expect(childKey).toBeDefined()
+    const { hasChildControl } = await import('@agnes/core')
+    const originalStorage = session.d.log.storage
+    if (!hasChildControl(originalStorage) || !childKey) throw Error('missing actual child creation owner')
+    expect(await originalStorage.lookupByKey(childKey)).toMatchObject({
+      parentKey: 's',
+      creationPhase: 'deferred',
+    })
+    expect(warmOriginCount).toBe(1) // FIRST actual default child, after original zero-origin close/reopen drains.
     expect(receiptCommitted).toBe(true)
     expect(childKey).toBeDefined()
     expect(await rootRead('s', 'otlp.root', {}, signal)).toEqual({ supported: false })

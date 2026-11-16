@@ -16,6 +16,7 @@ export {
 } from './ingest-contract.js'
 export { createIngestTransport } from './ingest-transport.js'
 export { createOriginalObserverTurnAdmission, observerTurnAdmission } from './observer-admission.js'
+export { revalidateObserverBirthParent, verifyObserverBirthSource } from './observer-birth-source.js'
 export type {
   ActivateObserverInput,
   ObserverChannel,
@@ -40,8 +41,10 @@ export type { ObserverExportProof } from './observer-export-page.js'
 export {
   isObserverOriginChild,
   isObserverOriginChildQuery,
+  isObserverOwnBirth,
   type ObserverOriginChild,
   type ObserverOriginChildQuery,
+  type ObserverOwnBirth,
 } from './observer-origin-child.js'
 export {
   discoverObserverChildHead,

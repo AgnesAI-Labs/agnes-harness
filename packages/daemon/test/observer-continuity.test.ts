@@ -9,6 +9,44 @@ import { admitObserverRecovery } from '../src/supervisor/observer-recovery-admis
 import { createObserverRequests } from '../src/supervisor/observer-requests.js'
 import { createObserverSourceBudget } from '../src/supervisor/observer-source-budget.js'
 
+it('charges original birth recovery frames before work and refuses the seventh maximum input', async () => {
+  const controls = createOtlpControl(
+    { businessWorker: () => ({ generation: 1, link: {} }) } as never,
+    'birth-budget',
+  )
+  const budget = createOtlpRecordBudget()
+  const input = { data: 'x'.repeat(16373) } // Exactly 16KiB JSON: 11-byte wrapper +16373.
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let entered = 0
+  const held: Promise<void>[] = []
+  try {
+    for (let index = 0; index < 6; index++)
+      held.push(
+        admitObserverRecovery(controls, budget, input, async () => {
+          entered++
+          await gate
+        }),
+      )
+    while (entered < 6) await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(budget.health()).toEqual({ records: 6, bytes: 903168 })
+    await expect(
+      admitObserverRecovery(controls, budget, input, async () => {
+        throw Error('must not enter overflow')
+      }),
+    ).rejects.toThrow('observerOtlpCapacity')
+    expect(entered).toBe(6)
+    await controls.priority(async () => {})
+    expect(budget.health()).toEqual({ records: 6, bytes: 903168 })
+  } finally {
+    release()
+    await Promise.all(held)
+  }
+  expect(budget.health()).toEqual({ records: 0, bytes: 0 })
+})
+
 const heldRecoveryCleanup = vi.hoisted(() => ({ run: undefined as (() => Promise<void>) | undefined }))
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>()

@@ -18,6 +18,14 @@ import { withChildAdmission } from '../child/idle-retirement.js'
 import { childLifecycle } from '../child/lifecycle.js'
 import { sessionIdentity } from '../loop/scope.js'
 import type { SessionImpl } from '../step/session.js'
+import {
+  appendObserverSessionStart,
+  normalObserverBirth,
+  type ObserverBirth,
+  publishObserverBirth,
+  readObserverBirth,
+  takePreparedBirth,
+} from './origin-birth.js'
 import { createOriginRecovery } from './origin-recovery.js'
 import { createOriginSeals, type OriginSeal, type OriginSealContext } from './origin-seal.js'
 
@@ -30,6 +38,10 @@ export type Producer = {
   owners: Map<string, Owner>
   recovery: boolean
   seals: ReturnType<typeof createOriginSeals>
+  birth?: {
+    register(session: SessionImpl, retain: () => object | undefined): void
+    lookup(session: SessionImpl): object | undefined
+  }
 }
 export type Owner = {
   identity: object
@@ -75,6 +87,7 @@ export type BindingCell = {
   lane: string
   generation: OriginGeneration | undefined
   install(generation: OriginGeneration): void
+  birth?: object
 }
 const generations = new WeakMap<object, BindingCell>()
 const generationOf = (session: SessionImpl) => generations.get(sessionIdentity(session))?.generation
@@ -99,6 +112,8 @@ type OriginProofQuery = {
 type RecoveryContext = { streamId: string; continuityId: string; bindingDigest: string; originSeal: unknown }
 type CertifiedPrefix = { throughSeq: number; integrityDigest?: string; policyRevision: number }
 export type ObserverOriginRecovery = {
+  birth(session: SessionImpl): ObserverBirth | undefined
+  restoreBirth(session: SessionImpl): void
   baseline(session: SessionImpl, context: RecoveryContext): CertifiedPrefix
   restore(session: SessionImpl, context: RecoveryContext): void
 
@@ -204,6 +219,7 @@ export function createObserverOriginBridge(
   record: Producer['record'],
   owns: Producer['owns'],
   recover?: (port: ObserverOriginRecovery) => void,
+  birth?: Producer['birth'],
 ): ObserverOriginBridge {
   const bridge = Object.freeze({})
   const producer = {
@@ -212,6 +228,7 @@ export function createObserverOriginBridge(
     owners: new Map<string, Owner>(),
     recovery: !!recover,
     seals: createOriginSeals(),
+    ...(birth ? { birth } : {}),
   }
   bridges.set(bridge, producer)
   recover?.(
@@ -233,6 +250,7 @@ function collect(owner: Owner, slot: Slot) {
 }
 /** Only normal committed receipts enter this bounded, generation-owned registry. */
 export class OriginGeneration {
+  birthCandidate?: { descriptor: ObserverBirth; storage: SessionLogImpl['storage']; key: string } | undefined
   private current: Lineage | undefined
   private live = true
   private loopSource: string | undefined
@@ -250,6 +268,7 @@ export class OriginGeneration {
     return slot
   }
   committed(events: Event[], extra: AppendedExtra): void {
+    this.birthCandidate ??= normalObserverBirth(this, events, extra)
     const write = appending.getStore()
     if (
       this.owner.producer.recovery &&
@@ -524,19 +543,22 @@ export function openObserverOrigin(
   log: SessionLogImpl,
   lane: string,
   previous?: SessionImpl,
+  birth?: object,
 ): OriginGeneration | undefined {
   const producer = bridge && bridges.get(bridge)
   if (!producer) return
   const key = JSON.stringify([log.key, lane])
+  const candidate = takePreparedBirth(bridge, log, lane, birth)
   const prior = previous && generationOf(previous)
   let owner = producer.owners.get(key)
   if (!owner && prior?.owner.producer === producer && prior.log.key === log.key && prior.lane === lane)
     owner = prior.owner
   // A data key selects capacity. It cannot prove that an unknown previous producer drained.
-  if (!owner && !log.created) return
+  if (!owner && !candidate && (!log.created || log.parent)) return
   owner ??= { key, producer, identity: Object.freeze({}), slots: new Set() }
   owner.current?.close()
   const generation = new OriginGeneration(owner, log, lane)
+  generation.birthCandidate = candidate
   owner.current = generation
   producer.owners.set(key, owner)
   return generation
@@ -560,6 +582,19 @@ export function bindObserverOrigin(
 }
 export function closeObserverOrigin(session: SessionImpl) {
   generationOf(session)?.close()
+}
+export function observerSessionStart(session: SessionImpl, rows: EventInput[]) {
+  return appendObserverSessionStart(session, generationOf(session), rows)
+}
+export function observerBirthReady(session: SessionImpl) {
+  const cell = generations.get(sessionIdentity(session))
+  if (cell) publishObserverBirth(session, cell)
+}
+export function readObserverOwnBirth(bridge: ObserverOriginBridge | undefined, session: SessionImpl) {
+  const producer = bridge && bridges.get(bridge),
+    cell = generations.get(sessionIdentity(session))
+  if (!producer || !cell || !producer.owns(session) || session.closingOrClosed) return
+  return readObserverBirth(producer, session, cell)?.descriptor
 }
 
 /** The actual loop start has its own one-shot committed receipt, independent of tools. */

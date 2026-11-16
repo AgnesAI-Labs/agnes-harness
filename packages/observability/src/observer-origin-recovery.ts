@@ -6,7 +6,7 @@ type Origin = Readonly<{ seq: number; data: ObserverChildOrigin }>
 function denied(): never {
   throw Error('observerOriginRepairRequired')
 }
-async function walk(
+export async function walkObserverSource(
   source: ObserverReadPort,
   id: string,
   head: number,
@@ -72,7 +72,7 @@ export async function readObserverOriginGap(
   let origin: Origin | undefined,
     streamId: string | undefined,
     policyRevision = 0
-  const integrityDigest = await walk(
+  const integrityDigest = await walkObserverSource(
     source,
     id,
     head,
@@ -143,7 +143,7 @@ export async function verifyObserverOriginSource(
     intent = false,
     call = fact.source.kind === 'loop',
     physicalTurn: number | undefined
-  await walk(
+  await walkObserverSource(
     source,
     id,
     head,
@@ -213,7 +213,7 @@ export async function verifyObserverChildBirth(
   expected?: { kind: 'fork' | 'spawn'; boundarySeq: number },
 ) {
   let own = false
-  await walk(source, origin.data.childSessionId, childHead, signal, [], (event) => {
+  await walkObserverSource(source, origin.data.childSessionId, childHead, signal, [], (event) => {
     if (event.type !== 'session/start') return
     const data = event.data as {
       key?: string

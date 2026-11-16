@@ -116,11 +116,14 @@ export const observabilityKind = defineKind<ObservabilityProvider, ServicePorts>
 })
 
 export { createOriginalObserverTurnAdmission } from './observer-admission.js'
+export { revalidateObserverBirthParent, verifyObserverBirthSource } from './observer-birth-source.js'
 export {
   isObserverOriginChild,
   isObserverOriginChildQuery,
+  isObserverOwnBirth,
   type ObserverOriginChild,
   type ObserverOriginChildQuery,
+  type ObserverOwnBirth,
 } from './observer-origin-child.js'
 /** Read-only source contract verification; no service, store, writer or sender is constructed. */
 export {

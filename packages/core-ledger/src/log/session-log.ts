@@ -28,7 +28,6 @@ import {
 } from './integrity.js'
 import {
   type CommitReceipt,
-  type IntegrityCommit,
   type OpWrite,
   RegisterMap,
   type RegisterRow,
@@ -41,27 +40,18 @@ import { makeVerifiedHead } from './verified-head.js'
 
 export type { FullVerifyReport } from './history-verification.js'
 
-export type AppendOptions = {
-  /** Backend command authority recheck after queued writes, immediately before storage commit. */
-  beforeCommit?: () => void | Promise<void>
-  /** Synchronous authority fence after async rechecks, with no await before commit admission. */
-  commitCheck?: () => void
+import { createForkBirthRecorder, type ForkBirthCapture } from './fork-birth-capture.js'
 
-  expectedRegisterSeq?: { register: string; key: string; seq: Seq | null }
-  refineCaller?: boolean
-  /** The program counter of one lane, committed as a register cell at the seq of the batch's last row. */
-  opState?: OpWrite
-  /** Refuse a pending evidence write when the caller already holds its own writer lock. */
-  beforeFullVerify?: 'allow' | 'refuse'
-}
+export type { ForkBirthCapture, ForkBirthExpected, ForkBirthReceipt } from './fork-birth-capture.js'
 
-/** What one committed batch carried besides its rows. */
-export type AppendedExtra = {
-  /** One entry per event; implementers may ignore it. */
-  integrity?: readonly IntegrityCommit[]
-  /** The program-counter cell this batch wrote, when it wrote one. */
-  op?: OpWrite
-}
+const forkBirth = createForkBirthRecorder()
+export const createForkBirthCapture = forkBirth.create
+export const takeForkBirthReceipt = forkBirth.take
+export const readForkBirthReceipt = forkBirth.read
+
+import type { AppendedExtra, AppendOptions } from './append-types.js'
+
+export type { AppendedExtra, AppendOptions } from './append-types.js'
 
 /** Injectable timer pair, so lease renewal can be driven by hand in tests. */
 export type Timers = {
@@ -101,6 +91,9 @@ export type SessionOpenStats = {
  * seals itself the moment a commit fails so no caller can build on a half-written history.
  */
 export class SessionLogImpl {
+  #forkBirth:
+    | { recording: NonNullable<ReturnType<typeof forkBirth.claim>>; data: unknown; seq: number }
+    | undefined
   private readonly observers = new Set<{
     types: ReadonlySet<string> | '*'
     notify: (events: Event[]) => void
@@ -783,6 +776,17 @@ export class SessionLogImpl {
         this.syncRenewal()
       }
       this.integrityState = nextIntegrity.state
+      const birth = this.#forkBirth,
+        first = stamped[0]
+      if (birth && first)
+        birth.recording.record(
+          this,
+          this.o.writerRunId,
+          first,
+          nextIntegrity.entries.find((entry) => entry.seq === first.seq)?.digest,
+          birth.data,
+          birth.seq,
+        )
       if (stamped.some((e) => e.type === 'turn/end'))
         queueMicrotask(() => void this.writeHead().catch(() => undefined))
       if (this.o.onAppended)
@@ -872,6 +876,7 @@ export class SessionLogImpl {
       resolvedProfileHash: string | null
       resolvedPresetHash?: string
       writerRunId: string
+      birthCapture?: ForkBirthCapture
       commitCheck?: () => void
       lane: string
       loop?: { id: string; version: string }
@@ -891,6 +896,13 @@ export class SessionLogImpl {
     },
   ): Promise<SessionLogImpl> {
     this.guard()
+    const recording = forkBirth.claim(opener.birthCapture, {
+      ...opener,
+      parent: this,
+      storage: this.storage,
+      key: childKey,
+      boundarySeq,
+    })
     return forkInto(
       this,
       this.o,
@@ -898,6 +910,14 @@ export class SessionLogImpl {
       {
         cold: (options) => SessionLogImpl.open(options),
         live: (...args) => SessionLogImpl.#openFromLiveParent(...args),
+        appendCreated: async (child, events, options) => {
+          if (recording) child.#forkBirth = { recording, data: events[0]?.data, seq: boundarySeq + 1 }
+          try {
+            return await child.append(events, options)
+          } finally {
+            child.#forkBirth = undefined
+          }
+        },
       },
       boundarySeq,
       childKey,

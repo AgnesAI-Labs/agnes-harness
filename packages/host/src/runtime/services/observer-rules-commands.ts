@@ -139,8 +139,14 @@ export async function initializeLocal(
         },
       })
       // Initial local facts confer no send authority: every grant/send still requires verified continuity.
-      if (context.localAdmissions.size < 1024)
-        context.localAdmissions.set(session.key, { streamId, identitySeq })
+      const record = context.localAdmissions.get(session.key)
+      if (record) {
+        record.streamId = streamId
+        record.identitySeq = identitySeq
+        record.initial = true
+        record.generation++
+      } else if (context.localAdmissions.size < 1024)
+        context.localAdmissions.set(session.key, { streamId, identitySeq, initial: true, generation: 1 })
     }, signal)
   } catch {
     signal.throwIfAborted()
@@ -207,6 +213,37 @@ export async function rebuildLocal(
 
 /** Only a live creation capability can enroll an initial witness; a replayed marker is insufficient. */
 export async function reconcileLocal(context: ObserverContext, id: string, signal: AbortSignal) {
+  const created = context.localAdmissions.get(id)
+  if (created?.initial && created.streamId) {
+    const revision = await context.transact(id, signal, async ({ session, facts, policy }) => {
+      if (
+        session.d.log.parent ||
+        facts.imported ||
+        facts.identity?.streamId !== created.streamId ||
+        facts.identity?.lineage
+      )
+        observerDenied('observerContinuationRequired')
+      return policy.revision
+    })
+    await context.deps.continuity.enroll(id, created.streamId, signal)
+    if ((await context.deps.continuity.inspect(id, signal)).state !== 'continuous')
+      observerDenied('observerContinuityUnavailable')
+    await context.transact(id, signal, async ({ facts, policy }) => {
+      if (facts.identity?.streamId !== created.streamId || policy.revision !== revision)
+        observerDenied('observerAuthorityChanged')
+    })
+    if (context.localAdmissions.get(id) !== created) observerDenied('observerAuthorityChanged')
+    created.initial = false
+    if (created.birth && context.deps.continuity.executeRecovery)
+      return repairObserverOrigins(context, id, signal)
+    context.clearBlocked(id)
+    if (!created.birth && context.localAdmissions.get(id) === created) context.localAdmissions.delete(id)
+    return
+  }
+  if (created?.birth) {
+    if (context.deps.continuity.executeRecovery) return repairObserverOrigins(context, id, signal)
+    return
+  }
   if (context.deps.localSourceSupported === true) {
     const session = await context.deps.session(id, signal)
     const state = context.dirty.get(session)
@@ -220,26 +257,4 @@ export async function reconcileLocal(context: ObserverContext, id: string, signa
     )
       return repairObserverOrigins(context, id, signal, true)
   }
-  const created = context.localAdmissions.get(id)
-  if (!created) return
-  const revision = await context.transact(id, signal, async ({ session, facts, policy }) => {
-    if (
-      session.d.log.parent ||
-      facts.imported ||
-      facts.identity?.streamId !== created.streamId ||
-      facts.identity.lineage
-    )
-      observerDenied('observerContinuationRequired')
-    return policy.revision
-  })
-  await context.deps.continuity.enroll(id, created.streamId, signal)
-  // enroll records the actual current head, including the original admission marker.
-  if ((await context.deps.continuity.inspect(id, signal)).state !== 'continuous')
-    observerDenied('observerContinuityUnavailable')
-  await context.transact(id, signal, async ({ facts, policy }) => {
-    if (facts.identity?.streamId !== created.streamId || policy.revision !== revision)
-      observerDenied('observerAuthorityChanged')
-  })
-  context.clearBlocked(id)
-  context.localAdmissions.delete(id)
 }

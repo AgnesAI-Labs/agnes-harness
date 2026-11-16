@@ -134,7 +134,7 @@ import { drivenOutcome, isAdmissionEnding, publicOutcome, shouldStopLoop } from 
 import { createLoopContext, disposeLoopContext } from '../loop/ports.js'
 import { settleSideCalls, sideCallInFlight } from '../loop/side-call-receipts.js'
 import { drainMaintenance } from '../maintenance/recovery.js'
-import { closeObserverOrigin, originAppend, withObserverToolInvocation } from '../observer/origin.js'
+import * as origin from '../observer/origin.js'
 import type {
   AuxiliaryVisionAssemblyInput,
   AuxiliaryVisionProductionAdmission,
@@ -1132,7 +1132,7 @@ export class SessionImpl {
         },
       })
     }
-    await this.d.log.append([
+    await origin.observerSessionStart(this, [
       // The one row that carries no lane: a session opens once, not once per lane.
       {
         type: 'session/start',
@@ -1837,7 +1837,7 @@ export class SessionImpl {
     // process-local and is consumed before either the built-in or a replacement is entered.
     this.assertToolDispatchAvailable(dispatch.executionDomain)
     const lifecycle = childLifecycle(this)
-    return withObserverToolInvocation(this, started, context, dispatch.attempt, async (invoke) => {
+    return origin.withObserverToolInvocation(this, started, context, dispatch.attempt, async (invoke) => {
       const runtime = await this.toolRuntime()
       lifecycle.assertActive()
       this.loopScope.assertAlive()
@@ -2296,7 +2296,7 @@ export class SessionImpl {
   }
 
   append(tx: EventInput[], options?: AppendOptions) {
-    return originAppend(this, tx, options)
+    return origin.originAppend(this, tx, options)
   }
   discardNewSession(): Promise<void> {
     return this.d.log.discardNewSession()
@@ -2702,7 +2702,7 @@ export class SessionImpl {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise
     this.closing = true
-    closeObserverOrigin(this)
+    origin.closeObserverOrigin(this)
     revokeChildLifecycle(this)
     this.d.log.cancelHistoryVerification()
     const revocation = this.preparePermissionRevocation()

@@ -3,7 +3,9 @@ import {
   discoverObserverChildHead,
   isObserverRecoveryAnchor,
   readObserverOriginGap,
+  revalidateObserverBirthParent,
   revalidateObserverOriginHead,
+  verifyObserverBirthSource,
   verifyObserverChildBirth,
   verifyObserverOriginSource,
 } from '@agnes/observability/contract'
@@ -23,6 +25,9 @@ export async function repairObserverOrigins(
   if (!source?.snapshot || !execute || deps.localSourceSupported !== true)
     throw Error('observerOriginRepairRequired')
   const session = await deps.session(id, signal)
+  const admission = context.localAdmissions.get(id),
+    admissionGeneration = admission?.generation,
+    birthToken = admission?.birth
   let captured = context.dirty.get(session),
     pending = context.pending.get(id)
   const owns = () => !session.closingOrClosed && deps.ownsSession?.(session) === true
@@ -38,29 +43,45 @@ export async function repairObserverOrigins(
   if (!isObserverRecoveryAnchor(anchor) || anchor.version !== 2 || !owns())
     throw Error('observerOriginRepairRequired')
   const head = session.lastSeq
-  const baseline = context.recovery.baseline(session, anchor)
+  const birth = !anchor.originSeal ? context.recovery.birth(session) : undefined
+  const birthProof = birth && (await verifyObserverBirthSource(source, id, head, birth, signal))
+  if (birthProof && birthProof.streamId !== anchor.streamId) throw Error('observerBirthMismatch')
+  const baseline = birthProof ? birthProof.prefix : context.recovery.baseline(session, anchor)
   let after = baseline.throughSeq
   let gap = await readObserverOriginGap(source, id, head, anchor, after, signal, async () => {}, baseline)
   if (!owns() || session.lastSeq !== head) throw Error('observerWriterMoved')
   if (!context.recovery.owner(session)) {
     if (gap.origin) throw Error('observerOriginIssuerRequired')
-    context.recovery.restore(session, anchor)
+    if (birthProof) context.recovery.restoreBirth(session)
+    else context.recovery.restore(session, anchor)
     captured = context.dirty.mark(session, baseline.throughSeq)
   } else captured = context.dirty.get(session)
-  if (!captured || captured.proof || (pending && !pending.origin)) throw Error('observerOriginRepairRequired')
-  if (pending?.session !== session) {
+  if (birthToken && (!captured || captured.proof)) captured = context.dirty.mark(session, head)
+  if (!captured || captured.proof || (pending && !pending.origin && !birthToken))
+    throw Error('observerOriginRepairRequired')
+  if (pending?.session !== session || !pending.origin) {
     pending = { seq: captured.requiredSeq, session, origin: true }
     context.pending.set(id, pending)
     context.blocked.add(id)
   }
   const current = () =>
-    owns() && context.dirty.get(session) === captured && context.pending.get(id) === pending
+    owns() &&
+    context.dirty.get(session) === captured &&
+    context.pending.get(id) === pending &&
+    (!admission ||
+      (context.localAdmissions.get(id) === admission &&
+        admission.generation === admissionGeneration &&
+        admission.birth === birthToken))
   const completed = context.recovery.begin(
     session,
     head,
     baseline.throughSeq,
     () =>
       owns() &&
+      (!admission ||
+        (context.localAdmissions.get(id) === admission &&
+          admission.generation === admissionGeneration &&
+          admission.birth === birthToken)) &&
       context.pending.get(id) === pending &&
       context.dirty.get(session)?.generation === captured.generation,
   )
@@ -104,6 +125,7 @@ export async function repairObserverOrigins(
   }
   if (!current() || session.lastSeq !== head || head < captured.requiredSeq)
     throw Error('observerWriterMoved')
+  if (birthProof) await revalidateObserverBirthParent(source, birthProof, signal)
   const originSeal = completed.prepareSeal({
     sessionId: id,
     lane: session.lane,
@@ -143,6 +165,13 @@ export async function repairObserverOrigins(
   )
     throw Error('observerWriterMoved')
   completed.complete()
+  if (
+    admission &&
+    context.localAdmissions.get(id) === admission &&
+    admission.generation === admissionGeneration &&
+    admission.birth === birthToken
+  )
+    context.localAdmissions.delete(id)
   context.pending.delete(id)
   context.clearBlocked(id)
 }
