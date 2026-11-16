@@ -48,6 +48,7 @@ const forkBirth = createForkBirthRecorder()
 export const createForkBirthCapture = forkBirth.create
 export const takeForkBirthReceipt = forkBirth.take
 export const readForkBirthReceipt = forkBirth.read
+export const readNormalBirthReceipt = forkBirth.readNormal
 
 import type { AppendedExtra, AppendOptions } from './append-types.js'
 
@@ -790,7 +791,12 @@ export class SessionLogImpl {
       if (stamped.some((e) => e.type === 'turn/end'))
         queueMicrotask(() => void this.writeHead().catch(() => undefined))
       if (this.o.onAppended)
-        this.o.onAppended(stamped, { integrity: nextIntegrity.entries, ...(op ? { op } : {}) })
+        forkBirth.notifyNormal(
+          { log: this, storage: this.o.storage, key: this.o.key },
+          stamped,
+          { integrity: nextIntegrity.entries, ...(op ? { op } : {}) },
+          this.o.onAppended,
+        )
       else seededLogs.get(this)?.tail.push(...stamped)
       for (const observer of this.observers) {
         const { types } = observer

@@ -105,7 +105,8 @@ export function createObserverOriginRecovery(options: {
           integrityDigest: seal.integrityDigest,
           policyRevision: seal.policyRevision,
         }
-      : birthProof!.prefix
+      : birthProof?.prefix
+    if (!baseline) throw Error('observerBirthMismatch')
     let after = baseline.throughSeq
     let gap = await readObserverOriginGap(
       source,

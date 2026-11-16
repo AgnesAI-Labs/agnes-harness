@@ -6,6 +6,7 @@ import { CoreError } from '@agnes/core-common/types'
 import { ToolRuntimeRegistry } from '@agnes/core-effects/effects/tool-providers'
 import { createWorkspaceInvocationPort } from '@agnes/core-effects/workspace/runtime'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
+import { SessionLogImpl } from '@agnes/core-ledger/log/session-log'
 import {
   type ChildAgentService,
   type LoopContext,
@@ -21,7 +22,11 @@ import { KernelChildren } from '../src/child/factory.js'
 import { bindChildAgentSession } from '../src/child/loop-port.js'
 import { inProcessChildAgentProvider } from '../src/child/provider.js'
 import { Kernel } from '../src/kernel.js'
-import { createObserverOriginBridge, type ObserverOriginRecovery } from '../src/observer/origin.js'
+import {
+  createObserverOriginBridge,
+  type ObserverOriginRecovery,
+  readObserverOwnBirth,
+} from '../src/observer/origin.js'
 import { mintFrom } from '../src/request/mint.js'
 import { toProviderRequest } from '../src/request/to-provider.js'
 import { noopHooks } from '../src/step/session.js'
@@ -1612,3 +1617,85 @@ it('retains the real normal origin commit after close fences an already-admitted
     await k.close()
   }
 })
+
+it.each(['callback', 'public-header', 'normal'] as const)(
+  'requires the actual normal root commit before retaining birth provenance (%s)',
+  async (mode) => {
+    const storage = new MemoryStorage()
+    let retained: object | undefined
+    const bridge = createObserverOriginBridge(
+      async () => {},
+      (session) => k.get(session.key) === session,
+      undefined,
+      {
+        register(_session, retain) {
+          retained = retain()
+        },
+        lookup() {
+          return retained
+        },
+      },
+    )
+    const open = SessionLogImpl.open
+    let intercepted = false
+    let header: Parameters<SessionLogImpl['append']>[0] | undefined
+    const wrapper = vi.spyOn(SessionLogImpl, 'open').mockImplementation(async (options) => {
+      const log = await open.call(SessionLogImpl, options)
+      const append = log.append.bind(log)
+      log.append = async (rows, opts) => {
+        if (mode !== 'normal' && !intercepted && rows[0]?.type === 'session/start') {
+          intercepted = true
+          header = rows
+          if (mode === 'callback')
+            options.onAppended?.(
+              [
+                {
+                  lane: 'main',
+                  v: 1,
+                  ...rows[0],
+                  seq: 1,
+                  ts: new Date(1757203200000).toISOString(),
+                  id: '01K4JZ7T000000000000000000',
+                } as never,
+              ],
+              { integrity: [{ seq: 1, digest: 'a'.repeat(64) } as never] },
+            )
+          return { firstSeq: 1, seqs: [1] }
+        }
+        return append(rows, opts)
+      }
+      return log
+    })
+    const k = kernel({ storage, observerOrigin: { current: bridge } })
+    try {
+      const session = await k.session('birth-root', sessionOpts)
+      if (mode === 'normal') {
+        expect(retained).toBeDefined()
+        const [committed] = await storage.scanIntegrity(session.key, { fromSeq: 1, toSeq: 1, limit: 1 })
+        expect(readObserverOwnBirth(bridge, session)).toEqual({
+          lane: 'main',
+          ownStartSeq: 1,
+          ownStartDigest: committed?.integrity?.digest,
+          parent: null,
+        })
+      } else {
+        expect(intercepted).toBe(true)
+        expect(session.lastSeq).toBe(0)
+        expect(await storage.scan(session.key, { fromSeq: 1, limit: 64 })).toEqual([])
+        expect(retained).toBeUndefined()
+        expect(readObserverOwnBirth(bridge, session)).toBeUndefined()
+        if (mode === 'public-header') {
+          if (!header) throw Error('missing original intercepted header')
+          await session.d.log.append(header)
+          expect(session.lastSeq).toBeGreaterThan(0)
+          expect(await storage.scan(session.key, { type: 'session/start', limit: 64 })).toHaveLength(1)
+          expect(retained).toBeUndefined()
+          expect(readObserverOwnBirth(bridge, session)).toBeUndefined()
+        }
+      }
+    } finally {
+      wrapper.mockRestore()
+      await k.close()
+    }
+  },
+)

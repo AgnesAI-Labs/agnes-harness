@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest'
-import { createObserverOriginDiscovery } from '../src/supervisor/observer-origin-recovery.js'
+import {
+  createObserverOriginDiscovery,
+  createObserverOriginRecovery,
+} from '../src/supervisor/observer-origin-recovery.js'
 import { createObserverSourceBudget } from '../src/supervisor/observer-source-budget.js'
 
 it('holds one page lease across generations and refuses callback recursion without deadlock', async () => {
@@ -122,3 +125,61 @@ it.each(['registry-missing', 'owner-lost-waiting'] as const)(
     expect(lookedUp).toBe(mode === 'registry-missing' ? 1 : 0)
   },
 )
+
+it('refuses a closed own-birth reply for a foreign target before acquiring its source', async () => {
+  const owner = { generation: 1, link: {} },
+    signal = new AbortController().signal
+  const budget = createObserverSourceBudget({ owner: () => owner, acquireOwner: async () => owner })
+  let acquired = 0
+  const recovery = createObserverOriginRecovery({
+    pool: { businessWorker: () => owner } as never,
+    budget,
+    client: {
+      readOwned: () => ({
+        snapshot: async () => {
+          acquired++
+          throw Error('foreign source must not open')
+        },
+      }),
+      backend: async (
+        id: string,
+        operation: string,
+        input: unknown,
+        _signal: AbortSignal,
+        original: unknown,
+      ) => {
+        expect({ id, operation, input, original }).toEqual({
+          id: 'target',
+          operation: 'origin.child',
+          input: { version: 3, kind: 'own-birth' },
+          original: owner,
+        })
+        return {
+          version: 3,
+          kind: 'own-birth',
+          sessionId: 'foreign',
+          record: { lane: 'main', ownStartSeq: 1, ownStartDigest: 'a'.repeat(64), parent: null },
+        }
+      },
+    } as never,
+    mixed: async () => {
+      throw Error('foreign reply cannot reach mixed proof')
+    },
+  })
+  await expect(
+    budget.authority(
+      'target',
+      signal,
+      () =>
+        budget.nested('target', owner, signal, () =>
+          recovery(
+            'target',
+            { from: { originSeal: null }, target: { seq: 1, streamId: 'local' } } as never,
+            signal,
+          ),
+        ),
+      owner,
+    ),
+  ).rejects.toThrow('observerBirthMismatch')
+  expect(acquired).toBe(0)
+})

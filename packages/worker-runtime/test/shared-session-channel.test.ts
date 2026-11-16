@@ -413,3 +413,75 @@ it.each(['reply', 'reply-v2', 'reply-v2-legacy', 'reply-v2-extra', 'abort', 'sen
     }
   },
 )
+
+it('charges nonempty recovery input before dispatch alongside retained authorization work', async () => {
+  const sent: Array<{ requestId: string; sessionKey: string; params: { operation: string } }> = []
+  const channel = new SharedSessionChannel((frame) => sent.push(frame as (typeof sent)[number]))
+  const signal = new AbortController().signal
+  const held: Array<{ result: Promise<unknown>; drained: Promise<void> }> = []
+  // Each valid authorization costs70286; thirteen leave134858 of the shared1MiB.
+  // Fixed recovery overhead134144 fits, but the actual V2 input below does not.
+  const input = { descriptor: { ...descriptor, logicalTurnId: 't'.repeat(512) }, scopeId: '4'.repeat(64) }
+  const witness = {
+    version: 2,
+    seq: 1,
+    policyRevision: 0,
+    integrityDigest: 'a'.repeat(64),
+    anchorDigest: 'b'.repeat(64),
+    originSeal: {
+      version: 1,
+      producerIncarnation: 'a'.repeat(64),
+      sessionId: 'r'.repeat(512),
+      lane: 'main',
+      streamId: 's'.repeat(128),
+      continuityId: '00000000-0000-0000-0000-000000000000',
+      bindingDigest: 'b'.repeat(64),
+      coveredSeq: 1,
+      integrityDigest: 'c'.repeat(64),
+      policyRevision: 0,
+      mac: 'd'.repeat(64),
+    },
+  }
+  try {
+    for (let index = 0; index < 13; index++)
+      held.push(channel.run('root', () => channel.observerAuthorization(input, signal)))
+    expect(sent).toHaveLength(13)
+    expect(() => channel.run('recovery', () => channel.observerRecovery('witness', witness, signal))).toThrow(
+      'Retained',
+    )
+    expect(sent).toHaveLength(13) // No dispatch or retained frame was admitted before charging input.
+    const first = sent[0]
+    if (!first) throw Error('missing original authorization')
+    channel.settle({ kind: 'reply', sessionKey: first.sessionKey, requestId: first.requestId, result: null })
+    await held[0]?.drained
+    const abort = new AbortController()
+    const recovery = channel.run('recovery', () => channel.observerRecovery('witness', witness, abort.signal))
+    held.push(recovery)
+    const rejected = expect(recovery.result).rejects.toThrow('cancel original recovery')
+    abort.abort(Error('cancel original recovery'))
+    await rejected
+    let drained = false
+    void recovery.drained.then(() => {
+      drained = true
+    })
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    expect(() => channel.run('recovery', () => channel.observerRecovery('witness', witness, signal))).toThrow(
+      'Retained',
+    )
+  } finally {
+    for (const frame of sent)
+      channel.settle({
+        kind: 'reply',
+        sessionKey: frame.sessionKey,
+        requestId: frame.requestId,
+        result: frame.params.operation === 'continuity.repair-witness' ? undefined : null,
+      })
+    await Promise.all(
+      held.map(async (execution) => {
+        await execution.result.catch(() => undefined)
+        await execution.drained
+      }),
+    )
+  }
+})

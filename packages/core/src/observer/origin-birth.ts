@@ -5,6 +5,7 @@ import {
   type AppendedExtra,
   createForkBirthCapture,
   readForkBirthReceipt,
+  readNormalBirthReceipt,
   type SessionLogImpl,
   takeForkBirthReceipt,
 } from '@agnes/core-ledger/log/session-log'
@@ -124,7 +125,7 @@ export function normalObserverBirth(
     (event.data as { key?: string }).key !== generation.log.key
   )
     return
-  const digest = extra.integrity?.find((value) => value.seq === event.seq)?.digest
+  const digest = readNormalBirthReceipt(generation.log, events, extra)?.ownStartDigest
   if (digest && /^[a-f0-9]{64}$/.test(digest))
     return {
       key: generation.log.key,
@@ -138,10 +139,11 @@ export function normalObserverBirth(
     }
 }
 export function publishObserverBirth(session: SessionImpl, cell: BindingCell) {
-  const candidate = cell.generation?.birthCandidate,
+  const generation = cell.generation,
+    candidate = generation?.birthCandidate,
     register = cell.producer.birth?.register
   if (!register) return
-  if (!candidate) {
+  if (!candidate || !generation) {
     if (cell.log.created && !cell.log.parent) cell.generation?.close()
     return
   }
@@ -161,7 +163,7 @@ export function publishObserverBirth(session: SessionImpl, cell: BindingCell) {
       return token
     })
   } finally {
-    delete cell.generation!.birthCandidate
+    delete generation.birthCandidate
     if (!token) cell.generation?.close()
   }
 }

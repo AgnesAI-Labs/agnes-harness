@@ -2,7 +2,7 @@ import { defaultIds } from '@agnes/core-common/ids'
 import { CoreError, type EventInput } from '@agnes/core-common/types'
 import { describe, expect, it } from 'vitest'
 import { MemoryStorage } from '../src/log/memory-storage.js'
-import { SessionLogImpl } from '../src/log/session-log.js'
+import { type AppendedExtra, readNormalBirthReceipt, SessionLogImpl } from '../src/log/session-log.js'
 import type { StorageAdapter } from '../src/log/storage.js'
 
 const actor = { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} }
@@ -670,4 +670,45 @@ describe('SessionLogImpl renews its lease during turns and on writes', () => {
     expect(log.faulted).toBe(true)
     expect(faults).toHaveLength(1)
   })
+})
+
+it('exposes normal header provenance only during its original committed callback', async () => {
+  const storage = new MemoryStorage()
+  let proof: ReturnType<typeof readNormalBirthReceipt>
+  let captured: { events: Parameters<typeof readNormalBirthReceipt>[1]; extra: AppendedExtra } | undefined
+  const log = await SessionLogImpl.open({
+    storage,
+    key: 'normal-birth',
+    writerRunId: 'writer',
+    ttlMs: 30000,
+    ids: defaultIds(),
+    clock: () => 1757203200000,
+    timers: timers(),
+    onAppended(events, extra) {
+      captured = { events, extra }
+      proof = readNormalBirthReceipt(log, events, extra)
+      expect(readNormalBirthReceipt(log, events, structuredClone(extra))).toBeUndefined()
+      expect(readNormalBirthReceipt(log, [...events], extra)).toBeUndefined()
+    },
+  })
+  try {
+    await log.append([
+      {
+        actor,
+        origin: 'system',
+        trust: 'trusted',
+        type: 'session/start',
+        data: { key: log.key, resolvedProfileHash: null, preset: null, agnesVersion: '0.0.0' },
+      },
+    ])
+    const [normal] = await storage.scanIntegrity(log.key, { fromSeq: 1, toSeq: 1, limit: 1 })
+    expect(proof).toEqual({ ownStartSeq: 1, ownStartDigest: normal?.integrity?.digest })
+    if (!captured) throw Error('missing original callback')
+    expect(readNormalBirthReceipt(log, captured.events, captured.extra)).toBeUndefined()
+    await log.append([user('ordinary commit has no birth receipt')])
+    expect(proof).toBeUndefined()
+    expect(log.faulted).toBe(false)
+  } finally {
+    await log.close()
+  }
 })

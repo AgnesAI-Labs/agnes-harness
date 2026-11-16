@@ -179,7 +179,9 @@ export class SharedSessionChannel {
     if (this.closed || signal.aborted || !isObserverRecoveryRequest(operation, input))
       throw Error('observerRecoveryUnavailable')
     if (this.recoveryPending.has(sessionKey)) throw Error('observerRecoveryRetained')
-    const size = 8 * 16 * 1024 + 3072
+    const inspected = inspectJsonData(input, 16 * 1024)
+    if (!inspected.ok) throw Error('observerRecoveryUnavailable')
+    const size = 8 * 16 * 1024 + 3072 + inspected.bytes
     if (this.authorizationRecords >= 512 || this.authorizationBytes + size > 1024 * 1024)
       throw Error('observerRecoveryRetained')
     this.authorizationRecords++

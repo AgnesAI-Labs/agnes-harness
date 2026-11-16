@@ -1701,8 +1701,9 @@ it.each([
           },
           witness: async (id, input) => {
             if (!ordinaryWitness) throw Error('origin repair must use original owned execution')
-            const head = (await backend!(id, 'head', {}, signal)) as { streamId: string }
-            if (!anchor || anchor.version !== 2) throw Error('missing original outside fixture binding')
+            if (!backend) throw Error('missing original outside fixture backend')
+            const head = (await backend(id, 'head', {}, signal)) as { streamId: string }
+            if (anchor?.version !== 2) throw Error('missing original outside fixture binding')
             anchor = { ...anchor, ...input, streamId: head.streamId, version: 2, originSeal: null }
           },
           executeRecovery: (_id, operation, input) => {
@@ -1732,7 +1733,10 @@ it.each([
             }
           },
         },
-        integrityAt: async (id, seq, abort) => backend!(id, 'integrityAt', { seq }, abort) as Promise<string>,
+        integrityAt: async (id, seq, abort) => {
+          if (!backend) throw Error('missing original outside fixture backend')
+          return backend(id, 'integrityAt', { seq }, abort) as Promise<string>
+        },
         fenceRequests: () => undefined,
       },
     })
@@ -1761,9 +1765,13 @@ it.each([
       anchorDigest: 'a'.repeat(64),
     }
     if (change === 'unchanged') {
-      const { verifyObserverBirthSource, isObserverOriginChild, isObserverOriginChildQuery } = await import(
-        '@agnes/observability/contract'
-      )
+      const {
+        verifyObserverBirthSource,
+        readObserverOriginGap,
+        isObserverOwnBirth,
+        isObserverOriginChild,
+        isObserverOriginChildQuery,
+      } = await import('@agnes/observability/contract')
       const originalBirth = await backend(
         parent.key,
         'origin.child',
@@ -1776,6 +1784,11 @@ it.each([
         { ...originalBirth, extra: true },
         { ...originalBirth, version: 2 },
         { ...originalBirth, sessionId: 'x'.repeat(257) },
+        { ...originalBirth, sessionId: '界'.repeat(86) },
+        {
+          ...originalBirth,
+          record: { ...originalBirth.record, parent: { sessionId: '界'.repeat(86), boundarySeq: 1 } },
+        },
         { ...originalBirth, record: { ...originalBirth.record, ownStartSeq: 0 } },
         { ...originalBirth, record: { ...originalBirth.record, ownStartDigest: 'A'.repeat(64) } },
         {
@@ -1789,6 +1802,16 @@ it.each([
       expect(
         isObserverOriginChildQuery({ version: 3, kind: 'own-birth', record: originalBirth.record }),
       ).toBe(false)
+      const boundaryReply = {
+        ...originalBirth,
+        sessionId: `${'界'.repeat(85)}s`,
+        record: { ...originalBirth.record, parent: { sessionId: `${'界'.repeat(85)}p`, boundarySeq: 1 } },
+      }
+      expect(isObserverOriginChild(boundaryReply)).toBe(true) // Both IDs exactly256UTF8 bytes.
+      const aggregateReply = { ...boundaryReply, sessionId: '\0'.repeat(256) }
+      expect(isObserverOwnBirth(aggregateReply.record)).toBe(true) // Each field and the descriptor fit, whole reply does not.
+      expect(isObserverOriginChild(aggregateReply)).toBe(false)
+
       const source: ObserverReadPort = {
         list: (cursor, limit, abort) =>
           backend('', 'list', { cursor, limit }, abort) as ReturnType<ObserverReadPort['list']>,
@@ -1830,14 +1853,87 @@ it.each([
             signal,
           ),
         ).rejects.toThrow()
-      expect(
-        (await verifyObserverBirthSource(source, parent.key, parent.lastSeq, originalBirth.record, signal))
-          .prefix,
-      ).toMatchObject({
+      const verified = await verifyObserverBirthSource(
+        source,
+        parent.key,
+        parent.lastSeq,
+        originalBirth.record,
+        signal,
+      )
+      expect(verified.prefix).toMatchObject({
         throughSeq: 1,
         integrityDigest: originalBirth.record.ownStartDigest,
         policyRevision: 0,
       })
+      await expect(
+        readObserverOriginGap(
+          source,
+          parent.key,
+          parent.lastSeq,
+          { ...anchor, policyRevision: 1 },
+          verified.prefix.throughSeq,
+          signal,
+          undefined,
+          verified.prefix,
+        ),
+      ).rejects.toThrow('observerOriginRepairRequired')
+      await expect(
+        readObserverOriginGap(
+          source,
+          parent.key,
+          parent.lastSeq,
+          anchor,
+          verified.prefix.throughSeq,
+          signal,
+          undefined,
+          { ...verified.prefix, policyRevision: 1 },
+        ),
+      ).rejects.toThrow('observerOriginRepairRequired')
+      const snapshot = source.snapshot
+      if (!snapshot) throw Error('missing original source snapshot')
+      for (const corrupt of ['lineage', 'admission'] as const) {
+        const altered: ObserverReadPort = {
+          ...source,
+          snapshot: async (id, head, abort) => {
+            const original = await snapshot(id, head, abort)
+            return {
+              ...original,
+              scan: async (query, inner) => {
+                const page = await original.scan(query, inner)
+                return {
+                  ...page,
+                  events: page.events.map((event) => {
+                    if (corrupt === 'lineage' && event.type === 'x/observer/identity')
+                      return {
+                        ...event,
+                        data: {
+                          ...(event.data as object),
+                          lineage: {
+                            parentStreamId: 'foreign-stream',
+                            reason: 'fork',
+                            inheritedThrough: event.seq - 1,
+                            inheritedDigest: '0'.repeat(64),
+                          },
+                        },
+                      }
+                    if (corrupt === 'admission' && event.type === 'x/observer/local-admission')
+                      return { ...event, data: { ...(event.data as object), identitySeq: event.seq } }
+                    return event
+                  }),
+                }
+              },
+            }
+          },
+        }
+        await expect(
+          verifyObserverBirthSource(altered, parent.key, parent.lastSeq, originalBirth.record, signal),
+        ).rejects.toThrow('observerBirthMismatch')
+      }
+      expect(
+        (await verifyObserverBirthSource(source, parent.key, parent.lastSeq, originalBirth.record, signal))
+          .integrityDigest,
+      ).toBe(verified.integrityDigest)
+
       expect(parent.d.log.faulted).toBe(false)
       expect(
         await backend(parent.key, 'origin.child', { version: 3, kind: 'own-birth' }, signal),

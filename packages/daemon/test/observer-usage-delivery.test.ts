@@ -292,7 +292,10 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
       destinationId: 'fixture',
       expectedPolicyRevision: 0,
     })) as ObserverGrant
-    const originalSession = host!.kernel.get('s')!
+    const liveHost = host
+    if (!liveHost) throw Error('missing actual Host')
+    const originalSession = liveHost.kernel.get('s')
+    if (!originalSession) throw Error('missing actual original Session')
     expect(await originalSession.scan({ type: 'x/observer/child-origin', limit: 64 })).toEqual([])
     const zeroOriginHead = originalSession.lastSeq
     let seeded = false
@@ -318,12 +321,12 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
     }
     expect(seeded).toBe(true)
     await originalSession.close()
-    expect(host!.kernel.get('s')).toBeUndefined() // Real generation wrapper deletion, no direct Kernel reuse.
-    const replacementSession = await host!.createSession({ key: 's', cwd: root })
+    expect(liveHost.kernel.get('s')).toBeUndefined() // Real generation wrapper deletion, no direct Kernel reuse.
+    const replacementSession = await liveHost.createSession({ key: 's', cwd: root })
     expect(replacementSession).not.toBe(originalSession)
     expect(replacementSession.lastSeq).toBe(zeroOriginHead)
     expect(await replacementSession.scan({ type: 'x/observer/child-origin', limit: 64 })).toEqual([])
-    const session = host!.kernel.get('s')!
+    const session = replacementSession
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'synthetic usage' }],
       actor: session.d.actor,

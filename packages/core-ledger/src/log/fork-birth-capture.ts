@@ -1,5 +1,6 @@
 import type { Event } from '@agnes/core-common/types'
 import { jcs } from '@agnes/protocol'
+import type { AppendedExtra } from './append-types.js'
 import type { SessionLogImpl } from './session-log.js'
 import type { StorageAdapter } from './storage.js'
 
@@ -34,6 +35,17 @@ const binding = (value: ForkBirthExpected) =>
 export function createForkBirthRecorder() {
   const captures = new WeakMap<ForkBirthCapture, State>(),
     receipts = new WeakMap<ForkBirthReceipt, State>()
+  const normal = new WeakMap<
+    AppendedExtra,
+    {
+      log: SessionLogImpl
+      storage: StorageAdapter
+      key: string
+      events: Event[]
+      data: unknown
+      proof: Readonly<{ ownStartSeq: number; ownStartDigest: string }>
+    }
+  >()
   const matches = (state: State | undefined, log: SessionLogImpl, expected: ForkBirthExpected) =>
     !!state?.active &&
     state.log === log &&
@@ -42,6 +54,46 @@ export function createForkBirthRecorder() {
     log.storage === expected.storage &&
     state.binding === binding(expected)
   return {
+    readNormal(log: SessionLogImpl, events: Event[], extra: AppendedExtra) {
+      const receipt = normal.get(extra)
+      return receipt?.log === log &&
+        receipt.storage === log.storage &&
+        receipt.key === log.key &&
+        receipt.events === events &&
+        receipt.data === events[0]?.data
+        ? receipt.proof
+        : undefined
+    },
+    notifyNormal(
+      binding: { log: SessionLogImpl; storage: StorageAdapter; key: string },
+      events: Event[],
+      extra: AppendedExtra,
+      notify: (events: Event[], extra: AppendedExtra) => void,
+    ) {
+      const first = events[0],
+        digest = extra.integrity?.find((value) => value.seq === first?.seq)?.digest,
+        header = first?.data as { key?: string; parent?: unknown } | undefined
+      if (
+        header?.key === binding.key &&
+        header.parent === undefined &&
+        first?.seq === 1 &&
+        first.type === 'session/start' &&
+        first.origin === 'system' &&
+        first.trust === 'trusted' &&
+        digest
+      )
+        normal.set(extra, {
+          ...binding,
+          events,
+          data: first.data,
+          proof: Object.freeze({ ownStartSeq: first.seq, ownStartDigest: digest }),
+        })
+      try {
+        notify(events, extra)
+      } finally {
+        normal.delete(extra)
+      }
+    },
     create() {
       const capture = Object.freeze({}),
         state: State = { active: true, claimed: false, taken: false }
