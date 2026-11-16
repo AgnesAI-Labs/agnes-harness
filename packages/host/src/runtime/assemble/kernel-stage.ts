@@ -136,6 +136,21 @@ function sessionMemory(ctx: AssemblyContext, pluginTree: HostPluginTreeBase, ref
   return open
 }
 
+/** Each request reads the selected profile's current prompt settings. */
+function liveSystemPrompt(
+  ctx: AssemblyContext,
+  view: ProviderStage['view'],
+  resolve: NonNullable<Awaited<ReturnType<typeof selectCoreProviders>>['systemPromptProvider']>,
+) {
+  return {
+    config: async () => ({
+      ...view.model.systemPrompt,
+      ...(await new SystemPromptSettingsStore(ctx.profile.dataDir, ctx.profile.name).read()),
+    }),
+    resolve,
+  }
+}
+
 /**
  * Step `kernel` - the repository's single Kernel.create call site. The seams, session
  * capabilities and extension leases are read through `ctx.live` / `extensionLeases` because the
@@ -202,13 +217,7 @@ export async function createKernel(
     observerOrigin,
     ...(systemPromptProvider
       ? {
-          systemPrompt: {
-            config: async () => ({
-              ...view.model.systemPrompt,
-              ...(await new SystemPromptSettingsStore(ctx.profile.dataDir, ctx.profile.name).read()),
-            }),
-            resolve: systemPromptProvider,
-          },
+          systemPrompt: liveSystemPrompt(ctx, view, systemPromptProvider),
         }
       : {}),
     loopChildren: (parent) => {

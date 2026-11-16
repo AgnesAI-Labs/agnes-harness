@@ -121,6 +121,14 @@ export {
   type ObserverOriginChild,
   type ObserverOriginChildQuery,
 } from './observer-origin-child.js'
+/** Read-only source contract verification; no service, store, writer or sender is constructed. */
+export {
+  discoverObserverChildHead,
+  readObserverOriginGap,
+  revalidateObserverOriginHead,
+  verifyObserverChildBirth,
+  verifyObserverOriginSource,
+} from './observer-origin-recovery.js'
 export { isOtlpScopeDescriptor, type OtlpScopeDescriptor } from './observer-otlp-descriptor.js'
 export {
   isObserverRecoveryAnchor,

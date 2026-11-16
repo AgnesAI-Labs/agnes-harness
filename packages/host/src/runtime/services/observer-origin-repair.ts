@@ -6,7 +6,7 @@ import {
   revalidateObserverOriginHead,
   verifyObserverChildBirth,
   verifyObserverOriginSource,
-} from '@agnes/observability/observer'
+} from '@agnes/observability/contract'
 import { jcs } from '@agnes/protocol'
 import type { ObserverContext } from './observer-writer.js'
 

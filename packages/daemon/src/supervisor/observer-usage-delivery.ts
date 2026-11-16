@@ -103,51 +103,7 @@ export function createObserverUsageDelivery(options: Options) {
   }
   const ownerFor = (id: string): UsageDeliveryOwner => ({
     ready: (grant, caller) => ready(id, grant, caller),
-    async recover(grant, caller): Promise<UsageRecovery> {
-      const resources = await options.view.ready(id, grant, caller)
-      // Ledger receipts win over disposable acceptance cache loss; every page proves source+witness.
-      let afterSeq: number | undefined
-      for (;;) {
-        const ledger = await options.withSourceBudget(id, caller, (abort) =>
-          options.recovery(id, grant, afterSeq, abort),
-        )
-        if (!ledger.manifest) break
-        const page = await options.view.selection(id, grant, ledger.manifest, caller),
-          selection = page.selection
-        if (!selection) throw Error('replayWindowUnknown')
-        if (ledger.receipt) {
-          const receipt = validateIngestAck(ledger.manifest, ledger.receipt) as UsageReceipt
-          if (
-            receipt.accepted.some(
-              (pair) =>
-                !selection.accepted.some(
-                  (accepted) => accepted.recordId === pair.recordId && accepted.digest === pair.recordDigest,
-                ),
-            )
-          )
-            return { kind: 'receipt', manifest: ledger.manifest, receipt }
-        } else return { kind: 'prepared', manifest: ledger.manifest }
-        if (!ledger.cursor || ledger.cursor <= (afterSeq ?? 0)) throw Error('replayWindowUnknown')
-        afterSeq = ledger.cursor
-      }
-      // Original journal-only selections precede any newly materialized pending rows.
-      let cursor: string | undefined
-      for (;;) {
-        const page = await resources.store.preparationPage(grant, cursor)
-        const selection = page.selection
-        if (!selection) return { kind: 'empty' }
-        cursor = page.cursor
-        const pending = selection.pairs.filter(
-          (pair) => !selection.accepted.some((accepted) => accepted.recordId === pair.recordId),
-        )
-        if (pending.length)
-          return {
-            kind: 'selection',
-            pairs: pending,
-            firstPreparedAt: page.remainingFirstPreparedAt ?? selection.firstPreparedAt,
-          }
-      }
-    },
+    recover: (grant, caller) => recoverUsageDelivery(options, id, grant, caller),
     async prepared(grant, manifest, bodyDigest, caller) {
       await ready(id, grant, caller)
       if (!authority || !route || !routeGeneration) throw Error('receiverUnverified')
@@ -292,6 +248,58 @@ export function createObserverUsageDelivery(options: Options) {
       // This owner currently owns the transport; future channels share its outer lifetime.
       await transport?.close()
     },
+  }
+}
+
+/** Original ledger receipts precede journal-only recovery and newly materialized pending rows. */
+async function recoverUsageDelivery(
+  options: Options,
+  id: string,
+  grant: ObserverGrant,
+  caller: AbortSignal,
+): Promise<UsageRecovery> {
+  const resources = await options.view.ready(id, grant, caller)
+  // Ledger receipts win over disposable acceptance cache loss; every page proves source+witness.
+  let afterSeq: number | undefined
+  for (;;) {
+    const ledger = await options.withSourceBudget(id, caller, (abort) =>
+      options.recovery(id, grant, afterSeq, abort),
+    )
+    if (!ledger.manifest) break
+    const page = await options.view.selection(id, grant, ledger.manifest, caller),
+      selection = page.selection
+    if (!selection) throw Error('replayWindowUnknown')
+    if (ledger.receipt) {
+      const receipt = validateIngestAck(ledger.manifest, ledger.receipt) as UsageReceipt
+      if (
+        receipt.accepted.some(
+          (pair) =>
+            !selection.accepted.some(
+              (accepted) => accepted.recordId === pair.recordId && accepted.digest === pair.recordDigest,
+            ),
+        )
+      )
+        return { kind: 'receipt', manifest: ledger.manifest, receipt }
+    } else return { kind: 'prepared', manifest: ledger.manifest }
+    if (!ledger.cursor || ledger.cursor <= (afterSeq ?? 0)) throw Error('replayWindowUnknown')
+    afterSeq = ledger.cursor
+  }
+  // Original journal-only selections precede any newly materialized pending rows.
+  let cursor: string | undefined
+  for (;;) {
+    const page = await resources.store.preparationPage(grant, cursor)
+    const selection = page.selection
+    if (!selection) return { kind: 'empty' }
+    cursor = page.cursor
+    const pending = selection.pairs.filter(
+      (pair) => !selection.accepted.some((accepted) => accepted.recordId === pair.recordId),
+    )
+    if (pending.length)
+      return {
+        kind: 'selection',
+        pairs: pending,
+        firstPreparedAt: page.remainingFirstPreparedAt ?? selection.firstPreparedAt,
+      }
   }
 }
 
