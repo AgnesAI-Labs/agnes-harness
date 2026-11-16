@@ -9,6 +9,9 @@ export type {
   ObserverContinuityPort,
   ObserverReadPort,
   ObserverReadSnapshot,
+  ObserverRecoveryAnchor,
+  ObserverRecoveryExecution,
+  ObserverRecoveryWitness,
   ObserverRetentionPort,
   ObserverWriterPort,
 } from './observer-contract.js'
@@ -112,4 +115,15 @@ export const observabilityKind = defineKind<ObservabilityProvider, ServicePorts>
 })
 
 export { createOriginalObserverTurnAdmission } from './observer-admission.js'
+export {
+  isObserverOriginChild,
+  isObserverOriginChildQuery,
+  type ObserverOriginChild,
+  type ObserverOriginChildQuery,
+} from './observer-origin-child.js'
 export { isOtlpScopeDescriptor, type OtlpScopeDescriptor } from './observer-otlp-descriptor.js'
+export {
+  isObserverRecoveryAnchor,
+  isObserverRecoveryRequest,
+  isObserverRecoveryWitness,
+} from './observer-recovery-contract.js'

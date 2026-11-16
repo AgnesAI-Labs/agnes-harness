@@ -70,6 +70,7 @@ export function queueObserverCommands(
           : port.acknowledge(id, copy as Parameters<typeof port.acknowledge>[1], signal),
       )
     },
+    origin: port.origin,
     initializeLocal: port.initializeLocal,
     reconcileLocal: (id, signal) => enqueue(id, signal, () => port.reconcileLocal(id, signal), false),
     rebuildLocal: (id, input, signal) => {

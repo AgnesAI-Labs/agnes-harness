@@ -56,6 +56,14 @@ export function createOtlpControl(pool: WorkerPool, ownerGeneration: string) {
   }
   return {
     health: () => ({ outstanding, exitWaiters, slotWaiters: available.size }),
+    async operation<T>(work: () => Promise<T>) {
+      const release = enter(false)
+      try {
+        return await work()
+      } finally {
+        release()
+      }
+    },
     async priority<T>(work: () => Promise<T>) {
       const release = enter(true)
       try {

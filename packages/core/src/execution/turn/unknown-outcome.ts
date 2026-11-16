@@ -1,5 +1,6 @@
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import type { EventInput } from '@agnes/core-common/types'
+import type { Actor } from '@agnes/protocol'
 import { hookedAsk } from '../../step/approval-ask.js'
 import {
   domainDecisionEvents,
@@ -7,6 +8,15 @@ import {
   requestDomainDecision,
 } from '../../step/domain-decision.js'
 import type { SessionImpl } from '../../step/session.js'
+
+/** The harness itself, named as the canceller when a call is cut short by its own deadline. */
+export const timeoutActor = (a: Actor): Actor => ({
+  id: 'timeout',
+  org: a.org,
+  role: 'system',
+  deptPath: [],
+  attrs: {},
+})
 
 /**
  * What a reconciliation produced. `rows` commit with the unknown result and its settlement. `park`

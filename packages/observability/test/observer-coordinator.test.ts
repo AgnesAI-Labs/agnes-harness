@@ -76,9 +76,18 @@ function fixture() {
   }
 }
 it('reconciles lost, duplicate and reordered wakes without replaying historical content', async () => {
-  const f = fixture(),
-    coordinator = f.open()
+  const f = fixture()
+  let repair = 'held'
+  const coordinator = f.open({
+    discover: async () => {
+      if (repair === 'released') repair = 'repaired'
+    },
+  })
   await coordinator.tick()
+  expect(f.delivered).toEqual([])
+  repair = 'released'
+  await coordinator.tick() // Idle discovery must not depend on a new append or semantic job.
+  expect(repair).toBe('repaired')
   expect(f.delivered).toEqual([])
   f.rows.get('s')!.push(event(2, 'user/message', { text: 'new' }))
   await Promise.all([coordinator.tick(), coordinator.tick()])

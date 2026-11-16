@@ -10,6 +10,7 @@ import {
   validateAgainst,
 } from '@agnes/protocol'
 import { ObserverGrant as GrantSchema } from '@agnes/protocol/gen/session-v1'
+import { observerOwnBirth, observerParentPrefix, verifyObserverBirthLineage } from './observer-own-birth.js'
 import {
   type createObserverSourceCurrent,
   observerSourceBinding,
@@ -58,6 +59,7 @@ async function closeOriginal(original: ObserverReadSnapshot, token: { refuse(): 
 export async function readObserverRoot(
   input: {
     kernel: Kernel
+    continuation?: import('@agnes/observability/contract').ObserverContinuityPort['inspect']
     sourceCurrent?: ReturnType<typeof createObserverSourceCurrent>
     root?(id: string, signal: AbortSignal): Promise<NonNullable<ReturnType<Kernel['get']>>>
   },
@@ -85,6 +87,15 @@ export async function readObserverRoot(
   let sourceClosed = false,
     published = false
   try {
+    const birth = observerOwnBirth(id, actual.d.log.parent)
+    let inherited: Awaited<ReturnType<typeof observerParentPrefix>>
+    try {
+      inherited = await observerParentPrefix(source, actual.d.log.parent, signal)
+    } catch {
+      token.refuse()
+      sourceClosed = true
+      return { supported: false as const }
+    }
     let original: Awaited<ReturnType<NonNullable<ObserverReadPort['snapshot']>>>
     try {
       original = await source.snapshot(id, head, signal)
@@ -99,14 +110,18 @@ export async function readObserverRoot(
       grantActorDigest: string | undefined,
       otlpGrants = 0,
       digest: string | undefined,
-      valid = false
+      valid = false,
+      hasOrigins = false
     try {
-      if (
-        requested &&
-        (await original.integrityAt(requested.sourceProof.throughSeq, signal)) !==
-          requested.sourceProof.integrityDigest
-      )
-        throw Error('observerSourceMismatch')
+      const prefixes = [requested?.sourceProof, token.originProof, inherited]
+        .filter((value) => value !== undefined)
+        .sort((a, b) => a.throughSeq - b.throughSeq)
+      for (const prefix of prefixes)
+        if (
+          prefix.throughSeq > head ||
+          (await original.integrityAt(prefix.throughSeq, signal)) !== prefix.integrityDigest
+        )
+          throw Error('observerSourceMismatch')
       for (let from = 1; from <= head; ) {
         const page = await original.scan(
           { fromSeq: from, limit: 64, maxBytes: 1024 * 1024, maxEventBytes: 4 * 1024 * 1024 },
@@ -114,23 +129,13 @@ export async function readObserverRoot(
         )
         if (page.nextSeq <= from || page.nextSeq > head + 1) throw Error('observerSourceUnsupported')
         for (const event of page.events) {
-          if (event.type === 'session/start') {
-            const data = event.data as { key?: unknown; imported?: unknown; delegation?: unknown }
-            if (
-              event.seq !== 1 ||
-              startDigest ||
-              event.origin !== 'system' ||
-              event.trust !== 'trusted' ||
-              event.lane !== 'main' ||
-              data.key !== id ||
-              data.imported !== undefined ||
-              data.delegation !== undefined
-            )
-              throw Error('observerSourceUnsupported')
-            startDigest = sha256Hex(jcs(event))
-          }
           const control = observerSourceControl(event)
           if (control === 'unknown') throw Error('observerSourceUnsupported')
+          if (!birth.fold(event)) continue
+          if (event.type === 'x/observer/child-origin') {
+            hasOrigins = true
+            if (!token.originsCurrent()) throw Error('observerOriginRepairRequired')
+          }
           if (event.seq === targetQuery?.turnStartSeq) target = structuredClone(event)
           if (control !== 'otlp') continue
           if (event.type === 'x/observer/identity') {
@@ -151,6 +156,7 @@ export async function readObserverRoot(
         }
         from = page.nextSeq
       }
+      startDigest = birth.result().startDigest
       digest = await original.integrityAt(head, signal)
       if (!startDigest || !/^[a-f0-9]{64}$/.test(digest) || input.kernel.get(id) !== actual)
         throw Error('observerSourceUnsupported')
@@ -161,7 +167,28 @@ export async function readObserverRoot(
       await closeOriginal(original, token)
       sourceClosed = true
     }
-    if (!valid || !startDigest || !digest || !token.current()) return { supported: false as const }
+    if (!valid || !startDigest || !digest || !token.current() || (hasOrigins && !token.originsCurrent()))
+      return { supported: false as const }
+    const own = birth.result()
+    if (own.requiresContinuity) {
+      if (!input.continuation) {
+        token.refuse()
+        return { supported: false as const }
+      }
+      try {
+        if (own.lineage) await verifyObserverBirthLineage(source, id, head, digest, own.lineage, signal)
+        const continuity = await input.continuation(id, signal)
+        if (
+          continuity.state !== 'continuous' ||
+          !continuity.continuityId ||
+          (currentGrant && currentGrant.continuityId !== continuity.continuityId)
+        )
+          throw Error('observerContinuityUnavailable')
+      } catch {
+        token.refuse()
+        return { supported: false as const }
+      }
+    }
     if (targetQuery) {
       if (
         target?.type !== 'turn/start' ||
@@ -204,6 +231,7 @@ export async function readObserverRoot(
     if (
       !valid ||
       !token.current() ||
+      (hasOrigins && !token.originsCurrent()) ||
       input.kernel.get(id) !== actual ||
       (await input.root(id, signal).catch(() => undefined)) !== actual
     ) {
@@ -211,7 +239,7 @@ export async function readObserverRoot(
       return { supported: false as const }
     }
     const sourceBinding = targetQuery
-      ? token.publish(currentGrant, startDigest, grantActorDigest)
+      ? token.publish(currentGrant, startDigest, grantActorDigest, hasOrigins)
       : currentGrant && grantActorDigest
         ? observerSourceBinding(currentGrant, startDigest)
         : undefined

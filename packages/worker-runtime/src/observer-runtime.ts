@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Host, ObserverAssemblyOptions } from '@agnes/host'
 import { observabilityConfig, observabilityDestinationKey } from '@agnes/observability'
-import type { ObserverBackendOperation } from '@agnes/observability/contract'
+import type { ObserverBackendOperation, ObserverRecoveryExecution } from '@agnes/observability/contract'
 import { inspectJsonData, jcs, type ObserverProjectionRules, sha256Hex } from '@agnes/protocol'
 import type { SupervisorToWorker, WorkerMethod } from './frames.js'
 import { createWorkerDeliveryLane } from './observer-delivery-capabilities.js'
@@ -29,6 +29,15 @@ export function workerObserverOptions(
 ): ObserverAssemblyOptions {
   const call = (id: string, operation: string, input: unknown, signal: AbortSignal) =>
     channel.run(id, () => channel.request('observer', { operation, input }, signal))
+  const recovery: NonNullable<ObserverAssemblyOptions['continuity']['executeRecovery']> = (
+    id,
+    operation,
+    input,
+    signal,
+  ) => {
+    const execution = channel.run(id, () => channel.observerRecovery(operation, input, signal))
+    return { result: execution.result as ObserverRecoveryExecution['result'], drained: execution.drained }
+  }
   const wakes = new Set<string>()
   let scheduled = false
   const drain = async () => {
@@ -84,6 +93,8 @@ export function workerObserverOptions(
       return (await backend(id, 'integrityAt', { seq }, signal)) as string
     },
     continuity: {
+      executeRecovery: recovery,
+      anchor: (id, signal) => recovery(id, 'anchor', {}, signal).result,
       inspect: (id, signal) =>
         call(id, 'continuity.inspect', {}, signal) as ReturnType<
           ObserverAssemblyOptions['continuity']['inspect']

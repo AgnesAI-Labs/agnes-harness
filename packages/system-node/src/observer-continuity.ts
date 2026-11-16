@@ -49,7 +49,7 @@ export async function openObserverContinuityStore(
   )
     throw new Error('observerContinuityRootUnsafe')
   const root = await realpath(input.root)
-  const serial = async <T>(work: () => Promise<T>, abort = signal, forceDrain = false): Promise<T> => {
+  const originalSerial = <T>(work: () => Promise<T>, abort = signal, forceDrain = false) => {
     const combined = AbortSignal.any([signal, abort])
     combined.throwIfAborted()
     const previous = queues.get(root) ?? Promise.resolve()
@@ -60,25 +60,31 @@ export async function openObserverContinuityStore(
         return work()
       })
     queues.set(root, pending)
+    const original = pending.finally(() => {
+      if (queues.get(root) === pending) queues.delete(root)
+    })
+    const drained = original.then(
+      () => undefined,
+      () => undefined,
+    )
     if (input.drainOnAbort || forceDrain)
-      return pending
-        .then((value) => {
+      return {
+        result: original.then((value) => {
           if (forceDrain) combined.throwIfAborted()
           return value
-        })
-        .finally(() => {
-          if (queues.get(root) === pending) queues.delete(root)
-        })
-    return new Promise<T>((resolve, reject) => {
+        }),
+        drained,
+      }
+    const result = new Promise<T>((resolve, reject) => {
       const onAbort = () => reject(combined.reason)
       combined.addEventListener('abort', onAbort, { once: true })
-      pending.then(resolve, reject).finally(() => {
-        combined.removeEventListener('abort', onAbort)
-        if (queues.get(root) === pending) queues.delete(root)
-      })
+      original.then(resolve, reject).finally(() => combined.removeEventListener('abort', onAbort))
       if (combined.aborted) onAbort()
     })
+    return { result, drained }
   }
+  const serial = async <T>(work: () => Promise<T>, abort = signal, forceDrain = false): Promise<T> =>
+    originalSerial(work, abort, forceDrain).result
   const readFile = async (path: string, abort: AbortSignal): Promise<unknown | undefined> => {
     abort.throwIfAborted()
     if (windows) {
@@ -167,19 +173,23 @@ export async function openObserverContinuityStore(
     if (!KEY.test(key)) throw new Error('observerContinuityKeyInvalid')
     return join(root, `${key}.json`)
   }
+  const write = async (key: string, value: unknown, abort: AbortSignal, expected?: unknown) => {
+    if (
+      expected !== undefined &&
+      JSON.stringify(await readFile(path(key), abort)) !== JSON.stringify(expected)
+    )
+      throw new Error('observerContinuityWitnessChanged')
+    await writeFile(path(key), value, abort)
+  }
   return {
     root,
     continuityId,
     read: (key: string, abort: AbortSignal) => serial(() => readFile(path(key), abort), abort),
+    readOwned: (key: string, abort: AbortSignal) => originalSerial(() => readFile(path(key), abort), abort),
     write: (key: string, value: unknown, abort: AbortSignal, expected?: unknown) =>
-      serial(async () => {
-        if (
-          expected !== undefined &&
-          JSON.stringify(await readFile(path(key), abort)) !== JSON.stringify(expected)
-        )
-          throw new Error('observerContinuityWitnessChanged')
-        await writeFile(path(key), value, abort)
-      }, abort),
+      serial(() => write(key, value, abort, expected), abort),
+    writeOwned: (key: string, value: unknown, abort: AbortSignal, expected?: unknown) =>
+      originalSerial(() => write(key, value, abort, expected), abort),
     /** Exclusive creation always drains original work, including under legacy early-cancel mode. */
     writeIfAbsent: (key: string, value: unknown, abort: AbortSignal): Promise<void> =>
       serial(

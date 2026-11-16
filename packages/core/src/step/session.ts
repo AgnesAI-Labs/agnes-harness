@@ -134,6 +134,7 @@ import { drivenOutcome, isAdmissionEnding, publicOutcome, shouldStopLoop } from 
 import { createLoopContext, disposeLoopContext } from '../loop/ports.js'
 import { settleSideCalls, sideCallInFlight } from '../loop/side-call-receipts.js'
 import { drainMaintenance } from '../maintenance/recovery.js'
+import { closeObserverOrigin, withObserverToolInvocation } from '../observer/origin.js'
 import type {
   AuxiliaryVisionAssemblyInput,
   AuxiliaryVisionProductionAdmission,
@@ -1836,32 +1837,34 @@ export class SessionImpl {
     // process-local and is consumed before either the built-in or a replacement is entered.
     this.assertToolDispatchAvailable(dispatch.executionDomain)
     const lifecycle = childLifecycle(this)
-    const runtime = await this.toolRuntime()
-    lifecycle.assertActive()
-    this.loopScope.assertAlive()
-    const binding = { ...started, owner: this.executePermitOwner, attempt: dispatch.attempt }
-    const permit = this.executePermits.issue(binding)
-    this.executePermits.consume(permit, binding)
-    return dispatchTool({
-      name,
-      args,
-      context,
-      executionDomain: dispatch.executionDomain,
-      attempt: dispatch.attempt,
-      runtime,
-      concurrencySafe: this.turn?.snapshot.byName.get(name)?.meta.isConcurrencySafe === true,
-      ...(this.d.hostToolDispatch ? { hostPort: this.d.hostToolDispatch } : {}),
-      invoke: () => {
-        lifecycle.assertActive()
-        if (!this.d.segments?.ToolExecution) return builtin()
-        return runCoreReplacement(
-          this,
-          'ToolExecution',
-          this.operationContext(),
-          { name, args, context },
-          builtin,
-        )
-      },
+    return withObserverToolInvocation(this, started, context, dispatch.attempt, async (invoke) => {
+      const runtime = await this.toolRuntime()
+      lifecycle.assertActive()
+      this.loopScope.assertAlive()
+      const binding = { ...started, owner: this.executePermitOwner, attempt: dispatch.attempt }
+      const permit = this.executePermits.issue(binding)
+      this.executePermits.consume(permit, binding)
+      return await dispatchTool({
+        name,
+        args,
+        context,
+        executionDomain: dispatch.executionDomain,
+        attempt: dispatch.attempt,
+        runtime,
+        concurrencySafe: this.turn?.snapshot.byName.get(name)?.meta.isConcurrencySafe === true,
+        ...(this.d.hostToolDispatch ? { hostPort: this.d.hostToolDispatch } : {}),
+        invoke: () =>
+          invoke(async () => {
+            if (!this.d.segments?.ToolExecution) return builtin()
+            return runCoreReplacement(
+              this,
+              'ToolExecution',
+              this.operationContext(),
+              { name, args, context },
+              builtin,
+            )
+          }),
+      })
     })
   }
 
@@ -2699,6 +2702,7 @@ export class SessionImpl {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise
     this.closing = true
+    closeObserverOrigin(this)
     revokeChildLifecycle(this)
     this.d.log.cancelHistoryVerification()
     const revocation = this.preparePermissionRevocation()

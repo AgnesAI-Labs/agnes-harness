@@ -24,6 +24,17 @@ vi.mock('@agnes/system-node/telemetry-network', () => ({
 }))
 
 it('runs actual home/store/Worker/Host preparation and receipt ownership over private IPC with canonical bytes', async () => {
+  const { ScriptedProvider, fakeModel } = await import('@agnes/ai/testkit')
+  const { textTurn, toolTurn, readTool } = await import('@agnes/core/testkit')
+  const provider = new ScriptedProvider({
+    models: [fakeModel({ route: 'gw', id: 'm1' })],
+    scripts: [
+      textTurn('first'),
+      toolTurn('origin_delegate', {}),
+      textTurn('after origin'),
+      textTurn('late'),
+    ].map((events) => events.filter((event) => event.type !== 'sent')),
+  })
   const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-delivery-owner-')))
   const home = join(root, 'home'),
     dataDir = join(home, 'data'),
@@ -44,7 +55,13 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
     runtime: ReturnType<typeof createSupervisorObserver> | undefined,
     current: ObserverGrant | undefined
   const signal = new AbortController().signal
-  const pending = new Map<string, { resolve(value: unknown): void; reject(error: unknown): void }>()
+  let childKey: string | undefined,
+    injectedOrigin = false,
+    receiptCommitted = false
+  const pending = new Map<
+    string,
+    { resolve(value: unknown): void; reject(error: unknown): void; onReply?(): void }
+  >()
   const decoder = new JsonlDecoder()
   let next = 0
   const transport = new Duplex({
@@ -54,18 +71,20 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
         const frame = value as any
         if (frame.kind === 'reply') {
           const request = pending.get(frame.requestId)
+          request?.onReply?.()
           if (frame.error) request?.reject(Error(frame.error.message ?? 'worker refused'))
           else request?.resolve(frame.result)
           pending.delete(frame.requestId)
         }
         if (frame.kind === 'request') {
-          const response =
-            frame.params?.operation === 'workspace'
+          const respond = async () => {
+            return frame.params?.operation === 'workspace'
               ? Promise.resolve(root)
               : frame.params?.operation === 'notify' && !runtime
                 ? Promise.resolve({})
                 : runtime!.request(frame.sessionKey, frame.params, signal, owner as never)
-          void response.then(
+          }
+          void respond().then(
             (result) =>
               transport.push(
                 encodeFrame({
@@ -92,10 +111,29 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
   })
   const link = {
     alive: true,
-    command(method: string, params: object) {
+    async command(method: string, params: object, options: { onReply?(): void } = {}) {
+      if (
+        method === 'observer.backend' &&
+        (params as { operation?: string }).operation === 'head' &&
+        host &&
+        !injectedOrigin
+      ) {
+        const parent = host.kernel.get('s')
+        if (!parent) throw Error('missing live parent')
+        if ((await parent.scan({ type: 'x/observer/receipt', limit: 1 })).length) {
+          receiptCommitted = true
+          injectedOrigin = true
+          await parent.enqueue('next-turn', {
+            actor: parent.d.actor,
+            content: [{ type: 'text', text: 'delegate while original receipt witness waits' }],
+          })
+          expect(await parent.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'completed' })
+          expect(await parent.scan({ type: 'x/observer/child-origin', limit: 64 })).toHaveLength(1)
+        }
+      }
       return new Promise<unknown>((resolve, reject) => {
         const requestId = String(++next)
-        pending.set(requestId, { resolve, reject })
+        pending.set(requestId, { resolve, reject, ...options })
         transport.push(encodeFrame({ kind: 'command', requestId, method, params }))
       })
     },
@@ -145,9 +183,35 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
               dataDir,
               workspaceRoot: root,
               disableSessionTitle: true,
+              provider,
+              treeBudgetCredits: 20,
+              currentRuntime: { current: () => undefined },
+              presets: {
+                standard: { name: 'standard', extends: 'base', tools: { core: ['origin_delegate'] } },
+              },
               observer: { ...resources.observer!, privateRoot: witness },
             })
           ).host
+          host.kernel.tools.add(
+            {
+              name: 'origin_delegate',
+              description: 'delegate',
+              parameters: (readTool() as import('@agnes/extension-api').ToolDef).parameters,
+              meta: {
+                isReadOnly: false,
+                isDestructive: false,
+                isConcurrencySafe: true,
+                isOpenWorld: true,
+                replay: 'never',
+                requiresApproval: 'never',
+              },
+              execute: async (_args: unknown, context: import('@agnes/extension-api').ToolContext) => {
+                childKey = (await context.subagent.spawn('deferred child', { start: false })).childKey
+                return { content: [{ type: 'text', text: 'deferred' }] }
+              },
+            } as never,
+            { source: 'fixture', trust: 'builtin' },
+          )
           await host.createSession({ key: 's', cwd: root })
           return host
         },
@@ -187,14 +251,34 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
         },
       },
     }
+    const remote = {
+      generation: owner.generation,
+      observerCommand: async (
+        operation: Parameters<NonNullable<Host['observerCommand']>>[1],
+        input: unknown,
+        credential: unknown,
+        abort: AbortSignal,
+        onDispatch?: (runId: string, execution: { drained: Promise<void> }) => void,
+      ) => {
+        const command = host?.observerCommand?.execute
+        if (!command) throw Error('missing original Host command')
+        const execution = command('s', operation, input, { credential, signal: abort })
+        onDispatch?.('observer:fixture', execution)
+        try {
+          return await execution.result
+        } finally {
+          await execution.drained
+        }
+      },
+    }
     runtime = createSupervisorObserver(
       state as never,
       pool as never,
-      async () =>
-        ({
-          observerCommand: (operation: any, input: unknown, credential: unknown, abort: AbortSignal) =>
-            host!.observerCommand!('s', operation, input, { credential, signal: abort }),
-        }) as never,
+      async () => remote as never,
+      async (id, original) =>
+        host?.kernel.get(id) && original.link === owner.link && original.generation === owner.generation
+          ? (remote as never)
+          : undefined,
     )
     const command = (operation: any, input: unknown) =>
       runtime!.withSourceBudget('s', signal, (abort) =>
@@ -238,20 +322,32 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
     }
     await runtime.reconcile()
     await runtime.delivery.drain('s', signal)
+    const rootRead = host?.observerBackend
+    if (!rootRead) throw Error('missing actual root reader')
+    expect(receiptCommitted).toBe(true)
+    expect(childKey).toBeDefined()
+    expect(await rootRead('s', 'otlp.root', {}, signal)).toEqual({ supported: false })
+    await runtime.reconcile() // The original Task6 authority has drained; idle repair uses that SAME budget.
+    expect(await rootRead('s', 'otlp.root', {}, signal)).toMatchObject({ supported: true })
+    await runtime.delivery.drain('s', signal)
     const page = await runtime.usage.page({ sessionId: 's' })
-    expect(received).toHaveLength(2)
+    expect(received).toHaveLength(3)
     expect(received.map((request) => Buffer.from(request.body).toString('utf8')).join('')).toBe(
       page.records.join(''),
     )
-    expect(await session.scan({ type: 'x/observer/prepared', limit: 64 })).toHaveLength(2)
-    expect(await session.scan({ type: 'x/observer/receipt', limit: 64 })).toHaveLength(2)
+    expect(await session.scan({ type: 'x/observer/prepared', limit: 64 })).toHaveLength(3)
+    expect(await session.scan({ type: 'x/observer/receipt', limit: 64 })).toHaveLength(3)
     await runtime.delivery.drain('s', signal)
-    expect(received).toHaveLength(2)
+    expect(received).toHaveLength(3)
   } finally {
     await runtime?.dispose()
+    console.info('isolated observer runtime disposed')
     transport.removeAllListeners()
     transport.destroy()
+    console.info('in-process Worker transport destroyed')
     await host?.close()
+    console.info('isolated Host closed')
     await rm(root, { recursive: true, force: true })
+    console.info('isolated home removed')
   }
 }, 30_000)

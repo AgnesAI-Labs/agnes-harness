@@ -99,6 +99,7 @@ export function assembleObserverAuthority(
   env: NodeJS.ProcessEnv,
 ): ObserverHostCommand & {
   initializeLocal(session: import('../lifecycle/host.js').HostSession, signal: AbortSignal): Promise<void>
+  origin?: import('@agnes/core').ObserverOriginBridge
 } {
   const contexts = new AsyncLocalStorage<{
     credential: unknown
@@ -108,6 +109,8 @@ export function assembleObserverAuthority(
   const authority = options
     ? createObserverAuthority({
         ...options,
+        ownsSession: (session) => kernel.get(session.key) === session,
+        originCommitted: (id) => options.notify?.(id),
         authorize: (id, abort) => {
           const context = contexts.getStore()
           if (!context) observerDenied()
@@ -168,6 +171,7 @@ export function assembleObserverAuthority(
   return Object.assign(command, {
     delivery,
     execute,
+    ...(authority ? { origin: authority.origin } : {}),
     initializeLocal: async (session: import('../lifecycle/host.js').HostSession, abort: AbortSignal) => {
       await authority?.initializeLocal(session, abort)
     },

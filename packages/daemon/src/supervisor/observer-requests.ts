@@ -1,3 +1,4 @@
+import { isObserverRecoveryRequest } from '@agnes/observability/observer'
 import type { AssemblyBase } from './assembly-options.js'
 import type { StoresState } from './assembly-stores.js'
 import type { createObserverContinuity } from './observer-continuity.js'
@@ -82,14 +83,38 @@ export function createObserverRequests(input: {
       if (credential?.kind !== 'local') throw Error('observerAuthorityDenied')
       return { revision: 0, telemetryDisabled: false, destinations: [] }
     }
+    if (operation === 'continuity.anchor' || operation === 'continuity.repair-witness') {
+      const kind = operation === 'continuity.anchor' ? 'anchor' : 'witness'
+      const execute = continuity.executeRecovery
+      if (!execute || !isObserverRecoveryRequest(kind, input)) throw Error('observerRecoveryUnavailable')
+      return budget.nested(id, origin, caller, async () => {
+        const execution = execute.call(continuity, id, kind, input, caller)
+        try {
+          return await execution.result
+        } finally {
+          await execution.drained
+        }
+      })
+    }
     if (operation === 'continuity.inspect')
       return budget.nested(id, origin, caller, () => continuity.inspect(id, caller))
     if (operation === 'continuity.enroll' && typeof input.streamId === 'string')
       return budget.nested(id, origin, caller, () => continuity.enroll(id, input.streamId as string, caller))
-    if (operation === 'continuity.witness')
-      return budget.nested(id, origin, caller, () =>
-        continuity.witness(id, input as Parameters<typeof continuity.witness>[1], caller),
-      )
+    if (operation === 'continuity.witness') {
+      if (!continuity.executeWitness) throw Error('observerRecoveryUnavailable')
+      return budget.nested(id, origin, caller, async () => {
+        const execution = continuity.executeWitness(
+          id,
+          input as Parameters<typeof continuity.witness>[1],
+          caller,
+        )
+        try {
+          await execution.result
+        } finally {
+          await execution.drained
+        }
+      })
+    }
     throw Error('observerAuthorityDenied')
   }
 }

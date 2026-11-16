@@ -82,9 +82,19 @@ home 生命周期内只有一个物理预算，覆盖 usage control/projection/r
 
 客户端不能选择 rebuild 的规则版本、源 cut 或 stream。旧未标记会话必须显式调用此操作；它始终只作用于本机，在外发见证不可用时仍可成功。过期 revision 会拒绝修改。discard 先持久化所有者决定；未知或存在准备历史的记录保留字节和源 hold，并报告 `observerRetentionUnknown`，不会伪造回执或放弃已授权待发批次。自动 30 天清理也只接受经验证的从未授权或已接受证据；pending 和未知证据继续保留。取消和关闭会先排空自有存储工作，再释放写者锁。
 
+## 子会话来源与本机连续性修复
+
+Core 仅从正常提交的 intent 及实际消耗的工具 permit 或 loop receipt 捕获子会话来源。默认工厂先将一次性捕获绑定，再创建或延后子会话。同一 producer 所有的逻辑会话单元把当前首次起点、停放的 continuation、receipt 和未排空原始工作合计限制为 64 个槽位。取消和有界重开立即关闭资格，原 dispatch、作者调用及已开始的创建工作仍继续占票；未知冷所有者或外来所有者不能重置配额，也不能从 JSON 重建 token。版本 1 保留真实非空 step 起点；版本 2 仅表达真实 loop 没有 step 的情况，要求 null，不伪造 step 或 span。
+
+同一 Host producer 通过一次普通父锁和账本 append 提交 origin，绕过 Observer 命令及 witness 尾部，在 ACK 前同步标记来源 dirty，再唤醒后台发现。前台不扫描来源、不等待投影、supervisor callback 或见证 I/O；普通账本锁和存储仍是真实依赖。dirty origin 同步使旧 current guard 失效，旧完成不能清除新代。新的正向来源证明必须等待真实修复。
+
+发现回调位于 unchanged-head 快捷跳过之前。后台先排空原父快照，再验证所选子会话自身来源和创建记录，排空原子快照，最后重验父来源。发现的 head 只能选择 cut；继承前缀或 deferred/cancelled/creating 阶段不能证明自身 birth，也不能单独证明来源不存在。仅 origin 的父见证不发布子关系、根身份或外发 grant。缺少实时父所有权或原始证明仍拒绝。OTLP 和全部外发通道关闭时也可执行本机修复。
+
+只有原私有 continuity producer 能以精确旧行 CAS 推进严格完整当前 head 见证。它验证全部中间 origin，以及混合 prepared/receipt 的原保留来源、规范 preparation 和字节、真实 transport receipt 或持久 accepted journal；不重放 Host 一次性 verifier，也不签发替代回执。同一 home 所有者最多接纳七个普通工作，保留第八槽供 fence；元数据仍共用原 512 条/1 MiB 预算。最多两个尚未完成的 usage proof 句柄，各在捕获前预留 64 条和 128 KiB；只有原 client 工作排空且原 witness 写入、fsync、cleanup 真正成功后才释放。私有同 client 的 never-issued-write 证明可在原工作排空后释放未使用捕获。失联、取消或 false exit 结果都不是 drain；caller Worker 真实退出也只证明该 Worker 工作结束，不能证明 daemon I/O 完成。这些本机元数据证明不授予发送或内容权限，父子 grant 和当前隐私仍各自独立。
+
 ## 经过认证的 OTLP scope
 
-默认所有者仅在真实默认 Host/Core 工厂、原始物理起点、无父级前缀及已完成的所有者 child-control 查询共同证明普通根会话时允许导出。导入、委派、子会话及无法分类的来源仍拒绝。私有认证控制绑定完整 grant、namespace、路由/配置/内容摘要、来源与隐私摘要、原始逻辑 turn 和 projection generation；JSON 回调或客户端标志不授予权限。最终本地谓词同时验证同一所有者的物理策略配对与 registry、来源、配置、所选 provider 和本地 fence；发送授权还解析真实当前 Host actor。同步私有文件读取有界，但不属于纯缓存或性能承诺，也不能检测所有文件系统 ABA 或完整 registry 克隆。
+默认所有者依据真实默认 Host/Core 写者及原始来源，识别普通根和显式登记的新 fork、import、copy、restore 根。继承前缀必须匹配原父级 cut；目标还须有自身可信会话头、新 identity、精确 local-admission 引用、已验证的 continuation 和独立新 grant。中和后的导入历史权限不能充当该 grant。所属 child-control 查询与目标自身的 delegation 事实使委派会话（含 delegated fork）仍归类为子会话；缺少元数据不等于根。无法证明分类时仍拒绝。私有认证控制绑定完整 grant、namespace、路由/配置/内容摘要、来源与隐私摘要、原始逻辑 turn 和 projection generation；JSON 回调或客户端标志不授予权限。最终本地谓词同时验证同一所有者的物理策略配对与 registry、来源、配置、所选 provider 和本地 fence；发送授权还解析真实当前 Host actor。同步私有文件读取有界，但不属于纯缓存或性能承诺，也不能检测所有文件系统 ABA 或完整 registry 克隆。
 
 原始 `onContext`、`onCommitted` 保留本地来源 lease 契约。外部传递必须在原始验证 lease 完成关闭后，经唯一可选可信 `onDetachedPage` 所有者回调处理每个页面，包括过滤后为空的页面。闭合 `acceptedThrough` 仅接受原始连续前缀；容量不足时留下后缀供有界重扫。空私有页面不授予导出权限。canonical 页面最多 64 个完整条目、1 MiB，仅保留当前和下一页；同一实时 scope 跨部分 cut 保持到真实原始完成或失效。
 

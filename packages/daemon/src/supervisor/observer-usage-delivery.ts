@@ -151,24 +151,33 @@ export function createObserverUsageDelivery(options: Options) {
     async prepared(grant, manifest, bodyDigest, caller) {
       await ready(id, grant, caller)
       if (!authority || !route || !routeGeneration) throw Error('receiverUnverified')
-      const checkpointDigest = await options.view.verify(id, grant, manifest, bodyDigest, caller)
       await options.withSourceBudget(id, caller, async (abort) => {
         if (!current(id, grant)) throw Error('observerRequestFenced')
         const credential = await authority.credential(id, abort)
-        await client.execute(
-          {
-            id,
-            operation: 'prepare',
-            grant,
-            manifest,
-            bodyDigest,
-            checkpointDigest,
-            nonce: randomBytes(32).toString('hex'),
-            origin: route.origin,
-            routeGeneration,
-            credential,
-          },
+        await options.view.withRecoveryProof(
+          id,
+          grant,
+          manifest,
+          bodyDigest,
+          undefined,
           abort,
+          client,
+          (checkpointDigest) =>
+            client.executeOwned(
+              {
+                id,
+                operation: 'prepare',
+                grant,
+                manifest,
+                bodyDigest,
+                checkpointDigest,
+                nonce: randomBytes(32).toString('hex'),
+                origin: route.origin,
+                routeGeneration,
+                credential,
+              },
+              abort,
+            ),
         )
       })
     },
@@ -180,25 +189,34 @@ export function createObserverUsageDelivery(options: Options) {
       )
       if (response.kind !== 'receipt') return response
       if (!response.receipt.accepted.length) return { kind: 'retry' }
-      const checkpointDigest = await options.view.verify(id, grant, manifest, response.bodyDigest, caller)
       await options.withSourceBudget(id, caller, async (abort) => {
         if (!current(id, grant)) throw Error('observerRequestFenced')
         const credential = await authority.credential(id, abort)
-        await client.execute(
-          {
-            id,
-            operation: 'acknowledge',
-            grant,
-            manifest,
-            receipt: response.receipt,
-            bodyDigest: response.bodyDigest,
-            checkpointDigest,
-            nonce: response.nonce,
-            origin: route.origin,
-            routeGeneration,
-            credential,
-          },
+        await options.view.withRecoveryProof(
+          id,
+          grant,
+          manifest,
+          response.bodyDigest,
+          response.receipt,
           abort,
+          client,
+          (checkpointDigest) =>
+            client.executeOwned(
+              {
+                id,
+                operation: 'acknowledge',
+                grant,
+                manifest,
+                receipt: response.receipt,
+                bodyDigest: response.bodyDigest,
+                checkpointDigest,
+                nonce: response.nonce,
+                origin: route.origin,
+                routeGeneration,
+                credential,
+              },
+              abort,
+            ),
         )
       })
       return { kind: 'committed', receipt: response.receipt }

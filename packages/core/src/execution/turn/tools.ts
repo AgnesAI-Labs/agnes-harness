@@ -17,6 +17,7 @@ import type { Actor, ExecutionDomain, JsonValue, ResolvedToolCallPolicy } from '
 import { automaticPermissionDecision } from '@agnes/protocol'
 import { hardBlockedCall } from '../../command-table/floor.js'
 import { dispatchLoopEvent } from '../../loop/events.js'
+import { observerToolDispatch } from '../../observer/origin.js'
 import { onToolSettled } from '../../refinement/triggers.js'
 import {
   hasAuthenticToolPolicyHash,
@@ -68,6 +69,7 @@ import { discloseTool } from './tool-disclosure.js'
 import {
   notStartedResults,
   reconciledMessage,
+  timeoutActor,
   unknownOutcomeMessage,
   unknownOutcomeRows,
   unrecordedParkEvents,
@@ -119,14 +121,6 @@ const NO_WORKSPACE_FS: FsOps = Object.freeze({
   write: unavailableFs,
   list: unavailableFs,
   stat: unavailableFs,
-})
-/** The harness itself, named as the canceller when a call is cut short by its own deadline. */
-const timeoutActor = (a: Actor): Actor => ({
-  id: 'timeout',
-  org: a.org,
-  role: 'system',
-  deptPath: [],
-  attrs: {},
 })
 
 type RuntimeToolResult = ToolResult & { deferred?: unknown }
@@ -1338,7 +1332,9 @@ export async function approveAndExecute(
       try {
         // Deliberately not the injected timers: those drive the writer lease, and a test that freezes
         // them to hold a lease still has to be able to watch a tool run out of time.
-        dispatched = invokeAttempt(attempt)
+        dispatched = observerToolDispatch(s, effect.effectId, startSeq, call.toolUseId, () =>
+          invokeAttempt(attempt),
+        )
         // Bounded by its own timeout, so the loop step deadline does not run under it.
         const waited = s.loopScope.beginWait()
         try {

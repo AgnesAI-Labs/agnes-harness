@@ -124,7 +124,11 @@ describe('session-v1.json', () => {
 
 it('reserves closed bounded original child facts without exposing append or grant fields', () => {
   expect(doc['x-agnes-data']['x/observer/child-origin']).toBe('ObserverChildOrigin')
-  const origin = doc.$defs.ObserverChildOrigin
+  expect(doc.$defs.ObserverChildOrigin.oneOf).toEqual([
+    { $ref: '#/$defs/ObserverChildOriginV1' },
+    { $ref: '#/$defs/ObserverChildOriginV2' },
+  ])
+  const origin = doc.$defs.ObserverChildOriginV1
   expect(origin.additionalProperties).toBe(false)
   expect(origin.properties.creationId.maxLength).toBe(512)
   expect(
@@ -134,4 +138,74 @@ it('reserves closed bounded original child facts without exposing append or gran
   ).toEqual([false, false])
   expect(origin.properties).not.toHaveProperty('policyRevision')
   expect(origin.properties).not.toHaveProperty('parentSessionId')
+})
+
+it.each([
+  [
+    'v1 tool',
+    {
+      schemaVersion: 1,
+      parentStepStartSeq: 3,
+      source: { kind: 'tool', effectId: 'effect', intentSeq: 5, toolCallSeq: 4 },
+    },
+    true,
+  ],
+  [
+    'v1 loop with real step',
+    { schemaVersion: 1, parentStepStartSeq: 3, source: { kind: 'loop', invocationId: 'loop', intentSeq: 5 } },
+    true,
+  ],
+  [
+    'v2 loop without step',
+    {
+      schemaVersion: 2,
+      parentStepStartSeq: null,
+      source: { kind: 'loop', invocationId: 'loop', intentSeq: 5 },
+    },
+    true,
+  ],
+  ['v1 null', { schemaVersion: 1, parentStepStartSeq: null }, false],
+  ['v2 tool', { schemaVersion: 2, parentStepStartSeq: null }, false],
+  [
+    'v2 nonnull',
+    { schemaVersion: 2, parentStepStartSeq: 3, source: { kind: 'loop', invocationId: 'loop', intentSeq: 5 } },
+    false,
+  ],
+  [
+    'unknown version',
+    {
+      schemaVersion: 3,
+      parentStepStartSeq: null,
+      source: { kind: 'loop', invocationId: 'loop', intentSeq: 5 },
+    },
+    false,
+  ],
+  [
+    'unknown source',
+    {
+      schemaVersion: 2,
+      parentStepStartSeq: null,
+      source: { kind: 'other', invocationId: 'loop', intentSeq: 5 },
+    },
+    false,
+  ],
+  [
+    'extra field',
+    {
+      schemaVersion: 2,
+      parentStepStartSeq: null,
+      source: { kind: 'loop', invocationId: 'loop', intentSeq: 5 },
+      permission: true,
+    },
+    false,
+  ],
+] as const)('validates closed child-origin versions: %s', async (_name, patch, expected) => {
+  const { validateAgainst } = await import('../src/index.js')
+  const { ObserverChildOrigin } = await import('../gen/ts/session-v1.js')
+  const fixture = JSON.parse(readFileSync(new URL('./observer-samples.json', import.meta.url), 'utf8'))
+    .ObserverChildOrigin.valid
+  expect(validateAgainst(ObserverChildOrigin, { ...fixture, ...patch }).ok).toBe(expected)
+  const missing = { ...fixture, ...patch }
+  delete missing.parentIntentRecordedAt
+  expect(validateAgainst(ObserverChildOrigin, missing).ok).toBe(false)
 })

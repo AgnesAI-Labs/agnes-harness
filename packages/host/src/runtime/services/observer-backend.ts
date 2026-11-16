@@ -24,6 +24,11 @@ export function createObserverBackend(input: {
     signal: AbortSignal,
     scope?: import('@agnes/observability/contract').ObservabilityExportScope,
   ): Promise<import('./observer-assembly.js').ObserverLocalOtlpPreparation>
+  originChild?(
+    id: string,
+    input: unknown,
+    signal: AbortSignal,
+  ): Promise<import('@agnes/observability/contract').ObserverOriginChild>
   sourceCurrent?: ReturnType<typeof import('./observer-source-current.js').createObserverSourceCurrent>
   prepareOtlp?(input: unknown, signal: AbortSignal): Promise<unknown>
   root?(id: string, signal: AbortSignal): Promise<NonNullable<ReturnType<Kernel['get']>>>
@@ -161,7 +166,23 @@ export function createObserverBackend(input: {
       if (!input.prepareLocalOtlp) throw Error('observerOtlpProviderUnavailable')
       return input.prepareLocalOtlp(args, signal, localScope)
     }
-    if (operation === 'otlp.root') return readObserverRoot(input, source, id, signal, args)
+    if (operation === 'otlp.root')
+      return readObserverRoot(
+        {
+          ...input,
+          ...(input.options
+            ? { continuation: input.options.continuity.inspect.bind(input.options.continuity) }
+            : {}),
+        },
+        source,
+        id,
+        signal,
+        args,
+      )
+    if (operation === 'origin.child') {
+      if (!input.originChild) throw Error('observerSourceUnsupported')
+      return input.originChild(id, args, signal)
+    }
     if (operation === 'head') {
       const session = input.kernel.get(id)
       if (!session) throw Error('observerWriterUnavailable')

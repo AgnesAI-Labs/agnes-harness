@@ -26,6 +26,8 @@ AGH 在 `@agnes/base` 中提供官方 `observability:otel` 插件，由 `@agnes/
 
 默认在排队达到 512 条或最老待发记录等待 5000 毫秒时调度发送，以先到者为准。空队列不发送；在途请求与重试退避优先。这是调度阈值，不是送达时限。batchMs 和 timeoutMs 为 10–30000 毫秒，queueSize 默认 1024 条、可设为 1–16384 条，batchSize 为 1–queueSize；单个请求最多包含 512 条记录，按 signal/resource 分组可能更少。队列另有包含在途记录的 1 MiB 上限。shutdownPolicy 为 flush（默认）或 discard，timeoutMs 停止后续关闭尝试，但无法证明原 scope 清理完成时仍保留待完成状态与计费。溢出、永久拒绝和部分拒绝增加 drop 计数；可重试故障保留记录，以带抖动的指数退避重试，最长 30 秒。Agent turn 不等待 collector。
 
+默认子会话工厂仅在 Core 能证明原工具或 loop 调用时记录本机来源。关联证明缺失或过期时，普通会话仍可使用。本机连续性修复在后台运行，外发通道关闭时也可执行；原工作尚未排空时可能等待。origin 元数据不继承父 grant、不开放内容预览，也不把 delegated fork 变成根。导入或复制的历史需要显式新登记和新 grant。
+
 ## 导出的数据
 
 已提交且获得准入的事件产生 session → turn → step → model/tool spans 与关联的 OTLP logs，已记录边界使用账本时间戳。Resource 包含 service/version，以及按目的地隔离的 workspace/session/pin/generation 哈希；任意版本别名和路径不输出。进程范围 `observabilityKind` 仍可替换导出器，原有必需 SPI 调用兼容。Host 在任何所选导出器接收事件之前执行强制隐私过滤；Core 不执行网络导出。

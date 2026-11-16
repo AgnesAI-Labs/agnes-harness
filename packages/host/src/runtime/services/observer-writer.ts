@@ -1,9 +1,11 @@
+import { createObserverOriginBridge } from '@agnes/core'
 import type { ObserverChannel } from '@agnes/observability/contract'
 import type { Actor, ObserverGrant } from '@agnes/protocol'
 import { inspectJsonData, jcs, sha256Hex, validateEvent } from '@agnes/protocol'
 import type { HostSession } from '../lifecycle/host.js'
 import type { ObserverAuthorityDeps, ObserverPolicy } from './observer-authority.js'
 import { type ObserverFactQuery, type ObserverFacts, observerFacts } from './observer-facts.js'
+import { createObserverOriginState } from './observer-origin-state.js'
 export function observerDenied(reason = 'observerAuthorityDenied'): never {
   throw new Error(reason)
 }
@@ -37,7 +39,45 @@ export type ObserverTransaction<P extends ObserverPolicy | undefined = ObserverP
 export function createObserverContext(deps: ObserverAuthorityDeps) {
   const blocked = new Set<string>()
   const localAdmissions = new Map<string, { streamId: string; identitySeq: number }>()
-  const pending = new Map<string, { seq: number; sourcePolicyRevision: number }>()
+  const dirty = deps.originState ?? createObserverOriginState()
+  const pending = new Map<string, { seq: number; session: HostSession; origin: boolean }>()
+  const markDirty = (session: HostSession, seq: number, origin = false) => {
+    const previous = pending.get(session.key)
+    pending.set(session.key, { seq, session, origin: origin || previous?.origin === true })
+    blocked.add(session.key)
+    if (origin) {
+      dirty.mark(session, seq)
+    }
+  }
+  const clearBlocked = (id: string) => {
+    if (!pending.has(id)) blocked.delete(id)
+  }
+  const origin = createObserverOriginBridge(
+    async (session, fact, current) => {
+      await session.locked(async () => {
+        if (!current() || session.closingOrClosed) return
+        const expected = session.lastSeq + 1
+        const result = await session.append(
+          [session.ev('x/observer/child-origin', fact, { ignorable: true })],
+          {
+            commitCheck: () => {
+              if (!current() || session.closingOrClosed) observerDenied('observerOriginExpired')
+            },
+          },
+        )
+        if (result.seqs.length !== 1 || result.seqs[0] !== expected)
+          observerDenied('observerFactNotPersisted')
+        // Publish the local negative fence synchronously, before acknowledging the original writer.
+        markDirty(session, expected, true)
+        try {
+          deps.originCommitted?.(session.key)
+        } catch {
+          /* Wake hints are advisory. */
+        }
+      })
+    },
+    (session) => deps.localSourceSupported === true && deps.ownsSession?.(session) === true,
+  )
   const runTransaction = async <T, P extends ObserverPolicy | undefined>(
     id: string,
     signal: AbortSignal,
@@ -167,8 +207,7 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
               (name) => type === `x/observer/${name}`,
             )
           ) {
-            blocked.add(id)
-            pending.set(id, { seq: expected, sourcePolicyRevision: facts.sourcePolicyRevision })
+            markDirty(session, expected)
           }
           return expected
         }
@@ -223,6 +262,8 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
       observerDenied('observerPolicyChanged')
   }
   const witness = async (id: string, signal: AbortSignal) => {
+    const captured = pending.get(id)
+    if (captured?.origin) observerDenied('observerOriginRepairRequired')
     const head = await transact(id, signal, async ({ session, facts }) => ({
       seq: session.lastSeq,
       sourcePolicyRevision: facts.sourcePolicyRevision,
@@ -234,12 +275,12 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
       { seq: head.seq, integrityDigest: digest, policyRevision: head.sourcePolicyRevision },
       signal,
     )
-    if ((pending.get(id)?.seq ?? Infinity) <= head.seq) pending.delete(id)
+    if (captured && pending.get(id) === captured && captured.seq <= head.seq) pending.delete(id)
   }
   const flush = async (id: string, signal: AbortSignal) => {
-    if (!pending.has(id)) return
+    if (!pending.has(id) || pending.get(id)?.origin) return
     await witness(id, signal)
-    blocked.delete(id)
+    clearBlocked(id)
   }
   const requireRules = (facts: ObserverFacts, digest: string) => {
     const installed = facts.rules(digest)
@@ -262,6 +303,10 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
   }
   return {
     deps,
+    origin,
+    dirty,
+    pending,
+    clearBlocked,
     blocked,
     localAdmissions,
     transact,

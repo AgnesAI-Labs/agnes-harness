@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ObserverWriterPort } from '@agnes/observability/contract'
 import { jcs, sha256Hex, validateAgainst } from '@agnes/protocol'
 import { ObserverProjectionRules as RulesSchema } from '@agnes/protocol/gen/session-v1'
+import { repairObserverOrigins } from './observer-origin-repair.js'
 import { type ObserverContext, observerDenied, observerInput } from './observer-writer.js'
 
 export async function installRules(
@@ -32,7 +33,7 @@ export async function installRules(
   if (result.streamId) {
     await deps.continuity.enroll(id, result.streamId, signal)
     await witness(id, signal)
-    blocked.delete(id)
+    context.clearBlocked(id)
   }
   return { seq: result.seq, rulesDigest: result.rulesDigest }
 }
@@ -206,6 +207,7 @@ export async function rebuildLocal(
 
 /** Only a live creation capability can enroll an initial witness; a replayed marker is insufficient. */
 export async function reconcileLocal(context: ObserverContext, id: string, signal: AbortSignal) {
+  if (context.pending.get(id)?.origin) return repairObserverOrigins(context, id, signal)
   const created = context.localAdmissions.get(id)
   if (!created) return
   const revision = await context.transact(id, signal, async ({ session, facts, policy }) => {
@@ -226,6 +228,6 @@ export async function reconcileLocal(context: ObserverContext, id: string, signa
     if (facts.identity?.streamId !== created.streamId || policy.revision !== revision)
       observerDenied('observerAuthorityChanged')
   })
-  context.blocked.delete(id)
+  context.clearBlocked(id)
   context.localAdmissions.delete(id)
 }

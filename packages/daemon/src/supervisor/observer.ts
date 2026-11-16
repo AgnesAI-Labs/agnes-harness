@@ -7,6 +7,11 @@ import type { StoresState } from './assembly-stores.js'
 import { createObserverBackendClient } from './observer-backend-client.js'
 import { observerCallbacks } from './observer-callbacks.js'
 import { createObserverContinuity } from './observer-continuity.js'
+import {
+  createObserverOriginDiscovery,
+  createObserverOriginRecovery,
+  type ExistingObserverSession,
+} from './observer-origin-recovery.js'
 import { createObserverOtlpRuntime } from './observer-otlp-runtime.js'
 import { createObserverPolicyPhysicalStorage } from './observer-policy-checkpoint.js'
 import { createObserverPolicyRuntime } from './observer-policy-runtime.js'
@@ -22,6 +27,7 @@ export function createSupervisorObserver(
   state: AssemblyBase & StoresState,
   pool: WorkerPool,
   session: (id: string, signal: AbortSignal) => Promise<import('./remote-session.js').RemoteSession>,
+  existingSession?: ExistingObserverSession,
 ) {
   const abort = new AbortController(),
     signal = abort.signal
@@ -30,7 +36,8 @@ export function createSupervisorObserver(
   let timer: ReturnType<typeof setInterval> | undefined, pending: Promise<void> | undefined
   let coordinator: ReturnType<typeof createObserverCoordinator> | undefined,
     workerGeneration: number | undefined
-  const { backend, read: rawRead, fence: cancelDeliveries } = createObserverBackendClient(pool, signal)
+  const client = createObserverBackendClient(pool, signal)
+  const { backend, read: rawRead, fence: cancelDeliveries } = client
   const budget = homeObserverSourceBudget(pool)
   const read = budget.source(rawRead)
   const withSourceBudget = <T>(
@@ -44,7 +51,20 @@ export function createSupervisorObserver(
   const gate = createHomeObserverRequestGate(state, pool, withSourceBudget, session)
   const fence = createSessionFence(gate, cancelDeliveries, () => delivery)
   state.o.observerFenceRequests = fence
-  const continuity = createSupervisorContinuity(state, pool, physical, budget, backend)
+  const continuity = createSupervisorContinuity(
+    state,
+    pool,
+    physical,
+    budget,
+    backend,
+    (input, original) => otlp.recovery(input, original),
+    createObserverOriginRecovery({
+      pool,
+      budget,
+      client,
+      mixed: (id, control, caller) => usage.delivery.verifyRecovery(id, control, caller),
+    }),
+  )
 
   let policy: ReturnType<typeof createObserverPolicyRuntime>
   let usage: ReturnType<typeof createObserverUsageOwner>
@@ -89,6 +109,7 @@ export function createSupervisorObserver(
       storage: physical,
       authority: withSourceBudget,
       beforeProjectionOpen: otlp.beforeProjectionOpen,
+      reserveRecovery: otlp.reserveRecovery,
     })
   usage = openUsage()
   let usageGeneration: number | undefined
@@ -117,45 +138,25 @@ export function createSupervisorObserver(
       }
       usageGeneration = generation
       workerGeneration = generation
-      coordinator = createObserverCoordinator({
+      coordinator = openSupervisorCoordinator({
+        state,
         read,
         signal,
-        ancestry: (id, caller) =>
-          backend(id, 'ancestry', {}, caller) as Promise<readonly { key: string; throughSeq: number }[]>,
-        privacyParents: (id, caller) =>
-          backend(id, 'privacyParents', {}, caller) as Promise<
-            readonly { key: string; throughSeq: number }[] | null
-          >,
-        ...observerCallbacks(
-          {
-            ...state.o,
-            observerContext: async (batch, caller) => {
-              await usage.consume(batch, caller)
-              await state.o.observerContext?.(batch, caller)
-            },
-            observerCommitted: async (batch, caller) => {
-              await usage.consume(batch, caller)
-              await state.o.observerCommitted?.(batch, caller)
-            },
-          },
+        budget,
+        backend,
+        usage,
+        otlp,
+        discover: createObserverOriginDiscovery({
+          pool,
           budget,
-          backend,
-        ),
-        ...(state.o.observerExportAuthority
-          ? {}
-          : { stageExport: otlp.stage, onDetachedPage: otlp.detached }),
-        ...usageContextHooks(
-          usage,
-          (id, caller) =>
-            withSourceBudget(id, caller, async (abort) =>
-              (await session(id, abort)).observerCommand('reconcileLocal', {}, { kind: 'local' }, abort),
-            ),
-          (id) => delivery.wake(id),
-          async (id) => {
-            await policy.sourceReady(id)
-            await otlp.recover(id)
-          },
-        ),
+          signal,
+          ...(existingSession ? { existingSession } : {}),
+        }),
+        wakeDelivery: (id) => delivery.wake(id),
+        sourceReady: async (id) => {
+          await policy.sourceReady(id)
+          await otlp.recover(id)
+        },
       })
     }
     await coordinator!.tick()
@@ -230,9 +231,51 @@ export function createSupervisorObserver(
   }
 }
 
+function openSupervisorCoordinator(options: {
+  state: AssemblyBase & StoresState
+  read: import('@agnes/observability/contract').ObserverReadPort
+  signal: AbortSignal
+  budget: ReturnType<typeof createObserverSourceBudget>
+  backend: ReturnType<typeof createObserverBackendClient>['backend']
+  usage: ReturnType<typeof createObserverUsageOwner>
+  otlp: ReturnType<typeof createObserverOtlpRuntime>
+  discover: ReturnType<typeof createObserverOriginDiscovery>
+  wakeDelivery(id: string): void
+  sourceReady(id: string): Promise<void>
+}) {
+  const { state, read, signal, budget, backend, usage, otlp, discover, wakeDelivery, sourceReady } = options
+  return createObserverCoordinator({
+    read,
+    signal,
+    discover,
+    ancestry: (id, caller) =>
+      backend(id, 'ancestry', {}, caller) as Promise<readonly { key: string; throughSeq: number }[]>,
+    privacyParents: (id, caller) =>
+      backend(id, 'privacyParents', {}, caller) as Promise<
+        readonly { key: string; throughSeq: number }[] | null
+      >,
+    ...observerCallbacks(
+      {
+        ...state.o,
+        observerContext: async (batch, caller) => {
+          await usage.consume(batch, caller)
+          await state.o.observerContext?.(batch, caller)
+        },
+        observerCommitted: async (batch, caller) => {
+          await usage.consume(batch, caller)
+          await state.o.observerCommitted?.(batch, caller)
+        },
+      },
+      budget,
+      backend,
+    ),
+    ...(state.o.observerExportAuthority ? {} : { stageExport: otlp.stage, onDetachedPage: otlp.detached }),
+    ...usageContextHooks(usage, wakeDelivery, sourceReady),
+  })
+}
+
 function usageContextHooks(
   usage: ReturnType<typeof createObserverUsageOwner>,
-  reconcile: (id: string, signal: AbortSignal) => Promise<unknown>,
   wake: (id: string) => void,
   sourceReady: (id: string) => Promise<void>,
 ) {
@@ -241,7 +284,7 @@ function usageContextHooks(
       // Only a live Host creation capability can enroll; local materialization does not depend on it.
       try {
         await usage.beforeContext(id, head, caller)
-        await reconcile(id, caller).catch(() => undefined)
+        // Discovery already attempted local repair before the unchanged-head shortcut.
       } catch (error) {
         await usage.blocked(id, error).catch(() => undefined)
         throw error
@@ -292,7 +335,7 @@ function openSupervisorUsage(
   state: AssemblyBase,
   options: Pick<
     import('./observer-usage-context.js').ObserverUsageOptions,
-    'read' | 'backend' | 'signal' | 'storage' | 'authority' | 'beforeProjectionOpen'
+    'read' | 'backend' | 'signal' | 'storage' | 'authority' | 'beforeProjectionOpen' | 'reserveRecovery'
   >,
 ) {
   return createObserverUsageOwner({
@@ -338,6 +381,8 @@ function createSupervisorContinuity(
   physical: ReturnType<typeof createObserverPolicyPhysicalStorage>,
   budget: ReturnType<typeof homeObserverSourceBudget>,
   backend: ReturnType<typeof createObserverBackendClient>['backend'],
+  admitRecovery: NonNullable<Parameters<typeof createObserverContinuity>[0]['admitRecovery']>,
+  verifyRecovery: NonNullable<Parameters<typeof createObserverContinuity>[0]['verifyRecovery']>,
 ) {
   const continuityRead = (
     id: string,
@@ -352,6 +397,8 @@ function createSupervisorContinuity(
   return createObserverContinuity({
     root: state.o.observerContinuityRoot ?? join(homedir(), '.agh-observer-continuity'),
     openPrivate: physical.openPrivate,
+    admitRecovery,
+    verifyRecovery,
     managedRoots: [state.ownerHome, state.o.config.dataDir, state.o.profileDir],
     location: async () => {
       if (state.o.profile.persistence !== undefined) throw Error('observerContinuityUnavailable')

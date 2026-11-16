@@ -35,6 +35,10 @@ export type ObserverPolicy = Readonly<{
   destinations: readonly { channel: ObserverChannel; destinationId: string }[]
 }>
 export type ObserverAuthorityDeps = {
+  /** Exact local producer membership; a session key or cloned descriptor is not ownership. */
+  originState?: import('./observer-origin-state.js').ObserverOriginState
+  ownsSession?(session: HostSession): boolean
+  originCommitted?(id: string): void
   /** Uses normal single-writer admission, including for a cold session; never dispatches a model. */
   session(id: string, signal: AbortSignal): Promise<HostSession>
   /** Trusted owner and effective configuration lookup. Unknown policy must reject. */
@@ -61,6 +65,7 @@ export type ObserverAuthorityDeps = {
 }
 export type ObserverExecution<T> = Readonly<{ result: Promise<T>; drained: Promise<void> }>
 export interface ObserverAuthority extends ObserverWriterPort {
+  readonly origin: import('@agnes/core').ObserverOriginBridge
   /** Exact original private command execution, including witness cleanup after outward cancellation. */
   executeCommand(
     id: string,
@@ -97,6 +102,7 @@ export function createObserverAuthority(deps: ObserverAuthorityDeps): ObserverAu
   const context = createObserverContext(deps)
   return queueObserverCommands(
     {
+      origin: context.origin,
       reconcileLocal: (id, signal) => reconcileLocal(context, id, signal),
       rebuildLocal: (id, input, signal) => rebuildLocal(context, id, input, signal),
       initializeLocal: (session, signal) => initializeLocal(context, session, signal),

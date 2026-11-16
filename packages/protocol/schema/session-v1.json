@@ -4680,6 +4680,12 @@
       "description": "Legacy quoted credits only; not an observed charge and never a completed budget settlement."
     },
     "ObserverChildOrigin": {
+      "oneOf": [
+        { "$ref": "#/$defs/ObserverChildOriginV1" },
+        { "$ref": "#/$defs/ObserverChildOriginV2" }
+      ]
+    },
+    "ObserverChildOriginV1": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -4795,6 +4801,98 @@
               }
             }
           ]
+        }
+      }
+    },
+    "ObserverChildOriginV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "childSessionId",
+        "creationId",
+        "parentLane",
+        "parentPhysicalTurn",
+        "parentTurnStartSeq",
+        "parentTurnStartedAt",
+        "parentStepStartSeq",
+        "parentSourceCut",
+        "parentSourceDigest",
+        "parentIntentRecordedAt",
+        "source"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 2
+        },
+        "childSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "creationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "parentLane": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "parentPhysicalTurn": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "parentTurnStartSeq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "parentTurnStartedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "parentStepStartSeq": {
+          "type": "null"
+        },
+        "parentSourceCut": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "parentSourceDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "parentIntentRecordedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "invocationId",
+            "intentSeq"
+          ],
+          "properties": {
+            "kind": {
+              "const": "loop"
+            },
+            "invocationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "intentSeq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
         }
       }
     }

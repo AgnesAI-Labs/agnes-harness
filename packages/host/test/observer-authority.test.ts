@@ -1170,6 +1170,100 @@ it.each(['root', 'import', 'child', 'missing-lookup', 'failed-lookup', 'closed']
   },
 )
 
+it.each(['import', 'fork', 'copy', 'restore', 'delegated-fork'] as const)(
+  'requires verified own birth and independent enrollment for a new %s root',
+  async (mode) => {
+    const root = await mkdtemp(join(tmpdir(), 'observer-own-birth-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const enrolled = new Map<string, string>()
+    const { host } = await createTestHost({
+      dataDir: root,
+      disableSessionTitle: true,
+      observer: {
+        privateRoot: join(root, 'outside'),
+        rules: () => rules,
+        authorize: async () => ({
+          actor,
+          policy: {
+            revision: 0,
+            telemetryDisabled: false,
+            destinations: [{ channel: 'otlp', destinationId: 'synthetic' }],
+          },
+        }),
+        continuity: {
+          inspect: async (id) =>
+            enrolled.has(id)
+              ? { state: 'continuous', continuityId: 'synthetic' }
+              : { state: 'continuationRequired' },
+          enroll: async (id, stream) => {
+            enrolled.set(id, stream)
+          },
+          witness: async () => {},
+        },
+        integrityAt: async () => 'a'.repeat(64),
+        fenceRequests() {},
+      },
+    })
+    const observer = host.observerCommand,
+      backend = host.observerBackend
+    if (!observer || !backend) throw Error('missing actual Observer ports')
+    cleanups.push(() => host.close())
+    const base = await host.createSession({ key: 'base', cwd: root, skipBackgroundWriters: true })
+    const command = (
+      id: string,
+      operation: Parameters<NonNullable<typeof host.observerCommand>>[1],
+      input: unknown,
+    ) => observer(id, operation, input, { credential: 'owner', signal })
+    await command(base.key, 'installRules', { rulesVersion: 'v1' })
+    await command(base.key, 'reconcileLocal', {})
+    const old = (await command(base.key, 'activate', {
+      channel: 'otlp',
+      destinationId: 'synthetic',
+      expectedPolicyRevision: 0,
+    })) as import('@agnes/protocol').ObserverGrant
+    const fork = mode === 'fork' || mode === 'delegated-fork'
+    const branch = await host.createSession({
+      key: 'branch',
+      cwd: root,
+      skipBackgroundWriters: true,
+      ...(fork ? { parent: { key: base.key, boundarySeq: base.lastSeq } } : {}),
+      ...(mode === 'import'
+        ? { imported: { source: 'agnes' as const, sourceId: 'fixture', cwd: root } }
+        : {}),
+      ...(mode === 'delegated-fork'
+        ? {
+            delegation: {
+              kind: 'fork' as const,
+              creationId: 'base:main:actual-child:1',
+              rootTaskId: 'base:main:1',
+              generationDepth: 1,
+            },
+          }
+        : {}),
+    })
+    await command(branch.key, 'installRules', { rulesVersion: 'v1' })
+    if (fork || mode === 'import')
+      expect(await backend(branch.key, 'otlp.root', {}, signal)).toEqual({ supported: false })
+    const enrollment = (await command(branch.key, 'enrollContinuation', {
+      reason: mode === 'delegated-fork' ? 'fork' : mode,
+      expectedPolicyRevision: 0,
+    })) as { streamId: string; inheritedThrough: number }
+    expect(enrollment.streamId).not.toBe(old.streamId)
+    const grant = (await command(branch.key, 'activate', {
+      channel: 'otlp',
+      destinationId: 'synthetic',
+      expectedPolicyRevision: 0,
+    })) as import('@agnes/protocol').ObserverGrant
+    expect(grant.streamId).toBe(enrollment.streamId)
+    expect(grant.grantCut).toBeGreaterThan(enrollment.inheritedThrough)
+    const result = await backend(branch.key, 'otlp.root', {}, signal)
+    if (mode === 'delegated-fork') expect(result).toEqual({ supported: false })
+    else expect(result).toMatchObject({ supported: true, grant })
+    const parent = await backend(base.key, 'otlp.root', {}, signal)
+    expect(parent).toMatchObject({ supported: true, grant: old })
+  },
+)
+
 it('invalidates local source-current OTLP evidence synchronously on the actual privileged revoke while usage stays independent', async () => {
   const { createObserverSourceCurrent } = await import('../src/runtime/services/observer-source-current.js')
   const f = await fixture(),
@@ -1356,3 +1450,327 @@ it('keeps ordinary Root reads evidence-only and publishes target guards only aft
     owner.abort()
   }
 })
+
+it('commits a real default child origin while an original Observer witness tail is held', async () => {
+  const { fakeModel, ScriptedProvider } = await import('@agnes/ai/testkit')
+  const { textTurn, toolTurn } = await import('@agnes/core/testkit')
+  const { Type } = await import('@sinclair/typebox')
+  const root = await mkdtemp(join(tmpdir(), 'observer-origin-host-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const provider = new ScriptedProvider({
+    models: [fakeModel({ route: 'gw', id: 'm1' })],
+    scripts: [toolTurn('origin_delegate', {}), textTurn('after')].map((events) =>
+      events.filter((event) => event.type !== 'sent'),
+    ),
+  })
+  let release!: () => void, entered!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const witnessing = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  let hold = false
+  let actual: import('@agnes/core').SessionImpl | undefined
+  const { host } = await createTestHost({
+    dataDir: root,
+    disableSessionTitle: true,
+    provider,
+    treeBudgetCredits: 20,
+    currentRuntime: { current: () => undefined },
+    presets: { standard: { name: 'standard', extends: 'base', tools: { core: ['origin_delegate'] } } },
+    observer: {
+      privateRoot: join(root, 'outside-fixture-witness'),
+      rules: () => rules,
+      authorize: async () => ({
+        actor: actual?.d.actor ?? actor,
+        policy: {
+          revision: 1,
+          telemetryDisabled: false,
+          destinations: [{ channel: 'usage', destinationId: 'synthetic' }],
+        },
+      }),
+      continuity: {
+        inspect: async () => ({ state: 'continuous', continuityId: 'synthetic' }),
+        enroll: async () => undefined,
+        witness: async () => {
+          if (hold) {
+            entered()
+            await held
+          }
+        },
+      },
+      integrityAt: async () => 'a'.repeat(64),
+      fenceRequests: () => undefined,
+    },
+  })
+  cleanups.push(() => host.close())
+  let childKey: string | undefined
+  host.kernel.tools.add(
+    {
+      name: 'origin_delegate',
+      description: 'delegate',
+      parameters: Type.Object({}),
+      meta: {
+        isReadOnly: false,
+        isDestructive: false,
+        isConcurrencySafe: true,
+        isOpenWorld: true,
+        replay: 'never',
+        requiresApproval: 'never',
+      },
+      execute: async (_args: unknown, context: import('@agnes/extension-api').ToolContext) => {
+        childKey = (await context.subagent.spawn('later', { start: false })).childKey
+        return { content: [{ type: 'text', text: 'deferred' }] }
+      },
+    } as never,
+    { source: 'fixture', trust: 'builtin' },
+  )
+  const command = host.observerCommand
+  if (!command) throw new Error('expected actual Observer authority')
+  const parent = await host.createSession({ key: 'origin-parent', cwd: root, skipBackgroundWriters: true })
+  actual = parent
+  await command('origin-parent', 'installRules', { rulesVersion: 'v1' }, { credential: 'synthetic', signal })
+  hold = true
+  const activating = command(
+    'origin-parent',
+    'activate',
+    { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+    { credential: 'synthetic', signal },
+  )
+  try {
+    await witnessing
+    await parent.enqueue('next-turn', { actor: parent.d.actor, content: [{ type: 'text', text: 'go' }] })
+    const outcome = await parent.run({ until: 'turn-end', signal })
+    expect(outcome).toMatchObject({ reason: 'completed' })
+    expect(childKey).toBeDefined()
+    expect(await parent.scan({ type: 'x/observer/child-origin', toSeq: parent.lastSeq })).toHaveLength(1)
+    await parent.locked(() => parent.append([parent.ev('x/fixture/progress', {}, { ignorable: true })]))
+    expect(parent.d.log.faulted).toBe(false)
+  } finally {
+    release()
+    await activating
+  }
+  const grant = await activating
+  await expect(
+    command(
+      'origin-parent',
+      'admitRequest',
+      { grant, attempt: 'after-origin' },
+      { credential: 'synthetic', signal },
+    ),
+  ).rejects.toThrow('observerContinuityUnavailable')
+})
+
+it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
+  'uses the actual Host loop producer for a null-step origin with every external channel disabled (%s)',
+  async (change) => {
+    const { loopCheckpointCodec, loopKind } = await import('@agnes/extension-api')
+    const { normalizePluginExport } = await import('@agnes/plugin-runtime/host')
+    const root = await mkdtemp(join(tmpdir(), 'observer-origin-loop-host-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const codec = loopCheckpointCodec(1, (value) => {
+      if (value !== 'ready') throw Error('invalid checkpoint')
+      return 'ready'
+    })
+    let anchor: import('@agnes/observability/contract').ObserverRecoveryAnchor | undefined
+    let witnessed: import('@agnes/observability/contract').ObserverRecoveryWitness | undefined
+    let witnessDrain: Promise<void> | undefined
+    let witnessEntered: (() => void) | undefined
+    let childKey: string | undefined,
+      childOrdinal = 0
+    const driver = (ctx: import('@agnes/extension-api').LoopContext) => ({
+      checkpoint: () => codec.encode('ready'),
+      cancel() {},
+      dispose() {},
+      async step() {
+        if (!(await ctx.input.accept())) return { outcome: 'idle' as const, phase: 'idle' as const }
+        if (!ctx.sessionKey.includes('/')) {
+          if (!ctx.children) throw Error('missing actual child provider')
+          childKey = (
+            await ctx.children.start('local child', {
+              invocationId: ++childOrdinal === 1 ? 'host-loop-one' : 'host-loop-two',
+              fork: true,
+            })
+          ).id
+        }
+        await ctx.events.assistant(
+          { content: [{ type: 'text', text: 'done' }], stopReason: 'end_turn' },
+          codec.encode('ready'),
+        )
+        await ctx.events.finish('completed')
+        return { outcome: 'turn-ended' as const, phase: 'terminal' as const, reason: 'completed' as const }
+      },
+    })
+    const loop = {
+      id: 'fixture.host-origin-loop',
+      version: '1.0.0',
+      capabilities: ['children'],
+      codec,
+      create: driver,
+      resume: driver,
+    }
+    const { host } = await createTestHost({
+      dataDir: root,
+      disableSessionTitle: true,
+      treeBudgetCredits: 20,
+      env: { AGH_TELEMETRY_DISABLED: '1' },
+      packages: {
+        '@agnes/code': {
+          plugins: [
+            {
+              declaration: {
+                id: 'loop:fixture.host-origin-loop',
+                export: 'originLoop',
+                apiRange: '^5.0.0',
+                default: true,
+                inject: ['providers'],
+                provide: [],
+                runtime: 'in-process',
+                config: {},
+              },
+              entry: normalizePluginExport({
+                inject: ['providers'],
+                apply(ctx: import('@agnes/extension-api').ProviderPluginContext) {
+                  ctx.providers.register(loopKind, loop)
+                },
+              }),
+            },
+          ],
+        },
+      },
+      observer: {
+        privateRoot: join(root, 'outside-fixture-witness'),
+        rules: () => rules,
+        authorize: async () => ({
+          actor,
+          policy: { revision: 0, telemetryDisabled: true, destinations: [] },
+        }),
+        continuity: {
+          inspect: async () => ({ state: anchor ? 'continuous' : 'continuationRequired' }),
+          enroll: async () => {
+            throw Error('origin repair must not enroll across dirty')
+          },
+          witness: async () => {
+            throw Error('origin repair must use original owned execution')
+          },
+          executeRecovery: (_id, operation, input) => {
+            const result = Promise.resolve().then(() => {
+              if (operation === 'anchor') return anchor
+              witnessed = input as import('@agnes/observability/contract').ObserverRecoveryWitness
+              witnessEntered?.()
+              return undefined
+            })
+            return {
+              result,
+              drained: result.then(async () => {
+                if (operation === 'witness') await witnessDrain
+              }),
+            }
+          },
+        },
+        integrityAt: async () => 'a'.repeat(64),
+        fenceRequests: () => undefined,
+      },
+    })
+    const observer = host.observerCommand,
+      backend = host.observerBackend
+    if (!observer || !backend) throw Error('missing actual Observer ports')
+    cleanups.push(() => host.close())
+    const parent = await host.createSession({ key: 'host-loop-parent', cwd: root, loop })
+    const initial = (await backend(parent.key, 'head', {}, signal)) as {
+      streamId: string
+      seq: number
+      policyRevision: number
+    }
+    const initialDigest = (await backend(parent.key, 'integrityAt', { seq: initial.seq }, signal)) as string
+    const { jcs, sha256Hex } = await import('@agnes/protocol')
+    anchor = {
+      version: 1,
+      continuityId: '00000000-0000-4000-8000-000000000001',
+      streamId: initial.streamId,
+      seq: initial.seq,
+      integrityDigest: initialDigest,
+      policyRevision: initial.policyRevision,
+      preparedDigest: sha256Hex(jcs([])),
+      anchorDigest: 'a'.repeat(64),
+    }
+    await parent.enqueue('next-turn', { actor: parent.d.actor, content: [{ type: 'text', text: 'go' }] })
+    expect(await parent.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'completed' })
+    expect(childKey).toBeDefined()
+    const origins = await parent.scan({ type: 'x/observer/child-origin', toSeq: parent.lastSeq })
+    expect(origins).toHaveLength(1)
+    expect(origins[0]?.data).toMatchObject({
+      schemaVersion: 2,
+      parentStepStartSeq: null,
+      childSessionId: childKey,
+      source: { kind: 'loop', invocationId: 'host-loop-one' },
+    })
+    expect(await parent.scan({ type: 'step/start', toSeq: parent.lastSeq })).toEqual([])
+    expect(parent.d.log.faulted).toBe(false)
+    expect(await backend(parent.key, 'otlp.root', {}, signal)).toEqual({ supported: false })
+    const dirtyHead = parent.lastSeq
+    await expect(
+      observer(
+        parent.key,
+        'enrollContinuation',
+        { reason: 'restore', expectedPolicyRevision: 0 },
+        { credential: 'local', signal },
+      ),
+    ).rejects.toThrow('observerOriginRepairRequired')
+    expect(parent.lastSeq).toBe(dirtyHead)
+    let release!: () => void
+    witnessDrain = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const entered = new Promise<void>((resolve) => {
+      witnessEntered = resolve
+    })
+    const repair = observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal })
+    const outcome = repair.catch((error: unknown) => error)
+    try {
+      await Promise.race([
+        entered,
+        repair.then(() => {
+          throw Error('repair returned without original witness')
+        }),
+      ])
+      expect(await backend(parent.key, 'otlp.root', {}, signal)).toEqual({ supported: false })
+      expect(witnessed).toMatchObject({ anchorDigest: anchor.anchorDigest, seq: parent.lastSeq })
+      if (change === 'new-origin') {
+        await parent.enqueue('next-turn', {
+          actor: parent.d.actor,
+          content: [{ type: 'text', text: 'another child before old repair drain' }],
+        })
+        expect(await parent.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'completed' })
+        expect(await parent.scan({ type: 'x/observer/child-origin', toSeq: parent.lastSeq })).toHaveLength(2)
+      }
+      if (change === 'unknown-control')
+        await parent.append([parent.ev('x/observer/foreign-control', {}, { ignorable: true })])
+      release()
+      if (change === 'unchanged') await repair
+      else {
+        expect(await outcome).toBeInstanceOf(Error)
+        expect(await backend(parent.key, 'otlp.root', {}, signal)).toEqual({ supported: false })
+        witnessDrain = undefined
+        witnessEntered = undefined
+        if (change === 'unknown-control') {
+          await expect(
+            observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal }),
+          ).rejects.toThrow('observerOriginRepairRequired')
+          await parent.append([parent.ev('x/test/ordinary-progress', {}, { ignorable: true })])
+          expect(parent.d.log.faulted).toBe(false)
+          return
+        }
+        await observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal })
+      }
+      expect(await backend(parent.key, 'otlp.root', {}, signal)).toMatchObject({
+        supported: true,
+        throughSeq: parent.lastSeq,
+      })
+    } finally {
+      release()
+      await repair.catch(() => undefined)
+    }
+  },
+)

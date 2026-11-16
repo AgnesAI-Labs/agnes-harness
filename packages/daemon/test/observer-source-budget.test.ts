@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { createObserverOriginDiscovery } from '../src/supervisor/observer-origin-recovery.js'
 import { createObserverSourceBudget } from '../src/supervisor/observer-source-budget.js'
 
 it('holds one page lease across generations and refuses callback recursion without deadlock', async () => {
@@ -48,3 +49,76 @@ it('admits only the exact active authority session and authenticated current Wor
     expect(await budget.nested('s', owner, signal, async () => 'read')).toBe('read')
   })
 })
+
+it('refuses a captured recovery owner lost while waiting without acquiring or dispatching a replacement', async () => {
+  const original = { generation: 1, link: {} }
+  let owner = original,
+    acquired = 0,
+    dispatched = 0
+  const budget = createObserverSourceBudget({
+    owner: () => owner,
+    acquireOwner: async () => {
+      acquired++
+      return owner
+    },
+  })
+  const signal = new AbortController().signal,
+    release = await budget.acquire(signal)
+  const pending = budget.authority(
+    's',
+    signal,
+    async () => {
+      dispatched++
+    },
+    original,
+  )
+  const refused = expect(pending).rejects.toThrow('observerOwnerChanged')
+  owner = { generation: 2, link: {} }
+  release()
+  await refused
+  expect(acquired).toBe(0)
+  expect(dispatched).toBe(0)
+  expect(await budget.authority('s', signal, async () => 'new ordinary source')).toBe('new ordinary source')
+  expect(acquired).toBe(1)
+})
+
+it.each(['registry-missing', 'owner-lost-waiting'] as const)(
+  'does not cold-open or dispatch repair for %s',
+  async (mode) => {
+    const original = { generation: 1, link: {} }
+    let owner = original,
+      coldAcquisitions = 0,
+      dispatched = 0,
+      lookedUp = 0
+    const budget = createObserverSourceBudget({
+      owner: () => owner,
+      acquireOwner: async () => {
+        coldAcquisitions++
+        return owner
+      },
+    })
+    const signal = new AbortController().signal
+    const release = mode === 'owner-lost-waiting' ? await budget.acquire(signal) : () => {}
+    const discover = createObserverOriginDiscovery({
+      pool: { businessWorker: () => owner } as never,
+      budget,
+      signal,
+      existingSession: async () => {
+        lookedUp++
+        return undefined
+      },
+    })
+    const pending = discover('missing', 1, signal).then(() => {
+      dispatched++
+    })
+    const refused = expect(pending).rejects.toThrow(
+      mode === 'registry-missing' ? 'observerSourceUnsupported' : 'observerOwnerChanged',
+    )
+    if (mode === 'owner-lost-waiting') owner = { generation: 2, link: {} }
+    release()
+    await refused
+    expect(coldAcquisitions).toBe(0)
+    expect(dispatched).toBe(0)
+    expect(lookedUp).toBe(mode === 'registry-missing' ? 1 : 0)
+  },
+)

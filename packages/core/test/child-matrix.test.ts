@@ -3,13 +3,25 @@ import { fileURLToPath } from 'node:url'
 import { requireChildControl } from '@agnes/core-child-control/child/store'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { CoreError } from '@agnes/core-common/types'
+import { ToolRuntimeRegistry } from '@agnes/core-effects/effects/tool-providers'
+import { createWorkspaceInvocationPort } from '@agnes/core-effects/workspace/runtime'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
-import type { ToolDef } from '@agnes/extension-api'
+import {
+  type ChildAgentService,
+  type LoopContext,
+  type LoopFactory,
+  loopCheckpointCodec,
+  type ToolContext,
+  type ToolDef,
+} from '@agnes/extension-api'
 import type { ModelRecord } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { KernelChildren } from '../src/child/factory.js'
+import { bindChildAgentSession } from '../src/child/loop-port.js'
+import { inProcessChildAgentProvider } from '../src/child/provider.js'
 import { Kernel } from '../src/kernel.js'
+import { createObserverOriginBridge } from '../src/observer/origin.js'
 import { mintFrom } from '../src/request/mint.js'
 import { toProviderRequest } from '../src/request/to-provider.js'
 import { noopHooks } from '../src/step/session.js'
@@ -675,3 +687,755 @@ describe('subagent cost isolation', () => {
     await k.close()
   })
 })
+
+describe('committed child origins', () => {
+  it.each([false, true])(
+    'records the real permit intent before default deferred child creation and preserves its logical first start (parked=%s)',
+    async (parked) => {
+      let now = 1_757_203_200_000
+      const storage = new MemoryStorage({ clock: () => now })
+      const provider = fakeProvider([toolTurn('delegate_origin', {}), textTurn('after'), textTurn('child')])
+      Object.assign(provider, { models: () => [model()] })
+      const originalCreate = storage.createDelegatedChild.bind(storage)
+      const observed: unknown[] = []
+      storage.createDelegatedChild = async (input) => {
+        observed.push(...(await storage.scan('parent', { type: 'x/observer/child-origin', toSeq: 1000 })))
+        return originalCreate(input)
+      }
+      const observerOrigin = createObserverOriginBridge(
+        async (parent, origin) => {
+          await parent.locked(() =>
+            parent.append([parent.ev('x/observer/child-origin', origin, { ignorable: true })]),
+          )
+        },
+        (session) => k.get(session.key) === session,
+      )
+      const seams = fakeSeams(
+        parked
+          ? {
+              approval: {
+                ask: async (request) => ({ ticket: 'origin-approval', expiresAt: request.deadline }),
+              },
+            }
+          : {},
+      )
+      const k = kernel({
+        storage,
+        provider,
+        seams,
+        observerOrigin: { current: observerOrigin },
+        clock: () => now,
+      })
+      let childKey: string | undefined
+      k.tools.add(
+        {
+          name: 'delegate_origin',
+          description: 'delegate',
+          parameters: Type.Object({}),
+          meta: {
+            isReadOnly: false,
+            isDestructive: false,
+            isConcurrencySafe: true,
+            isOpenWorld: true,
+            replay: 'never',
+            requiresApproval: parked ? 'always' : 'never',
+          },
+          execute: async (_args: unknown, ctx: ToolContext) => {
+            childKey = (await ctx.subagent.spawn('later', { start: false, fork: true })).childKey
+            return { content: [{ type: 'text', text: 'deferred' }] }
+          },
+        } as never,
+        { source: 'test', trust: 'builtin' },
+      )
+      const parent = await k.session('parent', {
+        ...sessionOpts,
+        workspaceInvocation: testWorkspaceInvocation(testFsOps(), seams),
+      })
+      try {
+        await parent.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
+        const first = await parent.run({ until: 'turn-end', signal: new AbortController().signal })
+        if (parked) {
+          expect(first.reason).toBe('parked')
+          now += 1000
+          const pending = [...parent.state.registers.decisionStates.values()]
+            .map((cell) => cell.value)
+            .find((value) => !value.result)
+          if (!pending) throw new Error('expected original decision')
+          await parent.decisions.answer(
+            {
+              handle: pending.handle,
+              revision: pending.revision,
+              commandId: 'origin-allow',
+              response: { option: 'allowed-once', value: null },
+            },
+            { actor, category: 'human', authorize: () => undefined },
+          )
+          await parent.run({ until: 'turn-end', signal: new AbortController().signal })
+        }
+        expect(childKey).toBeDefined()
+        if (!childKey) throw new Error('expected deferred child key')
+        const child = parent.d.children.get?.(childKey)
+        if (!child) throw new Error('expected deferred child handle')
+        expect(observed).toHaveLength(1)
+        const [origin] = observed as { data: import('@agnes/protocol').ObserverChildOrigin }[]
+        const rows = await storage.scan('parent', { toSeq: parent.lastSeq })
+        const start = rows.find((row) => row.type === 'turn/start')
+        const intent = rows.find(
+          (row) => row.type === 'effect/intent' && (row.data as { kind?: string }).kind === 'tool',
+        )
+        const call = rows.find((row) => row.type === 'tool/call')
+        if (!start || !intent || !call || !origin) throw new Error('expected committed origin sources')
+        const integrity = await storage.scanIntegrity('parent', {
+          fromSeq: intent.seq,
+          toSeq: intent.seq,
+          limit: 1,
+        })
+        expect(origin.data).toMatchObject({
+          schemaVersion: 1,
+          childSessionId: child.key,
+          parentTurnStartSeq: start.seq,
+          parentTurnStartedAt: start.ts,
+          parentSourceCut: intent.seq,
+          parentSourceDigest: integrity[0]?.integrity?.digest,
+          parentIntentRecordedAt: intent.ts,
+          source: {
+            kind: 'tool',
+            effectId: (intent.data as { effectId: string }).effectId,
+            intentSeq: intent.seq,
+            toolCallSeq: call.seq,
+          },
+        })
+        expect((await storage.lookupByKey(child.key))?.creationPhase).toBe('deferred')
+        await child.run('later')
+        expect(
+          await storage.scan('parent', { type: 'x/observer/child-origin', toSeq: parent.lastSeq }),
+        ).toHaveLength(1)
+      } finally {
+        await k.close()
+      }
+    },
+  )
+})
+
+it.each(['author-first', 'dispatch-first'] as const)(
+  'keeps TOTAL64 charged through bounded reopen until both original promises drain (%s)',
+  async (order) => {
+    const storage = new MemoryStorage()
+    const provider = fakeProvider([
+      [
+        sent(),
+        ...Array.from({ length: 64 }, (_, ordinal) => ({
+          type: 'toolcall_end' as const,
+          call: { toolUseId: '', name: 'hold_origin', args: { mode: 'held', ordinal }, ordinal },
+          via: 'native' as const,
+        })),
+        { type: 'done', reason: 'toolUse' },
+      ],
+      textTurn('after'),
+    ])
+    provider.models = () => [model()]
+    let releaseAuthor!: () => void, releaseDispatch!: () => void, entered!: () => void
+    const authorGate = new Promise<void>((resolve) => {
+      releaseAuthor = resolve
+    })
+    const dispatchGate = new Promise<void>((resolve) => {
+      releaseDispatch = resolve
+    })
+    const allEntered = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const originals: Promise<unknown>[] = []
+    let authors = 0
+    const runtimes = new ToolRuntimeRegistry()
+    runtimes.register('fixture', {
+      id: 'held',
+      version: '1',
+      create: () => ({
+        execute(call, port, signal) {
+          if ((call.args as { mode?: string }).mode !== 'held') return port.dispatch(call, signal)
+          const author = port.dispatch(call, signal)
+          originals.push(author.catch(() => undefined))
+          const dispatch = (async () => {
+            await dispatchGate
+            return { content: [] }
+          })()
+          originals.push(dispatch)
+          return dispatch
+        },
+        batch: async (calls, port, signal) => Promise.all(calls.map((call) => port.dispatch(call, signal))),
+        cancel() {},
+        dispose() {},
+      }),
+    })
+    const observerOrigin = createObserverOriginBridge(
+      async (parent, origin) => {
+        await parent.locked(() =>
+          parent.append([parent.ev('x/observer/child-origin', origin, { ignorable: true })]),
+        )
+      },
+      (session) => k.get(session.key) === session,
+    )
+    const preset = presetDefaults()
+    const k = kernel({
+      storage,
+      provider,
+      observerOrigin: { current: observerOrigin },
+      toolRuntimes: runtimes,
+      closeDrainMs: 1,
+      preset: {
+        ...preset,
+        maxFanOut: 128,
+        generationLimit: 2,
+        tools: { ...preset.tools, runtime: 'held', maxParallel: 64 },
+      },
+    })
+    k.tools.add(
+      {
+        name: 'hold_origin',
+        description: 'hold',
+        parameters: Type.Object({ mode: Type.String(), ordinal: Type.Optional(Type.Number()) }),
+        meta: {
+          isReadOnly: false,
+          isDestructive: false,
+          isConcurrencySafe: true,
+          isOpenWorld: true,
+          replay: 'never',
+          requiresApproval: 'never',
+        },
+        execute: async (args: { mode: string; ordinal?: number }, context: ToolContext) => {
+          await context.subagent.spawn(`${args.mode}-${args.ordinal ?? provider.calls}`, { start: false })
+          if (args.mode === 'held') {
+            if (++authors === 64) entered()
+            await authorGate
+          }
+          return { content: [] }
+        },
+      } as never,
+      { source: 'fixture', trust: 'builtin' },
+    )
+    let parent = await k.session('cap-parent', {
+      ...sessionOpts,
+      workspaceInvocation: testWorkspaceInvocation(),
+    })
+    let running: Promise<unknown> | undefined
+    try {
+      await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'hold' }] })
+      running = parent.run({ until: 'turn-end', signal: new AbortController().signal }).catch(() => undefined)
+      await allEntered
+      expect(
+        await storage.scan('cap-parent', { type: 'x/observer/child-origin', toSeq: parent.lastSeq }),
+      ).toHaveLength(63)
+      if (order === 'author-first') {
+        releaseAuthor()
+        await Promise.all(originals.filter((_value, index) => index % 2 === 0))
+      } else {
+        releaseDispatch()
+        await running
+      }
+      vi.useFakeTimers()
+      const closing = parent.close()
+      await vi.advanceTimersByTimeAsync(10)
+      await closing
+      vi.useRealTimers()
+      const probe = fakeProvider([toolTurn('hold_origin', { mode: 'probe' }), textTurn('after')])
+      provider.infer = probe.infer.bind(probe)
+      parent = await k.session('cap-parent', {
+        ...sessionOpts,
+        workspaceInvocation: testWorkspaceInvocation(),
+      })
+      await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'new' }] })
+      expect((await parent.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      expect(
+        await storage.scan('cap-parent', { type: 'x/observer/child-origin', toSeq: parent.lastSeq }),
+      ).toHaveLength(63)
+      releaseAuthor()
+      releaseDispatch()
+      await Promise.all(originals)
+      await running
+      const later = fakeProvider([toolTurn('hold_origin', { mode: 'released' }), textTurn('after')])
+      provider.infer = later.infer.bind(later)
+      await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'released' }] })
+      expect((await parent.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      expect(
+        await storage.scan('cap-parent', { type: 'x/observer/child-origin', toSeq: parent.lastSeq }),
+      ).toHaveLength(64)
+    } finally {
+      releaseAuthor()
+      releaseDispatch()
+      await Promise.all(originals)
+      await running
+      vi.useRealTimers()
+      await k.close()
+    }
+  },
+)
+
+it.each(['missing', 'copied', 'foreign', 'cold', 'direct'] as const)(
+  'keeps child creation usable without an owning original association (%s)',
+  async (mode) => {
+    const storage = new MemoryStorage()
+    if (mode === 'cold') {
+      const original = kernel({ storage })
+      await original.session('refused-parent', sessionOpts)
+      await original.close()
+    }
+    const provider = fakeProvider([toolTurn('refused_origin', {}), textTurn('after')])
+    provider.models = () => [model()]
+    const bridge = createObserverOriginBridge(
+      async (parent, origin) => {
+        await parent.locked(() =>
+          parent.append([parent.ev('x/observer/child-origin', origin, { ignorable: true })]),
+        )
+      },
+      (session) => mode !== 'foreign' && k.get(session.key) === session,
+    )
+    const k = kernel({
+      storage,
+      provider,
+      ...(mode === 'missing'
+        ? {}
+        : { observerOrigin: { current: mode === 'copied' ? structuredClone(bridge) : bridge } }),
+    })
+    let childKey: string | undefined
+    k.tools.add(
+      {
+        name: 'refused_origin',
+        description: 'delegate',
+        parameters: Type.Object({}),
+        meta: {
+          isReadOnly: false,
+          isDestructive: false,
+          isConcurrencySafe: true,
+          isOpenWorld: true,
+          replay: 'never',
+          requiresApproval: 'never',
+        },
+        execute: async (_args: unknown, context: ToolContext) => {
+          childKey = (await context.subagent.spawn('usable', { start: false })).childKey
+          return { content: [] }
+        },
+      } as never,
+      { source: 'fixture', trust: 'builtin' },
+    )
+    const parent = await k.session('refused-parent', {
+      ...sessionOpts,
+      workspaceInvocation: testWorkspaceInvocation(),
+    })
+    try {
+      if (mode === 'direct')
+        childKey = (
+          await parent.d.children.create({ parent: parent.key, cwd: '/w', input: 'direct', start: false })
+        ).key
+      else {
+        await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+        expect((await parent.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+          'completed',
+        )
+      }
+      if (!childKey) throw new Error('expected ordinary child')
+      expect(await storage.lookupByKey(childKey)).toMatchObject({ creationPhase: 'deferred' })
+      expect(
+        await storage.scan(parent.key, { type: 'x/observer/child-origin', toSeq: parent.lastSeq }),
+      ).toEqual([])
+      expect(parent.d.log.faulted).toBe(false)
+    } finally {
+      await k.close()
+    }
+  },
+)
+
+it('keeps an actual origin storage failure faulted rather than treating it as association refusal', async () => {
+  const storage = new MemoryStorage()
+  const commit = storage.commit.bind(storage)
+  storage.commit = async (key, input) => {
+    if (input.events.some((event) => event.type === 'x/observer/child-origin'))
+      throw new Error('synthetic origin disk failure')
+    return commit(key, input)
+  }
+  const provider = fakeProvider([toolTurn('fault_origin', {}), textTurn('after')])
+  provider.models = () => [model()]
+  const bridge = createObserverOriginBridge(
+    async (parent, origin) => {
+      await parent.locked(() =>
+        parent.append([parent.ev('x/observer/child-origin', origin, { ignorable: true })]),
+      )
+    },
+    (session) => k.get(session.key) === session,
+  )
+  const k = kernel({ storage, provider, observerOrigin: { current: bridge } })
+  let childKey: string | undefined
+  k.tools.add(
+    {
+      name: 'fault_origin',
+      description: 'delegate',
+      parameters: Type.Object({}),
+      meta: {
+        isReadOnly: false,
+        isDestructive: false,
+        isConcurrencySafe: true,
+        isOpenWorld: true,
+        replay: 'never',
+        requiresApproval: 'never',
+      },
+      execute: async (_args: unknown, context: ToolContext) => {
+        childKey = (await context.subagent.spawn('failed', { start: false })).childKey
+        return { content: [] }
+      },
+    } as never,
+    { source: 'fixture', trust: 'builtin' },
+  )
+  const parent = await k.session('fault-parent', {
+    ...sessionOpts,
+    workspaceInvocation: testWorkspaceInvocation(),
+  })
+  try {
+    await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+    expect(await parent.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject({
+      reason: 'error',
+      error: { code: 'E_STORAGE_FAULT' },
+    })
+    expect(childKey).toBeUndefined()
+    expect(parent.d.log.faulted).toBe(true)
+    await expect(
+      parent.append([parent.ev('x/fixture/progress', {}, { ignorable: true })]),
+    ).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
+  } finally {
+    await k.close().catch(() => undefined)
+  }
+})
+
+it('shadows an outer capture when a nested direct dispatch has no matching normal receipt', async () => {
+  const storage = new MemoryStorage()
+  const provider = fakeProvider([toolTurn('outer_origin', {}), textTurn('after')])
+  provider.models = () => [model()]
+  const bridge = createObserverOriginBridge(
+    async (parent, origin) => {
+      await parent.locked(() =>
+        parent.append([parent.ev('x/observer/child-origin', origin, { ignorable: true })]),
+      )
+    },
+    (session) => k.get(session.key) === session,
+  )
+  const k = kernel({ storage, provider, observerOrigin: { current: bridge } })
+  let parent: Awaited<ReturnType<Kernel['session']>>
+  let associated: string | undefined, unassociated: string | undefined
+  k.tools.add(
+    {
+      name: 'outer_origin',
+      description: 'delegate',
+      parameters: Type.Object({}),
+      meta: {
+        isReadOnly: false,
+        isDestructive: false,
+        isConcurrencySafe: true,
+        isOpenWorld: true,
+        replay: 'never',
+        requiresApproval: 'never',
+      },
+      execute: async (_args: unknown, context: ToolContext) => {
+        const observation = await parent.executeTool(
+          'direct',
+          {},
+          context,
+          { effectId: 'unmatched-direct', startSeq: 12345 },
+          async () => {
+            unassociated = (await context.subagent.spawn('unassociated', { start: false })).childKey
+            return { content: [] }
+          },
+          { executionDomain: 'workspace', attempt: 1 },
+        )
+        expect(observation.phase).toBe('responded')
+        associated = (await context.subagent.spawn('associated', { start: false })).childKey
+        return { content: [] }
+      },
+    } as never,
+    { source: 'fixture', trust: 'builtin' },
+  )
+  parent = await k.session('nested-parent', {
+    ...sessionOpts,
+    workspaceInvocation: testWorkspaceInvocation(),
+  })
+  try {
+    await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+    expect((await parent.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      'completed',
+    )
+    expect(unassociated).toBeDefined()
+    expect(associated).toBeDefined()
+    const origins = await storage.scan(parent.key, { type: 'x/observer/child-origin', toSeq: parent.lastSeq })
+    expect(origins).toHaveLength(1)
+    expect(origins[0]?.data).toMatchObject({ childSessionId: associated })
+  } finally {
+    await k.close()
+  }
+})
+
+it('retains the original workspace dispatch before it can enter the author across bounded reopen', async () => {
+  const storage = new MemoryStorage()
+  const provider = fakeProvider([toolTurn('preinvoke_origin', { held: false }), textTurn('after')])
+  provider.models = () => [model()]
+  let releaseOriginal!: () => void,
+    originalEntered!: () => void,
+    releaseAuthors!: () => void,
+    allAuthors!: () => void
+  const originalGate = new Promise<void>((resolve) => {
+    releaseOriginal = resolve
+  })
+  const originalReady = new Promise<void>((resolve) => {
+    originalEntered = resolve
+  })
+  const authorGate = new Promise<void>((resolve) => {
+    releaseAuthors = resolve
+  })
+  const authorsReady = new Promise<void>((resolve) => {
+    allAuthors = resolve
+  })
+  const bridge = createObserverOriginBridge(
+    async (parent, origin) => {
+      await parent.locked(() =>
+        parent.append([parent.ev('x/observer/child-origin', origin, { ignorable: true })]),
+      )
+    },
+    (session) => k.get(session.key) === session,
+  )
+  const preset = presetDefaults()
+  const k = kernel({
+    storage,
+    provider,
+    observerOrigin: { current: bridge },
+    closeDrainMs: 1,
+    preset: { ...preset, maxFanOut: 128, tools: { ...preset.tools, maxParallel: 64 } },
+  })
+  let authors = 0
+  k.tools.add(
+    {
+      name: 'preinvoke_origin',
+      description: 'delegate',
+      parameters: Type.Object({ held: Type.Boolean(), ordinal: Type.Optional(Type.Number()) }),
+      meta: {
+        isReadOnly: false,
+        isDestructive: false,
+        isConcurrencySafe: true,
+        isOpenWorld: true,
+        replay: 'never',
+        requiresApproval: 'never',
+      },
+      execute: async (args: { held: boolean; ordinal?: number }, context: ToolContext) => {
+        await context.subagent.spawn(`held-${args.ordinal}`, { start: false })
+        if (args.held) {
+          if (++authors === 64) allAuthors()
+          await authorGate
+        }
+        return { content: [] }
+      },
+    } as never,
+    { source: 'fixture', trust: 'builtin' },
+  )
+  let intent = false
+  const seams = fakeSeams()
+  const workspace = createWorkspaceInvocationPort(() => ({
+    source: {
+      root: '/w',
+      fs: testFsOps(),
+      ready: async () => {
+        if (intent) {
+          originalEntered()
+          await originalGate
+        }
+        return { confine: async (argv) => [...(await seams.sandbox.confine([...argv]))] }
+      },
+      hookSnapshot: async () => ({ workspaceDigest: 'test', policyRevision: 'test', hooks: [] }),
+      hookSandbox: seams.sandbox,
+      approval: seams.approval,
+      checkpoint: seams.checkpoint,
+    },
+    release: () => undefined,
+  }))
+  let parent = await k.session('preinvoke-parent', { ...sessionOpts, workspaceInvocation: workspace })
+  const off = parent.onAppended((events) => {
+    if (
+      events.some(
+        (event) => event.type === 'effect/intent' && (event.data as { kind?: string }).kind === 'tool',
+      )
+    )
+      intent = true
+  })
+  let running: Promise<unknown> | undefined, current: Promise<unknown> | undefined
+  try {
+    await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'old' }] })
+    running = parent.run({ until: 'turn-end', signal: new AbortController().signal }).catch(() => undefined)
+    await originalReady
+    vi.useFakeTimers()
+    const closing = parent.close()
+    await vi.advanceTimersByTimeAsync(10)
+    await closing
+    vi.useRealTimers()
+    const next = fakeProvider([
+      [
+        sent(),
+        ...Array.from({ length: 64 }, (_, ordinal) => ({
+          type: 'toolcall_end' as const,
+          call: { toolUseId: '', name: 'preinvoke_origin', args: { held: true, ordinal }, ordinal },
+          via: 'native' as const,
+        })),
+        { type: 'done', reason: 'toolUse' },
+      ],
+      textTurn('after'),
+    ])
+    provider.infer = next.infer.bind(next)
+    parent = await k.session('preinvoke-parent', {
+      ...sessionOpts,
+      workspaceInvocation: testWorkspaceInvocation(),
+    })
+    await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'new' }] })
+    current = parent.run({ until: 'turn-end', signal: new AbortController().signal })
+    await authorsReady
+    expect(
+      await storage.scan(parent.key, { type: 'x/observer/child-origin', toSeq: parent.lastSeq }),
+    ).toHaveLength(62)
+    releaseOriginal()
+    releaseAuthors()
+    await running
+    await current
+  } finally {
+    releaseOriginal()
+    releaseAuthors()
+    off()
+    await running
+    await current
+    vi.useRealTimers()
+    await k.close()
+  }
+})
+
+it.each(['none', 'open', 'closed'] as const)(
+  'captures the real loop receipt before default creation with step=%s',
+  async (step) => {
+    const storage = new MemoryStorage()
+    const observed: import('@agnes/protocol').EventEnvelope[][] = []
+    const create = storage.createDelegatedChild.bind(storage)
+    storage.createDelegatedChild = async (input) => {
+      observed.push(await storage.scan(input.parentKey, { type: 'x/observer/child-origin', toSeq: 10000 }))
+      return create(input)
+    }
+    const loops = defaultLoops()
+    const codec = loopCheckpointCodec(1, (value) => {
+      if (value !== 'ready') throw Error('invalid checkpoint')
+      return 'ready'
+    })
+    let childKey: string | undefined
+    const driver = (ctx: LoopContext) => ({
+      cancel() {},
+      dispose() {},
+      checkpoint: () => codec.encode('ready'),
+      async step(signal: AbortSignal) {
+        if (!(await ctx.input.accept())) return { outcome: 'idle' as const, phase: 'idle' as const }
+        if (!ctx.sessionKey.includes('/')) {
+          if (step !== 'none') await ctx.tools.execute({ name: 'marker', args: {} }, signal)
+          if (step === 'closed') await ctx.turn.endStep()
+          if (!ctx.children) throw Error('missing default child service')
+          childKey = (await ctx.children.start('loop task', { invocationId: 'loop-one', fork: true })).id
+        }
+        await ctx.events.assistant(
+          { content: [{ type: 'text', text: 'done' }], stopReason: 'end_turn' },
+          codec.encode('ready'),
+        )
+        await ctx.events.finish('completed')
+        return { outcome: 'turn-ended' as const, phase: 'terminal' as const, reason: 'completed' as const }
+      },
+    })
+    const loop: LoopFactory = {
+      id: 'fixture.origin-loop',
+      version: '1',
+      capabilities: ['children', 'tools'],
+      codec,
+      create: driver,
+      resume: driver,
+    }
+    loops.register('fixture', loop)
+    const childProvider = inProcessChildAgentProvider()
+    const service: ChildAgentService = {
+      catalog: () => [],
+      forSession: (parent) => bindChildAgentSession(service, parent),
+      setSessionAllowlist() {},
+      allowlist: () => undefined,
+      start: (_id, task, options) => childProvider.start(task, options),
+      list: (id) => childProvider.list?.(id) ?? Promise.resolve([]),
+    }
+    const bridge = createObserverOriginBridge(
+      async (parent, origin) => {
+        await parent.locked(() =>
+          parent.append([parent.ev('x/observer/child-origin', origin, { ignorable: true })]),
+        )
+      },
+      (session) => k.get(session.key) === session,
+    )
+    const k = kernel({
+      storage,
+      loops,
+      observerOrigin: { current: bridge },
+      loopChildren: (parent) => service.forSession(parent),
+    })
+    k.tools.add(
+      {
+        name: 'marker',
+        description: 'marker',
+        parameters: Type.Object({}),
+        meta: {
+          isReadOnly: true,
+          isDestructive: false,
+          isConcurrencySafe: true,
+          isOpenWorld: false,
+          replay: 'safe',
+          requiresApproval: 'never',
+        },
+        execute: async () => ({ content: [] }),
+      } as never,
+      { source: 'fixture', trust: 'builtin' },
+    )
+    const parent = await k.session(`loop-source-${step}`, {
+      ...sessionOpts,
+      loop,
+      workspaceInvocation: testWorkspaceInvocation(),
+    })
+    try {
+      await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+      expect((await parent.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      expect(childKey).toBeDefined()
+      expect(observed[0]).toHaveLength(1)
+      const origin = observed[0]?.[0],
+        rows = await storage.scan(parent.key, { toSeq: parent.lastSeq })
+      const intent = rows.find(
+        (row) => row.type === 'x/core/loop-child-start' && !(row.data as { childId?: string }).childId,
+      )
+      const start = rows.find((row) => row.type === 'turn/start')
+      if (!intent || !start || !origin) throw Error('missing actual loop receipts')
+      const integrity = await storage.scanIntegrity(parent.key, {
+        fromSeq: intent.seq,
+        toSeq: intent.seq,
+        limit: 1,
+      })
+      const steps = rows.filter((row) => row.type === 'step/start')
+      expect(origin.data).toMatchObject({
+        schemaVersion: step === 'open' ? 1 : 2,
+        childSessionId: childKey,
+        parentStepStartSeq: step === 'open' ? steps[0]?.seq : null,
+        parentTurnStartSeq: start.seq,
+        parentTurnStartedAt: start.ts,
+        parentSourceCut: intent.seq,
+        parentSourceDigest: integrity[0]?.integrity?.digest,
+        parentIntentRecordedAt: intent.ts,
+        source: { kind: 'loop', invocationId: 'loop-one', intentSeq: intent.seq },
+      })
+      expect(steps).toHaveLength(step === 'none' ? 0 : 1)
+    } finally {
+      await k.close()
+    }
+  },
+)

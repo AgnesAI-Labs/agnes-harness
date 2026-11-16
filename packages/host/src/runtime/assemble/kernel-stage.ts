@@ -5,6 +5,7 @@ import {
   type HookPort,
   hasChildControl,
   Kernel,
+  type ObserverOriginSlot,
   type SessionImpl,
 } from '@agnes/core'
 import {
@@ -25,6 +26,11 @@ import { createPublicFetch } from '@agnes/host-infrastructure/adapters/public-fe
 import { SystemPromptSettingsStore } from '@agnes/host-infrastructure/system-prompt-settings'
 import { assembleCompaction } from '@agnes/host-providers/assemble/compaction'
 import { correlatedLogger } from '@agnes/observability'
+import {
+  isObserverOriginChild,
+  isObserverOriginChildQuery,
+  type ObserverOriginChild,
+} from '@agnes/observability/contract'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { createNetFetch } from '../adapters/index.js'
 import type { ComputerUseHost } from '../computer-use/index.js'
@@ -188,10 +194,12 @@ export async function createKernel(
   const { compaction, loop, systemPromptProvider } = await selectCoreProviders(ctx, pluginTree, view)
   const memory = sessionMemory(ctx, pluginTree, input.refinement)
   const observerAdmission: { current?: (session: SessionImpl, signal: AbortSignal) => Promise<void> } = {}
+  const observerOrigin: ObserverOriginSlot = {}
   const kernel = Kernel.create({
     sessionAdmission: (session, signal) => observerAdmission.current?.(session, signal) ?? Promise.resolve(),
     ...(deps.childRoles ? { childRoles: deps.childRoles } : {}),
     ...input.refinement.kernelOptions,
+    observerOrigin,
     ...(systemPromptProvider
       ? {
           systemPrompt: {
@@ -341,7 +349,54 @@ export async function createKernel(
     systemPromptProvider,
     memory,
     observerAdmission,
+    observerOrigin,
     observerRoot: createObserverRoot(kernel, adapters.storage, ctx.abort.signal),
+    observerOriginChild: createObserverOriginChild(kernel, adapters.storage, ctx.abort.signal),
+  }
+}
+
+/** The response describes only the original selected child row, never a capability or absence. */
+function createObserverOriginChild(
+  kernel: Kernel,
+  storage: ProcessServices['adapters']['storage'],
+  owner: AbortSignal,
+) {
+  return async (id: string, input: unknown, signal: AbortSignal): Promise<ObserverOriginChild> => {
+    if (!isObserverOriginChildQuery(input)) throw Error('observerSourceUnsupported')
+    const parent = kernel.get(id)
+    const current = () =>
+      !owner.aborted &&
+      !signal.aborted &&
+      !!parent &&
+      !parent.closingOrClosed &&
+      kernel.get(id) === parent &&
+      parent.d.log.storage === storage
+    if (!current() || !hasChildControl(storage)) throw Error('observerSourceUnsupported')
+    const row = await storage.lookupByKey(input.childSessionId)
+    if (
+      !current() ||
+      (row &&
+        (row.parentKey !== id ||
+          row.childKey !== input.childSessionId ||
+          row.creationId !== input.creationId))
+    )
+      throw Error('observerSourceUnsupported')
+    const result: ObserverOriginChild = {
+      version: 1,
+      parentSessionId: id,
+      childSessionId: input.childSessionId,
+      creationId: input.creationId,
+      record: row
+        ? {
+            kind: row.kind,
+            boundarySeq: row.boundarySeq,
+            creationPhase: row.creationPhase,
+            creationRevision: row.creationRevision,
+          }
+        : null,
+    }
+    if (!isObserverOriginChild(result)) throw Error('observerSourceUnsupported')
+    return result
   }
 }
 
@@ -360,8 +415,7 @@ function createObserverRoot(
         !!session &&
         !session.closingOrClosed &&
         kernel.get(id) === session &&
-        session.d.log.storage === storage &&
-        !session.d.log.parent
+        session.d.log.storage === storage
       )
     }
     if (!current() || !hasChildControl(storage)) throw Error('observerSourceUnsupported')

@@ -351,3 +351,54 @@ it('refuses malformed authorization input and retains bounded unknown records wi
       channel.settle({ kind: 'reply', sessionKey: 'root', requestId: frame.requestId, result: null }),
     ).toBe(false)
 })
+
+it.each(['reply', 'abort', 'send-error', 'close'] as const)(
+  'joins only the original private recovery callback on %s',
+  async (way) => {
+    const sent: Array<{ requestId: string; sessionKey: string; method: string; params: unknown }> = []
+    const channel = new SharedSessionChannel((frame) => {
+      sent.push(frame as (typeof sent)[number])
+      if (way === 'send-error') throw Error('lost recovery reply')
+    })
+    const abort = new AbortController()
+    const execution = channel.run('root', () => channel.observerRecovery('anchor', {}, abort.signal))
+    const anchor = {
+      version: 1,
+      continuityId: '00000000-0000-0000-0000-000000000000',
+      streamId: 'local',
+      seq: 1,
+      policyRevision: 0,
+      integrityDigest: 'a'.repeat(64),
+      preparedDigest: 'b'.repeat(64),
+      anchorDigest: 'c'.repeat(64),
+    }
+    const first = sent[0]
+    if (!first) throw Error('expected private callback')
+    expect(first).toMatchObject({ method: 'observer', params: { operation: 'continuity.anchor', input: {} } })
+    const reply = { kind: 'reply' as const, sessionKey: 'root', requestId: first.requestId, result: anchor }
+    let drained = false
+    void execution.drained.then(() => {
+      drained = true
+    })
+    expect(() => channel.settle({ ...reply, sessionKey: 'foreign' })).toThrow('session mismatch')
+    if (way === 'abort') abort.abort(Error('cancel recovery'))
+    else if (way === 'close') channel.closeSession('root')
+    else if (way === 'reply') channel.settle(reply)
+    if (way === 'reply') await expect(execution.result).resolves.toEqual(anchor)
+    else await expect(execution.result).rejects.toBeDefined()
+    await Promise.resolve()
+    expect(drained).toBe(way === 'reply')
+    if (way === 'abort' || way === 'send-error') {
+      expect(() =>
+        channel.run('root', () => channel.observerRecovery('anchor', {}, new AbortController().signal)),
+      ).toThrow('Retained')
+      expect(channel.hasPending('root')).toBe(true)
+      channel.settle(reply)
+      await execution.drained
+      expect(drained).toBe(true)
+    } else if (way === 'close') {
+      expect(channel.settle(reply)).toBe(false)
+      expect(drained).toBe(false)
+    }
+  },
+)

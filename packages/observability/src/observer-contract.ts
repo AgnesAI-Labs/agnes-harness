@@ -84,8 +84,38 @@ export interface ObserverRetentionPort {
   release(reasonId: string, signal: AbortSignal): Promise<void>
 }
 
+/** Original private registry data only; these scalars confer no current or send authority. */
+export type ObserverRecoveryAnchor = Readonly<{
+  version: 1
+  continuityId: string
+  streamId: string
+  seq: number
+  integrityDigest: string
+  policyRevision: number
+  preparedDigest: string
+  anchorDigest: string
+}>
+export type ObserverRecoveryWitness = Readonly<{
+  anchorDigest: string
+  seq: number
+  integrityDigest: string
+  policyRevision: number
+}>
+export type ObserverRecoveryExecution = Readonly<{
+  result: Promise<ObserverRecoveryAnchor | undefined>
+  drained: Promise<void>
+}>
+
 /** Injected by trusted assembly, with no client-controlled paths. */
 export interface ObserverContinuityPort {
+  anchor?(sessionId: string, signal: AbortSignal): Promise<ObserverRecoveryAnchor | undefined>
+  executeRecovery?(
+    sessionId: string,
+    operation: 'anchor' | 'witness',
+    input: Readonly<ObserverRecoveryWitness> | Readonly<Record<never, never>>,
+    signal: AbortSignal,
+  ): ObserverRecoveryExecution
+
   inspect(
     sessionId: string,
     signal: AbortSignal,
@@ -115,6 +145,7 @@ export type ObserverBackendOperation =
   | 'otlp.prepare'
   | 'otlp.prepare.local'
   | 'usage.delivery-recovery'
+  | 'origin.child'
   | 'retention.pin'
   | 'retention.release'
   | 'snapshot.open'

@@ -49,6 +49,12 @@ import { bindChildFactory } from './child/sessions.js'
 import { bindChildSessionToolFilter, ChildToolRegistry } from './child/tool-filter.js'
 import { type DispatchContext, HookEngine } from './hooks/engine.js'
 import { LoopEventRegistry } from './loop/events.js'
+import {
+  bindObserverOrigin,
+  type ObserverOriginSlot,
+  type OriginGeneration,
+  openObserverOrigin,
+} from './observer/origin.js'
 import type { RefinementDeps } from './refinement/scheduler.js'
 import type { RefinementTriggerSink } from './refinement/triggers.js'
 import { HookRegistry } from './registry/hooks.js'
@@ -110,6 +116,8 @@ export const CORE_DIAG_NAMES = [
 export type CoreDiagName = (typeof CORE_DIAG_NAMES)[number]
 
 export type KernelOptions = {
+  /** Trusted Host producer slot; absent producers leave child association unknown. */
+  observerOrigin?: ObserverOriginSlot
   childRoles?: ChildRolePort
   systemPrompt?: SessionOptions['systemPrompt']
   /** Host binds public child providers to Core-minted parent facts. */
@@ -442,6 +450,7 @@ export class Kernel {
     const preset = so.preset ?? this.o.preset
     const lane = so.lane ?? 'main'
     let existing = this.sessions.get(key)
+    const previousOriginSession = existing?.closingOrClosed ? existing : undefined
     if (existing?.closingOrClosed) {
       // Wait for shutdown and lease release; failed cleanup must not be bypassed by reopening.
       await existing.close()
@@ -556,9 +565,11 @@ export class Kernel {
     // openTracked owns the SurfaceCache: it replays the ledger into it on open and keeps it live
     // through onAppended. A second one built here would never be fed, so session.surface() would
     // report nothing and the model would never see the conversation.
+    let originGeneration: OriginGeneration | undefined
     let tracked: Awaited<ReturnType<typeof openTracked>>
     try {
       tracked = await openTracked({
+        onAppended: (events, extra) => originGeneration?.committed(events, extra),
         storage: this.o.storage,
         verification: {
           ...(so.onHistoryProgress ? { onProgress: so.onHistoryProgress } : {}),
@@ -582,6 +593,7 @@ export class Kernel {
       throw error
     }
     const { log, tracker, surface, ui, registersRebuilt } = tracked
+    originGeneration = openObserverOrigin(this.o.observerOrigin?.current, log, lane, previousOriginSession)
     let session!: SessionImpl
     let memory: import('@agnes/extension-api').MemorySession | undefined
     let factoryPort: HookPort | undefined
@@ -761,6 +773,7 @@ export class Kernel {
         ...(this.o.quiet ? { quietGroup } : {}),
         agnesVersion: this.o.agnesVersion ?? '0.0.0',
       })
+      bindObserverOrigin(session, originGeneration)
       await this.bindSessionScope(session, so)
       if (children instanceof KernelChildren) bindChildFactory(session.key, children)
       const sessionHooks = this.createHookEngine(logger, preset)
@@ -856,6 +869,7 @@ export class Kernel {
           failures.push(cleanup)
         }
       } else {
+        originGeneration?.close()
         try {
           await memory?.close?.()
         } catch (cleanup) {

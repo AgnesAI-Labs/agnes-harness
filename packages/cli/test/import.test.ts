@@ -288,7 +288,54 @@ describe('import command', () => {
   // a row at seq 2 would put a native stream's body off the sequence numbers its rows point at.
   it('opens its target without session_start hooks, so both kinds of source land at seq 2', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'agnes-import-hooked-'))
-    const { host } = await createTestHost({ dataDir })
+    const owner = { id: 'local', org: 'fixture', role: 'owner', deptPath: [], attrs: {} }
+    const streams = new Map<string, string>()
+    const { host } = await createTestHost({
+      dataDir,
+      disableSessionTitle: true,
+      observer: {
+        privateRoot: join(dataDir, 'outside-fixture'),
+        rules: () => ({
+          rulesVersion: 'v1',
+          schemaVersion: 1,
+          canonicalizationVersion: 'jcs-utf8-lf-v1',
+          accountingVersion: 'v1',
+          classificationVersion: 'v1',
+          timingVersion: 'v1',
+          redactionVersion: 'v1',
+          toolCategories: [],
+        }),
+        authorize: async () => ({
+          actor: owner,
+          policy: {
+            revision: 0,
+            telemetryDisabled: false,
+            destinations: [{ channel: 'otlp', destinationId: 'fixture' }],
+          },
+        }),
+        continuity: {
+          inspect: async (id) =>
+            streams.has(id)
+              ? { state: 'continuous', continuityId: 'fixture' }
+              : { state: 'continuationRequired' },
+          enroll: async (id, stream) => {
+            streams.set(id, stream)
+          },
+          witness: async () => {},
+        },
+        integrityAt: async () => 'a'.repeat(64),
+        fenceRequests() {},
+      },
+    })
+    const observer = host.observerCommand,
+      backend = host.observerBackend
+    if (!observer || !backend) throw Error('missing actual Observer ports')
+    const signal = new AbortController().signal
+    const command = (
+      id: string,
+      operation: Parameters<NonNullable<typeof host.observerCommand>>[1],
+      input: unknown,
+    ) => observer(id, operation, input, { credential: 'local', signal })
     const hooked = {
       createSession: async (opts: Parameters<typeof host.createSession>[0]) => {
         const session = await host.createSession(opts)
@@ -307,13 +354,19 @@ describe('import command', () => {
       },
     } as unknown as typeof host
     // A native agnes export carries no import marker of its own; import records where it came from.
+    const original = await host.createSession({
+      key: 'agnes:local:default:import:dm:native',
+      cwd: dataDir,
+      skipBackgroundWriters: true,
+    })
+    await command(original.key, 'installRules', { rulesVersion: 'v1' })
+    const old = (await command(original.key, 'activate', {
+      channel: 'otlp',
+      destinationId: 'fixture',
+      expectedPolicyRevision: 0,
+    })) as import('@agnes/protocol').ObserverGrant
     const native = new TextEncoder().encode(
-      importSession(source('native'), { from: 'pi' })
-        .events.map(({ data, ...event }, index) => {
-          const { imported: _marker, ...plain } = data as Record<string, unknown>
-          return JSON.stringify({ ...event, data: index === 0 ? plain : data })
-        })
-        .join('\n'),
+      (await original.scan({ limit: 64 })).map((event) => JSON.stringify(event)).join('\n'),
     )
     const admission = await memoryAdmission(host, dataDir)
     const run = (key: string, bytes: Uint8Array) =>
@@ -336,6 +389,38 @@ describe('import command', () => {
             sourceId: 'agnes:local:default:import:dm:native',
             cwd: restored.d.cwd,
           },
+        })
+        const imported = await restored.scan({ limit: 64 })
+        expect(imported[0]).toMatchObject({
+          type: 'session/start',
+          origin: 'system',
+          trust: 'trusted',
+          data: { key: 'hooked-native' },
+        })
+        expect(
+          imported.slice(1).every((event) => event.origin === 'import:agnes' && event.trust === 'untrusted'),
+        ).toBe(true)
+        expect(imported.some((event) => event.type === 'x/agnes/import/unmapped')).toBe(true)
+        expect(await restored.scan({ type: 'x/observer/grant', limit: 64 })).toEqual([])
+        expect(await backend(restored.key, 'otlp.root', {}, signal)).toEqual({
+          supported: false,
+        })
+        await command(restored.key, 'installRules', { rulesVersion: 'v1' })
+        const enrolled = (await command(restored.key, 'enrollContinuation', {
+          reason: 'import',
+          expectedPolicyRevision: 0,
+        })) as { streamId: string; inheritedThrough: number }
+        const fresh = (await command(restored.key, 'activate', {
+          channel: 'otlp',
+          destinationId: 'fixture',
+          expectedPolicyRevision: 0,
+        })) as import('@agnes/protocol').ObserverGrant
+        expect(fresh.streamId).toBe(enrolled.streamId)
+        expect(fresh.streamId).not.toBe(old.streamId)
+        expect(fresh.grantCut).toBeGreaterThan(enrolled.inheritedThrough)
+        expect(await backend(restored.key, 'otlp.root', {}, signal)).toMatchObject({
+          supported: true,
+          grant: fresh,
         })
       } finally {
         await restored.close()

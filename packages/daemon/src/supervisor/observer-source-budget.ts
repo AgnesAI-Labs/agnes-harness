@@ -79,9 +79,19 @@ export function createObserverSourceBudget(deps: {
     callback<T>(operation: () => Promise<T>): Promise<T> {
       return callbacks.run(true, operation)
     },
-    async authority<T>(id: string, signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+    async authority<T>(
+      id: string,
+      signal: AbortSignal,
+      operation: () => Promise<T>,
+      capturedOwner?: ObserverWorkerOwner,
+    ): Promise<T> {
       return run(signal, async () => {
-        const owner = await deps.acquireOwner()
+        const owner = capturedOwner ?? (await deps.acquireOwner())
+        if (capturedOwner) {
+          const current = deps.owner()
+          if (current?.link !== capturedOwner.link || current.generation !== capturedOwner.generation)
+            throw Error('observerOwnerChanged')
+        }
         const active = { id, owner, nested: Promise.resolve() as Promise<unknown> }
         authority = active
         try {

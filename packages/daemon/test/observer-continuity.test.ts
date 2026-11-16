@@ -1,8 +1,25 @@
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { createObserverContinuity } from '../src/supervisor/observer-continuity.js'
+import { createOtlpControl } from '../src/supervisor/observer-otlp-control.js'
+import { createOtlpRecordBudget } from '../src/supervisor/observer-otlp-progress.js'
+import { admitObserverRecovery } from '../src/supervisor/observer-recovery-admission.js'
+import { createObserverRequests } from '../src/supervisor/observer-requests.js'
+import { createObserverSourceBudget } from '../src/supervisor/observer-source-budget.js'
+
+const heldRecoveryCleanup = vi.hoisted(() => ({ run: undefined as (() => Promise<void>) | undefined }))
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    rm: async (...args: Parameters<typeof actual.rm>) => {
+      if (String(args[0]).includes('.pending-')) await heldRecoveryCleanup.run?.()
+      return actual.rm(...args)
+    },
+  }
+})
 
 it('retains restart identity, isolates copies, requires explicit restore, and detects rollback or unavailable witness', async () => {
   const root = await mkdtemp(join(tmpdir(), 'observer-continuity-'))
@@ -24,6 +41,7 @@ it('retains restart identity, isolates copies, requires explicit restore, and de
     const make = (home: string, persistence: string, registry = registryRoot) =>
       createObserverContinuity({
         root: registry,
+        admitRecovery: async (_input, original) => original(),
         managedRoots: [home],
         location: async () => ({ home, profile: 'synthetic', persistence }),
         head: async () => ({
@@ -39,6 +57,16 @@ it('retains restart identity, isolates copies, requires explicit restore, and de
       b = make(homeB, dbB)
     expect(await a.inspect('s', signal)).toMatchObject({ state: 'continuationRequired' })
     await a.enroll('s', streamA, signal)
+    const anchor = await a.anchor?.('s', signal)
+    expect(anchor).toMatchObject({
+      version: 1,
+      seq: 100,
+      streamId: 'original',
+      policyRevision: 1,
+      integrityDigest: 'a'.repeat(64),
+    })
+    expect(anchor?.anchorDigest).toMatch(/^[a-f0-9]{64}$/)
+    expect(anchor?.preparedDigest).toMatch(/^[a-f0-9]{64}$/)
     expect(await make(homeA, dbA).inspect('s', signal)).toMatchObject({ state: 'continuous' })
     expect(await b.inspect('s', signal)).toMatchObject({ state: 'continuationRequired' })
     await b.enroll('s', streamB, signal)
@@ -201,6 +229,7 @@ it('refuses pairing an old source cut with a newer maximum and keeps full curren
   let head = { seq: 10, streamId: 'stream', policyRevision: 0, authoritySeq: 10, preparedIds: [] as string[] }
   const continuity = createObserverContinuity({
     root: join(root, 'outside'),
+    admitRecovery: async (_input, original) => original(),
     managedRoots: [home],
     location: async () => ({ home, profile: 'synthetic', persistence }),
     head: async () => head,
@@ -208,6 +237,21 @@ it('refuses pairing an old source cut with a newer maximum and keeps full curren
   })
   try {
     await continuity.enroll('s', 'stream', signal)
+    const anchor = await continuity.anchor?.('s', signal)
+    if (!anchor || !continuity.executeRecovery) throw Error('missing original recovery execution')
+    await expect(
+      continuity.executeRecovery(
+        's',
+        'witness',
+        {
+          anchorDigest: anchor.anchorDigest,
+          seq: head.seq,
+          integrityDigest: 'a'.repeat(64),
+          policyRevision: head.policyRevision,
+        },
+        signal,
+      ).result,
+    ).rejects.toThrow('observerRecoveryUnavailable')
     head = { ...head, seq: 11, policyRevision: 2 }
     await expect(
       continuity.witness('s', { seq: 10, policyRevision: 2, integrityDigest: 'a'.repeat(64) }, signal),
@@ -222,3 +266,148 @@ it('refuses pairing an old source cut with a newer maximum and keeps full curren
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it.each(['recovery', 'normal-callback'] as const)(
+  'keeps the same home ticket and bytes until daemon witness cleanup after its caller Worker exits (%s)',
+  async (kind) => {
+    const root = await mkdtemp(join(tmpdir(), 'observer-recovery-owned-'))
+    const home = join(root, 'home'),
+      registry = join(root, 'witness'),
+      signal = new AbortController().signal
+    await mkdir(home)
+    const persistence = join(home, 'ledger')
+    await writeFile(persistence, 'synthetic')
+    let callerAlive = true,
+      callerExit!: (value: boolean) => void
+    const exited = new Promise<boolean>((resolve) => {
+      callerExit = resolve
+    })
+    const worker = { generation: 1, link: {} }
+    const controls = createOtlpControl(
+      {
+        businessWorker: () => (callerAlive ? worker : undefined),
+        waitForGenerationExit: () => exited,
+      } as never,
+      'owner',
+    )
+    const budget = createOtlpRecordBudget()
+    let seq = 1
+    const continuity = createObserverContinuity({
+      root: registry,
+      managedRoots: [home],
+      location: async () => ({ home, profile: 'synthetic', persistence }),
+      head: async () => ({
+        seq,
+        streamId: 'local-only',
+        policyRevision: 0,
+        authoritySeq: seq,
+        preparedIds: [],
+      }),
+      integrityAt: async () => 'a'.repeat(64),
+      admitRecovery: (input, original) => admitObserverRecovery(controls, budget, input, original),
+      verifyRecovery: async (_id, proof) => {
+        if (proof.from.seq !== 1 || proof.target.seq !== seq) throw Error('source changed')
+        return undefined
+      },
+    })
+    await continuity.enroll('s', 'local-only', signal)
+    const anchor = await continuity.anchor?.('s', signal)
+    if (!anchor || !continuity.executeRecovery) throw Error('expected original private producer')
+    let entered!: () => void, release!: () => void
+    const entering = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const cleanup = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    heldRecoveryCleanup.run = async () => {
+      entered()
+      await cleanup
+    }
+    seq = 2
+    const abort = new AbortController()
+    const sourceBudget = createObserverSourceBudget({
+      owner: () => (callerAlive ? worker : undefined),
+      acquireOwner: async () => worker,
+    })
+    const requests = createObserverRequests({
+      state: { sessionOwnership: { resolve: () => ({ active: true }) } } as never,
+      pool: { businessWorker: () => (callerAlive ? worker : undefined) } as never,
+      signal,
+      budget: sourceBudget,
+      continuity,
+      notify() {},
+      fence() {},
+    })
+    const input = { seq, integrityDigest: 'a'.repeat(64), policyRevision: 0 }
+    const normal =
+      kind === 'normal-callback'
+        ? sourceBudget.authority('s', abort.signal, () =>
+            requests('s', { operation: 'continuity.witness', input }, abort.signal, worker),
+          )
+        : undefined
+    const execution = normal
+      ? {
+          result: normal,
+          drained: normal.then(
+            () => undefined,
+            () => undefined,
+          ),
+        }
+      : continuity.executeRecovery(
+          's',
+          'witness',
+          { ...input, anchorDigest: anchor.anchorDigest },
+          abort.signal,
+        )
+    const rejected = expect(execution.result).rejects.toThrow('caller stopped')
+    let drained = false
+    void execution.drained.then(() => {
+      drained = true
+    })
+    try {
+      await entering
+      abort.abort(Error('caller stopped'))
+      if (kind === 'recovery') await rejected
+      callerAlive = false
+      callerExit(true)
+      for (let n = 0; n < 16; n++) await Promise.resolve()
+      expect(drained).toBe(false)
+      expect(controls.health().outstanding).toBe(1)
+      expect(budget.health().records).toBe(1)
+      if (kind === 'normal-callback') {
+        let enteredNext = false
+        const next = sourceBudget.acquire(signal).then((release) => {
+          enteredNext = true
+          release()
+        })
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(enteredNext).toBe(false)
+        void next
+      }
+      let unblock!: () => void
+      const gate = new Promise<void>((resolve) => {
+        unblock = resolve
+      })
+      const ordinary = Array.from({ length: 6 }, () => controls.operation(() => gate))
+      try {
+        await expect(controls.operation(async () => undefined)).rejects.toThrow('observerOtlpCapacity')
+        await expect(controls.priority(async () => 'fence')).resolves.toBe('fence')
+        expect(controls.health().outstanding).toBe(7)
+      } finally {
+        unblock()
+        await Promise.all(ordinary)
+      }
+    } finally {
+      heldRecoveryCleanup.run = undefined
+      release()
+      await execution.drained
+      await rejected
+      await continuity.anchor?.('s', signal) // Join the real serial tail even on the pre-fix RED path.
+      await rm(root, { recursive: true, force: true })
+    }
+    expect(controls.health().outstanding).toBe(0)
+    expect(budget.health().records).toBe(0)
+  },
+)

@@ -15,6 +15,22 @@ export type ObserverDeliveryProof = {
   credential: unknown
   operation: 'prepare' | 'acknowledge'
 }
+export type ObserverDeliveryExecution = Readonly<{ result: Promise<{ seq: number }>; drained: Promise<void> }>
+const executions = new WeakMap<
+  ObserverDeliveryExecution,
+  { owner: object; issued: boolean; drained: boolean }
+>()
+const owners = new WeakMap<object, object>()
+/** Credit only an exact original local execution that drained without issuing a writer command. */
+export function neverIssuedDeliveryWrite(owner: object, execution: ObserverDeliveryExecution): boolean {
+  const original = executions.get(execution)
+  return (
+    !!original &&
+    owners.get(owner) === original.owner &&
+    original.drained === true &&
+    original.issued === false
+  )
+}
 type Lane = { incarnation: string; sequence: number }
 const lane = (value: unknown): Lane => {
   const state = value as Lane
@@ -32,13 +48,18 @@ export function createObserverDeliveryClient(
   pool: Pick<WorkerPool, 'businessWorker' | 'waitForGenerationExit'>,
   daemonGeneration: string,
 ) {
+  const instance = Object.freeze({})
   const lifetime = new AbortController()
   let pinned: NonNullable<ReturnType<WorkerPool['businessWorker']>> | undefined,
     exited: Promise<boolean> | undefined,
     state: Lane | undefined,
     fenced = false,
     tail: Promise<unknown> = Promise.resolve()
-  const execute = async (proof: ObserverDeliveryProof, caller: AbortSignal) => {
+  const execute = async (
+    proof: ObserverDeliveryProof,
+    caller: AbortSignal,
+    originalWork: { issued: boolean },
+  ) => {
     const signal = AbortSignal.any([caller, lifetime.signal])
     signal.throwIfAborted()
     if (fenced) throw Error('observerDeliveryFenced')
@@ -51,7 +72,24 @@ export function createObserverDeliveryClient(
     }
     const owner = pinned,
       link = owner.link
-    state ??= lane(await link.command('observer.delivery.inspect', {}))
+    let inspectReplied = false
+    try {
+      state ??= lane(
+        await link.command(
+          'observer.delivery.inspect',
+          {},
+          {
+            onReply: () => {
+              inspectReplied = true
+            },
+          },
+        ),
+      )
+    } catch (error) {
+      fenced = true
+      if (!inspectReplied && (await exited) !== true) await new Promise<void>(() => {})
+      throw error
+    }
     const original = state
     const cancel = () => {
       void link.command('observer.cancel', { runId: proof.nonce }).catch(() => undefined)
@@ -59,6 +97,7 @@ export function createObserverDeliveryClient(
     signal.addEventListener('abort', cancel, { once: true })
     try {
       signal.throwIfAborted()
+      originalWork.issued = true
       const result = await link.command('observer.delivery', {
         ...structuredClone(proof),
         ...original,
@@ -82,26 +121,49 @@ export function createObserverDeliveryClient(
         fenced = false
       } catch {
         // Socket closure is not process completion. The captured promise never follows a replacement.
-        await exited
+        if ((await exited) !== true) await new Promise<void>(() => {})
       }
       throw error
     } finally {
       signal.removeEventListener('abort', cancel)
     }
   }
-  return {
-    execute(proof: ObserverDeliveryProof, signal: AbortSignal) {
+  const executeOwned = (proof: ObserverDeliveryProof, signal: AbortSignal): ObserverDeliveryExecution => {
+    // Register before cloning, queueing or the initial inspect can start original work.
+    const original = { owner: instance, issued: false, drained: false }
+    let input: () => ObserverDeliveryProof = () => {
+      throw Error('observerDeliveryUnverified')
+    }
+    const pending = tail.catch(() => undefined).then(() => execute(input(), signal, original))
+    const drained = pending.then(
+      () => {
+        original.drained = true
+      },
+      () => {
+        original.drained = true
+      },
+    )
+    const execution = Object.freeze({ result: pending, drained })
+    executions.set(execution, original)
+    tail = drained
+    try {
       const snapshot = structuredClone(proof)
-      const pending = tail.catch(() => undefined).then(() => execute(snapshot, signal))
-      tail = pending.then(
-        () => undefined,
-        () => undefined,
-      )
-      return pending
-    },
+      input = () => snapshot
+    } catch (error) {
+      input = () => {
+        throw error
+      }
+    }
+    return execution
+  }
+  const client = {
+    executeOwned,
+    execute: (proof: ObserverDeliveryProof, signal: AbortSignal) => executeOwned(proof, signal).result,
     async close() {
       lifetime.abort()
       await tail
     },
   }
+  owners.set(client, instance)
+  return client
 }

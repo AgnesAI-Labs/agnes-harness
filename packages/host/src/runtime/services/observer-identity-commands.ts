@@ -71,7 +71,7 @@ export async function activate(
   await transact(id, signal, async ({ facts, policy, actor }) => {
     currentGrant(facts, policy, written.grant, actor)
   })
-  blocked.delete(id)
+  context.clearBlocked(id)
   return written.grant
 }
 
@@ -81,6 +81,7 @@ export async function enrollContinuation(
 ) {
   const { deps, blocked, transact, revision, witness } = context
   const input = observerInput(raw, ['expectedPolicyRevision', 'reason'])
+  if (context.pending.get(id)?.origin) observerDenied('observerOriginRepairRequired')
   if (!['restore', 'copy', 'import', 'fork'].includes(input.reason)) observerDenied()
   blocked.add(id)
   const result = await transact(id, signal, async ({ session, facts, policy, append }) => {
@@ -118,7 +119,7 @@ export async function enrollContinuation(
   })
   await deps.continuity.enroll(id, result.streamId, signal)
   await witness(id, signal)
-  blocked.delete(id)
+  context.clearBlocked(id)
   return { streamId: result.streamId, inheritedThrough: result.inheritedThrough }
 }
 

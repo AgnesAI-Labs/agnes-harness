@@ -8,6 +8,7 @@ import type {
   LoopChildrenPort,
   LoopChildStartStatus,
 } from '@agnes/extension-api'
+import { observerLoopInvocation } from '../observer/origin.js'
 import type { SessionImpl } from '../step/session.js'
 
 const EVENT = 'x/core/loop-child-start'
@@ -39,7 +40,10 @@ export function loopChildStarts(s: SessionImpl, children: ChildAgentSessionServi
       .find((row) => row.invocationId === id)
   }
   async function record(row: Start) {
-    await s.d.log.append([s.ev(EVENT, row, { ignorable: true })])
+    const result = await s.locked(() =>
+      s.d.log.append([s.ev(EVENT, row, { ignorable: true })], { opState: { lane: s.lane, data: s.op() } }),
+    )
+    return result.firstSeq
   }
   async function adopt(id: string, signal: AbortSignal) {
     const row = await read(id)
@@ -98,9 +102,11 @@ export function loopChildStarts(s: SessionImpl, children: ChildAgentSessionServi
           return adopt(id, signal)
         }
         const row: Start = { invocationId: id, task, options: saved, fingerprint }
-        await record(row)
+        const intentSeq = await record(row)
         s.loopScope.assertAlive()
-        const handle = await children.start(task, { ...options, invocationId: id, signal })
+        const handle = await observerLoopInvocation(s, id, intentSeq, signal, () =>
+          children.start(task, { ...options, invocationId: id, signal }),
+        )
         await record({ ...row, childId: handle.id, providerId: handle.providerId })
         handles.set(id, handle)
         return handle

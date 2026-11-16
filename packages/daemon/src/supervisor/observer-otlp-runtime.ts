@@ -23,6 +23,7 @@ import type {
 } from './observer-otlp-state.js'
 import { readOtlpCanonicalView } from './observer-otlp-view.js'
 import type { createObserverPolicyRuntime } from './observer-policy-runtime.js'
+import { admitObserverRecovery } from './observer-recovery-admission.js'
 import type { createObserverUsageOwner } from './observer-usage.js'
 import type { WorkerPool } from './worker-pool.js'
 
@@ -59,6 +60,8 @@ export function createObserverOtlpRuntime(options: OtlpRuntimeOptions) {
     projectionClosed: runtime.projectionClosed,
     recover: runtime.recover,
     priority: runtime.priority,
+    recovery: runtime.recovery,
+    reserveRecovery: runtime.reserveRecovery,
     prepareConfiguration: runtime.prepareConfiguration,
     beforeActivate: runtime.beforeActivate,
     activate: runtime.activate,
@@ -104,6 +107,21 @@ class ObserverOtlpRuntime {
   projectionClosed = () => this.reset.closed()
   recover = (id: string) => this.reset.recover(id)
   priority = <T>(work: () => Promise<T>) => this.controls.priority(work)
+  private retainedRecovery = 0
+  reserveRecovery = (input: unknown, count: number, bytes: number) => {
+    if (this.retainedRecovery >= 2) throw new OtlpRecordCapacity()
+    const release = this.budget.reserve(input, count, bytes)
+    this.retainedRecovery++
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
+      release()
+      this.retainedRecovery--
+    }
+  }
+  recovery = <T>(input: unknown, original: () => Promise<T>) =>
+    admitObserverRecovery(this.controls, this.budget, input, original)
   private ownerCurrent = (session: Session) =>
     !session.fenced &&
     session.progress.current() &&

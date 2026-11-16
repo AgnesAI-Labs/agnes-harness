@@ -22,6 +22,9 @@ export type {
   ObserverContinuityPort,
   ObserverReadPort,
   ObserverReadSnapshot,
+  ObserverRecoveryAnchor,
+  ObserverRecoveryExecution,
+  ObserverRecoveryWitness,
   ObserverRetentionPort,
   ObserverWriterPort,
 } from './observer-contract.js'
@@ -34,11 +37,29 @@ export {
 } from './observer-coordinator.js'
 export type { ObserverExportProof } from './observer-export-page.js'
 export {
+  isObserverOriginChild,
+  isObserverOriginChildQuery,
+  type ObserverOriginChild,
+  type ObserverOriginChildQuery,
+} from './observer-origin-child.js'
+export {
+  discoverObserverChildHead,
+  readObserverOriginGap,
+  revalidateObserverOriginHead,
+  verifyObserverChildBirth,
+  verifyObserverOriginSource,
+} from './observer-origin-recovery.js'
+export {
   isOtlpScopeDescriptor,
   type OtlpScopeDescriptor,
   otlpAuthorizationBytes,
 } from './observer-otlp-descriptor.js'
 export { filterObserverEvent, requireObserverPrivacy } from './observer-privacy.js'
+export {
+  isObserverRecoveryAnchor,
+  isObserverRecoveryRequest,
+  isObserverRecoveryWitness,
+} from './observer-recovery-contract.js'
 export {
   createUsageStorageBudget,
   type UsageStorageAccount,

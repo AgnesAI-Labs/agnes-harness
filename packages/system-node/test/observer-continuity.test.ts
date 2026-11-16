@@ -119,3 +119,35 @@ it('drains exclusive creation through abort while ordinary default writes retain
     await rm(temp, { recursive: true, force: true })
   }
 })
+
+it('keeps owned witness cleanup draining after the legacy outward result is cancelled', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'observer-owned-store-'))
+  const signal = new AbortController().signal
+  const store = await openObserverContinuityStore({ root: join(temp, 'registry') }, signal)
+  const entered = deferred(),
+    release = deferred()
+  const abort = new AbortController()
+  held.cleanup = async () => {
+    entered.resolve()
+    await release.promise
+  }
+  const execution = store.writeOwned('e'.repeat(64), { version: 1, seq: 1 }, abort.signal)
+  const rejected = expect(execution.result).rejects.toThrow('cancel owned')
+  let drained = false
+  void execution.drained.then(() => {
+    drained = true
+  })
+  try {
+    await entered.promise
+    abort.abort(Error('cancel owned'))
+    await rejected
+    await Promise.resolve()
+    expect(drained).toBe(false)
+  } finally {
+    held.cleanup = undefined
+    release.resolve()
+    await execution.drained
+    await rm(temp, { recursive: true, force: true })
+  }
+  expect(drained).toBe(true)
+})

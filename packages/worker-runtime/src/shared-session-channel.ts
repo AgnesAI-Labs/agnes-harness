@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { HostSession, Prompter } from '@agnes/host'
 import {
+  isObserverRecoveryAnchor,
+  isObserverRecoveryRequest,
   isOtlpScopeDescriptor,
   type OtlpScopeDescriptor,
   otlpAuthorizationBytes,
@@ -51,6 +53,7 @@ export class SharedSessionChannel {
       originalReply?(): void
     }
   >()
+  private readonly recoveryPending = new Set<string>()
   private authorizationRecords = 0
   private authorizationBytes = 0
   private nextRequestId = 1
@@ -162,6 +165,73 @@ export class SharedSessionChannel {
         cleanup()
         reject(error)
       }
+    })
+    return { result, drained }
+  }
+
+  /** Only the original authenticated daemon reply proves this private recovery callback drained. */
+  observerRecovery(
+    operation: 'anchor' | 'witness',
+    input: unknown,
+    signal: AbortSignal,
+  ): { result: Promise<unknown>; drained: Promise<void> } {
+    const sessionKey = this.currentSessionKey()
+    if (this.closed || signal.aborted || !isObserverRecoveryRequest(operation, input))
+      throw Error('observerRecoveryUnavailable')
+    if (this.recoveryPending.has(sessionKey)) throw Error('observerRecoveryRetained')
+    const size = 6 * 16 * 1024 + 2048
+    if (this.authorizationRecords >= 512 || this.authorizationBytes + size > 1024 * 1024)
+      throw Error('observerRecoveryRetained')
+    this.authorizationRecords++
+    this.authorizationBytes += size
+    this.recoveryPending.add(sessionKey)
+    const copy = structuredClone(input),
+      requestId = `w${this.nextRequestId++}`
+    let originalReply!: () => void
+    const drained = new Promise<void>((resolve) => {
+      originalReply = resolve
+    })
+    const result = new Promise<unknown>((resolve, reject) => {
+      const abort = () => reject(signal.reason ?? Error('observerRecoveryUnavailable'))
+      const cleanup = () => signal.removeEventListener('abort', abort)
+      this.pending.set(requestId, {
+        sessionKey,
+        cancel: cleanup,
+        resolve: (value) => {
+          cleanup()
+          if (operation === 'anchor' ? !isObserverRecoveryAnchor(value) : value !== undefined)
+            reject(Error('observerRecoveryUnavailable'))
+          else resolve(value)
+        },
+        reject: (error) => {
+          cleanup()
+          reject(error)
+        },
+        originalReply: () => {
+          cleanup()
+          this.authorizationRecords--
+          this.authorizationBytes -= size
+          this.recoveryPending.delete(sessionKey)
+          originalReply()
+        },
+      })
+      signal.addEventListener('abort', abort, { once: true })
+      try {
+        this.send({
+          kind: 'request',
+          sessionKey,
+          requestId,
+          method: 'observer',
+          params: {
+            operation: operation === 'anchor' ? 'continuity.anchor' : 'continuity.repair-witness',
+            input: copy,
+          },
+        } satisfies RequestFrame)
+      } catch (error) {
+        cleanup()
+        reject(error)
+      }
+      if (signal.aborted) abort()
     })
     return { result, drained }
   }

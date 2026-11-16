@@ -236,6 +236,11 @@ export type { CoreDiagName, KernelOptions, SessionOptions } from './kernel.js'
 export { CORE_DIAG_NAMES, Kernel, KernelChildren } from './kernel.js'
 export { LoopEventRegistry } from './loop/events.js'
 export {
+  createObserverOriginBridge,
+  type ObserverOriginBridge,
+  type ObserverOriginSlot,
+} from './observer/origin.js'
+export {
   AUXILIARY_VISION_MAX_EDGE,
   AUXILIARY_VISION_PURPOSE,
   type AuxiliaryVisionImageLimits,

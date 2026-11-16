@@ -2,6 +2,7 @@ import type { Kernel } from '@agnes/core'
 import { type EventEnvelope, jcs, type ObserverGrant, sha256Hex, validateAgainst } from '@agnes/protocol'
 import {
   ObserverGrant as GrantSchema,
+  ObserverChildOrigin,
   ObserverIdentity,
   ObserverLocalAdmission,
   ObserverPrepared,
@@ -14,6 +15,7 @@ import {
 
 const controls = {
   'x/observer/identity': ObserverIdentity,
+  'x/observer/child-origin': ObserverChildOrigin,
   'x/observer/local-admission': ObserverLocalAdmission,
   'x/observer/rules': ObserverRulesEvent,
   'x/observer/rules-boundary': ObserverRulesBoundary,
@@ -64,9 +66,14 @@ type State = {
   grantActorDigest?: string
   grant?: string
   sourceBinding?: string
+  originCurrent?: () => boolean
 }
 /** Verified traversal initializes metadata; actual committed control notifications only remove it. */
-export function createObserverSourceCurrent(kernel: Kernel, signal: AbortSignal) {
+export function createObserverSourceCurrent(
+  kernel: Kernel,
+  signal: AbortSignal,
+  origins?: import('./observer-origin-state.js').ObserverOriginState,
+) {
   const states = new Map<string, State>()
   const invalidate = (state: State) => {
     state.ready = false
@@ -117,12 +124,16 @@ export function createObserverSourceCurrent(kernel: Kernel, signal: AbortSignal)
         states.set(id, record)
         state = record
       }
+      const origin = origins?.get(session)
+      const originsCurrent = () => !!origin?.proof && origins?.get(session) === origin
       const record = state,
         epoch = state.epoch
       return {
         current: () =>
           !signal.aborted && !record.failed && record.epoch === epoch && kernel.get(id) === session,
         refuse: () => invalidate(record),
+        originProof: origin?.proof,
+        originsCurrent,
         discard() {
           if (!record.references && states.get(id) === record) {
             record.ready = false
@@ -130,13 +141,19 @@ export function createObserverSourceCurrent(kernel: Kernel, signal: AbortSignal)
             states.delete(id)
           }
         },
-        publish(grant: ObserverGrant | undefined, startDigest: string, grantActorDigest?: string) {
+        publish(
+          grant: ObserverGrant | undefined,
+          startDigest: string,
+          grantActorDigest?: string,
+          requiresOrigins = false,
+        ) {
           if (!grant && !record.references) {
             record.off()
             if (states.get(id) === record) states.delete(id)
             return
           }
           if (
+            (requiresOrigins && !originsCurrent()) ||
             signal.aborted ||
             record.failed ||
             record.epoch !== epoch ||
@@ -163,6 +180,7 @@ export function createObserverSourceCurrent(kernel: Kernel, signal: AbortSignal)
           record.grant = serialized
           record.grantActorDigest = grantActorDigest
           record.sourceBinding = binding
+          record.originCurrent = requiresOrigins ? originsCurrent : () => true
           record.ready = true
           return binding
         },
@@ -183,6 +201,7 @@ export function createObserverSourceCurrent(kernel: Kernel, signal: AbortSignal)
       const current = () =>
         !signal.aborted &&
         state.ready &&
+        state.originCurrent?.() === true &&
         !state.failed &&
         state.epoch === epoch &&
         state.abort === abort &&

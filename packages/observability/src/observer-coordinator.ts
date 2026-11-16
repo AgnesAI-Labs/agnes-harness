@@ -32,6 +32,8 @@ export type ObserverExportAcceptance = Readonly<{ acceptedThrough: number }>
 export type ObserverCoordinatorOptions = {
   read: ObserverReadPort
   writer?: ObserverWriterPort
+  /** Background discovery runs even when the source cut and privacy are unchanged. */
+  discover?(sessionId: string, fixedHead: number, signal: AbortSignal): Promise<void>
   /** Trusted owner work before opening a source lease; pins precede fallible staging. */
   beforeContext?(sessionId: string, fixedHead: number, signal: AbortSignal): Promise<void>
   /** Fresh proof publication after the source lease has closed. */
@@ -202,6 +204,15 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
             ? { ...state, head: item.lastSeq }
             : { head: item.lastSeq, inspected: 0, delivered: item.lastSeq, committed: item.lastSeq },
         )
+      }
+      for (const item of page.items) {
+        try {
+          await options.discover?.(item.sessionId, item.lastSeq, signal)
+        } catch (error) {
+          signal.throwIfAborted()
+          fail(error)
+        }
+        await cooperate()
       }
       cursor = page.cursor
       if (cursor) seenCursors.add(cursor)

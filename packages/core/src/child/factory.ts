@@ -16,6 +16,7 @@ import type { ChildAgentListing, ChildAgentResult, ChildAgentStatus } from '@agn
 import type { Actor } from '@agnes/protocol'
 import { bestEffort } from '../best-effort.js'
 import type { Kernel } from '../kernel.js'
+import { recordObserverChildOrigin, withObserverChildCreation } from '../observer/origin.js'
 import type { SessionImpl } from '../step/session.js'
 import { childInputActor } from '../step/turn-restore.js'
 import { recordChildResultCollected } from './collected-result.js'
@@ -91,7 +92,7 @@ export class KernelChildren implements ChildrenFactory {
   }
 
   createWithKind(kind: ChildKind, opts: CreateOpts): Promise<ChildHandle> {
-    return withChildAdmission(this.parent(), () => this.createAdmitted(kind, opts))
+    return withObserverChildCreation(this.parent(), () => this.createAdmitted(kind, opts))
   }
 
   private async createAdmitted(kind: ChildKind, opts: CreateOpts): Promise<ChildHandle> {
@@ -174,6 +175,8 @@ export class KernelChildren implements ChildrenFactory {
 
     const untrackAttempt = trackChildAttempt(attemptId)
     try {
+      lifecycle.assertActive()
+      await recordObserverChildOrigin(parent, childKey, creationId, kind, boundarySeq)
       lifecycle.assertActive()
       const created = await store.createDelegatedChild({
         ...(opts.role ? { fresh: true } : {}),

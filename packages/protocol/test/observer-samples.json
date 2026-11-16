@@ -40,7 +40,9 @@
   },
   "CreditObservation": {
     "valid": "quote",
-    "invalid": ["charged"],
+    "invalid": [
+      "charged"
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverObservedUsage": {
@@ -70,7 +72,9 @@
         }
       }
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverTokens": {
@@ -168,7 +172,9 @@
   },
   "ObserverToolCategory": {
     "valid": "filesystem",
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverProjectionRules": {
@@ -219,7 +225,9 @@
       "measurement": "provider_entry_to_first_public_text",
       "observation": "unknown"
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverCost": {
@@ -232,7 +240,9 @@
       "complete": false,
       "creditsComplete": false
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverCallView": {
@@ -279,7 +289,9 @@
         "observation": "unknown"
       }
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverUsageRecord": {
@@ -582,7 +594,9 @@
       "rulesEventSeq": 1,
       "continuityId": "synthetic-continuity"
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverPrepared": {
@@ -602,7 +616,9 @@
         }
       ]
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverReceipt": {
@@ -655,7 +671,9 @@
         }
       }
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverStatus": {
@@ -664,7 +682,9 @@
       "state": "disabled",
       "policyRevision": 1
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverRulesEvent": {
@@ -681,7 +701,9 @@
       },
       "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverRulesBoundary": {
@@ -689,7 +711,9 @@
       "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "effectiveAfterSeq": 3
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverRebuildBinding": {
@@ -698,7 +722,9 @@
       "fromSeq": 1,
       "toSeq": 10
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverIdentity": {
@@ -707,7 +733,9 @@
       "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "rulesEventSeq": 1
     },
-    "invalid": [null],
+    "invalid": [
+      null
+    ],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverRevoke": {
@@ -847,8 +875,312 @@
           "toolCallSeq": 4,
           "args": {}
         }
+      },
+      {
+        "schemaVersion": 1,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": null,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "tool",
+          "effectId": "effect",
+          "intentSeq": 5,
+          "toolCallSeq": 4
+        }
+      },
+      {
+        "schemaVersion": 2,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": null,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "tool",
+          "effectId": "effect",
+          "intentSeq": 5,
+          "toolCallSeq": 4
+        }
+      },
+      {
+        "schemaVersion": 2,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": 3,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "loop",
+          "invocationId": "loop",
+          "intentSeq": 5
+        }
+      },
+      {
+        "schemaVersion": 3,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": null,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "loop",
+          "invocationId": "loop",
+          "intentSeq": 5
+        }
+      },
+      {
+        "schemaVersion": 2,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": null,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "other",
+          "invocationId": "loop",
+          "intentSeq": 5
+        }
+      },
+      {
+        "schemaVersion": 2,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": null,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "loop",
+          "invocationId": "loop",
+          "intentSeq": 5
+        },
+        "permission": true
+      },
+      {
+        "schemaVersion": 2,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": null,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "source": {
+          "kind": "loop",
+          "invocationId": "loop",
+          "intentSeq": 5
+        }
       }
     ],
     "note": "Reserved structural provenance only; source ordering and actual authority require owning proof"
+  },
+  "ObserverChildOriginV1": {
+    "valid": {
+      "schemaVersion": 1,
+      "childSessionId": "owned-child",
+      "creationId": "creation",
+      "parentLane": "main",
+      "parentPhysicalTurn": 1,
+      "parentTurnStartSeq": 2,
+      "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+      "parentStepStartSeq": 3,
+      "parentSourceCut": 5,
+      "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+      "source": {
+        "kind": "tool",
+        "effectId": "effect",
+        "intentSeq": 5,
+        "toolCallSeq": 4
+      }
+    },
+    "invalid": [
+      {
+        "schemaVersion": 2,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": null,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "loop",
+          "invocationId": "loop",
+          "intentSeq": 5
+        }
+      },
+      {
+        "schemaVersion": 1,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": null,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "tool",
+          "effectId": "effect",
+          "intentSeq": 5,
+          "toolCallSeq": 4
+        }
+      }
+    ],
+    "note": "Closed original v1 fact keeps a real nonnull step for both trusted source kinds."
+  },
+  "ObserverChildOriginV2": {
+    "valid": {
+      "schemaVersion": 2,
+      "childSessionId": "owned-child",
+      "creationId": "creation",
+      "parentLane": "main",
+      "parentPhysicalTurn": 1,
+      "parentTurnStartSeq": 2,
+      "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+      "parentStepStartSeq": null,
+      "parentSourceCut": 5,
+      "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+      "source": {
+        "kind": "loop",
+        "invocationId": "loop",
+        "intentSeq": 5
+      }
+    },
+    "invalid": [
+      {
+        "schemaVersion": 1,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": 3,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "tool",
+          "effectId": "effect",
+          "intentSeq": 5,
+          "toolCallSeq": 4
+        }
+      },
+      {
+        "schemaVersion": 2,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": null,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "tool",
+          "effectId": "effect",
+          "intentSeq": 5,
+          "toolCallSeq": 4
+        }
+      },
+      {
+        "schemaVersion": 2,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": 3,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "loop",
+          "invocationId": "loop",
+          "intentSeq": 5
+        }
+      },
+      {
+        "schemaVersion": 2,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": null,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parentIntentRecordedAt": "2026-11-14T00:00:01Z",
+        "source": {
+          "kind": "loop",
+          "invocationId": "loop",
+          "intentSeq": 5
+        },
+        "permission": true
+      },
+      {
+        "schemaVersion": 2,
+        "childSessionId": "owned-child",
+        "creationId": "creation",
+        "parentLane": "main",
+        "parentPhysicalTurn": 1,
+        "parentTurnStartSeq": 2,
+        "parentTurnStartedAt": "2026-11-14T00:00:00Z",
+        "parentStepStartSeq": null,
+        "parentSourceCut": 5,
+        "parentSourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "source": {
+          "kind": "loop",
+          "invocationId": "loop",
+          "intentSeq": 5
+        }
+      }
+    ],
+    "note": "Closed v2 represents only a loop with no real step, never a synthetic step or tool origin."
   }
 }

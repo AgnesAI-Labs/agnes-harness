@@ -7,6 +7,7 @@ import { capabilityEnabled } from '../profile/session-capabilities.js'
 import { startObservabilityFeed } from '../services/observability-feed.js'
 import { assembleObserverAuthority } from '../services/observer-assembly.js'
 import { createObserverBackend } from '../services/observer-backend.js'
+import { createObserverOriginState } from '../services/observer-origin-state.js'
 import { createHostObserverPolicyCurrent } from '../services/observer-policy-current.js'
 import { createObserverSourceCurrent } from '../services/observer-source-current.js'
 import { createSessionTasks } from '../sessions/session-tasks.js'
@@ -36,7 +37,8 @@ export async function startKernelHooks(
   const { compositionForPreset, sessionCapabilities } = capabilities
   const dataDir = ctx.dataDir
   const home = deps.homeDir ?? dirname(dirname(deps.profileDir))
-  const sourceCurrent = createObserverSourceCurrent(kernel, ctx.abort.signal)
+  const originState = createObserverOriginState()
+  const sourceCurrent = createObserverSourceCurrent(kernel, ctx.abort.signal, originState)
   const policyCurrent =
     deps.observer && ctx.profile.persistence === undefined
       ? createHostObserverPolicyCurrent(
@@ -77,6 +79,7 @@ export async function startKernelHooks(
     signal: ctx.abort.signal,
     raw: input.rawObserver,
     root: input.kernelStage.observerRoot,
+    originChild: input.kernelStage.observerOriginChild,
     sourceCurrent,
     ...(observabilityFeed
       ? { prepareOtlp: observabilityFeed.prepare, prepareLocalOtlp: observabilityFeed.prepareLocal }
@@ -130,6 +133,7 @@ export async function startKernelHooks(
     deps.observer
       ? {
           ...deps.observer,
+          originState,
           source: backend.source,
           integrityAt: backend.source.integrityAt,
           localSourceSupported: !!input.rawObserver,
@@ -139,6 +143,7 @@ export async function startKernelHooks(
     env,
   )
   kernelStage.observerAdmission.current = observerCommand.initializeLocal
+  kernelStage.observerOrigin.current = observerCommand.origin
   return {
     observability,
     observeSession,

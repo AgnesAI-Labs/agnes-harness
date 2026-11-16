@@ -47,7 +47,7 @@ export async function prepare(
   )
   blocked.add(id)
   await witness(id, signal)
-  blocked.delete(id)
+  context.clearBlocked(id)
   return { seq: written.seq }
 }
 
@@ -100,7 +100,7 @@ export async function acknowledge(
     { batchId: receipt.batchId },
   )
   await witness(id, signal)
-  blocked.delete(id)
+  context.clearBlocked(id)
   return { seq: written.seq }
 }
 
