@@ -352,7 +352,7 @@ it('refuses malformed authorization input and retains bounded unknown records wi
     ).toBe(false)
 })
 
-it.each(['reply', 'abort', 'send-error', 'close'] as const)(
+it.each(['reply', 'reply-v2', 'reply-v2-legacy', 'reply-v2-extra', 'abort', 'send-error', 'close'] as const)(
   'joins only the original private recovery callback on %s',
   async (way) => {
     const sent: Array<{ requestId: string; sessionKey: string; method: string; params: unknown }> = []
@@ -361,9 +361,17 @@ it.each(['reply', 'abort', 'send-error', 'close'] as const)(
       if (way === 'send-error') throw Error('lost recovery reply')
     })
     const abort = new AbortController()
-    const execution = channel.run('root', () => channel.observerRecovery('anchor', {}, abort.signal))
+    const request = way.startsWith('reply-v2') ? { version: 2 as const } : {}
+    const execution = channel.run('root', () => channel.observerRecovery('anchor', request, abort.signal))
     const anchor = {
-      version: 1,
+      ...(way.startsWith('reply-v2') && way !== 'reply-v2-legacy'
+        ? {
+            version: 2,
+            bindingDigest: 'a'.repeat(64),
+            originSeal: null,
+            ...(way === 'reply-v2-extra' ? { extra: true } : {}),
+          }
+        : { version: 1 }),
       continuityId: '00000000-0000-0000-0000-000000000000',
       streamId: 'local',
       seq: 1,
@@ -374,7 +382,10 @@ it.each(['reply', 'abort', 'send-error', 'close'] as const)(
     }
     const first = sent[0]
     if (!first) throw Error('expected private callback')
-    expect(first).toMatchObject({ method: 'observer', params: { operation: 'continuity.anchor', input: {} } })
+    expect(first).toMatchObject({
+      method: 'observer',
+      params: { operation: 'continuity.anchor', input: request },
+    })
     const reply = { kind: 'reply' as const, sessionKey: 'root', requestId: first.requestId, result: anchor }
     let drained = false
     void execution.drained.then(() => {
@@ -383,11 +394,11 @@ it.each(['reply', 'abort', 'send-error', 'close'] as const)(
     expect(() => channel.settle({ ...reply, sessionKey: 'foreign' })).toThrow('session mismatch')
     if (way === 'abort') abort.abort(Error('cancel recovery'))
     else if (way === 'close') channel.closeSession('root')
-    else if (way === 'reply') channel.settle(reply)
-    if (way === 'reply') await expect(execution.result).resolves.toEqual(anchor)
+    else if (way.startsWith('reply')) channel.settle(reply)
+    if (way === 'reply' || way === 'reply-v2') await expect(execution.result).resolves.toEqual(anchor)
     else await expect(execution.result).rejects.toBeDefined()
     await Promise.resolve()
-    expect(drained).toBe(way === 'reply')
+    expect(drained).toBe(way.startsWith('reply'))
     if (way === 'abort' || way === 'send-error') {
       expect(() =>
         channel.run('root', () => channel.observerRecovery('anchor', {}, new AbortController().signal)),

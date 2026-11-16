@@ -67,6 +67,19 @@ it('retains restart identity, isolates copies, requires explicit restore, and de
     })
     expect(anchor?.anchorDigest).toMatch(/^[a-f0-9]{64}$/)
     expect(anchor?.preparedDigest).toMatch(/^[a-f0-9]{64}$/)
+    const upgraded = a.executeRecovery?.('s', 'anchor', { version: 2 }, signal)
+    if (!upgraded) throw Error('missing original V2 execution')
+    try {
+      expect(await upgraded.result).toMatchObject({
+        version: 2,
+        seq: 100,
+        bindingDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        originSeal: null,
+      })
+    } finally {
+      await upgraded.drained
+    }
+
     expect(await make(homeA, dbA).inspect('s', signal)).toMatchObject({ state: 'continuous' })
     expect(await b.inspect('s', signal)).toMatchObject({ state: 'continuationRequired' })
     await b.enroll('s', streamB, signal)
@@ -267,7 +280,7 @@ it('refuses pairing an old source cut with a newer maximum and keeps full curren
   }
 })
 
-it.each(['recovery', 'normal-callback'] as const)(
+it.each(['recovery', 'recovery-v2', 'normal-callback'] as const)(
   'keeps the same home ticket and bytes until daemon witness cleanup after its caller Worker exits (%s)',
   async (kind) => {
     const root = await mkdtemp(join(tmpdir(), 'observer-recovery-owned-'))
@@ -311,8 +324,18 @@ it.each(['recovery', 'normal-callback'] as const)(
       },
     })
     await continuity.enroll('s', 'local-only', signal)
-    const anchor = await continuity.anchor?.('s', signal)
-    if (!anchor || !continuity.executeRecovery) throw Error('expected original private producer')
+    const upgrade =
+      kind === 'recovery-v2' ? continuity.executeRecovery?.('s', 'anchor', { version: 2 }, signal) : undefined
+    let anchor = await continuity.anchor?.('s', signal)
+    if (upgrade) {
+      try {
+        anchor = await upgrade.result
+      } finally {
+        await upgrade.drained
+      }
+    }
+    const executeRecovery = continuity.executeRecovery
+    if (!anchor || !executeRecovery) throw Error('expected original private producer')
     let entered!: () => void, release!: () => void
     const entering = new Promise<void>((resolve) => {
       entered = resolve
@@ -346,6 +369,22 @@ it.each(['recovery', 'normal-callback'] as const)(
             requests('s', { operation: 'continuity.witness', input }, abort.signal, worker),
           )
         : undefined
+    const originSeal =
+      anchor.version === 2
+        ? {
+            version: 1 as const,
+            producerIncarnation: 'c'.repeat(64),
+            sessionId: 's',
+            lane: 'main',
+            streamId: 'local-only',
+            continuityId: anchor.continuityId,
+            bindingDigest: anchor.bindingDigest,
+            coveredSeq: seq,
+            integrityDigest: input.integrityDigest,
+            policyRevision: input.policyRevision,
+            mac: 'd'.repeat(64),
+          }
+        : undefined // Trusted metadata fixture; only the Core producer owns the real MAC.
     const execution = normal
       ? {
           result: normal,
@@ -354,10 +393,14 @@ it.each(['recovery', 'normal-callback'] as const)(
             () => undefined,
           ),
         }
-      : continuity.executeRecovery(
+      : executeRecovery(
           's',
           'witness',
-          { ...input, anchorDigest: anchor.anchorDigest },
+          {
+            ...input,
+            anchorDigest: anchor.anchorDigest,
+            ...(originSeal ? { version: 2 as const, originSeal } : {}),
+          },
           abort.signal,
         )
     const rejected = expect(execution.result).rejects.toThrow('caller stopped')
@@ -368,7 +411,7 @@ it.each(['recovery', 'normal-callback'] as const)(
     try {
       await entering
       abort.abort(Error('caller stopped'))
-      if (kind === 'recovery') await rejected
+      if (kind !== 'normal-callback') await rejected
       callerAlive = false
       callerExit(true)
       for (let n = 0; n < 16; n++) await Promise.resolve()
@@ -405,7 +448,30 @@ it.each(['recovery', 'normal-callback'] as const)(
       await execution.drained
       await rejected
       await continuity.anchor?.('s', signal) // Join the real serial tail even on the pre-fix RED path.
-      await rm(root, { recursive: true, force: true })
+      try {
+        if (originSeal) {
+          const saved = executeRecovery('s', 'anchor', { version: 2 }, signal)
+          try {
+            expect(await saved.result).toMatchObject({ version: 2, seq, originSeal })
+          } finally {
+            await saved.drained
+          }
+          seq++
+          await continuity.witness(
+            's',
+            { seq, integrityDigest: input.integrityDigest, policyRevision: input.policyRevision },
+            signal,
+          )
+          const advanced = executeRecovery('s', 'anchor', { version: 2 }, signal)
+          try {
+            expect(await advanced.result).toMatchObject({ version: 2, seq, originSeal })
+          } finally {
+            await advanced.drained
+          }
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
     }
     expect(controls.health().outstanding).toBe(0)
     expect(budget.health().records).toBe(0)

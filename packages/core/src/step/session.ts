@@ -134,7 +134,7 @@ import { drivenOutcome, isAdmissionEnding, publicOutcome, shouldStopLoop } from 
 import { createLoopContext, disposeLoopContext } from '../loop/ports.js'
 import { settleSideCalls, sideCallInFlight } from '../loop/side-call-receipts.js'
 import { drainMaintenance } from '../maintenance/recovery.js'
-import { closeObserverOrigin, withObserverToolInvocation } from '../observer/origin.js'
+import { closeObserverOrigin, originAppend, withObserverToolInvocation } from '../observer/origin.js'
 import type {
   AuxiliaryVisionAssemblyInput,
   AuxiliaryVisionProductionAdmission,
@@ -2296,7 +2296,7 @@ export class SessionImpl {
   }
 
   append(tx: EventInput[], options?: AppendOptions) {
-    return this.d.log.append(tx, options)
+    return originAppend(this, tx, options)
   }
   discardNewSession(): Promise<void> {
     return this.d.log.discardNewSession()

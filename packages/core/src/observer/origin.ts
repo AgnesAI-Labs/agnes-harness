@@ -1,24 +1,44 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
-import type { Event } from '@agnes/core-common/types'
+import { CoreError, type Event, type EventInput, type PreparedEvent } from '@agnes/core-common/types'
 import type { ExecuteAttempt } from '@agnes/core-effects/effects/execute-permits'
-import type { AppendedExtra, SessionLogImpl } from '@agnes/core-ledger/log/session-log'
+import { makeRelationCheck } from '@agnes/core-ledger/log/relations'
+import type { AppendedExtra, AppendOptions, SessionLogImpl } from '@agnes/core-ledger/log/session-log'
+import { openTracked } from '@agnes/core-ledger/reduce/tracker'
 import type { ToolContext } from '@agnes/extension-api'
-import type { DecisionSnapshot, EffectIntent, ObserverChildOrigin, TurnStart } from '@agnes/protocol'
+import {
+  type DecisionSnapshot,
+  type EffectIntent,
+  jcs,
+  type ObserverChildOrigin,
+  sha256Hex,
+  type TurnStart,
+} from '@agnes/protocol'
 import { withChildAdmission } from '../child/idle-retirement.js'
 import { childLifecycle } from '../child/lifecycle.js'
 import { sessionIdentity } from '../loop/scope.js'
 import type { SessionImpl } from '../step/session.js'
+import { createOriginRecovery } from './origin-recovery.js'
+import { createOriginSeals, type OriginSeal, type OriginSealContext } from './origin-seal.js'
 
 /** Host-private producer capability. Neither fields nor copied JSON can recreate its identity. */
 export type ObserverOriginBridge = Readonly<Record<never, never>>
 export type ObserverOriginSlot = { current?: ObserverOriginBridge | undefined }
-type Producer = {
+export type Producer = {
   record(session: SessionImpl, origin: Readonly<ObserverChildOrigin>, current: () => boolean): Promise<void>
   owns(session: SessionImpl): boolean
   owners: Map<string, Owner>
+  recovery: boolean
+  seals: ReturnType<typeof createOriginSeals>
 }
-type Owner = { slots: Set<Slot>; current?: OriginGeneration | undefined; key: string; producer: Producer }
+export type Owner = {
+  identity: object
+  slots: Set<Slot>
+  current?: OriginGeneration | undefined
+  key: string
+  producer: Producer
+  certified?: OriginSeal
+}
 type First = { seq: number; at: string }
 type Gate = { id: string; toolUseId: string; turn: number; step: number }
 type Lineage = {
@@ -34,7 +54,7 @@ type Binding = { childSessionId: string; creationId: string; kind: 'fork' | 'spa
 type UnboundOrigin<T = ObserverChildOrigin> = T extends ObserverChildOrigin
   ? Omit<T, 'childSessionId' | 'creationId'>
   : never
-type Receipt = {
+export type Receipt = {
   kind: 'receipt'
   generation: OriginGeneration
   origin: UnboundOrigin
@@ -44,24 +64,169 @@ type Receipt = {
   refs: number
   settled: boolean
   bound?: Binding
+  proof?: { seq: number; integrityDigest: string; payloadDigest: string }
+  validated?: object
 }
-type Slot = Lineage | Receipt
+export type Slot = Lineage | Receipt
 const bridges = new WeakMap<ObserverOriginBridge, Producer>()
-const generations = new WeakMap<object, OriginGeneration>()
+export type BindingCell = {
+  producer: Producer
+  log: SessionLogImpl
+  lane: string
+  generation: OriginGeneration | undefined
+  install(generation: OriginGeneration): void
+}
+const generations = new WeakMap<object, BindingCell>()
+const generationOf = (session: SessionImpl) => generations.get(sessionIdentity(session))?.generation
+
 type Invocation = { session: SessionImpl; receipt: Receipt; eligible(): boolean }
 const invoking = new AsyncLocalStorage<Invocation | undefined>()
+type OriginWrite = {
+  session: SessionImpl
+  origin: Readonly<ObserverChildOrigin>
+  receipt: Receipt
+  active: boolean
+  used: boolean
+  prepared?: object
+}
+const appending = new AsyncLocalStorage<OriginWrite>()
+type OriginProofQuery = {
+  originSeq: number
+  originDigest: string
+  childSessionId: string
+  creationId: string
+}
+type RecoveryContext = { streamId: string; continuityId: string; bindingDigest: string; originSeal: unknown }
+type CertifiedPrefix = { throughSeq: number; integrityDigest?: string; policyRevision: number }
+export type ObserverOriginRecovery = {
+  baseline(session: SessionImpl, context: RecoveryContext): CertifiedPrefix
+  restore(session: SessionImpl, context: RecoveryContext): void
+
+  owner(session: SessionImpl): object | undefined
+  begin(
+    session: SessionImpl,
+    throughSeq: number,
+    coveredThrough: number,
+    current: () => boolean,
+  ): {
+    verify(query: OriginProofQuery): boolean
+    prepareSeal(context: OriginSealContext): OriginSeal
+    complete(): void
+  }
+}
+function actualGeneration(session: SessionImpl) {
+  const generation = generationOf(session)
+  return generation?.alive() && generation.owner.producer.owns(session) ? generation : undefined
+}
+/** Caller EventInput/options and a captured outer tool scope cannot issue this inner append. */
+function assertObserverOriginAppend(session: SessionImpl, tx: EventInput[]) {
+  if (!tx.some((event) => event.type === 'x/observer/child-origin')) return
+  const scope = appending.getStore()
+  if (
+    !scope?.active ||
+    scope.used ||
+    tx.length !== 1 ||
+    scope.session !== sessionIdentity(session) ||
+    tx[0]?.data !== scope.origin ||
+    !scope.receipt.generation.alive()
+  )
+    throw new CoreError('E_ENVELOPE', 'observerOriginIssuerRequired')
+  scope.used = true
+}
+/** The original tracked constructor owns both this guard and the unchanged relation checker. */
+export async function openObserverTracked(options: Parameters<typeof openTracked>[0]) {
+  let check: typeof options.relationCheck
+  const tracked = await openTracked({
+    ...options,
+    relationCheck: (events, log, op) => {
+      assertOriginLogAppend(log, events)
+      if (!check) throw new CoreError('E_ENVELOPE', 'observer tracked writer not initialized')
+      check(events, log, op)
+    },
+  })
+  check = options.relationCheck ?? makeRelationCheck(tracked.tracker, tracked.surfaces)
+  return tracked
+}
+function assertOriginLogAppend(log: SessionLogImpl, events: PreparedEvent[]) {
+  if (!events.some((event) => event.type === 'x/observer/child-origin')) return
+  const scope = appending.getStore(),
+    event = events[0]
+  if (
+    !scope?.active ||
+    !scope.used ||
+    events.length !== 1 ||
+    !event ||
+    scope.receipt.generation.log !== log ||
+    event.data !== scope.origin ||
+    (scope.prepared && scope.prepared !== event)
+  )
+    throw new CoreError('E_ENVELOPE', 'observerOriginIssuerRequired')
+  scope.prepared = event
+}
+export async function originAppend(session: SessionImpl, tx: EventInput[], options?: AppendOptions) {
+  assertObserverOriginAppend(session, tx)
+  return session.d.log.append(tx, options)
+}
+/** Read-only proof lookup: only a real normal commit from the exact private producer can match. */
+function findOriginReceipt(generation: OriginGeneration, query: OriginProofQuery): Receipt | undefined {
+  for (const slot of generation.owner.slots) {
+    if (
+      slot.kind !== 'receipt' ||
+      !slot.proof ||
+      !slot.bound ||
+      slot.proof.seq !== query.originSeq ||
+      slot.proof.integrityDigest !== query.originDigest ||
+      slot.bound.childSessionId !== query.childSessionId ||
+      slot.bound.creationId !== query.creationId
+    )
+      continue
+    if (
+      slot.proof.payloadDigest ===
+      sha256Hex(
+        jcs({ ...slot.origin, childSessionId: slot.bound.childSessionId, creationId: slot.bound.creationId }),
+      )
+    )
+      return slot
+  }
+}
+export function verifyObserverChildOrigin(
+  bridge: ObserverOriginBridge | undefined,
+  session: SessionImpl,
+  query: OriginProofQuery,
+) {
+  const producer = bridge && bridges.get(bridge),
+    generation = actualGeneration(session)
+  return !!producer && generation?.owner.producer === producer && !!findOriginReceipt(generation, query)
+}
 
 /** Only trusted executable composition receives this bridge; extensions receive no issuer. */
 export function createObserverOriginBridge(
   record: Producer['record'],
   owns: Producer['owns'],
+  recover?: (port: ObserverOriginRecovery) => void,
 ): ObserverOriginBridge {
   const bridge = Object.freeze({})
-  bridges.set(bridge, { record, owns, owners: new Map() })
+  const producer = {
+    record,
+    owns,
+    owners: new Map<string, Owner>(),
+    recovery: !!recover,
+    seals: createOriginSeals(),
+  }
+  bridges.set(bridge, producer)
+  recover?.(
+    createOriginRecovery(producer, {
+      cell: (session) => generations.get(sessionIdentity(session)),
+      actual: actualGeneration,
+      receipt: findOriginReceipt,
+      create: (owner, log, lane) => new OriginGeneration(owner, log, lane),
+      collect,
+    }),
+  )
   return bridge
 }
 function collect(owner: Owner, slot: Slot) {
-  if (slot.kind === 'receipt' && slot.refs) return
+  if (slot.kind === 'receipt' && (slot.refs || slot.proof)) return
   owner.slots.delete(slot)
   if (!owner.current && !owner.slots.size && owner.producer.owners.get(owner.key) === owner)
     owner.producer.owners.delete(owner.key)
@@ -85,6 +250,26 @@ export class OriginGeneration {
     return slot
   }
   committed(events: Event[], extra: AppendedExtra): void {
+    const write = appending.getStore()
+    if (
+      this.owner.producer.recovery &&
+      write?.active &&
+      write.used &&
+      write.receipt.generation === this &&
+      write.session.d.log === this.log
+    ) {
+      const event = events.find(
+        (event) =>
+          event.type === 'x/observer/child-origin' &&
+          event.data === write.origin &&
+          event.lane === this.lane &&
+          event.origin === 'system' &&
+          event.trust === 'trusted',
+      )
+      const integrityDigest = event && extra.integrity?.find((entry) => entry.seq === event.seq)?.digest
+      if (event && integrityDigest && /^[a-f0-9]{64}$/.test(integrityDigest))
+        write.receipt.proof = { seq: event.seq, integrityDigest, payloadDigest: sha256Hex(jcs(event.data)) }
+    }
     if (!this.live) return
     const op = extra.op?.lane === this.lane ? extra.op.data : undefined
     for (const event of events) {
@@ -343,27 +528,38 @@ export function openObserverOrigin(
   const producer = bridge && bridges.get(bridge)
   if (!producer) return
   const key = JSON.stringify([log.key, lane])
-  const prior = previous && generations.get(sessionIdentity(previous))
+  const prior = previous && generationOf(previous)
   let owner = producer.owners.get(key)
   if (!owner && prior?.owner.producer === producer && prior.log.key === log.key && prior.lane === lane)
     owner = prior.owner
   // A data key selects capacity. It cannot prove that an unknown previous producer drained.
   if (!owner && !log.created) return
-  owner ??= { key, producer, slots: new Set() }
+  owner ??= { key, producer, identity: Object.freeze({}), slots: new Set() }
   owner.current?.close()
   const generation = new OriginGeneration(owner, log, lane)
   owner.current = generation
   producer.owners.set(key, owner)
   return generation
 }
-export function bindObserverOrigin(session: SessionImpl, generation: OriginGeneration | undefined) {
-  if (generation) {
-    generation.bindLoop(session.d.loopSourcePackage)
-    generations.set(sessionIdentity(session), generation)
-  }
+export function bindObserverOrigin(
+  session: SessionImpl,
+  generation: OriginGeneration | undefined,
+  bridge?: ObserverOriginBridge,
+  install: (generation: OriginGeneration) => void = () => {},
+) {
+  const producer = (bridge && bridges.get(bridge)) ?? generation?.owner.producer
+  if (!producer) return
+  generation?.bindLoop(session.d.loopSourcePackage)
+  generations.set(sessionIdentity(session), {
+    producer,
+    log: session.d.log,
+    lane: session.lane,
+    generation,
+    install,
+  })
 }
 export function closeObserverOrigin(session: SessionImpl) {
-  generations.get(sessionIdentity(session))?.close()
+  generationOf(session)?.close()
 }
 
 /** The actual loop start has its own one-shot committed receipt, independent of tools. */
@@ -375,7 +571,7 @@ export async function observerLoopInvocation<T>(
   work: () => Promise<T>,
 ): Promise<T> {
   const actual = sessionIdentity(session) as SessionImpl,
-    generation = generations.get(actual)
+    generation = generationOf(actual)
   const receipt = generation?.claimLoop(invocationId, seq, session.d.loopSourcePackage)
   if (!generation || !receipt) return invoking.run(undefined, work)
   const lifecycle = childLifecycle(session),
@@ -411,7 +607,7 @@ export async function observerToolDispatch<T>(
   toolUseId: string,
   work: () => Promise<T>,
 ): Promise<T> {
-  const release = generations.get(sessionIdentity(session))?.retainDispatch(effectId, startSeq, toolUseId)
+  const release = generationOf(session)?.retainDispatch(effectId, startSeq, toolUseId)
   try {
     return await work()
   } finally {
@@ -452,7 +648,7 @@ function observerToolInvocation(
   signal: AbortSignal,
 ) {
   const actual = sessionIdentity(session) as SessionImpl
-  const generation = generations.get(actual)
+  const generation = generationOf(actual)
   const receipt = generation?.claim(effectId, startSeq, toolUseId, attempt)
   const lifecycle = childLifecycle(session),
     scope = session.loopScope
@@ -529,9 +725,22 @@ export async function recordObserverChildOrigin(
     creationId: binding.creationId,
   }
   Object.freeze(origin.source)
-  await producer.record(
-    invocation.session,
-    Object.freeze(origin),
-    () => invocation.eligible() && producer.owns(invocation.session),
-  )
+  const write: OriginWrite = {
+    session: invocation.session,
+    origin: Object.freeze(origin),
+    receipt,
+    active: true,
+    used: false,
+  }
+  try {
+    await appending.run(write, () =>
+      producer.record(
+        invocation.session,
+        write.origin,
+        () => invocation.eligible() && producer.owns(invocation.session),
+      ),
+    )
+  } finally {
+    write.active = false
+  }
 }

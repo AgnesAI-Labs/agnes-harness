@@ -199,7 +199,14 @@ export class SharedSessionChannel {
         cancel: cleanup,
         resolve: (value) => {
           cleanup()
-          if (operation === 'anchor' ? !isObserverRecoveryAnchor(value) : value !== undefined)
+          if (
+            operation === 'anchor'
+              ? !isObserverRecoveryAnchor(value) ||
+                (copy && typeof copy === 'object' && 'version' in copy && copy.version === 2
+                  ? value.version !== 2
+                  : value.version !== 1)
+              : value !== undefined
+          )
             reject(Error('observerRecoveryUnavailable'))
           else resolve(value)
         },

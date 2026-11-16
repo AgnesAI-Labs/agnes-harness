@@ -323,7 +323,7 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
     await runtime.reconcile()
     await runtime.delivery.drain('s', signal)
     const rootRead = host?.observerBackend
-    if (!rootRead) throw Error('missing actual root reader')
+    if (!host || !rootRead) throw Error('missing actual root reader')
     expect(receiptCommitted).toBe(true)
     expect(childKey).toBeDefined()
     expect(await rootRead('s', 'otlp.root', {}, signal)).toEqual({ supported: false })
@@ -339,6 +339,18 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
     expect(await session.scan({ type: 'x/observer/receipt', limit: 64 })).toHaveLength(3)
     await runtime.delivery.drain('s', signal)
     expect(received).toHaveLength(3)
+    const beforeReopen = session.lastSeq
+    await session.close()
+    const reopened = await host.createSession({ key: 's', cwd: root })
+    expect(reopened.lastSeq).toBe(beforeReopen)
+    expect(await rootRead('s', 'otlp.root', {}, signal)).toEqual({ supported: false })
+    await runtime.reconcile() // Same actual Core seal, private V2 lane, and original Daemon CAS.
+    expect(reopened.lastSeq).toBe(beforeReopen)
+    expect(await rootRead('s', 'otlp.root', {}, signal)).toMatchObject({
+      supported: true,
+      throughSeq: beforeReopen,
+    })
+    expect(received).toHaveLength(3) // Local metadata recovery does not resend the accepted records.
   } finally {
     await runtime?.dispose()
     console.info('isolated observer runtime disposed')

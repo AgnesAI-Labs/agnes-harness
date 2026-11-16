@@ -238,7 +238,9 @@ export { LoopEventRegistry } from './loop/events.js'
 export {
   createObserverOriginBridge,
   type ObserverOriginBridge,
+  type ObserverOriginRecovery,
   type ObserverOriginSlot,
+  verifyObserverChildOrigin,
 } from './observer/origin.js'
 export {
   AUXILIARY_VISION_MAX_EDGE,

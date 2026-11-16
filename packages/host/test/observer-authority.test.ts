@@ -1562,11 +1562,26 @@ it('commits a real default child origin while an original Observer witness tail 
   ).rejects.toThrow('observerContinuityUnavailable')
 })
 
-it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
+it.each([
+  'unchanged',
+  'new-origin',
+  'unknown-control',
+  'forged-clone',
+  'forged-absent',
+  'forged-direct',
+  'forged-covered',
+  'forged-sealed',
+  'reopen-repaired',
+  'reopen-dirty',
+  'reopen-invalid',
+  'reopen-foreign',
+] as const)(
   'uses the actual Host loop producer for a null-step origin with every external channel disabled (%s)',
   async (change) => {
     const { loopCheckpointCodec, loopKind } = await import('@agnes/extension-api')
     const { normalizePluginExport } = await import('@agnes/plugin-runtime/host')
+    const { fakeModel, ScriptedProvider } = await import('@agnes/ai/testkit')
+    const { textTurn } = await import('@agnes/core/testkit')
     const root = await mkdtemp(join(tmpdir(), 'observer-origin-loop-host-'))
     cleanups.push(() => rm(root, { recursive: true, force: true }))
     const codec = loopCheckpointCodec(1, (value) => {
@@ -1578,7 +1593,8 @@ it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
     let witnessDrain: Promise<void> | undefined
     let witnessEntered: (() => void) | undefined
     let childKey: string | undefined,
-      childOrdinal = 0
+      childOrdinal = 0,
+      initialEnrollment = true
     const driver = (ctx: import('@agnes/extension-api').LoopContext) => ({
       checkpoint: () => codec.encode('ready'),
       cancel() {},
@@ -1589,7 +1605,7 @@ it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
           if (!ctx.children) throw Error('missing actual child provider')
           childKey = (
             await ctx.children.start('local child', {
-              invocationId: ++childOrdinal === 1 ? 'host-loop-one' : 'host-loop-two',
+              invocationId: ++childOrdinal === 1 ? 'host-loop-one' : `host-loop-${childOrdinal}`,
               fork: true,
             })
           ).id
@@ -1610,35 +1626,46 @@ it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
       create: driver,
       resume: driver,
     }
+    const packages: NonNullable<Parameters<typeof createTestHost>[0]>['packages'] = {
+      '@agnes/code': {
+        plugins: [
+          {
+            declaration: {
+              id: 'loop:fixture.host-origin-loop',
+              export: 'originLoop',
+              apiRange: '^5.0.0',
+              default: true,
+              inject: ['providers'],
+              provide: [],
+              runtime: 'in-process',
+              config: {},
+            },
+            entry: normalizePluginExport({
+              inject: ['providers'],
+              apply(ctx: import('@agnes/extension-api').ProviderPluginContext) {
+                ctx.providers.register(loopKind, loop)
+              },
+            }),
+          },
+        ],
+      },
+    }
     const { host } = await createTestHost({
       dataDir: root,
       disableSessionTitle: true,
       treeBudgetCredits: 20,
       env: { AGH_TELEMETRY_DISABLED: '1' },
-      packages: {
-        '@agnes/code': {
-          plugins: [
-            {
-              declaration: {
-                id: 'loop:fixture.host-origin-loop',
-                export: 'originLoop',
-                apiRange: '^5.0.0',
-                default: true,
-                inject: ['providers'],
-                provide: [],
-                runtime: 'in-process',
-                config: {},
-              },
-              entry: normalizePluginExport({
-                inject: ['providers'],
-                apply(ctx: import('@agnes/extension-api').ProviderPluginContext) {
-                  ctx.providers.register(loopKind, loop)
-                },
-              }),
-            },
-          ],
-        },
-      },
+      ...(change === 'forged-direct'
+        ? {
+            provider: new ScriptedProvider({
+              models: [fakeModel({ route: 'gw', id: 'm1' })],
+              scripts: [textTurn('direct child complete')].map((events) =>
+                events.filter((event) => event.type !== 'sent'),
+              ),
+            }),
+          }
+        : {}),
+      packages,
       observer: {
         privateRoot: join(root, 'outside-fixture-witness'),
         rules: () => rules,
@@ -1649,7 +1676,7 @@ it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
         continuity: {
           inspect: async () => ({ state: anchor ? 'continuous' : 'continuationRequired' }),
           enroll: async () => {
-            throw Error('origin repair must not enroll across dirty')
+            if (!initialEnrollment) throw Error('origin repair must not enroll across dirty')
           },
           witness: async () => {
             throw Error('origin repair must use original owned execution')
@@ -1664,7 +1691,19 @@ it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
             return {
               result,
               drained: result.then(async () => {
-                if (operation === 'witness') await witnessDrain
+                if (operation === 'witness') {
+                  await witnessDrain
+                  if (anchor && witnessed)
+                    anchor = {
+                      ...anchor,
+                      seq: witnessed.seq,
+                      integrityDigest: witnessed.integrityDigest,
+                      policyRevision: witnessed.policyRevision,
+                      ...(anchor.version === 2 && witnessed.version === 2
+                        ? { originSeal: witnessed.originSeal }
+                        : {}),
+                    }
+                }
               }),
             }
           },
@@ -1677,7 +1716,7 @@ it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
       backend = host.observerBackend
     if (!observer || !backend) throw Error('missing actual Observer ports')
     cleanups.push(() => host.close())
-    const parent = await host.createSession({ key: 'host-loop-parent', cwd: root, loop })
+    let parent = await host.createSession({ key: 'host-loop-parent', cwd: root, loop })
     const initial = (await backend(parent.key, 'head', {}, signal)) as {
       streamId: string
       seq: number
@@ -1686,7 +1725,9 @@ it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
     const initialDigest = (await backend(parent.key, 'integrityAt', { seq: initial.seq }, signal)) as string
     const { jcs, sha256Hex } = await import('@agnes/protocol')
     anchor = {
-      version: 1,
+      version: 2,
+      bindingDigest: 'b'.repeat(64),
+      originSeal: null,
       continuityId: '00000000-0000-4000-8000-000000000001',
       streamId: initial.streamId,
       seq: initial.seq,
@@ -1695,6 +1736,8 @@ it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
       preparedDigest: sha256Hex(jcs([])),
       anchorDigest: 'a'.repeat(64),
     }
+    await observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal })
+    initialEnrollment = false
     await parent.enqueue('next-turn', { actor: parent.d.actor, content: [{ type: 'text', text: 'go' }] })
     expect(await parent.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'completed' })
     expect(childKey).toBeDefined()
@@ -1707,8 +1750,148 @@ it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
       source: { kind: 'loop', invocationId: 'host-loop-one' },
     })
     expect(await parent.scan({ type: 'step/start', toSeq: parent.lastSeq })).toEqual([])
+    const issuedOrigin = origins[0]
+    if (!issuedOrigin) throw Error('missing actual normal issued origin')
+    const issuedData = issuedOrigin.data as import('@agnes/protocol').ObserverChildOrigin
+    const originQuery = {
+      version: 2 as const,
+      childSessionId: issuedData.childSessionId,
+      creationId: issuedData.creationId,
+      originSeq: issuedOrigin.seq,
+      originDigest: (await backend(parent.key, 'integrityAt', { seq: issuedOrigin.seq }, signal)) as string,
+    }
+    expect(await backend(parent.key, 'origin.child', originQuery, signal)).toMatchObject({
+      ...originQuery,
+      parentSessionId: parent.key,
+    })
+    await expect(
+      backend(parent.key, 'origin.child', { ...originQuery, extra: true }, signal),
+    ).rejects.toThrow('observerSourceUnsupported')
+    for (const query of [
+      { ...originQuery, originSeq: originQuery.originSeq + 1 },
+      { ...originQuery, originDigest: '0'.repeat(64) },
+      { ...originQuery, creationId: 'foreign' },
+    ])
+      await expect(backend(parent.key, 'origin.child', query, signal)).rejects.toThrow(
+        'observerOriginIssuerRequired',
+      )
+
     expect(parent.d.log.faulted).toBe(false)
     expect(await backend(parent.key, 'otlp.root', {}, signal)).toEqual({ supported: false })
+    if (change === 'forged-sealed') {
+      await observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal })
+      expect(anchor).toMatchObject({ version: 2, originSeal: { coveredSeq: parent.lastSeq } })
+      await parent.enqueue('next-turn', {
+        actor: parent.d.actor,
+        content: [{ type: 'text', text: 'a new pending origin beyond the original seal' }],
+      })
+      expect(await parent.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'completed' })
+    }
+    if (change.startsWith('forged-')) {
+      const original = origins[0]
+      if (!original) throw Error('missing actual origin')
+      const forged = structuredClone(original.data) as import('@agnes/protocol').ObserverChildOrigin
+      if (change === 'forged-absent') {
+        forged.childSessionId = `${parent.key}/absent`
+        forged.creationId = 'caller-json'
+      }
+      if (change === 'forged-direct') {
+        const direct = await parent.d.children.createWithKind?.('fork', {
+          parent: parent.key,
+          cwd: root,
+          input: 'direct',
+          start: false,
+        })
+        if (!direct) throw Error('missing actual default fork factory')
+        await direct.run('direct')
+        const { hasChildControl } = await import('@agnes/core')
+        if (!hasChildControl(parent.d.log.storage)) throw Error('missing child-control owner')
+        const row = await parent.d.log.storage.lookupByKey(direct.key)
+        if (!row) throw Error('missing actual direct child row')
+        forged.childSessionId = direct.key
+        forged.creationId = row.creationId
+      }
+      const input = parent.ev('x/observer/child-origin', forged, { ignorable: true })
+      const before = parent.lastSeq
+      await expect(parent.append([input])).rejects.toThrow('observerOriginIssuerRequired')
+      await expect(parent.d.log.append([input])).rejects.toThrow('observerOriginIssuerRequired')
+      expect(parent.lastSeq).toBe(before)
+      // Model preexisting raw storage with an exclusive ledger writer after the original really closes.
+      // The normal chain is valid; this constructor has no original Core issuer or concurrent writer.
+      const storage = parent.d.log.storage
+      await parent.close()
+      const { SessionLogImpl, defaultIds } = await import('@agnes/core')
+      const legacy = await SessionLogImpl.open({
+        storage,
+        key: parent.key,
+        writerRunId: 'legacy-fixture-writer',
+        ttlMs: 30000,
+        ids: defaultIds(),
+        clock: Date.now,
+        timers: { setTimeout: () => 0, clearTimeout: () => {} },
+      })
+      let raw: Awaited<ReturnType<typeof legacy.append>>
+      try {
+        raw = await legacy.append([input])
+      } finally {
+        await legacy.close()
+      }
+      parent = await host.createSession({ key: parent.key, cwd: root, loop })
+      if (change === 'forged-covered' || change === 'forged-sealed') {
+        // An ordinary outside witness is a continuity cut, never a Core issuer baseline.
+        // Model that preexisting cut with the trusted outside fixture, then add a REAL new origin.
+        anchor = {
+          ...anchor,
+          seq: parent.lastSeq,
+          integrityDigest: (await backend(
+            parent.key,
+            'integrityAt',
+            { seq: parent.lastSeq },
+            signal,
+          )) as string,
+        }
+        await parent.enqueue('next-turn', {
+          actor: parent.d.actor,
+          content: [{ type: 'text', text: 'a genuine origin after the ordinary witness' }],
+        })
+        expect(await parent.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'completed' })
+        expect(await parent.scan({ type: 'x/observer/child-origin', toSeq: parent.lastSeq })).toHaveLength(
+          change === 'forged-sealed' ? 4 : 3,
+        )
+      }
+      const forgedQuery = {
+        version: 2,
+        childSessionId: forged.childSessionId,
+        creationId: forged.creationId,
+        originSeq: raw.firstSeq,
+        originDigest: await backend(parent.key, 'integrityAt', { seq: raw.firstSeq }, signal),
+      }
+      // V1 remains phase metadata, including a real direct child's record; it supplies no issuer proof.
+      expect(
+        await backend(
+          parent.key,
+          'origin.child',
+          { version: 1, childSessionId: forged.childSessionId, creationId: forged.creationId },
+          signal,
+        ),
+      ).toMatchObject({ version: 1, record: change === 'forged-absent' ? null : expect.any(Object) })
+      await expect(backend(parent.key, 'origin.child', forgedQuery, signal)).rejects.toThrow(
+        'observerOriginIssuerRequired',
+      )
+      await expect(
+        observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal }),
+      ).rejects.toThrow('observerOriginIssuerRequired')
+      expect(await backend(parent.key, 'otlp.root', {}, signal)).toEqual({ supported: false })
+      await parent.append([parent.ev('x/test/ordinary-progress', {}, { ignorable: true })])
+      expect(parent.d.log.faulted).toBe(false)
+      return
+    }
+    if (change === 'reopen-dirty') {
+      const before = parent.lastSeq
+      await parent.close()
+      parent = await host.createSession({ key: parent.key, cwd: root, loop })
+      expect(parent.lastSeq).toBe(before)
+    }
     const dirtyHead = parent.lastSeq
     await expect(
       observer(
@@ -1748,7 +1931,7 @@ it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
       if (change === 'unknown-control')
         await parent.append([parent.ev('x/observer/foreign-control', {}, { ignorable: true })])
       release()
-      if (change === 'unchanged') await repair
+      if (change !== 'new-origin' && change !== 'unknown-control') await repair
       else {
         expect(await outcome).toBeInstanceOf(Error)
         expect(await backend(parent.key, 'otlp.root', {}, signal)).toEqual({ supported: false })
@@ -1768,6 +1951,139 @@ it.each(['unchanged', 'new-origin', 'unknown-control'] as const)(
         supported: true,
         throughSeq: parent.lastSeq,
       })
+      await expect(backend(parent.key, 'origin.child', originQuery, signal)).rejects.toThrow(
+        'observerOriginIssuerRequired',
+      ) // Covered attestation is not a replayable capability.
+      if (change.startsWith('reopen-')) {
+        expect(anchor).toMatchObject({
+          version: 2,
+          originSeal: { coveredSeq: parent.lastSeq, sessionId: parent.key },
+        })
+        const { createObserverCoordinator } = await import('@agnes/observability/observer')
+        const { createObserverSourceCurrent } = await import(
+          '../src/runtime/services/observer-source-current.js'
+        )
+        const currentLifetime = new AbortController()
+        const oldCurrent = createObserverSourceCurrent(host.kernel, currentLifetime.signal).begin(
+          parent.key,
+          parent,
+        )
+        expect(oldCurrent.current()).toBe(true)
+        const read: ObserverReadPort = {
+          list: (cursor, limit, abort) =>
+            backend('', 'list', { cursor, limit }, abort) as ReturnType<ObserverReadPort['list']>,
+          scan: (id, query, abort) =>
+            backend(id, 'scan', query, abort) as ReturnType<ObserverReadPort['scan']>,
+          integrityAt: (id, seq, abort) => backend(id, 'integrityAt', { seq }, abort) as Promise<string>,
+          privacy: (id, abort) =>
+            backend(id, 'privacy', {}, abort) as ReturnType<ObserverReadPort['privacy']>,
+        }
+        let discoveryError: unknown
+        const coordinator = createObserverCoordinator({
+          read,
+          discover: async (id) => {
+            if (id === parent.key)
+              try {
+                await observer(id, 'reconcileLocal', {}, { credential: 'local', signal })
+              } catch (error) {
+                discoveryError = error
+                throw error
+              }
+          },
+          onCommitted: async () => {},
+        })
+        try {
+          await coordinator.tick()
+          const before = parent.lastSeq
+          await parent.close()
+          parent = await host.createSession({ key: parent.key, cwd: root, loop })
+          expect(oldCurrent.current()).toBe(false)
+          expect(parent.lastSeq).toBe(before)
+          expect(await backend(parent.key, 'otlp.root', {}, signal)).toEqual({ supported: false })
+          if (change === 'reopen-invalid') {
+            if (anchor.version !== 2 || !anchor.originSeal) throw Error('missing real Core prefix seal')
+            const originalSeal = anchor.originSeal
+            for (const mutation of [
+              { mac: '0'.repeat(64) },
+              { producerIncarnation: '0'.repeat(64) },
+              { sessionId: 'foreign-session' },
+              { lane: 'foreign-lane' },
+              { streamId: 'foreign-stream' },
+              { continuityId: '00000000-0000-4000-8000-000000000002' },
+              { bindingDigest: '0'.repeat(64) },
+              { coveredSeq: originalSeal.coveredSeq - 1 },
+              { integrityDigest: '0'.repeat(64) },
+              { policyRevision: originalSeal.policyRevision + 1 },
+              { version: 2 },
+              { extra: true },
+              { sessionId: 'x'.repeat(4097) },
+            ]) {
+              anchor = { ...anchor, originSeal: { ...originalSeal, ...mutation } } as typeof anchor
+              await observer(parent.key, 'reconcileLocal', {}, { credential: 'local', signal }).catch(
+                () => undefined,
+              )
+              expect(await backend(parent.key, 'otlp.root', {}, signal)).toEqual({ supported: false })
+              expect(parent.lastSeq).toBe(before)
+            }
+            anchor = { ...anchor, originSeal: originalSeal }
+          }
+          if (change === 'reopen-foreign') {
+            await host.close()
+            const replacement = await createTestHost({
+              dataDir: root,
+              packages,
+              disableSessionTitle: true,
+              treeBudgetCredits: 20,
+              env: { AGH_TELEMETRY_DISABLED: '1' },
+              observer: {
+                privateRoot: join(root, 'outside-fixture-witness'),
+                rules: () => rules,
+                authorize: async () => ({
+                  actor,
+                  policy: { revision: 0, telemetryDisabled: true, destinations: [] },
+                }),
+                integrityAt: async () => 'a'.repeat(64),
+                fenceRequests() {},
+                continuity: {
+                  inspect: async () => ({ state: 'continuous' }),
+                  enroll: async () => {
+                    throw Error('must not enroll a foreign producer')
+                  },
+                  witness: async () => {
+                    throw Error('must not witness a foreign producer')
+                  },
+                  executeRecovery: () => ({ result: Promise.resolve(anchor), drained: Promise.resolve() }),
+                },
+              },
+            })
+            cleanups.push(() => replacement.host.close())
+            const foreign = await replacement.host.createSession({ key: parent.key, cwd: root })
+            const foreignCommand = replacement.host.observerCommand,
+              foreignRead = replacement.host.observerBackend
+            if (!foreignCommand || !foreignRead) throw Error('missing replacement Observer ports')
+            await expect(
+              foreignCommand(foreign.key, 'reconcileLocal', {}, { credential: 'local', signal }),
+            ).rejects.toThrow('observerOriginSealInvalid')
+            expect(await foreignRead(foreign.key, 'otlp.root', {}, signal)).toEqual({
+              supported: false,
+            })
+            await foreign.append([foreign.ev('x/test/ordinary-progress', {}, { ignorable: true })])
+            expect(foreign.d.log.faulted).toBe(false)
+            return
+          }
+          await coordinator.tick() // unchanged head; no child or ledger append wakes repair.
+          if (discoveryError) throw discoveryError
+          expect(parent.lastSeq).toBe(before)
+          expect(await backend(parent.key, 'otlp.root', {}, signal)).toMatchObject({
+            supported: true,
+            throughSeq: before,
+          })
+          expect(oldCurrent.current()).toBe(false)
+        } finally {
+          currentLifetime.abort()
+          await coordinator.dispose()
+        }
+      }
     } finally {
       release()
       await repair.catch(() => undefined)

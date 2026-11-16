@@ -21,7 +21,7 @@ import { KernelChildren } from '../src/child/factory.js'
 import { bindChildAgentSession } from '../src/child/loop-port.js'
 import { inProcessChildAgentProvider } from '../src/child/provider.js'
 import { Kernel } from '../src/kernel.js'
-import { createObserverOriginBridge } from '../src/observer/origin.js'
+import { createObserverOriginBridge, type ObserverOriginRecovery } from '../src/observer/origin.js'
 import { mintFrom } from '../src/request/mint.js'
 import { toProviderRequest } from '../src/request/to-provider.js'
 import { noopHooks } from '../src/step/session.js'
@@ -698,15 +698,31 @@ describe('committed child origins', () => {
       Object.assign(provider, { models: () => [model()] })
       const originalCreate = storage.createDelegatedChild.bind(storage)
       const observed: unknown[] = []
+      let issued: Readonly<import('@agnes/protocol').ObserverChildOrigin> | undefined
       storage.createDelegatedChild = async (input) => {
         observed.push(...(await storage.scan('parent', { type: 'x/observer/child-origin', toSeq: 1000 })))
         return originalCreate(input)
       }
       const observerOrigin = createObserverOriginBridge(
         async (parent, origin) => {
-          await parent.locked(() =>
-            parent.append([parent.ev('x/observer/child-origin', origin, { ignorable: true })]),
-          )
+          issued = origin
+          await parent.locked(async () => {
+            const original = parent.append([
+              parent.ev('x/observer/child-origin', origin, { ignorable: true }),
+            ])
+            try {
+              // Even this trusted producer cannot consume one issued child binding twice concurrently.
+              for (const data of [origin, structuredClone(origin)])
+                await expect(
+                  parent.d.log.append([parent.ev('x/observer/child-origin', data, { ignorable: true })]),
+                ).rejects.toThrow('observerOriginIssuerRequired')
+              await expect(
+                parent.append([parent.ev('x/observer/child-origin', origin, { ignorable: true })]),
+              ).rejects.toThrow('observerOriginIssuerRequired')
+            } finally {
+              await original
+            }
+          })
         },
         (session) => k.get(session.key) === session,
       )
@@ -806,6 +822,19 @@ describe('committed child origins', () => {
           },
         })
         expect((await storage.lookupByKey(child.key))?.creationPhase).toBe('deferred')
+        const beforeCopy = parent.lastSeq
+        for (const data of [issued, structuredClone(origin.data)]) {
+          if (!data) throw Error('missing actual issued origin')
+          await expect(
+            parent.append([parent.ev('x/observer/child-origin', data, { ignorable: true })]),
+          ).rejects.toThrow('observerOriginIssuerRequired')
+          await expect(
+            parent.d.log.append([parent.ev('x/observer/child-origin', data, { ignorable: true })]),
+          ).rejects.toThrow('observerOriginIssuerRequired')
+        }
+        expect(parent.lastSeq).toBe(beforeCopy)
+        expect(parent.d.log.faulted).toBe(false)
+
         await child.run('later')
         expect(
           await storage.scan('parent', { type: 'x/observer/child-origin', toSeq: parent.lastSeq }),
@@ -867,6 +896,7 @@ it.each(['author-first', 'dispatch-first'] as const)(
         dispose() {},
       }),
     })
+    let recovery: ObserverOriginRecovery | undefined
     const observerOrigin = createObserverOriginBridge(
       async (parent, origin) => {
         await parent.locked(() =>
@@ -874,6 +904,9 @@ it.each(['author-first', 'dispatch-first'] as const)(
         )
       },
       (session) => k.get(session.key) === session,
+      (port) => {
+        recovery = port
+      },
     )
     const preset = presetDefaults()
     const k = kernel({
@@ -917,6 +950,33 @@ it.each(['author-first', 'dispatch-first'] as const)(
       ...sessionOpts,
       workspaceInvocation: testWorkspaceInvocation(),
     })
+    const coverWritten = async () => {
+      if (!recovery) throw Error('missing trusted producer recovery closure')
+      const captured = parent
+      const coverage = recovery.begin(captured, captured.lastSeq, 0, () => k.get(captured.key) === captured)
+      for (const event of await storage.scan(parent.key, {
+        type: 'x/observer/child-origin',
+        toSeq: parent.lastSeq,
+      })) {
+        const data = event.data as import('@agnes/protocol').ObserverChildOrigin
+        const [row] = await storage.scanIntegrity(parent.key, {
+          fromSeq: event.seq,
+          toSeq: event.seq,
+          limit: 1,
+        })
+        if (!row?.integrity) throw Error('missing original normal commit integrity')
+        expect(
+          coverage.verify({
+            originSeq: event.seq,
+            originDigest: row.integrity.digest,
+            childSessionId: data.childSessionId,
+            creationId: data.creationId,
+          }),
+        ).toBe(true)
+      }
+      // Trusted synthetic producer completion, testing the Core quota rather than actual outside I/O.
+      coverage.complete()
+    }
     let running: Promise<unknown> | undefined
     try {
       await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'hold' }] })
@@ -926,6 +986,7 @@ it.each(['author-first', 'dispatch-first'] as const)(
         await storage.scan('cap-parent', { type: 'x/observer/child-origin', toSeq: parent.lastSeq }),
       ).toHaveLength(63)
       if (order === 'author-first') {
+        await coverWritten() // Witness first cannot credit either still-held original promise.
         releaseAuthor()
         await Promise.all(originals.filter((_value, index) => index % 2 === 0))
       } else {
@@ -954,6 +1015,21 @@ it.each(['author-first', 'dispatch-first'] as const)(
       releaseDispatch()
       await Promise.all(originals)
       await running
+      if (order === 'dispatch-first') {
+        const unwitnessed = fakeProvider([
+          toolTurn('hold_origin', { mode: 'unwitnessed' }),
+          textTurn('after'),
+        ])
+        provider.infer = unwitnessed.infer.bind(unwitnessed)
+        await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'await witness' }] })
+        expect((await parent.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+          'completed',
+        )
+        expect(
+          await storage.scan(parent.key, { type: 'x/observer/child-origin', toSeq: parent.lastSeq }),
+        ).toHaveLength(63)
+        await coverWritten() // True original drain alone does not erase the outstanding attestations.
+      }
       const later = fakeProvider([toolTurn('hold_origin', { mode: 'released' }), textTurn('after')])
       provider.infer = later.infer.bind(later)
       await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'released' }] })
@@ -1439,3 +1515,100 @@ it.each(['none', 'open', 'closed'] as const)(
     }
   },
 )
+
+it('retains the real normal origin commit after close fences an already-admitted append', async () => {
+  const storage = new MemoryStorage()
+  const commit = storage.commit.bind(storage)
+  let entered!: () => void, release!: () => void
+  const admitted = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  storage.commit = async (key, input) => {
+    if (input.events.some((event) => event.type === 'x/observer/child-origin')) {
+      entered()
+      await held
+    }
+    return commit(key, input)
+  }
+  const provider = fakeProvider([toolTurn('closing_origin', {}), textTurn('after')])
+  provider.models = () => [model()]
+  const bridge = createObserverOriginBridge(
+    async (parent, origin) => {
+      await parent.locked(() =>
+        parent.append([parent.ev('x/observer/child-origin', origin, { ignorable: true })]),
+      )
+    },
+    (session) => k.get(session.key) === session,
+    () => {},
+  )
+  const k = kernel({ storage, provider, observerOrigin: { current: bridge } })
+  k.tools.add(
+    {
+      name: 'closing_origin',
+      description: 'defer',
+      parameters: Type.Object({}),
+      meta: {
+        isReadOnly: false,
+        isDestructive: false,
+        isConcurrencySafe: true,
+        isOpenWorld: true,
+        replay: 'never',
+        requiresApproval: 'never',
+      },
+      execute: async (_args: unknown, context: ToolContext) => {
+        await context.subagent.spawn('later', { start: false })
+        return { content: [] }
+      },
+    } as never,
+    { source: 'fixture', trust: 'builtin' },
+  )
+  let parent = await k.session('closing-proof', {
+    ...sessionOpts,
+    workspaceInvocation: testWorkspaceInvocation(),
+  })
+  let running: Promise<unknown> | undefined, closing: Promise<void> | undefined
+  try {
+    await parent.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'close after storage admission' }],
+    })
+    running = parent.run({ until: 'turn-end', signal: new AbortController().signal }).catch(() => undefined)
+    await admitted
+    closing = parent.close()
+    release()
+    await closing
+    await running
+    parent = await k.session(parent.key, { ...sessionOpts, workspaceInvocation: testWorkspaceInvocation() })
+    const [origin] = await storage.scan(parent.key, {
+      type: 'x/observer/child-origin',
+      toSeq: parent.lastSeq,
+    })
+    if (!origin) throw Error('missing actual admitted commit')
+    const [row] = await storage.scanIntegrity(parent.key, {
+      fromSeq: origin.seq,
+      toSeq: origin.seq,
+      limit: 1,
+    })
+    if (!row?.integrity) throw Error('missing actual normal integrity')
+    const data = origin.data as import('@agnes/protocol').ObserverChildOrigin
+    const { verifyObserverChildOrigin } = await import('../src/observer/origin.js')
+    expect(
+      verifyObserverChildOrigin(bridge, parent, {
+        originSeq: origin.seq,
+        originDigest: row.integrity.digest,
+        childSessionId: data.childSessionId,
+        creationId: data.creationId,
+      }),
+    ).toBe(true)
+    await parent.append([parent.ev('x/test/ordinary-progress', {}, { ignorable: true })])
+    expect(parent.d.log.faulted).toBe(false)
+  } finally {
+    release()
+    await closing
+    await running
+    await k.close()
+  }
+})

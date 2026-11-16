@@ -207,7 +207,19 @@ export async function rebuildLocal(
 
 /** Only a live creation capability can enroll an initial witness; a replayed marker is insufficient. */
 export async function reconcileLocal(context: ObserverContext, id: string, signal: AbortSignal) {
-  if (context.pending.get(id)?.origin) return repairObserverOrigins(context, id, signal)
+  if (context.deps.localSourceSupported === true) {
+    const session = await context.deps.session(id, signal)
+    const state = context.dirty.get(session)
+    if (context.pending.get(id)?.origin || (state && !state.proof))
+      return repairObserverOrigins(context, id, signal)
+    if (
+      !state &&
+      context.recovery &&
+      !context.recovery.owner(session) &&
+      context.deps.continuity.executeRecovery
+    )
+      return repairObserverOrigins(context, id, signal, true)
+  }
   const created = context.localAdmissions.get(id)
   if (!created) return
   const revision = await context.transact(id, signal, async ({ session, facts, policy }) => {

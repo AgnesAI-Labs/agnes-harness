@@ -84,11 +84,13 @@ home 生命周期内只有一个物理预算，覆盖 usage control/projection/r
 
 ## 子会话来源与本机连续性修复
 
-Core 仅从正常提交的 intent 及实际消耗的工具 permit 或 loop receipt 捕获子会话来源。默认工厂先将一次性捕获绑定，再创建或延后子会话。同一 producer 所有的逻辑会话单元把当前首次起点、停放的 continuation、receipt 和未排空原始工作合计限制为 64 个槽位。取消和有界重开立即关闭资格，原 dispatch、作者调用及已开始的创建工作仍继续占票；未知冷所有者或外来所有者不能重置配额，也不能从 JSON 重建 token。版本 1 保留真实非空 step 起点；版本 2 仅表达真实 loop 没有 step 的情况，要求 null，不伪造 step 或 span。
+Core 仅从正常提交的 intent 及实际消耗的工具 permit 或 loop receipt 捕获子会话来源。默认工厂先将一次性捕获绑定，再创建或延后子会话。同一 producer 所有的逻辑会话单元把当前首次起点、停放的 continuation、receipt 和未排空原始工作合计限制为 64 个槽位。取消和有界重开立即关闭资格，原 dispatch、作者调用及已开始的创建工作仍继续占票；未知冷所有者或外来所有者不能重置配额，也不能从 JSON 重建 token。版本 1 保留真实非空 step 起点；版本 2 仅表达真实 loop 没有 step 的情况，要求 null，不伪造 step 或 span。 实际 tracked writer 还绑定精确一次性的私有 append 输入；调用者 JSON、复制字段，以及通过 session 或 log append 的并发重放都不能签发另一个 origin。已提交 origin 的真实正常行和 payload 摘要仍保留在同一 receipt 槽中，直到原见证经验证覆盖；作者工作结束本身不释放这项证明占票。
 
 同一 Host producer 通过一次普通父锁和账本 append 提交 origin，绕过 Observer 命令及 witness 尾部，在 ACK 前同步标记来源 dirty，再唤醒后台发现。前台不扫描来源、不等待投影、supervisor callback 或见证 I/O；普通账本锁和存储仍是真实依赖。dirty origin 同步使旧 current guard 失效，旧完成不能清除新代。新的正向来源证明必须等待真实修复。
 
 发现回调位于 unchanged-head 快捷跳过之前。后台先排空原父快照，再验证所选子会话自身来源和创建记录，排空原子快照，最后重验父来源。发现的 head 只能选择 cut；继承前缀或 deferred/cancelled/creating 阶段不能证明自身 birth，也不能单独证明来源不存在。仅 origin 的父见证不发布子关系、根身份或外发 grant。缺少实时父所有权或原始证明仍拒绝。OTLP 和全部外发通道关闭时也可执行本机修复。
+
+同一 producer 关闭后重开只转移未完成义务，不复制正向 guard。全部 Core 槽位真实排空后，既有 continuity 行中的私有版本化前缀 seal 允许后台重新接入同一 producer；替换 Host 无法认证它。seal 通过每个 producer 的私有 MAC 绑定原物理 continuity 与已验证正常前缀，不授予权限，也不证明旧 I/O 清理。即使更晚的普通 witness 携带较旧 seal，修复仍从 seal 认证的覆盖前缀开始，每个后续 origin 仍需原始 receipt。旧 guard 永久失效，重开会话须等全新来源验证及原 full-head CAS、fsync、清理排空后才恢复正向。版本 1 continuity 仍可读取，但缺少 seal 时不能恢复已丢失的 origin owner。不会保留关闭会话历史或永久配额槽。
 
 只有原私有 continuity producer 能以精确旧行 CAS 推进严格完整当前 head 见证。它验证全部中间 origin，以及混合 prepared/receipt 的原保留来源、规范 preparation 和字节、真实 transport receipt 或持久 accepted journal；不重放 Host 一次性 verifier，也不签发替代回执。同一 home 所有者最多接纳七个普通工作，保留第八槽供 fence；元数据仍共用原 512 条/1 MiB 预算。最多两个尚未完成的 usage proof 句柄，各在捕获前预留 64 条和 128 KiB；只有原 client 工作排空且原 witness 写入、fsync、cleanup 真正成功后才释放。私有同 client 的 never-issued-write 证明可在原工作排空后释放未使用捕获。失联、取消或 false exit 结果都不是 drain；caller Worker 真实退出也只证明该 Worker 工作结束，不能证明 daemon I/O 完成。这些本机元数据证明不授予发送或内容权限，父子 grant 和当前隐私仍各自独立。
 

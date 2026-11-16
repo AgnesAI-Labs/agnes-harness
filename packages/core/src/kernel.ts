@@ -23,7 +23,6 @@ import { forkChecks, forkPaths } from '@agnes/core-ledger/log/fork-seed'
 import type { Timers } from '@agnes/core-ledger/log/session-log'
 import type { StorageAdapter } from '@agnes/core-ledger/log/storage'
 import { ProjectionRegistry } from '@agnes/core-ledger/project/named'
-import { openTracked } from '@agnes/core-ledger/reduce/tracker'
 import type {
   ChildAgentParentScope,
   ChildAgentSessionService,
@@ -54,6 +53,7 @@ import {
   type ObserverOriginSlot,
   type OriginGeneration,
   openObserverOrigin,
+  openObserverTracked,
 } from './observer/origin.js'
 import type { RefinementDeps } from './refinement/scheduler.js'
 import type { RefinementTriggerSink } from './refinement/triggers.js'
@@ -566,9 +566,9 @@ export class Kernel {
     // through onAppended. A second one built here would never be fed, so session.surface() would
     // report nothing and the model would never see the conversation.
     let originGeneration: OriginGeneration | undefined
-    let tracked: Awaited<ReturnType<typeof openTracked>>
+    let tracked: Awaited<ReturnType<typeof openObserverTracked>>
     try {
-      tracked = await openTracked({
+      tracked = await openObserverTracked({
         onAppended: (events, extra) => originGeneration?.committed(events, extra),
         storage: this.o.storage,
         verification: {
@@ -773,7 +773,9 @@ export class Kernel {
         ...(this.o.quiet ? { quietGroup } : {}),
         agnesVersion: this.o.agnesVersion ?? '0.0.0',
       })
-      bindObserverOrigin(session, originGeneration)
+      bindObserverOrigin(session, originGeneration, this.o.observerOrigin?.current, (generation) => {
+        originGeneration = generation
+      })
       await this.bindSessionScope(session, so)
       if (children instanceof KernelChildren) bindChildFactory(session.key, children)
       const sessionHooks = this.createHookEngine(logger, preset)

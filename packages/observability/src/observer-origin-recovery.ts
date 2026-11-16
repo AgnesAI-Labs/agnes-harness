@@ -13,16 +13,22 @@ async function walk(
   signal: AbortSignal,
   prefixes: readonly { throughSeq: number; integrityDigest: string }[],
   fold: (event: Readonly<EventEnvelope>) => void | Promise<void>,
+  capture?: { throughSeq: number; digest?: string },
 ) {
   if (!source.snapshot) denied()
   const lease = await source.snapshot(id, head, signal)
   try {
-    for (const prefix of [...prefixes].sort((a, b) => a.throughSeq - b.throughSeq)) {
+    for (const prefix of [...prefixes, ...(capture ? [capture] : [])].sort(
+      (a, b) => a.throughSeq - b.throughSeq,
+    )) {
+      if (prefix.throughSeq > head) denied()
+      const digest = await lease.integrityAt(prefix.throughSeq, signal)
       if (
-        prefix.throughSeq > head ||
-        (await lease.integrityAt(prefix.throughSeq, signal)) !== prefix.integrityDigest
+        !/^[a-f0-9]{64}$/.test(digest) ||
+        ('integrityDigest' in prefix && digest !== prefix.integrityDigest)
       )
         denied()
+      if (prefix === capture) capture.digest = digest
     }
     for (let from = 1; from <= head; ) {
       const page = await lease.scan(
@@ -61,6 +67,7 @@ export async function readObserverOriginGap(
   after: number,
   signal: AbortSignal,
   mixed?: (event: Readonly<EventEnvelope>) => Promise<void>,
+  certified?: { throughSeq: number; integrityDigest?: string; policyRevision: number },
 ) {
   let origin: Origin | undefined,
     streamId: string | undefined,
@@ -70,9 +77,17 @@ export async function readObserverOriginGap(
     id,
     head,
     signal,
-    [{ throughSeq: anchor.seq, integrityDigest: anchor.integrityDigest }],
+    [
+      { throughSeq: anchor.seq, integrityDigest: anchor.integrityDigest },
+      ...(certified?.throughSeq && certified.integrityDigest
+        ? [{ throughSeq: certified.throughSeq, integrityDigest: certified.integrityDigest }]
+        : []),
+    ],
     async (event) => {
-      if (!event.type.startsWith('x/observer/')) return
+      if (!event.type.startsWith('x/observer/')) {
+        if (event.seq === certified?.throughSeq && policyRevision !== certified.policyRevision) denied()
+        return
+      }
       if (
         event.origin !== 'system' ||
         event.trust !== 'trusted' ||
@@ -83,6 +98,12 @@ export async function readObserverOriginGap(
       if (event.type === 'x/observer/identity') streamId = (event.data as { streamId: string }).streamId
       if (event.type === 'x/observer/grant' || event.type === 'x/observer/revoke')
         policyRevision = Math.max(policyRevision, (event.data as { policyRevision: number }).policyRevision)
+      if (event.seq === certified?.throughSeq && policyRevision !== certified.policyRevision) denied()
+      if (event.type === 'x/observer/child-origin') {
+        if (!origin && event.seq > after && event.seq > (certified?.throughSeq ?? anchor.seq))
+          origin = { seq: event.seq, data: structuredClone(event.data) as ObserverChildOrigin }
+        return
+      }
       if (event.seq <= anchor.seq) return
       // Mixed preparation and receipt require an original retained proof, never a replayed issuer.
       if (event.type !== 'x/observer/child-origin') {
@@ -92,8 +113,6 @@ export async function readObserverOriginGap(
         }
         denied()
       }
-      if (!origin && event.seq > after)
-        origin = { seq: event.seq, data: structuredClone(event.data) as ObserverChildOrigin }
     },
   )
   if (streamId !== anchor.streamId || policyRevision < anchor.policyRevision) denied()
@@ -110,6 +129,7 @@ export async function verifyObserverOriginSource(
   signal: AbortSignal,
 ) {
   const fact = origin.data
+  const committed: { throughSeq: number; digest?: string } = { throughSeq: origin.seq }
   if (
     fact.parentSourceCut !== fact.source.intentSeq ||
     fact.parentSourceCut >= origin.seq ||
@@ -177,8 +197,10 @@ export async function verifyObserverOriginSource(
             data.childId === undefined &&
             data.providerId === undefined
     },
+    committed,
   )
-  if (!start || !step || !intent || !call) denied()
+  if (!start || !step || !intent || !call || !committed.digest) denied()
+  return committed.digest
 }
 
 /** A candidate head selects a cut; only this original child source establishes its own birth. */

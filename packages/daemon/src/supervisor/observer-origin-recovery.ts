@@ -34,18 +34,31 @@ export function createObserverOriginRecovery(options: {
     current()
     const source = options.client.readOwned(owner)
     // Private row fields come from the original read, never from the four request scalars.
-    const phase = async (childSessionId: string, creationId: string) => {
+    const phase = async (
+      origin: { seq: number; data: { childSessionId: string; creationId: string } },
+      originDigest: string,
+    ) => {
+      const { childSessionId, creationId } = origin.data
       current()
       const value = await options.client.backend(
         id,
         'origin.child',
-        { version: 1, childSessionId, creationId },
+        {
+          version: 2,
+          childSessionId,
+          creationId,
+          originSeq: origin.seq,
+          originDigest: originDigest,
+        },
         signal,
         owner,
       )
       current()
       if (
         !isObserverOriginChild(value) ||
+        value.version !== 2 ||
+        value.originSeq !== origin.seq ||
+        value.originDigest !== originDigest ||
         value.parentSessionId !== id ||
         value.childSessionId !== childSessionId ||
         value.creationId !== creationId
@@ -61,8 +74,25 @@ export function createObserverOriginRecovery(options: {
       used.add(metadata)
       current()
     }
-    let after = proof.from.seq
-    let gap = await readObserverOriginGap(source, id, proof.target.seq, proof.from, after, signal, mixed)
+    const seal = proof.from.originSeal
+    const baseline = seal
+      ? {
+          throughSeq: seal.coveredSeq,
+          integrityDigest: seal.integrityDigest,
+          policyRevision: seal.policyRevision,
+        }
+      : { throughSeq: 0, policyRevision: 0 }
+    let after = baseline.throughSeq
+    let gap = await readObserverOriginGap(
+      source,
+      id,
+      proof.target.seq,
+      proof.from,
+      after,
+      signal,
+      mixed,
+      baseline,
+    )
     while (gap.origin) {
       current()
       if (
@@ -71,8 +101,8 @@ export function createObserverOriginRecovery(options: {
       )
         throw Error('observerSourceMismatch')
       const origin = gap.origin
-      await verifyObserverOriginSource(source, id, proof.target.seq, gap, origin, signal)
-      const before = await phase(origin.data.childSessionId, origin.data.creationId)
+      const originDigest = await verifyObserverOriginSource(source, id, proof.target.seq, gap, origin, signal)
+      const before = await phase(origin, originDigest)
       if (before.record && before.record.boundarySeq >= origin.seq)
         throw Error('observerOriginRepairRequired')
       const childHead = await discoverObserverChildHead(source, origin.data.childSessionId, signal)
@@ -82,12 +112,20 @@ export function createObserverOriginRecovery(options: {
         (await verifyObserverChildBirth(source, id, origin, childHead, signal, before.record ?? undefined))
       if (ownBirth ? !before.record : before.record?.creationPhase === 'committed')
         throw Error('observerOriginRepairRequired')
-      if (jcs(await phase(origin.data.childSessionId, origin.data.creationId)) !== jcs(before))
-        throw Error('observerOriginRepairRequired')
+      if (jcs(await phase(origin, originDigest)) !== jcs(before)) throw Error('observerOriginRepairRequired')
       await revalidateObserverOriginHead(source, id, proof.target.seq, proof.target.integrityDigest, signal)
       current()
       after = origin.seq
-      gap = await readObserverOriginGap(source, id, proof.target.seq, proof.from, after, signal, mixed)
+      gap = await readObserverOriginGap(
+        source,
+        id,
+        proof.target.seq,
+        proof.from,
+        after,
+        signal,
+        mixed,
+        baseline,
+      )
     }
     if (
       gap.integrityDigest !== proof.target.integrityDigest ||

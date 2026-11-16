@@ -1,9 +1,11 @@
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
 import {
+  isObserverOriginSeal,
   isObserverRecoveryAnchor,
   isObserverRecoveryRequest,
   type ObserverContinuityPort,
+  type ObserverOriginSeal,
   type ObserverRecoveryAnchor,
   type ObserverRecoveryWitness,
 } from '@agnes/observability/observer'
@@ -25,10 +27,10 @@ export type ObserverRecoveryFrom = Readonly<{
   integrityDigest: string
   policyRevision: number
   preparedIds: readonly string[]
+  originSeal?: ObserverOriginSeal
 }>
 export type ObserverRecoveryTarget = Readonly<Head & { integrityDigest: string }>
-type Witness = {
-  version: 1
+type WitnessFields = {
   continuityId: string
   binding: Location & { homeIdentity: string; persistenceIdentity: string }
   sessionId: string
@@ -38,6 +40,7 @@ type Witness = {
   policyRevision: number
   preparedIds: readonly string[]
 }
+type Witness = WitnessFields & ({ version: 1 } | { version: 2; originSeal: ObserverOriginSeal })
 const contains = (parent: string, child: string) => {
   const p = relative(parent, child)
   return p === '' || (!p.startsWith(`..${sep}`) && p !== '..' && !isAbsolute(p))
@@ -123,7 +126,11 @@ const valid = (value: unknown): value is Witness => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const row = value as Witness
   return (
-    row.version === 1 &&
+    (row.version === 1 ||
+      (row.version === 2 &&
+        Object.keys(row).sort().join() ===
+          'binding,continuityId,integrityDigest,originSeal,policyRevision,preparedIds,seq,sessionId,streamId,version' &&
+        isObserverOriginSeal(row.originSeal))) &&
     typeof row.continuityId === 'string' &&
     typeof row.sessionId === 'string' &&
     typeof row.streamId === 'string' &&
@@ -189,44 +196,69 @@ const originalWrite = async (
   }
 }
 
+async function readRecoveryAnchor(
+  deps: ContinuityDependencies,
+  id: string,
+  signal: AbortSignal,
+  v2 = false,
+): Promise<ObserverRecoveryAnchor> {
+  const { store, binding, key } = await openContinuity(deps, id, signal, true)
+  const row = await originalRead(store, key, signal),
+    head = validateHead(await deps.head(id, signal))
+  if (
+    !valid(row) ||
+    row.continuityId !== store.continuityId ||
+    row.sessionId !== id ||
+    jcs(row.binding) !== jcs(binding) ||
+    row.streamId !== head.streamId ||
+    head.seq < row.seq ||
+    head.policyRevision < row.policyRevision ||
+    (await deps.integrityAt(id, row.seq, signal)) !== row.integrityDigest
+  )
+    throw Error('observerRecoveryUnavailable')
+  if (
+    row.version === 2 &&
+    (row.originSeal.sessionId !== id ||
+      row.originSeal.streamId !== row.streamId ||
+      row.originSeal.continuityId !== row.continuityId ||
+      row.originSeal.bindingDigest !== sha256Hex(jcs(binding)) ||
+      row.originSeal.coveredSeq > row.seq ||
+      row.originSeal.policyRevision > row.policyRevision ||
+      (await deps.integrityAt(id, row.originSeal.coveredSeq, signal)) !== row.originSeal.integrityDigest)
+  )
+    throw Error('observerRecoveryUnavailable')
+  const result: ObserverRecoveryAnchor = {
+    ...(v2
+      ? {
+          version: 2 as const,
+          bindingDigest: sha256Hex(jcs(binding)),
+          originSeal: row.version === 2 ? row.originSeal : null,
+        }
+      : { version: 1 as const }),
+    continuityId: row.continuityId,
+    streamId: row.streamId,
+    seq: row.seq,
+    integrityDigest: row.integrityDigest,
+    policyRevision: row.policyRevision,
+    preparedDigest: sha256Hex(jcs([...row.preparedIds].sort())),
+    anchorDigest: sha256Hex(jcs(row)),
+  }
+  if (!isObserverRecoveryAnchor(result)) throw Error('observerRecoveryUnavailable')
+  return result
+}
+
 /** Trusted composition supplies locations from the selected backend, never from client parameters. */
 export function createObserverContinuity(deps: ContinuityDependencies): ContinuityOwner {
   const open = (id: string, signal: AbortSignal, recovery = false) =>
     openContinuity(deps, id, signal, recovery)
-  const anchor = async (id: string, signal: AbortSignal): Promise<ObserverRecoveryAnchor> => {
-    const { store, binding, key } = await open(id, signal, true)
-    const row = await originalRead(store, key, signal),
-      head = validateHead(await deps.head(id, signal))
-    if (
-      !valid(row) ||
-      row.continuityId !== store.continuityId ||
-      row.sessionId !== id ||
-      jcs(row.binding) !== jcs(binding) ||
-      row.streamId !== head.streamId ||
-      head.seq < row.seq ||
-      head.policyRevision < row.policyRevision ||
-      (await deps.integrityAt(id, row.seq, signal)) !== row.integrityDigest
-    )
-      throw Error('observerRecoveryUnavailable')
-    const result: ObserverRecoveryAnchor = {
-      version: 1,
-      continuityId: row.continuityId,
-      streamId: row.streamId,
-      seq: row.seq,
-      integrityDigest: row.integrityDigest,
-      policyRevision: row.policyRevision,
-      preparedDigest: sha256Hex(jcs([...row.preparedIds].sort())),
-      anchorDigest: sha256Hex(jcs(row)),
-    }
-    if (!isObserverRecoveryAnchor(result)) throw Error('observerRecoveryUnavailable')
-    return result
-  }
+  const anchor = (id: string, signal: AbortSignal, v2 = false) => readRecoveryAnchor(deps, id, signal, v2)
   const witness = async (
     id: string,
     input: Parameters<ObserverContinuityPort['witness']>[1],
     signal: AbortSignal,
     expectedAnchor?: string,
     originalOwned = false,
+    candidate?: ObserverOriginSeal,
   ) => {
     const recovery = expectedAnchor !== undefined
     const { store, binding, key } = await open(id, signal, recovery || originalOwned),
@@ -251,6 +283,18 @@ export function createObserverContinuity(deps: ContinuityDependencies): Continui
       (await deps.integrityAt(id, input.seq, signal)) !== input.integrityDigest
     )
       throw Error('observerContinuityWitnessMismatch')
+    if (
+      candidate &&
+      (!isObserverOriginSeal(candidate) ||
+        candidate.sessionId !== id ||
+        candidate.streamId !== head.streamId ||
+        candidate.continuityId !== store.continuityId ||
+        candidate.bindingDigest !== sha256Hex(jcs(binding)) ||
+        candidate.coveredSeq !== head.seq ||
+        candidate.integrityDigest !== input.integrityDigest ||
+        candidate.policyRevision !== head.policyRevision)
+    )
+      throw Error('observerOriginSealInvalid')
     let committed: (() => void) | undefined
     if (recovery) {
       if (!deps.verifyRecovery) throw Error('observerRecoveryUnavailable')
@@ -263,6 +307,7 @@ export function createObserverContinuity(deps: ContinuityDependencies): Continui
             integrityDigest: row.integrityDigest,
             policyRevision: row.policyRevision,
             preparedIds: row.preparedIds,
+            ...(row.version === 2 ? { originSeal: row.originSeal } : {}),
           },
           target: { ...head, integrityDigest: input.integrityDigest },
         },
@@ -279,7 +324,21 @@ export function createObserverContinuity(deps: ContinuityDependencies): Continui
       )
         throw Error('observerContinuityWitnessMismatch')
     }
-    const next = { ...row, ...input, preparedIds: head.preparedIds }
+    const next: Witness = {
+      ...(candidate
+        ? { version: 2 as const, originSeal: candidate }
+        : row.version === 2
+          ? { version: 2 as const, originSeal: row.originSeal }
+          : { version: 1 as const }),
+      binding: row.binding,
+      continuityId: row.continuityId,
+      sessionId: row.sessionId,
+      streamId: row.streamId,
+      seq: input.seq,
+      integrityDigest: input.integrityDigest,
+      policyRevision: input.policyRevision,
+      preparedIds: head.preparedIds,
+    }
     if (recovery || originalOwned) await originalWrite(store, key, next, signal, row)
     else await store.write(key, next, signal, row)
     committed?.()
@@ -294,13 +353,15 @@ export function createObserverContinuity(deps: ContinuityDependencies): Continui
     if (!deps.admitRecovery || !isObserverRecoveryRequest(operation, input))
       throw Error('observerRecoveryUnavailable')
     const original = deps.admitRecovery({ id, operation, input }, async () => {
-      if (operation === 'anchor') return anchor(id, signal)
+      if (operation === 'anchor') return anchor(id, signal, 'version' in input && input.version === 2)
       const value = input as ObserverRecoveryWitness
       await witness(
         id,
         { seq: value.seq, integrityDigest: value.integrityDigest, policyRevision: value.policyRevision },
         signal,
         value.anchorDigest,
+        false,
+        value.version === 2 ? value.originSeal : undefined,
       )
       return undefined
     })

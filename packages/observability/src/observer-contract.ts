@@ -85,8 +85,20 @@ export interface ObserverRetentionPort {
 }
 
 /** Original private registry data only; these scalars confer no current or send authority. */
-export type ObserverRecoveryAnchor = Readonly<{
+export type ObserverOriginSeal = Readonly<{
   version: 1
+  producerIncarnation: string
+  sessionId: string
+  lane: string
+  streamId: string
+  continuityId: string
+  bindingDigest: string
+  coveredSeq: number
+  integrityDigest: string
+  policyRevision: number
+  mac: string
+}>
+type RecoveryAnchorFields = {
   continuityId: string
   streamId: string
   seq: number
@@ -94,13 +106,20 @@ export type ObserverRecoveryAnchor = Readonly<{
   policyRevision: number
   preparedDigest: string
   anchorDigest: string
-}>
-export type ObserverRecoveryWitness = Readonly<{
+}
+export type ObserverRecoveryAnchor = Readonly<
+  RecoveryAnchorFields &
+    ({ version: 1 } | { version: 2; bindingDigest: string; originSeal: ObserverOriginSeal | null })
+>
+type RecoveryWitnessFields = {
   anchorDigest: string
   seq: number
   integrityDigest: string
   policyRevision: number
-}>
+}
+export type ObserverRecoveryWitness = Readonly<
+  RecoveryWitnessFields & ({ version?: never } | { version: 2; originSeal: ObserverOriginSeal })
+>
 export type ObserverRecoveryExecution = Readonly<{
   result: Promise<ObserverRecoveryAnchor | undefined>
   drained: Promise<void>
@@ -112,7 +131,7 @@ export interface ObserverContinuityPort {
   executeRecovery?(
     sessionId: string,
     operation: 'anchor' | 'witness',
-    input: Readonly<ObserverRecoveryWitness> | Readonly<Record<never, never>>,
+    input: Readonly<ObserverRecoveryWitness> | Readonly<Record<never, never>> | Readonly<{ version: 2 }>,
     signal: AbortSignal,
   ): ObserverRecoveryExecution
 

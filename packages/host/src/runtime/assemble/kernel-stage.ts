@@ -7,6 +7,7 @@ import {
   Kernel,
   type ObserverOriginSlot,
   type SessionImpl,
+  verifyObserverChildOrigin,
 } from '@agnes/core'
 import {
   type LeaseView,
@@ -360,18 +361,20 @@ export async function createKernel(
     observerAdmission,
     observerOrigin,
     observerRoot: createObserverRoot(kernel, adapters.storage, ctx.abort.signal),
-    observerOriginChild: createObserverOriginChild(kernel, adapters.storage, ctx.abort.signal),
+    observerOriginChild: observerChildLookup(kernel, adapters.storage, ctx.abort.signal, observerOrigin),
   }
 }
 
 /** The response describes only the original selected child row, never a capability or absence. */
-function createObserverOriginChild(
+function observerChildLookup(
   kernel: Kernel,
   storage: ProcessServices['adapters']['storage'],
   owner: AbortSignal,
+  slot: ObserverOriginSlot,
 ) {
   return async (id: string, input: unknown, signal: AbortSignal): Promise<ObserverOriginChild> => {
     if (!isObserverOriginChildQuery(input)) throw Error('observerSourceUnsupported')
+    const query = Object.freeze({ ...input })
     const parent = kernel.get(id)
     const current = () =>
       !owner.aborted &&
@@ -381,20 +384,21 @@ function createObserverOriginChild(
       kernel.get(id) === parent &&
       parent.d.log.storage === storage
     if (!current() || !hasChildControl(storage)) throw Error('observerSourceUnsupported')
-    const row = await storage.lookupByKey(input.childSessionId)
+    const issued = () =>
+      query.version === 1 || (!!parent && verifyObserverChildOrigin(slot.current, parent, query))
+    if (!issued()) throw Error('observerOriginIssuerRequired')
+    const row = await storage.lookupByKey(query.childSessionId)
     if (
       !current() ||
       (row &&
         (row.parentKey !== id ||
-          row.childKey !== input.childSessionId ||
-          row.creationId !== input.creationId))
+          row.childKey !== query.childSessionId ||
+          row.creationId !== query.creationId))
     )
       throw Error('observerSourceUnsupported')
     const result: ObserverOriginChild = {
-      version: 1,
+      ...query,
       parentSessionId: id,
-      childSessionId: input.childSessionId,
-      creationId: input.creationId,
       record: row
         ? {
             kind: row.kind,
@@ -404,6 +408,7 @@ function createObserverOriginChild(
           }
         : null,
     }
+    if (!current() || !issued()) throw Error('observerOriginIssuerRequired')
     if (!isObserverOriginChild(result)) throw Error('observerSourceUnsupported')
     return result
   }

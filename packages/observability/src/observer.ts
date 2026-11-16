@@ -20,6 +20,7 @@ export type {
   ActivateObserverInput,
   ObserverChannel,
   ObserverContinuityPort,
+  ObserverOriginSeal,
   ObserverReadPort,
   ObserverReadSnapshot,
   ObserverRecoveryAnchor,
@@ -56,6 +57,7 @@ export {
 } from './observer-otlp-descriptor.js'
 export { filterObserverEvent, requireObserverPrivacy } from './observer-privacy.js'
 export {
+  isObserverOriginSeal,
   isObserverRecoveryAnchor,
   isObserverRecoveryRequest,
   isObserverRecoveryWitness,

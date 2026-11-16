@@ -1,4 +1,4 @@
-import { createObserverOriginBridge } from '@agnes/core'
+import { createObserverOriginBridge, type ObserverOriginRecovery } from '@agnes/core'
 import type { ObserverChannel } from '@agnes/observability/contract'
 import type { Actor, ObserverGrant } from '@agnes/protocol'
 import { inspectJsonData, jcs, sha256Hex, validateEvent } from '@agnes/protocol'
@@ -40,13 +40,15 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
   const blocked = new Set<string>()
   const localAdmissions = new Map<string, { streamId: string; identitySeq: number }>()
   const dirty = deps.originState ?? createObserverOriginState()
+  let recovery: ObserverOriginRecovery | undefined
   const pending = new Map<string, { seq: number; session: HostSession; origin: boolean }>()
-  const markDirty = (session: HostSession, seq: number, origin = false) => {
+  const markDirty = (session: HostSession, seq: number, origin = false, committed?: () => void) => {
     const previous = pending.get(session.key)
     pending.set(session.key, { seq, session, origin: origin || previous?.origin === true })
     blocked.add(session.key)
     if (origin) {
-      dirty.mark(session, seq)
+      if (committed) committed()
+      else dirty.mark(session, seq)
     }
   }
   const clearBlocked = (id: string) => {
@@ -57,6 +59,7 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
       await session.locked(async () => {
         if (!current() || session.closingOrClosed) return
         const expected = session.lastSeq + 1
+        const committed = dirty.capture(session)
         const result = await session.append(
           [session.ev('x/observer/child-origin', fact, { ignorable: true })],
           {
@@ -68,7 +71,9 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
         if (result.seqs.length !== 1 || result.seqs[0] !== expected)
           observerDenied('observerFactNotPersisted')
         // Publish the local negative fence synchronously, before acknowledging the original writer.
-        markDirty(session, expected, true)
+        markDirty(session, expected, true, () => {
+          committed(expected)
+        })
         try {
           deps.originCommitted?.(session.key)
         } catch {
@@ -77,6 +82,10 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
       })
     },
     (session) => deps.localSourceSupported === true && deps.ownsSession?.(session) === true,
+    (port) => {
+      recovery = port
+      dirty.bindOwner(port.owner)
+    },
   )
   const runTransaction = async <T, P extends ObserverPolicy | undefined>(
     id: string,
@@ -304,6 +313,7 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
   return {
     deps,
     origin,
+    recovery,
     dirty,
     pending,
     clearBlocked,

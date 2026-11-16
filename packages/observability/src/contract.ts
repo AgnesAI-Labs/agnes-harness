@@ -7,6 +7,7 @@ export type {
   ObserverBackendOperation,
   ObserverChannel,
   ObserverContinuityPort,
+  ObserverOriginSeal,
   ObserverReadPort,
   ObserverReadSnapshot,
   ObserverRecoveryAnchor,
@@ -131,6 +132,7 @@ export {
 } from './observer-origin-recovery.js'
 export { isOtlpScopeDescriptor, type OtlpScopeDescriptor } from './observer-otlp-descriptor.js'
 export {
+  isObserverOriginSeal,
   isObserverRecoveryAnchor,
   isObserverRecoveryRequest,
   isObserverRecoveryWitness,
