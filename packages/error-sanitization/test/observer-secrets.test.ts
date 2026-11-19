@@ -11,7 +11,7 @@ describe('observer environment secrets', () => {
       COOKIE_SECURE: 'true',
       SHORT_SECRET: 'abc1234',
       PADDED_PASSWORD: '   x   ',
-      HOME: '/home/user',
+      LANG: 'en_US.UTF-8',
     }
     expect(observerEnvironmentSecrets(env)).toEqual([realistic])
   })
