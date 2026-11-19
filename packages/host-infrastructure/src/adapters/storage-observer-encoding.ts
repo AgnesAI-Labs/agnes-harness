@@ -32,10 +32,18 @@ const fields = [
   ['source_event_seqs', 'sourceEventSeqs', true],
 ] as const
 
-function quotedChunk(bytes: Uint8Array): Buffer {
+function quotedChunk(bytes: Uint8Array): Uint8Array {
+  let i = 0
+  while (i < bytes.length) {
+    const b = bytes[i] as number
+    if (b === 34 || b === 92 || b < 32 || b === 0xed) break
+    i++
+  }
+  // Most scalar columns need no escaping at all: their stored bytes are already the JSON content.
+  if (i === bytes.length) return bytes
   const parts: Uint8Array[] = []
   let start = 0
-  for (let i = 0; i < bytes.length; i++) {
+  for (; i < bytes.length; i++) {
     const b = bytes[i] as number
     let escapedBytes: string | undefined
     let take = 1
@@ -61,13 +69,29 @@ function quotedChunk(bytes: Uint8Array): Buffer {
   return Buffer.concat(parts)
 }
 
-type Header = { v: number | null; ignorable: number | null; ignorable_valid: number; n: number } & Record<
-  `n${number}`,
-  number | null
->
+/** A row's integrity metadata, transferred with fixed bounds even when corrupt; never trusted unchecked. */
+export type StoredIntegrity = {
+  mode: string | null
+  previousDigest: string | null
+  digest: string | null
+  modeBytes: number
+  prevBytes: number | null
+  digestBytes: number
+}
+// Source payload columns are never selected here.
+export const INTEGRITY_COLUMNS = `substr(integrity_mode, 1, 7) AS mode,
+    substr(integrity_prev, 1, 65) AS previousDigest, substr(integrity_digest, 1, 65) AS digest,
+    octet_length(integrity_mode) AS modeBytes, octet_length(integrity_prev) AS prevBytes, octet_length(integrity_digest) AS digestBytes`
+type Header = StoredIntegrity & {
+  v: number | null
+  ignorable: number | null
+  ignorable_valid: number
+  n: number
+} & Record<`n${number}`, number | null>
 // One fixed-shape metadata row: header fields, every column's byte length and their sum, the cheap
-// lower bound that refuses giant columns without transferring any of their bytes.
-const HEADER = `SELECT
+// lower bound that refuses giant columns without transferring any of their bytes, and the row's
+// bounded integrity metadata.
+const HEADER = `SELECT ${INTEGRITY_COLUMNS},
   CASE WHEN typeof(v) = 'integer' AND v BETWEEN 1 AND 9007199254740991 THEN v END AS v,
   CASE WHEN typeof(ignorable) = 'integer' AND ignorable IN (0, 1) THEN ignorable END AS ignorable,
   (ignorable IS NULL OR (typeof(ignorable) = 'integer' AND ignorable IN (0, 1))) AS ignorable_valid,
@@ -82,6 +106,10 @@ const PART = fields.map(
     `SELECT substr(CAST(${column} AS BLOB), ?, ?) AS chunk FROM events WHERE session_key = ? AND seq = ?`,
 )
 const OPTIONAL = new Set(['register', 'surface_op', 'source_event_seqs'])
+const PREFIX = fields.map(([, name, json]) => Buffer.from(`,"${name}":${json ? '' : '"'}`))
+const QUOTE = Buffer.from('"'),
+  IGNORABLE = Buffer.from(',"ignorable":true'),
+  CLOSE = Buffer.from('}')
 
 /** Each transfer from SQLite is at most 16 KiB; no SELECT ever transfers more than one chunk. */
 function* encodedChunks(db: DatabaseSync, key: string, seq: number, header: Header): Generator<Uint8Array> {
@@ -93,13 +121,13 @@ function* encodedChunks(db: DatabaseSync, key: string, seq: number, header: Head
       ? (preparedStatement(db, WHOLE).get(key, seq) as Record<string, Uint8Array | null> | undefined)
       : undefined
   if (header.n <= CHUNK && !whole) integrityFailure('source changed during snapshot')
-  for (const [index, [column, name, json]] of fields.entries()) {
+  for (const [index, [column, , json]] of fields.entries()) {
     const n = header[`n${index}`]
     if (n === null || n === undefined) {
       if (OPTIONAL.has(column)) continue
       integrityFailure('missing event field')
     }
-    yield Buffer.from(`,"${name}":${json ? '' : '"'}`)
+    yield PREFIX[index] as Buffer
     if (whole) {
       const bytes = whole[`c${index}`]
       if (!(bytes instanceof Uint8Array) || bytes.length !== n)
@@ -121,16 +149,17 @@ function* encodedChunks(db: DatabaseSync, key: string, seq: number, header: Head
         at += bytes.length
         yield json ? bytes : quotedChunk(bytes)
       }
-    if (!json) yield Buffer.from('"')
+    if (!json) yield QUOTE
   }
-  if (header.ignorable) yield Buffer.from(',"ignorable":true')
-  yield Buffer.from('}')
+  if (header.ignorable) yield IGNORABLE
+  yield CLOSE
 }
 
 /**
  * The exact envelope bytes, read once, including JSON escaping, UTF-8 and all envelope fields.
  * Above `max` the event is refused. Above `fit` (the rest of a page) the row is still sized exactly,
  * so an oversized event is refused at the same row as before, but its bytes are not kept.
+ * The row's bounded integrity metadata comes from the same header read.
  */
 export async function encodeStoredRow(
   db: DatabaseSync,
@@ -138,13 +167,15 @@ export async function encodeStoredRow(
   seq: number,
   limits: { max: number; fit: number },
   cooperate: Cooperate,
-): Promise<{ size: number; encoded?: Buffer }> {
+): Promise<{ size: number; encoded?: Buffer; integrity: StoredIntegrity }> {
   const header = preparedStatement(db, HEADER).get(key, seq) as Header | undefined
   if (!header) integrityFailure('missing event')
   if (header.n > limits.max) eventTooLarge()
   const parts: Uint8Array[] = []
   let size = 0
   let keep = true
+  // A row of at most one chunk is a single bounded transfer: it is assembled without yielding.
+  const chunked = header.n > CHUNK
   for (const chunk of encodedChunks(db, key, seq, header)) {
     size += chunk.byteLength
     if (size > limits.max) eventTooLarge()
@@ -153,51 +184,70 @@ export async function encodeStoredRow(
       parts.length = 0
     }
     if (keep) parts.push(chunk)
-    await cooperate()
+    if (chunked) await cooperate()
   }
-  return keep ? { size, encoded: Buffer.concat(parts, size) } : { size }
+  if (!chunked) await cooperate()
+  const { mode, previousDigest, digest, modeBytes, prevBytes, digestBytes } = header
+  const integrity = { mode, previousDigest, digest, modeBytes, prevBytes, digestBytes }
+  return keep ? { size, encoded: Buffer.concat(parts, size), integrity } : { size, integrity }
 }
 
 /** Count JSON values (including the root), not property names; root depth is zero. */
 export async function assertStructure(bytes: Uint8Array, cooperate: Cooperate): Promise<void> {
-  const stack: { object: boolean; key: boolean }[] = []
-  let string = false
-  let escaped = false
+  // Open containers: whether each is an object, and whether it next expects a property name. A value
+  // is refused before a 66th container is opened, so 65 entries always suffice.
+  const object = new Uint8Array(65)
+  const key = new Uint8Array(65)
+  let depth = 0
   let primitive = false
   let nodes = 0
+  let cooperateAt = 0
   const value = () => {
-    if (++nodes > 65_536 || stack.length > 64) eventTooLarge()
+    if (++nodes > 65_536 || depth > 64) eventTooLarge()
   }
   for (let at = 0; at < bytes.length; at++) {
-    if (at % CHUNK === 0) await cooperate()
+    if (at >= cooperateAt) {
+      await cooperate()
+      cooperateAt = at + CHUNK
+    }
     const b = bytes[at] as number
-    if (string) {
-      if (escaped) escaped = false
-      else if (b === 92) escaped = true
-      else if (b === 34) string = false
+    if (b === 34) {
+      if (!(depth && key[depth - 1])) value()
+      primitive = false
+      // Skip the string body: its closing quote is the first one after an even run of backslashes.
+      // An unterminated string extends to the end, as JSON parsing will then refuse it.
+      for (let end = at; ; ) {
+        end = bytes.indexOf(34, end + 1)
+        if (end < 0) {
+          at = bytes.length
+          break
+        }
+        let slashes = 0
+        while (bytes[end - 1 - slashes] === 92) slashes++
+        if (slashes % 2 === 0) {
+          at = end
+          break
+        }
+      }
       continue
     }
     if (b === 32 || b === 9 || b === 10 || b === 13) {
       primitive = false
       continue
     }
-    const top = stack.at(-1)
-    if (b === 34) {
-      if (!top?.key) value()
-      string = true
-      primitive = false
-    } else if (b === 123 || b === 91) {
+    if (b === 123 || b === 91) {
       value()
-      stack.push({ object: b === 123, key: b === 123 })
+      object[depth] = key[depth] = b === 123 ? 1 : 0
+      depth++
       primitive = false
     } else if (b === 125 || b === 93) {
-      stack.pop()
+      if (depth) depth--
       primitive = false
     } else if (b === 58) {
-      if (top) top.key = false
+      if (depth) key[depth - 1] = 0
       primitive = false
     } else if (b === 44) {
-      if (top) top.key = top.object
+      if (depth) key[depth - 1] = object[depth - 1] as number
       primitive = false
     } else if (!primitive) {
       value()

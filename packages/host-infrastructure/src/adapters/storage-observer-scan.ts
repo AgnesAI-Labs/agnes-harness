@@ -1,13 +1,19 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Event } from '@agnes/core'
-import { type IntegrityState, verifyIntegrityRowCooperatively } from '@agnes/core-ledger/log/integrity'
+import {
+  type IntegrityState,
+  verifyIntegrityRowCooperatively,
+  verifyIntegrityRows,
+} from '@agnes/core-ledger/log/integrity'
 import type { PersistenceObserverReadPort } from '@agnes/extension-api'
 import { preparedStatement } from './prepared-statements.js'
 import {
   assertStructure,
   type Cooperate,
   encodeStoredRow,
+  INTEGRITY_COLUMNS,
   integrityFailure,
+  type StoredIntegrity,
 } from './storage-observer-encoding.js'
 import type { SourceRange } from './storage-observer-retention.js'
 import { assertStoredHead } from './storage-sqlite-head.js'
@@ -74,28 +80,9 @@ export function observerSources(db: DatabaseSync, key: string, cut?: number): So
   }
 }
 
-export function rowIntegrity(
-  db: DatabaseSync,
-  key: string,
-  seq: number,
-): NonNullable<EncodedRow['integrity']> {
-  // Even corrupt metadata is transferred with fixed bounds; source payload columns are never selected here.
-  const row = preparedStatement(
-    db,
-    `SELECT substr(integrity_mode, 1, 7) AS mode,
-    substr(integrity_prev, 1, 65) AS previousDigest, substr(integrity_digest, 1, 65) AS digest,
-    octet_length(integrity_mode) AS modeBytes, octet_length(integrity_prev) AS prevBytes, octet_length(integrity_digest) AS digestBytes
-    FROM events WHERE session_key = ? AND seq = ?`,
-  ).get(key, seq) as
-    | {
-        mode: string | null
-        previousDigest: string | null
-        digest: string | null
-        modeBytes: number
-        prevBytes: number | null
-        digestBytes: number
-      }
-    | undefined
+const DIGEST = /^[0-9a-f]{64}$/
+/** The bounded integrity metadata of one row must name a well-formed anchor or chain digest. */
+export function checkedIntegrity(row: StoredIntegrity | undefined): NonNullable<EncodedRow['integrity']> {
   if (
     !row ||
     row.modeBytes > 6 ||
@@ -103,11 +90,24 @@ export function rowIntegrity(
     (row.prevBytes !== null && row.prevBytes !== 64) ||
     (row.mode !== 'anchor' && row.mode !== 'chain') ||
     !row.digest ||
-    !/^[0-9a-f]{64}$/.test(row.digest) ||
-    (row.previousDigest !== null && !/^[0-9a-f]{64}$/.test(row.previousDigest))
+    !DIGEST.test(row.digest) ||
+    (row.previousDigest !== null && !DIGEST.test(row.previousDigest))
   )
     integrityFailure('missing or malformed integrity evidence')
   return { mode: row.mode, previousDigest: row.previousDigest, digest: row.digest }
+}
+export function rowIntegrity(
+  db: DatabaseSync,
+  key: string,
+  seq: number,
+): NonNullable<EncodedRow['integrity']> {
+  // Even corrupt metadata is transferred with fixed bounds; source payload columns are never selected here.
+  return checkedIntegrity(
+    preparedStatement(db, `SELECT ${INTEGRITY_COLUMNS} FROM events WHERE session_key = ? AND seq = ?`).get(
+      key,
+      seq,
+    ) as StoredIntegrity | undefined,
+  )
 }
 
 /** Check strict key bounds before the ordinary ancestry verifier transfers parent strings. */
@@ -147,7 +147,7 @@ export async function page(
     const source = sources.find((range) => range.fromSeq <= nextSeq && range.throughSeq >= nextSeq)
     if (!source) integrityFailure('source sequence unavailable')
     const fit = rows.length > 0 ? query.maxBytes - sourceBytes : Number.POSITIVE_INFINITY
-    const { size, encoded } = await encodeStoredRow(
+    const { size, encoded, integrity } = await encodeStoredRow(
       db,
       source.key,
       nextSeq,
@@ -156,7 +156,7 @@ export async function page(
     )
     if (!encoded) break
     await assertStructure(encoded, cooperate)
-    rows.push({ key: source.key, seq: nextSeq, encoded, integrity: rowIntegrity(db, source.key, nextSeq) })
+    rows.push({ key: source.key, seq: nextSeq, encoded, integrity: checkedIntegrity(integrity) })
     sourceBytes += size
     nextSeq++
     if (sourceBytes >= query.maxBytes) break
@@ -165,6 +165,12 @@ export async function page(
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true })
+/**
+ * Up to this many encoded bytes a row's digest is computed in one synchronous step, by the same
+ * verifier and RFC 8785 encoder as ordinary ledger reads; that stays far below the 5 ms yield bound.
+ * Larger rows hash token by token and yield in between. Both check the identical stored digest.
+ */
+const SYNCHRONOUS_DIGEST_BYTES = 64 * 1024
 export async function verify(
   rows: readonly SourceRow[],
   state: IntegrityState,
@@ -177,11 +183,11 @@ export async function verify(
     } catch {
       integrityFailure('stored event cannot be decoded')
     }
-    state = await verifyIntegrityRowCooperatively(
-      { sessionKey: row.key, event, integrity: row.integrity },
-      state,
-      cooperate,
-    )
+    const input = { sessionKey: row.key, event, integrity: row.integrity }
+    state =
+      row.encoded.byteLength <= SYNCHRONOUS_DIGEST_BYTES
+        ? verifyIntegrityRows([input], state)
+        : await verifyIntegrityRowCooperatively(input, state, cooperate)
     await cooperate()
   }
   return state
