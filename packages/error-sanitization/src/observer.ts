@@ -13,18 +13,15 @@ export function observerPrivateText(context: { workspace?: string; privateRoots:
     : []
   return (text: string): boolean => {
     const normalized = normalize(text)
-    return (
+    if (
       roots.some((root) => normalized.includes(root)) ||
-      references.some((root) => normalized.includes(root)) ||
-      Boolean(
-        context.workspace &&
-          !isAbsolute(text) &&
-          roots.some((root) => {
-            const path = normalize(resolve(context.workspace!, text))
-            return path === root || path.startsWith(root === '/' ? '/' : `${root}/`)
-          }),
-      )
+      references.some((root) => normalized.includes(root))
     )
+      return true
+    if (!context.workspace || isAbsolute(text) || !roots.length) return false
+    // The workspace-relative reading of the text is the same for every root; resolve it once.
+    const path = normalize(resolve(context.workspace, text))
+    return roots.some((root) => path === root || path.startsWith(root === '/' ? '/' : `${root}/`))
   }
 }
 export function observerSecretText(secrets: readonly string[] = []) {

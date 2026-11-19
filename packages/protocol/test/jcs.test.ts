@@ -13,6 +13,9 @@ it('uses JSON number and escape spelling without lossy Unicode normalization', (
   expect(jcs('e\u0301')).not.toBe(jcs('é'))
   const large = ['x'.repeat(65535) + '😀' + 'é'.repeat(70000), { 'a\n': '\\' }]
   expect([...jcsChunks(large)].join('')).toBe(jcs(large))
+  const largeBytes = new TextEncoder().encode(jcs(large)).length
+  expect(jcs(large, largeBytes)).toBe(jcs(large))
+  expect(() => jcs(large, largeBytes - 1)).toThrow('JCS byte limit exceeded')
   const value = ['😀', '"\\\n', { b: 'é', a: 1 }]
   const encoded = jcs(value)
   const bytes = new TextEncoder().encode(encoded).length
@@ -37,6 +40,7 @@ it.each(
   ].map((value) => ({ value })),
 )('rejects non-JSON or invalid Unicode input $value', ({ value }) => {
   expect(() => jcs(value)).toThrow(/^invalid JCS input$/)
+  expect(() => jcs(value, 1024)).toThrow(/^invalid JCS input$/)
   expect(() => [...jcsChunks(value)]).toThrow(/^invalid JCS input$/)
 })
 it('refuses nested invalid values, holes, cycles and lone-surrogate keys', () => {
@@ -44,6 +48,7 @@ it('refuses nested invalid values, holes, cycles and lone-surrogate keys', () =>
   cycle.self = cycle
   for (const value of [{ n: NaN }, { u: undefined }, new Array(1), cycle, { '\ud800': 1 }]) {
     expect(() => jcs(value)).toThrow(/^invalid JCS input$/)
+    expect(() => jcs(value, 1024)).toThrow(/^invalid JCS input$/)
     expect(() => [...jcsChunks(value)]).toThrow(/^invalid JCS input$/)
   }
 })

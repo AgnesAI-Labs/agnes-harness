@@ -13,8 +13,29 @@ const recoverySyncFault = vi.hoisted(() => ({ file: undefined as string | undefi
 const quotaProbe = vi.hoisted(() => ({ measure: undefined as (() => number) | undefined, peak: 0 }))
 /** Refuses writes to the resident index's spill files; its descriptors are recorded at creation. */
 const spillFault = vi.hoisted(() => ({ enabled: false, fds: new Set<number>() }))
-/** Fails the durability barrier of an authoritative journal append after its bytes were written. */
-const journalSyncFault = vi.hoisted(() => ({ directory: undefined as string | undefined, prefix: '' }))
+/**
+ * Fails the durability barrier of an authoritative journal append after its bytes were written: the
+ * POSIX fsync, or the Windows native append that writes and flushes in one call. Both report the
+ * synced file's identity here, so one check decides on every platform.
+ */
+const journalSyncFault = vi.hoisted(() => {
+  type Identity = { dev: number; ino: number; size: number }
+  const fault = {
+    directory: undefined as string | undefined,
+    prefix: '',
+    check(opened: Identity, list: (directory: string) => string[], stat: (path: string) => Identity) {
+      const directory = fault.directory
+      if (!directory || opened.size === 0) return
+      for (const name of list(directory)) {
+        if (!name.startsWith(fault.prefix)) continue
+        const target = stat(`${directory}/${name}`)
+        if (target.dev === opened.dev && target.ino === opened.ino)
+          throw Object.assign(new Error('journalSyncUnavailable'), { code: 'EIO' })
+      }
+    },
+  }
+  return fault
+})
 /** A forced resident bound makes every transaction spill its pages; indexes are kept per directory. */
 const resident = vi.hoisted(() => ({
   limit: undefined as number | undefined,
@@ -55,7 +76,7 @@ const cleanupHold = vi.hoisted(() => ({
 }))
 vi.mock('@agnes/system-node', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@agnes/system-node')>()
-  const { existsSync, statSync } = await import('node:fs')
+  const { existsSync, readdirSync, statSync } = await import('node:fs')
   return {
     ...actual,
     // Windows flushes (and appends) through one native call instead of a Node fsync.
@@ -69,6 +90,8 @@ vi.mock('@agnes/system-node', async (importOriginal) => {
         }
       }
       actual.windowsAppendPrivateFileSync(...args)
+      // The bytes are in the file; only the barrier of this one native call is reported failed.
+      if (args[1].byteLength) journalSyncFault.check(statSync(args[0]), readdirSync, statSync)
     },
     createPrivateFileSync: (...args: Parameters<typeof actual.createPrivateFileSync>) => {
       const fd = actual.createPrivateFileSync(...args)
@@ -139,26 +162,40 @@ vi.mock('node:fs', async (importOriginal) => {
       actual.closeSync(fd)
     },
     fsyncSync: (fd: number) => {
-      const directory = journalSyncFault.directory
-      if (directory) {
-        const opened = actual.fstatSync(fd)
-        for (const name of actual.readdirSync(directory)) {
-          if (!name.startsWith(journalSyncFault.prefix) || opened.size === 0) continue
-          const target = actual.statSync(join(directory, name))
-          if (target.dev === opened.dev && target.ino === opened.ino)
-            throw Object.assign(new Error('journalSyncUnavailable'), { code: 'EIO' })
-        }
-      }
-      if (recoverySyncFault.file && actual.existsSync(recoverySyncFault.file)) {
-        const target = actual.statSync(recoverySyncFault.file),
-          opened = actual.fstatSync(fd)
-        if (target.dev === opened.dev && target.ino === opened.ino) {
-          cleanupFault.armed = cleanupFault.remaining > 0
-          throw Object.assign(new Error('recoverySyncUnavailable'), { code: 'EIO' })
-        }
-      }
+      syncFault(fd)
       actual.fsyncSync(fd)
     },
+    // Journal tails append and sync through the asynchronous calls.
+    write: (...args: unknown[]) => {
+      const callback = args.at(-1) as (error: NodeJS.ErrnoException | null, ...rest: unknown[]) => void
+      ;(actual.write as (...values: unknown[]) => void)(
+        ...args.slice(0, -1),
+        (error: NodeJS.ErrnoException | null, ...rest: unknown[]) => {
+          if (!error && quotaProbe.measure) quotaProbe.peak = Math.max(quotaProbe.peak, quotaProbe.measure())
+          callback(error, ...rest)
+        },
+      )
+    },
+    fsync: (fd: number, callback: (error: NodeJS.ErrnoException | null) => void) => {
+      try {
+        syncFault(fd)
+      } catch (error) {
+        process.nextTick(callback, error)
+        return
+      }
+      actual.fsync(fd, callback)
+    },
+  }
+  function syncFault(fd: number) {
+    journalSyncFault.check(actual.fstatSync(fd), actual.readdirSync, actual.statSync)
+    if (recoverySyncFault.file && actual.existsSync(recoverySyncFault.file)) {
+      const target = actual.statSync(recoverySyncFault.file),
+        opened = actual.fstatSync(fd)
+      if (target.dev === opened.dev && target.ino === opened.ino) {
+        cleanupFault.armed = cleanupFault.remaining > 0
+        throw Object.assign(new Error('recoverySyncUnavailable'), { code: 'EIO' })
+      }
+    }
   }
 })
 afterEach(async () => {
@@ -639,7 +676,15 @@ it('retains exact bytes and source evidence when filesystem writes are refused',
   await chmod(file, 0o600)
   const recovered = await f.open()
   expect(await recovered.pending(grant, 64)).toEqual([a])
+  // The open tail is refused, not appended through, once its name resolves to an ordinary file.
+  await recovered.put(record(4))
+  const appended = await readFile(file)
+  replaceWithOrdinaryFileSync(file)
+  await expect(recovered.put(record(5))).rejects.toThrow()
+  expect(await readFile(file)).toEqual(appended)
   await recovered.close()
+  await rm(file)
+  writePrivateFileSync(file, appended)
   const image = await readFile(file)
   replaceWithOrdinaryFileSync(file)
   await expect(f.open()).rejects.toThrow('usageFileUnsafe')

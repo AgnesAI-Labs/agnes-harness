@@ -24,6 +24,18 @@ import { createUsageAccountingState, usageAccountingCost, usageAccountingView } 
 export { type ObserverProjectionCall, observerProjectionCallView } from './observer-turn-accounting.js'
 
 const hash = (value: unknown) => sha256Hex(jcs(value))
+/** Every event re-verifies its turn's rules snapshot; the same canonical text keeps its digest. */
+const rulesDigests = new Map<string, string>()
+const rulesHash = (rules: unknown): string => {
+  const text = jcs(rules)
+  let digest = rulesDigests.get(text)
+  if (digest === undefined) {
+    digest = sha256Hex(text)
+    if (rulesDigests.size >= 4) rulesDigests.clear()
+    rulesDigests.set(text, digest)
+  }
+  return digest
+}
 type Range = { start: number; end: number | null }
 type Category = keyof ObserverUsageRecord['tools']
 type PendingTool = { category: Category; ts: string }
@@ -113,7 +125,7 @@ export function* observerTurnEvent(
   state: ObserverTurnHeader,
   event: Readonly<EventEnvelope>,
 ): ProjectionWork<ObserverUsageRecord | undefined> {
-  if (state.version !== 2 || hash(state.rules) !== state.rulesDigest)
+  if (state.version !== 2 || rulesHash(state.rules) !== state.rulesDigest)
     throw Error('projectionRulesUnavailable')
   if (event.seq <= state.lastSeq) throw Error('observerSourceOrder')
   state.lastSeq = event.seq
@@ -126,7 +138,7 @@ export function* observerTurnEvent(
   }
   if (event.type === 'x/observer/rules') {
     if (data.rulesDigest === state.rulesDigest) {
-      if (hash(data.rules) !== state.rulesDigest) throw Error('projectionConflict')
+      if (rulesHash(data.rules) !== state.rulesDigest) throw Error('projectionConflict')
       state.rulesSeenSeq ??= event.seq
     }
     return

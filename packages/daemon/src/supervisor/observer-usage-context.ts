@@ -73,7 +73,17 @@ export function createUsageContext(options: ObserverUsageOptions) {
     publicationFailed = false
   let unavailable: (id: string) => boolean = () => false
   let resources: Promise<Awaited<ReturnType<typeof open>>> | undefined
-  const key = (id: string) => sha256Hex(id)
+  // Session keys are hashed on every status read and materialized record; keep a bounded memo.
+  const keys = new Map<string, string>()
+  const key = (id: string) => {
+    let value = keys.get(id)
+    if (value === undefined) {
+      value = sha256Hex(id)
+      if (keys.size >= 256) keys.clear()
+      keys.set(id, value)
+    }
+    return value
+  }
   const open = async () => {
     const control = await bootstrap.control()
     let projection: Awaited<ReturnType<typeof openUsageProjection>> | undefined

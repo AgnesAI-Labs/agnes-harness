@@ -198,15 +198,26 @@ class FileUsageStore implements UsageStore {
     const budget = options.budget ?? createUsageStorageBudget(options.quotaBytes)
     options = { ...options, budget }
     const unlock = await lockUsageDirectory(options.directory, budget.account(options.directory))
+    let store: FileUsageStore | undefined
     try {
-      const store = new FileUsageStore(options, lifetime, signal, unlock)
+      store = new FileUsageStore(options, lifetime, signal, unlock)
       store.used = await store.measureBytes()
       await store.recover()
       return store
     } catch (error) {
-      unlock()
+      try {
+        store?.closeJournals()
+      } finally {
+        unlock()
+      }
       throw error
     }
+  }
+  /** Held journal descriptors close before the writer lock is released. */
+  private closeJournals(): void {
+    this.segments.close()
+    this.acknowledgements.close()
+    this.preparation.close()
   }
 
   private async measureBytes(): Promise<number> {
@@ -746,7 +757,11 @@ class FileUsageStore implements UsageStore {
         await this.metadata.drainCleanup()
       } finally {
         this.closed = true
-        this.unlock()
+        try {
+          this.closeJournals()
+        } finally {
+          this.unlock()
+        }
       }
     })()
     return this.closeWork
