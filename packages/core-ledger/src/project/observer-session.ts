@@ -75,10 +75,10 @@ export function openObserverSessionProjection(
       throw Error('projectionRulesUnavailable')
   }
   // Consecutive events usually belong to one turn; its identity is hashed once per run of them.
-  let lastTurn: { text: string; id: string } | undefined
-  const turnId = (header: ObserverTurnHeader) => {
-    const text = jcs([header.streamId, header.turnStartSeq])
-    if (lastTurn?.text !== text) lastTurn = { text, id: sha256Hex(text) }
+  let lastTurn: { streamId: unknown; start: unknown; id: string } | undefined
+  const turnId = ({ streamId, turnStartSeq: start }: ObserverTurnHeader) => {
+    if (!lastTurn || lastTurn.streamId !== streamId || lastTurn.start !== start)
+      lastTurn = { streamId, start, id: sha256Hex(jcs([streamId, start])) }
     return lastTurn.id
   }
   const currentCut = (header: ObserverTurnHeader, seq: number): ObserverCanonicalCallCut => ({
