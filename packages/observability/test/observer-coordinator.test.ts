@@ -651,3 +651,62 @@ it('filters a detached page only while its owner reads the events', async () => 
     await coordinator.dispose()
   }
 })
+
+it('reads a detached page from source only while a consumer needs it', async () => {
+  const f = fixture(),
+    leases: number[] = [],
+    committed: number[][] = [],
+    pages: { read: boolean; seqs: number[]; from: number; to: number; proof: unknown }[] = []
+  let read = false
+  f.read.snapshot = async (_id, toSeq) => {
+    leases.push(toSeq)
+    return {
+      scan: (query, signal) => f.read.scan('s', { ...query, toSeq }, signal),
+      integrityAt: async () => 'a'.repeat(64),
+      close: async () => {},
+    }
+  }
+  const coordinator = f.open({
+    onCommitted: async (batch) => {
+      committed.push(batch.events.map((row) => row.seq))
+    },
+    detachedRead: (id) => {
+      expect(id).toBe('s')
+      return read
+    },
+    onDetachedPage: async (batch, _signal, proof) => {
+      pages.push({
+        read,
+        seqs: batch.events.map((row) => row.seq),
+        from: batch.fromSeq,
+        to: batch.toSeq,
+        proof,
+      })
+      return { acceptedThrough: batch.toSeq }
+    },
+  })
+  try {
+    await coordinator.tick()
+    for (let seq = 2; seq <= 70; seq++) f.rows.get('s')!.push(event(seq, 'x/observer/status', {}))
+    leases.length = 0
+    await coordinator.tick()
+    // Inspection reads the new events once; the unread delivery is one empty page through the
+    // inspected head, proved by the digest inspection verified, and commits nothing new.
+    expect(leases).toEqual([70])
+    expect(pages).toEqual([
+      { read: false, seqs: [], from: 2, to: 70, proof: { throughSeq: 70, integrityDigest: 'a'.repeat(64) } },
+    ])
+    expect(committed).toEqual([])
+    read = true
+    f.rows.get('s')!.push(event(71, 'turn/end', { turn: 1, reason: 'completed' }))
+    leases.length = 0
+    await coordinator.tick()
+    // A consumer again: the page is read from its own snapshot and committed, as before.
+    expect(leases).toEqual([71, 71])
+    expect(pages.at(-1)).toMatchObject({ read: true, from: 71, to: 71 })
+    expect(committed).toEqual([[71]])
+    expect(coordinator.health().state).toBe('active')
+  } finally {
+    await coordinator.dispose()
+  }
+})

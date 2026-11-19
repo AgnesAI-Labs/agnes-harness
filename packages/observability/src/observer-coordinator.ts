@@ -56,6 +56,15 @@ export type ObserverCoordinatorOptions = {
    * and that call, so it must describe exactly the state the call sees.
    */
   detachedEvents?(sessionId: string): boolean
+  /**
+   * Whether this session's detached page must be read from source now. False promises that no
+   * consumer reads it: `onDetachedPage` accepts it unread, `stageExport` stages nothing and
+   * `onCommitted` adds nothing to what `onContext` already received for the same events (every
+   * delivered event was inspected first). The coordinator then
+   * calls `onDetachedPage` once with an empty page through the inspected head, proved by the
+   * digest that pass verified; nothing awaits between this answer and that call.
+   */
+  detachedRead?(sessionId: string): boolean
   /** Channel1 adapter only: bounded new-cut previews with explicit taint and current admission. */
   onExport?(
     batch: ObserverSourceBatch,
@@ -194,6 +203,17 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
       await lease?.close()
     }
   }
+  const accepted = (acceptance: void | ObserverExportAcceptance, from: number, last: number): number => {
+    if (
+      acceptance !== undefined &&
+      (Object.keys(acceptance).join() !== 'acceptedThrough' ||
+        !Number.isSafeInteger(acceptance.acceptedThrough) ||
+        acceptance.acceptedThrough < from - 1 ||
+        acceptance.acceptedThrough > last)
+    )
+      throw Error('observerExportAcceptanceInvalid')
+    return acceptance?.acceptedThrough ?? last
+  }
   async function work() {
     status = { ...status, state: 'active' }
     let cursor: string | undefined
@@ -328,6 +348,31 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
             if (privacyDigest(current) !== privacyDigest(views.get(member)!))
               throw Error('observerPrivacyChanged')
           }
+          if (
+            options.onDetachedPage &&
+            options.detachedRead &&
+            state.digest &&
+            state.inspected === state.head &&
+            !options.detachedRead(id)
+          ) {
+            const acceptance = await options.onDetachedPage(
+              {
+                sessionId: id,
+                fromSeq: from,
+                toSeq: state.head,
+                events: [],
+                privacy: { ...privacy, tainted: graph.has(id) },
+              },
+              signal,
+              { throughSeq: state.head, integrityDigest: state.digest },
+            )
+            state.committed = Math.max(state.committed, state.head)
+            state.delivered = accepted(acceptance, from, state.head)
+            if (state.delivered < state.head) break
+            from = state.head + 1
+            await yieldWork()
+            continue
+          }
           const detached = await readDetachedObserverPage({
             read: options.read,
             id,
@@ -422,15 +467,7 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
             }
           }
           const last = detached.events.at(-1)!.seq
-          if (
-            acceptance !== undefined &&
-            (Object.keys(acceptance).join() !== 'acceptedThrough' ||
-              !Number.isSafeInteger(acceptance.acceptedThrough) ||
-              acceptance.acceptedThrough < from - 1 ||
-              acceptance.acceptedThrough > last)
-          )
-            throw Error('observerExportAcceptanceInvalid')
-          state.delivered = acceptance?.acceptedThrough ?? last
+          state.delivered = accepted(acceptance, from, last)
           if (state.delivered < last) break
           from = detached.nextSeq
           await yieldWork()
