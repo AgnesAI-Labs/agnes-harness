@@ -1053,6 +1053,80 @@ describe('SQLite Observer source', () => {
     await expect(storage.observer.scanBounded('one', query, signal)).rejects.toThrow(/integrity/i)
     await expect(storage.observer.integrityAt('one', 1, signal)).rejects.toThrow(/integrity/i)
   })
+  function tamper(sql: string) {
+    const raw = new DatabaseSync(storage.file)
+    try {
+      raw.exec(sql)
+    } finally {
+      raw.close()
+    }
+  }
+  it('resumes from a cut this process verified, yet hashes every row it returns', async () => {
+    const first = await append('one', [ev('x/test', { n: 1 }), ev('x/test', { n: 2 })])
+    expect(await storage.observer.integrityAt('one', 2, signal)).toBe(first.state.headDigest)
+    // Below the verified cut, with its stored digests untouched: only a full rehash notices.
+    tamper('UPDATE events SET data = \'{"changed":true}\' WHERE seq = 1')
+    const second = await append('one', [ev('x/test', { n: 3 })], first.state)
+    expect(await storage.observer.integrityAt('one', 3, signal)).toBe(second.state.headDigest)
+    const tail = await storage.observer.scanBounded('one', { ...query, fromSeq: 3, toSeq: 3 }, signal)
+    expect(tail.rows.map((row) => row.seq)).toEqual([3])
+    const lease = await storage.observer.snapshot!('one', 3, signal)
+    try {
+      expect(await lease.integrityAt(3, signal)).toBe(second.state.headDigest)
+      await expect(lease.scan(query, signal)).rejects.toThrow(/digest mismatch/)
+    } finally {
+      await lease.close()
+    }
+    // The failure dropped every resume point.
+    await expect(storage.observer.integrityAt('one', 3, signal)).rejects.toThrow(/digest mismatch/)
+  })
+  it('keeps an older resume point behind a long walk for a lease that replays from it', async () => {
+    const rows = (count: number) => Array.from({ length: count }, (_, n) => ev('x/test', { n }))
+    const first = await append('one', rows(70))
+    expect(await storage.observer.integrityAt('one', 70, signal)).toBe(first.state.headDigest)
+    const second = await append('one', rows(1100), first.state)
+    expect(await storage.observer.integrityAt('one', 1170, signal)).toBe(second.state.headDigest)
+    tamper('UPDATE events SET data = \'{"changed":true}\' WHERE seq = 1')
+    const lease = await storage.observer.snapshot!('one', 1170, signal)
+    try {
+      expect(await lease.integrityAt(1170, signal)).toBe(second.state.headDigest)
+      const page = await lease.scan({ ...query, fromSeq: 71 }, signal)
+      expect(page.rows.map((row) => row.seq)).toEqual(Array.from({ length: 64 }, (_, n) => 71 + n))
+    } finally {
+      await lease.close()
+    }
+  })
+  it.each(['restart', 'replacement', 'head'])('verifies from seq 1 again after a %s', async (kind) => {
+    const first = await append('one', [ev('x/test', { n: 1 }), ev('x/test', { n: 2 })])
+    expect(await storage.observer.integrityAt('one', 2, signal)).toBe(first.state.headDigest)
+    if (kind === 'head') {
+      // A changed stored head no longer binds the remembered cut, so the prefix is rehashed.
+      const second = await append('one', [ev('x/test', { n: 3 })], first.state)
+      tamper(`UPDATE events SET integrity_digest = '${'b'.repeat(64)}' WHERE seq = 2`)
+      await expect(storage.observer.integrityAt('one', 3, signal)).rejects.toThrow(/integrity/i)
+      expect(second.state.headDigest).toMatch(/^[0-9a-f]{64}$/)
+      return
+    }
+    tamper('UPDATE events SET data = \'{"changed":true}\' WHERE seq = 1')
+    if (kind === 'restart') {
+      await storage.close()
+      storage = createSqliteStorage({ file: join(dir, 'sessions.db') })
+    } else {
+      const original = join(dir, 'original.db')
+      if (windows) return refusesReplacementWhileOpen(storage.file, original)
+      tamper('PRAGMA wal_checkpoint(TRUNCATE)')
+      renameSync(storage.file, original)
+      copyFileSync(original, storage.file)
+      try {
+        await expect(storage.observer.integrityAt('one', 2, signal)).rejects.toThrow(/digest mismatch/)
+      } finally {
+        unlinkSync(storage.file)
+        renameSync(original, storage.file)
+      }
+      return
+    }
+    await expect(storage.observer.integrityAt('one', 2, signal)).rejects.toThrow(/digest mismatch/)
+  })
   it('caps discovery and source pages at 64 and holds the explicit cut across an append', async () => {
     await append(
       'one',

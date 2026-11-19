@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
-import type { IntegrityState } from '@agnes/core-ledger/log/integrity'
+import { type ObserverCheckpointScope, observerVerification } from './storage-observer-checkpoints.js'
 import { type Cooperate, OBSERVER_EVENT_BYTES, OBSERVER_PAGE_BYTES } from './storage-observer-encoding.js'
 import { assertObserverPinState, type SourceRange } from './storage-observer-retention.js'
-import { observerSources, page, type Query, verify } from './storage-observer-scan.js'
+import { observerSources, page, type Query } from './storage-observer-scan.js'
 
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0
 export async function openObserverSnapshot(
@@ -14,13 +14,13 @@ export async function openObserverSnapshot(
   signal: AbortSignal,
   onClose: (lease: { close(): Promise<void> }) => void,
   onUncertain: (db: DatabaseSync, failure: unknown) => void,
+  checkpoints?: ObserverCheckpointScope,
 ) {
   if (!positive(cut)) throw new RangeError('observer snapshot requires a positive cut')
   const controller = new AbortController(),
     joined = AbortSignal.any([signal, lifetime, controller.signal])
   joined.throwIfAborted()
   const db = new DatabaseSync(file, { readOnly: true })
-  let state: IntegrityState = { lastSeq: 0, legacyThroughSeq: 0, headDigest: null }
   let active: Promise<unknown> | undefined,
     closed = false,
     disposed = false,
@@ -33,6 +33,7 @@ export async function openObserverSnapshot(
     db.exec('BEGIN')
     assertObserverPinState(db)
     sources = observerSources(db, key, cut)
+    checkpoints?.confirm()
   } catch (error) {
     try {
       db.close()
@@ -106,24 +107,8 @@ export async function openObserverSnapshot(
     active = work
     return work
   }
-  const advance = async (seq: number) => {
-    while (state.lastSeq < seq) {
-      const read = await page(
-        db,
-        sources,
-        {
-          fromSeq: state.lastSeq + 1,
-          toSeq: seq,
-          limit: 64,
-          maxBytes: OBSERVER_PAGE_BYTES,
-          maxEventBytes: OBSERVER_EVENT_BYTES,
-        },
-        cooperate,
-      )
-      state = await verify(read.rows, state, cooperate)
-      await cooperate(true)
-    }
-  }
+  // One verification cursor per transaction, separate from the scan read cursor.
+  const verification = observerVerification(db, key, sources, cooperate, checkpoints)
   const lease = {
     scan(query: Omit<Query, 'toSeq'>, signal: AbortSignal) {
       return run(signal, async () => {
@@ -136,7 +121,7 @@ export async function openObserverSnapshot(
           (nextRead !== undefined && query.fromSeq !== nextRead)
         )
           throw Error('observer snapshot sequence mismatch')
-        await advance(query.fromSeq - 1)
+        await verification.advance(query.fromSeq - 1)
         const read = await page(
           db,
           sources,
@@ -149,11 +134,7 @@ export async function openObserverSnapshot(
           },
           cooperate,
         )
-        state = await verify(
-          read.rows.filter((row) => row.seq > state.lastSeq),
-          state,
-          cooperate,
-        )
+        await verification.returned(read.rows)
         nextRead = read.nextSeq
         await cooperate(true)
         return { ...read, rows: read.rows.map(({ key: _key, ...row }) => row) }
@@ -161,10 +142,11 @@ export async function openObserverSnapshot(
     },
     integrityAt(seq: number, signal: AbortSignal) {
       return run(signal, async () => {
-        if (!positive(seq) || seq < state.lastSeq || seq > cut)
+        if (!positive(seq) || seq < verification.state.lastSeq || seq > cut)
           throw Error('observer snapshot digest unavailable')
-        await advance(seq)
+        const state = await verification.advance(seq)
         if (!state.headDigest) throw Error('observer integrity unavailable')
+        await cooperate() // A resumed digest reads no page: still observe cancellation.
         return state.headDigest
       })
     },
