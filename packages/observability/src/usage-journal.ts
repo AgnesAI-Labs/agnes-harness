@@ -248,7 +248,9 @@ function admitWriter(held: UsageWriter | undefined, path: string): { writer: Usa
 
 const writeAt = (fd: number, bytes: Uint8Array, offset: number, length: number, position: number) =>
   new Promise<number>((resolve, reject) =>
-    write(fd, bytes, offset, length, position, (error, written) => (error ? reject(error) : resolve(written))),
+    write(fd, bytes, offset, length, position, (error, written) =>
+      error ? reject(error) : resolve(written),
+    ),
   )
 const syncDescriptor = (fd: number) =>
   new Promise<void>((resolve, reject) => fsync(fd, (error) => (error ? reject(error) : resolve())))

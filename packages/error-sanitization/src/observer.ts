@@ -13,7 +13,10 @@ export function observerPrivateText(context: { workspace?: string; privateRoots:
     : []
   return (text: string): boolean => {
     const normalized = normalize(text)
-    if (roots.some((root) => normalized.includes(root)) || references.some((root) => normalized.includes(root)))
+    if (
+      roots.some((root) => normalized.includes(root)) ||
+      references.some((root) => normalized.includes(root))
+    )
       return true
     if (!context.workspace || isAbsolute(text) || !roots.length) return false
     // The workspace-relative reading of the text is the same for every root; resolve it once.
