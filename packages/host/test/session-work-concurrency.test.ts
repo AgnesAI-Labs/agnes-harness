@@ -66,15 +66,8 @@ it('retains all 16 actual judgment slots after abort until non-cooperative provi
         expect(dispatches).toBe(16)
         const recorded = billing.filter((row) => row.purpose === 'side-call')
         expect(recorded).toHaveLength(16)
-        // A sent call cut before any usage keeps its charge unknown: estimated tokens, no quoted credits.
         expect(
-          recorded.every(
-            (row) =>
-              row.turn === turn &&
-              row.interrupted === true &&
-              row.creditSource === 'estimated' &&
-              !('credits' in row),
-          ),
+          recorded.every((row) => row.turn === turn && row.interrupted === true && Number(row.credits) > 0),
         ).toBe(true)
         gate.open()
         const results = await Promise.all(jobs)

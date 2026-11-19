@@ -14,7 +14,7 @@ import { InferenceTiming } from './inference-timing.js'
 import { buildRegistry, type Registry } from './registry.js'
 import { resolveSelection, SlotUnresolved } from './route.js'
 import { buildStamp, renderPrefixedPrompt, type SentReport } from './stamp.js'
-import { estimateObservedCost } from './usage.js'
+import { estimateBilling, estimateCredits } from './usage.js'
 
 // A caller that says nothing still gets a bounded wait: an unbounded first-token wait is how a
 // hung route turns into a hung turn.
@@ -261,11 +261,6 @@ export async function* runInference(
         continue
       }
       if (ev.type === 'usage') {
-        const estimated = estimateObservedCost(
-          resolved.model,
-          { tokens: ev.tokens, ...(ev.tokenObservation ? { observation: ev.tokenObservation } : {}) },
-          deps.creditsPerUsd,
-        )
         // What the turn cost and how long it took, filled in here because this is the only layer
         // that knows both the catalogue price and when the turn began. A gateway that billed the
         // request is authoritative and is not second-guessed - including when it billed zero.
@@ -276,38 +271,31 @@ export async function* runInference(
           Number.isSafeInteger(ev.billing.usdMicros) &&
           ev.billing.usdMicros >= 0 &&
           (ev.billing.source === 'gateway' || ev.billing.source === 'estimated') &&
-          typeof ev.billing.subscription === 'boolean' &&
-          (ev.billing.source === 'gateway' || estimated.billing !== undefined)
+          typeof ev.billing.subscription === 'boolean'
             ? ev.billing
-            : estimated.billing
+            : estimateBilling(resolved.model, ev.tokens)
         // Do not let an invalid runtime billing object survive through the spread below. Adapter
         // implementations are TypeScript-typed, but a remote decoder can still hand one an invalid
         // value; only the closed shape above is allowed onto the public stream.
-        const { billing: _untrustedBilling, credits: _untrustedCredits, response, ...usage } = ev
-        const adapterCredits =
-          ev.credits !== undefined &&
-          Number.isFinite(ev.credits) &&
-          ev.credits >= 0 &&
-          (ev.creditSource === 'gateway' || estimated.credits !== undefined)
-            ? ev.credits
-            : undefined
+        const { billing: _untrustedBilling, response, ...usage } = ev
         // Credits the adapter did not state come from the gateway's own dollars when it billed the
         // request (a subscription has no per-request price to derive them from), and from the
         // catalogue otherwise. The source follows the figure: it says `gateway` only when a gateway
-        // supplied the number, whatever label the adapter attached.
+        // supplied the number, whatever label the adapter attached. Local spend is estimated from
+        // the tokens the wire reported, whatever their observation state; the token observations
+        // travel with the event so Observer's canonical export can tell a proven estimate apart.
         const gatewayCredits =
-          adapterCredits === undefined && safeBilling?.source === 'gateway' && !safeBilling.subscription
+          ev.credits === undefined && safeBilling?.source === 'gateway' && !safeBilling.subscription
             ? Math.max(0, Math.round((safeBilling.usdMicros / 1e6) * deps.creditsPerUsd * 1e6) / 1e6)
             : undefined
         yield {
           ...usage,
           creditsPerUsd: deps.creditsPerUsd,
           ...checkedResponse(response),
-          ...((adapterCredits ?? gatewayCredits ?? estimated.credits) === undefined
-            ? {}
-            : { credits: adapterCredits ?? gatewayCredits ?? estimated.credits }),
+          credits:
+            ev.credits ?? gatewayCredits ?? estimateCredits(resolved.model, ev.tokens, deps.creditsPerUsd),
           creditSource:
-            adapterCredits !== undefined
+            ev.credits !== undefined
               ? ev.creditSource
               : gatewayCredits !== undefined
                 ? 'gateway'

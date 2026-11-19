@@ -6,6 +6,7 @@ import {
   applyUsageAccounting,
   createUsageAccountingState,
   usageAccountingCost,
+  usageAccountingView,
 } from '@agnes/core-ledger/project/observer-usage'
 import type { SideCallOptions } from '@agnes/extension-api'
 import type { CostLedger, RequestBody } from '@agnes/protocol'
@@ -348,7 +349,7 @@ describe('side call tree budget', () => {
     })
   })
 
-  it('preserves a successful legacy quote and text while canonical charges and its budget remain unknown', async () => {
+  it('settles usage that names no credits at its frozen quote, which only the canonical export leaves unknown', async () => {
     const script: SideScript = async function* (request) {
       yield sentFor(request)
       yield { type: 'text_delta', delta: 'answer' }
@@ -368,20 +369,33 @@ describe('side call tree budget', () => {
         text: 'answer',
         usage: { credits: prepared.estimate.projectedCredits, creditObservation: 'quote' },
       })
+      const quote = prepared.estimate.projectedCredits as number
       const [cost] = sideCosts(await t.rows())
-      expect(data(cost)).toMatchObject({ creditObservation: 'quote' })
+      expect(data(cost)).toMatchObject({
+        credits: quote,
+        creditSource: 'estimated',
+        creditObservation: 'quote',
+      })
       const accounting = createUsageAccountingState()
       if (!cost) throw new Error('expected committed cost')
       applyUsageAccounting(accounting, cost.seq, 'main', data(cost) as unknown as CostLedger)
       expect(usageAccountingCost(accounting)).toMatchObject({ credits: null, creditsComplete: false })
-      expect(settle.mock.calls[0]?.[0]).toMatchObject({
-        actualMicro: null,
-        complete: false,
-        creditSource: 'unknown',
+      expect(usageAccountingView(accounting).credits).toEqual({
+        amount: quote,
+        source: 'estimated',
+        complete: true,
       })
+      expect(settle.mock.calls.map(([request]) => request)).toEqual([
+        expect.objectContaining({
+          actualMicro: chargeToMicrocredits(quote),
+          complete: true,
+          creditSource: 'estimated',
+          originCostSeq: cost.seq,
+        }),
+      ])
       const permitId = settle.mock.calls[0]?.[0].permitId
       if (!permitId) throw new Error('expected durable reservation')
-      expect(await t.storage.peekReservation?.(permitId)).toMatchObject({ status: 'unknown' })
+      expect(await t.storage.peekReservation?.(permitId)).toMatchObject({ status: 'settled' })
       const replay = await t.port.invoke(prepared, signal())
       expect(replay).toMatchObject({
         status: 'ok',
@@ -392,7 +406,7 @@ describe('side call tree budget', () => {
     })
   })
 
-  it('keeps the hold unknown when the deadline ends an unobserved call', async () => {
+  it('settles the hold at the estimate when the deadline ends the call', async () => {
     await withSession({ preset: withTreeBudget(), script: stalled }, async (t) => {
       const settle = vi.spyOn(t.storage, 'settleOrigin')
       const prepared = await t.port.prepare(options({ deadlineMs: 200 }))
@@ -400,16 +414,16 @@ describe('side call tree budget', () => {
       const [cost] = sideCosts(await t.rows())
       expect(settle.mock.calls.map(([request]) => request)).toEqual([
         expect.objectContaining({
-          actualMicro: null,
-          complete: false,
-          creditSource: 'unknown',
+          actualMicro: chargeToMicrocredits(prepared.estimate.projectedCredits as number),
+          complete: true,
+          creditSource: 'estimated',
           originCostSeq: cost?.seq,
         }),
       ])
     })
   })
 
-  it('keeps the late receipt quote from completing the budget when a call is revoked', async () => {
+  it('settles the hold at the estimate kept with the late receipt when the call is revoked', async () => {
     await withSession({ preset: withTreeBudget(), script: stalled }, async (t) => {
       const settle = vi.spyOn(t.storage, 'settleOrigin')
       const prepared = await t.port.prepare(options())
@@ -424,9 +438,9 @@ describe('side call tree budget', () => {
       expect(data(cost)).toMatchObject({ creditSource: 'estimated', interrupted: true })
       expect(settle.mock.calls.map(([request]) => request)).toEqual([
         expect.objectContaining({
-          actualMicro: null,
-          complete: false,
-          creditSource: 'unknown',
+          actualMicro: chargeToMicrocredits(prepared.estimate.projectedCredits as number),
+          complete: true,
+          creditSource: 'estimated',
           originCostSeq: cost?.seq,
         }),
       ])

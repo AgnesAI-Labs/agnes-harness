@@ -15,21 +15,35 @@ export type UsageAccountingRow = Pick<
   tokens?: CostLedger['tokens']
 }
 
-/** Serializable accounting indexes; adapters may persist and segment these independently of source pages. */
+/**
+ * Serializable accounting indexes; adapters may persist and segment these independently of source pages.
+ *
+ * Two ledgers of the same rows. The `legacy*` sums are what local views show: every credit and
+ * billing figure the cost rows hold, as local billing and budgets recorded them. The unprefixed sums
+ * are the canonical export's: a charge counts only when a gateway reported it or when every token
+ * bucket it was estimated from is proven, and a side-call quote never counts.
+ */
 export type UsageAccountingState = {
   effects: Record<string, true>
-  originals: Record<string, { lane: string; credits: boolean; legacyCredits: boolean; billing: boolean }>
+  originals: Record<
+    string,
+    { lane: string; credits: boolean; legacyCredits: boolean; billing: boolean; legacyBilling: boolean }
+  >
   totals: UsageView['totals']
   observedTokens: ObserverTokens
   originalsCount: number
   credits: number
   legacyCredits: number
   legacyCreditsCount: number
+  legacyCreditsGateway: boolean
   usdMicros: number
+  legacyUsdMicros: number
   creditsCount: number
   billingCount: number
+  legacyBillingCount: number
   creditsGateway: boolean
   billingGateway: boolean
+  legacyBillingGateway: boolean
   subscription: boolean
   reasoningComplete: boolean
   creditsPerUsd: number | null
@@ -48,11 +62,15 @@ export function createUsageAccountingState(): UsageAccountingState {
     credits: 0,
     legacyCredits: 0,
     legacyCreditsCount: 0,
+    legacyCreditsGateway: true,
     usdMicros: 0,
+    legacyUsdMicros: 0,
     creditsCount: 0,
     billingCount: 0,
+    legacyBillingCount: 0,
     creditsGateway: true,
     billingGateway: true,
+    legacyBillingGateway: true,
     subscription: true,
     reasoningComplete: true,
     creditsPerUsd: null,
@@ -81,6 +99,8 @@ export function applyUsageAccounting(
     if (original.legacyCredits) state.legacyCredits += row.adjustment.delta
     if (original.billing && row.adjustment.usdMicrosDelta !== undefined)
       state.usdMicros += row.adjustment.usdMicrosDelta
+    if (original.legacyBilling && row.adjustment.usdMicrosDelta !== undefined)
+      state.legacyUsdMicros += row.adjustment.usdMicrosDelta
     return true
   }
   Object.defineProperty(state.effects, row.effectId, {
@@ -89,11 +109,25 @@ export function applyUsageAccounting(
     configurable: true,
     writable: true,
   })
+  const tokens = row.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  const observed = observeTokenUsage({
+    tokens,
+    ...(row.tokenObservation ? { observation: row.tokenObservation } : {}),
+  })
+  // Local billing estimates from whatever tokens the wire reported; the export trusts such an
+  // estimate only when every bucket is proven. A gateway's own figure stands either way.
+  const proven = TOKEN_BUCKETS.every((key) => observed[key].value !== null)
+  const observedCredits =
+    row.credits !== undefined &&
+    row.creditObservation !== 'quote' &&
+    (row.creditSource === 'gateway' || proven)
+  const observedBilling = row.billing !== undefined && (row.billing.source === 'gateway' || proven)
   state.originals[String(seq)] = {
     lane,
-    credits: row.credits !== undefined && row.creditObservation !== 'quote',
+    credits: observedCredits,
     legacyCredits: row.credits !== undefined,
-    billing: row.billing !== undefined,
+    billing: observedBilling,
+    legacyBilling: row.billing !== undefined,
   }
   state.originalsCount++
   if (
@@ -105,11 +139,6 @@ export function applyUsageAccounting(
     if (state.originalsCount === 1) state.creditsPerUsd = row.creditsPerUsd
     else if (state.creditsPerUsd !== row.creditsPerUsd) state.conversionComplete = false
   } else state.conversionComplete = false
-  const tokens = row.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-  const observed = observeTokenUsage({
-    tokens,
-    ...(row.tokenObservation ? { observation: row.tokenObservation } : {}),
-  })
   for (const key of TOKEN_BUCKETS) {
     state.totals[key] += tokens[key] ?? 0
     const previous = state.observedTokens[key]
@@ -137,17 +166,23 @@ export function applyUsageAccounting(
   if (row.credits !== undefined) {
     state.legacyCredits += row.credits
     state.legacyCreditsCount++
-    if (row.creditObservation !== 'quote') {
+    state.legacyCreditsGateway &&= row.creditSource === 'gateway'
+    if (observedCredits) {
       state.credits += row.credits
       state.creditsCount++
       state.creditsGateway &&= row.creditSource === 'gateway'
     }
   }
   if (row.billing) {
-    state.usdMicros += row.billing.usdMicros
-    state.billingCount++
-    state.billingGateway &&= row.billing.source === 'gateway'
+    state.legacyUsdMicros += row.billing.usdMicros
+    state.legacyBillingCount++
+    state.legacyBillingGateway &&= row.billing.source === 'gateway'
     state.subscription &&= row.billing.subscription
+    if (observedBilling) {
+      state.usdMicros += row.billing.usdMicros
+      state.billingCount++
+      state.billingGateway &&= row.billing.source === 'gateway'
+    }
   }
   return true
 }
@@ -172,10 +207,11 @@ export function usageAccountingCost(state: Readonly<UsageAccountingState>): Obse
   }
 }
 
+/** The local view: totals, credits and charges as recorded, with the export's token observations. */
 export function usageAccountingView(state: Readonly<UsageAccountingState>) {
   const any = state.originalsCount > 0
-  const creditsComplete = any && state.creditsCount === state.originalsCount
-  const billingComplete = any && state.billingCount === state.originalsCount
+  const creditsComplete = any && state.legacyCreditsCount === state.originalsCount
+  const billingComplete = any && state.legacyBillingCount === state.originalsCount
   return {
     totals: { ...state.totals },
     observedTokens: any
@@ -187,16 +223,18 @@ export function usageAccountingView(state: Readonly<UsageAccountingState>) {
       ? {
           credits: {
             amount: Math.max(0, state.legacyCredits),
-            source: state.creditsGateway && creditsComplete ? ('gateway' as const) : ('estimated' as const),
+            source:
+              state.legacyCreditsGateway && creditsComplete ? ('gateway' as const) : ('estimated' as const),
             complete: creditsComplete,
           },
         }
       : {}),
-    ...(state.billingCount
+    ...(state.legacyBillingCount
       ? {
           cost: {
-            usdMicros: Math.max(0, state.usdMicros),
-            source: state.billingGateway && billingComplete ? ('gateway' as const) : ('estimated' as const),
+            usdMicros: Math.max(0, state.legacyUsdMicros),
+            source:
+              state.legacyBillingGateway && billingComplete ? ('gateway' as const) : ('estimated' as const),
             subscription: state.subscription,
           },
         }

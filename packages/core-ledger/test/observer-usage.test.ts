@@ -216,6 +216,45 @@ describe('canonical Observer turn usage', () => {
     expect(project(input(pending)).cost).toMatchObject({ credits: null, usdMicros: null, complete: false })
   })
 
+  it('exports a local estimate from unproven tokens as unknown while the local view keeps it', () => {
+    const estimated = (extra: Record<string, unknown> = {}) =>
+      cost('a', {
+        credits: 2,
+        creditSource: 'estimated',
+        billing: { usdMicros: 200, source: 'estimated', subscription: false },
+        ...extra,
+      })
+    const events = [
+      ...prefix(),
+      event(5, 'cost/ledger', estimated({ tokenObservation: undefined })),
+      event(6, 'turn/end', { turn: 1, reason: 'completed' }),
+    ]
+    expect(project(input(events)).cost).toMatchObject({
+      credits: null,
+      usdMicros: null,
+      complete: false,
+      creditsComplete: false,
+    })
+    const live = new TurnProjection()
+    for (const source of events) live.apply(source)
+    expect(live.turns[0]?.usage).toMatchObject({
+      credits: { amount: 2, source: 'estimated', complete: true },
+      cost: { usdMicros: 200, source: 'estimated' },
+      billingComplete: true,
+    })
+    const unknown = { state: 'unknown' }
+    events[4] = event(5, 'cost/ledger', estimated({ tokenObservation: { ...reported, cacheRead: unknown } }))
+    expect(project(input(events)).cost).toMatchObject({ credits: null, usdMicros: null })
+    events[4] = event(5, 'cost/ledger', estimated())
+    expect(project(input(events)).cost).toMatchObject({
+      credits: 2,
+      usdMicros: 200,
+      complete: true,
+      source: 'estimated',
+      creditSource: 'estimated',
+    })
+  })
+
   it('requires the original rules and refuses unsupported implementations', () => {
     const events = [...prefix(), event(5, 'turn/end', { turn: 1, reason: 'completed' })]
     expect(() => project(input(events.slice(1)))).toThrow('projectionRulesUnavailable')

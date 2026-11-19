@@ -491,7 +491,7 @@ describe('the answers', () => {
       })
     })
 
-    it('keeps charges unknown when the vendor reports no cost and complete token presence is unavailable', async () => {
+    it('estimates from the catalogue price when the vendor reports no cost', async () => {
       const route = routeDecl({
         models: [
           fakeModel({
@@ -515,9 +515,10 @@ describe('the answers', () => {
         pricing: { creditsPerUsd: 100 },
       })
       const usage = (await infer(provider)).find((e) => e.type === 'usage')
-      expect(usage).toMatchObject({ creditSource: 'estimated' })
-      expect(usage).not.toHaveProperty('billing')
-      expect(usage).not.toHaveProperty('credits')
+      expect(usage).toMatchObject({
+        billing: { usdMicros: 222, source: 'estimated', subscription: false },
+        creditSource: 'estimated',
+      })
     })
 
     it('refuses an ordinary chat request for this route without sending anything', async () => {

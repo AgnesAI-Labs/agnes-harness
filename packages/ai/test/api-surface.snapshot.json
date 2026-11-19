@@ -44,7 +44,6 @@
   "deviationGate",
   "estimateBilling",
   "estimateCredits",
-  "estimateObservedCost",
   "fetchProviderModels",
   "fileRetryLedger",
   "finish",

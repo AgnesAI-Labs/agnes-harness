@@ -440,10 +440,11 @@ async function dispatch(
       const end = ending(execution, seen, deadline, stopping, audit.output)
       code = end.code
       const [row, ...rest] = execution.rows(end.outcome, end.interrupted) as [EventInput, ...EventInput[]]
-      // The public v1 side-call result requires a number. Preserve its quote explicitly, while
-      // budget settlement and canonical accounting retain unknown charges.
+      // Usage that names no credits is priced at the frozen estimate, so the spend is never blank.
+      // The row, result and tree budget carry that number like any other spend; the `quote` mark
+      // only tells Observer's canonical export that the usage did not produce it.
       const cost =
-        end.kind !== 'no_spend' && (row.data as CostLedger).credits === undefined
+        seen.usage && (row.data as CostLedger).credits === undefined
           ? {
               ...row,
               data: {

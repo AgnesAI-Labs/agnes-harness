@@ -33,14 +33,7 @@ function assembly() {
       script: () => [
         {
           type: 'usage',
-          tokens: { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000, reasoning: 0 },
-          tokenObservation: {
-            input: { state: 'reported' },
-            output: { state: 'reported' },
-            cacheRead: { state: 'reported' },
-            cacheWrite: { state: 'reported' },
-            reasoning: { state: 'reported' },
-          },
+          tokens: { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000 },
           creditSource: 'estimated',
         },
         { type: 'done', reason: 'stop' },

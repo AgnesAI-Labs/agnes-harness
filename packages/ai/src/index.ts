@@ -131,4 +131,4 @@ export {
   type RetryAttemptRecord,
 } from './retry.js'
 export { buildStamp, renderPrefixedPrompt, type SentReport, toolSchemaHash } from './stamp.js'
-export { estimateBilling, estimateCredits, estimateObservedCost } from './usage.js'
+export { estimateBilling, estimateCredits } from './usage.js'

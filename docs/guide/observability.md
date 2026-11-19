@@ -98,13 +98,16 @@ Token buckets now carry optional observation metadata: `reported`, `derived` wit
 presence metadata is unknown, while an explicitly reported zero is measured zero. The canonical
 projection uses integer-or-null buckets; one unknown contributing call makes that bucket unknown.
 Known partial totals remain local explanations. Credits and USD micro-dollar billing are separate units;
-credits are converted only with an explicit credits-per-USD factor. Unknown tokens or prices cannot
-produce an estimated charge or release a budget reservation as free usage. Real gateway billing,
-including a zero charge, remains authoritative even when tokens are unknown.
+credits are converted only with an explicit credits-per-USD factor. Local billing, credits, budgets
+and the usage panel estimate from the token counts the wire reported, whatever their observation
+state. The canonical projection counts such an estimate only when every token bucket is proven;
+otherwise that charge is unknown, not zero. Real gateway billing, including a zero charge, remains
+authoritative even when tokens are unknown.
 
 The bundled Pi wire library normalizes absent usage fields to numeric zero before AGH receives them.
-It does not preserve per-bucket presence, so these numbers currently retain unknown observations and
-cannot support token-derived charge estimates. Custom adapters may publish explicit observations when
+It does not preserve per-bucket presence, so these numbers currently retain unknown observations:
+local spend is still estimated from them, while the canonical projection reports the charge unknown.
+Custom adapters may publish explicit observations when
 their wire contract proves them. Old ledger rows are never upgraded by guessing from their zeros.
 
 `firstPublicTextMs` measures provider invocation entry to the first nonempty public assistant text on
@@ -127,6 +130,6 @@ rules and their digest bind each canonical revision; rebuilding requires the ori
 billing facts and supported deterministic implementations. These data contracts do not enable external
 Observer delivery. External receiver verification remains a separate prerequisite.
 
-The v1 side-call API still requires numeric credits. When no charge was observed, its frozen legacy quote carries `creditObservation: 'quote'`, including a legacy zero for an unpriced quote. This is compatibility data: canonical charge completeness stays false and the budget retains unknown spend. The terminal and cost row must agree with the committed original quote.
+The v1 side-call API still requires numeric credits. When usage names no credits, the call is priced at its frozen legacy quote, which carries `creditObservation: 'quote'`, including a legacy zero for an unpriced quote. Local billing and the tree budget settle with that number like any other spend; canonical charge completeness stays false. The terminal and cost row must agree with the committed original quote.
 
 The daemon policy owner currently refuses positive OTLP save/test operations when the authenticated context lane is unavailable; disabled drafts remain available through the guarded legacy method. Usage and trajectory have separate policy floors. The standard installation supplies no external usage receiver approval, so external usage remains unavailable until the executable has verified the actual receiver contract. Cold policy reads do not start a Worker or perform recovery. Starting with `AGH_TELEMETRY_DISABLED=1` or `true` durably invalidates prior usage/trajectory grants when the owner checkpoint transition succeeds; removing it requires fresh activation. Another nonempty value is a configuration error. See [backend authority](../develop/observer-authority.md) for restart, quota and failure boundaries.

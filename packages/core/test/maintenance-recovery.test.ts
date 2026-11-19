@@ -110,10 +110,10 @@ describe('maintenance recovery', () => {
     const costs = ofEffect(all, 'cost/ledger')
     expect(costs).toHaveLength(1)
     expect(costs[0]?.lane).toBe(MAINTENANCE_LANE)
-    expect(data(costs[0])).not.toHaveProperty('credits')
     expect(data(costs[0])).toMatchObject({
       purpose: 'side-call',
       tokens: { input: intent.inputTokens, output: 0 },
+      credits: intent.projectedCredits,
       creditSource: 'estimated',
       interrupted: true,
     })

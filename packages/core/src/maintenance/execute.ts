@@ -232,16 +232,17 @@ function ending(seen: Seen, cut: Cut | undefined): Ending {
   return { outcome: 'error', reason: 'provider', code: seen.error?.code ?? 'TRANSPORT' }
 }
 
-/** Observed spend, or a known zero only when dispatch was refused. Quotes do not settle charges. */
+/** The cost row: the usage the provider reported, else the frozen estimate if it may have been sent. */
 function costOf(
   seen: Seen,
   end: Ending,
   effectId: string,
   record: ModelRecord,
   inputTokens: number,
+  projected: number | undefined,
 ): CostLedger {
   const usage = seen.usage
-  const credits = usage?.credits ?? (seen.dispatched ? undefined : 0)
+  const credits = usage?.credits ?? (seen.dispatched ? projected : 0)
   return {
     purpose: 'side-call',
     effectId,
@@ -427,7 +428,7 @@ async function dispatch(
     disarm()
     const build = (observed: Seen) => {
       const end = ending(observed, cuts.cut())
-      const cost = costOf(observed, end, effectId, record, inputTokens)
+      const cost = costOf(observed, end, effectId, record, inputTokens, projected)
       const durationMs = Math.max(0, Math.round(performance.now() - started))
       const dispatched = observed.dispatched ? 'may-have-sent' : 'not-sent'
       const rows = [

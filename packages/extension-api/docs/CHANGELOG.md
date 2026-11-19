@@ -13,9 +13,9 @@ API additions require a minor version; removals or semantic changes require a ma
 - Optional persistence `observer` capability and `PersistenceObserverReadPort` for stable discovery,
   byte-bounded original-row reads, verified integrity, ancestry and source retention. Providers that
   omit it remain usable; Observer source access is unavailable without an explicit capability.
-- Optional `SideCallUsage.creditObservation: 'quote'` preserves the required v1 numeric quote when
-  charges are unknown. A quote is not a bill or a completed budget settlement; successful text and
-  replay remain compatible. Canonical accounting reports the charge unknown.
+- Optional `SideCallUsage.creditObservation: 'quote'` marks credits priced at the frozen v1 quote
+  because the usage named none. Local billing and budgets settle with that number as before;
+  successful text and replay remain compatible. Canonical accounting reports the charge unknown.
 - Optional token observations, provider invocation ordering and credit conversion metadata on cost
   rows. Legacy numeric token values remain compatible and carry unknown presence when metadata is absent.
 

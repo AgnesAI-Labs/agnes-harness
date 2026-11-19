@@ -223,17 +223,13 @@ describe('a turn that ends while a side call is in flight', () => {
             expect(data(primary)).toMatchObject({ tokens: { input: 10, output: 5 }, credits: 1 })
             const start = ofType(rows, 'turn/start')[0]
             const charged = ofType(rows, 'cost/ledger').reduce(
-              (sum, row) =>
-                sum +
-                (data(row).creditObservation === 'quote'
-                  ? 0
-                  : Math.round(Number(data(row).credits ?? 0) * 1_000_000)),
+              (sum, row) => sum + Math.round(Number(data(row).credits ?? 0) * 1_000_000),
               0,
             )
-            const tree = await t.storage.projectTree(`${t.session.key}:main:${start?.seq}`)
-            expect(tree).toMatchObject({ settledMicro: BigInt(charged) })
-            if (!tree) throw new Error('expected tree budget')
-            expect(tree.heldMicro).toBeGreaterThan(0n)
+            expect(await t.storage.projectTree(`${t.session.key}:main:${start?.seq}`)).toMatchObject({
+              settledMicro: BigInt(charged),
+              heldMicro: 0n,
+            })
           }
         }
       }
