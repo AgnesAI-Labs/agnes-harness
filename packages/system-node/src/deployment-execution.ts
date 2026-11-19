@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { channel } from 'node:diagnostics_channel'
-import { createRequire } from 'node:module'
 import { Dispatcher } from 'undici'
+// Static, so a bundle or SEA inlines the manifest of the very undici it bundles; a runtime lookup
+// finds no undici on disk there and would stop every importer of the deployment network at load.
+import undiciPackage from 'undici/package.json' with { type: 'json' }
 
 export type DeploymentExecution = { result: Promise<Response>; drained: Promise<void> }
 export type DeploymentFetch = typeof globalThis.fetch & {
@@ -11,7 +13,7 @@ export type DeploymentFetch = typeof globalThis.fetch & {
 type Admission = { trace: DeploymentExecutionTrace; open: boolean; count: number }
 const admissions = new AsyncLocalStorage<Admission>()
 const requests = new WeakMap<object, DeploymentExecutionTrace>()
-const pinned = createRequire(import.meta.url)('undici/package.json').version === '7.29.0'
+const pinned = undiciPackage.version === '7.29.0'
 channel('undici:request:create').subscribe((raw) => {
   const admission = admissions.getStore(),
     request = (raw as { request: object }).request
