@@ -116,6 +116,22 @@ describe('SQLite Observer source', () => {
       await range.close()
     }
   })
+  it('reuses a row verification only for identical stored bytes and chain state', async () => {
+    await append('one', [ev('x/test', { n: 1 }), ev('x/test', { n: 2 }), ev('x/test', { n: 3 })])
+    const all = { ...query, toSeq: 3 }
+    const first = await storage.observer.scanBounded('one', all, signal)
+    // The same rows again, through a lease that resumes from the point the first pass recorded.
+    const lease = await storage.observer.snapshot!('one', 3, signal)
+    expect((await lease.scan({ ...all, fromSeq: 1 }, signal)).rows).toEqual(first.rows)
+    const digest = await lease.integrityAt(3, signal)
+    await lease.close()
+    expect(digest).toBe(await storage.observer.integrityAt('one', 3, signal))
+    // A row changed after it was verified is verified again, and fails.
+    const raw = new DatabaseSync(storage.file)
+    raw.prepare('UPDATE events SET data = ? WHERE seq = 2').run('{"n":20}')
+    raw.close()
+    await expect(storage.observer.scanBounded('one', all, signal)).rejects.toThrow(/integrity|digest/i)
+  })
   it('holds no strict source transaction between calls and shares admission with snapshots', async () => {
     await append('one', [ev('x/test', {})])
     expect(storage.observer.openVerifiedWalk).toBeTypeOf('function')
