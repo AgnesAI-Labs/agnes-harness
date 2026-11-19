@@ -13,6 +13,12 @@ import { openConfiguredPersistence, sqlitePersistenceProvider } from '../../src/
 import { createSqliteStorage, type SqliteStorage } from '../../src/adapters/storage-sqlite.js'
 
 const signal = new AbortController().signal
+// SQLite opens its file without delete sharing on Windows, so the file of an open source can be
+// neither renamed nor replaced there: the OS itself keeps a replacement generation from appearing.
+const windows = process.platform === 'win32'
+function refusesReplacementWhileOpen(file: string, moved: string) {
+  expect(() => renameSync(file, moved)).toThrow(/EBUSY|EPERM|EACCES/)
+}
 const query = { fromSeq: 1, toSeq: 1, limit: 64, maxBytes: 1024 * 1024, maxEventBytes: 4 * 1024 * 1024 }
 
 function admitted(port: PersistenceObserverReadPort | undefined): PersistenceObserverReadPort {
@@ -159,6 +165,7 @@ describe('SQLite Observer source', () => {
         await walk.close()
       }
       const original = join(dir, 'original.db')
+      if (windows) return refusesReplacementWhileOpen(storage.file, original)
       renameSync(storage.file, original)
       copyFileSync(original, storage.file)
       try {
@@ -394,6 +401,7 @@ describe('SQLite Observer source', () => {
     await expect(storage.observer.openVerifiedWalk!('x'.repeat(257), 1, signal)).rejects.toThrow()
     expect((await storage.observer.scanBounded('x'.repeat(257), query, signal)).rows).toHaveLength(1)
     const original = join(dir, 'real.db')
+    if (windows) return refusesReplacementWhileOpen(storage.file, original)
     renameSync(storage.file, original)
     symlinkSync(original, storage.file)
     try {

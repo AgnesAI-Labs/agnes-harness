@@ -1,13 +1,47 @@
-import { createHmac, randomBytes } from 'node:crypto'
-import { closeSync, fstatSync, lstatSync, readSync, realpathSync } from 'node:fs'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import {
+  closeSync,
+  fstatSync,
+  fsyncSync,
+  linkSync,
+  lstatSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import {
   createPrivateDirectorySync,
+  createPrivateFileSync,
   hasPrivateDaclSync,
   openCanonicalFileSync,
-  publishFileDurablySync,
   syncDirectorySync,
 } from '@agnes/system-node'
+
+/**
+ * Publishes the seed durably without replacing one. Its bytes go to a file created private (on
+ * Windows a protected owner-only DACL; an ordinary file there only inherits its directory's
+ * entries and fails the private check), so the linked name is private too.
+ */
+function publishSeed(directory: string, path: string, text: string): void {
+  const temporary = `${path}.${randomUUID()}.tmp`
+  const fd = createPrivateFileSync(temporary)
+  try {
+    try {
+      writeFileSync(fd, text)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    linkSync(temporary, path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  } finally {
+    rmSync(temporary, { force: true })
+  }
+  syncDirectorySync(directory)
+}
 
 /** Constant private state; no destination/identifier history is retained. */
 export function createObservabilityIdentity(home?: string) {
@@ -32,7 +66,7 @@ export function createObservabilityIdentity(home?: string) {
       lstatSync(path)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      publishFileDurablySync(path, `${seed.toString('hex')}\n`)
+      publishSeed(directory, path, `${seed.toString('hex')}\n`)
     }
     const fd = openCanonicalFileSync(path)
     try {

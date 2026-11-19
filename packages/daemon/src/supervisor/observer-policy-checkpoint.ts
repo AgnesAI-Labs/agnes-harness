@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import {
@@ -8,7 +8,12 @@ import {
   type UsageStorageBudget,
 } from '@agnes/observability/observer'
 import { jcs, sha256Hex } from '@agnes/protocol'
-import { hasPrivateDaclSync, openObserverContinuityStore, syncDirectory } from '@agnes/system-node'
+import {
+  createPrivateDirectorySync,
+  hasPrivateDaclSync,
+  openObserverContinuityStore,
+  syncDirectory,
+} from '@agnes/system-node'
 import { createObserverPolicyCurrent } from '@agnes/system-node/observer-policy-current'
 import type {
   ObserverPolicyCheckpoint,
@@ -148,7 +153,14 @@ function createPhysicalAdmission(
         const names = [directory, 'outside-policy-checkpoint', 'outside-registry']
         charged.replace(names.reduce((bytes, name) => bytes + budget.account(name).used, 0))
         for (const name of names) budget.account(name).replace(0)
-        mkdirSync(directory, { recursive: true, mode: 0o700 })
+        // The admitted home exists. Create each missing level private: on Windows a recursive
+        // mkdir only inherits the home's entries, which the protected-DACL check refuses.
+        for (const level of [dirname(directory), directory])
+          try {
+            createPrivateDirectorySync(level)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+          }
         if (!hasPrivateDaclSync(directory) || lstatSync(directory).isSymbolicLink())
           throw Error('observerBindingUnsafe')
       })()

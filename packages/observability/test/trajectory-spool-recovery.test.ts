@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { jcs, sha256Hex } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -9,6 +8,7 @@ import { readTrajectoryTransition } from '../src/trajectory-spool-recovery.js'
 import { draft, stored } from '../src/trajectory-spool-values.js'
 import { usageChainBytes } from '../src/usage-chain.js'
 import type { CatalogPrefix } from '../src/usage-checkpoint-contract.js'
+import { privateTempRoot, writePrivateFileSync } from './fixtures/private-temp.js'
 
 // This is a forward-only admitted prefix-reader contract, not a private page/call-count assertion.
 const stream = vi.hoisted(() => ({ last: 0 }))
@@ -34,7 +34,7 @@ afterEach(async () => {
 })
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 async function fixture(rollover: boolean) {
-  const directory = await mkdtemp(join(await realpath(tmpdir()), 'trajectory-prefix-'))
+  const directory = privateTempRoot('trajectory-prefix-')
   roots.push(directory)
   const namespace = 'a'.repeat(64),
     id = '11111111-1111-4111-8111-111111111111',
@@ -137,10 +137,9 @@ async function fixture(rollover: boolean) {
     ],
   })
   for (let at = 0; at < segments.length; at++)
-    await writeFile(
+    writePrivateFileSync(
       join(directory, `catalog-v1-${String(at + 1).padStart(10, '0')}.jsonl`),
       Buffer.concat(segments[at] ?? []),
-      { mode: 0o600 },
     )
   const input = {
     directory,

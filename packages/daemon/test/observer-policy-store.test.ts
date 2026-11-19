@@ -13,6 +13,7 @@ import type {
   ObserverPolicyStoreOptions,
 } from '../src/supervisor/observer-policy-contract.js'
 import { createObserverPolicyStore } from '../src/supervisor/observer-policy-store.js'
+import { privateTempRoot, writePrivateFileSync } from './fixtures/private-temp.js'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -50,7 +51,7 @@ const target = (revision = 6): ObserverPolicyDocument => ({
   },
 })
 async function fixture() {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), 'observer-policy-')))
+  const directory = privateTempRoot('observer-policy-')
   roots.push(directory)
   let head: ObserverPolicyHead | undefined
   const events: string[] = []
@@ -146,7 +147,7 @@ it.each([1, 2, 3])(
 it('refuses future, unknown and mismatched pairs instead of restoring a local positive policy', async () => {
   const f = await fixture(),
     store = createObserverPolicyStore(f.options)
-  await writeFile(join(f.directory, 'observer-policy.json'), JSON.stringify({ version: 2 }), { mode: 0o600 })
+  writePrivateFileSync(join(f.directory, 'observer-policy.json'), JSON.stringify({ version: 2 }))
   await expect(store.read()).rejects.toThrow('observerFormatUnsupported')
   await rm(join(f.directory, 'observer-policy.json'))
   const intent = await store.beginSetup(id(1), id(2), id(3))
@@ -196,7 +197,7 @@ it('retains replacement reservations after early rejection until the original ch
 })
 it('admits retained temporary/orphan bytes and keeps the fixed shared account limit', async () => {
   const f = await fixture()
-  await writeFile(join(f.directory, 'observer-policy.json.orphan.tmp'), 'orphan', { mode: 0o600 })
+  writePrivateFileSync(join(f.directory, 'observer-policy.json.orphan.tmp'), 'orphan')
   f.options.admit = async (account) => {
     account.reserve(6, true)
   }
@@ -223,10 +224,9 @@ it.each(['policy', 'marker', 'head'] as const)(
     if (kind === 'head')
       f.setHead({ version: 1, padding: 'x'.repeat(16384) } as unknown as ObserverPolicyHead)
     else
-      await writeFile(
+      writePrivateFileSync(
         join(f.directory, kind === 'policy' ? 'observer-policy.json' : 'observer-policy-marker.json'),
         jcs({ version: 1, padding: 'x'.repeat(kind === 'policy' ? 65536 : 16384) }) + '\n',
-        { mode: 0o600 },
       )
     await expect(store.read()).rejects.toThrow()
     expect(f.budget.used).toBe(0)
@@ -612,9 +612,7 @@ it('composes the real outside checkpoint with one admitted physical budget and c
   expect(physical.budget.used).toBeGreaterThanOrEqual(beforeReopen)
   const pending = physical.budget.account('outside-registry:pending')
   pending.reserve(4096, true)
-  await writeFile(join(outside, '.pending-22222222-2222-2222-2222-222222222222'), Buffer.alloc(4096), {
-    mode: 0o600,
-  })
+  writePrivateFileSync(join(outside, '.pending-22222222-2222-2222-2222-222222222222'), Buffer.alloc(4096))
   pending.quarantine()
   const heldCharge = physical.budget.used
   usage = createUsageContext(usageOptions)

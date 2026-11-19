@@ -1,4 +1,4 @@
-import { mkdir, open } from 'node:fs/promises'
+import { mkdir, open, truncate } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
   IncrementalSha256,
@@ -78,7 +78,8 @@ function parseBody(manifest: UsageManifest, body: Uint8Array): ParsedRecord[] {
 /** Synthetic local conformance receiver. It supplies no authenticated production receiver authority. */
 export async function openUsageReceiverFixture(directory: string, options: FixtureOptions = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 })
-  const file = await open(join(directory, 'accepted.jsonl'), 'a+', 0o600)
+  const path = join(directory, 'accepted.jsonl')
+  const file = await open(path, 'a+', 0o600)
   const retained = new Map<string, Retained>()
   const current = new Map<string, ObserverUsageRecord>()
   const batches = new Map<string, UsageAck>()
@@ -154,7 +155,8 @@ export async function openUsageReceiverFixture(directory: string, options: Fixtu
       }
       if (pending.byteLength > journalLineBytes) invalid()
     }
-    if (pending.byteLength) await file.truncate(complete)
+    // Windows opens an append handle without write-data access, so it cannot set the end of file.
+    if (pending.byteLength) await truncate(path, complete)
     // Complete recovered lines may have been written before a failed sync. Fence all reuse on sync.
     await sync('recover')
   } catch (error) {

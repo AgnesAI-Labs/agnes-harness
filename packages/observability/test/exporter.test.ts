@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -15,6 +15,7 @@ import { createCanonicalTelemetry } from '../src/provider-canonical.js'
 import { acquireObservability } from '../src/runtime.js'
 import { OtlpTransport } from '../src/transport.js'
 import { memoryCollector } from '../testkit/index.js'
+import { privateTempRoot, replaceWithOrdinaryFileSync } from './fixtures/private-temp.js'
 
 const event = (seq: number, type: string, data = {}): EventEnvelope =>
   ({ seq, type, data, ts: new Date().toISOString() }) as EventEnvelope
@@ -206,7 +207,7 @@ it('bounds in-flight delivery, retains retryable failures and flushes after reco
 it('preserves session watermarks while fencing a held batch on destination change', async () => {
   const collector = await memoryCollector()
   const nextCollector = await memoryCollector()
-  const home = await mkdtemp(join(tmpdir(), 'agh-otlp-upgrade-'))
+  const home = privateTempRoot('agh-otlp-upgrade-')
   await writeFile(
     join(home, 'observability.json'),
     JSON.stringify({ enabled: true, endpoint: collector.endpoint, redaction: 'content' }),
@@ -743,7 +744,7 @@ it('preserves elapsed queue age when the wall clock moves back before dispatch',
 it('persists private destination-scoped identities and refuses unsafe seed files', async () => {
   const collector = await memoryCollector(),
     other = await memoryCollector()
-  const home = await mkdtemp(join(tmpdir(), 'agh-otlp-identity-'))
+  const home = privateTempRoot('agh-otlp-identity-')
   const snapshot = async (endpoint: string, ownerHome = home) => {
     const provider = createObservability({ enabled: true, endpoint }, { home: ownerHome })
     const release = provider.bindSession('private-session', {
@@ -779,7 +780,7 @@ it('persists private destination-scoped identities and refuses unsafe seed files
       expect(payload).not.toContain(value)
     const seed = join(home, 'observability', 'identity.seed')
     expect(await readFile(seed, 'utf8')).toMatch(/^[0-9a-f]{64}\n$/)
-    await chmod(seed, 0o644)
+    replaceWithOrdinaryFileSync(seed)
     const unsafe = createObservability({ enabled: true, endpoint: collector.endpoint }, { home })
     expect(() => unsafe.lifecycle('worker', 'start', undefined, 'private-worker')).not.toThrow()
     await unsafe.dispose()

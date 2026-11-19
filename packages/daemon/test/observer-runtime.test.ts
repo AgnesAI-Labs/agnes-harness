@@ -8,6 +8,7 @@ import { createSupervisorObserver } from '../src/supervisor/observer.js'
 import { createObserverBackendClient } from '../src/supervisor/observer-backend-client.js'
 import { observerLifecycle } from '../src/supervisor/observer-lifecycle.js'
 import { observerPorts } from '../src/supervisor/observer-ports.js'
+import { privateTempRoot, writePrivateFileSync } from './fixtures/private-temp.js'
 
 it('fences a real writer admission whose authenticated reply arrives after completed supervisor revocation', async () => {
   const root = await mkdtemp(join(tmpdir(), 'observer-owner-'))
@@ -508,7 +509,7 @@ it('materializes a first local turn discovered after completion through the actu
     await quotaSession.run({ until: 'turn-end', signal })
     expect(quotaSession.lastSeq).toBeGreaterThan(priorHead)
     const occupied = join(root, 'home', 'observability', 'usage', 'records', 'quota-fixture')
-    await writeFile(occupied, '', { mode: 0o600 })
+    writePrivateFileSync(occupied, '')
     await truncate(occupied, 255 * 1024 * 1024)
     runtime = createSupervisorObserver(
       state as never,
@@ -534,7 +535,7 @@ it('materializes a first local turn discovered after completion through the actu
 
 it('reacquires a durable source hold after an interrupted release that already reached the provider', async () => {
   const { createUsageContext } = await import('../src/supervisor/observer-usage-context.js')
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-release-')))
+  const root = privateTempRoot('observer-release-')
   const signal = new AbortController().signal,
     holds = new Set<string>()
   const options = {
@@ -728,7 +729,7 @@ it('retains the original source lease admission after a lost close reply until t
 it('notifies the owning capture fence synchronously before any disposable projection open', async () => {
   const { createUsageContext } = await import('../src/supervisor/observer-usage-context.js')
   const { stat } = await import('node:fs/promises')
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-projection-fence-')))
+  const root = privateTempRoot('observer-projection-fence-')
   const generations: string[] = []
   let refuse = true
   const options = {

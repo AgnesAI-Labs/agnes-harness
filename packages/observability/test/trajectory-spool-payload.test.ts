@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
-import { appendFile, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { appendFile, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { EventEnvelope } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -10,6 +9,7 @@ import type { OwnedBatchProjection } from '../src/trajectory-spool-contract.js'
 import { openTrajectoryPayload } from '../src/trajectory-spool-payload.js'
 import { createUsageStorageBudget } from '../src/usage-budget.js'
 import { inventoryUsageStorage } from '../src/usage-inventory.js'
+import { privateTempRoot } from './fixtures/private-temp.js'
 
 const roots: string[] = [],
   stores: Array<{ close(): Promise<void> }> = []
@@ -77,7 +77,7 @@ function projection(count = 1): TrajectoryProjectionInput {
   }
 }
 async function fixture(count = 1) {
-  const root = await mkdtemp(join(await realpath(tmpdir()), 'trajectory-payload-'))
+  const root = privateTempRoot('trajectory-payload-')
   roots.push(root)
   const directory = join(root, 'payload'),
     budget = createUsageStorageBudget(),

@@ -42,11 +42,13 @@ it('uses the actual public SDK transport and model-selection contracts', async (
     },
     's',
   )
-  expect(() =>
+  const socket = () =>
     sdk.unixTransport(
       releaseTransport({ socketPath: '/tmp/synthetic.sock', pid: 45, processStartId: 'synthetic' }),
-    ),
-  ).not.toThrow()
+    )
+  // On Windows the daemon listens only on a pipe and the SDK refuses every unverified local path.
+  if (process.platform === 'win32') expect(socket).toThrow('Windows pipe requires a verified server identity')
+  else expect(socket).not.toThrow()
   expect(() =>
     sdk.unixTransport(
       releaseTransport({ socketPath: '\\\\.\\pipe\\synthetic', pid: 45, processStartId: 'synthetic' }),

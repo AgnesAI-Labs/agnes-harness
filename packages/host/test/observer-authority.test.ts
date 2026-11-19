@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type ObserverReadPort, observerTurnAdmission } from '@agnes/observability/observer'
@@ -9,6 +9,7 @@ import {
   type ObserverAuthorityDeps,
 } from '../src/runtime/services/observer-authority.js'
 import { createTestHost } from '../testkit/index.js'
+import { privateTempRoot } from './fixtures/private-temp.js'
 
 const signal = new AbortController().signal
 const actor = { id: 'owner', org: 'synthetic', role: 'owner', deptPath: [], attrs: {} }
@@ -695,8 +696,13 @@ it.each(['absent', 'integrity', 'privacy'] as const)(
 it('reopens a pre-feature session and injects the outside witness root into its real exporter privacy context', async () => {
   const { observabilityKind } = await import('@agnes/observability')
   const { normalizePluginExport } = await import('@agnes/plugin-runtime/host')
-  const root = await mkdtemp(join(tmpdir(), 'observer-root-binding-'))
+  const root = privateTempRoot('observer-root-binding-')
+  // The session works beside the private data home, not in it: inside it, every relative text
+  // (the session key included) would name a private path and the delivery would be refused.
+  const workspace = `${root}-workspace`
+  await mkdir(workspace)
   cleanups.push(() => rm(root, { recursive: true, force: true }))
+  cleanups.push(() => rm(workspace, { recursive: true, force: true }))
   const privateRoot = `${root}-outside-witness`
   const bound = new Map<string, readonly string[]>()
   const provider = {
@@ -743,9 +749,14 @@ it('reopens a pre-feature session and injects the outside witness root into its 
       ],
     },
   }
-  const first = await createTestHost({ dataDir: root, packages, disableSessionTitle: true })
+  const first = await createTestHost({
+    dataDir: root,
+    workspaceRoot: workspace,
+    packages,
+    disableSessionTitle: true,
+  })
   cleanups.push(() => first.host.close())
-  await first.host.createSession({ key: 'pre-feature', cwd: root, skipBackgroundWriters: true })
+  await first.host.createSession({ key: 'pre-feature', cwd: workspace, skipBackgroundWriters: true })
   expect(bound.get('pre-feature')).toBeUndefined()
   const originalPrivacy = (await first.host.observerBackend!('pre-feature', 'privacy', {}, signal)) as {
     privateRoots: string[]
@@ -765,6 +776,7 @@ it('reopens a pre-feature session and injects the outside witness root into its 
   cleanups.push(async () => exportLifetime.abort())
   const next = await createTestHost({
     dataDir: root,
+    workspaceRoot: workspace,
     packages,
     disableSessionTitle: true,
     observer: {
@@ -801,7 +813,7 @@ it('reopens a pre-feature session and injects the outside witness root into its 
   cleanups.push(() => next.host.close())
   const session = await next.host.createSession({
     key: 'pre-feature',
-    cwd: root,
+    cwd: workspace,
     skipBackgroundWriters: true,
   })
   expect(session.key).toBe('pre-feature')

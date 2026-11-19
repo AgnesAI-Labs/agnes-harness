@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
-import { appendFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { appendFile, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { observerRecordBytes } from '@agnes/core-ledger/project/observer-usage'
 import type { ObserverGrant, ObserverUsageRecord } from '@agnes/protocol'
@@ -10,6 +9,7 @@ import {
   type UsageStore,
   type UsageStoreOptions,
 } from '../src/usage-store.js'
+import { privateTempRoot } from './fixtures/private-temp.js'
 
 const roots: string[] = []
 const stores: UsageStore[] = []
@@ -75,7 +75,7 @@ export function record(id = 1): ObserverUsageRecord {
   }
 }
 export async function fixture() {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'agh-usage-')))
+  const root = privateTempRoot('agh-usage-')
   roots.push(root)
   await writeFile(join(root, 'source-pins.jsonl'), '', { mode: 0o600 })
   let now = new Date('2026-11-01T00:00:00.000Z')

@@ -1,16 +1,5 @@
 import { createHash } from 'node:crypto'
-import {
-  appendFile,
-  chmod,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  writeFile,
-} from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { appendFile, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { jcs } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -18,6 +7,11 @@ import { createUsageStorageBudget } from '../src/usage-budget.js'
 import type { CatalogPrefix, CheckpointedControl } from '../src/usage-checkpoint-contract.js'
 import { openCheckpointedControl, openUsageControl } from '../src/usage-control.js'
 import { usageByteView } from '../src/usage-journal.js'
+import {
+  privateTempRoot,
+  replaceWithOrdinaryFileSync,
+  writePrivateFileSync,
+} from './fixtures/private-temp.js'
 
 function deferred() {
   let resolve: () => void = () => {
@@ -109,7 +103,7 @@ function required(prefix: CatalogPrefix | null): CatalogPrefix {
 }
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 async function fixture() {
-  const root = await mkdtemp(join(await realpath(tmpdir()), 'checkpoint-control-'))
+  const root = privateTempRoot('checkpoint-control-')
   roots.push(root)
   const directory = join(root, 'catalog'),
     namespace = 'a'.repeat(64)
@@ -279,7 +273,7 @@ it.each(['before append', 'after append', 'replaced file', 'nonempty file'] as c
         await entered.promise
         if (boundary === 'replaced file') {
           await rename(file, `${file}.foreign`)
-          await writeFile(file, '', { mode: 0o600 })
+          writePrivateFileSync(file, '')
         } else if (boundary === 'nonempty file') await appendFile(file, 'foreign bytes')
         abort.abort(Error('cancel enrollment'))
         await Promise.resolve()
@@ -438,7 +432,7 @@ it.each(['tamper', 'gap', 'unknown-tail', 'extra-segment', 'slot-version'] as co
     if (mode === 'gap') await rm(file)
     if (mode === 'unknown-tail') await appendFile(file, '{"untrusted":"tail"}\n')
     if (mode === 'extra-segment')
-      await writeFile(join(f.directory, 'catalog-v1-0000000002.jsonl'), '{}\n', { mode: 0o600 })
+      writePrivateFileSync(join(f.directory, 'catalog-v1-0000000002.jsonl'), '{}\n')
     if (mode === 'slot-version') {
       const slot = join(f.directory, 'publication-a.json')
       await writeFile(slot, (await readFile(slot, 'utf8')).replace('"version":1', '"version":2'))
@@ -456,11 +450,11 @@ it('bounds numeric replay before traversal and refuses unknown unsafe files befo
   await store.close()
   await expect(f.open({ ...required(f.outside), segment: Number.MAX_SAFE_INTEGER })).rejects.toThrow()
   const unknown = join(f.directory, 'unrelated-private-file')
-  await writeFile(unknown, 'preserved', { mode: 0o600 })
+  writePrivateFileSync(unknown, 'preserved')
   const reopened = await f.open()
   await reopened.close()
   expect(await readFile(unknown, 'utf8')).toBe('preserved')
-  await chmod(unknown, 0o644)
+  replaceWithOrdinaryFileSync(unknown)
   await expect(f.open()).rejects.toThrow()
 })
 
@@ -746,7 +740,7 @@ it('quarantines a disappearing entry during locked measurement instead of admitt
   await f.publish(store)
   await store.close()
   const unknown = join(f.directory, 'preserved-unknown')
-  await writeFile(unknown, 'x'.repeat(4096), { mode: 0o600 })
+  writePrivateFileSync(unknown, 'x'.repeat(4096))
   fault.measure = unknown
   const budget = createUsageStorageBudget()
   await expect(f.open(f.outside, budget)).rejects.toThrow('entry disappeared during inventory')

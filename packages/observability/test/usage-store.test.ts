@@ -4,6 +4,7 @@ import { observerRecordBytes } from '@agnes/core-ledger/project/observer-usage'
 import type { ObserverUsageRecord } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { UsageStoreOptions } from '../src/usage-store.js'
+import { replaceWithOrdinaryFileSync, writePrivateFileSync } from './fixtures/private-temp.js'
 import { cleanupUsageFixtures, fixture, grant, hash, record } from './usage-store-fixtures.js'
 
 const recoverySyncFault = vi.hoisted(() => ({ file: undefined as string | undefined }))
@@ -139,12 +140,10 @@ it('retains canonical LF bytes, deduplicates replay, and never authorizes an old
   const metadata = (await readdir(f.options.directory)).filter((name) => /^metadata-v1-/.test(name))
   expect(metadata.length).toBeGreaterThan(0)
   const unknown = join(f.options.directory, 'metadata-v2-root')
-  await writeFile(unknown, 'unrecognized version\n', { mode: 0o600 })
+  writePrivateFileSync(unknown, 'unrecognized version\n')
   // Neither a stale derived page nor an interrupted private replacement is delivery evidence.
   for (const name of metadata) await writeFile(join(f.options.directory, name), 'corrupt derived index\n')
-  await writeFile(join(f.options.directory, 'metadata-v1-0000000001.page.tmp'), 'interrupted', {
-    mode: 0o600,
-  })
+  writePrivateFileSync(join(f.options.directory, 'metadata-v1-0000000001.page.tmp'), 'interrupted')
   await truncate(join(f.options.directory, 'metadata-v1-0000000001.page.tmp'), 1024 * 1024 + 1)
   f.advance(2)
   // A full directory snapshot is unavailable; recovery must enumerate bounded entries instead.
@@ -358,7 +357,7 @@ it('fails closed on missing origins, grants, malformed records, nested fields, u
   await expect(unavailable.pending(grant, 64)).rejects.toThrow('observerOriginUnavailable')
   await unavailable.close()
   const future = join(f.options.directory, 'records-v2-0000000001.jsonl')
-  await writeFile(future, '{}\n', { mode: 0o600 })
+  writePrivateFileSync(future, '{}\n')
   await expect(f.open()).rejects.toThrow('usageFormatUnsupported')
   await rm(future)
   await writeFile(join(f.options.directory, 'format.json'), '{"version":99}\n', { mode: 0o600 })
@@ -380,7 +379,7 @@ it('retains a source pin on quota refusal while existing records can still prepa
       ).map(async (name) => (await readFile(join(f.options.directory, name))).length),
     )
   ).reduce((sum, bytes) => sum + bytes, 0)
-  await writeFile(filler, '', { mode: 0o600 })
+  writePrivateFileSync(filler, '')
   // There is room for the canonical append alone, but not its private index replacement.
   await truncate(filler, 15 * 1024 * 1024 - used - observerRecordBytes(record(3)).length - 128)
   const full = await f.open({ quotaBytes: 16 * 1024 * 1024 })
@@ -573,11 +572,12 @@ it('retains exact bytes and source evidence when filesystem writes are refused',
   const recovered = await f.open()
   expect(await recovered.pending(grant, 64)).toEqual([a])
   await recovered.close()
-  await chmod(file, 0o644)
-  await expect(f.open()).rejects.toThrow('usageFileUnsafe')
-  await chmod(file, 0o600)
-  const unsafe = join(f.options.directory, 'metadata-v1-9999999999.page')
   const image = await readFile(file)
+  replaceWithOrdinaryFileSync(file)
+  await expect(f.open()).rejects.toThrow('usageFileUnsafe')
+  await rm(file)
+  writePrivateFileSync(file, image)
+  const unsafe = join(f.options.directory, 'metadata-v1-9999999999.page')
   await symlink(file, unsafe)
   await expect(f.open()).rejects.toThrow()
   expect(await readFile(file)).toEqual(image)
@@ -844,15 +844,15 @@ it('inventories all reopened component bytes before control reconstruction can r
     if (name.startsWith('metadata-')) await rm(join(directories[2], name))
   const checkpoint = join(f.root, 'checkpoint.json')
   const orphan = join(f.root, '.pending-00000000-0000-0000-0000-000000000000')
-  await writeFile(orphan, 'x'.repeat(256), { mode: 0o600 })
-  await writeFile(checkpoint, JSON.stringify({ evidence: 'x'.repeat(2048) }), { mode: 0o600 })
+  writePrivateFileSync(orphan, 'x'.repeat(256))
+  writePrivateFileSync(checkpoint, JSON.stringify({ evidence: 'x'.repeat(2048) }))
   const physical = () =>
     directories.reduce(
       (sum, dir) => sum + readdirSync(dir).reduce((n, name) => n + lstatSync(join(dir, name)).size, 0),
       lstatSync(checkpoint).size + lstatSync(orphan).size,
     )
   const padding = join(directories[0], 'quota-fixture')
-  await writeFile(padding, '', { mode: 0o600 })
+  writePrivateFileSync(padding, '')
   await truncate(padding, budget.quota - physical() - 4096)
   const reopened = api.createUsageStorageBudget(budget.quota)
   let peak = physical()
@@ -921,10 +921,9 @@ it('inventories all reopened component bytes before control reconstruction can r
   ).rejects.toThrow('usageDirectoryUnsafe')
   expect(() => unknown.account(directories[2]).reserve(1, true)).toThrow('storageBlocked')
   await truncate(padding, lstatSync(padding).size - 1024 * 1024)
-  await writeFile(
+  writePrivateFileSync(
     join(directories[2], 'writer.lock'),
     JSON.stringify({ pid: 2147483647, token: 'dead-owner' }),
-    { mode: 0o600 },
   )
   const recoveredBudget = api.createUsageStorageBudget(budget.quota)
   await api.inventoryUsageStorage({
@@ -953,7 +952,7 @@ it('physically discards only verified never-authorized local bytes and preserves
   expect(await store.read(second.recordId)).toEqual(observerRecordBytes(record(3)))
   await store.close()
   const orphan = join(f.options.directory, '.rewrite-00000000-0000-4000-8000-000000000000')
-  await writeFile(orphan, observerRecordBytes(record()), { mode: 0o600 })
+  writePrivateFileSync(orphan, observerRecordBytes(record()))
   const reopened = await f.open()
   expect((await readdir(f.options.directory)).some((name) => name.startsWith('.rewrite-'))).toBe(false)
   await expect(reopened.read(first.recordId)).rejects.toThrow('usageRecordMissing')

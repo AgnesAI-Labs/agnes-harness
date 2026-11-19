@@ -1,5 +1,4 @@
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type EventEnvelope, jcs, sha256Hex } from '@agnes/protocol'
 import { openObserverContinuityStore } from '@agnes/system-node'
@@ -14,6 +13,7 @@ import type {
   TrajectoryStageAdmission,
 } from '../src/trajectory-spool-contract.js'
 import { createUsageStorageBudget } from '../src/usage-budget.js'
+import { privateTempRoot } from './fixtures/private-temp.js'
 
 const roots: string[] = [],
   stores: Array<{ close(): Promise<void> }> = []
@@ -29,7 +29,7 @@ export function gate() {
   return { promise, resolve }
 }
 export async function fixture() {
-  const root = await mkdtemp(join(await realpath(tmpdir()), 'trajectory-spool-'))
+  const root = privateTempRoot('trajectory-spool-')
   roots.push(root)
   let head: TrajectoryHead | undefined
   let firstEver = true

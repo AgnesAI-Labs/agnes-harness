@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Context } from '@agnes/cordis'
 import { mandatoryObserverEvent } from '@agnes/error-sanitization/observer'
@@ -25,6 +24,7 @@ import {
   startObservabilityFeed,
 } from '../src/runtime/services/observability-feed.js'
 import { normalizeObserverSource } from '../src/runtime/services/observer-source.js'
+import { privateTempRoot } from './fixtures/private-temp.js'
 
 const closed = 'E_PROVIDER_UNAVAILABLE: service binding is closed'
 const admissionOwner = 'fixture/owner'
@@ -103,7 +103,7 @@ describe('observability feed', () => {
     let appended!: () => void,
       resolveDelivery!: () => void,
       calls = 0
-    const home = await mkdtemp(join(tmpdir(), 'agh-feed-custom-'))
+    const home = privateTempRoot('agh-feed-custom-')
     const callbacks = new Map<string, (...args: any[]) => void>()
     const run = async () => 'turn result'
     const session = {
@@ -421,7 +421,7 @@ describe('observability feed', () => {
 it.each([false, true])(
   'composes the selected official exporter with canonical cuts/live scope (memory=%s)',
   async (memory) => {
-    const home = await mkdtemp(join(tmpdir(), 'agh-feed-canonical-'))
+    const home = privateTempRoot('agh-feed-canonical-')
     const collector = await memoryCollector()
     const config = { enabled: true, endpoint: collector.endpoint, redaction: 'content' as const }
     const provider = createObservability(config, { home, requireAuthorization: true })
@@ -643,7 +643,7 @@ it.each([
   'scope-rejection',
   'scope-refused',
 ])('admits channel1 previews before every selected custom provider (%s)', async (mode) => {
-  const home = await mkdtemp(join(tmpdir(), 'agh-feed-preview-'))
+  const home = privateTempRoot('agh-feed-preview-')
   const rows: EventEnvelope[] = [envelope('session/start', {})]
   const seen: Readonly<EventEnvelope>[] = [],
     local: Readonly<EventEnvelope>[] = []
@@ -851,7 +851,7 @@ it.each([
 it.each([true, false])(
   'seals only after original delivery and forwards exact provider drain proof (available=%s)',
   async (available) => {
-    const home = await mkdtemp(join(tmpdir(), 'agh-feed-drain-'))
+    const home = privateTempRoot('agh-feed-drain-')
     let deliver!: () => void, entered!: () => void, release!: () => void
     const started = new Promise<void>((resolve) => {
       entered = resolve
@@ -952,7 +952,7 @@ it.each([true, false])(
 it.each(['completion', 'invalidation'])(
   'keeps one live scope across partial cuts and seals on authenticated %s',
   async (mode) => {
-    const home = await mkdtemp(join(tmpdir(), 'agh-feed-live-scope-'))
+    const home = privateTempRoot('agh-feed-live-scope-')
     const scopeAbort = new AbortController()
     const scope = {
       signal: scopeAbort.signal,
@@ -1059,7 +1059,7 @@ it.each([
     const { writeFile } = await import('node:fs/promises')
     const { acquireObservability, observabilityConfig } = await import('@agnes/observability')
     const { jcs, sha256Hex } = await import('@agnes/protocol')
-    const home = await mkdtemp(join(tmpdir(), 'agh-feed-long-page-'))
+    const home = privateTempRoot('agh-feed-long-page-')
     await writeFile(
       join(home, 'observability.json'),
       JSON.stringify({ enabled: true, endpoint: 'http://collector.invalid' }),

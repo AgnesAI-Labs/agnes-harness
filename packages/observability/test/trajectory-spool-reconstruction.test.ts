@@ -1,7 +1,8 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { jcs, sha256Hex } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
+import { writePrivateFileSync } from './fixtures/private-temp.js'
 import { cleanup, gate as deferred, selection, sourceRow } from './trajectory-spool-fixture.js'
 import { lostCatalog, phase } from './trajectory-spool-reconstruction-fixture.js'
 
@@ -535,7 +536,7 @@ it('preserves and charges unknown catalog evidence beside a known reconstruction
   await expect(f.open()).rejects.toThrow('header CAS interrupted')
   f.owner.replaceExpected = replace
   const unknown = join(f.options.directory, 'catalog', 'unexplained-evidence')
-  await writeFile(unknown, 'preserve original evidence', { mode: 0o600 })
+  writePrivateFileSync(unknown, 'preserve original evidence')
   await expect(f.open()).rejects.toThrow('replayWindowUnknown')
   expect(await readFile(unknown, 'utf8')).toBe('preserve original evidence')
   expect(f.head).toEqual(x.old)

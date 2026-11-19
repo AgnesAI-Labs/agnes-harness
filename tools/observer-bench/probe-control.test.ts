@@ -240,7 +240,12 @@ it('replay reconstructs phase without old ACKs or reset and Boolean recording fa
   }
 })
 
-it.each(['read', 'path-change', 'wrong-inode', 'unsafe-file', 'bad-options'])(
+// PrivateTail admits a file by POSIX owner and mode bits. Windows has neither (no getuid), so a
+// 0644 file is not a distinct case there.
+const readerFailures = ['read', 'path-change', 'wrong-inode', 'unsafe-file', 'bad-options'].filter(
+  (failure) => failure !== 'unsafe-file' || process.platform !== 'win32',
+)
+it.each(readerFailures)(
   'invalidates private reader evidence for %s and closes only its original descriptor',
   (failure) => {
     const root = fs.mkdtempSync(join(tmpdir(), 'control-failure-')),
