@@ -2,9 +2,10 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Event } from '@agnes/core'
 import { type IntegrityState, verifyIntegrityRowCooperatively } from '@agnes/core-ledger/log/integrity'
 import type { PersistenceObserverReadPort } from '@agnes/extension-api'
+import { preparedStatement } from './prepared-statements.js'
 import {
+  assertStructure,
   type Cooperate,
-  encodedSize,
   encodeStoredRow,
   integrityFailure,
 } from './storage-observer-encoding.js'
@@ -28,10 +29,11 @@ export function observerSources(db: DatabaseSync, key: string, cut?: number): So
   for (;;) {
     if (seen.has(key) || seen.size >= 64) integrityFailure('invalid ancestry')
     seen.add(key)
-    if (db.prepare('SELECT 1 FROM ledger_integrity_failure_v1 WHERE session_key = ?').get(key))
+    if (preparedStatement(db, 'SELECT 1 FROM ledger_integrity_failure_v1 WHERE session_key = ?').get(key))
       integrityFailure('source has a persisted verification failure')
-    const row = db
-      .prepare(`SELECT
+    const row = preparedStatement(
+      db,
+      `SELECT
         CASE WHEN typeof(format_version) = 'integer' AND format_version = 1 THEN format_version END AS format_version,
         parent_key,
         CASE WHEN typeof(boundary_seq) = 'integer' AND boundary_seq BETWEEN 0 AND 9007199254740991 THEN boundary_seq END AS boundary_seq,
@@ -39,8 +41,8 @@ export function observerSources(db: DatabaseSync, key: string, cut?: number): So
         CASE WHEN typeof(last_seq) = 'integer' AND last_seq BETWEEN 0 AND 9007199254740991 THEN last_seq END AS last_seq
         FROM (SELECT format_version, parent_key, boundary_seq,
           COALESCE((SELECT MAX(seq) FROM events WHERE session_key = sessions.session_key), boundary_seq, 0) AS last_seq
-          FROM sessions WHERE session_key = ?)`)
-      .get(key) as
+          FROM sessions WHERE session_key = ?)`,
+    ).get(key) as
       | {
           format_version: number | null
           parent_key: string | null
@@ -78,12 +80,13 @@ export function rowIntegrity(
   seq: number,
 ): NonNullable<EncodedRow['integrity']> {
   // Even corrupt metadata is transferred with fixed bounds; source payload columns are never selected here.
-  const row = db
-    .prepare(`SELECT substr(integrity_mode, 1, 7) AS mode,
+  const row = preparedStatement(
+    db,
+    `SELECT substr(integrity_mode, 1, 7) AS mode,
     substr(integrity_prev, 1, 65) AS previousDigest, substr(integrity_digest, 1, 65) AS digest,
     octet_length(integrity_mode) AS modeBytes, octet_length(integrity_prev) AS prevBytes, octet_length(integrity_digest) AS digestBytes
-    FROM events WHERE session_key = ? AND seq = ?`)
-    .get(key, seq) as
+    FROM events WHERE session_key = ? AND seq = ?`,
+  ).get(key, seq) as
     | {
         mode: string | null
         previousDigest: string | null
@@ -138,9 +141,16 @@ export async function page(db: DatabaseSync, sources: SourceRange[], query: Quer
   while (nextSeq <= query.toSeq && rows.length < query.limit) {
     const source = sources.find((range) => range.fromSeq <= nextSeq && range.throughSeq >= nextSeq)
     if (!source) integrityFailure('source sequence unavailable')
-    const size = await encodedSize(db, source.key, nextSeq, query.maxEventBytes, cooperate)
-    if (rows.length > 0 && sourceBytes + size > query.maxBytes) break
-    const encoded = await encodeStoredRow(db, source.key, nextSeq, size, cooperate)
+    const fit = rows.length > 0 ? query.maxBytes - sourceBytes : Number.POSITIVE_INFINITY
+    const { size, encoded } = await encodeStoredRow(
+      db,
+      source.key,
+      nextSeq,
+      { max: query.maxEventBytes, fit },
+      cooperate,
+    )
+    if (!encoded) break
+    await assertStructure(encoded, cooperate)
     rows.push({ key: source.key, seq: nextSeq, encoded, integrity: rowIntegrity(db, source.key, nextSeq) })
     sourceBytes += size
     nextSeq++
@@ -149,6 +159,7 @@ export async function page(db: DatabaseSync, sources: SourceRange[], query: Quer
   return { rows, sourceBytes, nextSeq }
 }
 
+const utf8 = new TextDecoder('utf-8', { fatal: true })
 export async function verify(
   rows: readonly SourceRow[],
   state: IntegrityState,
@@ -157,7 +168,7 @@ export async function verify(
   for (const row of rows) {
     let event: Event
     try {
-      event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(row.encoded)) as Event
+      event = JSON.parse(utf8.decode(row.encoded)) as Event
     } catch {
       integrityFailure('stored event cannot be decoded')
     }

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { CoreError } from '@agnes/core'
+import { preparedStatement } from './prepared-statements.js'
 
 export const OBSERVER_PAGE_BYTES = 1024 * 1024
 export const OBSERVER_EVENT_BYTES = 4 * OBSERVER_PAGE_BYTES
@@ -60,95 +61,104 @@ function quotedChunk(bytes: Uint8Array): Buffer {
   return Buffer.concat(parts)
 }
 
-/** Each transfer from SQLite is at most 16 KiB; no SELECT ever transfers the whole payload column. */
-function* encodedChunks(db: DatabaseSync, key: string, seq: number): Generator<Uint8Array> {
-  const header = db
-    .prepare(`SELECT
-      CASE WHEN typeof(v) = 'integer' AND v BETWEEN 1 AND 9007199254740991 THEN v END AS v,
-      CASE WHEN typeof(ignorable) = 'integer' AND ignorable IN (0, 1) THEN ignorable END AS ignorable,
-      (ignorable IS NULL OR (typeof(ignorable) = 'integer' AND ignorable IN (0, 1))) AS ignorable_valid
-      FROM events WHERE session_key = ? AND seq = ?`)
-    .get(key, seq) as { v: number | null; ignorable: number | null; ignorable_valid: number } | undefined
-  if (!header || !Number.isSafeInteger(header.v) || header.ignorable_valid !== 1)
+type Header = { v: number | null; ignorable: number | null; ignorable_valid: number; n: number } & Record<
+  `n${number}`,
+  number | null
+>
+// One fixed-shape metadata row: header fields, every column's byte length and their sum, the cheap
+// lower bound that refuses giant columns without transferring any of their bytes.
+const HEADER = `SELECT
+  CASE WHEN typeof(v) = 'integer' AND v BETWEEN 1 AND 9007199254740991 THEN v END AS v,
+  CASE WHEN typeof(ignorable) = 'integer' AND ignorable IN (0, 1) THEN ignorable END AS ignorable,
+  (ignorable IS NULL OR (typeof(ignorable) = 'integer' AND ignorable IN (0, 1))) AS ignorable_valid,
+  ${fields.map(([column], i) => `octet_length(${column}) AS n${i}`).join(', ')},
+  ${fields.map(([column]) => `COALESCE(octet_length(${column}), 0)`).join(' + ')} AS n
+  FROM events WHERE session_key = ? AND seq = ?`
+// Used only when all columns together are at most one chunk, so this transfer is also bounded.
+const WHOLE = `SELECT ${fields.map(([column], i) => `CAST(${column} AS BLOB) AS c${i}`).join(', ')}
+  FROM events WHERE session_key = ? AND seq = ?`
+const PART = fields.map(
+  ([column]) =>
+    `SELECT substr(CAST(${column} AS BLOB), ?, ?) AS chunk FROM events WHERE session_key = ? AND seq = ?`,
+)
+const OPTIONAL = new Set(['register', 'surface_op', 'source_event_seqs'])
+
+/** Each transfer from SQLite is at most 16 KiB; no SELECT ever transfers more than one chunk. */
+function* encodedChunks(db: DatabaseSync, key: string, seq: number, header: Header): Generator<Uint8Array> {
+  if (!Number.isSafeInteger(header.v) || header.ignorable_valid !== 1)
     integrityFailure('missing or invalid event header')
   yield Buffer.from(`{"seq":${seq},"v":${header.v}`)
-  for (const [column, name, json] of fields) {
-    const size = db
-      .prepare(`SELECT octet_length(${column}) AS n FROM events WHERE session_key = ? AND seq = ?`)
-      .get(key, seq) as { n: number | null }
-    if (size.n === null) {
-      if (['register', 'surface_op', 'source_event_seqs'].includes(column)) continue
+  const whole =
+    header.n <= CHUNK
+      ? (preparedStatement(db, WHOLE).get(key, seq) as Record<string, Uint8Array | null> | undefined)
+      : undefined
+  if (header.n <= CHUNK && !whole) integrityFailure('source changed during snapshot')
+  for (const [index, [column, name, json]] of fields.entries()) {
+    const n = header[`n${index}`]
+    if (n === null || n === undefined) {
+      if (OPTIONAL.has(column)) continue
       integrityFailure('missing event field')
     }
     yield Buffer.from(`,"${name}":${json ? '' : '"'}`)
-    for (let at = 0; at < size.n; ) {
-      const row = db
-        .prepare(
-          `SELECT substr(CAST(${column} AS BLOB), ?, ?) AS chunk FROM events WHERE session_key = ? AND seq = ?`,
-        )
-        .get(at + 1, CHUNK, key, seq) as { chunk: Uint8Array }
-      let bytes = row.chunk
-      // Do not split a UTF-8/WTF-8 sequence at a scalar chunk boundary.
-      if (!json && at + bytes.length < size.n) {
-        let end = bytes.length - 1
-        while (end > 0 && ((bytes[end] as number) & 0xc0) === 0x80) end--
-        if ((bytes[end] as number) >= 0xc0) bytes = bytes.subarray(0, end)
+    if (whole) {
+      const bytes = whole[`c${index}`]
+      if (!(bytes instanceof Uint8Array) || bytes.length !== n) integrityFailure('source changed during snapshot')
+      if (n) yield json ? bytes : quotedChunk(bytes)
+    } else
+      for (let at = 0; at < n; ) {
+        const row = preparedStatement(db, PART[index] as string).get(at + 1, CHUNK, key, seq) as
+          | { chunk: Uint8Array }
+          | undefined
+        let bytes = row?.chunk ?? new Uint8Array()
+        // Do not split a UTF-8/WTF-8 sequence at a scalar chunk boundary.
+        if (!json && at + bytes.length < n) {
+          let end = bytes.length - 1
+          while (end > 0 && ((bytes[end] as number) & 0xc0) === 0x80) end--
+          if ((bytes[end] as number) >= 0xc0) bytes = bytes.subarray(0, end)
+        }
+        if (!bytes.length) integrityFailure('empty source chunk')
+        at += bytes.length
+        yield json ? bytes : quotedChunk(bytes)
       }
-      if (!bytes.length) integrityFailure('empty source chunk')
-      at += bytes.length
-      yield json ? bytes : quotedChunk(bytes)
-    }
     if (!json) yield Buffer.from('"')
   }
   if (header.ignorable) yield Buffer.from(',"ignorable":true')
   yield Buffer.from('}')
 }
 
-/** Exact size pass before allocation, including JSON escaping, UTF-8 and all envelope fields. */
-export async function encodedSize(
-  db: DatabaseSync,
-  key: string,
-  seq: number,
-  max: number,
-  cooperate: Cooperate,
-): Promise<number> {
-  // A cheap lower bound refuses giant columns without even transferring their first chunk.
-  const columns = fields.map(([column]) => `COALESCE(octet_length(${column}), 0)`).join(' + ')
-  const floor = db
-    .prepare(`SELECT ${columns} AS n FROM events WHERE session_key = ? AND seq = ?`)
-    .get(key, seq) as { n: number } | undefined
-  if (!floor) integrityFailure('missing event')
-  if (floor.n > max) eventTooLarge()
-  let size = 0
-  for (const chunk of encodedChunks(db, key, seq)) {
-    size += chunk.byteLength
-    if (size > max) eventTooLarge()
-    await cooperate()
-  }
-  return size
-}
-
+/**
+ * The exact envelope bytes, read once, including JSON escaping, UTF-8 and all envelope fields.
+ * Above `max` the event is refused. Above `fit` (the rest of a page) the row is still sized exactly,
+ * so an oversized event is refused at the same row as before, but its bytes are not kept.
+ */
 export async function encodeStoredRow(
   db: DatabaseSync,
   key: string,
   seq: number,
-  size: number,
+  limits: { max: number; fit: number },
   cooperate: Cooperate,
-): Promise<Buffer> {
-  const encoded = Buffer.allocUnsafe(size)
-  let offset = 0
-  for (const chunk of encodedChunks(db, key, seq)) {
-    encoded.set(chunk, offset)
-    offset += chunk.length
+): Promise<{ size: number; encoded?: Buffer }> {
+  const header = preparedStatement(db, HEADER).get(key, seq) as Header | undefined
+  if (!header) integrityFailure('missing event')
+  if (header.n > limits.max) eventTooLarge()
+  const parts: Uint8Array[] = []
+  let size = 0
+  let keep = true
+  for (const chunk of encodedChunks(db, key, seq, header)) {
+    size += chunk.byteLength
+    if (size > limits.max) eventTooLarge()
+    if (keep && size > limits.fit) {
+      keep = false
+      parts.length = 0
+    }
+    if (keep) parts.push(chunk)
     await cooperate()
   }
-  if (offset !== size) integrityFailure('source changed during snapshot')
-  await assertStructure(encoded, cooperate)
-  return encoded
+  return keep ? { size, encoded: Buffer.concat(parts, size) } : { size }
 }
 
 /** Count JSON values (including the root), not property names; root depth is zero. */
-async function assertStructure(bytes: Uint8Array, cooperate: Cooperate): Promise<void> {
+export async function assertStructure(bytes: Uint8Array, cooperate: Cooperate): Promise<void> {
   const stack: { object: boolean; key: boolean }[] = []
   let string = false
   let escaped = false
