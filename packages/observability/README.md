@@ -48,6 +48,16 @@ unchanged, so earlier implementations can still read them.
 Startup remains a sequential historical rebuild. This library does not establish
 integrated runtime performance, source-pin ownership, or backend authority wiring.
 
+`usage-resident-index.ts` backs the per-event usage projection (`openUsageProjection`).
+Every open removes earlier derived files and the owner rebuilds from verified source,
+so nothing is published: pages with the same 64-row/1 MiB limits stay in memory up
+to a fixed 4 MiB bound. Above it, least recently used pages are deflated into private
+`projection-v1-0000000001.page` files whose length and digest stay in memory; a file
+is accepted back only on an exact match. Spill bytes are reserved against the shared
+quota before writing, and a refused reservation fails the next transaction before it
+mutates anything. Each transaction keeps an undo snapshot of the pages it changes, so
+a failed event leaves no partial state.
+
 
 `usage-sender.ts` drains eligible canonical bytes through one home scheduler (one
 request per session, two per home, and 1,024 coalesced session keys). Receiver

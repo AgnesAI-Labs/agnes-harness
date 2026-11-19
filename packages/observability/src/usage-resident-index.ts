@@ -160,18 +160,24 @@ export class ResidentUsageIndex {
     }
     await this.drainCleanup()
   }
-  /** Unlinks superseded or interrupted spill files; a failure keeps the rest for a later retry. */
+  /**
+   * Unlinks superseded or interrupted spill files and releases the bytes they actually hold; a
+   * failure keeps the rest for a later retry.
+   */
   async drainCleanup(): Promise<void> {
     while (this.stale.length) {
       await this.cooperate(false)
-      const spill = this.stale[0]!
+      const path = this.path(this.stale[0]!.file)
+      let bytes = 0
       try {
-        await removeUsageFiles([this.path(spill.file)], false)
+        bytes = lstatSync(path).size
+        await removeUsageFiles([path], false)
       } catch (error) {
         if (!isMissing(error)) throw error
+        bytes = 0
       }
       this.stale.shift()
-      this.release(spill.size)
+      this.release(bytes)
     }
   }
 
@@ -223,11 +229,13 @@ export class ResidentUsageIndex {
       throw error
     }
     const spill = { file, digest: usageDigest(bytes), size: bytes.length }
+    let offset = 0
     try {
-      let offset = 0
       while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset)
     } catch (error) {
-      this.stale.push(spill) // Owned partial file: unlinked and released by cleanup.
+      // The owned partial file keeps its written bytes charged until cleanup unlinks it.
+      this.release(bytes.length - offset)
+      this.stale.push(spill)
       throw error
     } finally {
       closeSync(fd)
