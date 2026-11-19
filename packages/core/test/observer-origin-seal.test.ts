@@ -28,7 +28,12 @@ describe('origin seal HMAC', () => {
       continuityId: '00000000-0000-4000-8000-000000000000',
       bindingDigest: 'b'.repeat(64),
     }
-    const seal = seals.prepare({ ...binding, coveredSeq: 7, integrityDigest: 'c'.repeat(64), policyRevision: 0 })
+    const seal = seals.prepare({
+      ...binding,
+      coveredSeq: 7,
+      integrityDigest: 'c'.repeat(64),
+      policyRevision: 0,
+    })
     expect(seals.verify(seal, binding)).toEqual(seal)
     expect(seals.verify({ ...seal, coveredSeq: 8 }, binding)).toBeUndefined()
     const flipped = (seal.mac[0] === '0' ? '1' : '0') + seal.mac.slice(1)

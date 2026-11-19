@@ -40,9 +40,7 @@
   },
   "CreditObservation": {
     "valid": "quote",
-    "invalid": [
-      "charged"
-    ],
+    "invalid": ["charged"],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverObservedUsage": {
@@ -72,9 +70,7 @@
         }
       }
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverTokens": {
@@ -172,9 +168,7 @@
   },
   "ObserverToolCategory": {
     "valid": "filesystem",
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverProjectionRules": {
@@ -225,9 +219,7 @@
       "measurement": "provider_entry_to_first_public_text",
       "observation": "unknown"
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverCost": {
@@ -240,9 +232,7 @@
       "complete": false,
       "creditsComplete": false
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverCallView": {
@@ -289,9 +279,7 @@
         "observation": "unknown"
       }
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverUsageRecord": {
@@ -594,9 +582,7 @@
       "rulesEventSeq": 1,
       "continuityId": "synthetic-continuity"
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverPrepared": {
@@ -616,9 +602,7 @@
         }
       ]
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverReceipt": {
@@ -671,9 +655,7 @@
         }
       }
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverStatus": {
@@ -682,9 +664,7 @@
       "state": "disabled",
       "policyRevision": 1
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverRulesEvent": {
@@ -701,9 +681,7 @@
       },
       "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverRulesBoundary": {
@@ -711,9 +689,7 @@
       "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "effectiveAfterSeq": 3
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverRebuildBinding": {
@@ -722,9 +698,7 @@
       "fromSeq": 1,
       "toSeq": 10
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverIdentity": {
@@ -733,9 +707,7 @@
       "rulesDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "rulesEventSeq": 1
     },
-    "invalid": [
-      null
-    ],
+    "invalid": [null],
     "note": "closed Observer data contract; unknown is distinct from reported zero"
   },
   "ObserverRevoke": {

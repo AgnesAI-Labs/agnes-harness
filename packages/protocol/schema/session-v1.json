@@ -4712,10 +4712,7 @@
       "description": "Legacy quoted credits only; not an observed charge and never a completed budget settlement."
     },
     "ObserverChildOrigin": {
-      "oneOf": [
-        { "$ref": "#/$defs/ObserverChildOriginV1" },
-        { "$ref": "#/$defs/ObserverChildOriginV2" }
-      ]
+      "oneOf": [{ "$ref": "#/$defs/ObserverChildOriginV1" }, { "$ref": "#/$defs/ObserverChildOriginV2" }]
     },
     "ObserverChildOriginV1": {
       "type": "object",
@@ -4905,11 +4902,7 @@
         "source": {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "kind",
-            "invocationId",
-            "intentSeq"
-          ],
+          "required": ["kind", "invocationId", "intentSeq"],
           "properties": {
             "kind": {
               "const": "loop"
