@@ -191,9 +191,18 @@ export function jcs(value: unknown, maxBytes?: number): string {
   let bytes = 0
   const charge = (text: string) => {
     if (maxBytes === undefined) return
-    for (const character of text) {
-      const code = character.codePointAt(0)!
-      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
+    // UTF-8 length per code point; a lone surrogate counts as its three-byte code point.
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i)
+      if (code < 0x80) bytes += 1
+      else if (code < 0x800) bytes += 2
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4
+          i++
+        } else bytes += 3
+      } else bytes += 3
       if (bytes > maxBytes) throw new JcsByteLimitError()
     }
   }
@@ -202,6 +211,13 @@ export function jcs(value: unknown, maxBytes?: number): string {
     chunks.push(text)
   }
   const string = (text: string) => {
+    // A well-formed string whose code units fit the remaining budget is escaped in one call. Each
+    // code unit escapes independently, so the token and its charged length equal the per-character
+    // path below, and the token stays bounded by the budget. Anything else takes that path.
+    if (maxBytes !== undefined && text.length <= maxBytes - bytes && wellFormed(text) === true) {
+      append(JSON.stringify(text))
+      return
+    }
     let chunk = ''
     if (maxBytes !== undefined) append('"')
     for (let i = 0; i < text.length; i++) {
