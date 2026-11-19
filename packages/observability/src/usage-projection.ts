@@ -2,8 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import type { UsageStorageBudget } from './usage-budget.js'
-import { UsageMetadataIndex } from './usage-index.js'
 import { lockUsageDirectory, usageDirectory, usageFailure, usageNames } from './usage-journal.js'
+import { ResidentUsageIndex } from './usage-resident-index.js'
 export interface UsageProjection {
   get<T>(key: string): Promise<T | undefined>
   set(key: string, value: unknown | null): Promise<void>
@@ -12,7 +12,11 @@ export interface UsageProjection {
   transaction<T>(work: () => Promise<T>): Promise<T>
   close(): Promise<void>
 }
-/** Generic disposable storage; the injecting semantic owner alone chooses keys and values. */
+/**
+ * Generic disposable storage; the injecting semantic owner alone chooses keys and values. Every
+ * open discards earlier files and the owner rebuilds from verified source, so a transaction only
+ * needs in-process atomicity: pages stay resident up to a bound and nothing is published.
+ */
 export async function openUsageProjection(options: {
   directory: string
   budget: UsageStorageBudget
@@ -29,9 +33,9 @@ export async function openUsageProjection(options: {
       bytes += lstatSync(join(options.directory, name)).size
     account.replace(bytes)
   }
-  const index = new UsageMetadataIndex(
+  const index = new ResidentUsageIndex(
     options.directory,
-    (bytes, control) => account.reserve(bytes, control),
+    (bytes) => account.reserve(bytes, false),
     (bytes) => account.release(bytes),
     signal,
   )
@@ -72,19 +76,18 @@ export async function openUsageProjection(options: {
     async set(key, value) {
       if (!transaction || scope.getStore() !== transaction) throw usageFailure('usageIndexTransactionMissing')
       if (++operations > 4096) throw usageFailure('usageIndexTransactionTooLarge')
-      await index.set(key, value, false)
+      await index.set(key, value)
     },
     transaction(work) {
       if (transaction && scope.getStore() === transaction) return work()
       return serial(async () => {
         transaction = {}
         operations = 0
-        index.begin()
         try {
+          await index.begin()
           const result = await scope.run(transaction, work)
-          await index.seal(false)
           signal.throwIfAborted()
-          await index.commit()
+          index.commit()
           return result
         } catch (error) {
           // Readers are fenced before cleanup. This generation cannot silently resume partial state.
