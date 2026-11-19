@@ -153,10 +153,11 @@ export async function openObserverTracked(options: Parameters<typeof openTracked
   let check: typeof options.relationCheck
   const tracked = await openTracked({
     ...options,
-    relationCheck: (events, log, op) => {
+    // Forward the background writer authority too: without it a detached side call's append is refused.
+    relationCheck: (events, log, op, backgroundAuthority) => {
       assertOriginLogAppend(log, events)
       if (!check) throw new CoreError('E_ENVELOPE', 'observer tracked writer not initialized')
-      check(events, log, op)
+      check(events, log, op, backgroundAuthority)
     },
   })
   check = options.relationCheck ?? makeRelationCheck(tracked.tracker, tracked.surfaces)
