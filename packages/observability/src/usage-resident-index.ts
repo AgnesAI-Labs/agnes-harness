@@ -22,6 +22,8 @@ type Node = {
   children: number[]
   bytes: number
   dirty: boolean
+  /** Recency stamp; eviction takes pages in stamp order, least recently used first. */
+  used: number
 }
 type Saved = Pick<Node, 'keys' | 'values' | 'children' | 'bytes' | 'dirty'>
 type Spill = { file: number; digest: string; size: number }
@@ -33,10 +35,12 @@ const header = 256
 const resident = 4 * 1024 * 1024
 const owned = /^(?:metadata-v1-(?:root|[0-9]{10}\.page)|projection-v1-[0-9]{10}\.page)(?:\.tmp)?$/
 const corrupt = () => usageFailure('usageIndexCorrupt')
-const leafBytes = (key: string, value: string) =>
-  Buffer.byteLength(JSON.stringify(key)) + Buffer.byteLength(value) + 4
-const childBytes = (key: string, child: number) =>
-  Buffer.byteLength(JSON.stringify(key)) + String(child).length + 4
+// A key of printable ASCII other than a quote or backslash serializes as itself between quotes.
+const plainKey = /^[\x20\x21\x23-\x5b\x5d-\x7e]*$/
+const keyBytes = (key: string) =>
+  plainKey.test(key) ? key.length + 2 : Buffer.byteLength(JSON.stringify(key))
+const leafBytes = (key: string, value: string) => keyBytes(key) + Buffer.byteLength(value) + 4
+const childBytes = (key: string, child: number) => keyBytes(key) + String(child).length + 4
 const rowBytes = (node: Node, index: number) =>
   node.leaf
     ? leafBytes(node.keys[index]!, node.values[index]!)
@@ -69,6 +73,7 @@ export class ResidentUsageIndex {
   private generation = randomUUID()
   private yieldedAt = performance.now()
   private readonly pages = new Map<number, Node>()
+  private clock = 0
   private bytes = 0
   private readonly spilled = new Map<number, Spill>()
   private stale: Spill[] = []
@@ -188,8 +193,13 @@ export class ResidentUsageIndex {
     return join(this.directory, `projection-v1-${String(file).padStart(10, '0')}.page`)
   }
   private admit(node: Node): void {
+    node.used = ++this.clock
     this.pages.set(node.id, node)
     this.bytes += header + node.bytes
+  }
+  /** Resident pages, least recently used first. */
+  private byRecency(): Node[] {
+    return [...this.pages.values()].sort((a, b) => a.used - b.used)
   }
   private drop(node: Node): void {
     this.pages.delete(node.id)
@@ -199,7 +209,7 @@ export class ResidentUsageIndex {
   private async evict(control: boolean): Promise<void> {
     if (this.bytes <= this.limit) return
     const target = this.limit - (this.limit >> 4)
-    for (const node of this.pages.values()) {
+    for (const node of this.byRecency()) {
       if (this.bytes <= target) break
       await this.cooperate()
       if (node.dirty) this.spill(node, control)
@@ -209,7 +219,7 @@ export class ResidentUsageIndex {
   /** Outside a transaction, read paths only forget clean pages; spilling waits for begin(). */
   private trim(): void {
     if (this.transaction || this.bytes <= this.limit) return
-    for (const node of this.pages.values()) {
+    for (const node of this.byRecency()) {
       if (this.bytes <= this.limit) break
       if (!node.dirty) this.drop(node)
     }
@@ -249,8 +259,7 @@ export class ResidentUsageIndex {
   private load(id: number): Node {
     const cached = this.pages.get(id)
     if (cached) {
-      this.pages.delete(id)
-      this.pages.set(id, cached)
+      cached.used = ++this.clock
       return cached
     }
     this.signal.throwIfAborted()
@@ -277,7 +286,16 @@ export class ResidentUsageIndex {
       page.rows.length > rows
     )
       throw corrupt()
-    const node: Node = { id, leaf: page.leaf, keys: [], values: [], children: [], bytes: 0, dirty: false }
+    const node: Node = {
+      id,
+      leaf: page.leaf,
+      keys: [],
+      values: [],
+      children: [],
+      bytes: 0,
+      dirty: false,
+      used: 0,
+    }
     for (const row of page.rows) {
       if (!Array.isArray(row) || row.length !== 2 || typeof row[0] !== 'string') throw corrupt()
       if (node.keys.length && (node.keys.at(-1) as string) >= row[0]) throw corrupt()
@@ -292,7 +310,7 @@ export class ResidentUsageIndex {
     return node
   }
   private create(leaf: boolean, keys: string[], values: string[], children: number[]): Node {
-    const node: Node = { id: ++this.nodes, leaf, keys, values, children, bytes: 0, dirty: true }
+    const node: Node = { id: ++this.nodes, leaf, keys, values, children, bytes: 0, dirty: true, used: 0 }
     for (let index = 0; index < keys.length; index++) node.bytes += rowBytes(node, index)
     this.transaction?.created.add(node.id)
     this.admit(node)
