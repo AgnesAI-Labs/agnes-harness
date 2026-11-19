@@ -94,6 +94,9 @@ it('retains the original admitted reader until an aborted operation and connecti
   } finally {
     release()
     await operation.catch(() => undefined)
+    // The last read leaves its connection idle for reuse; ending the lifetime closes it, as shutdown does.
+    // Windows refuses to remove a directory while that connection still holds the database open.
+    lifetime.abort()
     await storage.close()
     real.rmSync(dir, { recursive: true, force: true })
   }
