@@ -47,6 +47,43 @@ export function observerEnvironmentSecrets(env: Readonly<Record<string, string |
     sensitive.test(name) && value && value.trim().length >= 8 ? [value] : [],
   )
 }
+/**
+ * Both text predicates are pure for a fixed context, and events repeat the same keys and short
+ * values, so each context keeps a bounded memo of its answers for short strings.
+ */
+function memoized(test: (text: string) => boolean): (text: string) => boolean {
+  const answers = new Map<string, boolean>()
+  return (text) => {
+    if (text.length > 256) return test(text)
+    let answer = answers.get(text)
+    if (answer === undefined) {
+      answer = test(text)
+      if (answers.size >= 4096) answers.clear()
+      answers.set(text, answer)
+    }
+    return answer
+  }
+}
+const contexts = new Map<string, (text: string) => boolean>()
+function cached(key: string, create: () => (text: string) => boolean) {
+  let test = contexts.get(key)
+  if (!test) {
+    if (contexts.size >= 32) contexts.clear()
+    test = memoized(create())
+    contexts.set(key, test)
+  }
+  return test
+}
+function cachedPrivateText(context: { workspace?: string; privateRoots: readonly string[] }) {
+  // A relative workspace resolves against the current directory, which is then part of the context.
+  const base = context.workspace === undefined || isAbsolute(context.workspace) ? '' : process.cwd()
+  return cached(JSON.stringify(['private', context.workspace ?? null, base, context.privateRoots]), () =>
+    observerPrivateText({ ...context, privateRoots: [...context.privateRoots] }),
+  )
+}
+function cachedSecretText(secrets: readonly string[]) {
+  return cached(JSON.stringify(['secret', secrets]), () => observerSecretText([...secrets]))
+}
 /** Full-event bounds. Preview consumers apply their own smaller whole-value limits afterward. */
 export function scrubObserverValue(
   value: unknown,
@@ -55,7 +92,7 @@ export function scrubObserverValue(
 ): { value: unknown; private: boolean } {
   let nodes = 0,
     privateFound = false
-  const secret = observerSecretText(secrets)
+  const secret = cachedSecretText(secrets)
   const visit = (item: unknown, depth: number): unknown => {
     if (++nodes > 65536 || depth > 64) throw new Error('eventTooLarge')
     if (typeof item === 'string') {
@@ -101,7 +138,7 @@ export function mandatoryObserverEvent<T>(
   )
     throw Error('observerPrivacyUnavailable')
   if (semantics.private(event)) return undefined
-  const privateText = observerPrivateText(privacy)
+  const privateText = cachedPrivateText(privacy)
   const scrubbed = scrubObserverValue(event, privateText, secrets)
   const structural = privacy.memory || tainted || scrubbed.private
   return {

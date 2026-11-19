@@ -50,21 +50,24 @@ vi.mock('../src/usage-control.js', async (original) => {
     },
   }
 })
-vi.mock('@agnes/system-node', async (original) => {
-  const actual = await original<typeof import('@agnes/system-node')>()
-  return {
-    ...actual,
-    async renameWriteThrough(...args: Parameters<typeof actual.renameWriteThrough>) {
-      if (fault.active && /[\\/]control[\\/]metadata-v1-root\.tmp$/.test(args[0])) {
+// Ordinary control publishes a write by its synced journal append; its resident index commits in
+// memory right after. The pause sits after that durable append, while control.set is still owned.
+vi.mock('../src/usage-journal.js', async (original) => {
+  const actual = await original<typeof import('../src/usage-journal.js')>()
+  class ControlSegments extends actual.UsageSegments {
+    override async append(...args: Parameters<InstanceType<typeof actual.UsageSegments>['append']>) {
+      const location = await super.append(...args)
+      if (fault.active && this.prefix === 'control') {
         if (fault.phase === 'ready') await fault.ready?.()
         if (fault.phase === 'repair') {
-          if (fault.failRepair) throw Error('actual intent repair rename unavailable')
+          if (fault.failRepair) throw Error('actual intent repair append unavailable')
           await fault.repair?.()
         }
       }
-      return actual.renameWriteThrough(...args)
-    },
+      return location
+    }
   }
+  return { ...actual, UsageSegments: ControlSegments }
 })
 afterEach(async () => {
   fault.active = false
@@ -295,7 +298,7 @@ it.each(['repair drains', 'repair fails'] as const)(
       )
     try {
       await Promise.race([ready.promise, opening])
-      expect(await phase(f)).toBe('ready') // actual canonical append is durable; native root rename still owned
+      expect(await phase(f)).toBe('ready') // actual canonical append is durable; control.set is still owned
       abort.abort(Error('operator route fence'))
       expect(settled).toBe(false)
       expect(x.released).toBe(false)

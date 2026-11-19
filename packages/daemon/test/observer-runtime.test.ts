@@ -306,7 +306,8 @@ it('materializes a first local turn discovered after completion through the actu
       kind: 'prompt',
     })
     await session.run({ until: 'turn-end', signal })
-    const pinned: { id: string | undefined; toSeq: number }[] = []
+    const pinned: { id: string | undefined; toSeq: number }[] = [],
+      scans: { id: string | undefined; fromSeq: number }[] = []
     const link = {
       command: async (
         _method: string,
@@ -317,6 +318,10 @@ it('materializes a first local turn discovered after completion through the actu
         },
       ) => {
         const result = await host.observerBackend!(params.id, params.operation, params.input, signal)
+        if (params.operation === 'snapshot.scan' || params.operation === 'scan') {
+          const input = params.input as { fromSeq?: number; query?: { fromSeq: number } }
+          scans.push({ id: params.id, fromSeq: input.query?.fromSeq ?? (input.fromSeq as number) })
+        }
         if (params.operation === 'retention.pin')
           pinned.push({ id: params.id, toSeq: (params.input as { toSeq: number }).toSeq })
         return result
@@ -377,6 +382,20 @@ it('materializes a first local turn discovered after completion through the actu
     const { observerRecordBytes } = await import('@agnes/core-ledger/project/observer-usage')
     expect(page.records[0]).toBe(new TextDecoder().decode(observerRecordBytes(parsed)))
     expect(page.status.state).toBe('active')
+    // A later turn materializes from the previous verified cut: no pass rescans from the first row.
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'again' }],
+      actor: session.d.actor,
+      kind: 'prompt',
+    })
+    await session.run({ until: 'turn-end', signal })
+    scans.length = 0
+    await runtime.reconcile()
+    expect(scans.filter((scan) => scan.id === 'local')).not.toEqual([])
+    expect(scans.filter((scan) => scan.id === 'local' && scan.fromSeq === 1)).toEqual([])
+    const later = await runtime.usage.page({ sessionId: 'local', limit: 100 })
+    expect(later.records.length).toBeGreaterThan(page.records.length)
+    expect(later.records.slice(0, page.records.length)).toEqual(page.records)
     await runtime.dispose()
     await rm(join(root, 'home', 'observability', 'usage', 'projection'), { recursive: true, force: true })
     runtime = createSupervisorObserver(
@@ -387,8 +406,11 @@ it('materializes a first local turn discovered after completion through the actu
       },
       existingSession,
     )
+    // The reopened projection has no earlier fold or cursor: it rebuilds from the first row.
+    scans.length = 0
     await runtime.reconcile()
-    expect((await runtime.usage.page({ sessionId: 'local' })).records).toEqual(page.records)
+    expect(scans).toContainEqual({ id: 'local', fromSeq: 1 })
+    expect((await runtime.usage.page({ sessionId: 'local' })).records).toEqual(later.records)
     const legacy = await host.createSession({ key: 'legacy', cwd: root, skipBackgroundWriters: true })
     await legacy.enqueue('next-turn', {
       content: [{ type: 'text', text: 'legacy' }],

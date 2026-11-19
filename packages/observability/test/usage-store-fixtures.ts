@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { appendFile, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { inflateRawSync } from 'node:zlib'
 import { observerRecordBytes } from '@agnes/core-ledger/project/observer-usage'
 import type { ObserverGrant, ObserverUsageRecord } from '@agnes/protocol'
 import {
@@ -16,6 +17,17 @@ const stores: UsageStore[] = []
 export async function cleanupUsageFixtures() {
   await Promise.all(stores.splice(0).map((store) => store.close()))
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+}
+/** Inflated payloads of the resident metadata index's spilled pages in one directory. */
+export async function spilledPages(directory: string) {
+  const pages: { path: string; bytes: number; page: { leaf: boolean; rows: [string, unknown][] } }[] = []
+  for (const name of await readdir(directory)) {
+    if (!/^projection-v1-\d{10}\.page$/.test(name)) continue
+    const path = join(directory, name),
+      payload = inflateRawSync(await readFile(path))
+    pages.push({ path, bytes: payload.length, page: JSON.parse(payload.toString('utf8')) })
+  }
+  return pages
 }
 export const hash = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')
 export const grant: ObserverGrant = {

@@ -142,11 +142,11 @@ export function createUsageContext(options: ObserverUsageOptions) {
   const projector = async (id: string) => {
     const { index } = await ready()
     const rebuild = await index.get<RebuildSeed>(`seed/${key(id)}`)
-    return openObserverSessionProjection(
-      id,
-      index,
-      rebuild ? { rebuild, namespace: `binding-${rebuild.binding.seq}` } : {},
-    )
+    const namespace = rebuild ? `binding-${rebuild.binding.seq}` : 'live'
+    return {
+      ...openObserverSessionProjection(id, index, rebuild ? { rebuild, namespace } : {}),
+      namespace,
+    }
   }
   let mutation = Promise.resolve()
   const mutate = <T>(work: () => Promise<T>) => {
