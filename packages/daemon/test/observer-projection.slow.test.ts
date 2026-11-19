@@ -1,5 +1,4 @@
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   type ObserverProjectionIndex,
@@ -9,9 +8,11 @@ import { observerRecordBytes, projectObserverTurn } from '@agnes/core-ledger/pro
 import { createUsageStorageBudget, openUsageProjection } from '@agnes/observability/observer'
 import { type EventEnvelope, jcs, type ObserverProjectionRules, sha256Hex } from '@agnes/protocol'
 import { expect, it } from 'vitest'
+import { privateTempRoot } from './fixtures/private-temp.js'
 
 it('reconstructs a long single turn with separately indexed cells and unchanged original-rule bytes', async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-long-turn-')))
+  // The usage directory's parent stands in for an admitted private home.
+  const root = privateTempRoot('observer-long-turn-')
   const rules: ObserverProjectionRules = {
     rulesVersion: 'v1',
     schemaVersion: 1,

@@ -936,7 +936,9 @@ it('keeps original matched-reply drain proof when caller cancellation arrives af
   }
 }, 30_000)
 
-it.each(['inventory', 'retainedWriter'] as const)(
+// Windows SQLite opens its database without delete sharing, so a live source cannot be renamed
+// away and replaced there (the rename fails EBUSY); the replacement this proves needs POSIX.
+it.skipIf(process.platform === 'win32').each(['inventory', 'retainedWriter'] as const)(
   'refuses the actual selected source replaced during %s admission',
   async (phase) => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-source-replaced-')))

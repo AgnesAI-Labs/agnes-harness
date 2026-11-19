@@ -128,13 +128,15 @@ it('reclaims more than 512 completed official scopes and exports stable late acc
         .flatMap((metric) => metric.gauge!.dataPoints.map((point) => point.asDouble))
       expect(values).toEqual([8, 15, 21])
     }
+    // About 3,000 one-row requests in 514 drains, each drain started by a zero-delay timer. Windows
+    // wakes such a timer only on its ~15.6 ms system tick, so a run Linux finishes in 5 s needs ~20 s.
     await Promise.race([
       execute(),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
           stopped = true
           reject(Error('owned scoped-exporter deadline'))
-        }, 20_000)
+        }, 60_000)
       }),
     ])
   } finally {
@@ -145,4 +147,4 @@ it('reclaims more than 512 completed official scopes and exports stable late acc
     await provider.lifetimeDrained
     await collector.close()
   }
-}, 30_000)
+}, 90_000)

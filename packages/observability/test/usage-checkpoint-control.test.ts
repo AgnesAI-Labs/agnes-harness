@@ -55,9 +55,15 @@ vi.mock('node:fs', async (original) => {
 })
 vi.mock('@agnes/system-node', async (original) => {
   const actual = await original<typeof import('@agnes/system-node')>()
-  const { fstatSync } = await import('node:fs')
+  const { fstatSync, statSync } = await import('node:fs')
   return {
     ...actual,
+    // Windows appends and flushes through one native call instead of a Node fsync.
+    windowsAppendPrivateFileSync: (...args: Parameters<typeof actual.windowsAppendPrivateFileSync>) => {
+      actual.windowsAppendPrivateFileSync(...args)
+      const stat = statSync(args[0])
+      if (stat.size && `${stat.dev}:${stat.ino}` === fault.catalogIdentity) fault.afterCatalogAppend?.()
+    },
     createPrivateFileSync: (...args: Parameters<typeof actual.createPrivateFileSync>) => {
       const fd = actual.createPrivateFileSync(...args)
       if (fault.measure && args[0].endsWith('writer.lock')) fault.measureArmed = true

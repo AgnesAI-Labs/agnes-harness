@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { probeCoverage as verifyProbe } from './methodology.js'
 import { prepareProbe } from './probe-build.js'
 import { childEnvironment, OwnedProcess } from './processes.js'
@@ -76,7 +77,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         'packages/host/package.json',
       )
       const child = await OwnedProcess.start(
-        [process.execPath, '--import', probe.path, '-e', 'setTimeout(() => {}, 220)'],
+        // `--import` takes a URL; a bare Windows drive path reads as an unsupported scheme.
+        [process.execPath, '--import', pathToFileURL(probe.path).href, '-e', 'setTimeout(() => {}, 220)'],
         {
           cwd: output,
           env: childEnvironment(join(output, 'home'), {

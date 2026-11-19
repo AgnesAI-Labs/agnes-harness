@@ -83,7 +83,13 @@ export async function usageDirectory(path: string): Promise<void> {
 function privateDescriptor(path: string, write = false): number {
   if (windows) {
     if (write) throw usageFailure('usagePrivateWriteUnsupported')
-    return windowsOpenPrivateFileSync(path)
+    try {
+      return windowsOpenPrivateFileSync(path)
+    } catch (error) {
+      // The native reader refuses a file that is not private (DACL, links, reparse) as EACCES.
+      if ((error as NodeJS.ErrnoException).code === 'EACCES') throw usageFailure('usageFileUnsafe')
+      throw error
+    }
   }
   const fd = openSync(path, (write ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NOFOLLOW)
   try {

@@ -55,7 +55,7 @@ vi.mock('@agnes/system-node', async (original) => {
   return {
     ...actual,
     async renameWriteThrough(...args: Parameters<typeof actual.renameWriteThrough>) {
-      if (fault.active && args[0].includes('/control/') && args[0].endsWith('metadata-v1-root.tmp')) {
+      if (fault.active && /[\\/]control[\\/]metadata-v1-root\.tmp$/.test(args[0])) {
         if (fault.phase === 'ready') await fault.ready?.()
         if (fault.phase === 'repair') {
           if (fault.failRepair) throw Error('actual intent repair rename unavailable')

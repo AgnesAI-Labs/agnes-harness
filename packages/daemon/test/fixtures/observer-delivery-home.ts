@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ResolvedProfile } from '@agnes/host'
 import type { ObserverGrant } from '@agnes/protocol'
+import { createPrivateDirectorySync } from '@agnes/system-node'
 import { expect } from 'vitest'
 import { workspaceBinding } from '../../../daemon-foundation/test/workspace-authority.js'
 import { DEFAULT_LIMITS } from '../../src/supervisor/config.js'
@@ -89,6 +90,14 @@ export async function home(
       adapters: { secrets: { kind: 'env' } },
       hash: `sha256-${'0'.repeat(64)}`,
     } as unknown as ResolvedProfile
+  // The owner home is admitted private, as the daemon's own is (a protected DACL on Windows). The
+  // test host's recursive 0700 mkdir is private only on POSIX, and the OTLP identity seed refuses
+  // a home that is not, dropping every page unsent.
+  try {
+    createPrivateDirectorySync(ownerHome)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  }
   await writeFile(file, JSON.stringify(profile))
   if (route.otlp) await writeFile(join(root, 'enable-otel-fixture'), 'synthetic')
   let runtime: ReturnType<typeof createSupervisorObserver> | undefined, remote: RemoteSession | undefined

@@ -26,8 +26,21 @@ const cleanupHold = vi.hoisted(() => ({
 }))
 vi.mock('@agnes/system-node', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@agnes/system-node')>()
+  const { existsSync, statSync } = await import('node:fs')
   return {
     ...actual,
+    // Windows flushes (and appends) through one native call instead of a Node fsync.
+    windowsAppendPrivateFileSync: (...args: Parameters<typeof actual.windowsAppendPrivateFileSync>) => {
+      if (recoverySyncFault.file && existsSync(recoverySyncFault.file)) {
+        const target = statSync(recoverySyncFault.file),
+          opened = statSync(args[0])
+        if (target.dev === opened.dev && target.ino === opened.ino) {
+          cleanupFault.armed = cleanupFault.remaining > 0
+          throw Object.assign(new Error('recoverySyncUnavailable'), { code: 'EIO' })
+        }
+      }
+      actual.windowsAppendPrivateFileSync(...args)
+    },
     renameWriteThrough: async (...args: Parameters<typeof actual.renameWriteThrough>) => {
       if (publicationFault.enabled && args[0].endsWith('metadata-v1-root.tmp')) {
         cleanupFault.armed = cleanupFault.remaining > 0

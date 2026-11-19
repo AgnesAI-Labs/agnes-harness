@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { probeCoverage } from './methodology.js'
 import { prepareProbe } from './probe-build.js'
@@ -47,7 +48,7 @@ it.each([
     const preload = await prepareProbe(root)
     const child = await withOwnedProcess(
       () =>
-        OwnedProcess.start([process.execPath, '--import', preload.path, '-e', script], {
+        OwnedProcess.start([process.execPath, '--import', pathToFileURL(preload.path).href, '-e', script], {
           cwd: root,
           env: { AGH_BENCH_PROBE_DIR: root, AGH_BENCH_PROBE_TOKEN: 'synthetic', AGH_BENCH_WRITE_ROOT: root },
           identity: defaultProcessIdentity,
@@ -191,7 +192,7 @@ it.each(['none', 'write', 'zero', 'close', 'rename', 'admission'])(
           if (String(from).endsWith('.pending') && ${JSON.stringify(failure)} === 'rename') throw new Error('controlled publication');
           return rename(from, to);
         };
-        await import(${JSON.stringify(preload.path)});
+        await import(${JSON.stringify(pathToFileURL(preload.path).href)});
         process.stdout.write('unchanged output\\n');
         process.exit(13);
       `,
@@ -229,7 +230,13 @@ it('keeps an abruptly killed owned child unverified even with provisional start 
     await withOwnedProcess(
       () =>
         OwnedProcess.start(
-          [process.execPath, '--import', preload.path, '-e', 'setInterval(() => {}, 1000)'],
+          [
+            process.execPath,
+            '--import',
+            pathToFileURL(preload.path).href,
+            '-e',
+            'setInterval(() => {}, 1000)',
+          ],
           {
             cwd: root,
             env: { AGH_BENCH_PROBE_DIR: root, AGH_BENCH_PROBE_TOKEN: 'abrupt' },
@@ -300,12 +307,15 @@ it.each([
       const script = busy
         ? `const end=performance.now()+300;while(performance.now()<end){};process.stdout.write('original\\n');process.exitCode=7`
         : `const fs=require('node:fs');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(`done${suffix}`)})){clearInterval(timer);process.stdout.write('original\\n');process.exitCode=7}},20);${scenario === 'revival' ? `process.once('beforeExit',()=>setTimeout(()=>fs.writeFileSync('revived','yes'),70));` : ''}`
-      const child = await OwnedProcess.start([process.execPath, '--import', preload.path, '-e', script], {
-        cwd: root,
-        env: { ...controller.environment(), AGH_BENCH_WRITE_ROOT: root },
-        identity: defaultProcessIdentity,
-        captureBytes: 4096,
-      })
+      const child = await OwnedProcess.start(
+        [process.execPath, '--import', pathToFileURL(preload.path).href, '-e', script],
+        {
+          cwd: root,
+          env: { ...controller.environment(), AGH_BENCH_WRITE_ROOT: root },
+          identity: defaultProcessIdentity,
+          captureBytes: 4096,
+        },
+      )
       children.push(child)
       const pending = join(root, `${child.pid}-${nonce}.jsonl.pending`),
         deadline = performance.now() + 2000
