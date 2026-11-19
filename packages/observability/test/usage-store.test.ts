@@ -139,26 +139,49 @@ vi.mock('node:fs', async (importOriginal) => {
       actual.closeSync(fd)
     },
     fsyncSync: (fd: number) => {
-      const directory = journalSyncFault.directory
-      if (directory) {
-        const opened = actual.fstatSync(fd)
-        for (const name of actual.readdirSync(directory)) {
-          if (!name.startsWith(journalSyncFault.prefix) || opened.size === 0) continue
-          const target = actual.statSync(join(directory, name))
-          if (target.dev === opened.dev && target.ino === opened.ino)
-            throw Object.assign(new Error('journalSyncUnavailable'), { code: 'EIO' })
-        }
-      }
-      if (recoverySyncFault.file && actual.existsSync(recoverySyncFault.file)) {
-        const target = actual.statSync(recoverySyncFault.file),
-          opened = actual.fstatSync(fd)
-        if (target.dev === opened.dev && target.ino === opened.ino) {
-          cleanupFault.armed = cleanupFault.remaining > 0
-          throw Object.assign(new Error('recoverySyncUnavailable'), { code: 'EIO' })
-        }
-      }
+      syncFault(fd)
       actual.fsyncSync(fd)
     },
+    // Journal tails append and sync through the asynchronous calls.
+    write: (...args: unknown[]) => {
+      const callback = args.at(-1) as (error: NodeJS.ErrnoException | null, ...rest: unknown[]) => void
+      ;(actual.write as (...values: unknown[]) => void)(
+        ...args.slice(0, -1),
+        (error: NodeJS.ErrnoException | null, ...rest: unknown[]) => {
+          if (!error && quotaProbe.measure) quotaProbe.peak = Math.max(quotaProbe.peak, quotaProbe.measure())
+          callback(error, ...rest)
+        },
+      )
+    },
+    fsync: (fd: number, callback: (error: NodeJS.ErrnoException | null) => void) => {
+      try {
+        syncFault(fd)
+      } catch (error) {
+        process.nextTick(callback, error)
+        return
+      }
+      actual.fsync(fd, callback)
+    },
+  }
+  function syncFault(fd: number) {
+    const directory = journalSyncFault.directory
+    if (directory) {
+      const opened = actual.fstatSync(fd)
+      for (const name of actual.readdirSync(directory)) {
+        if (!name.startsWith(journalSyncFault.prefix) || opened.size === 0) continue
+        const target = actual.statSync(join(directory, name))
+        if (target.dev === opened.dev && target.ino === opened.ino)
+          throw Object.assign(new Error('journalSyncUnavailable'), { code: 'EIO' })
+      }
+    }
+    if (recoverySyncFault.file && actual.existsSync(recoverySyncFault.file)) {
+      const target = actual.statSync(recoverySyncFault.file),
+        opened = actual.fstatSync(fd)
+      if (target.dev === opened.dev && target.ino === opened.ino) {
+        cleanupFault.armed = cleanupFault.remaining > 0
+        throw Object.assign(new Error('recoverySyncUnavailable'), { code: 'EIO' })
+      }
+    }
   }
 })
 afterEach(async () => {
@@ -639,7 +662,15 @@ it('retains exact bytes and source evidence when filesystem writes are refused',
   await chmod(file, 0o600)
   const recovered = await f.open()
   expect(await recovered.pending(grant, 64)).toEqual([a])
+  // The open tail is refused, not appended through, once its name resolves to an ordinary file.
+  await recovered.put(record(4))
+  const appended = await readFile(file)
+  replaceWithOrdinaryFileSync(file)
+  await expect(recovered.put(record(5))).rejects.toThrow()
+  expect(await readFile(file)).toEqual(appended)
   await recovered.close()
+  await rm(file)
+  writePrivateFileSync(file, appended)
   const image = await readFile(file)
   replaceWithOrdinaryFileSync(file)
   await expect(f.open()).rejects.toThrow('usageFileUnsafe')

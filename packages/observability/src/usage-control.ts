@@ -75,7 +75,11 @@ export async function openUsageControl(options: {
     })
     await measure()
   } catch (error) {
-    unlock()
+    try {
+      journal.close()
+    } finally {
+      unlock()
+    }
     throw error
   }
   return {
@@ -114,7 +118,11 @@ export async function openUsageControl(options: {
       try {
         await index.drainCleanup()
       } finally {
-        unlock()
+        try {
+          journal.close()
+        } finally {
+          unlock()
+        }
       }
     },
   }

@@ -3,6 +3,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  fsync,
   fsyncSync,
   ftruncateSync,
   lstatSync,
@@ -10,6 +11,7 @@ import {
   openSync,
   readSync,
   unlinkSync,
+  write,
   writeSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -205,6 +207,75 @@ export async function appendUsageFile(path: string, bytes: Uint8Array, writing?:
   }
 }
 
+/** A POSIX journal tail admitted by `privateDescriptor`, held open by its single locked writer. */
+type UsageWriter = { path: string; fd: number; dev: bigint; ino: bigint; mode: bigint; uid: bigint }
+
+/**
+ * Keeps the held descriptor only while the name still resolves, without following a final link,
+ * to the same inode with one link and unchanged owner and mode. Any other answer closes it and
+ * repeats the full open, so a replaced, linked or re-permissioned file fails exactly as a fresh
+ * admission would. Returns the admitted writer and the current file length.
+ */
+function admitWriter(held: UsageWriter | undefined, path: string): { writer: UsageWriter; size: number } {
+  if (held) {
+    let kept = false
+    try {
+      const named = held.path === path ? lstatSync(path, { bigint: true }) : undefined
+      kept =
+        !!named?.isFile() &&
+        named.nlink === 1n &&
+        named.dev === held.dev &&
+        named.ino === held.ino &&
+        named.mode === held.mode &&
+        named.uid === held.uid
+      if (kept && named) return { writer: held, size: Number(named.size) }
+    } finally {
+      if (!kept) closeSync(held.fd)
+    }
+  }
+  const fd = privateDescriptor(path, true)
+  try {
+    const stat = fstatSync(fd, { bigint: true })
+    return {
+      writer: { path, fd, dev: stat.dev, ino: stat.ino, mode: stat.mode, uid: stat.uid },
+      size: Number(stat.size),
+    }
+  } catch (error) {
+    closeSync(fd)
+    throw error
+  }
+}
+
+const writeAt = (fd: number, bytes: Uint8Array, offset: number, length: number, position: number) =>
+  new Promise<number>((resolve, reject) =>
+    write(fd, bytes, offset, length, position, (error, written) => (error ? reject(error) : resolve(written))),
+  )
+const syncDescriptor = (fd: number) =>
+  new Promise<void>((resolve, reject) => fsync(fd, (error) => (error ? reject(error) : resolve())))
+
+/**
+ * The same append and barrier as `appendUsageFile`, through an already admitted descriptor. The
+ * write and fsync run off the event loop; the caller still resumes only after the barrier.
+ */
+async function appendAdmitted(fd: number, start: number, bytes: Uint8Array, writing?: () => void) {
+  try {
+    let offset = 0
+    while (offset < bytes.length)
+      offset += await writeAt(fd, bytes, offset, bytes.length - offset, start + offset)
+    await syncDescriptor(fd)
+  } catch (error) {
+    let after = -1
+    try {
+      after = fstatSync(fd).size
+    } catch {
+      // An unknown length may already hold the bytes.
+    }
+    if (after !== start) writing?.()
+    throw error
+  }
+  writing?.()
+}
+
 export type UsageFileIdentity = Readonly<{ dev: bigint; ino: bigint }>
 export async function createUsageFile(
   path: string,
@@ -288,6 +359,7 @@ export class UsageSegments {
   private files: string[] = []
   private size = 0
   private poisoned = false
+  private writer: UsageWriter | undefined
   constructor(
     private directory: string,
     readonly prefix: string,
@@ -336,7 +408,19 @@ export class UsageSegments {
     }
   }
 
+  /** Releases the held tail descriptor; the owner calls it after its serial work drained. */
+  close(): void {
+    const writer = this.writer
+    this.writer = undefined
+    if (writer) closeSync(writer.fd)
+  }
+
+  private release(file: string): void {
+    if (this.writer?.path === file) this.close()
+  }
+
   async remove(file: string): Promise<void> {
+    this.release(file)
     await removeUsageFile(file)
     this.files = this.files.filter((name) => join(this.directory, name) !== file)
     const last = this.files.at(-1)
@@ -360,6 +444,7 @@ export class UsageSegments {
       await appendUsageFile(temporary, bytes)
       this.signal?.throwIfAborted()
       writing?.()
+      this.release(file)
       await renameWriteThrough(temporary, file)
       if (this.files.at(-1) === file.slice(this.directory.length + 1)) this.size = bytes.length
     } catch (error) {
@@ -400,9 +485,17 @@ export class UsageSegments {
       length: bytes.length,
     }
     try {
-      await appendUsageFile(location.file, bytes, writing)
+      if (windows) await appendUsageFile(location.file, bytes, writing)
+      else {
+        const held = this.writer
+        this.writer = undefined
+        const { writer, size } = admitWriter(held, location.file)
+        this.writer = writer
+        await appendAdmitted(writer.fd, size, bytes, writing)
+      }
     } catch (error) {
       this.poisoned = true
+      this.close()
       throw error
     }
     this.size += bytes.length
@@ -526,6 +619,10 @@ export class UsagePreparationJournal {
     await this.segments.append(bytes, writing)
     this.sequence++
     this.digest = usageDigest(bytes)
+  }
+
+  close(): void {
+    this.segments.close()
   }
 
   checkpoint(): UsagePreparationCheckpoint {
