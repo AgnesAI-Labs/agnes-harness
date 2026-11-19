@@ -40,7 +40,7 @@ function data(next: (n: number) => number, depth: number): unknown {
     '雪',
     '😀',
     '\u0000\u001f"\\/',
-    ' ',
+    String.fromCharCode(0x2028),
   ]
   const kind = depth > 4 ? 0 : next(4)
   if (kind === 0) return atoms[next(atoms.length)]
