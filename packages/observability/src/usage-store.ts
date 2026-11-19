@@ -11,7 +11,7 @@ import {
   type UsageStorageAccount,
   type UsageStorageBudget,
 } from './usage-budget.js'
-import { UsageMetadataIndex } from './usage-index.js'
+import { ResidentUsageIndex } from './usage-resident-index.js'
 import { indexUsageSelection, readUsageSelection, type UsagePreparationPage } from './usage-selections.js'
 
 export type { UsagePreparationPage, UsagePreparationSelection } from './usage-selections.js'
@@ -128,10 +128,9 @@ const assertGrant = (grant: ObserverGrant): void => {
 }
 
 class FileUsageStore implements UsageStore {
-  private readonly metadata: UsageMetadataIndex
+  private readonly metadata: ResidentUsageIndex
   private held = 0
   private consumingHold = false
-  private recovering = true
   private accountingUnknown = false
   private closing = false
   private closed = false
@@ -165,7 +164,7 @@ class FileUsageStore implements UsageStore {
       throw usageFailure('usageQuotaInvalid')
     if (!Number.isSafeInteger(this.quota) || this.quota < 16 * 1024 * 1024 || this.quota > 1024 * 1024 * 1024)
       throw usageFailure('usageQuotaInvalid')
-    this.metadata = new UsageMetadataIndex(
+    this.metadata = new ResidentUsageIndex(
       options.directory,
       this.reserve,
       (bytes) => {
@@ -262,40 +261,45 @@ class FileUsageStore implements UsageStore {
       this.accountingUnknown = false
     }
   }
-  /** Staging/index/root bytes are reserved before the authoritative append, which consumes this hold. */
+  /**
+   * The append hold is reserved before staging; the authoritative append consumes it. The resident
+   * index only writes (spills) inside begin(), before any mutation, and commits in memory after the
+   * append. Once the append may have reached its file, the index can no longer prove what the
+   * journal holds, so a failure from then on quarantines delivery until reopen rebuilds from it.
+   */
   private async indexed<T>(
     control: boolean,
     appendBytes: number,
     stage: () => Promise<T>,
-    append?: () => Promise<void>,
+    append?: (writing: () => void) => Promise<void>,
   ): Promise<T> {
     await this.reconcileMetadata()
     const observedAt = this.lastObservedAt
-    let appended = false
+    let written = false
     this.reserve(appendBytes, control)
     this.held = appendBytes
-    this.metadata.begin()
     try {
+      await this.metadata.begin(control)
       const result = await stage()
-      await this.metadata.seal(control, !this.recovering)
       this.signal.throwIfAborted()
       if (append) {
         this.consumingHold = true
         try {
-          await append()
-          appended = true
+          await append(() => {
+            written = true
+          })
         } finally {
           this.consumingHold = false
         }
       }
-      await this.metadata.commit(!this.recovering)
+      this.metadata.commit()
       this.used -= this.held
       this.held = 0
       return result
     } catch (error) {
       // Authority/clock/hold safety never depends on fallible cleanup or measurement.
-      if (!appended) this.lastObservedAt = observedAt
-      if (appended) {
+      if (!written) this.lastObservedAt = observedAt
+      if (written) {
         if (!control) this.failed = true
         this.deliveryFailure = usageFailure('replayWindowUnknown')
       }
@@ -336,7 +340,6 @@ class FileUsageStore implements UsageStore {
     record: ObserverUsageRecord,
     bytes: Uint8Array,
     location: UsageLocation,
-    control = true,
   ): Promise<UsagePair> => {
     const digest = usageDigest(bytes),
       previous = this.entry(record.recordId)
@@ -345,20 +348,16 @@ class FileUsageStore implements UsageStore {
     if (identity && identity !== digest) throw usageFailure('projectionConflict')
     const order =
       previous?.order ?? `o|${basename(location.file)}|${String(location.offset).padStart(10, '0')}`
-    await this.metadata.set(
-      `r|${record.recordId}`,
-      {
-        recordId: record.recordId,
-        digest,
-        ...location,
-        streamId: record.streamId,
-        sourceCut: record.sourceCut,
-        rulesDigest: record.rulesDigest,
-        order,
-      },
-      control,
-    )
-    await this.metadata.set(order, record.recordId, control)
+    await this.metadata.set(`r|${record.recordId}`, {
+      recordId: record.recordId,
+      digest,
+      ...location,
+      streamId: record.streamId,
+      sourceCut: record.sourceCut,
+      rulesDigest: record.rulesDigest,
+      order,
+    })
+    await this.metadata.set(order, record.recordId)
     return { recordId: record.recordId, digest }
   }
   private async recover(): Promise<void> {
@@ -421,15 +420,6 @@ class FileUsageStore implements UsageStore {
       await this.indexed(true, 0, () => this.remember(this.decode(bytes), bytes, location))
     })
     await this.retainExpired()
-    this.metadata.begin()
-    try {
-      await this.metadata.seal(true)
-      await this.metadata.commit()
-    } catch (error) {
-      await this.metadata.rollback()
-      throw error
-    }
-    this.recovering = false
     this.used = await this.measureBytes()
   }
   private async retainExpired(): Promise<void> {
@@ -568,9 +558,9 @@ class FileUsageStore implements UsageStore {
         return await this.indexed(
           false,
           bytes.length,
-          () => this.remember(normalized, bytes, this.segments.nextLocation(bytes), false),
-          async () => {
-            await this.segments.append(bytes)
+          () => this.remember(normalized, bytes, this.segments.nextLocation(bytes)),
+          async (writing) => {
+            await this.segments.append(bytes, writing)
           },
         )
       } catch (error) {
@@ -621,7 +611,7 @@ class FileUsageStore implements UsageStore {
               offset += part.length
             }
           },
-          () => this.segments.rewrite(entry.file, bytes),
+          (writing) => this.segments.rewrite(entry.file, bytes, writing),
         )
         this.used = await this.measureBytes()
         return true
@@ -700,7 +690,7 @@ class FileUsageStore implements UsageStore {
         true,
         32 * 1024,
         () => this.loadPrepared(row, this.preparation.checkpoint().sequence + 1),
-        () => this.preparation.append(row),
+        (writing) => this.preparation.append(row, writing),
       )
       // A failed owner checkpoint leaves durable bytes recoverable, but gives no request permission.
       await this.preparation.enroll()
@@ -735,8 +725,8 @@ class FileUsageStore implements UsageStore {
               acceptedAt: at,
             })
         },
-        async () => {
-          await this.acknowledgements.append(bytes)
+        async (writing) => {
+          await this.acknowledgements.append(bytes, writing)
         },
       )
       this.lastObservedAt = Math.max(this.lastObservedAt, Date.parse(at))

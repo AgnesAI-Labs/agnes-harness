@@ -158,13 +158,17 @@ async function truncateTail(path: string, bytes: Buffer): Promise<void> {
 export function usageByteView(bytes: Uint8Array): Buffer {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 }
-export async function appendUsageFile(path: string, bytes: Uint8Array): Promise<void> {
-  if (windows) windowsAppendPrivateFileSync(path, usageByteView(bytes), true)
-  else {
+/** `writing` runs once the bytes may start reaching the file, after open/admission succeeded. */
+export async function appendUsageFile(path: string, bytes: Uint8Array, writing?: () => void): Promise<void> {
+  if (windows) {
+    writing?.()
+    windowsAppendPrivateFileSync(path, usageByteView(bytes), true)
+  } else {
     const fd = privateDescriptor(path, true)
     try {
       let offset = 0
       const start = fstatSync(fd).size
+      writing?.()
       while (offset < bytes.length)
         offset += writeSync(fd, bytes, offset, bytes.length - offset, start + offset)
       fsyncSync(fd)
@@ -313,7 +317,7 @@ export class UsageSegments {
   }
 
   /** Canonical derived bytes only; preparation and acceptance journals never call this. */
-  async rewrite(file: string, bytes: Uint8Array): Promise<void> {
+  async rewrite(file: string, bytes: Uint8Array, writing?: () => void): Promise<void> {
     this.signal?.throwIfAborted()
     if (
       this.prefix !== 'records' ||
@@ -328,6 +332,7 @@ export class UsageSegments {
       await createUsageFile(temporary)
       await appendUsageFile(temporary, bytes)
       this.signal?.throwIfAborted()
+      writing?.()
       await renameWriteThrough(temporary, file)
       if (this.files.at(-1) === file.slice(this.directory.length + 1)) this.size = bytes.length
     } catch (error) {
@@ -345,7 +350,7 @@ export class UsageSegments {
     }
   }
 
-  async append(bytes: Uint8Array): Promise<UsageLocation> {
+  async append(bytes: Uint8Array, writing?: () => void): Promise<UsageLocation> {
     this.signal?.throwIfAborted()
     if (!bytes.length || bytes.length > this.maximumLine || bytes[bytes.length - 1] !== 10)
       throw usageFailure('usageRecordTooLarge')
@@ -368,7 +373,7 @@ export class UsageSegments {
       length: bytes.length,
     }
     try {
-      await appendUsageFile(location.file, bytes)
+      await appendUsageFile(location.file, bytes, writing)
     } catch (error) {
       this.poisoned = true
       throw error
@@ -489,9 +494,9 @@ export class UsagePreparationJournal {
     await this.enroll()
   }
 
-  async append(payload: unknown): Promise<void> {
+  async append(payload: unknown, writing?: () => void): Promise<void> {
     const bytes = usageChainBytes(payload, this.sequence + 1, this.digest)
-    await this.segments.append(bytes)
+    await this.segments.append(bytes, writing)
     this.sequence++
     this.digest = usageDigest(bytes)
   }

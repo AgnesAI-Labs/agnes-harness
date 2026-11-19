@@ -1,7 +1,6 @@
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import type { UsageStorageBudget } from './usage-budget.js'
-import { UsageMetadataIndex } from './usage-index.js'
 import {
   lockUsageDirectory,
   UsageSegments,
@@ -9,9 +8,13 @@ import {
   usageFailure,
   usageNames,
 } from './usage-journal.js'
+import { ResidentUsageIndex } from './usage-resident-index.js'
 
 export { openCheckpointedControl } from './usage-checkpoint-control.js'
-/** Private owner decisions, not source accounting, grants, preparation or acknowledgement authority. */
+/**
+ * Private owner decisions, not source accounting, grants, preparation or acknowledgement authority.
+ * The synced journal is the authority; every open rebuilds its resident index from it.
+ */
 export async function openUsageControl(options: {
   directory: string
   budget: UsageStorageBudget
@@ -27,7 +30,7 @@ export async function openUsageControl(options: {
     account.replace(size)
   }
   const reserve = (bytes: number, control: boolean) => account.reserve(bytes, control)
-  const index = new UsageMetadataIndex(
+  const index = new ResidentUsageIndex(
     options.directory,
     reserve,
     (bytes) => account.release(bytes),
@@ -61,11 +64,10 @@ export async function openUsageControl(options: {
         row.key.length > 2048
       )
         throw usageFailure('usageControlCorrupt')
-      index.begin()
       try {
+        await index.begin(true)
         await index.set(row.key, row.value)
-        await index.seal(true, false)
-        await index.commit(false)
+        index.commit()
       } catch (error) {
         await index.rollback()
         throw error
@@ -84,16 +86,17 @@ export async function openUsageControl(options: {
         if (key.length > 2048) throw usageFailure('usageControlInvalid')
         const bytes = Buffer.from(JSON.stringify({ key, value }) + '\n')
         if (bytes.length > 32 * 1024) throw usageFailure('usageControlInvalid')
-        let appended = false
-        index.begin()
+        // Once the journal bytes may have reached the file, the index cannot prove what it holds.
+        let written = false
         try {
+          await index.begin(true)
           await index.set(key, value)
-          await index.seal(true)
-          await journal.append(bytes)
-          appended = true
-          await index.commit()
+          await journal.append(bytes, () => {
+            written = true
+          })
+          index.commit()
         } catch (error) {
-          failed = appended
+          failed = written
           account.quarantine()
           try {
             await index.rollback()

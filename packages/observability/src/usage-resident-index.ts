@@ -77,7 +77,7 @@ export class ResidentUsageIndex {
     | undefined
   constructor(
     private readonly directory: string,
-    private readonly reserve: (bytes: number) => void,
+    private readonly reserve: (bytes: number, control: boolean) => void,
     private readonly release: (bytes: number) => void,
     private readonly signal: AbortSignal,
     private readonly limit = resident,
@@ -121,11 +121,14 @@ export class ResidentUsageIndex {
     this.generation = randomUUID()
   }
 
-  /** Drains earlier cleanup and enforces the resident bound before any mutation can start. */
-  async begin(): Promise<void> {
+  /**
+   * Drains earlier cleanup and enforces the resident bound before any mutation can start. Spill
+   * bytes are reserved like the caller's own work (`control` may use the control reserve).
+   */
+  async begin(control = false): Promise<void> {
     if (this.transaction) throw usageFailure('usageIndexTransactionBusy')
     await this.drainCleanup()
-    await this.evict()
+    await this.evict(control)
     this.transaction = { root: this.root, nodes: this.nodes, saved: new Map(), created: new Set() }
   }
   commit(): void {
@@ -193,13 +196,13 @@ export class ResidentUsageIndex {
     this.bytes -= header + node.bytes
   }
   /** Spills least recently used pages until memory is back under the bound. */
-  private async evict(): Promise<void> {
+  private async evict(control: boolean): Promise<void> {
     if (this.bytes <= this.limit) return
     const target = this.limit - (this.limit >> 4)
     for (const node of this.pages.values()) {
       if (this.bytes <= target) break
       await this.cooperate()
-      if (node.dirty) this.spill(node)
+      if (node.dirty) this.spill(node, control)
       this.drop(node)
     }
   }
@@ -211,7 +214,7 @@ export class ResidentUsageIndex {
       if (!node.dirty) this.drop(node)
     }
   }
-  private spill(node: Node): void {
+  private spill(node: Node, control: boolean): void {
     this.signal.throwIfAborted()
     const file = ++this.files
     const encoded = node.keys.map(
@@ -220,7 +223,7 @@ export class ResidentUsageIndex {
     )
     const payload = `{"version":1,"generation":"${this.generation}","file":${file},"node":${node.id},"leaf":${node.leaf},"rows":[${encoded.join(',')}]}`
     const bytes = deflateRawSync(Buffer.from(payload), { level: 1 })
-    this.reserve(bytes.length)
+    this.reserve(bytes.length, control)
     let fd: number
     try {
       fd = createPrivateFileSync(this.path(file))

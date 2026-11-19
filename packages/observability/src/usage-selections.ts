@@ -1,6 +1,5 @@
 import type { ObserverGrant } from '@agnes/protocol'
 import { jcs } from '@agnes/protocol'
-import type { UsageMetadataIndex } from './usage-index.js'
 import { type UsagePreparationCheckpoint, usageDigest, usageFailure } from './usage-journal.js'
 import type { UsagePair } from './usage-store.js'
 
@@ -15,12 +14,18 @@ export type UsagePreparationPage = Readonly<{
   remainingFirstPreparedAt?: string
   checkpoint: UsagePreparationCheckpoint
 }>
+/** The store's derived metadata tree: point reads, keyset successors and transactional writes. */
+type SelectionIndex = {
+  get<T>(key: string): T | undefined
+  set(key: string, value: unknown): Promise<void>
+  next<T>(prefix: string, after?: string): Promise<[string, T] | undefined>
+}
 const prefix = (grant: ObserverGrant) => `s|${usageDigest(Buffer.from(jcs(grant)))}|`
 type Selection = Omit<UsagePreparationSelection, 'accepted'>
 
 /** Derived keys in the existing metadata tree; the enrolled preparation log remains authority. */
 export async function indexUsageSelection(
-  metadata: UsageMetadataIndex,
+  metadata: SelectionIndex,
   grant: ObserverGrant,
   selection: Selection,
   sequence: number,
@@ -32,7 +37,7 @@ export async function indexUsageSelection(
   await metadata.set(order, selection)
 }
 export async function readUsageSelection(
-  metadata: UsageMetadataIndex,
+  metadata: SelectionIndex,
   grant: ObserverGrant,
   checkpoint: UsagePreparationCheckpoint,
   cursor: string | undefined,

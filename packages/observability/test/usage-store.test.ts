@@ -1,18 +1,47 @@
+import { createHash } from 'node:crypto'
 import { appendFile, chmod, readdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { deflateRawSync } from 'node:zlib'
 import { observerRecordBytes } from '@agnes/core-ledger/project/observer-usage'
 import type { ObserverUsageRecord } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { UsageStoreOptions } from '../src/usage-store.js'
 import { replaceWithOrdinaryFileSync, writePrivateFileSync } from './fixtures/private-temp.js'
-import { cleanupUsageFixtures, fixture, grant, hash, record } from './usage-store-fixtures.js'
+import { cleanupUsageFixtures, fixture, grant, hash, record, spilledPages } from './usage-store-fixtures.js'
 
 const recoverySyncFault = vi.hoisted(() => ({ file: undefined as string | undefined }))
 const quotaProbe = vi.hoisted(() => ({ measure: undefined as (() => number) | undefined, peak: 0 }))
-const publicationFault = vi.hoisted(() => ({ enabled: false }))
+/** Refuses writes to the resident index's spill files; its descriptors are recorded at creation. */
+const spillFault = vi.hoisted(() => ({ enabled: false, fds: new Set<number>() }))
+/** Fails the durability barrier of an authoritative journal append after its bytes were written. */
+const journalSyncFault = vi.hoisted(() => ({ directory: undefined as string | undefined, prefix: '' }))
+/** A forced resident bound makes every transaction spill its pages; indexes are kept per directory. */
+const resident = vi.hoisted(() => ({
+  limit: undefined as number | undefined,
+  indexes: new Map<string, { begin(control?: boolean): Promise<void>; rollback(): Promise<void> }>(),
+}))
+vi.mock('../src/usage-resident-index.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/usage-resident-index.js')>()
+  class ForcedSpill extends actual.ResidentUsageIndex {
+    constructor(
+      ...[directory, reserve, release, signal, limit]: ConstructorParameters<typeof actual.ResidentUsageIndex>
+    ) {
+      super(directory, reserve, release, signal, resident.limit ?? limit)
+      resident.indexes.set(directory, this)
+    }
+  }
+  return { ...actual, ResidentUsageIndex: ForcedSpill }
+})
+/** Spills and forgets every resident page, as the next transaction does under the forced bound. */
+async function spillAll(directory: string) {
+  const index = resident.indexes.get(directory)
+  if (!index) throw new Error('no resident index for directory')
+  await index.begin()
+  await index.rollback()
+}
 const listingFault = vi.hoisted(() => ({ directory: undefined as string | undefined }))
 const cleanupFault = vi.hoisted(() => ({
-  kind: undefined as 'unlink' | 'barrier' | undefined,
+  kind: undefined as 'unlink' | undefined,
   directory: '',
   armed: false,
   remaining: 0,
@@ -41,26 +70,26 @@ vi.mock('@agnes/system-node', async (importOriginal) => {
       }
       actual.windowsAppendPrivateFileSync(...args)
     },
-    renameWriteThrough: async (...args: Parameters<typeof actual.renameWriteThrough>) => {
-      if (publicationFault.enabled && args[0].endsWith('metadata-v1-root.tmp')) {
-        cleanupFault.armed = cleanupFault.remaining > 0
-        throw new Error('indexPublicationUnavailable')
-      }
-      await actual.renameWriteThrough(...args)
+    createPrivateFileSync: (...args: Parameters<typeof actual.createPrivateFileSync>) => {
+      const fd = actual.createPrivateFileSync(...args)
+      if (/projection-v1-\d{10}\.page$/.test(args[0])) spillFault.fds.add(fd)
+      return fd
     },
-    syncDirectory: async (...args: Parameters<typeof actual.syncDirectory>) => {
-      if (cleanupHold.promise && args[0] === cleanupHold.directory) {
+  }
+})
+/** Holds removal of derived index files in one directory until the test releases it. */
+vi.mock('../src/usage-journal.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/usage-journal.js')>()
+  return {
+    ...actual,
+    removeUsageFiles: async (...args: Parameters<typeof actual.removeUsageFiles>) => {
+      if (cleanupHold.promise && args[0][0] && dirname(args[0][0]) === cleanupHold.directory) {
         const held = cleanupHold.promise
         cleanupHold.promise = undefined
         cleanupHold.entered?.()
         await held
       }
-      if (cleanupFault.armed && cleanupFault.kind === 'barrier' && args[0] === cleanupFault.directory) {
-        if (--cleanupFault.remaining === 0) cleanupFault.armed = false
-        cleanupFault.measurementArmed = true
-        throw Object.assign(new Error('cleanupBarrierUnavailable'), { code: 'EIO' })
-      }
-      await actual.syncDirectory(...args)
+      await actual.removeUsageFiles(...args)
     },
   }
 })
@@ -69,6 +98,11 @@ vi.mock('node:fs', async (importOriginal) => {
   return {
     ...actual,
     writeSync: (...args: Parameters<typeof actual.writeSync>) => {
+      if (spillFault.enabled && spillFault.fds.has(args[0])) {
+        // The created spill file stays behind as an owned interrupted write for cleanup.
+        cleanupFault.armed = cleanupFault.remaining > 0
+        throw Object.assign(new Error('spillWriteUnavailable'), { code: 'EIO' })
+      }
       const result = actual.writeSync(...args)
       if (quotaProbe.measure) quotaProbe.peak = Math.max(quotaProbe.peak, quotaProbe.measure())
       return result
@@ -88,7 +122,7 @@ vi.mock('node:fs', async (importOriginal) => {
       if (
         cleanupFault.armed &&
         cleanupFault.kind === 'unlink' &&
-        /metadata-v1-\d{10}\.page$/.test(String(args[0]))
+        /projection-v1-\d{10}\.page$/.test(String(args[0]))
       ) {
         if (--cleanupFault.remaining === 0) cleanupFault.armed = false
         cleanupFault.measurementArmed = true
@@ -100,7 +134,21 @@ vi.mock('node:fs', async (importOriginal) => {
       if (args[0] === listingFault.directory) throw new Error('unboundedDirectoryListing')
       return actual.readdirSync(...args)
     },
+    closeSync: (fd: number) => {
+      spillFault.fds.delete(fd)
+      actual.closeSync(fd)
+    },
     fsyncSync: (fd: number) => {
+      const directory = journalSyncFault.directory
+      if (directory) {
+        const opened = actual.fstatSync(fd)
+        for (const name of actual.readdirSync(directory)) {
+          if (!name.startsWith(journalSyncFault.prefix) || opened.size === 0) continue
+          const target = actual.statSync(join(directory, name))
+          if (target.dev === opened.dev && target.ino === opened.ino)
+            throw Object.assign(new Error('journalSyncUnavailable'), { code: 'EIO' })
+        }
+      }
       if (recoverySyncFault.file && actual.existsSync(recoverySyncFault.file)) {
         const target = actual.statSync(recoverySyncFault.file),
           opened = actual.fstatSync(fd)
@@ -117,7 +165,10 @@ afterEach(async () => {
   quotaProbe.measure = undefined
   quotaProbe.peak = 0
   recoverySyncFault.file = undefined
-  publicationFault.enabled = false
+  spillFault.enabled = false
+  journalSyncFault.directory = undefined
+  resident.limit = undefined
+  resident.indexes.clear()
   listingFault.directory = undefined
   cleanupFault.kind = undefined
   cleanupFault.armed = false
@@ -129,6 +180,8 @@ afterEach(async () => {
 })
 
 it('retains canonical LF bytes, deduplicates replay, and never authorizes an old logical turn revision', async () => {
+  // Every transaction spills its metadata pages, so derived files exist and are read back.
+  resident.limit = 1
   const f = await fixture(),
     store = await f.open(),
     value = record()
@@ -149,8 +202,9 @@ it('retains canonical LF bytes, deduplicates replay, and never authorizes an old
   expect(preparedLine).toBe(
     `{"version":1,"sequence":1,"previous":"${'0'.repeat(64)}","payload":{"kind":"enrollment","namespace":"fixture-home/usage","journalId":"${journalId}"}}`,
   )
+  await spillAll(f.options.directory)
   await store.close()
-  const metadata = (await readdir(f.options.directory)).filter((name) => /^metadata-v1-/.test(name))
+  const metadata = (await readdir(f.options.directory)).filter((name) => /^projection-v1-/.test(name))
   expect(metadata.length).toBeGreaterThan(0)
   const unknown = join(f.options.directory, 'metadata-v2-root')
   writePrivateFileSync(unknown, 'unrecognized version\n')
@@ -169,26 +223,27 @@ it('retains canonical LF bytes, deduplicates replay, and never authorizes an old
   await expect(repaired.put({ ...value, elapsedMs: 2000 })).rejects.toThrow('projectionConflict')
   expect(await readFile(unknown, 'utf8')).toBe('unrecognized version\n')
   let current = repaired
-  for (const recompute of [false, true]) {
-    let corrupted = false
-    for (const name of (await readdir(f.options.directory)).filter((name) =>
-      /^metadata-v1-\d{10}\.page$/.test(name),
-    )) {
-      const path = join(f.options.directory, name),
-        page = JSON.parse(await readFile(path, 'utf8'))
-      const prepared = page.rows.find(([key]: [string]) => key.startsWith(`p|${pair.recordId}|`))
-      if (!prepared) continue
+  // A spilled page is accepted back only as the exact bytes this process wrote: damaged bytes and a
+  // self-consistent rewritten payload both fail, and reopening rebuilds from the journals.
+  for (const edit of ['damaged bytes', 'rewritten payload'] as const) {
+    await spillAll(f.options.directory)
+    const target = (await spilledPages(f.options.directory)).find(({ page }) =>
+      page.rows.some(([key]) => key.startsWith(`p|${pair.recordId}|`)),
+    )
+    if (!target) throw new Error('Prepared fixture page missing')
+    if (edit === 'damaged bytes') {
+      const bytes = await readFile(target.path)
+      bytes[bytes.length >> 1] = (bytes[bytes.length >> 1] as number) ^ 0xff
+      await writeFile(target.path, bytes)
+    } else {
+      const prepared = target.page.rows.find(([key]) => key.startsWith(`p|${pair.recordId}|`)) as [
+        string,
+        { firstPreparedAt: string },
+      ]
       prepared[1].firstPreparedAt = '2026-11-03T00:00:00.000Z'
-      if (recompute) {
-        const { digest: _oldDigest, ...payload } = page
-        page.digest = hash(Buffer.from(JSON.stringify(payload)))
-      }
-      await writeFile(path, `${JSON.stringify(page)}\n`)
-      corrupted = true
-      await expect(current.prepare(grant, [pair])).rejects.toThrow('usageIndexCorrupt')
-      break
+      await writeFile(target.path, deflateRawSync(Buffer.from(JSON.stringify(target.page))))
     }
-    expect(corrupted).toBe(true)
+    await expect(current.prepare(grant, [pair])).rejects.toThrow('usageIndexCorrupt')
     await current.close()
     current = await f.open()
     expect(await current.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
@@ -393,15 +448,15 @@ it('retains a source pin on quota refusal while existing records can still prepa
     )
   ).reduce((sum, bytes) => sum + bytes, 0)
   writePrivateFileSync(filler, '')
-  // There is room for the canonical append alone, but not its private index replacement.
+  // There is room for the canonical append alone, but not for the private index pages it must
+  // spill first: index bytes are charged before any authoritative byte is written.
   await truncate(filler, 15 * 1024 * 1024 - used - observerRecordBytes(record(3)).length - 128)
+  resident.limit = 1
   const full = await f.open({ quotaBytes: 16 * 1024 * 1024 })
   await expect(full.put(record(3))).rejects.toThrow('storageBlocked')
   expect(await Promise.all(names.map((name) => readFile(join(f.options.directory, name))))).toEqual(images)
   expect(
-    (await readdir(f.options.directory)).filter(
-      (name) => name.startsWith('metadata-v1-') && name.endsWith('.tmp'),
-    ),
+    (await readdir(f.options.directory)).filter((name) => /^(?:metadata|projection)-v1-.*\.tmp$/.test(name)),
   ).toEqual([])
   expect(await full.read(a.recordId)).toEqual(observerRecordBytes(record()))
   expect(await full.pending(grant, 64)).toEqual([a])
@@ -600,9 +655,11 @@ it('retains exact bytes and source evidence when filesystem writes are refused',
   expect(await readFile(unsafe, 'utf8')).toBe('{}\n')
 })
 
-it.each(['none', 'unlink', 'barrier'] as const)(
-  'drains failed private index publication with %s cleanup failure without appending canonical bytes or granting preparation',
+it.each(['none', 'unlink'] as const)(
+  'drains a failed index spill with %s cleanup failure without appending canonical bytes or granting preparation',
   async (cleanup) => {
+    // The resident index writes only when it spills, inside begin and before any mutation.
+    resident.limit = 1
     const f = await fixture(),
       store = await f.open(),
       pair = await store.put(record())
@@ -610,40 +667,44 @@ it.each(['none', 'unlink', 'barrier'] as const)(
       f.options.directory,
       (await readdir(f.options.directory)).find((name) => name.startsWith('records-')) ?? '',
     )
-    const image = await readFile(canonical)
+    const prepared = join(f.options.directory, 'prepared-v1-0000000001.jsonl')
+    const image = await readFile(canonical),
+      preparedImage = await readFile(prepared)
     cleanupFault.kind = cleanup === 'none' ? undefined : cleanup
     cleanupFault.directory = f.options.directory
     cleanupFault.remaining = 2
     cleanupFault.measurementRemaining = cleanup === 'none' ? 0 : 1
     f.advance(2)
-    recoverySyncFault.file = join(f.options.directory, 'metadata-v1-root.tmp')
+    spillFault.enabled = true
     const failure = await store.prepare(grant, [pair]).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(Error)
-    recoverySyncFault.file = undefined
+    spillFault.enabled = false
+    expect(await readFile(prepared)).toEqual(preparedImage)
     expect(await store.read(pair.recordId)).toEqual(observerRecordBytes(record()))
     await expect(store.accept(grant, [pair])).rejects.toThrow('usageNotPrepared')
     f.advance(-2)
+    // The interrupted spill file is still owed: work is refused until its cleanup succeeds.
     if (cleanup !== 'none') await expect(store.prepare(grant, [pair])).rejects.toThrow('cleanup')
     expect(await store.prepare(grant, [pair])).toEqual({ firstPreparedAt: '2026-11-01T00:00:00.000Z' })
     if (cleanup !== 'none') {
       expect(failure).toBeInstanceOf(AggregateError)
       expect((failure as AggregateError).errors).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ message: 'recoverySyncUnavailable' }),
-          expect.objectContaining({
-            message: cleanup === 'unlink' ? 'cleanupUnlinkUnavailable' : 'cleanupBarrierUnavailable',
-          }),
+          expect.objectContaining({ message: 'spillWriteUnavailable' }),
+          expect.objectContaining({ message: 'cleanupUnlinkUnavailable' }),
           expect.objectContaining({ message: 'accountingMeasurementUnavailable' }),
         ]),
       )
-    } else expect(failure).toMatchObject({ message: 'recoverySyncUnavailable' })
-    recoverySyncFault.file = join(f.options.directory, 'metadata-v1-root.tmp')
-    await expect(store.put(record(3))).rejects.toThrow('recoverySyncUnavailable')
-    recoverySyncFault.file = undefined
+    } else expect(failure).toMatchObject({ message: 'spillWriteUnavailable' })
+    spillFault.enabled = true
+    await expect(store.put(record(3))).rejects.toThrow('spillWriteUnavailable')
+    spillFault.enabled = false
     expect(await readFile(canonical)).toEqual(image)
     await expect(store.read(record(3).recordId)).rejects.toThrow('usageRecordMissing')
     await store.close()
-    expect((await readdir(f.options.directory)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+    // Close drained every interrupted spill: each remaining page file holds a complete page.
+    for (const { page } of await spilledPages(f.options.directory))
+      expect(page.rows.length).toBeGreaterThan(0)
     f.advance(2)
     const recovered = await f.open()
     expect(await recovered.pending(grant, 64)).toEqual([pair])
@@ -653,26 +714,27 @@ it.each(['none', 'unlink', 'barrier'] as const)(
 
 it.each(
   ['preparation', 'acceptance'].flatMap((boundary) =>
-    ['none', 'unlink', 'barrier'].map((cleanup) => ({ boundary, cleanup })),
+    ['none', 'measurement'].map((accounting) => ({ boundary, accounting })),
   ),
 )(
-  'quarantines a failed derived publication after $boundary sync with $cleanup cleanup failure and recovers the original retry time',
-  async ({ boundary, cleanup }) => {
+  'quarantines delivery when the $boundary append fails after writing, with $accounting accounting failure, and recovers the original retry time',
+  async ({ boundary, accounting }) => {
     const f = await fixture(),
       store = await f.open(),
       pair = await store.put(record())
     if (boundary === 'acceptance') await store.prepare(grant, [pair])
-    cleanupFault.kind = cleanup === 'none' ? undefined : (cleanup as 'unlink' | 'barrier')
     cleanupFault.directory = f.options.directory
-    cleanupFault.remaining = 2
-    cleanupFault.measurementRemaining = cleanup === 'none' ? 0 : 1
-    publicationFault.enabled = true
+    cleanupFault.measurementArmed = accounting === 'measurement'
+    cleanupFault.measurementRemaining = accounting === 'measurement' ? 2 : 0
+    // The journal bytes are written but their barrier fails: the row may or may not be durable.
+    journalSyncFault.directory = f.options.directory
+    journalSyncFault.prefix = boundary === 'preparation' ? 'prepared-' : 'accepted-'
     const failure = await (boundary === 'preparation'
       ? store.prepare(grant, [pair])
       : store.accept(grant, [pair])
     ).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(Error)
-    publicationFault.enabled = false
+    journalSyncFault.directory = undefined
     expect(await store.read(pair.recordId)).toEqual(observerRecordBytes(record()))
     f.advance(2)
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -680,21 +742,19 @@ it.each(
       await expect(store.accept(grant, [pair])).rejects.toThrow('replayWindowUnknown')
       await expect(store.pending(grant, 64)).rejects.toThrow('replayWindowUnknown')
     }
-    if (cleanup !== 'none') {
+    if (accounting !== 'none') {
       expect(failure).toBeInstanceOf(AggregateError)
       expect((failure as AggregateError).errors).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ message: 'indexPublicationUnavailable' }),
-          expect.objectContaining({
-            message: cleanup === 'unlink' ? 'cleanupUnlinkUnavailable' : 'cleanupBarrierUnavailable',
-          }),
+          expect.objectContaining({ message: 'journalSyncUnavailable' }),
           expect.objectContaining({ message: 'accountingMeasurementUnavailable' }),
         ]),
       )
-      await expect(store.put(record(3))).rejects.toThrow('cleanup')
+      // Local writes wait until accounting is reconciled again.
+      await expect(store.put(record(3))).rejects.toThrow('accountingMeasurementUnavailable')
       await expect(store.read(record(3).recordId)).rejects.toThrow('usageRecordMissing')
       expect(await store.read(pair.recordId)).toEqual(observerRecordBytes(record()))
-    } else expect(failure).toMatchObject({ message: 'indexPublicationUnavailable' })
+    } else expect(failure).toMatchObject({ message: 'journalSyncUnavailable' })
     const local = await store.put(record(3))
     expect(await store.read(local.recordId)).toEqual(observerRecordBytes(record(3)))
     await store.close()
@@ -765,15 +825,17 @@ it('cancels cooperating owner work before close releases its writer and publishe
   expect(await afterDrain.pending(grant, 64)).toEqual([])
   await afterDrain.close()
 
+  // An interrupted spill whose removal failed is still owed when close starts.
+  resident.limit = 1
   const cleanupFixture = await fixture(),
     cleaning = await cleanupFixture.open()
   const pair = await cleaning.put(record())
   cleanupFault.kind = 'unlink'
   cleanupFault.directory = cleanupFixture.options.directory
   cleanupFault.remaining = 1
-  publicationFault.enabled = true
+  spillFault.enabled = true
   await expect(cleaning.prepare(grant, [pair])).rejects.toThrow('usageIndexRecoveryFailed')
-  publicationFault.enabled = false
+  spillFault.enabled = false
   let releaseCleanup!: () => void, enteredCleanup!: () => void
   cleanupHold.directory = cleanupFixture.options.directory
   cleanupHold.promise = new Promise<void>((resolve) => {
@@ -850,11 +912,14 @@ it('inventories all reopened component bytes before control reconstruction can r
   const projection = await api.openUsageProjection({ directory: directories[1], budget })
   await projection.transaction(() => projection.set('existing', { value: 'retained' }))
   await projection.close()
+  // Hex values barely compress, so rebuilding the control index needs real spill space.
+  const value = (i: number) =>
+    Array.from({ length: 8 }, (_, part) => createHash('sha256').update(`${i}/${part}`).digest('hex')).join('')
   const control = await api.openUsageControl({ directory: directories[2], budget, signal })
-  for (let i = 0; i < 80; i++) await control.set(`hold/${i}`, { value: 'x'.repeat(512) })
+  for (let i = 0; i < 80; i++) await control.set(`hold/${i}`, { value: value(i) })
   await control.close()
   for (const name of await readdir(directories[2]))
-    if (name.startsWith('metadata-')) await rm(join(directories[2], name))
+    if (/^(?:metadata|projection)-v1-/.test(name)) await rm(join(directories[2], name))
   const checkpoint = join(f.root, 'checkpoint.json')
   const orphan = join(f.root, '.pending-00000000-0000-0000-0000-000000000000')
   writePrivateFileSync(orphan, 'x'.repeat(256))
@@ -901,6 +966,8 @@ it('inventories all reopened component bytes before control reconstruction can r
   expect(reopened.used).toBe(physical())
   reopened.account('outside-preparation-checkpoint').replace(lstatSync(checkpoint).size)
   expect(reopened.used).toBe(physical())
+  // Under a forced resident bound the rebuilt index must spill, which these 4 KiB cannot hold.
+  resident.limit = 1
   await expect(api.openUsageControl({ directory: directories[2], budget: tracked, signal })).rejects.toThrow(
     'storageBlocked',
   )
@@ -946,7 +1013,7 @@ it('inventories all reopened component bytes before control reconstruction can r
     signal,
   })
   const recovered = await api.openUsageControl({ directory: directories[2], budget: recoveredBudget, signal })
-  expect(await recovered.get('hold/79')).toEqual({ value: 'x'.repeat(512) })
+  expect(await recovered.get('hold/79')).toEqual({ value: value(79) })
   await recovered.close()
   expect(quotaProbe.peak).toBeLessThanOrEqual(budget.quota)
 })

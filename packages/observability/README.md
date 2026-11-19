@@ -6,57 +6,58 @@ identity and the original retry time; acknowledgement segments determine deliver
 The store owns one writer lock and serial queue. Closing cancels and drains its
 work before releasing that lock. Source retention pins remain the owner's concern.
 
-`usage-index.ts` provides a private, disposable B+tree for record locations,
-physical record order, identities, and preparation/acceptance by exact grant.
-`metadata-v1-0000000001.page` and subsequent page files have a versioned header,
-at most 64 sorted rows, and at most 1 MiB. Keyset traversal reads one bounded page
-at a time; a split stages one additional row and a bounded path of page IDs.
-Page payloads bind a rebuild generation and immutable page ID. Each verified
-parent supplies its child's expected digest, anchored in one current root digest
-held by the owner. A page edit fails even if its own checksum is recomputed;
-surviving files never establish that trusted root.
+The store's metadata (record locations, physical record order, identities, and
+preparation/acceptance by exact grant) lives in the disposable resident index of
+`usage-resident-index.ts`, as does the ordinary control index (`usage-control.ts`).
+Pages hold at most 64 sorted rows and 1 MiB and stay in memory up to a fixed 4 MiB
+bound; above it, least recently used pages are deflated into private
+`projection-v1-0000000001.page` files whose length and digest stay in memory. A
+spilled page is accepted back only on an exact match, so an edited page fails even
+when its payload is self-consistent; surviving files are never trusted.
 Pending results contain at most 64 pairs. Retention walks whole segments and each
 record's grant history without collecting historical records in memory.
 Directory cleanup, quota measurement, and recovery enumerate entries incrementally,
 check cancellation, yield after 5 ms, and close directory handles on every exit.
 
-Mutations use private, exclusively created copy-on-write pages. The store reserves
-candidate pages, root replacement, and authoritative append bytes before appending
-authority. It syncs the authority, then atomically publishes the synced root and
-removes superseded pages. A pre-append failure rolls back candidate metadata;
-failure after an authoritative append blocks delivery until recovery reconciles
-that evidence. Local canonical reads remain available for delivery-only failures.
-Every page, root, temporary file, and interrupted write shares the store quota;
-data writes preserve the 1 MiB control reserve. Full capacity refuses work rather
-than discarding pending history or falling back to an in-memory history cache.
+The store reserves the authoritative append bytes, then begins an index
+transaction. The index writes only there, by spilling pages before any mutation,
+and charges those bytes first. Staged metadata changes stay in memory, the
+authority is appended and synced, and the transaction then commits in memory.
+A failure before the append bytes may reach their file rolls the metadata back.
+Once they may have reached it, delivery is blocked until reopen rebuilds from the
+journals. Local canonical reads remain available for delivery-only failures.
+Every spill, interrupted spill and journal byte shares the store quota; data writes
+preserve the 1 MiB control reserve. Full capacity refuses work rather than
+discarding pending history. Superseded and interrupted spill files are removed by
+the next transaction or by close, which drains that cleanup before releasing the
+writer lock.
 
 Every open rebuilds the derived index from validated, synced authority before
-exposing the store. Surviving index roots/pages are never trusted. Consequently,
-derived page contents need no individual durability barrier; unpublished rebuilds
-batch root/directory publication until recovery and retention finish. Canonical,
-preparation, acknowledgement, and witness durability barriers are independent.
-Rejected preparation candidates are discarded before canonical recovery and do
-not supply identities or clocks. Missing enrolled preparation blocks delivery.
+exposing the store, so no index root is published and derived pages need no
+durability barrier. Canonical, preparation, acknowledgement, and witness
+durability barriers are independent. Rejected preparation candidates are discarded
+before canonical recovery and do not supply identities or clocks. Missing enrolled
+preparation blocks delivery.
 
 Rebuild cleanup requires the recognized store format, admitted private directory,
-and held writer lock. Only the exact version-one metadata root/page/temp filename
-namespace is disposable; files must pass the existing private owner, type, link,
-and permission checks even if their contents are corrupt. Unknown filenames and
-future format versions are preserved. The immutable record/journal formats are
-unchanged, so earlier implementations can still read them.
+and held writer lock. Only the exact derived index filename namespaces
+(`projection-v1-*` and the earlier version-one metadata root/page/temp names) are
+disposable; files must pass the existing private owner, type, link, and permission
+checks even if their contents are corrupt. Unknown filenames and future format
+versions are preserved. The immutable record/journal formats are unchanged, so
+earlier implementations can still read them.
+
+`usage-index.ts` remains the on-disk copy-on-write B+tree behind the checkpointed
+trajectory catalog (see below), whose root publication is part of that protocol.
 
 Startup remains a sequential historical rebuild. This library does not establish
 integrated runtime performance, source-pin ownership, or backend authority wiring.
 
-`usage-resident-index.ts` backs the per-event usage projection (`openUsageProjection`).
-Every open removes earlier derived files and the owner rebuilds from verified source,
-so nothing is published: pages with the same 64-row/1 MiB limits stay in memory up
-to a fixed 4 MiB bound. Above it, least recently used pages are deflated into private
-`projection-v1-0000000001.page` files whose length and digest stay in memory; a file
-is accepted back only on an exact match. Spill bytes are reserved against the shared
-quota before writing, and a refused reservation fails the next transaction before it
-mutates anything. Each transaction keeps an undo snapshot of the pages it changes, so
-a failed event leaves no partial state.
+The per-event usage projection (`openUsageProjection`) uses the same resident index.
+Every open removes earlier derived files and the owner rebuilds from verified source.
+A refused spill reservation fails the next transaction before it mutates anything.
+Each transaction keeps an undo snapshot of the pages it changes, so a failed event
+leaves no partial state.
 
 
 `usage-sender.ts` drains eligible canonical bytes through one home scheduler (one

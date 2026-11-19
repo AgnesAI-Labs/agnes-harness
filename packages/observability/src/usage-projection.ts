@@ -35,7 +35,7 @@ export async function openUsageProjection(options: {
   }
   const index = new ResidentUsageIndex(
     options.directory,
-    (bytes) => account.reserve(bytes, false),
+    (bytes, control) => account.reserve(bytes, control),
     (bytes) => account.release(bytes),
     signal,
   )

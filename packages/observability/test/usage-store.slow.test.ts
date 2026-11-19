@@ -1,12 +1,34 @@
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { deflateRawSync } from 'node:zlib'
 import { observerRecordBytes } from '@agnes/core-ledger/project/observer-usage'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { UsageMetadataIndex } from '../src/usage-index.js'
 import { lockUsageDirectory } from '../src/usage-journal.js'
-import { cleanupUsageFixtures, fixture, grant, hash, record } from './usage-store-fixtures.js'
+import { cleanupUsageFixtures, fixture, grant, record, spilledPages } from './usage-store-fixtures.js'
 
-afterEach(cleanupUsageFixtures)
+/** A forced resident bound makes every transaction spill its pages; indexes are kept per directory. */
+const resident = vi.hoisted(() => ({
+  limit: undefined as number | undefined,
+  indexes: new Map<string, { begin(control?: boolean): Promise<void>; rollback(): Promise<void> }>(),
+}))
+vi.mock('../src/usage-resident-index.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/usage-resident-index.js')>()
+  class ForcedSpill extends actual.ResidentUsageIndex {
+    constructor(
+      ...[directory, reserve, release, signal, limit]: ConstructorParameters<typeof actual.ResidentUsageIndex>
+    ) {
+      super(directory, reserve, release, signal, resident.limit ?? limit)
+      resident.indexes.set(directory, this)
+    }
+  }
+  return { ...actual, ResidentUsageIndex: ForcedSpill }
+})
+afterEach(async () => {
+  resident.limit = undefined
+  resident.indexes.clear()
+  await cleanupUsageFixtures()
+})
 it('rotates durable canonical segments and reconstructs identical bytes and bounded delivery pages', async () => {
   const f = await fixture(),
     store = await f.open({ eligible: async () => true })
@@ -49,28 +71,33 @@ it('rotates durable canonical segments and reconstructs identical bytes and boun
     await recovered.prepare(other, [last])
     if (epoch !== 9) await recovered.accept(other, [last])
   }
-  let preparedPage: string | undefined
-  for (const name of (await readdir(f.options.directory)).filter((name) =>
-    /^metadata-v1-\d{10}\.page$/.test(name),
-  )) {
-    const bytes = await readFile(join(f.options.directory, name))
-    expect(bytes.length).toBeLessThanOrEqual(1024 * 1024)
-    const page = JSON.parse(bytes.toString('utf8'))
-    expect(page.rows.length).toBeLessThanOrEqual(64)
-    if (page.rows.some(([key]: [string]) => key.startsWith(`p|${last.recordId}|["fixture","stream",1,`)))
-      preparedPage = join(f.options.directory, name)
+  await recovered.close()
+  // Reopen under a forced resident bound and spill every page: each persisted page stays within 64
+  // rows and 1 MiB, and an edited page is never trusted even when its payload is self-consistent.
+  resident.limit = 1
+  const spilled = await f.open({ eligible: async () => true })
+  const index = resident.indexes.get(f.options.directory)
+  if (!index) throw new Error('Resident index missing')
+  await index.begin()
+  await index.rollback()
+  const preparedKey = `p|${last.recordId}|["fixture","stream",1,`
+  let preparedPage: Awaited<ReturnType<typeof spilledPages>>[number] | undefined
+  for (const candidate of await spilledPages(f.options.directory)) {
+    expect(candidate.bytes).toBeLessThanOrEqual(1024 * 1024)
+    expect(candidate.page.rows.length).toBeLessThanOrEqual(64)
+    if (candidate.page.leaf && candidate.page.rows.some(([key]) => key.startsWith(preparedKey)))
+      preparedPage = candidate
   }
   if (!preparedPage) throw new Error('Prepared fixture page missing')
-  const corruptedPage = JSON.parse(await readFile(preparedPage, 'utf8'))
-  const original = corruptedPage.rows.find(([key]: [string]) =>
-    key.startsWith(`p|${last.recordId}|["fixture","stream",1,`),
-  )
+  const original = preparedPage.page.rows.find(([key]) => key.startsWith(preparedKey)) as [
+    string,
+    { firstPreparedAt: string },
+  ]
   original[1].firstPreparedAt = '2026-11-03T00:00:00.000Z'
-  const { digest: _oldDigest, ...payload } = corruptedPage
-  corruptedPage.digest = hash(Buffer.from(JSON.stringify(payload)))
-  await writeFile(preparedPage, `${JSON.stringify(corruptedPage)}\n`)
-  await expect(recovered.prepare(grant, [last])).rejects.toThrow('usageIndexCorrupt')
-  await recovered.close()
+  await writeFile(preparedPage.path, deflateRawSync(Buffer.from(JSON.stringify(preparedPage.page))))
+  await expect(spilled.prepare(grant, [last])).rejects.toThrow('usageIndexCorrupt')
+  await spilled.close()
+  resident.limit = undefined
   f.advance(31)
   const retention = {
     eligible: async () => true,
