@@ -618,3 +618,36 @@ it('hands filtered-empty pages to the detached owner after original close, with 
     await coordinator.dispose()
   }
 })
+
+it('filters a detached page only while its owner reads the events', async () => {
+  const f = fixture(),
+    pages: { reads: boolean; seqs: number[]; from: number; to: number }[] = []
+  let reads = false
+  const coordinator = f.open({
+    detachedEvents: (id) => {
+      expect(id).toBe('s')
+      return reads
+    },
+    onDetachedPage: async (batch) => {
+      pages.push({ reads, seqs: batch.events.map((row) => row.seq), from: batch.fromSeq, to: batch.toSeq })
+      return { acceptedThrough: batch.toSeq }
+    },
+  })
+  try {
+    await coordinator.tick()
+    f.rows.get('s')!.push(event(2, 'turn/start', { turn: 1 }), event(3, 'x/observer/status', {}))
+    await coordinator.tick()
+    reads = true
+    f.rows.get('s')!.push(event(4, 'turn/end', { turn: 1, reason: 'completed' }))
+    await coordinator.tick()
+    // Unread pages are accepted whole and empty; a read page carries the filtered events. The
+    // private observer status event is filtered out either way.
+    expect(pages).toEqual([
+      { reads: false, seqs: [], from: 2, to: 3 },
+      { reads: true, seqs: [4], from: 4, to: 4 },
+    ])
+    expect(coordinator.health().state).toBe('active')
+  } finally {
+    await coordinator.dispose()
+  }
+})

@@ -1,4 +1,8 @@
-import { mandatoryObserverEvent, observerEnvironmentSecrets } from '@agnes/error-sanitization/observer'
+import {
+  mandatoryObserverEvent,
+  mandatoryObserverTaint,
+  observerEnvironmentSecrets,
+} from '@agnes/error-sanitization/observer'
 import { memoryPrivateEvent } from '@agnes/extension-api'
 import { type EventEnvelope, isPrivateControlEvent } from '@agnes/protocol'
 import type { ObserverReadPort } from './observer-contract.js'
@@ -25,6 +29,21 @@ export function filterObserverEvent(
   secrets: readonly string[] = environmentSecrets,
 ) {
   return mandatoryObserverEvent<Readonly<EventEnvelope>>(
+    event,
+    requireObserverPrivacy(privacy),
+    tainted,
+    { private: isPrivateControlEvent, structural: memoryPrivateEvent },
+    secrets,
+  )
+}
+/** Exactly `filterObserverEvent(...)?.tainted`, without building the filtered event. */
+export function observerEventTaint(
+  event: Readonly<EventEnvelope>,
+  privacy: ObserverPrivacy,
+  tainted: boolean,
+  secrets: readonly string[] = environmentSecrets,
+): boolean | undefined {
+  return mandatoryObserverTaint<Readonly<EventEnvelope>>(
     event,
     requireObserverPrivacy(privacy),
     tainted,
@@ -80,7 +99,7 @@ export class ObserverPrivacyGraph {
       )
         this.link(id, (data.parent as { key: string }).key)
     }
-    if (filterObserverEvent(event, privacy, this.taint.has(id), secrets)?.tainted) this.mark(id)
+    if (observerEventTaint(event, privacy, this.taint.has(id), secrets)) this.mark(id)
   }
   connected(id: string): Set<string> {
     const result = new Set<string>(),

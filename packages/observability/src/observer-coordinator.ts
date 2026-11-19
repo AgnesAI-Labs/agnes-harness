@@ -50,6 +50,12 @@ export type ObserverCoordinatorOptions = {
     signal: AbortSignal,
     proof: ObserverExportProof,
   ): Promise<void | ObserverExportAcceptance>
+  /**
+   * Whether `onDetachedPage` reads this session's filtered events now. When false the coordinator
+   * passes an empty page instead of filtering one nobody reads; nothing awaits between this answer
+   * and that call, so it must describe exactly the state the call sees.
+   */
+  detachedEvents?(sessionId: string): boolean
   /** Channel1 adapter only: bounded new-cut previews with explicit taint and current admission. */
   onExport?(
     batch: ObserverSourceBatch,
@@ -363,7 +369,10 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
               throw Error('observerPrivacyChanged')
           }
           const filtered: Readonly<EventEnvelope>[] = []
-          for (const event of detached.events) {
+          const read = options.onDetachedPage
+            ? (options.detachedEvents?.(id) ?? true)
+            : !!(options.authorizeExport && options.onExport)
+          for (const event of read ? detached.events : []) {
             const safe = filterObserverEvent(
               rawObservabilityPreview(event),
               privacy,

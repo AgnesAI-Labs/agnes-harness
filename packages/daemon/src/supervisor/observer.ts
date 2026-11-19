@@ -275,7 +275,9 @@ function openSupervisorCoordinator(options: {
       budget,
       backend,
     ),
-    ...(state.o.observerExportAuthority ? {} : { stageExport: otlp.stage, onDetachedPage: otlp.detached }),
+    ...(state.o.observerExportAuthority
+      ? {}
+      : { stageExport: otlp.stage, onDetachedPage: otlp.detached, detachedEvents: otlp.detachedEvents }),
     ...usageContextHooks(usage, wakeDelivery, sourceReady),
   })
 }

@@ -71,6 +71,7 @@ export function createObserverOtlpRuntime(options: OtlpRuntimeOptions) {
     beforeProjectionOpen: runtime.beforeProjectionOpen,
     stage: runtime.stage,
     detached: runtime.detached,
+    detachedEvents: runtime.detachedEvents,
     request: runtime.request,
     health: runtime.health,
     close: runtime.close,
@@ -435,6 +436,8 @@ class ObserverOtlpRuntime {
     this.stages.push(stage)
     stage.offExit = selected.session.control.watchExit(() => this.releaseStage(stage))
   }
+  /** `detached` reads a page's events only for a selected session; any other page it just accepts. */
+  detachedEvents = (id: string) => !!this.selected(id)
   detached = async (batch: ObserverSourceBatch, signal: AbortSignal, proof: ObserverExportProof) => {
     const at = this.stages.findIndex(
       (value) =>
