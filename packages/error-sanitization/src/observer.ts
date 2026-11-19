@@ -46,7 +46,8 @@ export function observerEnvironmentSecrets(env: Readonly<Record<string, string |
 }
 /**
  * Both text predicates are pure for a fixed context, and events repeat the same keys and short
- * values, so each context keeps a bounded memo of its answers for short strings.
+ * values, so each context keeps a bounded memo of its answers for short strings: at most 1024
+ * strings of at most 256 characters (most other strings are one-off ids that never repeat).
  */
 function memoized(test: (text: string) => boolean): (text: string) => boolean {
   const answers = new Map<string, boolean>()
@@ -55,7 +56,7 @@ function memoized(test: (text: string) => boolean): (text: string) => boolean {
     let answer = answers.get(text)
     if (answer === undefined) {
       answer = test(text)
-      if (answers.size >= 4096) answers.clear()
+      if (answers.size >= 1024) answers.clear()
       answers.set(text, answer)
     }
     return answer
