@@ -325,7 +325,6 @@ export function openObserverSessionProjection(
             if (!base) throw Error('observerOriginUnavailable')
             const origin = { ...base, sourceCut: record.sourceCut }
             await set(`record/${number(record.sourceCut)}/${number(target)}`, { record, origin })
-            await set(`record-origin/${record.recordId}`, origin)
           }
           if (event.type === 'turn/end') {
             await set(`active/${lane}`, null)
@@ -359,9 +358,6 @@ export function openObserverSessionProjection(
       return get<Readonly<{ callSeq: number; definitionFingerprint: string; version: 'sha256' }>>(
         `tool-proof/${number(sourceCut)}`,
       )
-    },
-    origin(recordId: string) {
-      return get<ObserverRecordOrigin>(`record-origin/${recordId}`)
     },
     async changedCalls(
       sourceCut: number,
