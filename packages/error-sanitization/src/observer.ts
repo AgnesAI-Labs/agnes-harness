@@ -37,8 +37,15 @@ export function observerSecretText(secrets: readonly string[] = []) {
     known.some((secret) => text.includes(secret)) ||
     /\bBearer\s+\S+|\b(?:password|secret|api[_-]?key|token)\s*[:=]\s*\S+/i.test(text)
 }
+/**
+ * Values of secret-named variables, matched later as substrings. A short value such as `1` or `true`
+ * (for example `SOME_TOKEN_ENABLED=1`) is a setting, not a credential; matching it would redact or
+ * refuse almost every text, so only values of at least eight characters count.
+ */
 export function observerEnvironmentSecrets(env: Readonly<Record<string, string | undefined>>): string[] {
-  return Object.entries(env).flatMap(([name, value]) => (sensitive.test(name) && value ? [value] : []))
+  return Object.entries(env).flatMap(([name, value]) =>
+    sensitive.test(name) && value && value.trim().length >= 8 ? [value] : [],
+  )
 }
 /** Full-event bounds. Preview consumers apply their own smaller whole-value limits afterward. */
 export function scrubObserverValue(
