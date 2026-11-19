@@ -41,7 +41,8 @@
     "@agnes/observability": "workspace:*",
     "@agnes/sdk": "workspace:*",
     "@agnes/distribution": "workspace:*",
-    "@agnes/core-ledger": "workspace:*"
+    "@agnes/core-ledger": "workspace:*",
+    "@agnes/channels": "workspace:*"
   },
   "devDependencies": {
     "@agnes/ai": "workspace:*",

@@ -3,6 +3,7 @@ import { isProfileDecisionJournal, rpcError } from '@agnes/protocol'
 import { bestEffort } from '../../best-effort.js'
 import { observerHostPorts } from '../services/observer-assembly.js'
 import { restoreRolePolicy, roleWorkspacePreset } from '../sessions/role-policy.js'
+import { forkOwnWorkspace } from './fork-workspace.js'
 import '../provided-contracts.js'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
@@ -47,6 +48,7 @@ import { readRuntimeSkillCandidates, type SkillCandidate } from '@agnes/resource
 import { startApprovalExpiry } from '../approval/expiry.js'
 import { type AssembleDeps, type Assembled, assemble } from '../assemble/assemble.js'
 import { startIdleChildMaintenance } from '../children/idle-child-maintenance.js'
+import type { GenerationMigrationContext } from '../generation/change-result.js'
 import { createRuntimeGenerationHost, type PluginGenerationStatus } from '../generation/host.js'
 import { createCompositionHost } from '../profile/composition-runtime.js'
 import { trackHostComposition } from '../profile/composition-tracking.js'
@@ -59,17 +61,21 @@ import {
   sessionPresetForOpen,
   sessionSelection,
 } from '../sessions/session.js'
+import { startSessionBackground } from '../sessions/session-background.js'
 import {
   assertSandboxUnchanged,
   validateModelSwitch,
   validatePresetSwitch,
 } from '../sessions/session-switch.js'
-import { createTitleQueue, startSessionTitle } from '../sessions/session-title.js'
+import { createTitleQueue } from '../sessions/session-title.js'
 import { readStoredSessionView } from '../sessions/session-view.js'
+import { type AutoTitleEligibility, titleEligibilityAuthority } from '../sessions/title-eligibility.js'
 import { adminSecurityStatus } from './admin-security-status.js'
 import {
   type HostConvergenceReport,
+  type HostManagement,
   type HostPublicationReport,
+  hostManagement,
   registerHostExecutionRows,
 } from './host-facade.js'
 import { registerHostIdle } from './host-idle.js'
@@ -86,15 +92,17 @@ export type HostOptions = Omit<AssembleDeps, 'audit' | 'loader'> & {
    *  other concern (compaction, skill discovery, ...) has no scripted response to spare for the
    *  background title generation every session otherwise gets. Production callers never set this. */
   disableSessionTitle?: boolean
+  /** Owner-bound read-only preference authority; absent authority refuses refresh. */
+  autoTitleEligible?: AutoTitleEligibility
   /** Host-private per-binding runtime constructor. Required for authenticated multi-workspace opens. */
   openWorkspaceRuntime?: Assembled['openWorkspaceRuntime']
 }
 
-export interface Host {
+export interface Host extends HostManagement {
+  bindAutoTitleEligibility(check: AutoTitleEligibility): () => void
   observerBackend?: import('../services/observer-assembly.js').ObserverLocalBackendCommand
   observerCommand?: import('../services/observer-assembly.js').ObserverHostCommand
   observerDelivery?: import('../services/observer-assembly.js').ObserverHostDelivery
-
   systemPromptPreview(
     config: import('@agnes/protocol').SystemPromptConfig,
   ): import('@agnes/protocol').SystemPromptSnapshot
@@ -138,13 +146,7 @@ export interface Host {
   /** Privileged coordinator only: the caller must exclude concurrent admission for this idle session. */
   migrateSessionGeneration?(
     sessionKey: string,
-    context?: {
-      recoveryRequired?: () => boolean
-      /** Pinned seam kinds the administrator agrees to replace; any other pinned change is refused. */
-      repin?: readonly string[]
-      /** Who asked, for the audit record. */
-      operator?: string
-    },
+    context?: GenerationMigrationContext,
   ): Promise<{
     previousGenerationId: string
     generationId: string
@@ -161,9 +163,6 @@ export interface Host {
   runtimeSkillCandidates?(): readonly SkillCandidate[]
   /** Privileged coordination port. It is not reachable from ExtensionAPI or any wire request. */
   readonly activationBarrier: ExtensionActivationBarrier
-  /** Authenticated management port. It is not registered as a model tool or extension service. */
-  readonly approvalGrants: Assembled['approvalGrants']
-  readonly profileServices?: Assembled['profileServices']
   resolveService(
     sessionId: string,
     names: readonly string[],
@@ -270,6 +269,7 @@ export interface Host {
 const ROLE_DELEGATION_ROW = 'x/core/role-delegation'
 
 export async function createHost(profile: ResolvedProfile, opts: HostOptions): Promise<Host> {
+  opts = { ...opts, autoTitleEligible: titleEligibilityAuthority(opts.autoTitleEligible).check }
   if (
     profile.composition ||
     profile.bundlePresets ||
@@ -287,7 +287,7 @@ export async function createHost(profile: ResolvedProfile, opts: HostOptions): P
     return createCompositionHost(profile, opts, createHostInstance)
   }
   try {
-    return await trackHostComposition(host, profile, opts.profileDir)
+    return await trackHostComposition(host, profile, opts.profileDir, opts.log)
   } catch (error) {
     await host.close()
     throw error
@@ -342,9 +342,9 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
   })
   const host: Host = {
     ...observerHostPorts(a.observerCommand, a.observerBackend),
+    bindAutoTitleEligibility: titleEligibilityAuthority(opts.autoTitleEligible).bind,
     activationBarrier: a.activationBarrier,
-    approvalGrants: a.approvalGrants,
-    profileServices: a.profileServices,
+    ...hostManagement(a),
     resolveService: async (sessionId, names) => {
       if (closed) throw new HostError('E_HOST_CLOSED', 'host is closed')
       const session = a.kernel.get(sessionId)
@@ -456,6 +456,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
         a.presets,
         a.kernel.sessions.values(),
         workspaceRuntimes,
+        a.adapters.transport,
       ),
     systemPromptPreview(config) {
       if (!a.systemPromptProvider)
@@ -578,7 +579,9 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
           | undefined
         let forkExtension = false
         let pendingChildWorkspace: Awaited<ReturnType<SessionWorkspaceRuntimeTable['reserve']>> | undefined
-        if (o.binding && o.parent) {
+        const ownFork = await forkOwnWorkspace(workspaceRuntimes, a.adapters.storage, o)
+        if (ownFork) o = { ...o, binding: ownFork }
+        if (o.binding && o.parent && !ownFork) {
           const binding = o.binding as WorkspaceBinding
           assertWorkspaceBinding(binding)
           const childKey = o.key
@@ -623,7 +626,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
             forkExtension = true
           }
         }
-        if (o.binding && (!o.parent || forkExtension)) {
+        if (o.binding && (!o.parent || forkExtension || ownFork)) {
           const openWorkspaceRuntime = opts.openWorkspaceRuntime ?? a.openWorkspaceRuntime
           const binding = o.binding as WorkspaceBinding
           const inheritedView = o.parent ? a.kernel.get(o.parent.key)?.preset : undefined
@@ -655,15 +658,19 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
             ...(o.permission !== undefined ? { permission: o.permission } : {}),
             ...(o.defaultPermission !== undefined ? { defaultPermission: o.defaultPermission } : {}),
           })
-          let runtimePreset = resolvePreset(runtimeSelection.name, a.presets, {
+          const resolvedPreset = resolvePreset(runtimeSelection.name, a.presets, {
             ...a.sessionPresetLimits(),
             ...(runtimeSelection.permission ? { permission: runtimeSelection.permission } : {}),
             ...(runtimeSelection.fallback ? { carry: runtimeSelection.fallback } : {}),
-          }).doc
+          })
           const authority = o.roleDelegation ? roleAuthority(o.roleDelegation) : undefined
-          runtimePreset = roleWorkspacePreset(runtimePreset, authority)
+          const runtimePreset = roleWorkspacePreset(resolvedPreset.doc, authority)
+          const origin = {
+            chain: resolvedPreset.chain,
+            ...(resolvedPreset.permission ? { permission: resolvedPreset.permission } : {}),
+          }
           const runtime = await workspaceRuntimes.open(binding, (invocation) =>
-            openWorkspaceRuntime(binding, runtimePreset, invocation, authority?.filesystem),
+            openWorkspaceRuntime(binding, runtimePreset, invocation, authority?.filesystem, origin),
           )
           workspace = Object.freeze({
             runtime,
@@ -715,13 +722,13 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
           await pendingChildWorkspace?.close().catch(bestEffort(opts.log, 'child-workspace-rollback'))
           throw error
         }
-        let title: Awaited<ReturnType<typeof startSessionTitle>> | undefined
+        let promoteTitle: (() => void) | undefined
         const offObservation = a.observeSession(s.key)
         const run = s.run.bind(s)
         ;(s as HostSession & { run: HostSession['run'] }).run = (options) => {
           const invocation = a.activationBarrier.admit('turn')
           return invocation.run(() => {
-            title?.promote()
+            promoteTitle?.()
             return run(options)
           }) as ReturnType<HostSession['run']>
         }
@@ -751,21 +758,18 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
           throw error
         }
         const close = s.close.bind(s)
-        if (!opts.disableSessionTitle && !o.skipBackgroundWriters) {
-          try {
-            title = await startSessionTitle(s, {
-              schedule: scheduleTitle,
-              deferModel: o.backendPurpose === 'observer',
-              onError: () => opts.log.warn('session title background task failed', { sessionKey: s.key }),
-            })
-          } catch {
-            // Title metadata is optional; failure must not refuse a usable session.
-            opts.log.warn('session title initialization failed', { sessionKey: s.key })
-          }
-        }
+        const background = await startSessionBackground(
+          a.kernel,
+          s,
+          opts,
+          o.skipBackgroundWriters,
+          scheduleTitle,
+          o.backendPurpose === 'observer',
+        )
+        promoteTitle = background.promote
         ;(s as HostSession & { close: () => Promise<void> }).close = async () => {
           try {
-            await title?.close()
+            await background.close()
             await expiry.close()
           } finally {
             try {

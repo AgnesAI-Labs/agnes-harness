@@ -11,6 +11,7 @@
     "./process-spawn": "./src/process-spawn.ts",
     "./process-detached": "./src/process-detached.ts",
     "./windows-pipe": "./src/windows-pipe.ts",
+    "./node-flags": "./runtime/node-flags.mjs",
     "./owner-lock": "./runtime/owner-lock.mjs",
     "./process-broker": "./runtime/process-broker.mjs",
     "./native": "./dist/native/agnes-system.node",
@@ -18,7 +19,9 @@
     "./observer-policy-current": "./src/observer-policy-current.ts",
     "./telemetry-network": "./src/telemetry-network.ts",
     "./realpath": "./src/realpath.ts",
-    "./command-path": "./src/command-path.ts"
+    "./command-path": "./src/command-path.ts",
+    "./windows-acl": "./src/windows-acl.ts",
+    "./windows-acl-worker": "./src/windows-acl-worker.ts"
   },
   "scripts": {
     "build:native": "node scripts/build-native.mjs",

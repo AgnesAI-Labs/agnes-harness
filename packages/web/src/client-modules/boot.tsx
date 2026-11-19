@@ -5,6 +5,7 @@
  * Without a real roster source, the reconciler stays idle and loads no modules (fail-closed).
  */
 import { Context } from '@agnes/cordis'
+import { CredentialsApi } from '@agnes/resource-control-web/credentials-api'
 import { registerRefinementSettingsSection } from '@agnes/web-admin/settings/refinement'
 import {
   type AgnesClient,
@@ -97,6 +98,7 @@ import type { VoiceController } from '../voice/controller.js'
 import { installVoice } from '../voice/install.js'
 import { type ClientReconciler, createReconciler, type RosterSource } from './reconcile.js'
 export interface ClientModulesRuntime {
+  requestProfileApproval(result: unknown): void
   ctx: Context
   registry: SlotRegistry
   session: SessionService
@@ -209,10 +211,14 @@ export async function startClientModules(options: {
     ctx.effect(() => voice.bindSession(session))
     ctx.effect(() => () => voice.dispose())
   }
+  // Credential writes use the Web admin endpoint; the browser SDK blocks this control plane.
+  const credentialStore = new CredentialsApi()
   // The experience-refinement section reads and saves the daemon's switch over this connection.
   ctx.effect(() =>
     registerRefinementSettingsSection({
       read: () => options.agnes.refinement.get(),
+      models: () => options.agnes.refinement.models(),
+      createKey: async (label, value) => (await credentialStore.create(label, value)).id,
       save: (settings, expectedRevision) => options.agnes.refinement.save({ settings, expectedRevision }),
       savedSkills: {
         workspaces: async () => (await options.agnes.workspace.list()).items,
@@ -604,6 +610,7 @@ export async function startClientModules(options: {
     locale,
     commands,
     reconciler,
+    requestProfileApproval: (result: unknown) => attention.receive(result, () => true),
     builtinUnits,
     actualSlots(packageId) {
       return [...new Set(registry.entriesByOwner(packageId).map((entry) => entry.name))]

@@ -147,6 +147,9 @@ export type TestHostOptions = {
   /** Opt out of the production publisher view in tests that deliberately exercise raw Kernel ports. */
   currentRuntime?: import('@agnes/core').KernelOptions['currentRuntime']
   serviceAuthority?: import('@agnes/host-extensions/ext-host/service-invocation').ServiceAuthority
+  channelRuntime?: HostOptions['channelRuntime']
+  /** Daemon-owned owner client for release-granted bundled applications. */
+  bundledAppClient?: HostOptions['bundledAppClient']
   dataDir: string
   /** Explicit isolated deployment home when a fixture separates home from session data. */
   homeDir?: string
@@ -434,6 +437,8 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
     env: o.env ?? { ...process.env },
     ...(o.observer ? { observer: o.observer } : {}),
     ...(o.serviceAuthority ? { serviceAuthority: o.serviceAuthority } : {}),
+    ...(o.channelRuntime ? { channelRuntime: o.channelRuntime } : {}),
+    ...(o.bundledAppClient ? { bundledAppClient: o.bundledAppClient } : {}),
     ...(o.runtimePluginCatalogue ? { runtimePluginCatalogue: o.runtimePluginCatalogue } : {}),
     ...(o.runtimePluginSnapshots ? { runtimePluginSnapshots: o.runtimePluginSnapshots } : {}),
     ...(o.deferInitialGeneration ? { deferInitialGeneration: true } : {}),

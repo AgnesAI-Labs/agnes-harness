@@ -2,6 +2,8 @@ import type { Seq } from '@agnes/core-common/types'
 import type { IntegrityCommit, OpWrite } from './storage.js'
 
 export type AppendOptions = {
+  /** Internal per-invocation writer claim, never serialized or exposed to extensions. */
+  backgroundAuthority?: object
   /** Backend command authority recheck after queued writes, immediately before storage commit. */
   beforeCommit?: () => void | Promise<void>
   /** Synchronous authority fence after async rechecks, with no await before commit admission. */

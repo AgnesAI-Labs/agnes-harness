@@ -9,10 +9,18 @@ import {
   rollbackProblem,
   rollbackRefine,
 } from '../refine/apply.js'
+import { inspectableEntries } from '../request/experience.js'
 import { isChildSession } from '../step/child-session.js'
+import { OPENING_INPUT_ATTRS, openedWith } from '../step/opening-input.js'
 import type { SessionImpl } from '../step/session.js'
 import { resumeHandOffs } from './handoff.js'
-import { type InspectAnswer, type InspectRequest, inspectEntries, readInFull } from './inspect.js'
+import {
+  type InspectAnswer,
+  type InspectRequest,
+  inspectEntries,
+  readInFull,
+  readSavedInFull,
+} from './inspect.js'
 import { APPLY_LIMITS, automaticRefusal, type LimitRefusal, plannerPriced } from './limits.js'
 import { redactEvidence } from './redact.js'
 import { isReference, unavailableReferences } from './references.js'
@@ -30,6 +38,7 @@ import {
 } from './scheduler.js'
 import { lapsedKeys, validEntries } from './validity.js'
 import { recordSettledSaves } from './workspace.js'
+import { isSavedPrefix, isSavedRef } from './workspace-refs.js'
 
 export type { InspectAnswer, InspectEntry, InspectRequest, InspectSummary } from './inspect.js'
 export type { RefinementDeps, RefinementSettingsView } from './scheduler.js'
@@ -165,6 +174,8 @@ async function request(s: SessionImpl, trigger: RefinementTrigger): Promise<Refi
   if (refused) return refused
   const settings = settingsOf(s) as RefinementSettingsView
   const automatic = trigger.kind !== 'manual'
+  if (automatic && (await openedWith(s, OPENING_INPUT_ATTRS.experienceExcluded)))
+    return { refused: 'unavailable' }
   // Everything but the user's own request is automatic and follows the limits; the machine's triggers and
   // the model saving to the workspace or user memory also follow the mode. The model asking for a review
   // chose to call it: it works in manual mode too, under its own looser limits.
@@ -172,16 +183,18 @@ async function request(s: SessionImpl, trigger: RefinementTrigger): Promise<Refi
   const unsaved = saveRefusal(s, trigger.saveTo, trigger.kind === 'manual' || trigger.kind === 'model')
   if (unsaved) return unsaved
   if (!plannerOf(s)) return { refused: 'unavailable' }
+  const target = s.d.refinement?.target?.()
+  if (!target || !s.d.refinement?.provider?.()) return { refused: 'unavailable' }
   const busy = slotOf(s).planning !== undefined
   if (automatic) {
     // While a plan runs, an automatic trigger waits only if nothing but that plan's cooldown would
     // stop it then; any other limit cannot clear before the next start.
-    const why = await automaticRefusal(s, s.d.refinement?.target, {
+    const why = await automaticRefusal(s, target, {
       ...(busy ? { cooldown: false as const } : {}),
       ...(trigger.kind === 'model' ? { kind: 'model' as const } : {}),
     })
     if (why) return { refused: why.refused }
-  } else if (trigger.allowUnpriced !== true && !plannerPriced(s, s.d.refinement?.target))
+  } else if (trigger.allowUnpriced !== true && !plannerPriced(s, target))
     // The user's own request on a model with no known price runs only once the user agreed to that.
     return { refused: 'unpriced' }
   let runId: string
@@ -227,6 +240,15 @@ function directPlan(
   for (const [at, edit] of p.edits.entries()) {
     if (!KINDS.has(edit?.kind) || typeof edit.id !== 'string' || !ID.test(edit.id))
       return invalid(`edits[${at}]`)
+    // `ws.` and `user.` name entries saved in earlier sessions: never deleted here, and rewritten only
+    // after a full read of the saved text; the host refuses the save if a person has edited it since.
+    if (isSavedRef(edit.id) && edit.op === 'delete') return invalid(`edits[${at}]: saved entry id`)
+    if (
+      isSavedPrefix(edit.id) &&
+      !isSavedRef(edit.id) &&
+      !s.state.registers.harnessEntries.has(entryKey(edit))
+    )
+      return invalid(`edits[${at}]: reserved id`)
     if (edit.op !== 'upsert' && edit.op !== 'delete') return invalid(`edits[${at}].op`)
     const key = entryKey(edit)
     if (touched.has(key)) return invalid(`edits[${at}]: duplicate`)
@@ -242,6 +264,8 @@ function directPlan(
     if (cell && (typeof saved !== 'number' || (!reuse && !readInFull(s, key, saved, cell.seq))))
       return { refused: 'read-first', detail: `${edit.kind}/${edit.id}` }
     if (!cell && edit.op === 'delete') return { refused: 'not-found', detail: `${edit.kind}/${edit.id}` }
+    if (!cell && isSavedRef(edit.id) && !readSavedInFull(s, key))
+      return { refused: 'read-first', detail: `${edit.kind}/${edit.id}` }
     const version = typeof saved === 'number' ? saved : 0
     baseline.push({ kind: edit.kind, id: edit.id, version, seq: mutationToken(s.state, key) })
     if (reuse) reused.push({ kind: edit.kind, id: edit.id, version })
@@ -287,6 +311,8 @@ async function propose(
 ): Promise<RefinementOutcome> {
   const refused = refusal(s)
   if (refused) return refused
+  // A proposal is the model's own, so it is refused where automatic requests are.
+  if (await openedWith(s, OPENING_INPUT_ATTRS.experienceExcluded)) return { refused: 'unavailable' }
   // The model saving to the workspace follows the mode, as its other automatic requests do.
   if (options.saveTo !== undefined && settingsOf(s)?.mode !== 'auto') return { refused: 'manual-mode' }
   const unsaved = saveRefusal(s, options.saveTo, true)
@@ -318,7 +344,7 @@ async function inspect(s: SessionImpl, request: InspectRequest): Promise<Inspect
   const refused = refusal(s)
   if (refused) return refused
   const { valid } = await validEntries(s)
-  const out = inspectEntries(s, valid, request)
+  const out = inspectEntries(s, await inspectableEntries(s, valid), request)
   if ('problem' in out) return { refused: out.problem, detail: out.detail }
   if (out.op !== 'get') return out
   // A full read keeps the text (a later change builds on it), and says when its resource is unusable now.

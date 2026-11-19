@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn as nodeSpawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import type { Duplex, Writable } from 'node:stream'
+import { bundledAppKeyMessage } from '@agnes/daemon-foundation/local/bundled-app'
 import type { PreviewUpdate } from '@agnes/daemon-foundation/registry'
 import { assertWorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
 import type { ResolvedProfile } from '@agnes/host'
@@ -19,7 +20,7 @@ import {
   resourceWorkerEnvironment,
   resourceWorkerObservation,
 } from '@agnes/resource-control-daemon'
-import { windowsProcessStartTimeSync } from '@agnes/system-node'
+import { windowsProcessStartTimeSync, withNodeMemoryFlags } from '@agnes/system-node'
 import { bestEffort } from './best-effort.js'
 import type { DaemonConfig } from './config.js'
 import type { RequestFrame } from './frames.js'
@@ -29,7 +30,7 @@ import type {
 } from './publication/composite-runtime-delivery.js'
 import { workerStderrEvidence } from './runtime-log.js'
 import { WorkerBootFailures } from './worker-boot-failures.js'
-import { WorkerLink, type WorkerSessionChannel } from './worker-link.js'
+import { type SessionOpenParams, WorkerLink, type WorkerSessionChannel } from './worker-link.js'
 import { waitForWorkerExit } from './worker-process-exit.js'
 import { type SessionWorkerAcquireOptions, workerSessionOpen } from './worker-session-open.js'
 
@@ -91,6 +92,8 @@ type Slot = {
  * between strikes, matching the daemon spec's §5.2 crash policy.
  */
 export class WorkerPool {
+  /** The bundled application's proof key for this run, sent over IPC to the shared session worker only. */
+  readonly bundledAppKey = randomBytes(32).toString('hex')
   private readonly slots = new Map<string, Slot>()
   private readonly pendingByToken = new Map<string, (link: WorkerLink) => void>()
   private readonly crashes = new Map<string, number[]>()
@@ -133,7 +136,8 @@ export class WorkerPool {
       ) => void
       /** Safe live resource observations are fenced by the resource adapter's active worker key. */
       onResourceStatus?: (input: { sessionKey: string; serverId: string; status: McpStatus }) => void
-      onRequest: (sessionKey: string, f: RequestFrame, signal: AbortSignal) => Promise<unknown>
+      /** `shared`: the frame came over the claimed, live shared session worker link. */
+      onRequest: (key: string, f: RequestFrame, signal: AbortSignal, shared: boolean) => Promise<unknown>
       onObserverRequest?: (
         sessionKey: string,
         f: RequestFrame,
@@ -170,20 +174,22 @@ export class WorkerPool {
     let workerKey = ''
     let generation = 0
     let claimed = false
+    const sharedLink = () => claimed && link.alive && workerKey === '@shared'
     const link = new WorkerLink(socket, {
       onEvent: (k, e) => this.o.onEvent(k, e),
       onPreview: (k, update) => {
         if (this.hosts(link, k)) this.o.onPreview?.(k, update)
       },
-      onDecisionsChanged: (detail) => {
-        if (claimed && link.alive && workerKey === '@shared') this.o.onDecisionsChanged?.(detail)
-      },
+      onDecisionsChanged: (detail) => sharedLink() && this.o.onDecisionsChanged?.(detail),
       onResourceStatus: (serverId, status) =>
         this.o.onResourceStatus?.({ sessionKey: workerKey, serverId, status }),
+      // A worker can send before its hello is claimed (a service starting with the Host); wait for it.
       onRequest: (f, signal) =>
-        f.method === 'observer' && this.o.onObserverRequest
-          ? this.o.onObserverRequest(f.sessionKey, f, signal, { generation, link })
-          : this.o.onRequest(f.sessionKey, f, signal),
+        admitted.then(() =>
+          f.method === 'observer' && this.o.onObserverRequest
+            ? this.o.onObserverRequest(f.sessionKey, f, signal, { generation, link })
+            : this.o.onRequest(f.sessionKey, f, signal, sharedLink()),
+        ),
       onLog: (sessionKey, level, message, correlation) =>
         this.o.onLog?.({ sessionKey, level, message, ...correlation }),
       onActivity: (sessionKey) => this.touch(sessionKey),
@@ -197,7 +203,7 @@ export class WorkerPool {
         this.o.runtimeDelivery?.handleWorkerFrame(generation, frame)
       },
     })
-    void link.hello.then(async (h) => {
+    const admitted = link.hello.then(async (h) => {
       generation = workerGeneration(h.workerGeneration)
       workerKey = h.workerKey
       const claim = this.pendingByToken.get(h.token)
@@ -248,7 +254,11 @@ export class WorkerPool {
     const slot = this.slots.get('@shared')
     if (!slot) throw new Error('shared worker slot disappeared')
     const existing = slot.channels.get(sessionKey)
-    if (existing?.alive) return existing
+    if (existing?.alive) {
+      if (opts.outwardCommandRules && !existing.outwardCommandRules)
+        throw rpcError('CAPABILITY_DENIED', { reason: 'OUTWARD_COMMAND_RULES_OFF', sessionId: sessionKey })
+      return existing
+    }
     const channel: WorkerSessionChannel = link.session(
       sessionKey,
       workerSessionOpen(opts, opts.binding),
@@ -429,6 +439,9 @@ export class WorkerPool {
           }
           // A verified hello ends the pre-hello failure streak, even if admission later fails.
           this.bootFailures.succeeded(workerKey)
+          // The bundled-app key goes over IPC to the verified shared session worker, never into an environment.
+          if (workerKey === '@shared' && (opts.kind ?? 'session') === 'session')
+            child?.send?.(bundledAppKeyMessage(this.bundledAppKey), () => undefined)
           try {
             await this.initializeLink?.({ sessionKey: workerKey, generation: slot.generation, link })
           } catch (error) {
@@ -506,7 +519,7 @@ export class WorkerPool {
         if (supervisorStartId === null) throw new Error('Supervisor process identity unavailable')
         child = (this.o.spawn ?? nodeSpawn)(
           this.o.execPath ?? process.execPath,
-          [...(this.o.execArgv ?? []), this.o.workerEntry],
+          [...withNodeMemoryFlags(this.o.execArgv), this.o.workerEntry],
           {
             env: {
               ...process.env,

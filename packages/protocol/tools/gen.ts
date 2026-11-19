@@ -256,6 +256,7 @@ const TARGETS: Array<{
           'BudgetState',
           'SystemInput',
           'SystemInputPresentation',
+          'InputDeliverer',
           'ArtifactRef',
           'ArtifactJob',
           'TokenObservation',
