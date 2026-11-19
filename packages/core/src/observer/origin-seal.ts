@@ -1,4 +1,5 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { defaultIds } from '@agnes/core-common/ids'
+import { createSha256, utf8 } from '@agnes/core-common/request/hash'
 import { jcs } from '@agnes/protocol'
 
 export type OriginSeal = Readonly<{
@@ -54,12 +55,32 @@ function bounded(value: unknown): value is OriginSeal {
     Buffer.byteLength(jcs(row)) <= 4096
   )
 }
+const hexBytes = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16))
+/** RFC 2104 HMAC over the host-selected SHA-256 (`#sha256`), for a key of exactly one 64-byte block. */
+export function hmacSha256Hex(key: Uint8Array, message: string): string {
+  if (key.length !== 64) throw Error('observerOriginSealInvalid')
+  const inner = createSha256(),
+    outer = createSha256()
+  inner.update(key.map((byte) => byte ^ 0x36))
+  inner.update(message)
+  outer.update(key.map((byte) => byte ^ 0x5c))
+  outer.update(hexBytes(inner.digestHex()))
+  return outer.digestHex()
+}
+/** Compares two validated lowercase hex digests without stopping at the first difference. */
+function sameDigest(a: string, b: string) {
+  let difference = a.length ^ b.length
+  for (let i = 0; i < a.length && i < b.length; i++) difference |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return difference === 0
+}
 /** One actual Producer owns the key; only a certified prefix is signed, never current or drain. */
 export function createOriginSeals() {
-  const secret = randomBytes(32),
-    producerIncarnation = randomBytes(32).toString('hex')
+  // Four 128-bit draws from the one Core randomness owner: a 64-byte key and a 256-bit incarnation.
+  const { nonce } = defaultIds()
+  const secret = utf8(nonce() + nonce()),
+    producerIncarnation = nonce() + nonce()
   const mac = (fields: Omit<OriginSeal, 'mac'>) =>
-    createHmac('sha256', secret).update('agnes/observer-origin-prefix/1\n').update(jcs(fields)).digest('hex')
+    hmacSha256Hex(secret, `agnes/observer-origin-prefix/1\n${jcs(fields)}`)
   return {
     prepare(context: OriginSealContext): OriginSeal {
       const fields = { ...context, version: 1 as const, producerIncarnation }
@@ -73,7 +94,7 @@ export function createOriginSeals() {
       const { mac: received, ...fields } = value
       if (
         Object.entries(binding).some(([key, expected]) => fields[key as keyof typeof fields] !== expected) ||
-        !timingSafeEqual(Buffer.from(received, 'hex'), Buffer.from(mac(fields), 'hex'))
+        !sameDigest(received, mac(fields))
       )
         return
       return Object.freeze({ ...value })

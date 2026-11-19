@@ -9,6 +9,12 @@
     "./command-table": "./src/command-table/index.ts",
     "./testkit": "./testkit/index.ts"
   },
+  "imports": {
+    "#async-context": {
+      "node": "./src/observer/async-context-node.ts",
+      "default": "./src/observer/async-context-portable.ts"
+    }
+  },
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc -b"

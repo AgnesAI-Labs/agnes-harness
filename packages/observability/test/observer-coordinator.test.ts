@@ -75,6 +75,31 @@ function fixture() {
     peak: () => peak,
   }
 }
+it('keeps a refused discovery on its own session and clears it after a later success', async () => {
+  const f = fixture()
+  f.rows.set('cold', [event(1, 'session/start', {})])
+  let coldLive = false
+  const coordinator = f.open({
+    discover: async (id) => {
+      if (id === 'cold' && !coldLive) throw Error('observerSourceUnsupported')
+    },
+  })
+  await coordinator.tick()
+  expect(coordinator.health().state).toBe('active')
+  expect(coordinator.discoveryState('cold')).toBe('observerSourceUnsupported')
+  expect(coordinator.discoveryState('s')).toBeUndefined()
+  expect(coordinator.sourceUnsupported('cold')).toBe(true)
+  expect(coordinator.sourceUnsupported('s')).toBe(false)
+  f.rows.get('s')!.push(event(2, 'user/message', { text: 'new' }))
+  coordinator.notify('s')
+  await coordinator.tick()
+  expect(f.delivered.flatMap((b) => b.events).map((e) => e.seq)).toEqual([2])
+  coldLive = true
+  await coordinator.tick()
+  expect(coordinator.discoveryState('cold')).toBeUndefined()
+  await coordinator.dispose()
+})
+
 it('reconciles lost, duplicate and reordered wakes without replaying historical content', async () => {
   const f = fixture()
   let repair = 'held'

@@ -42,7 +42,7 @@ import { makeVerifiedHead } from './verified-head.js'
 
 export type { FullVerifyReport } from './history-verification.js'
 
-import { createForkBirthRecorder, type ForkBirthCapture } from './fork-birth-capture.js'
+import { createForkBirthRecorder, type ForkBirthArmed, type ForkBirthCapture } from './fork-birth-capture.js'
 
 export type { ForkBirthCapture, ForkBirthExpected, ForkBirthReceipt } from './fork-birth-capture.js'
 
@@ -99,9 +99,7 @@ export type SessionOpenStats = {
  * seals itself the moment a commit fails so no caller can build on a half-written history.
  */
 export class SessionLogImpl {
-  #forkBirth:
-    | { recording: NonNullable<ReturnType<typeof forkBirth.claim>>; data: unknown; seq: number }
-    | undefined
+  #forkBirth: ForkBirthArmed | undefined
   private readonly observers = new Set<{
     types: ReadonlySet<string> | '*'
     notify: (events: Event[]) => void
@@ -791,17 +789,7 @@ export class SessionLogImpl {
         this.syncRenewal()
       }
       this.integrityState = nextIntegrity.state
-      const birth = this.#forkBirth,
-        first = stamped[0]
-      if (birth && first)
-        birth.recording.record(
-          this,
-          this.o.writerRunId,
-          first,
-          nextIntegrity.entries.find((entry) => entry.seq === first.seq)?.digest,
-          birth.data,
-          birth.seq,
-        )
+      this.#forkBirth?.committed(this, this.o.writerRunId, stamped, nextIntegrity.entries)
       if (stamped.some((e) => e.type === 'turn/end'))
         queueMicrotask(() => void this.writeHead().catch(() => undefined))
       if (this.o.onAppended)
@@ -931,7 +919,7 @@ export class SessionLogImpl {
         cold: (options) => SessionLogImpl.open(options),
         live: (...args) => SessionLogImpl.#openFromLiveParent(...args),
         appendCreated: async (child, events, options) => {
-          if (recording) child.#forkBirth = { recording, data: events[0]?.data, seq: boundarySeq + 1 }
+          if (recording) child.#forkBirth = recording.arm(events[0]?.data, boundarySeq + 1)
           try {
             return await child.append(events, options)
           } finally {

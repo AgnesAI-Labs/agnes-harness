@@ -82,6 +82,12 @@ export type ObserverHostDelivery = (
   input: Parameters<ObserverAuthority['executeDelivery']>[2],
   context: { credential: unknown; signal: AbortSignal },
 ) => ReturnType<ObserverAuthority['executeDelivery']>
+/** The Observer ports a Host exposes to its backend owner; a Host without Observer has none of them. */
+export type ObserverHostPorts = {
+  observerBackend?: ObserverLocalBackendCommand
+  observerCommand?: ObserverHostCommand
+  observerDelivery?: ObserverHostDelivery
+}
 export type ObserverHostCommand = ((
   id: string,
   operation: keyof ObserverWriterPort | 'admitRequest' | 'rebuildLocal' | 'reconcileLocal',

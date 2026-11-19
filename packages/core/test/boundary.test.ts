@@ -51,20 +51,27 @@ function moduleSpecifiers(text: string): string[] {
 }
 
 /**
- * The specifiers a core source file may not name. Node built-ins are limited to `node:util`, except
- * that `request/sha256-node.ts` may also use `node:crypto`: it is reached only through the `node`
- * condition of the `#sha256` import, and any other host resolves that import to the portable
- * implementation instead. No file names either implementation module directly, which would bypass
- * that selection.
+ * The Node implementation of each package-import selection, with the one built-in it may add.
+ * `request/sha256-node.ts` is reached only through the `node` condition of `#sha256`, and
+ * `observer/async-context-node.ts` only through the `node` condition of `#async-context`; any other
+ * host resolves those imports to the portable implementation instead.
+ */
+const NODE_SELECTED = [
+  { file: `${sep}request${sep}sha256-node.ts`, builtin: 'node:crypto' },
+  { file: `${sep}observer${sep}async-context-node.ts`, builtin: 'node:async_hooks' },
+]
+
+/**
+ * The specifiers a core source file may not name. Node built-ins are limited to `node:util`, plus
+ * the one built-in of a Node selection above in that file only. No file names either implementation
+ * module of a selection directly, which would bypass that selection.
  */
 function importViolations(file: string, text: string): string[] {
-  const allowed = file.endsWith(`${sep}request${sep}sha256-node.ts`)
-    ? ['node:util', 'node:crypto']
-    : ['node:util']
+  const allowed = ['node:util', ...NODE_SELECTED.filter((n) => file.endsWith(n.file)).map((n) => n.builtin)]
   return moduleSpecifiers(text).filter(
     (specifier) =>
       (isBuiltin(specifier) && !allowed.includes(specifier)) ||
-      /(^|\/)sha256-(node|portable)(\.[jt]s)?$/.test(specifier),
+      /(^|\/)(sha256|async-context)-(node|portable)(\.[jt]s)?$/.test(specifier),
   )
 }
 
@@ -113,6 +120,10 @@ describe('core src boundary', () => {
       "import { inspect } from 'node:util'",
       "import type { Sha256Stream } from './sha256-types.js'",
       "import { jcs } from '@agnes/protocol'",
+      "import { AsyncLocalStorage } from 'node:async_hooks'",
+      "import { createAsyncContext } from './async-context-portable.js'",
+      "import { createAsyncContext as selected } from '#async-context'",
+      "import type { AsyncContext } from './async-context-types.js'",
     ].join('\n')
     const offending = [
       'node:crypto',
@@ -122,6 +133,8 @@ describe('core src boundary', () => {
       'node:fs',
       './sha256-node.js',
       './request/sha256-portable.js',
+      'node:async_hooks',
+      './async-context-portable.js',
     ]
     expect(importViolations(join(src, 'log', 'sample.ts'), sample)).toEqual(offending)
     // The node implementation may use `node:crypto` in any spelling Node accepts as that module,
@@ -131,6 +144,19 @@ describe('core src boundary', () => {
       'node:fs',
       './sha256-node.js',
       './request/sha256-portable.js',
+      'node:async_hooks',
+      './async-context-portable.js',
+    ])
+    // Likewise the async-context node implementation adds `node:async_hooks` and nothing else.
+    expect(importViolations(join(src, 'observer', 'async-context-node.ts'), sample)).toEqual([
+      'node:crypto',
+      'node:crypto',
+      'node:crypto',
+      'crypto',
+      'node:fs',
+      './sha256-node.js',
+      './request/sha256-portable.js',
+      './async-context-portable.js',
     ])
   })
 

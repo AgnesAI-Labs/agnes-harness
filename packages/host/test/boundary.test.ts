@@ -77,6 +77,8 @@ describe('host boundaries', () => {
             '@agnes/resource-control-runtime',
             '@agnes/sandbox-remote',
             '@agnes/system-node',
+            // Dependency-free redaction leaf, already a reviewed Host contract package in the guards.
+            '@agnes/error-sanitization',
             ...owners.map((owner) => `@agnes/${owner}`),
           ],
           `${f}: ${pkg}`,

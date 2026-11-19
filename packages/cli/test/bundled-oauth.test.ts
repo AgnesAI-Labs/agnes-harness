@@ -20,7 +20,9 @@ it('single-file Node bundle starts all five real OAuth flows and forwards author
       format: 'esm',
       target: 'node24',
       banner: {
-        js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+        // The same aliased loader as the delivery build (tools/build-local.ts): bundled modules may
+        // import `createRequire` themselves, and esbuild cannot see a name the banner declares.
+        js: "import { createRequire as __agnesCreateRequire } from 'node:module'; const require = __agnesCreateRequire(import.meta.url);",
       },
     })
     const result = await promisify(execFile)(process.env.npm_node_execpath ?? process.execPath, [outfile], {

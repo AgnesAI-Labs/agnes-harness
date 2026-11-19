@@ -7,14 +7,16 @@ import { createSupervisorObserver } from '../src/supervisor/observer.js'
 
 it('holds the home page budget across actual Host generations, cancels the old page and refuses recursive writer work', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-budget-')))
+  // The outside witness is a sibling of the managed home, never inside it.
+  const home = join(root, 'home')
   const signal = new AbortController().signal
   const first = await createTestHost({
-    dataDir: join(root, 'data'),
+    dataDir: join(home, 'data'),
     workspaceRoot: root,
     disableSessionTitle: true,
   })
   const second = await createTestHost({
-    dataDir: join(root, 'data'),
+    dataDir: join(home, 'data'),
     workspaceRoot: root,
     disableSessionTitle: true,
   })
@@ -48,13 +50,13 @@ it('holds the home page budget across actual Host generations, cancels the old p
     const session = await first.host.createSession({ key: 's', cwd: root, skipBackgroundWriters: true })
     const state = {
       lock: { owner: { generation: 'home' } },
-      ownerHome: root,
+      ownerHome: home,
       sessionOwnership: { resolve: () => ({ active: true }) },
       o: {
-        config: { dataDir: join(root, 'data') },
+        config: { dataDir: join(home, 'data') },
         observerContinuityRoot: join(root, 'outside-witness'),
         profile: { name: 'test' },
-        profileDir: root,
+        profileDir: home,
         observerContext: async (_batch: unknown, abort: AbortSignal) => {
           live++
           peak = Math.max(peak, live)

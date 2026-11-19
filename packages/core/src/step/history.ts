@@ -2,8 +2,14 @@ import { hasChildControl } from '@agnes/core-child-control/child/store'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { SessionLogImpl } from '@agnes/core-ledger/log/session-log'
 import type { StorageAdapter } from '@agnes/core-ledger/log/storage'
-import { ChildTraceCache } from '@agnes/core-ledger/project/child-trace-cache'
+import {
+  type ChildTrace,
+  ChildTraceCache,
+  embedChildTraces,
+} from '@agnes/core-ledger/project/child-trace-cache'
 import { exportRlaf, type RlafRange } from '@agnes/core-ledger/project/rlaf'
+import type { TraceOwners } from '@agnes/core-ledger/project/trace'
+import type { UITurn } from '@agnes/protocol'
 
 /** One audited export cut; ordinary appends can continue while the prefix check runs. */
 export async function exportVerifiedRlaf(log: SessionLogImpl, range: RlafRange) {
@@ -29,4 +35,28 @@ export function createChildTraceCache(key: string, storage: StorageAdapter): Chi
     lookup: (childKey) => storage.lookupByKey(childKey),
     scan: (childKey, q) => storage.scan(childKey, q),
   })
+}
+
+const encoder = new TextEncoder()
+
+/**
+ * Web turns with child trees embedded under the per-turn budget, each built at most once: paging
+ * measures a turn by its embedded form, and the page returns that same copy.
+ */
+export function webTurns(owners: TraceOwners, traces: ReadonlyMap<string, ChildTrace | undefined>) {
+  const built = new Map<string, { turn: UITurn; bytes: number }>()
+  const build = (turn: UITurn) => {
+    let entry = built.get(turn.id)
+    if (!entry) {
+      const copy = structuredClone(turn)
+      embedChildTraces(copy, owners, traces)
+      entry = { turn: copy, bytes: encoder.encode(JSON.stringify(copy)).byteLength }
+      built.set(turn.id, entry)
+    }
+    return entry
+  }
+  return {
+    bytes: (turn: UITurn) => build(turn).bytes,
+    take: (turn: UITurn) => build(turn).turn,
+  }
 }

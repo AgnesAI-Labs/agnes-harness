@@ -168,6 +168,12 @@ it('still calls buildHost when bootstrap produced no Skill resources', async () 
     ),
   ).rejects.toThrow('stop-after-empty')
   expect(received).toEqual({
+    // The Worker always supplies its executable-owned Observer lane, with or without Skill resources.
+    observer: expect.objectContaining({
+      privateRoot: expect.any(String),
+      authorize: expect.any(Function),
+      canonicalExport: expect.any(Function),
+    }),
     decisionsChanged: expect.any(Function),
     restoreGenerationExtension: expect.any(Function),
     boundWakes: expect.any(Function),

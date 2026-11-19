@@ -24,7 +24,6 @@ export async function startKernelHooks(
   ctx: AssemblyContext,
   input: Readonly<{
     kernel: Kernel
-    rawObserver?: import('@agnes/extension-api').PersistenceObserverReadPort | undefined
     kernelStage: Awaited<ReturnType<typeof createKernel>>
     capabilities: ReturnType<typeof createCapabilities>
     ecosystem: ReturnType<typeof createEcosystemContexts>
@@ -77,7 +76,7 @@ export async function startKernelHooks(
     observabilityFeed?.deliver
   const backend = createObserverBackend({
     signal: ctx.abort.signal,
-    raw: input.rawObserver,
+    raw: input.kernelStage.rawObserver,
     root: input.kernelStage.observerRoot,
     originChild: input.kernelStage.observerOriginChild,
     sourceCurrent,
@@ -136,7 +135,7 @@ export async function startKernelHooks(
           originState,
           source: backend.source,
           integrityAt: backend.source.integrityAt,
-          localSourceSupported: !!input.rawObserver,
+          localSourceSupported: !!input.kernelStage.rawObserver,
         }
       : undefined,
     ctx.abort.signal,
@@ -145,11 +144,12 @@ export async function startKernelHooks(
   kernelStage.observerAdmission.current = observerCommand.initializeLocal
   kernelStage.observerOrigin.current = observerCommand.origin
   return {
-    observability,
-    observeSession,
-    observer: {
+    /** What this stage publishes on Assembled: session observation, then the Observer ports. */
+    published: {
+      observeSession,
       observerBackend: backend.command,
       observerCommand,
+      ...(observability ? { observability } : {}),
     },
   }
 }

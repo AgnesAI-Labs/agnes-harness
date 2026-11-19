@@ -375,6 +375,8 @@ describe('protocol src boundary', () => {
         'toRpcError',
         'TOKEN_BUCKETS',
         'observeTokenUsage',
+        'isObserverControlEvent',
+        'isPrivateControlEvent',
         'validateAgainst',
         'validateContractManifest',
         'validateContractStamp',
@@ -528,13 +530,8 @@ describe('protocol src boundary', () => {
                 // These generated schemas/types are exposed by the dedicated auto-review module.
                 'AutoReviewConfig',
                 'ToolReviewFact',
-                // Owner input review shapes are exposed by the dedicated managed-input module.
-                'ManagedInputListParams',
-                'ManagedInputListResult',
-                'ManagedInputGetParams',
-                'ManagedInputGetResult',
-                'ManagedInputDecideParams',
-                'ManagedInputDecideResult',
+                // The owner input review shapes (ManagedInput*) are not exempt: the root re-exports
+                // them through `export type * from './managed-input.js'`, a barrel this test follows.
                 'WorkbenchEvidenceItem',
                 'automaticPermissionDecision',
                 'isPermissionPurpose',

@@ -19,10 +19,9 @@ import {
 } from '@agnes/resource-control-daemon'
 import { trimNativeHeap } from '@agnes/system-node'
 import { type AssemblyLifetime, assemblyPort, assemblyTasks } from './assembly-lifetime.js'
-import { openSupervisorObserver } from './assembly-observer.js'
+import { openSupervisorObserver, workerObserverHooks } from './assembly-observer.js'
 import type { AssemblyBase } from './assembly-options.js'
 import type { StoresState } from './assembly-stores.js'
-import { workerObserverLifecycle } from './observer-lifecycle.js'
 import { managedLineage } from './managed-sessions.js'
 import {
   CompositeRuntimeDelivery,
@@ -142,10 +141,9 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     onResourceStatus: (input) => resourceAdapters?.observeMcpStatus(input),
     onRuntimeLog: (record) => o.audit?.(record),
     onLog: (input) => o.audit?.({ kind: 'worker.log', ...input }),
-    onLifecycle: workerObserverLifecycle(o.observability, lifetime, () => observer),
+    ...workerObserverHooks(o.observability, lifetime, () => observer),
     onSessionFailure: (sessionKey, error) => registry.interrupt(sessionKey, error),
     ...(runtimeDelivery ? { runtimeDelivery } : {}),
-    onObserverRequest: (id, frame, signal, origin) => observer.request(id, frame.params, signal, origin),
     onRequest: (...args) => workerRequests.read()(...args),
     notices,
   })

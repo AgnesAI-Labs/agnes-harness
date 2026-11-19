@@ -2,6 +2,8 @@ export type {
   CreditObservation,
   ObserverCallView,
   ObserverChildOrigin,
+  ObserverChildOriginV1,
+  ObserverChildOriginV2,
   ObserverCost,
   ObserverGrant,
   ObserverIdentity,

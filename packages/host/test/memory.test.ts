@@ -15,6 +15,7 @@ import { normalizePluginExport } from '@agnes/plugin-runtime/host'
 import type { InferenceEvent, JsonValue, RequestBody } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
 import { baseSeamFactories, createTestHost } from '../testkit/index.js'
+import { ownerOtlpExport } from './fixtures/owner-otlp.js'
 
 const homes: string[] = []
 const memoryIndex = (request: RequestBody | undefined): string =>
@@ -89,11 +90,19 @@ it.each(
     await Promise.all([mkdir(workspace), mkdir(extra)])
     const asked: ApprovalRequest[] = []
     const collector = await memoryCollector()
+    // The owner grants content to this destination; memory sessions must still export structure only.
+    const owner = ownerOtlpExport({
+      endpoint: collector.endpoint,
+      privateRoot: `${home}-observer`,
+      content: true,
+    })
+    const exported: { key: string; lastSeq: number }[] = []
     let allowed = false
     let provider: ScriptedProvider | undefined
     const { host } = await createTestHost({
       dataDir: home,
       workspaceRoot: workspace,
+      observer: owner.observer,
       ...(nativeWindows ? { platform: createPlatform(), sandboxSeam: createSandboxSeam() } : {}),
       disableSessionTitle: true,
       allowed: ['standard', 'memory-write', 'memory-full'],
@@ -232,6 +241,7 @@ it.each(
       const request = provider?.calls.at(-1)
       const revision = /Revision: ([a-f0-9]+)/.exec(memoryIndex(request))?.[1]
       expect(request?.traceContext?.memoryRevision).toBe(revision)
+      exported.push(session)
       return { session, results: await session.scan({ fromSeq: before + 1, type: 'tool/result', limit: 20 }) }
     }
     try {
@@ -364,8 +374,11 @@ it.each(
       for (const result of off.results) expect(result.data).toMatchObject({ isError: true })
       expect(JSON.stringify(provider.calls.at(-1)?.system)).not.toContain('Agent memory')
       expect((await memory.readFile('MEMORY.md')).content).toBe('Prefer precise answers.')
+      await owner.deliver(host, exported)
     } finally {
+      // Closing the Host disposes the exporter, which flushes queued records before the 5 s batch.
       await host.close()
+      owner.close()
       await collector.close()
     }
     expect(collector.requests.length).toBeGreaterThan(0)

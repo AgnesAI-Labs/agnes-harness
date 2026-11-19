@@ -41,12 +41,7 @@ import {
 } from '@agnes/core-ledger/project/child-trace-cache'
 import type { RlafRange } from '@agnes/core-ledger/project/rlaf'
 import type { SurfaceCache, SurfaceNode } from '@agnes/core-ledger/project/surface'
-import {
-  attachChildTraces,
-  collectSubagentKeys,
-  subagentOwners,
-  type TraceOwners,
-} from '@agnes/core-ledger/project/trace'
+import { attachChildTraces, collectSubagentKeys, subagentOwners } from '@agnes/core-ledger/project/trace'
 import { turnsForNodes } from '@agnes/core-ledger/project/turns'
 import {
   boundedTimelinePage,
@@ -181,7 +176,7 @@ import { assertCurrentDomainDecisions } from './domain-decision.js'
 import { sysEvent } from './events.js'
 import { appendExtensionEvent, prepareExtensionEvent } from './ext-events.js'
 import { compactionSettingsFor, contextWindowFor } from './gate.js'
-import { createChildTraceCache, exportVerifiedRlaf } from './history.js'
+import { createChildTraceCache, exportVerifiedRlaf, webTurns } from './history.js'
 import { claimFrom, type EnqueueMsg, inboxEvent, inputTainted, TRIGGER } from './inbox.js'
 import { discloseTools, resolveModel, runInference } from './inference.js'
 import { LoopScope, stepWithinLoopDeadline } from './loop-deadline.js'
@@ -221,7 +216,7 @@ import { effectiveToolPolicy, sessionFloor } from './tool-policy.js'
 import { runToolsPhase } from './tools.js'
 import { inboxBudget, rehydratedBudget } from './turn-budget.js'
 import { attend, attendRecovered, rehydratedCallState } from './turn-restore.js'
-import { guardWriter, waitForWriter } from './writer-wait.js'
+import { WriterQueue } from './writer-wait.js'
 
 /**
  * One phase edge of a chain committed as a single append. `nextSeq` is the seq this step's first row
@@ -599,28 +594,6 @@ const DEFAULT_TIMERS: Timers = {
 
 const encoder = new TextEncoder()
 
-/**
- * Web turns with child trees embedded under the per-turn budget, each built at most once: paging
- * measures a turn by its embedded form, and the page returns that same copy.
- */
-function webTurns(owners: TraceOwners, traces: ReadonlyMap<string, ChildTrace | undefined>) {
-  const built = new Map<string, { turn: UITurn; bytes: number }>()
-  const build = (turn: UITurn) => {
-    let entry = built.get(turn.id)
-    if (!entry) {
-      const copy = structuredClone(turn)
-      embedChildTraces(copy, owners, traces)
-      entry = { turn: copy, bytes: encoder.encode(JSON.stringify(copy)).byteLength }
-      built.set(turn.id, entry)
-    }
-    return entry
-  }
-  return {
-    bytes: (turn: UITurn) => build(turn).bytes,
-    take: (turn: UITurn) => build(turn).turn,
-  }
-}
-
 export class SessionImpl {
   /** Identity comes from the Host binding; standalone Core uses its fixed session root. */
   readonly workspaceRoot: string
@@ -720,7 +693,7 @@ export class SessionImpl {
     await restoreSessionGrants(this)
     this.grantsRestored = true
   }
-  private lock: Promise<void> = Promise.resolve()
+  private readonly writer = new WriterQueue()
   /**
    * The cancellation scope of the work in flight, which is the scope of one `run()`. `run()`
    * replaces it, because "stop this turn" and "this session is over" are different statements and
@@ -1245,9 +1218,7 @@ export class SessionImpl {
   /** Shared writer admission for transitions, turn starts and trusted backend facts.
    * Cancellation while queued refuses immediately; the queued callback can never run afterward. */
   locked<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const p = this.lock.then(guardWriter(fn, signal))
-    this.lock = quietly(p)
-    return waitForWriter(p, signal)
+    return this.writer.run(fn, signal)
   }
 
   /**

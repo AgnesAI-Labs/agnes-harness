@@ -1208,6 +1208,62 @@ it('seals scope capture without flushing and retains its slot through the origin
   }
 })
 
+it.each(['authorization', 'execution'] as const)(
+  'closes without joining an unproved original %s, which keeps its slot and proofs',
+  async (original) => {
+    const previous = deploymentFetch.execute
+    // Link loss and aborted or failed requests never prove their original drain in this process.
+    const unproved = new Promise<never>(() => {})
+    let executions = 0
+    deploymentFetch.execute = (_input, init) => {
+      executions++
+      const result = new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+      return { result, drained: unproved }
+    }
+    const config = { enabled: true, endpoint: 'http://scope.invalid', batchSize: 1 }
+    const transport = new OtlpTransport(config, { requireAuthorization: true })
+    const controller = new AbortController()
+    let authorizations = 0
+    const scope = {
+      signal: controller.signal,
+      destinationKey: observabilityDestinationKey(config),
+      authorizeSend: () => {
+        authorizations++
+        return original === 'authorization' ? unproved : Promise.resolve()
+      },
+      beforeSend: () => true,
+    }
+    try {
+      transport.add('logs', { body: { stringValue: 'original' } }, {}, { scope })
+      void transport.flush()
+      await vi.waitFor(() => expect(original === 'authorization' ? authorizations : executions).toBe(1))
+      let scopeDrained = false,
+        lifetimeDrained = false
+      void transport.drainScope(scope).then(() => {
+        scopeDrained = true
+      })
+      expect(transport.lifetimeDrained).toBeInstanceOf(Promise)
+      void transport.lifetimeDrained?.then(() => {
+        lifetimeDrained = true
+      })
+      // An owner fence aborts what it can; the original itself stays unproved.
+      controller.abort()
+      await transport.dispose()
+      await setImmediate()
+      expect(transport.health()).toMatchObject({ status: 'closed', queued: 0, dropped: 1 })
+      expect(executions).toBe(original === 'authorization' ? 0 : 1)
+      expect(scopeDrained).toBe(false)
+      expect(lifetimeDrained).toBe(false)
+    } finally {
+      if (previous === undefined) delete deploymentFetch.execute
+      else deploymentFetch.execute = previous
+    }
+  },
+)
+
 it('forwards the original scope and lifetime promises through every facade with the actual provider receiver', async () => {
   const home = await mkdtemp(join(tmpdir(), 'observer-facade-drain-'))
   const actual = createObservability({ enabled: false }, { requireAuthorization: true })

@@ -24,7 +24,7 @@ import { deliverChildCompletion } from './completion-notice.js'
 import { childControlMetrics } from './control-metrics.js'
 import { cancelOpenAttempt, generationDepthOf, reportFailedCreation, rootTaskIdOf } from './creation.js'
 import { type ChildEnd, childEnd, thrownChildEnd } from './failure.js'
-import { applyHumanChildControl } from './human-control.js'
+import { applyHumanChildControl, controlNotRunning } from './human-control.js'
 import { bindIdleChild, noteChildIdle, withChildAdmission } from './idle-retirement.js'
 import { bindChildLifecycle, childLifecycle } from './lifecycle.js'
 import { recoverChildren } from './lost-children.js'
@@ -1242,12 +1242,4 @@ export class KernelChildren implements ChildrenFactory {
   completion(childKey: string): Promise<ChildAgentResult> {
     return this.completionOf(childKey)
   }
-}
-
-function controlNotRunning(error: unknown): boolean {
-  return (
-    error instanceof CoreError &&
-    error.code === 'E_RELATION' &&
-    error.detail?.reason === 'CONTROL_NOT_RUNNING'
-  )
 }

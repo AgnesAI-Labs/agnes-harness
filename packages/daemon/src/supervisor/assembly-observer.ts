@@ -1,7 +1,9 @@
+import type { ObservabilityProvider } from '@agnes/observability'
 import type { AssemblyLifetime } from './assembly-lifetime.js'
 import type { AssemblyBase } from './assembly-options.js'
 import type { StoresState } from './assembly-stores.js'
 import { createSupervisorObserver } from './observer.js'
+import { workerObserverLifecycle } from './observer-lifecycle.js'
 import type { WorkerRegistry } from './registry.js'
 import type { SupervisorRegistry } from './registry-facade.js'
 import type { WorkerPool } from './worker-pool.js'
@@ -46,4 +48,19 @@ export function openSupervisorObserver(
   )
   lifetime.own({ stop: () => observer.dispose(), dispose: () => observer.dispose() })
   return observer
+}
+
+/**
+ * The worker pool's Observer callbacks. The pool is built before the supervisor Observer it reports
+ * to, so both callbacks read that owner through `observer` when they are called.
+ */
+export function workerObserverHooks(
+  provider: ObservabilityProvider | undefined,
+  lifetime: AssemblyLifetime,
+  observer: () => ReturnType<typeof openSupervisorObserver>,
+): Pick<ConstructorParameters<typeof WorkerPool>[0], 'onLifecycle' | 'onObserverRequest'> {
+  return {
+    onLifecycle: workerObserverLifecycle(provider, lifetime, observer),
+    onObserverRequest: (id, frame, signal, origin) => observer().request(id, frame.params, signal, origin),
+  }
 }

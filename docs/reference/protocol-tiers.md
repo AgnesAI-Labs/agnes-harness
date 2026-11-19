@@ -156,6 +156,19 @@ Package administration, resource control, configuration, scheduling, diagnostics
 - `_agnes/v1/diagnostics.collect`
 - `_agnes/v1/diagnostics.events`
 
+### Observer
+
+- `_agnes/v1/admin.observer.get`
+- `_agnes/v1/admin.observer.configure`
+- `_agnes/v1/admin.observer.activate`
+- `_agnes/v1/admin.observer.revoke`
+- `_agnes/v1/admin.observer.enrollContinuation`
+- `_agnes/v1/admin.observer.enrollPolicy`
+- `_agnes/v1/admin.observer.usagePage`
+- `_agnes/v1/admin.observer.status`
+- `_agnes/v1/admin.observer.rebuild`
+- `_agnes/v1/admin.observer.discard`
+
 ### Credentials
 
 - `_agnes/v1/admin.credentials.list`

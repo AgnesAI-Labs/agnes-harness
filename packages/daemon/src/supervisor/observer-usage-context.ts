@@ -71,7 +71,7 @@ export function createUsageContext(options: ObserverUsageOptions) {
   const bootstrap = usageBootstrap(options, budget, signal)
   let publicationBlocked = false,
     publicationFailed = false
-  let unavailable = false
+  let unavailable: (id: string) => boolean = () => false
   let resources: Promise<Awaited<ReturnType<typeof open>>> | undefined
   const key = (id: string) => sha256Hex(id)
   const open = async () => {
@@ -192,7 +192,7 @@ export function createUsageContext(options: ObserverUsageOptions) {
   const status = async (id: string): Promise<UsageLocalStatus> => {
     const control = await bootstrap.control(),
       state = await control.get<SessionState>(`session/${key(id)}`)
-    if (unavailable)
+    if (unavailable(id))
       return {
         revision: state?.revision ?? 0,
         state: 'blocked',
@@ -239,7 +239,8 @@ export function createUsageContext(options: ObserverUsageOptions) {
     retain,
     release,
     status,
-    sourceUnavailable(value: boolean) {
+    /** Whether a session's source is currently unsupported; reports only, it never gates records. */
+    sourceUnavailable(value: (id: string) => boolean) {
       unavailable = value
     },
     async close() {

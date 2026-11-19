@@ -186,7 +186,18 @@ export async function home(
     },
   }
   if (actualPolicy) delete (state.o as { observerRequestAuthority?: unknown }).observerRequestAuthority
-  runtime = createSupervisorObserver(state as never, pool, async () => remote!)
+  runtime = createSupervisorObserver(
+    state as never,
+    pool,
+    async () => remote!,
+    // Like the daemon assembly: only the session the current business Worker already hosts.
+    async (_id, owner, signal) => {
+      signal.throwIfAborted()
+      const current = pool.businessWorker()
+      if (current?.link !== owner.link || current.generation !== owner.generation) return undefined
+      return remote?.generation === owner.generation ? remote : undefined
+    },
+  )
   runtime.policy.installConfigurationReadOnly(async () => route.readOnly === true)
   try {
     const binding = await workspaceBinding('s', root)

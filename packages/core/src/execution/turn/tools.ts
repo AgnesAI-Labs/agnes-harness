@@ -17,8 +17,8 @@ import type { Actor, ExecutionDomain, JsonValue, ResolvedToolCallPolicy } from '
 import { automaticPermissionDecision } from '@agnes/protocol'
 import { hardBlockedCall } from '../../command-table/floor.js'
 import { dispatchLoopEvent } from '../../loop/events.js'
-import { observerToolDispatch } from '../../observer/origin.js'
 import { type ScopedSideCallPort, toolSideCallPort } from '../../loop/scoped-side-call.js'
+import { observerToolDispatch } from '../../observer/origin.js'
 import { onToolSettled } from '../../refinement/triggers.js'
 import {
   hasAuthenticToolPolicyHash,
@@ -322,6 +322,23 @@ export async function refuse(
   return result
 }
 
+/** The pending effect a recovered attempt resumes: only the tool effect it names, under the policy it recorded. */
+function recoveredDispatchEffect(s: SessionImpl, call: PlannedCall, o: ExecOpts) {
+  const policy = call.resolvedPolicy
+  const recoveredEffect = o.resumeDispatch ? s.state.pendingEffects.get(o.resumeDispatch.effectId) : undefined
+  if (
+    o.resumeDispatch &&
+    (!recoveredEffect ||
+      recoveredEffect.intentSeq !== o.resumeDispatch.startSeq ||
+      recoveredEffect.kind !== 'tool' ||
+      recoveredEffect.tool?.toolUseId !== call.toolUseId ||
+      recoveredEffect.tool.name !== call.name ||
+      recoveredEffect.replay !== policy.replay)
+  )
+    throw new CoreError('E_RELATION', 'recovered dispatch does not match its pending effect')
+  return recoveredEffect
+}
+
 export async function approveAndExecute(
   s: SessionImpl,
   call: PlannedCall,
@@ -372,17 +389,7 @@ export async function approveAndExecute(
     }
   const meta = await verifiedToolMeta(s.d.log, def.meta)
   const policy = call.resolvedPolicy
-  const recoveredEffect = o.resumeDispatch ? s.state.pendingEffects.get(o.resumeDispatch.effectId) : undefined
-  if (
-    o.resumeDispatch &&
-    (!recoveredEffect ||
-      recoveredEffect.intentSeq !== o.resumeDispatch.startSeq ||
-      recoveredEffect.kind !== 'tool' ||
-      recoveredEffect.tool?.toolUseId !== call.toolUseId ||
-      recoveredEffect.tool.name !== call.name ||
-      recoveredEffect.replay !== policy.replay)
-  )
-    throw new CoreError('E_RELATION', 'recovered dispatch does not match its pending effect')
+  const recoveredEffect = recoveredDispatchEffect(s, call, o)
   let decisionId = 'n/a'
   let approvalProof: import('@agnes/extension-api').ToolContext['approval']
   const approvalRefs: DecisionHandle[] = []

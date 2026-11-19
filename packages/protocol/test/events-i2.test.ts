@@ -16,8 +16,23 @@ const env = (type: string, data: unknown, seq = 1) => ({
 })
 
 describe('session-v1 I2: every closed-set type has a data schema', () => {
-  it('x-agnes-data covers exactly EVENT_TYPES', () => {
-    expect(Object.keys(X_AGNES_DATA).sort()).toEqual([...EVENT_TYPES].sort())
+  // The Observer control facts stay in the extension namespace (`x/observer/...`, outside the closed
+  // set) yet carry data schemas: validateEvent refuses any `x/observer/` row without one. They are
+  // named one by one so an extra or missing entry on either side still goes red.
+  const RESERVED_OBSERVER_TYPES = [
+    'identity',
+    'local-admission',
+    'rules',
+    'rules-boundary',
+    'rebuild-binding',
+    'grant',
+    'revoke',
+    'prepared',
+    'receipt',
+    'child-origin',
+  ].map((name) => `x/observer/${name}`)
+  it('x-agnes-data covers exactly EVENT_TYPES plus the reserved Observer control facts', () => {
+    expect(Object.keys(X_AGNES_DATA).sort()).toEqual([...EVENT_TYPES, ...RESERVED_OBSERVER_TYPES].sort())
   })
   it('no type in the closed set falls through stage two any more', () => {
     expect(validateEvent(env('cost/ledger', { anything: 1 })).ok).toBe(false)

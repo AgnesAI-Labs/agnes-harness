@@ -1,3 +1,5 @@
+import { quietly } from '../best-effort.js'
+
 /** Cancellation of a writer wait never cancels the queue itself or leaves an abort listener behind. */
 export function waitForWriter<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work
@@ -15,5 +17,18 @@ export function guardWriter<T>(fn: () => Promise<T>, signal?: AbortSignal): () =
   return () => {
     signal?.throwIfAborted()
     return fn()
+  }
+}
+
+/**
+ * One session's writer queue: each admitted callback runs after the one before it settles, whatever
+ * that outcome. Cancellation while queued refuses immediately; the queued callback never runs afterward.
+ */
+export class WriterQueue {
+  private tail: Promise<void> = Promise.resolve()
+  run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const p = this.tail.then(guardWriter(fn, signal))
+    this.tail = quietly(p)
+    return waitForWriter(p, signal)
   }
 }

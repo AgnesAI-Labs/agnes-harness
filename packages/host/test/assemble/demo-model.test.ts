@@ -14,12 +14,13 @@ import {
 } from '@agnes/host-providers/assemble/model-adapters'
 import { buildProvider } from '@agnes/host-providers/assemble/provider'
 import { materializeRoutes } from '@agnes/host-providers/assemble/routes'
-import { currentCorrelation, observabilityPlugin } from '@agnes/observability'
+import { observabilityPlugin } from '@agnes/observability'
 import { memoryCollector } from '@agnes/observability/testkit'
 import { normalizePluginExport } from '@agnes/plugin-runtime/host'
 import { expect, it, vi } from 'vitest'
 import { readConfigurationProfileInputs } from '../../src/runtime/profile/inputs.js'
 import { createTestHost } from '../../testkit/index.js'
+import { ownerOtlpExport } from '../fixtures/owner-otlp.js'
 import { fixtureTool } from '../fixtures/tool.js'
 
 it('runs the fresh local-dev demo through registry and provider without credentials, across repeated turns', async () => {
@@ -87,9 +88,11 @@ it('runs the fresh local-dev demo through registry and provider without credenti
     }
     const collector = await memoryCollector()
     vi.stubEnv('AGH_HOME', dataDir)
-    const correlations: unknown[] = []
+    // Session telemetry leaves only through an owner's live destination scope (metadata only here).
+    const owner = ownerOtlpExport({ endpoint: collector.endpoint, privateRoot: `${dataDir}-observer` })
     const { host } = await createTestHost({
       dataDir,
+      observer: owner.observer,
       packages: {
         '@agnes/base': {
           plugins: [
@@ -121,7 +124,6 @@ it('runs the fresh local-dev demo through registry and provider without credenti
         {
           ...fixtureTool('student_echo'),
           execute: async () => {
-            correlations.push(currentCorrelation())
             const child = await session.d.children.create({
               parent: session.key,
               cwd: dataDir,
@@ -145,8 +147,11 @@ it('runs the fresh local-dev demo through registry and provider without credenti
       expect(JSON.stringify(replies[0]?.data)).toContain('[Demo model')
       expect(JSON.stringify(replies[0]?.data)).toContain('actual student result')
       expect(await session.scan({ type: 'tool/result', limit: 1 })).toHaveLength(1)
+      await owner.deliver(host, [session])
     } finally {
+      // Closing the Host disposes the exporter, which flushes queued records before the 5 s batch.
       await host.close()
+      owner.close()
       await collector.close()
       vi.unstubAllEnvs()
       const payload = JSON.stringify(collector.requests)
@@ -172,7 +177,7 @@ it('runs the fresh local-dev demo through registry and provider without credenti
           ),
         )
       expect(spans.map((row) => row.name)).toEqual(
-        expect.arrayContaining(['session', 'turn', 'model', 'tool', 'child']),
+        expect.arrayContaining(['session', 'turn', 'step', 'model', 'tool']),
       )
       const tool = spans.find((row) => row.name === 'tool')!
       const step = spans.find((row) => row.spanId === tool.parentSpanId)!
@@ -186,11 +191,6 @@ it('runs the fresh local-dev demo through registry and provider without credenti
       )
       expect(turn.attributes).toEqual(expect.arrayContaining([{ key: 'turn.id', value: { doubleValue: 1 } }]))
       expect(spans.find((row) => row.spanId === turn.parentSpanId)?.name).toBe('session')
-      const child = spans.find((row) => row.name === 'child')!
-      expect(child.traceId).toBe(turn.traceId)
-      expect(child.parentSpanId).toBe(turn.spanId)
-      expect(spans.some((row) => row.name === 'session' && row.parentSpanId === child.spanId)).toBe(true)
-      expect(correlations).toContainEqual({ traceId: tool.traceId, spanId: tool.spanId })
       expect(collector.requests.some((row) => row.path === '/v1/metrics')).toBe(true)
       await rm(dataDir, { recursive: true, force: true })
     }

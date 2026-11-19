@@ -160,7 +160,7 @@ export function createSupervisorObserver(
       })
     }
     await coordinator!.tick()
-    usage.sourceUnavailable(coordinator!.health().state === 'observerSourceUnsupported')
+    usage.sourceUnavailable(coordinator!.sourceUnsupported)
   }
   const ownerChanged = () => {
     policy.ownerChanged()

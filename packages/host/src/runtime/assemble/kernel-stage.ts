@@ -362,6 +362,8 @@ export async function createKernel(
     memory,
     observerAdmission,
     observerOrigin,
+    /** The storage's raw Observer read port; absent when the storage cannot serve a local Observer source. */
+    rawObserver: adapters.storage.observer,
     observerRoot: createObserverRoot(kernel, adapters.storage, ctx.abort.signal),
     observerOriginChild: observerChildLookup(kernel, adapters.storage, ctx.abort.signal, observerOrigin),
   }

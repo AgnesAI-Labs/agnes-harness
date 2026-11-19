@@ -76,6 +76,11 @@ export class OtlpTransport {
   private readonly scopeListeners = new Map<ObservabilityExportScope, () => void>()
   private readonly metricEnds = new Map<string, string>()
   private pending: Promise<void> | undefined
+  // Set while the active exchange waits only on an original scope authorization or network execution.
+  // That original keeps the exchange's slot and proofs until it settles; an unproved one settles only
+  // with its owning process, so disposal must not join it.
+  private originalWait = false
+  private readonly originalWaiters = new Set<() => void>()
   private closed = false
   private closing: Promise<void> | undefined
   private readonly abort = new AbortController()
@@ -374,7 +379,7 @@ export class OtlpTransport {
       ])
       if (row.scopes.length < 2) {
         try {
-          for (const scope of row.scopes) await scope.authorizeSend(signal)
+          for (const scope of row.scopes) await this.original(scope.authorizeSend(signal))
         } catch {
           return count
         }
@@ -391,8 +396,8 @@ export class OtlpTransport {
             return Promise.reject(error)
           }
         })
-        if ((await Promise.allSettled(authorizations)).some((result) => result.status === 'rejected'))
-          return count
+        const settled = await this.original(Promise.allSettled(authorizations))
+        if (settled.some((result) => result.status === 'rejected')) return count
       }
       const current = () =>
         !signal.aborted &&
@@ -476,8 +481,32 @@ export class OtlpTransport {
       return 'retry'
     } finally {
       // This is the SAME original HTTP/body execution; unknown completion cannot start a retry.
-      await originalDrain
+      if (originalDrain) await this.original(originalDrain)
     }
+  }
+  /** Returns the same original promise, so awaiting it keeps the exchange's exact ordering. */
+  private original<T>(work: Promise<T>): Promise<T> {
+    const original = Promise.resolve(work)
+    const resumed = () => {
+      this.originalWait = false
+    }
+    this.originalWait = true
+    for (const wake of this.originalWaiters) wake()
+    void original.then(resumed, resumed)
+    return original
+  }
+  /** The active drain's own work: finished, or reduced to waiting on an original it must keep. */
+  private ownWork(): Promise<void> {
+    const pending = this.pending
+    if (!pending || this.originalWait) return Promise.resolve()
+    return new Promise((resolve) => {
+      const wake = () => {
+        this.originalWaiters.delete(wake)
+        resolve()
+      }
+      this.originalWaiters.add(wake)
+      void pending.then(wake, wake)
+    })
   }
   dispose(): Promise<void> {
     this.closing ??= this.close()
@@ -485,14 +514,19 @@ export class OtlpTransport {
   }
   private async close(): Promise<void> {
     clearTimeout(this.timer)
+    let expire!: () => void
+    const expired = new Promise<void>((resolve) => {
+      expire = resolve
+    })
     const deadline = setTimeout(() => {
       this.closed = true
       this.abort.abort()
+      expire()
     }, this.config.timeoutMs ?? 3000)
     try {
       if (this.config.shutdownPolicy !== 'discard') {
         while (!this.closed && this.queue.length) {
-          await this.flush()
+          await Promise.race([this.flush(), expired])
           if (this.retryAt > performance.now())
             await new Promise((resolve) =>
               setTimeout(resolve, Math.min(50, this.retryAt - performance.now())),
@@ -502,8 +536,11 @@ export class OtlpTransport {
     } finally {
       this.closed = true
       this.abort.abort()
-      await this.pending
+      await this.ownWork()
       clearTimeout(deadline)
+      // A retained exchange keeps its slot, scope seals and lifetime proof until its original settles.
+      // Its rows are counted below; a late completion must not touch this closed accounting again.
+      if (this.inFlight) this.inFlight.retired = true
       this.dropped += this.queue.length
       this.queue = []
       this.bytes = 0

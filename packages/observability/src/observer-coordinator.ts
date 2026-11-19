@@ -94,15 +94,18 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
   let pending: Promise<void> | undefined,
     reconcileNeeded = false
   let status: ObserverStatus = { channel: 'usage', state: 'active', policyRevision: 0 }
+  const failure = (error: unknown): ObserverStatus['state'] =>
+    error instanceof Error && error.message.includes('eventTooLarge')
+      ? 'eventTooLarge'
+      : error instanceof Error && error.message.includes('observerSourceUnsupported')
+        ? 'observerSourceUnsupported'
+        : 'blocked'
   const fail = (error: unknown) => {
-    const state =
-      error instanceof Error && error.message.includes('eventTooLarge')
-        ? 'eventTooLarge'
-        : error instanceof Error && error.message.includes('observerSourceUnsupported')
-          ? 'observerSourceUnsupported'
-          : 'blocked'
-    status = { ...status, state }
+    status = { ...status, state: failure(error) }
   }
+  // A refused discovery belongs to its own session: one session that cannot be inspected (for example
+  // one no live Worker hosts) must not report every other session's source as unavailable.
+  const discoveryFailures = new Map<string, ObserverStatus['state']>()
   const now = options.clock ?? (() => performance.now())
   let yieldedAt = now()
   const cooperate = async () => {
@@ -208,9 +211,12 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
       for (const item of page.items) {
         try {
           await options.discover?.(item.sessionId, item.lastSeq, signal)
+          discoveryFailures.delete(item.sessionId)
         } catch (error) {
           signal.throwIfAborted()
-          fail(error)
+          if (discoveryFailures.size < 4096 || discoveryFailures.has(item.sessionId))
+            discoveryFailures.set(item.sessionId, failure(error))
+          else fail(error) // Past the bound, fall back to the conservative channel-wide state.
         }
         await cooperate()
       }
@@ -447,6 +453,18 @@ export function createObserverCoordinator(options: ObserverCoordinatorOptions) {
     },
     health(): ObserverStatus {
       return { ...status, ...(signal.aborted ? { state: 'disabled' as const } : {}) }
+    },
+    /** The state of one session's last refused discovery, or undefined when its last one succeeded. */
+    discoveryState(id: string): ObserverStatus['state'] | undefined {
+      return discoveryFailures.get(id)
+    },
+    /** Whether the channel, or this session's last discovery, reports the source unsupported. */
+    sourceUnsupported(id: string): boolean {
+      return (
+        !signal.aborted &&
+        (status.state === 'observerSourceUnsupported' ||
+          discoveryFailures.get(id) === 'observerSourceUnsupported')
+      )
     },
     async dispose(): Promise<void> {
       abort.abort()

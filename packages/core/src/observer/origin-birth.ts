@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import type { PresetView } from '@agnes/core-common/step/preset'
 import type { Event, EventInput } from '@agnes/core-common/types'
 import {
@@ -10,6 +9,7 @@ import {
   takeForkBirthReceipt,
 } from '@agnes/core-ledger/log/session-log'
 import { inspectJsonData } from '@agnes/protocol'
+import { createAsyncContext } from '#async-context'
 import type { SessionImpl } from '../step/session.js'
 import type { BindingCell, ObserverOriginBridge, OriginGeneration, Producer } from './origin.js'
 
@@ -25,7 +25,7 @@ const prepared = new WeakMap<
   BirthData & { bridge: ObserverOriginBridge; log: WeakRef<SessionLogImpl> }
 >()
 const tokens = new WeakMap<object, BirthData & { producer: Producer }>()
-const starting = new AsyncLocalStorage<{
+const starting = createAsyncContext<{
   session: SessionImpl
   generation: OriginGeneration
   data: unknown

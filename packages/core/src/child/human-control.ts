@@ -77,3 +77,12 @@ export async function applyHumanChildControl(
   else owner.pump()
   return seq
 }
+
+/** Whether a human control was refused because the child had no running turn left to stop. */
+export function controlNotRunning(error: unknown): boolean {
+  return (
+    error instanceof CoreError &&
+    error.code === 'E_RELATION' &&
+    error.detail?.reason === 'CONTROL_NOT_RUNNING'
+  )
+}

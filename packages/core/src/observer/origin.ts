@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import { CoreError, type Event, type EventInput, type PreparedEvent } from '@agnes/core-common/types'
 import type { ExecuteAttempt } from '@agnes/core-effects/effects/execute-permits'
@@ -14,6 +13,7 @@ import {
   sha256Hex,
   type TurnStart,
 } from '@agnes/protocol'
+import { createAsyncContext } from '#async-context'
 import { withChildAdmission } from '../child/idle-retirement.js'
 import { childLifecycle } from '../child/lifecycle.js'
 import { sessionIdentity } from '../loop/scope.js'
@@ -93,7 +93,7 @@ const generations = new WeakMap<object, BindingCell>()
 const generationOf = (session: SessionImpl) => generations.get(sessionIdentity(session))?.generation
 
 type Invocation = { session: SessionImpl; receipt: Receipt; eligible(): boolean }
-const invoking = new AsyncLocalStorage<Invocation | undefined>()
+const invoking = createAsyncContext<Invocation | undefined>()
 type OriginWrite = {
   session: SessionImpl
   origin: Readonly<ObserverChildOrigin>
@@ -102,7 +102,7 @@ type OriginWrite = {
   used: boolean
   prepared?: object
 }
-const appending = new AsyncLocalStorage<OriginWrite>()
+const appending = createAsyncContext<OriginWrite>()
 type OriginProofQuery = {
   originSeq: number
   originDigest: string

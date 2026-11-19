@@ -322,6 +322,33 @@ it('materializes a first local turn discovered after completion through the actu
       },
     }
     const pool = { acquireSharedWorker: async () => link, businessWorker: () => ({ generation: 1, link }) }
+    // Like the daemon assembly: discovery reaches only a session already open under the current owner.
+    const existingSession = async (id: string, owner: { generation: number; link: unknown }) =>
+      host.kernel.get(id) && owner.link === link && owner.generation === 1
+        ? ({
+            generation: 1,
+            observerCommand: async (
+              operation: Parameters<NonNullable<typeof host.observerCommand>>[1],
+              input: unknown,
+              credential: unknown,
+              abort: AbortSignal,
+              onDispatch?: (runId: string, execution: { drained: Promise<void> }) => void,
+            ) => {
+              const command = host.observerCommand?.execute
+              if (!command) throw Error('missing original Host command')
+              const execution = command(id, operation, input, {
+                credential: credential as never,
+                signal: abort,
+              })
+              onDispatch?.('observer:fixture', execution)
+              try {
+                return await execution.result
+              } finally {
+                await execution.drained
+              }
+            },
+          } as never)
+        : undefined
     const state = {
       lock: { owner: { generation: 'test' } },
       ownerHome: join(root, 'home'),
@@ -332,9 +359,14 @@ it('materializes a first local turn discovered after completion through the actu
         observerContinuityRoot: join(root, 'witness'),
       },
     }
-    runtime = createSupervisorObserver(state as never, pool as never, async () => {
-      throw Error('must not acquire writer while projecting')
-    })
+    runtime = createSupervisorObserver(
+      state as never,
+      pool as never,
+      async () => {
+        throw Error('must not acquire writer while projecting')
+      },
+      existingSession,
+    )
     await runtime.reconcile()
     const page = await runtime.usage.page({ sessionId: 'local', limit: 100 })
     expect(page.records.length).toBeGreaterThan(0)
@@ -346,9 +378,14 @@ it('materializes a first local turn discovered after completion through the actu
     expect(page.status.state).toBe('active')
     await runtime.dispose()
     await rm(join(root, 'home', 'observability', 'usage', 'projection'), { recursive: true, force: true })
-    runtime = createSupervisorObserver(state as never, pool as never, async () => {
-      throw Error('projection must not acquire writer')
-    })
+    runtime = createSupervisorObserver(
+      state as never,
+      pool as never,
+      async () => {
+        throw Error('projection must not acquire writer')
+      },
+      existingSession,
+    )
     await runtime.reconcile()
     expect((await runtime.usage.page({ sessionId: 'local' })).records).toEqual(page.records)
     const legacy = await host.createSession({ key: 'legacy', cwd: root, skipBackgroundWriters: true })
@@ -389,9 +426,14 @@ it('materializes a first local turn discovered after completion through the actu
     witnessAvailable = false
     await runtime.dispose()
     await rm(join(root, 'home', 'observability', 'usage', 'projection'), { recursive: true, force: true })
-    runtime = createSupervisorObserver(state as never, pool as never, async () => {
-      throw Error('reconstruction must not acquire writer')
-    })
+    runtime = createSupervisorObserver(
+      state as never,
+      pool as never,
+      async () => {
+        throw Error('reconstruction must not acquire writer')
+      },
+      existingSession,
+    )
     await runtime.reconcile()
     expect((await runtime.usage.page({ sessionId: 'legacy' })).records).toEqual(rebuilt.records)
     expect(await legacy.scan({ type: 'x/observer/grant', limit: 10 })).toEqual([])
@@ -404,9 +446,14 @@ it('materializes a first local turn discovered after completion through the actu
     expect((await runtime.usage.page({ sessionId: 'legacy' })).records).toEqual(rebuilt.records)
     await runtime.dispose()
     await rm(join(root, 'witness'), { recursive: true, force: true })
-    runtime = createSupervisorObserver(state as never, pool as never, async () => {
-      throw Error('local view must survive unavailable witness')
-    })
+    runtime = createSupervisorObserver(
+      state as never,
+      pool as never,
+      async () => {
+        throw Error('local view must survive unavailable witness')
+      },
+      existingSession,
+    )
     await runtime.reconcile()
     expect((await runtime.usage.page({ sessionId: 'legacy' })).records).toEqual(rebuilt.records)
     expect(await runtime.usage.discard({ sessionId: 'legacy', expectedRevision: 1 }, signal)).toMatchObject({
@@ -463,9 +510,14 @@ it('materializes a first local turn discovered after completion through the actu
     const occupied = join(root, 'home', 'observability', 'usage', 'records', 'quota-fixture')
     await writeFile(occupied, '', { mode: 0o600 })
     await truncate(occupied, 255 * 1024 * 1024)
-    runtime = createSupervisorObserver(state as never, pool as never, async () => {
-      throw Error('no writer needed')
-    })
+    runtime = createSupervisorObserver(
+      state as never,
+      pool as never,
+      async () => {
+        throw Error('no writer needed')
+      },
+      existingSession,
+    )
     await runtime.reconcile()
     expect(pinned).toContainEqual({ id: 'quota-held', toSeq: quotaSession.lastSeq })
     expect(await runtime.usage.status({ sessionId: 'quota-held' })).toMatchObject({

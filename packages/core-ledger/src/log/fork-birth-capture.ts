@@ -2,10 +2,14 @@ import type { Event } from '@agnes/core-common/types'
 import { jcs } from '@agnes/protocol'
 import type { AppendedExtra } from './append-types.js'
 import type { SessionLogImpl } from './session-log.js'
-import type { StorageAdapter } from './storage.js'
+import type { IntegrityCommit, StorageAdapter } from './storage.js'
 
 export type ForkBirthCapture = Readonly<Record<never, never>>
 export type ForkBirthReceipt = Readonly<Record<never, never>>
+/** A claimed recording armed for one child-creation append, offered each batch that append commits. */
+export type ForkBirthArmed = {
+  committed(log: SessionLogImpl, writer: string, events: Event[], integrity: readonly IntegrityCommit[]): void
+}
 export type ForkBirthExpected = Omit<Parameters<SessionLogImpl['forkInto']>[2], 'birthCapture'> & {
   parent: SessionLogImpl
   storage: StorageAdapter
@@ -136,7 +140,7 @@ export function createForkBirthRecorder() {
       }
       state.expected = expected
       state.binding = binding(expected)
-      return {
+      const recording = {
         record(
           log: SessionLogImpl,
           writer: string,
@@ -171,7 +175,25 @@ export function createForkBirthRecorder() {
           state.log = log
           state.proof = Object.freeze({ ownStartSeq: seq, ownStartDigest: digest })
         },
+        /** The child's `session/start` must be the first row of a batch, carrying `data` at `seq`. */
+        arm(data: unknown, seq: number): ForkBirthArmed {
+          return {
+            committed(log, writer, events, integrity) {
+              const first = events[0]
+              if (first)
+                recording.record(
+                  log,
+                  writer,
+                  first,
+                  integrity.find((entry) => entry.seq === first.seq)?.digest,
+                  data,
+                  seq,
+                )
+            },
+          }
+        },
       }
+      return recording
     },
   }
 }

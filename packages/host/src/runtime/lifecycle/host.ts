@@ -1,9 +1,10 @@
 import { CoreError, roleAuthority } from '@agnes/core'
 import { isProfileDecisionJournal, rpcError } from '@agnes/protocol'
 import { bestEffort } from '../../best-effort.js'
-import { observerHostPorts } from '../services/observer-assembly.js'
+import { type ObserverHostPorts, observerHostPorts } from '../services/observer-assembly.js'
 import { restoreRolePolicy, roleWorkspacePreset } from '../sessions/role-policy.js'
 import { forkOwnWorkspace } from './fork-workspace.js'
+import { admitSessionTurns } from './session-turns.js'
 import '../provided-contracts.js'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
@@ -98,11 +99,8 @@ export type HostOptions = Omit<AssembleDeps, 'audit' | 'loader'> & {
   openWorkspaceRuntime?: Assembled['openWorkspaceRuntime']
 }
 
-export interface Host extends HostManagement {
+export interface Host extends HostManagement, ObserverHostPorts {
   bindAutoTitleEligibility(check: AutoTitleEligibility): () => void
-  observerBackend?: import('../services/observer-assembly.js').ObserverLocalBackendCommand
-  observerCommand?: import('../services/observer-assembly.js').ObserverHostCommand
-  observerDelivery?: import('../services/observer-assembly.js').ObserverHostDelivery
   systemPromptPreview(
     config: import('@agnes/protocol').SystemPromptConfig,
   ): import('@agnes/protocol').SystemPromptSnapshot
@@ -722,16 +720,8 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
           await pendingChildWorkspace?.close().catch(bestEffort(opts.log, 'child-workspace-rollback'))
           throw error
         }
-        let promoteTitle: (() => void) | undefined
         const offObservation = a.observeSession(s.key)
-        const run = s.run.bind(s)
-        ;(s as HostSession & { run: HostSession['run'] }).run = (options) => {
-          const invocation = a.activationBarrier.admit('turn')
-          return invocation.run(() => {
-            promoteTitle?.()
-            return run(options)
-          }) as ReturnType<HostSession['run']>
-        }
+        const bindTitlePromotion = admitSessionTurns(s, a.activationBarrier)
         // Register before the initial expiry pass so a startup storage error is still covered by the
         // Host's cleanup path. The session is removed again after its lease has been released below.
         sessions.add(s)
@@ -766,7 +756,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
           scheduleTitle,
           o.backendPurpose === 'observer',
         )
-        promoteTitle = background.promote
+        bindTitlePromotion(background.promote)
         ;(s as HostSession & { close: () => Promise<void> }).close = async () => {
           try {
             await background.close()

@@ -48,16 +48,10 @@ import { bindChildFactory } from './child/sessions.js'
 import { bindChildSessionToolFilter, narrowedRuntime, sessionToolView } from './child/tool-filter.js'
 import { type DispatchContext, HookEngine } from './hooks/engine.js'
 import { LoopEventRegistry } from './loop/events.js'
-import {
-  bindObserverOrigin,
-  type ObserverOriginSlot,
-  type OriginGeneration,
-  observerBirthReady,
-  openObserverOrigin,
-  openObserverTracked,
-} from './observer/origin.js'
-import { forkObserverSession, observerForkModels } from './observer/origin-birth.js'
 import { hookSideCallFactory } from './loop/scoped-side-call.js'
+import { type ObserverOriginSlot, observerBirthReady, openObserverTracked } from './observer/origin.js'
+import { observerForkModels } from './observer/origin-birth.js'
+import { observerAdmits, observerOriginOpening } from './observer/origin-opening.js'
 import { bindRefinement, captureRefinement } from './refinement/capture.js'
 import type { RefinementDeps } from './refinement/scheduler.js'
 import type { RefinementTriggerSink } from './refinement/triggers.js'
@@ -551,7 +545,7 @@ export class Kernel {
     const fsOps = so.workspaceRuntime?.fs ?? this.o.fsOps
     await assertFsEnforces(fsOps, fitted.sandbox.fsPolicy())
     let forked: Awaited<ReturnType<SessionImpl['d']['log']['forkInto']>> | undefined
-    let forkBirth: object | undefined
+    const origin = observerOriginOpening(this.o.observerOrigin)
     const requestedLoop = async () =>
       so.loop ??
       (typeof so.defaultLoop === 'function' ? await so.defaultLoop() : so.defaultLoop) ??
@@ -566,30 +560,22 @@ export class Kernel {
         throw new CoreError('E_DEPTH_EXCEEDED', `parent session ${so.parent.key} is not open`, {
           parent: so.parent.key,
         })
-      const opening = await forkObserverSession(
-        this.o.observerOrigin?.current,
-        parent.d.log,
-        so.parent.boundarySeq,
-        key,
-        {
-          commitCheck: () => {
-            if (parent.closingOrClosed) throw new CoreError('E_CLOSED', 'parent session closed')
-          },
-          actor: so.actor,
-          agnesVersion: this.o.agnesVersion ?? '0.0.0',
-          preset: preset.name,
-          ...(preset.permission ? { permission: preset.permission } : {}),
-          resolvedProfileHash: so.resolvedProfileHash,
-          ...(so.resolvedPresetHash ? { resolvedPresetHash: so.resolvedPresetHash } : {}),
-          writerRunId: so.writerRunId,
-          lane,
-          loop: selection,
-          modelSelections: observerForkModels(preset),
-          ...(so.delegation ? { delegation: so.delegation } : {}),
+      forked = await origin.fork(parent.d.log, so.parent.boundarySeq, key, {
+        commitCheck: () => {
+          if (parent.closingOrClosed) throw new CoreError('E_CLOSED', 'parent session closed')
         },
-      )
-      forked = opening.log
-      forkBirth = opening.birth
+        actor: so.actor,
+        agnesVersion: this.o.agnesVersion ?? '0.0.0',
+        preset: preset.name,
+        ...(preset.permission ? { permission: preset.permission } : {}),
+        resolvedProfileHash: so.resolvedProfileHash,
+        ...(so.resolvedPresetHash ? { resolvedPresetHash: so.resolvedPresetHash } : {}),
+        writerRunId: so.writerRunId,
+        lane,
+        loop: selection,
+        modelSelections: observerForkModels(preset),
+        ...(so.delegation ? { delegation: so.delegation } : {}),
+      })
       const path = forkPaths.get(forked)
       forkPaths.delete(forked)
       if (path?.path === 'cold-open')
@@ -598,11 +584,10 @@ export class Kernel {
     // openTracked owns the SurfaceCache: it replays the ledger into it on open and keeps it live
     // through onAppended. A second one built here would never be fed, so session.surface() would
     // report nothing and the model would never see the conversation.
-    let originGeneration: OriginGeneration | undefined
     let tracked: Awaited<ReturnType<typeof openObserverTracked>>
     try {
       tracked = await openObserverTracked({
-        onAppended: (events, extra) => originGeneration?.committed(events, extra),
+        onAppended: origin.committed,
         storage: this.o.storage,
         verification: {
           ...(so.onHistoryProgress ? { onProgress: so.onHistoryProgress } : {}),
@@ -626,13 +611,7 @@ export class Kernel {
       throw error
     }
     const { log, tracker, surface, ui, registersRebuilt } = tracked
-    originGeneration = openObserverOrigin(
-      this.o.observerOrigin?.current,
-      log,
-      lane,
-      previousOriginSession,
-      forkBirth,
-    )
+    origin.open(log, lane, previousOriginSession)
     let session!: SessionImpl
     let memory: import('@agnes/extension-api').MemorySession | undefined
     let factoryPort: HookPort | undefined
@@ -815,9 +794,7 @@ export class Kernel {
         ...(this.o.quiet ? { quietGroup } : {}),
         agnesVersion: this.o.agnesVersion ?? '0.0.0',
       })
-      bindObserverOrigin(session, originGeneration, this.o.observerOrigin?.current, (generation) => {
-        originGeneration = generation
-      })
+      origin.bind(session)
       bindRefinement(session, refinement)
       await this.bindSessionScope(session, so)
       if (children instanceof KernelChildren) bindChildFactory(session.key, children)
@@ -866,14 +843,7 @@ export class Kernel {
           ])
         creationSignal.throwIfAborted()
         forkChecks.get(log)?.()
-        if (
-          reason === 'new' &&
-          !forked &&
-          !so.parent &&
-          !so.imported &&
-          !so.skipSessionStartHooks &&
-          !so.skipBackgroundWriters
-        )
+        if (reason === 'new' && !forked && observerAdmits(so))
           await this.o.sessionAdmission?.(session, creationSignal)
         if (!(so.skipSessionStartHooks && reason === 'new'))
           await session.hooks.sessionStart?.({ reason, preset: session.preset.name, cwd: so.cwd })
@@ -916,7 +886,7 @@ export class Kernel {
           failures.push(cleanup)
         }
       } else {
-        originGeneration?.close()
+        origin.close()
         try {
           await memory?.close?.()
         } catch (cleanup) {
