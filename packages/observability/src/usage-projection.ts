@@ -4,6 +4,12 @@ import { join } from 'node:path'
 import type { UsageStorageBudget } from './usage-budget.js'
 import { lockUsageDirectory, usageDirectory, usageFailure, usageNames } from './usage-journal.js'
 import { ResidentUsageIndex } from './usage-resident-index.js'
+/**
+ * Rows the disposable projection keeps in memory; colder pages spill to its private files. Most rows
+ * are written once and read again only by an export (cuts, changed views) or never, so 2 MiB holds
+ * the pages a fold still touches without keeping the rest resident.
+ */
+const PROJECTION_RESIDENT_BYTES = 2 * 1024 * 1024
 export interface UsageProjection {
   get<T>(key: string): Promise<T | undefined>
   set(key: string, value: unknown | null): Promise<void>
@@ -38,6 +44,7 @@ export async function openUsageProjection(options: {
     (bytes, control) => account.reserve(bytes, control),
     (bytes) => account.release(bytes),
     signal,
+    PROJECTION_RESIDENT_BYTES,
   )
   const scope = new AsyncLocalStorage<object>()
   let tail = Promise.resolve(),
