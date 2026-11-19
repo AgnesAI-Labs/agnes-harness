@@ -171,12 +171,73 @@ const utf8 = new TextDecoder('utf-8', { fatal: true })
  * between. Both check the identical stored chain digest.
  */
 const SYNCHRONOUS_DIGEST_BYTES = 64 * 1024
+/**
+ * Verifying a row is a pure function of the chain state before it, its source key, its stored
+ * bytes and its stored integrity. Passes over the same new rows (usage scope inspection, then the
+ * page context) repeat that computation, so its successful results for the most recent rows are
+ * kept and reused only when all four inputs are identical, bytes compared in full. Nothing here
+ * resumes a chain or skips a returned row; a failure is never kept. Bounded to 1 MiB of row bytes.
+ */
+type Verified = {
+  encoded: Uint8Array
+  integrity: SourceRow['integrity']
+  before: IntegrityState
+  after: IntegrityState
+}
+const verified = new Map<string, Verified>()
+const VERIFIED_BYTES = 1024 * 1024
+let verifiedBytes = 0
+const sameBytes = (a: Uint8Array, b: Uint8Array) =>
+  a.byteLength === b.byteLength &&
+  Buffer.from(a.buffer, a.byteOffset, a.byteLength).equals(Buffer.from(b.buffer, b.byteOffset, b.byteLength))
+const sameState = (a: IntegrityState, b: IntegrityState) =>
+  a.lastSeq === b.lastSeq && a.legacyThroughSeq === b.legacyThroughSeq && a.headDigest === b.headDigest
+function reuse(id: string, row: SourceRow, state: IntegrityState): IntegrityState | undefined {
+  const known = verified.get(id)
+  if (
+    !known ||
+    !sameState(known.before, state) ||
+    known.integrity.mode !== row.integrity.mode ||
+    known.integrity.previousDigest !== row.integrity.previousDigest ||
+    known.integrity.digest !== row.integrity.digest ||
+    !sameBytes(known.encoded, row.encoded)
+  )
+    return undefined
+  return { ...known.after }
+}
+function keep(id: string, row: SourceRow, before: IntegrityState, after: IntegrityState): void {
+  if (row.encoded.byteLength > VERIFIED_BYTES) return
+  const previous = verified.get(id)
+  if (previous) {
+    verified.delete(id)
+    verifiedBytes -= previous.encoded.byteLength
+  }
+  verified.set(id, {
+    encoded: row.encoded.slice(),
+    integrity: { ...row.integrity },
+    before: { ...before },
+    after: { ...after },
+  })
+  verifiedBytes += row.encoded.byteLength
+  for (const [oldest, entry] of verified) {
+    if (verifiedBytes <= VERIFIED_BYTES) break
+    verified.delete(oldest)
+    verifiedBytes -= entry.encoded.byteLength
+  }
+}
 export async function verify(
   rows: readonly SourceRow[],
   state: IntegrityState,
   cooperate: Cooperate,
 ): Promise<IntegrityState> {
   for (const row of rows) {
+    const id = `${row.key}\u0000${row.seq}`
+    const repeated = reuse(id, row, state)
+    if (repeated) {
+      state = repeated
+      await cooperate()
+      continue
+    }
     let event: Event
     try {
       event = JSON.parse(utf8.decode(row.encoded)) as Event
@@ -184,10 +245,12 @@ export async function verify(
       integrityFailure('stored event cannot be decoded')
     }
     const input = { sessionKey: row.key, event, integrity: row.integrity }
+    const before = state
     state =
       row.encoded.byteLength <= SYNCHRONOUS_DIGEST_BYTES
         ? verifyParsedIntegrityRow(input, state)
         : await verifyIntegrityRowCooperatively(input, state, cooperate)
+    keep(id, row, before, state)
     await cooperate()
   }
   return state

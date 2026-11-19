@@ -52,11 +52,26 @@ function sourceIdentity(
 const sameIdentity = (a: ObserverSourceIdentity, b: ObserverSourceIdentity) =>
   a.path === b.path && a.device === b.device && a.inode === b.inode
 
+/** Page cache of one Observer read connection: its reads are short sequential scans of recent rows. */
+const CACHE_KIB = 512
+/** An idle connection serves the next read of the same pass and closes once the pass is over. */
+const IDLE_MS = 1000
+
 /** Defensive selected-instance admission. The actual one-HOME budget is a separate owning layer. */
 export function observerReadAdmission(file: string, lifetime: AbortSignal) {
   let occupied = false,
     unavailable = false
   let retained: SourceUncertainty | undefined
+  // Reads are admitted one at a time, so at most one read-only connection exists. Between reads it
+  // stays open, outside any transaction, for at most IDLE_MS and only while the canonical path
+  // still names the file it opened.
+  let idle: { db: DatabaseSync; generation: string; timer: ReturnType<typeof setTimeout> } | undefined
+  const takeIdle = () => {
+    const kept = idle
+    idle = undefined
+    if (kept) clearTimeout(kept.timer)
+    return kept
+  }
   const quarantine = (receipt?: SourceUncertainty) => {
     unavailable = true
     retained = { ...retained, ...receipt }
@@ -78,12 +93,64 @@ export function observerReadAdmission(file: string, lifetime: AbortSignal) {
       if (!unavailable) occupied = false
     }
   }
+  /** A read-only connection for one admitted read: the idle one when its file is still current. */
+  const connect = (): { db: DatabaseSync; generation: string | undefined } => {
+    const current = generation(),
+      kept = takeIdle()
+    if (kept && current !== undefined && kept.generation === current)
+      return { db: kept.db, generation: kept.generation }
+    if (kept) closeConnection(kept.db)
+    const db = new DatabaseSync(file, { readOnly: true })
+    try {
+      db.exec(`PRAGMA cache_size = -${CACHE_KIB}`)
+    } catch (error) {
+      closeConnection(db)
+      throw error
+    }
+    return { db, generation: current }
+  }
+  const closeConnection = (db: DatabaseSync) => {
+    try {
+      db.close()
+    } catch (error) {
+      quarantine({ connection: db, failure: error })
+      throw error
+    }
+  }
+  /**
+   * Ends a read on a connection whose transaction ended cleanly: keeps it idle when nothing failed
+   * and the file is unchanged, else closes it. Throws (after quarantine) only when close fails.
+   */
+  const disconnect = (connection: { db: DatabaseSync; generation: string | undefined }, clean: boolean) => {
+    if (
+      clean &&
+      !idle &&
+      !unavailable &&
+      !lifetime.aborted &&
+      connection.generation !== undefined &&
+      connection.generation === generation()
+    ) {
+      const timer = setTimeout(closeIdle, IDLE_MS)
+      timer.unref()
+      idle = { db: connection.db, generation: connection.generation, timer }
+    } else closeConnection(connection.db)
+  }
+  const closeIdle = () => {
+    const kept = takeIdle()
+    if (kept)
+      try {
+        closeConnection(kept.db)
+      } catch {
+        /* Quarantined; the drain reports it. */
+      }
+  }
+  lifetime.addEventListener('abort', closeIdle, { once: true })
   const run: ObserverReadCall = async (signal, operation, strict) => {
     const joined = AbortSignal.any([signal, lifetime])
     joined.throwIfAborted()
     const release = enter(),
       failures: unknown[] = []
-    let db: DatabaseSync | undefined,
+    let connection: ReturnType<typeof connect> | undefined,
       began = false,
       identity: ObserverSourceIdentity | undefined
     let result: { value: Awaited<ReturnType<typeof operation>> } | undefined
@@ -107,21 +174,24 @@ export function observerReadAdmission(file: string, lifetime: AbortSignal) {
         )
           integrityFailure('strict source generation changed')
       }
-      db = new DatabaseSync(file, { readOnly: true })
-      db.exec('BEGIN')
+      connection = connect()
+      connection.db.exec('BEGIN')
       began = true
-      assertObserverPinState(db)
-      result = { value: await operation(db, cooperate, identity) }
+      assertObserverPinState(connection.db)
+      result = { value: await operation(connection.db, cooperate, identity) }
       await cooperate(true)
     } catch (error) {
       failures.push(error)
     } finally {
       // Preserve all original cleanup failures, and never admit a replacement on unknown close.
+      const db = connection?.db
       for (const cleanup of [
         () => {
           if (began) db?.exec('ROLLBACK')
         },
-        () => db?.close(),
+        () => {
+          if (connection) disconnect(connection, began && !failures.length)
+        },
       ]) {
         try {
           cleanup()
@@ -160,5 +230,20 @@ export function observerReadAdmission(file: string, lifetime: AbortSignal) {
       return undefined
     }
   }
-  return { run, enter, quarantine, generation, unavailable: () => unavailable, uncertainty: () => retained }
+  /** Closes the idle connection; a failed close is quarantined and rethrown. */
+  const close = () => {
+    const kept = takeIdle()
+    if (kept) closeConnection(kept.db)
+  }
+  return {
+    run,
+    enter,
+    quarantine,
+    generation,
+    connect,
+    disconnect,
+    close,
+    unavailable: () => unavailable,
+    uncertainty: () => retained,
+  }
 }

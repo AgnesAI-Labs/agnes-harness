@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
 import { type ObserverCheckpointScope, observerVerification } from './storage-observer-checkpoints.js'
 import { type Cooperate, OBSERVER_EVENT_BYTES, OBSERVER_PAGE_BYTES } from './storage-observer-encoding.js'
@@ -6,8 +6,13 @@ import { assertObserverPinState, type SourceRange } from './storage-observer-ret
 import { observerSources, page, type Query } from './storage-observer-scan.js'
 
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0
+/** The admission's connection handoff: a read-only connection, and its return after the lease. */
+export type ObserverConnections = {
+  connect(): { db: DatabaseSync; generation: string | undefined }
+  disconnect(connection: { db: DatabaseSync; generation: string | undefined }, clean: boolean): void
+}
 export async function openObserverSnapshot(
-  file: string,
+  connections: ObserverConnections,
   lifetime: AbortSignal,
   key: string,
   cut: number,
@@ -20,13 +25,15 @@ export async function openObserverSnapshot(
   const controller = new AbortController(),
     joined = AbortSignal.any([signal, lifetime, controller.signal])
   joined.throwIfAborted()
-  const db = new DatabaseSync(file, { readOnly: true })
+  const connection = connections.connect(),
+    db = connection.db
   let active: Promise<unknown> | undefined,
     closed = false,
     disposed = false,
     cleanupFailure: unknown,
     closing: Promise<void> | undefined,
     nextRead: number | undefined,
+    failed = false,
     yieldedAt = performance.now()
   let sources: SourceRange[]
   try {
@@ -36,7 +43,7 @@ export async function openObserverSnapshot(
     checkpoints?.confirm()
   } catch (error) {
     try {
-      db.close()
+      connections.disconnect(connection, false)
     } catch (cleanup) {
       const failure = new AggregateError([error, cleanup], 'Observer snapshot construction failed')
       onUncertain(db, failure)
@@ -56,7 +63,14 @@ export async function openObserverSnapshot(
     if (cleanupFailure) throw cleanupFailure
     if (!disposed) {
       try {
-        db.close()
+        // A transaction that ended cleanly hands its connection back for the next read.
+        let clean = !failed
+        try {
+          db.exec('ROLLBACK')
+        } catch {
+          clean = false
+        }
+        connections.disconnect(connection, clean)
       } catch (error) {
         cleanupFailure = error
         onUncertain(db, error)
@@ -96,6 +110,7 @@ export async function openObserverSnapshot(
         },
         (error) => {
           closed = true
+          failed = true
           try {
             finish()
           } catch (cleanup) {

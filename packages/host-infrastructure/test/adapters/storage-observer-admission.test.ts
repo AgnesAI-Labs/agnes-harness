@@ -98,3 +98,48 @@ it('retains the original admitted reader until an aborted operation and connecti
     real.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('reuses one idle read connection for consecutive reads of an unchanged file only', async () => {
+  const real = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const dir = real.mkdtempSync(join(tmpdir(), 'agnes-observer-reuse-'))
+  const storage = createSqliteStorage({ file: join(dir, 'sessions.db') })
+  const lifetime = new AbortController()
+  const admission = observerReadAdmission(storage.file, lifetime.signal)
+  const used: DatabaseSync[] = []
+  const read = (fail = false) =>
+    admission.run(lifetime.signal, async (db) => {
+      used.push(db)
+      expect(db.isTransaction).toBe(true)
+      if (fail) throw Error('read failed')
+      return (db.prepare('PRAGMA cache_size').get() as { cache_size: number }).cache_size
+    })
+  try {
+    // Consecutive reads share one connection, each in its own transaction, with a bounded cache.
+    expect(await read()).toBe(-512)
+    expect(await read()).toBe(-512)
+    expect(used[1] === used[0]).toBe(true)
+    expect(used[0]!.isTransaction).toBe(false)
+    // A failed read never hands its connection on.
+    await expect(read(true)).rejects.toThrow('read failed')
+    await read()
+    expect(used[3] === used[2]).toBe(false)
+    expect(() => used[2]!.prepare('SELECT 1')).toThrow()
+    // A replaced file is read through a fresh connection; the old one is closed. (Windows refuses
+    // to replace a file SQLite holds open, so no replacement generation can appear there.)
+    if (process.platform !== 'win32') {
+      const moved = join(dir, 'moved.db')
+      real.renameSync(storage.file, moved)
+      real.copyFileSync(moved, storage.file)
+      await read()
+      expect(used[4] === used[3]).toBe(false)
+      expect(() => used[3]!.prepare('SELECT 1')).toThrow()
+    }
+    // Once reads stop the idle connection closes.
+    const last = used.at(-1)!
+    await vi.waitFor(() => expect(() => last.prepare('SELECT 1')).toThrow(), { timeout: 3000 })
+  } finally {
+    admission.close()
+    await storage.close().catch(() => undefined)
+    real.rmSync(dir, { recursive: true, force: true })
+  }
+})

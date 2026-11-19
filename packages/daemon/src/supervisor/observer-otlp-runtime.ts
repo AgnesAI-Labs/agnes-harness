@@ -72,6 +72,7 @@ export function createObserverOtlpRuntime(options: OtlpRuntimeOptions) {
     stage: runtime.stage,
     detached: runtime.detached,
     detachedEvents: runtime.detachedEvents,
+    detachedRead: runtime.detachedRead,
     request: runtime.request,
     health: runtime.health,
     close: runtime.close,
@@ -438,6 +439,8 @@ class ObserverOtlpRuntime {
   }
   /** `detached` reads a page's events only for a selected session; any other page it just accepts. */
   detachedEvents = (id: string) => !!this.selected(id)
+  /** A page must be read while the session is selected or still has a staged page to release. */
+  detachedRead = (id: string) => !!this.selected(id) || this.stages.some((stage) => stage.sessionId === id)
   detached = async (batch: ObserverSourceBatch, signal: AbortSignal, proof: ObserverExportProof) => {
     const at = this.stages.findIndex(
       (value) =>

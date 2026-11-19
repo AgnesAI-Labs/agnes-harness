@@ -277,7 +277,14 @@ function openSupervisorCoordinator(options: {
     ),
     ...(state.o.observerExportAuthority
       ? {}
-      : { stageExport: otlp.stage, onDetachedPage: otlp.detached, detachedEvents: otlp.detachedEvents }),
+      : {
+          stageExport: otlp.stage,
+          onDetachedPage: otlp.detached,
+          detachedEvents: otlp.detachedEvents,
+          // The committed callback above only re-folds events the context callback already folded
+          // (the fold skips them), so only an injected committed hook needs the page read again.
+          detachedRead: (id: string) => !!state.o.observerCommitted || otlp.detachedRead(id),
+        }),
     ...usageContextHooks(usage, wakeDelivery, sourceReady),
   })
 }
