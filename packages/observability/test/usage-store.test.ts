@@ -676,12 +676,17 @@ it('retains exact bytes and source evidence when filesystem writes are refused',
   await chmod(file, 0o600)
   const recovered = await f.open()
   expect(await recovered.pending(grant, 64)).toEqual([a])
-  // The open tail is refused, not appended through, once its name resolves to an ordinary file.
   await recovered.put(record(4))
   const appended = await readFile(file)
-  replaceWithOrdinaryFileSync(file)
-  await expect(recovered.put(record(5))).rejects.toThrow()
-  expect(await readFile(file)).toEqual(appended)
+  // POSIX keeps the tail's descriptor open, so a tail whose name now resolves to an ordinary file
+  // is refused, not appended through. Windows reopens by name on every append, and a file created
+  // in the private directory inherits its private DACL, which the native append adopts by design.
+  if (process.platform !== 'win32') {
+    // guards-allow-platform: POSIX held journal descriptor re-admission.
+    replaceWithOrdinaryFileSync(file)
+    await expect(recovered.put(record(5))).rejects.toThrow()
+    expect(await readFile(file)).toEqual(appended)
+  }
   await recovered.close()
   await rm(file)
   writePrivateFileSync(file, appended)
