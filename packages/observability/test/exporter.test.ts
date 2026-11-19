@@ -1347,3 +1347,306 @@ it.each(['observed-change', 'observed-invalid'] as const)(
     }
   },
 )
+
+function exportScope(config: { enabled: boolean; endpoint: string }) {
+  const controller = new AbortController()
+  const scope: ObservabilityExportScope = {
+    signal: controller.signal,
+    destinationKey: observabilityDestinationKey(config),
+    authorizeSend: vi.fn(async () => {}),
+    beforeSend: vi.fn(() => true),
+  }
+  return { controller, scope }
+}
+
+it.each(['parent', 'child', 'reject', 'throw'] as const)(
+  'holds both paired trace drains through original authorization settlement (%s)',
+  async (mode) => {
+    const config = {
+      enabled: true,
+      endpoint: 'http://pair.invalid',
+      queueSize: 1,
+      shutdownPolicy: 'discard' as const,
+    }
+    const transport = new OtlpTransport(config, { requireAuthorization: true })
+    const parent = exportScope(config),
+      child = exportScope(config)
+    const scopes = [parent, child]
+    const heldIndex = mode === 'parent' || mode === 'throw' ? 1 : 0
+    let release!: () => void, enter!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve
+    })
+    const signals: AbortSignal[] = []
+    for (const [index, owner] of scopes.entries())
+      owner.scope.authorizeSend = (signal) => {
+        signals.push(signal)
+        if (index === heldIndex) {
+          enter()
+          return held
+        }
+        if (mode === 'throw') throw Error('peer refused synchronously')
+        if (mode === 'reject') return Promise.reject(Error('peer refused asynchronously'))
+        return Promise.resolve()
+      }
+    const execution = vi.spyOn(deploymentFetch, 'execute').mockImplementation(() => {
+      throw Error('refused pair must not dispatch')
+    })
+    let flushing: Promise<void> | undefined
+    try {
+      transport.addPairedTrace({ name: 'held authorization' }, {}, parent.scope, child.scope)
+      flushing = transport.flush()
+      await entered
+      const done = [false, false]
+      const drains = scopes.map((owner, index) =>
+        transport.drainScope(owner.scope).then(() => {
+          done[index] = true
+        }),
+      )
+      if (mode === 'parent') parent.controller.abort()
+      if (mode === 'child') child.controller.abort()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(signals).toHaveLength(2)
+      expect(signals[0]).toBe(signals[1])
+      expect(signals[0]?.aborted).toBe(true)
+      expect(done).toEqual([false, false])
+      const nextParent = exportScope(config),
+        nextChild = exportScope(config)
+      transport.addPairedTrace(
+        { name: 'cannot borrow pending original' },
+        {},
+        nextParent.scope,
+        nextChild.scope,
+      )
+      expect(transport.health().dropped).toBe(mode === 'parent' || mode === 'child' ? 2 : 1)
+      expect(execution).not.toHaveBeenCalled()
+      release()
+      await flushing
+      await Promise.all(drains)
+      expect(done).toEqual([true, true])
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 2 })
+    } finally {
+      release()
+      parent.controller.abort()
+      child.controller.abort()
+      await flushing
+      await transport.dispose()
+      execution.mockRestore()
+    }
+  },
+)
+
+it.each(['parent', 'child'] as const)(
+  'retains one paired trace reservation and both drains through original HTTP cleanup (%s)',
+  async (revoked) => {
+    const config = {
+      enabled: true,
+      endpoint: 'http://pair.invalid',
+      queueSize: 2,
+      shutdownPolicy: 'discard' as const,
+    }
+    const transport = new OtlpTransport(config, { requireAuthorization: true })
+    const parent = exportScope(config),
+      child = exportScope(config)
+    const nextParent = exportScope(config),
+      nextChild = exportScope(config)
+    let release!: () => void, enter!: () => void
+    const original = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve
+    })
+    let requestSignal: AbortSignal | undefined
+    const execution = vi.spyOn(deploymentFetch, 'execute').mockImplementation((_input, init) => {
+      requestSignal = init?.signal ?? undefined
+      enter()
+      return { result: Promise.resolve(Response.json({})), drained: original }
+    })
+    let flushing: Promise<void> | undefined
+    try {
+      const value = { name: 'one physical metadata record', marker: 'x'.repeat(600000) }
+      transport.addPairedTrace(value, {}, parent.scope, child.scope)
+      flushing = transport.flush()
+      await entered
+      const done = [false, false]
+      const drains = [parent.scope, child.scope].map((scope, index) =>
+        transport.drainScope(scope).then(() => {
+          done[index] = true
+        }),
+      )
+      ;(revoked === 'parent' ? parent : child).controller.abort()
+      expect(requestSignal?.aborted).toBe(true)
+      transport.addPairedTrace(value, {}, nextParent.scope, nextChild.scope) // Retired original still owns its bytes.
+      transport.addPairedTrace({ name: 'one free row' }, {}, nextParent.scope, nextChild.scope)
+      transport.addPairedTrace({ name: 'no free row' }, {}, nextParent.scope, nextChild.scope)
+      expect(transport.health()).toMatchObject({ queued: 1, dropped: 3 })
+      await Promise.resolve()
+      expect(done).toEqual([false, false])
+      expect(execution).toHaveBeenCalledTimes(1)
+      release()
+      await flushing
+      await Promise.all(drains)
+      expect(done).toEqual([true, true])
+      expect(transport.health()).toMatchObject({ queued: 1, dropped: 3 })
+      await transport.flush()
+      expect(execution).toHaveBeenCalledTimes(2)
+    } finally {
+      release()
+      parent.controller.abort()
+      child.controller.abort()
+      nextParent.controller.abort()
+      nextChild.controller.abort()
+      await flushing
+      await transport.dispose()
+      execution.mockRestore()
+    }
+  },
+)
+
+it('groups paired traces only by the same ordered original scope objects', async () => {
+  const config = { enabled: true, endpoint: 'http://pair.invalid' }
+  const transport = new OtlpTransport(config)
+  const parent = exportScope(config),
+    child = exportScope(config)
+  const copiedChild = { ...child.scope }
+  const bodies: string[][] = []
+  const fetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body))
+    bodies.push(body.resourceSpans[0].scopeSpans[0].spans.map((span: { name: string }) => span.name))
+    return Response.json({})
+  })
+  vi.stubGlobal('fetch', fetch)
+  const execution = mockScopeExecution(fetch)
+  try {
+    transport.addPairedTrace({ name: 'one' }, {}, parent.scope, child.scope)
+    transport.addPairedTrace({ name: 'two' }, {}, parent.scope, child.scope)
+    transport.addPairedTrace({ name: 'different child object' }, {}, parent.scope, copiedChild)
+    transport.addPairedTrace({ name: 'swapped' }, {}, child.scope, parent.scope)
+    transport.add('traces', { name: 'single' }, {}, { scope: parent.scope })
+    transport.add('traces', { name: 'unscoped' })
+    const parentDrained = transport.drainScope(parent.scope)
+    await transport.flush()
+    await parentDrained
+    expect(bodies).toEqual([
+      ['one', 'two'],
+      ['different child object'],
+      ['swapped'],
+      ['single'],
+      ['unscoped'],
+    ])
+    expect(transport.health()).toMatchObject({ queued: 0, dropped: 0 })
+    transport.add('traces', { name: 'peer stays open' }, {}, { scope: child.scope })
+    expect(transport.health().queued).toBe(1) // Parent drained without sealing or retiring its peer.
+    const childDrained = transport.drainScope(child.scope)
+    await transport.flush()
+    await childDrained
+  } finally {
+    await transport.dispose()
+    execution.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})
+
+it.each(['refuse', 'abort', 'async', 'throw'] as const)(
+  'refuses a paired trace when the second final owner gate does not stay valid (%s)',
+  async (mode) => {
+    const config = { enabled: true, endpoint: 'http://pair.invalid' }
+    const transport = new OtlpTransport(config, { requireAuthorization: true })
+    const parent = exportScope(config),
+      child = exportScope(config)
+    child.scope.beforeSend = (() => {
+      if (mode === 'throw') throw Error('late refusal')
+      if (mode === 'abort') {
+        parent.controller.abort()
+        return true
+      }
+      if (mode === 'async') return Promise.reject(Error('invalid asynchronous owner gate'))
+      return false
+    }) as () => boolean
+    const execution = vi.spyOn(deploymentFetch, 'execute').mockImplementation(() => {
+      throw Error('must not dispatch')
+    })
+    try {
+      transport.addPairedTrace({ name: 'late gate' }, {}, parent.scope, child.scope)
+      await transport.flush()
+      expect(parent.scope.authorizeSend).toHaveBeenCalledTimes(1)
+      expect(child.scope.authorizeSend).toHaveBeenCalledTimes(1)
+      expect(parent.scope.beforeSend).toHaveBeenCalledTimes(1)
+      expect(execution).not.toHaveBeenCalled()
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 1 })
+    } finally {
+      parent.controller.abort()
+      child.controller.abort()
+      await transport.dispose()
+      execution.mockRestore()
+    }
+  },
+)
+
+it('reauthorizes both original scopes for each paired trace retry', async () => {
+  vi.useFakeTimers()
+  const config = { enabled: true, endpoint: 'http://pair.invalid', batchSize: 1 }
+  const transport = new OtlpTransport(config, { requireAuthorization: true })
+  const parent = exportScope(config),
+    child = exportScope(config)
+  let requests = 0
+  const execution = vi.spyOn(deploymentFetch, 'execute').mockImplementation(() => {
+    const result = Promise.resolve(new Response('{}', { status: ++requests === 1 ? 503 : 200 }))
+    return { result, drained: result.then(() => {}) }
+  })
+  try {
+    transport.addPairedTrace({ name: 'retry same pair' }, {}, parent.scope, child.scope)
+    await transport.flush()
+    expect(transport.health()).toMatchObject({ status: 'backoff', queued: 1 })
+    expect(requests).toBe(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(requests).toBe(2)
+    expect(parent.scope.authorizeSend).toHaveBeenCalledTimes(2)
+    expect(child.scope.authorizeSend).toHaveBeenCalledTimes(2)
+    expect(transport.health()).toMatchObject({ queued: 0, dropped: 0 })
+  } finally {
+    await transport.dispose()
+    execution.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('refuses invalid or sealed paired trace dependencies without consuming a row', async () => {
+  const config = { enabled: true, endpoint: 'http://pair.invalid', queueSize: 1 }
+  const transport = new OtlpTransport(config, { requireAuthorization: true })
+  const parent = exportScope(config),
+    child = exportScope(config)
+  const sealed = exportScope(config),
+    aborted = exportScope(config)
+  const foreign = exportScope({ enabled: true, endpoint: 'http://foreign.invalid' })
+  const execution = mockScopeExecution(async () => Response.json({}))
+  try {
+    await transport.drainScope(sealed.scope)
+    aborted.controller.abort()
+    for (const [left, right] of [
+      [parent.scope, parent.scope],
+      [parent.scope, foreign.scope],
+      [foreign.scope, parent.scope],
+      [sealed.scope, parent.scope],
+      [parent.scope, sealed.scope],
+      [aborted.scope, parent.scope],
+      [parent.scope, aborted.scope],
+      [parent.scope, {} as ObservabilityExportScope],
+    ] as const) {
+      transport.addPairedTrace({ name: 'refused' }, {}, left, right)
+    }
+    expect(transport.health()).toMatchObject({ queued: 0, dropped: 8 })
+    transport.addPairedTrace({ name: 'accepted' }, {}, parent.scope, child.scope)
+    expect(transport.health().queued).toBe(1)
+    await transport.flush()
+    expect(transport.health()).toMatchObject({ queued: 0, dropped: 8 })
+  } finally {
+    await transport.dispose()
+    execution.mockRestore()
+  }
+})

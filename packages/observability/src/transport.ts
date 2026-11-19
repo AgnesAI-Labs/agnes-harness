@@ -26,7 +26,7 @@ type Row = {
   config: ObservabilityConfig
   generation: number
   content: boolean
-  scope?: ObservabilityExportScope
+  scopes: readonly ObservabilityExportScope[]
 }
 const attributes = (values: Resource) =>
   Object.entries(values).map(([key, stringValue]) => ({ key, value: { stringValue } }))
@@ -56,7 +56,8 @@ export class OtlpTransport {
   }
   private completedScopes(): void {
     for (const scope of this.drainingScopes) {
-      if (this.inFlight?.scope === scope || this.queue.some((row) => row.scope === scope)) continue
+      if (this.inFlight?.scopes.includes(scope) || this.queue.some((row) => row.scopes.includes(scope)))
+        continue
       this.drainingScopes.delete(scope)
       this.seals.get(scope)?.resolve()
     }
@@ -64,7 +65,13 @@ export class OtlpTransport {
   }
   private bytes = 0
   private inFlight:
-    | { generation: number; count: number; bytes: number; retired: boolean; scope?: ObservabilityExportScope }
+    | {
+        generation: number
+        count: number
+        bytes: number
+        retired: boolean
+        scopes: readonly ObservabilityExportScope[]
+      }
     | undefined
   private readonly scopeListeners = new Map<ObservabilityExportScope, () => void>()
   private readonly metricEnds = new Map<string, string>()
@@ -150,17 +157,17 @@ export class OtlpTransport {
   }
   private releaseScopeListeners(): void {
     for (const [scope, listener] of this.scopeListeners) {
-      if (this.queue.some((row) => row.scope === scope)) continue
+      if (this.queue.some((row) => row.scopes.includes(scope))) continue
       scope.signal.removeEventListener('abort', listener)
       this.scopeListeners.delete(scope)
     }
   }
   private purgeScope(scope: ObservabilityExportScope): void {
-    const removed = this.queue.filter((row) => row.scope === scope)
-    this.queue = this.queue.filter((row) => row.scope !== scope)
+    const removed = this.queue.filter((row) => row.scopes.includes(scope))
+    this.queue = this.queue.filter((row) => !row.scopes.includes(scope))
     this.bytes -= removed.reduce((total, row) => total + row.size, 0)
     this.dropped += removed.length
-    if (this.inFlight?.scope === scope) this.inFlight.retired = true
+    if (this.inFlight?.scopes.includes(scope)) this.inFlight.retired = true
     this.releaseScopeListeners()
     this.completedScopes()
     this.schedule()
@@ -172,23 +179,37 @@ export class OtlpTransport {
     context?: ObservabilityObservationContext,
     content = false,
   ): void {
+    this.enqueue(signal, value, resource, context?.scope ? [context.scope] : [], content)
+  }
+  /** The trusted caller supplies metadata and both original turn scopes. */
+  addPairedTrace(
+    value: unknown,
+    resource: Resource,
+    parent: ObservabilityExportScope,
+    child: ObservabilityExportScope,
+  ): void {
+    this.enqueue('traces', value, resource, [parent, child], false)
+  }
+  private enqueue(
+    signal: Signal,
+    value: unknown,
+    resource: Resource,
+    scopes: readonly ObservabilityExportScope[],
+    content: boolean,
+  ): void {
     if (this.closed || this.closing || !this.config.enabled) return
-    const scope = context?.scope
-    if (scope && this.seals.has(scope)) {
-      this.dropped++
-      return
-    }
     if (
-      (this.owner.requireAuthorization && !scope) ||
-      (scope &&
-        (!validExportScope(scope) ||
+      (this.owner.requireAuthorization && !scopes.length) ||
+      (scopes.length === 2 && scopes[0] === scopes[1]) ||
+      scopes.some(
+        (scope) =>
+          !validExportScope(scope) ||
+          this.seals.has(scope) ||
           scope.signal.aborted ||
-          scope.destinationKey !== observabilityDestinationKey(this.config)))
+          scope.destinationKey !== observabilityDestinationKey(this.config),
+      ) ||
+      (content && scopes.some((scope) => !observabilityContentAllowed(scope)))
     ) {
-      this.dropped++
-      return
-    }
-    if (content && scope && !observabilityContentAllowed(scope)) {
       this.dropped++
       return
     }
@@ -216,10 +237,11 @@ export class OtlpTransport {
       config: this.config,
       generation: this.generation,
       content,
-      ...(scope ? { scope } : {}),
+      scopes,
     })
     this.bytes += size
-    if (scope && !this.scopeListeners.has(scope)) {
+    for (const scope of scopes) {
+      if (this.scopeListeners.has(scope)) continue
       const listener = () => this.purgeScope(scope)
       this.scopeListeners.set(scope, listener)
       scope.signal.addEventListener('abort', listener, { once: true })
@@ -258,7 +280,8 @@ export class OtlpTransport {
         if (
           row.signal !== first.signal ||
           row.config !== first.config ||
-          row.scope !== first.scope ||
+          row.scopes.length !== first.scopes.length ||
+          row.scopes.some((scope, index) => scope !== first.scopes[index]) ||
           row.content !== first.content ||
           JSON.stringify(row.resource) !== JSON.stringify(first.resource) ||
           rows.length >= Math.min(512, remaining, this.batchSize(first.config))
@@ -291,7 +314,7 @@ export class OtlpTransport {
       const reservation = {
         generation,
         retired: false,
-        ...(first.scope ? { scope: first.scope } : {}),
+        scopes: first.scopes,
         count: rows.length,
         bytes: rows.reduce((size, row) => size + row.size, 0),
       }
@@ -340,52 +363,66 @@ export class OtlpTransport {
       const config = row.config
       const endpoint = observabilityEndpoints(config)[['traces', 'metrics', 'logs'].indexOf(row.signal)]!
       const headers = { ...resolveHeaders(config), 'content-type': 'application/json' }
+      const refusal = new AbortController()
       const signal = AbortSignal.any([
+        refusal.signal,
         this.abort.signal,
         this.captureAbort.signal,
-        ...(row.scope ? [row.scope.signal] : []),
+        ...row.scopes.map((scope) => scope.signal),
         AbortSignal.timeout(config.timeoutMs ?? 3000),
       ])
-      if (row.scope) {
+      if (row.scopes.length < 2) {
         try {
-          await row.scope.authorizeSend(signal)
+          for (const scope of row.scopes) await scope.authorizeSend(signal)
         } catch {
           return count
         }
+      } else {
+        // Invoke both originals even if one throws synchronously, then join every settlement.
+        const authorizations = row.scopes.map((scope) => {
+          try {
+            return Promise.resolve(scope.authorizeSend(signal)).catch((error) => {
+              refusal.abort()
+              throw error
+            })
+          } catch (error) {
+            refusal.abort()
+            return Promise.reject(error)
+          }
+        })
+        if ((await Promise.allSettled(authorizations)).some((result) => result.status === 'rejected'))
+          return count
       }
-      if (
-        signal.aborted ||
-        row.generation !== this.generation ||
-        (this.owner.requireAuthorization && !row.scope) ||
-        (row.scope &&
-          (row.scope.destinationKey !== observabilityDestinationKey(config) ||
-            row.scope.destinationKey !== observabilityDestinationKey(this.config)))
-      )
+      const current = () =>
+        !signal.aborted &&
+        row.generation === this.generation &&
+        !(this.owner.requireAuthorization && !row.scopes.length) &&
+        row.scopes.every(
+          (scope) =>
+            !scope.signal.aborted &&
+            scope.destinationKey === observabilityDestinationKey(config) &&
+            scope.destinationKey === observabilityDestinationKey(this.config),
+        )
+      if (!current() || (row.content && row.scopes.some((scope) => !observabilityContentAllowed(scope))))
         return count
-      if (row.content && row.scope && !observabilityContentAllowed(row.scope)) return count
-      // This last owner check must be strictly synchronous. No await may separate it from fetch.
-      if (row.scope) {
+      // Both final owner gates are strictly synchronous; no await separates them from execute.
+      let allowed = true
+      for (const scope of row.scopes) {
         try {
-          const current: unknown = row.scope.beforeSend()
-          if (current !== true) {
-            // Invalid async owner callbacks must not create an unhandled rejection.
-            if (current instanceof Promise) void current.catch(() => undefined)
-            return count
+          const result: unknown = scope.beforeSend()
+          if (result !== true) {
+            if (result instanceof Promise) void result.catch(() => undefined)
+            allowed = false
           }
         } catch {
-          return count
+          allowed = false
         }
       }
-      // The synchronous owner gate may itself revoke its scope/configuration.
-      if (
-        signal.aborted ||
-        row.generation !== this.generation ||
-        (row.scope && row.scope.destinationKey !== observabilityDestinationKey(this.config))
-      )
-        return count
+      // A gate may revoke either scope or reconfigure the destination.
+      if (!allowed || !current()) return count
       const request: RequestInit = { method: 'POST', headers, body, redirect: 'error', signal }
-      const execution = row.scope ? deploymentFetch.execute?.(endpoint, request) : undefined
-      if (row.scope && !execution) return count
+      const execution = row.scopes.length ? deploymentFetch.execute?.(endpoint, request) : undefined
+      if (row.scopes.length && !execution) return count
       if (execution) originalDrain = execution.drained
       const response = await (execution?.result ?? deploymentFetch(endpoint, request))
       if (!response.ok) {
