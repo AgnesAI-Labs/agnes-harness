@@ -392,7 +392,9 @@ it.each([
     if (scenario === 'controller-loss') expect(result.controllerSealed).toBe(false)
     if (scenario === 'normal' || scenario === 'revival') {
       expect(result.sources[0]).toMatchObject({ sealed: true, bracketP99: { status: 'bounded' } })
-      expect(result.sources[0]?.cpu?.upperCpuUs).toBeGreaterThan(0)
+      // Windows process CPU times advance in ~15.6 ms ticks, so a child idle through the 120 ms window
+      // can read exactly zero; elsewhere it always records some CPU. Either way it must be a number.
+      expect(result.sources[0]?.cpu?.upperCpuUs).toBeGreaterThanOrEqual(process.platform === 'win32' ? 0 : 1)
       const rows = readFileSync(join(root, `${first.pid}-${nonce}.jsonl`), 'utf8')
         .trim()
         .split('\n')
