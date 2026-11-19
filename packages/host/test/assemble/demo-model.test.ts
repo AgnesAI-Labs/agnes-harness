@@ -21,10 +21,12 @@ import { expect, it, vi } from 'vitest'
 import { readConfigurationProfileInputs } from '../../src/runtime/profile/inputs.js'
 import { createTestHost } from '../../testkit/index.js'
 import { ownerOtlpExport } from '../fixtures/owner-otlp.js'
+import { privateTempRoot } from '../fixtures/private-temp.js'
 import { fixtureTool } from '../fixtures/tool.js'
 
 it('runs the fresh local-dev demo through registry and provider without credentials, across repeated turns', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'agh-demo-session-'))
+  // Created private, as an admitted home is: the exporter keeps its identity seed under AGH_HOME.
+  const dataDir = privateTempRoot('agh-demo-session-')
   const profile = await resolveProfile(
     { builtin: 'local-dev', user: { name: 'local-dev', provider: demoProvider(), dataDir } },
     {
@@ -90,8 +92,13 @@ it('runs the fresh local-dev demo through registry and provider without credenti
     vi.stubEnv('AGH_HOME', dataDir)
     // Session telemetry leaves only through an owner's live destination scope (metadata only here).
     const owner = ownerOtlpExport({ endpoint: collector.endpoint, privateRoot: `${dataDir}-observer` })
+    // The session works beside the private home, not in it: inside it, every relative text (the
+    // session key included) names a private path and the owner's delivery is refused.
+    const workspace = `${dataDir}-workspace`
+    await mkdir(workspace)
     const { host } = await createTestHost({
       dataDir,
+      workspaceRoot: workspace,
       observer: owner.observer,
       packages: {
         '@agnes/base': {
@@ -119,14 +126,14 @@ it('runs the fresh local-dev demo through registry and provider without credenti
       },
     })
     try {
-      const session = await host.createSession({ key: 'demo-session', cwd: dataDir })
+      const session = await host.createSession({ key: 'demo-session', cwd: workspace })
       session.currentTools().add(
         {
           ...fixtureTool('student_echo'),
           execute: async () => {
             const child = await session.d.children.create({
               parent: session.key,
-              cwd: dataDir,
+              cwd: workspace,
               input: 'synthetic-private-child-body',
               start: false,
             })
@@ -193,6 +200,7 @@ it('runs the fresh local-dev demo through registry and provider without credenti
       expect(spans.find((row) => row.spanId === turn.parentSpanId)?.name).toBe('session')
       expect(collector.requests.some((row) => row.path === '/v1/metrics')).toBe(true)
       await rm(dataDir, { recursive: true, force: true })
+      await rm(workspace, { recursive: true, force: true })
     }
     const aborted = new AbortController()
     aborted.abort()

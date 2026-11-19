@@ -13,9 +13,10 @@ import { observabilityPlugin } from '@agnes/observability'
 import { memoryCollector } from '@agnes/observability/testkit'
 import { normalizePluginExport } from '@agnes/plugin-runtime/host'
 import type { InferenceEvent, JsonValue, RequestBody } from '@agnes/protocol'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { baseSeamFactories, createTestHost } from '../testkit/index.js'
 import { ownerOtlpExport } from './fixtures/owner-otlp.js'
+import { privateTempRoot } from './fixtures/private-temp.js'
 
 const homes: string[] = []
 const memoryIndex = (request: RequestBody | undefined): string =>
@@ -34,6 +35,7 @@ const memoryIndex = (request: RequestBody | undefined): string =>
 // Other platforms retain the simulated L1 fixture; real OS isolation has separate acceptance tests.
 const nativeWindows = process.platform === 'win32'
 afterEach(async () => {
+  vi.unstubAllEnvs()
   await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })))
 })
 const call = (name: string, args: Record<string, JsonValue>): InferenceEvent[] => [
@@ -83,9 +85,14 @@ it.each(
   // This contract runs several real Host turns and flushes the telemetry collector.
   { timeout: 60_000 },
   async ({ initialAnswer, preset }) => {
-    const home = await mkdtemp(join(tmpdir(), 'agh-host-memory-'))
-    homes.push(home)
-    const workspace = join(home, 'workspace')
+    // The exporter keeps its identity seed in AGH_HOME, as a daemon worker's does: a private home
+    // of this test's own, not whatever the machine's ~/.agh holds (a fresh runner has none).
+    const home = privateTempRoot('agh-host-memory-')
+    vi.stubEnv('AGH_HOME', home)
+    // Beside the home, not in it: inside it, every relative text (the session key included) names
+    // a private path and the owner's delivery is refused.
+    const workspace = `${home}-workspace`
+    homes.push(home, workspace)
     const extra = join(home, 'extra')
     await Promise.all([mkdir(workspace), mkdir(extra)])
     const asked: ApprovalRequest[] = []
