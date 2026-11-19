@@ -77,15 +77,15 @@ function rows(seed: number, count: number): IntegrityRow[] {
       }) as unknown as Event,
   )
   const { entries } = prepareIntegrity('k', events, EMPTY)
-  return events.map((event, i) => ({
-    sessionKey: 'k',
-    event: JSON.parse(JSON.stringify(event)) as Event,
-    integrity: {
-      mode: entries[i]!.mode,
-      previousDigest: entries[i]!.previousDigest,
-      digest: entries[i]!.digest,
-    },
-  }))
+  return events.map((event, i) => {
+    const entry = entries[i]
+    if (!entry) throw new Error('expected an integrity entry')
+    return {
+      sessionKey: 'k',
+      event: JSON.parse(JSON.stringify(event)) as Event,
+      integrity: { mode: entry.mode, previousDigest: entry.previousDigest, digest: entry.digest },
+    }
+  })
 }
 
 describe('parsed-row ledger verification', () => {
