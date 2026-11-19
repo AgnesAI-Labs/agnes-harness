@@ -158,23 +158,50 @@ async function truncateTail(path: string, bytes: Buffer): Promise<void> {
 export function usageByteView(bytes: Uint8Array): Buffer {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 }
-/** `writing` runs once the bytes may start reaching the file, after open/admission succeeded. */
+/**
+ * `writing` runs once any of the bytes may have reached the file: after a successful append, or
+ * when a failed append left the file length changed. An append refused before it wrote leaves
+ * the length unchanged and does not run it.
+ */
 export async function appendUsageFile(path: string, bytes: Uint8Array, writing?: () => void): Promise<void> {
   if (windows) {
+    const before = writing ? lstatSync(path).size : 0
+    try {
+      windowsAppendPrivateFileSync(path, usageByteView(bytes), true)
+    } catch (error) {
+      let after = -1
+      try {
+        after = lstatSync(path).size
+      } catch {
+        // An unknown length may already hold the bytes.
+      }
+      if (after !== before) writing?.()
+      throw error
+    }
     writing?.()
-    windowsAppendPrivateFileSync(path, usageByteView(bytes), true)
-  } else {
-    const fd = privateDescriptor(path, true)
+    return
+  }
+  const fd = privateDescriptor(path, true)
+  try {
+    const start = fstatSync(fd).size
     try {
       let offset = 0
-      const start = fstatSync(fd).size
-      writing?.()
       while (offset < bytes.length)
         offset += writeSync(fd, bytes, offset, bytes.length - offset, start + offset)
       fsyncSync(fd)
-    } finally {
-      closeSync(fd)
+    } catch (error) {
+      let after = -1
+      try {
+        after = fstatSync(fd).size
+      } catch {
+        // An unknown length may already hold the bytes.
+      }
+      if (after !== start) writing?.()
+      throw error
     }
+    writing?.()
+  } finally {
+    closeSync(fd)
   }
 }
 
