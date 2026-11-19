@@ -100,9 +100,9 @@ export function openObserverSessionProjection(
       startedAt: link.startedAt,
       endedAt: link.endedAt,
     }
-    // The last emitted view is its own immutable changed row, so the pointer names that row instead
-    // of keeping a second serialized copy. A view jcs() accepts is plain JSON and survives the
-    // index's JSON round trip, so comparing it with the stored row compares the canonical forms.
+    // Every view is still checked by jcs(). The last emitted view is its own immutable changed row,
+    // so last-view names that row instead of keeping a second serialized copy; a view jcs() accepts
+    // survives the index's JSON round trip, so comparing it with that row compares canonical forms.
     jcs(view)
     const lastKey = `last-view/${number(start)}/${number(callSeq)}`,
       last = await get<number>(lastKey)
