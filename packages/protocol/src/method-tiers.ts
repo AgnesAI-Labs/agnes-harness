@@ -48,7 +48,7 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/admin.observer.status': 'admin',
   '_agnes/v1/admin.observer.rebuild': 'admin',
   '_agnes/v1/admin.observer.discard': 'admin',
-
+  '_agnes/v1/admin.telemetry': 'admin',
   '_agnes/v1/admin.triggers': 'admin',
   '_agnes/v1/admin.managedWorkspaces.list': 'admin',
   '_agnes/v1/admin.managedWorkspaces.grant': 'admin',

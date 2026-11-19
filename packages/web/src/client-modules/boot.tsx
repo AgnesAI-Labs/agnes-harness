@@ -5,8 +5,6 @@
  * Without a real roster source, the reconciler stays idle and loads no modules (fail-closed).
  */
 import { Context } from '@agnes/cordis'
-import { CredentialsApi } from '@agnes/resource-control-web/credentials-api'
-import { registerRefinementSettingsSection } from '@agnes/web-admin/settings/refinement'
 import {
   type AgnesClient,
   AgnesClientService,
@@ -58,6 +56,7 @@ import { diagnosticsCatalog } from '@agnes/web-units/diagnostics-locale'
 import {
   BuiltinWebUnitRegistry,
   type SessionListMark,
+  type TranscriptRefinementActions,
   WEB_UNITS_LOCALE_NAMESPACE,
   webUnitsLocaleCatalog,
 } from '@agnes/web-units/shell'
@@ -211,21 +210,6 @@ export async function startClientModules(options: {
     ctx.effect(() => voice.bindSession(session))
     ctx.effect(() => () => voice.dispose())
   }
-  // Credential writes use the Web admin endpoint; the browser SDK blocks this control plane.
-  const credentialStore = new CredentialsApi()
-  // The experience-refinement section reads and saves the daemon's switch over this connection.
-  ctx.effect(() =>
-    registerRefinementSettingsSection({
-      read: () => options.agnes.refinement.get(),
-      models: () => options.agnes.refinement.models(),
-      createKey: async (label, value) => (await credentialStore.create(label, value)).id,
-      save: (settings, expectedRevision) => options.agnes.refinement.save({ settings, expectedRevision }),
-      savedSkills: {
-        workspaces: async () => (await options.agnes.workspace.list()).items,
-        skills: (input) => options.agnes.refinement.skills(input),
-      },
-    }),
-  )
   const storedLocale = readLocalePreference(safeThemeStorage())
   applyDocumentLocale(document.documentElement, storedLocale)
   const locale = new LocaleService(ctx, storedLocale)
@@ -354,6 +338,11 @@ export async function startClientModules(options: {
   }
   let conversationView: ConversationRegionMount | undefined
   let emptyVisible = true
+  const refinementActions: TranscriptRefinementActions = {
+    onWithdrawRefinement: (sessionId, appliedSeq) => withdrawRefinement(options.agnes, sessionId, appliedSeq),
+    onSaveRefinementEntry: (sessionId, kind, id, target) =>
+      saveRefinementEntry(options.agnes, sessionId, kind, id, target),
+  }
   if (options.conversationContainer)
     presentation.conversation = {
       container: options.conversationContainer,
@@ -369,6 +358,7 @@ export async function startClientModules(options: {
       },
       transcript: {
         ...options.transcript,
+        ...refinementActions,
         ...(options.claim ? { claim: options.claim } : {}),
         ...(voice ? { voice } : {}),
         attach(handle) {
@@ -562,10 +552,7 @@ export async function startClientModules(options: {
       ? mountTranscriptRegion(registry, options.transcriptContainer, {
           ...options.transcript,
           ...(options.claim ? { claim: options.claim } : {}),
-          onWithdrawRefinement: (sessionId, appliedSeq) =>
-            withdrawRefinement(options.agnes, sessionId, appliedSeq),
-          onSaveRefinementEntry: (sessionId, kind, id, target) =>
-            saveRefinementEntry(options.agnes, sessionId, kind, id, target),
+          ...refinementActions,
           session,
           locale,
           resources,

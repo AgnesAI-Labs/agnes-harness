@@ -50,6 +50,11 @@ function managedCommandRules(
   return (key: string) => managedLineage(ports, records.opening, key)
 }
 
+function traceWorkspace({ workspaces, workspaceCatalog }: StoresState, key: string) {
+  const cwd = workspaces.get(key)
+  return { ...(cwd ? { cwd } : {}), extraRoots: workspaceCatalog.extraRoots(key) }
+}
+
 export async function openWorkers(state: AssemblyBase & StoresState, lifetime: AssemblyLifetime) {
   const {
     o,
@@ -133,6 +138,7 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
         automationEvents.observe(sessionKey, e)
         sessionActivity.observe(sessionKey, e)
         observeSessionRequests(pool, sessionKey, e)
+        o.telemetry?.observe(sessionKey, e, () => traceWorkspace(state, sessionKey))
       }),
     onPreview: (sessionKey, p) => registry.deliverPreview(sessionKey, p),
     onDecisionsChanged: (detail) => {
@@ -232,15 +238,7 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
   const supervisorRegistry = new SupervisorRegistry(registry, workspaces)
   const observer = openSupervisorObserver(state, pool, registry, supervisorRegistry, lifetime)
   const preferences = new SessionPreferencesStore(jobTables?.table('session_preferences'))
-  const sessionFactRead = o.sessionFactRead
-  const sidebarSessions = jobTables
-    ? new SidebarSessions(
-        jobTables.table('session_workspaces'),
-        workspaces,
-        sessionFactRead ? (key, query) => sessionFactRead(key)(query) : undefined,
-      )
-    : new MemorySidebarSessions(workspaces, sessionOwnership, preferences, () => workspaceCatalog.list())
-  lifetime.own({ dispose: () => sidebarSessions.close() })
+  const sidebarSessions = openSidebarSessions(state, preferences, lifetime)
   const rawLister = o.ports?.lister ?? supervisorLister(supervisorRegistry, workspaces)
 
   const lister = withSessionPreferences(rawLister, preferences)
@@ -271,6 +269,23 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
 }
 
 export type WorkersState = Awaited<ReturnType<typeof openWorkers>>
+
+function openSidebarSessions(
+  { o, jobTables, workspaces, sessionOwnership, workspaceCatalog }: AssemblyBase & StoresState,
+  preferences: SessionPreferencesStore,
+  lifetime: AssemblyLifetime,
+) {
+  const sessionFactRead = o.sessionFactRead
+  const sidebarSessions = jobTables
+    ? new SidebarSessions(
+        jobTables.table('session_workspaces'),
+        workspaces,
+        sessionFactRead ? (key, query) => sessionFactRead(key)(query) : undefined,
+      )
+    : new MemorySidebarSessions(workspaces, sessionOwnership, preferences, () => workspaceCatalog.list())
+  lifetime.own({ dispose: () => sidebarSessions.close() })
+  return sidebarSessions
+}
 
 function createWorkerHistory({
   pool,

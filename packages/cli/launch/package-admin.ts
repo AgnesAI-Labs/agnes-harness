@@ -445,6 +445,7 @@ export function localPackageAdmin(
     (input) => client.request('_agnes/v1/admin.memory', input),
     (input) => client.request('_agnes/v1/admin.observability', input),
     (input) => client.request('_agnes/v1/admin.feedback', input),
+    (input) => client.request('_agnes/v1/admin.telemetry', input),
     async (operation, params) => {
       await initialize()
       switch (operation) {

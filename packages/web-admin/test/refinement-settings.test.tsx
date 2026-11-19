@@ -1,7 +1,6 @@
 /** @vitest-environment happy-dom */
 import { DEFAULT_REFINEMENT_SETTINGS, type RefinementSettings } from '@agnes/protocol'
 import { CREDENTIALS_CHANGED } from '@agnes/resource-control-web/credentials-api'
-import { settingsSections } from '@agnes/web-client'
 import {
   createDocumentLocaleSource,
   installFeedbackSink,
@@ -11,11 +10,7 @@ import {
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import {
-  type RefinementSettingsApi,
-  RefinementSettingsPanel,
-  registerRefinementSettingsSection,
-} from '../src/settings/refinement.js'
+import { type RefinementSettingsApi, RefinementSettingsPanel } from '../src/settings/refinement.js'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const roots: Root[] = []
@@ -121,6 +116,17 @@ it('the settings panel saves with revision and shows the permission text', async
   expect(permissions).toContain('Let the model save skills in the workspace')
   expect(permissions).toContain('Let the model save memory in the workspace')
   expect(permissions).not.toMatch(/later release/)
+  for (const name of [
+    'allows-install',
+    'allows-skill',
+    'allows-memory',
+    'allows-user',
+    'allows-undo',
+    'approvals',
+    'cost',
+  ]) {
+    expect(field(host, `refinement-${name}`).matches('p.agnes-settings-note')).toBe(true)
+  }
   expect(field(host, 'refinement-allows-undo').textContent).toContain('Nothing is brought back')
   // When it takes effect, said plainly in the help beside the switch, which keyboard users reach too.
   const help = switchHelp(host)
@@ -128,7 +134,7 @@ it('the settings panel saves with revision and shows the permission text', async
     'Applies to sessions opened after you turn it on; sessions already open are not affected. Turning it off applies to all sessions at once. To keep lessons for later sessions, also turn workspace memory on (Settings → General → Personalization → Memory: "Ask me first" or "Automatic"); while it is off, lessons last only for the session they were learned in.',
   )
   expect(help?.getAttribute('tabindex')).toBe('0')
-  expect(field(host, 'refinement-approvals').textContent).toContain('more commands')
+  expect(field(host, 'refinement-approvals').textContent).toMatch(/^More command approvals: .*more commands/)
 
   await toggle(host, 'refinement-enabled')
   expect(api.save).toHaveBeenLastCalledWith({ credentialRef, model, enabled: true, mode: 'manual' }, REV0)
@@ -159,6 +165,10 @@ it.each([true, false])('switches service addresses with the saved key (keeps mod
   const enable = field(host, 'refinement-enabled') as HTMLButtonElement
   expect(Array.from(endpointSelect.options, ({ value }) => value)).toEqual([baseUrl, alternateUrl])
   expect(endpointSelect.value).toBe(baseUrl)
+  expect(
+    endpointSelect.closest('.agnes-settings-item')?.querySelector('.agnes-settings-item-description')
+      ?.textContent,
+  ).toBe('Switching pauses learning and reloads its models.')
 
   await choose(host, 'refinement-endpoint', alternateUrl)
   const paused = { ...initial, enabled: false, baseUrl: alternateUrl }
@@ -378,13 +388,20 @@ it('tells a failed save and a failed read apart from a conflict', async () => {
 
 it('shows the section in Chinese', async () => {
   document.documentElement.lang = 'zh-CN'
-  const host = await mount(fakeApi())
+  const api = fakeApi()
+  api.read.mockResolvedValue({ revision: REV0, settings: OFF, endpoints: [baseUrl] })
+  const host = await mount(api)
+  expect(
+    field(host, 'refinement-endpoint')
+      .closest('.agnes-settings-item')
+      ?.querySelector('.agnes-settings-item-description')?.textContent,
+  ).toBe('切换后会暂停学习并重新读取该节点的模型。')
   const text = host.textContent ?? ''
   expect(switchHelp(host)?.getAttribute('aria-label')).toBe(
     '打开后，之后新开的会话生效；已经打开的会话不受影响。关闭立即对所有会话生效。要把经验留给之后的会话，还需打开工作区记忆（设置 → 通用 → 个性化 → 记忆：「先问我」或「自动」）；记忆为「关闭」时，经验只在学到它的会话里有效。',
   )
   expect(text).not.toContain('重启')
-  expect(text).toContain('可能出现更多命令审批')
+  expect(field(host, 'refinement-approvals').textContent).toContain('可能出现更多命令审批：')
   expect(field(host, 'refinement-permissions').textContent).not.toContain('后续版本')
   expect(field(host, 'refinement-allows-install').textContent).toContain('纯指令')
 })
@@ -473,17 +490,6 @@ it('shows the notice in Chinese', async () => {
   const host = await mount(fakeApi({ credentialRef, model, enabled: true, mode: 'auto' }))
   expect(field(host, 'refinement-workspace-notice').textContent).toContain('工作区记忆')
   expect(field(host, 'refinement-workspace-notice').textContent).toContain('自动写入用户记忆')
-})
-
-it('registers the section under General', () => {
-  const dispose = registerRefinementSettingsSection(fakeApi())
-  expect(settingsSections.get('refinement')).toMatchObject({
-    group: 'general',
-    titleKey: 'settings-shell.refinement',
-    runtimeCatalog: false,
-  })
-  dispose()
-  expect(settingsSections.get('refinement')).toBeUndefined()
 })
 
 it('shows the saved skills of the workspace when the connection reaches them', async () => {

@@ -5,8 +5,7 @@ export const REFINEMENT_SETTINGS_NAMESPACE = '@agnes/web-admin/refinement'
 export const refinementSettingsCatalog: LocaleCatalog = {
   en: {
     'refinement.endpoint': 'Service address',
-    'refinement.endpoint.hint':
-      'Choose the company review gateway. Switching pauses learning and reloads its models.',
+    'refinement.endpoint.hint': 'Switching pauses learning and reloads its models.',
     'refinement.key': 'Service key',
     'refinement.key.label': 'Task experience service key',
     'refinement.key.hint': 'Save your company service key to load the review models.',
@@ -36,6 +35,7 @@ export const refinementSettingsCatalog: LocaleCatalog = {
       'On demand: use /refine, or let the model request a review for this session. With automatic triggers: the system also considers reviews after a successful summary compaction or repeated tool failures, subject to budget, cooldown and frequency limits. The model needs automatic triggers enabled to save lessons beyond this session; memory settings still apply.',
     'refinement.mode.manual': 'On demand',
     'refinement.mode.auto': 'On demand + automatic triggers',
+    'refinement.note.separator': ': ',
     'refinement.group.allows': 'What turning it on allows',
     'refinement.allows.install': 'Install proven skills in the workspace',
     'refinement.allows.install.hint':
@@ -67,7 +67,7 @@ export const refinementSettingsCatalog: LocaleCatalog = {
   },
   'zh-CN': {
     'refinement.endpoint': '服务地址',
-    'refinement.endpoint.hint': '选择公司的复盘节点。切换后会暂停学习并重新读取该节点的模型。',
+    'refinement.endpoint.hint': '切换后会暂停学习并重新读取该节点的模型。',
     'refinement.key': '服务密钥',
     'refinement.key.label': '任务经验服务密钥',
     'refinement.key.hint': '保存公司服务密钥后即可读取复盘模型。',
@@ -97,6 +97,7 @@ export const refinementSettingsCatalog: LocaleCatalog = {
       '按需：你用 /refine，或由模型主动发起当前会话的复盘。开启自动触发后：系统还会在摘要压缩成功、同类工具错误重复出现时尝试复盘，受预算、冷却时间和次数限制。模型主动把经验保存到工作区或用户记忆，需要开启自动触发；记忆设置仍然有效。',
     'refinement.mode.manual': '按需复盘',
     'refinement.mode.auto': '按需＋自动触发',
+    'refinement.note.separator': '：',
     'refinement.group.allows': '开启即表示允许',
     'refinement.allows.install': '把已证实的技能安装到工作区',
     'refinement.allows.install.hint':
