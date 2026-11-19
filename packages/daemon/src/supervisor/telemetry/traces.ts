@@ -3,7 +3,7 @@ import { gzip } from 'node:zlib'
 import type { TableHandle } from '@agnes/daemon-foundation/storage/table'
 import { memoryPrivateEvent } from '@agnes/extension-api'
 import type { ScanRead } from '@agnes/host'
-import type { ConfigAccount, EventEnvelope } from '@agnes/protocol'
+import { type ConfigAccount, type EventEnvelope, isObserverControlEvent } from '@agnes/protocol'
 import { traceRedaction } from './redaction.js'
 import { postTelemetry, record, type Surface, telemetryId, type telemetryRuntime } from './wire.js'
 
@@ -67,6 +67,12 @@ export type TraceInput = {
 
 type CleanEvent = ReturnType<ReturnType<typeof traceRedaction>['event']>
 
+/** Observer control facts are private on every exporter surface, including imported unmapped copies. */
+function observerControl(event: EventEnvelope): boolean {
+  const type = event.type === 'x/agnes/import/unmapped' ? record(event.data).originalType : event.type
+  return typeof type === 'string' && isObserverControlEvent(type)
+}
+
 function privateProjection(event: EventEnvelope): EventEnvelope {
   if (event.type === 'turn/start' || event.type === 'session/start') return event
   if (event.type === FEEDBACK) {
@@ -107,7 +113,7 @@ async function readBatch(
     for (const event of page) {
       if (event.seq !== cursor || event.seq > to) return { events, bounds }
       cursor++
-      if (event.type === GROWTH) continue
+      if (event.type === GROWTH || observerControl(event)) continue
       const lane = event.lane ?? 'main'
       if (event.type === 'turn/start') open.add(lane)
       if (event.type === 'turn/end') {

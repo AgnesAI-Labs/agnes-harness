@@ -306,6 +306,12 @@ it('uploads complete gzip ranges, scrubs the trace copy, and hot-disables trace 
   })
 
   row('x/feedback/growth', { draft: 'should never enter the upload' })
+  // Observer control facts never leave the machine, whether written directly or imported unmapped.
+  row('x/observer/local-admission', { marker: 'synthetic-observer-control' })
+  row('x/agnes/import/unmapped', {
+    originalType: 'x/observer/grant',
+    data: { marker: 'synthetic-observer-control' },
+  })
   const feedback = row('x/feedback/item', {
     sessionId: KEY,
     target: { turn: 2, messageSeq: second - 1 },
@@ -316,6 +322,7 @@ it('uploads complete gzip ranges, scrubs the trace copy, and hot-disables trace 
   const trace3 = traceAt(server.traces, 2)
   expect(trace3.watermark).toEqual({ from_seq: second + 1, to_seq: feedback, session_head_seq: feedback })
   expect(trace3.events.map((event) => event.type)).toEqual(['x/feedback/item'])
+  expect(JSON.stringify(trace3)).not.toContain('synthetic-observer-control')
   expect(trace3.events[0]?.data).toMatchObject({ sessionId: trace1.session.session_id, rating: 'down' })
   expect(JSON.stringify(trace3)).not.toContain(CREDENTIAL)
 
