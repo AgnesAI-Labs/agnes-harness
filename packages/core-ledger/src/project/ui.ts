@@ -127,12 +127,12 @@ const text = (blocks: ReadonlyArray<{ type: string; text?: string }>, kind = 'te
     .map((block) => block.text ?? '')
     .join('')
 
-type JournalEntry = {
-  seq: Seq
-  changes: UIProjectionNodeChange[]
-  turnChanges: UIProjectionTurnChange[]
-  bytes: number
-}
+/**
+ * One recorded change as the JSON of `{ seq, changes, turnChanges }`. Keeping the text the byte
+ * bound already measures, not a cloned object graph, keeps the journal's heap close to that bound;
+ * every patch parses fresh objects from it.
+ */
+type JournalEntry = { seq: Seq; text: string; bytes: number }
 const DEFAULT_JOURNAL_EVENTS = 2048
 const DEFAULT_JOURNAL_BYTES = 4 * 1024 * 1024
 const encoder = new TextEncoder()
@@ -494,12 +494,15 @@ export class UIProjectionCell {
     }
     const latest = new Map<string, UIProjectionNodeChange>()
     const latestTurns = new Map<string, UIProjectionTurnChange>()
-    for (const entry of entries)
-      for (const change of entry.changes)
-        latest.set(change.op === 'remove' ? change.id : change.node.id, structuredClone(change))
-    for (const entry of entries)
-      for (const change of entry.turnChanges)
-        latestTurns.set(change.op === 'remove' ? change.id : change.turn.id, structuredClone(change))
+    for (const entry of entries) {
+      const { changes, turnChanges } = JSON.parse(entry.text) as {
+        changes: UIProjectionNodeChange[]
+        turnChanges: UIProjectionTurnChange[]
+      }
+      for (const change of changes) latest.set(change.op === 'remove' ? change.id : change.node.id, change)
+      for (const change of turnChanges)
+        latestTurns.set(change.op === 'remove' ? change.id : change.turn.id, change)
+    }
     const removals = [...latest.values()].filter(
       (change): change is Extract<UIProjectionNodeChange, { op: 'remove' }> => change.op === 'remove',
     )
@@ -984,18 +987,20 @@ export class UIProjectionCell {
     for (const id of ids) {
       const index = this.nodeIndexes.get(id)
       const node = index === undefined ? undefined : this.nodes[index]
-      if (index !== undefined && node) changes.push({ op: 'upsert', index, node: structuredClone(node) })
+      // Serialized below before anything can change it, so no copy is taken.
+      if (index !== undefined && node) changes.push({ op: 'upsert', index, node })
     }
     changes.sort((a, b) => (a.op === 'upsert' ? a.index : 0) - (b.op === 'upsert' ? b.index : 0))
     const turnChanges: UIProjectionTurnChange[] = []
     for (const id of turnIds) {
       const index = this.turnsProjection.turns.findIndex((turn) => turn.id === id)
       const turn = index < 0 ? undefined : this.turnsProjection.turns[index]
-      if (turn) turnChanges.push({ op: 'upsert', index, turn: structuredClone(turn) })
+      if (turn) turnChanges.push({ op: 'upsert', index, turn })
     }
     turnChanges.sort((a, b) => (a.op === 'upsert' ? a.index : 0) - (b.op === 'upsert' ? b.index : 0))
-    const bytes = encoder.encode(JSON.stringify({ seq, changes, turnChanges })).byteLength
-    this.journal.push({ seq, changes, turnChanges, bytes })
+    const text = JSON.stringify({ seq, changes, turnChanges })
+    const bytes = encoder.encode(text).byteLength
+    this.journal.push({ seq, text, bytes })
     this.journalBytes += bytes
     while (
       this.journal.length > this.maxJournalEvents ||
