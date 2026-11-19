@@ -42,7 +42,7 @@ export function observerRead(
     let original: Awaited<ReturnType<typeof openObserverSnapshot>>
     try {
       original = await openObserverSnapshot(
-        file,
+        admission,
         lifetime,
         key,
         cut,
@@ -97,6 +97,11 @@ export function observerRead(
     async drain() {
       const results = await Promise.allSettled([strict.close(), ...[...leases].map((lease) => lease.close())])
       while (pending.size) await Promise.allSettled([...pending])
+      try {
+        admission.close()
+      } catch (error) {
+        results.push({ status: 'rejected', reason: error })
+      }
       const errors = results.filter((r) => r.status === 'rejected').map((r) => r.reason)
       const uncertain = admission.uncertainty()
       if (uncertain) errors.push(uncertain.failure ?? Error('Observer source original drain unavailable'))

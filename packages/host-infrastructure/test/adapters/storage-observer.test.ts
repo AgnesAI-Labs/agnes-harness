@@ -116,17 +116,23 @@ describe('SQLite Observer source', () => {
       await range.close()
     }
   })
-  it('holds no strict source connection between calls and shares admission with snapshots', async () => {
+  it('holds no strict source transaction between calls and shares admission with snapshots', async () => {
     await append('one', [ev('x/test', {})])
     expect(storage.observer.openVerifiedWalk).toBeTypeOf('function')
-    const opened = new Set<DatabaseSync>()
+    // `opened` holds connections inside a read transaction; `connections` every one not yet closed.
+    const opened = new Set<DatabaseSync>(),
+      connections = new Set<DatabaseSync>()
     const execute = DatabaseSync.prototype.exec
     const close = DatabaseSync.prototype.close
     const beginSpy = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (
       this: DatabaseSync,
       sql,
     ) {
-      if (sql === 'BEGIN') opened.add(this)
+      if (sql === 'BEGIN') {
+        opened.add(this)
+        connections.add(this)
+      }
+      if (sql === 'ROLLBACK') opened.delete(this)
       return execute.call(this, sql)
     })
     const closeSpy = vi.spyOn(DatabaseSync.prototype, 'close').mockImplementation(function (
@@ -134,6 +140,7 @@ describe('SQLite Observer source', () => {
     ) {
       close.call(this)
       opened.delete(this)
+      connections.delete(this)
     })
     try {
       const walk = await storage.observer.openVerifiedWalk!('one', 1, signal)
@@ -151,6 +158,10 @@ describe('SQLite Observer source', () => {
       expect((await replacement.next(signal)).state).toBe('verifiedEnd')
       expect(opened.size).toBe(0)
       await replacement.close()
+      // Between reads the admission keeps at most one connection, outside any transaction, and
+      // closes it once reads stop.
+      expect(connections.size).toBeLessThanOrEqual(1)
+      await vi.waitFor(() => expect(connections.size).toBe(0), { timeout: 3000 })
     } finally {
       beginSpy.mockRestore()
       closeSpy.mockRestore()
@@ -420,10 +431,14 @@ describe('SQLite Observer source', () => {
     )
     expect((await range.next(signal)).state).toBe('unverifiedPage')
     const caller = new AbortController(),
-      original = DatabaseSync.prototype.close
-    const spy = vi.spyOn(DatabaseSync.prototype, 'close').mockImplementation(function (this: DatabaseSync) {
-      caller.abort(Error('lost endpoint reply'))
-      return original.call(this)
+      original = DatabaseSync.prototype.exec
+    // Cleanup starts by ending the read transaction; the connection may then stay open idle.
+    const spy = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (
+      this: DatabaseSync,
+      sql,
+    ) {
+      if (sql === 'ROLLBACK') caller.abort(Error('lost endpoint reply'))
+      return original.call(this, sql)
     })
     try {
       await expect(range.next(caller.signal)).rejects.toThrow()
