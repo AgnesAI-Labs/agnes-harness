@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import type { EventEnvelope, ObserverCallView } from '@agnes/protocol'
 import { deploymentFetch } from '@agnes/system-node/deployment-network'
 import { expect, it, vi } from 'vitest'
@@ -1381,8 +1382,15 @@ it.each(['parent', 'child', 'reject', 'throw'] as const)(
       enter = resolve
     })
     const signals: AbortSignal[] = []
+    let cancelled: Promise<void> | undefined
     for (const [index, owner] of scopes.entries())
       owner.scope.authorizeSend = (signal) => {
+        if (!cancelled)
+          cancelled = signal.aborted
+            ? Promise.resolve()
+            : new Promise<void>((resolve) =>
+                signal.addEventListener('abort', () => resolve(), { once: true }),
+              )
         signals.push(signal)
         if (index === heldIndex) {
           enter()
@@ -1398,7 +1406,11 @@ it.each(['parent', 'child', 'reject', 'throw'] as const)(
     let flushing: Promise<void> | undefined
     try {
       transport.addPairedTrace({ name: 'held authorization' }, {}, parent.scope, child.scope)
+      let flushed = false
       flushing = transport.flush()
+      void flushing.then(() => {
+        flushed = true
+      })
       await entered
       const done = [false, false]
       const drains = scopes.map((owner, index) =>
@@ -1408,8 +1420,10 @@ it.each(['parent', 'child', 'reject', 'throw'] as const)(
       )
       if (mode === 'parent') parent.controller.abort()
       if (mode === 'child') child.controller.abort()
-      await Promise.resolve()
-      await Promise.resolve()
+      if (!cancelled) throw Error('missing original authorization cancellation')
+      await cancelled
+      await setImmediate()
+      expect(flushed).toBe(false)
       expect(signals).toHaveLength(2)
       expect(signals[0]).toBe(signals[1])
       expect(signals[0]?.aborted).toBe(true)
@@ -1462,16 +1476,39 @@ it.each(['parent', 'child'] as const)(
       enter = resolve
     })
     let requestSignal: AbortSignal | undefined
+    let bodyEOF!: () => void
+    const bodyEnded = new Promise<void>((resolve) => {
+      bodyEOF = resolve
+    })
     const execution = vi.spyOn(deploymentFetch, 'execute').mockImplementation((_input, init) => {
       requestSignal = init?.signal ?? undefined
       enter()
-      return { result: Promise.resolve(Response.json({})), drained: original }
+      let sent = false
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (!sent) {
+              sent = true
+              controller.enqueue(new TextEncoder().encode('{}'))
+            } else {
+              controller.close()
+              bodyEOF()
+            }
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      return { result: Promise.resolve(new Response(body)), drained: original }
     })
     let flushing: Promise<void> | undefined
     try {
       const value = { name: 'one physical metadata record', marker: 'x'.repeat(600000) }
       transport.addPairedTrace(value, {}, parent.scope, child.scope)
+      let flushed = false
       flushing = transport.flush()
+      void flushing.then(() => {
+        flushed = true
+      })
       await entered
       const done = [false, false]
       const drains = [parent.scope, child.scope].map((scope, index) =>
@@ -1479,13 +1516,18 @@ it.each(['parent', 'child'] as const)(
           done[index] = true
         }),
       )
+      await bodyEnded
+      await setImmediate()
+      expect(flushed).toBe(false)
+      expect(done).toEqual([false, false])
       ;(revoked === 'parent' ? parent : child).controller.abort()
+      await setImmediate()
+      expect(flushed).toBe(false)
       expect(requestSignal?.aborted).toBe(true)
       transport.addPairedTrace(value, {}, nextParent.scope, nextChild.scope) // Retired original still owns its bytes.
       transport.addPairedTrace({ name: 'one free row' }, {}, nextParent.scope, nextChild.scope)
       transport.addPairedTrace({ name: 'no free row' }, {}, nextParent.scope, nextChild.scope)
       expect(transport.health()).toMatchObject({ queued: 1, dropped: 3 })
-      await Promise.resolve()
       expect(done).toEqual([false, false])
       expect(execution).toHaveBeenCalledTimes(1)
       release()
@@ -1650,3 +1692,39 @@ it('refuses invalid or sealed paired trace dependencies without consuming a row'
     execution.mockRestore()
   }
 })
+
+it.each(['disable', 'destination'] as const)(
+  'settles sealed paired trace drains after configuration discards unsent rows (%s)',
+  async (mode) => {
+    const config = { enabled: true, endpoint: 'http://pair.invalid' }
+    const transport = new OtlpTransport(config, { requireAuthorization: true })
+    const parent = exportScope(config),
+      child = exportScope(config)
+    const execution = vi.spyOn(deploymentFetch, 'execute').mockImplementation(() => {
+      throw Error('unsent row must not dispatch')
+    })
+    transport.addPairedTrace({ name: 'sealed before configuration clears' }, {}, parent.scope, child.scope)
+    const done = [false, false]
+    const drains = [parent.scope, child.scope].map((scope, index) =>
+      transport.drainScope(scope).then(() => {
+        done[index] = true
+      }),
+    )
+    try {
+      transport.configure(
+        mode === 'disable' ? { ...config, enabled: false } : { ...config, endpoint: 'http://next.invalid' },
+      )
+      await setImmediate()
+      expect(transport.health()).toMatchObject({ queued: 0, dropped: 1 })
+      expect(done).toEqual([true, true])
+      await Promise.all(drains)
+      expect(execution).not.toHaveBeenCalled()
+    } finally {
+      parent.controller.abort()
+      child.controller.abort()
+      await transport.dispose()
+      await Promise.all(drains)
+      execution.mockRestore()
+    }
+  },
+)

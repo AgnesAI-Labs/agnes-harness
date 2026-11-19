@@ -120,6 +120,7 @@ export class OtlpTransport {
       this.retryAt = 0
       this.attempts = 0
       this.lastStatus = 'idle'
+      this.completedScopes()
     }
     this.config = next
     this.schedule()
