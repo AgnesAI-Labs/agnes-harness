@@ -1080,6 +1080,22 @@ describe('SQLite Observer source', () => {
     // The failure dropped every resume point.
     await expect(storage.observer.integrityAt('one', 3, signal)).rejects.toThrow(/digest mismatch/)
   })
+  it('keeps an older resume point behind a long walk for a lease that replays from it', async () => {
+    const rows = (count: number) => Array.from({ length: count }, (_, n) => ev('x/test', { n }))
+    const first = await append('one', rows(70))
+    expect(await storage.observer.integrityAt('one', 70, signal)).toBe(first.state.headDigest)
+    const second = await append('one', rows(1100), first.state)
+    expect(await storage.observer.integrityAt('one', 1170, signal)).toBe(second.state.headDigest)
+    tamper('UPDATE events SET data = \'{"changed":true}\' WHERE seq = 1')
+    const lease = await storage.observer.snapshot!('one', 1170, signal)
+    try {
+      expect(await lease.integrityAt(1170, signal)).toBe(second.state.headDigest)
+      const page = await lease.scan({ ...query, fromSeq: 71 }, signal)
+      expect(page.rows.map((row) => row.seq)).toEqual(Array.from({ length: 64 }, (_, n) => 71 + n))
+    } finally {
+      await lease.close()
+    }
+  })
   it.each(['restart', 'replacement', 'head'])('verifies from seq 1 again after a %s', async (kind) => {
     const first = await append('one', [ev('x/test', { n: 1 }), ev('x/test', { n: 2 })])
     expect(await storage.observer.integrityAt('one', 2, signal)).toBe(first.state.headDigest)

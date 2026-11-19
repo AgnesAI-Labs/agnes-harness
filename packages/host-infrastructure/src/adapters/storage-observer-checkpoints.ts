@@ -22,12 +22,34 @@ export type ObserverCheckpointScope = {
 }
 
 const KEYS = 256
-const POINTS = 8
+const POINTS = 16
 const EMPTY: IntegrityState = { lastSeq: 0, legacyThroughSeq: 0, headDigest: null }
 const binding = (sources: readonly SourceRange[], seq: number) =>
   JSON.stringify(
     sources.filter((s) => s.fromSeq <= seq).map((s) => [s.key, s.fromSeq, Math.min(s.throughSeq, seq)]),
   )
+/**
+ * Keeps the highest and the newest point (the next read of a sequential walk resumes there) and
+ * otherwise drops the one whose removal leaves the smallest gap, so older resume points thin out
+ * instead of disappearing behind a long walk.
+ */
+function thin(points: Point[], newest: number): Point[] {
+  while (points.length > POINTS) {
+    let drop = 0
+    let gap = Number.POSITIVE_INFINITY
+    for (let i = 0; i < points.length - 1; i++) {
+      const at = points[i]?.state.lastSeq
+      if (at === newest) continue
+      const span = (points[i + 1]?.state.lastSeq ?? 0) - (points[i - 1]?.state.lastSeq ?? 0)
+      if (span < gap) {
+        gap = span
+        drop = i
+      }
+    }
+    points.splice(drop, 1)
+  }
+  return points
+}
 const integrityError = (error: unknown): boolean =>
   (error instanceof CoreError && error.code === 'E_LEDGER_INTEGRITY') ||
   (error instanceof AggregateError && error.errors.some(integrityError))
@@ -89,7 +111,7 @@ export function observerCheckpoints(generation: () => string | undefined) {
             entry?.generation === trusted ? entry.points.filter((p) => p.state.lastSeq !== seq) : []
           points.push({ state: { ...chain.state }, head: chain.head, binding: binding(sources, seq) })
           points.sort((a, b) => a.state.lastSeq - b.state.lastSeq)
-          keys.set(key, { generation: trusted, points: points.slice(-POINTS) })
+          keys.set(key, { generation: trusted, points: thin(points, seq) })
           if (keys.size > KEYS) keys.delete(keys.keys().next().value as string)
         },
       }
