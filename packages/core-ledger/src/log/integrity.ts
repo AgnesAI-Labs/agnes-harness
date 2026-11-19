@@ -329,3 +329,97 @@ export async function verifyIntegrityRowCooperatively(
   if (!sameDigest(row.integrity.digest, hash.digestHex())) fail('ledger digest mismatch', row.event.seq)
   return next
 }
+
+/** No lone surrogate, as jcsWrite requires; its fallback loop for runtimes without isWellFormed. */
+function wellFormed(text: string): boolean {
+  const native = (text as unknown as { isWellFormed?: () => boolean }).isWellFormed?.()
+  if (native !== undefined) return native
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(++i)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false
+    } else if (code >= 0xdc00 && code <= 0xdfff) return false
+  }
+  return true
+}
+
+/**
+ * RFC 8785 text of a value that JSON.parse returned, appended to `out`. Such a value holds only
+ * plain objects, dense arrays and own enumerable data properties, so jcsWrite's checks for arbitrary
+ * values cannot fail here; lone surrogates and non-finite numbers are refused exactly as there. Every
+ * piece is ordinary JSON, so the text parses back to the value: a digest match still proves the
+ * row is the one its writer hashed with jcsWrite.
+ */
+function parsedCanonical(value: unknown, out: string[]): void {
+  switch (typeof value) {
+    case 'string':
+      if (!wellFormed(value)) throw new Error('invalid JCS input')
+      out.push(JSON.stringify(value))
+      return
+    case 'number':
+      if (!Number.isFinite(value)) throw new Error('invalid JCS input')
+      out.push(JSON.stringify(value))
+      return
+    case 'boolean':
+      out.push(value ? 'true' : 'false')
+      return
+  }
+  if (value === null) {
+    out.push('null')
+    return
+  }
+  if (Array.isArray(value)) {
+    out.push('[')
+    for (let i = 0; i < value.length; i++) {
+      if (i) out.push(',')
+      parsedCanonical(value[i], out)
+    }
+    out.push(']')
+    return
+  }
+  const object = value as Record<string, unknown>
+  const keys = Object.keys(object).sort()
+  out.push('{')
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i] as string
+    if (!wellFormed(key)) throw new Error('invalid JCS input')
+    out.push(i ? `,${JSON.stringify(key)}:` : `${JSON.stringify(key)}:`)
+    parsedCanonical(object[key], out)
+  }
+  out.push('}')
+}
+
+/**
+ * Same chain contract as verifyIntegrityRows for one row whose event JSON.parse just produced from
+ * stored bytes, hashed in one synchronous step. Callers bound the row size.
+ */
+export function verifyParsedIntegrityRow(row: IntegrityRow, state: IntegrityState): IntegrityState {
+  const next = verifyIntegrityRows([row], state, false)
+  if (!row.integrity) return next
+  const out: string[] = []
+  try {
+    parsedCanonical(
+      row.integrity.mode === 'anchor'
+        ? {
+            algorithm: LEDGER_INTEGRITY_ALGORITHM,
+            sessionKey: row.sessionKey,
+            legacyThroughSeq: state.legacyThroughSeq,
+            event: row.event,
+          }
+        : {
+            algorithm: LEDGER_INTEGRITY_ALGORITHM,
+            sessionKey: row.sessionKey,
+            previousDigest: row.integrity.previousDigest,
+            event: row.event,
+          },
+      out,
+    )
+  } catch {
+    fail('stored event cannot be canonicalized', row.event.seq)
+  }
+  const hash = createSha256()
+  hash.update(out.join(''))
+  if (!sameDigest(row.integrity.digest, hash.digestHex())) fail('ledger digest mismatch', row.event.seq)
+  return next
+}

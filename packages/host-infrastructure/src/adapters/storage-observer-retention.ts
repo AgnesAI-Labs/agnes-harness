@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { CoreError } from '@agnes/core'
 import type { PersistenceObserverReadPort } from '@agnes/extension-api'
+import { preparedStatement } from './prepared-statements.js'
 
 export type SourceRange = { key: string; fromSeq: number; throughSeq: number }
 type Pin = Parameters<PersistenceObserverReadPort['pin']>[0]
@@ -45,29 +46,28 @@ export const OBSERVER_RETENTION_DDL = [
 const names = OBSERVER_RETENTION_DDL.map((sql) => sql.split(/\s+/)[2] as string)
 const maxSqlLength = Math.max(...OBSERVER_RETENTION_DDL.map((sql) => sql.length))
 const normalize = (sql: string) => sql.replace(/\s+/g, ' ').trim()
+const expected = new Map(
+  OBSERVER_RETENTION_DDL.map((sql, index) => [names[index] as string, { sql, normal: normalize(sql) }]),
+)
+const SCHEMA = `SELECT name, substr(sql, 1, ?) AS sql FROM sqlite_master WHERE sql IS NOT NULL AND (name GLOB 'observer_pin*' OR tbl_name IN ('observer_pin_meta_v1', 'observer_pins_v1', 'observer_pin_sources_v1')) LIMIT ?`
+const STATE = `SELECT (${invalidState}) AS invalid`
 
+/** Checked in every transaction that relies on pins; only the statements are reused per connection. */
 export function assertObserverPinState(db: DatabaseSync): void {
-  const objects = db
-    .prepare(
-      "SELECT name, substr(sql, 1, ?) AS sql FROM sqlite_master WHERE sql IS NOT NULL AND (name GLOB 'observer_pin*' OR tbl_name IN ('observer_pin_meta_v1', 'observer_pins_v1', 'observer_pin_sources_v1')) LIMIT ?",
-    )
-    .all(maxSqlLength + 1, names.length + 1) as {
+  const objects = preparedStatement(db, SCHEMA).all(maxSqlLength + 1, names.length + 1) as {
     name: string
     sql: string
   }[]
   if (
     objects.length !== names.length ||
     objects.some((row) => {
-      const index = names.indexOf(row.name)
-      return (
-        index < 0 ||
-        typeof row.sql !== 'string' ||
-        normalize(row.sql) !== normalize(OBSERVER_RETENTION_DDL[index] as string)
-      )
+      const ddl = expected.get(row.name)
+      // SQLite keeps the CREATE text as written, so the exact text normally matches without normalizing.
+      return !ddl || typeof row.sql !== 'string' || (row.sql !== ddl.sql && normalize(row.sql) !== ddl.normal)
     })
   )
     throw new CoreError('E_STORAGE_FAULT', 'observer pin schema unavailable')
-  if ((db.prepare(`SELECT (${invalidState}) AS invalid`).get() as { invalid: number }).invalid)
+  if ((preparedStatement(db, STATE).get() as { invalid: number }).invalid)
     throw new CoreError('E_STORAGE_FAULT', 'observer pin state unavailable')
 }
 
@@ -81,24 +81,33 @@ export function initializeObserverPins(db: DatabaseSync, tx: <T>(fn: () => T) =>
   })
 }
 
+const BINDING =
+  'SELECT source_key AS key, from_seq AS fromSeq, to_seq AS throughSeq FROM observer_pin_sources_v1 WHERE reason_id = ? ORDER BY from_seq LIMIT 65'
+
+/**
+ * Pins commit in the writer's ordinary transaction and become durable before `pin`/`release`
+ * resolves: `sync` flushes the committed WAL to the medium off the event loop. Until then the new
+ * binding is visible only as a stronger retention fence; callers publish dependent work only after
+ * the returned promise.
+ */
 export function observerRetention(
   db: DatabaseSync,
   tx: <T>(fn: () => T) => T,
   sources: (key: string, toSeq: number) => SourceRange[],
-): Pick<PersistenceObserverReadPort, 'pin' | 'release'> {
-  // FULL WAL commits sync pin authority before callers may publish dependent pending work.
-  const durable = <T>(fn: () => T): T => {
-    const previous = (db.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous
-    const fullfsync = (db.prepare('PRAGMA fullfsync').get() as { fullfsync: number }).fullfsync
-    db.exec('PRAGMA fullfsync = ON')
-    db.exec('PRAGMA synchronous = FULL')
+  sync: () => Promise<void>,
+): Pick<PersistenceObserverReadPort, 'pin' | 'release'> & { drain(): Promise<void> } {
+  const syncing = new Set<Promise<void>>()
+  const durable = async (fn: () => void): Promise<void> => {
+    tx(fn)
+    const synced = sync()
+    syncing.add(synced)
     try {
-      return tx(fn)
+      await synced
     } finally {
-      db.exec(`PRAGMA synchronous = ${previous}`)
-      db.exec(`PRAGMA fullfsync = ${fullfsync}`)
+      syncing.delete(synced)
     }
   }
+  const statement = (sql: string) => preparedStatement(db, sql)
   return {
     async pin(input: Pin, signal) {
       signal.throwIfAborted()
@@ -113,14 +122,14 @@ export function observerRetention(
         input.toSeq < input.fromSeq
       )
         throw new RangeError('invalid observer pin range')
-      durable(() => {
+      await durable(() => {
         assertObserverPinState(db)
         const ranges = sources(input.sessionId, input.toSeq)
           .filter((row) => row.throughSeq >= input.fromSeq)
           .map((row) => ({ ...row, fromSeq: Math.max(input.fromSeq, row.fromSeq) }))
-        const existing = db
-          .prepare('SELECT session_key, from_seq, to_seq FROM observer_pins_v1 WHERE reason_id = ?')
-          .get(input.reasonId) as { session_key: string; from_seq: number; to_seq: number } | undefined
+        const existing = statement(
+          'SELECT session_key, from_seq, to_seq FROM observer_pins_v1 WHERE reason_id = ?',
+        ).get(input.reasonId) as { session_key: string; from_seq: number; to_seq: number } | undefined
         if (existing) {
           if (
             existing.session_key !== input.sessionId ||
@@ -128,23 +137,20 @@ export function observerRetention(
             existing.to_seq !== input.toSeq
           )
             throw new CoreError('E_STORAGE_FAULT', 'observer pin reason is already bound')
-          const stored = db
-            .prepare(
-              'SELECT source_key AS key, from_seq AS fromSeq, to_seq AS throughSeq FROM observer_pin_sources_v1 WHERE reason_id = ? ORDER BY from_seq LIMIT 65',
-            )
-            .all(input.reasonId)
-          if (JSON.stringify(stored) !== JSON.stringify(ranges))
+          if (JSON.stringify(statement(BINDING).all(input.reasonId)) !== JSON.stringify(ranges))
             throw new CoreError('E_STORAGE_FAULT', 'observer pin ancestry changed')
           return
         }
         for (const range of ranges) {
-          const edges = db
-            .prepare('SELECT seq FROM events WHERE session_key = ? AND seq IN (?, ?)')
-            .all(range.key, range.fromSeq, range.throughSeq)
+          const edges = statement('SELECT seq FROM events WHERE session_key = ? AND seq IN (?, ?)').all(
+            range.key,
+            range.fromSeq,
+            range.throughSeq,
+          )
           if (edges.length !== (range.fromSeq === range.throughSeq ? 1 : 2))
             throw new CoreError('E_LEDGER_INTEGRITY', 'observer pin source sequence missing')
         }
-        db.prepare('INSERT INTO observer_pins_v1 VALUES (?, ?, ?, ?, ?)').run(
+        statement('INSERT INTO observer_pins_v1 VALUES (?, ?, ?, ?, ?)').run(
           input.reasonId,
           input.sessionId,
           input.fromSeq,
@@ -152,36 +158,35 @@ export function observerRetention(
           ranges.length,
         )
         for (const range of ranges)
-          db.prepare('INSERT INTO observer_pin_sources_v1 VALUES (?, ?, ?, ?)').run(
+          statement('INSERT INTO observer_pin_sources_v1 VALUES (?, ?, ?, ?)').run(
             input.reasonId,
             range.key,
             range.fromSeq,
             range.throughSeq,
           )
         // Read back only this reason's bounded binding before clearing the mutation poison.
-        const stored = db
-          .prepare(
-            'SELECT source_key AS key, from_seq AS fromSeq, to_seq AS throughSeq FROM observer_pin_sources_v1 WHERE reason_id = ? ORDER BY from_seq LIMIT 65',
-          )
-          .all(input.reasonId)
-        if (JSON.stringify(stored) !== JSON.stringify(ranges))
+        if (JSON.stringify(statement(BINDING).all(input.reasonId)) !== JSON.stringify(ranges))
           throw new CoreError('E_STORAGE_FAULT', 'observer pin binding verification failed')
-        db.prepare('UPDATE observer_pin_meta_v1 SET poisoned = 0 WHERE singleton = 1').run()
+        statement('UPDATE observer_pin_meta_v1 SET poisoned = 0 WHERE singleton = 1').run()
       })
     },
     async release(reasonId, signal) {
       signal.throwIfAborted()
-      durable(() => {
+      await durable(() => {
         assertObserverPinState(db)
-        db.prepare('DELETE FROM observer_pin_sources_v1 WHERE reason_id = ?').run(reasonId)
-        db.prepare('DELETE FROM observer_pins_v1 WHERE reason_id = ?').run(reasonId)
+        statement('DELETE FROM observer_pin_sources_v1 WHERE reason_id = ?').run(reasonId)
+        statement('DELETE FROM observer_pins_v1 WHERE reason_id = ?').run(reasonId)
         if (
-          db.prepare('SELECT 1 FROM observer_pin_sources_v1 WHERE reason_id = ? LIMIT 1').get(reasonId) ||
-          db.prepare('SELECT 1 FROM observer_pins_v1 WHERE reason_id = ?').get(reasonId)
+          statement('SELECT 1 FROM observer_pin_sources_v1 WHERE reason_id = ? LIMIT 1').get(reasonId) ||
+          statement('SELECT 1 FROM observer_pins_v1 WHERE reason_id = ?').get(reasonId)
         )
           throw new CoreError('E_STORAGE_FAULT', 'observer pin release verification failed')
-        db.prepare('UPDATE observer_pin_meta_v1 SET poisoned = 0 WHERE singleton = 1').run()
+        statement('UPDATE observer_pin_meta_v1 SET poisoned = 0 WHERE singleton = 1').run()
       })
+    },
+    /** Settles every started sync, so the connection and its files may close afterwards. */
+    async drain() {
+      while (syncing.size) await Promise.allSettled([...syncing])
     },
   }
 }

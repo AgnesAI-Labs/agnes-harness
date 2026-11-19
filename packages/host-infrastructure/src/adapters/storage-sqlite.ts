@@ -28,7 +28,7 @@ import { sqliteChildControl } from './child-control-sqlite.js'
 import { DDL } from './ddl.js'
 import { preparedStatement } from './prepared-statements.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
-import { syncCheckpointsToMedium } from './sqlite-durability.js'
+import { syncCheckpointsToMedium, syncCommittedWal } from './sqlite-durability.js'
 import { observerRead, observerSources } from './storage-observer-read.js'
 import {
   assertObserverPinState,
@@ -512,12 +512,18 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
 
   const childControl = sqliteChildControl(db, tx, clock)
   const { drain: drainObserver, ...observerReads } = observerRead(opts.file, observerLifetime.signal)
+  const { drain: drainRetention, ...retention } = observerRetention(
+    db,
+    tx,
+    (key, cut) => observerSources(db, key, cut),
+    () => syncCommittedWal(opts.file),
+  )
 
   return {
     file: opts.file,
     observer: {
       ...observerReads,
-      ...observerRetention(db, tx, (key, cut) => observerSources(db, key, cut)),
+      ...retention,
     },
     ...childControl,
     ...verifiedHeadStore(db, parentOf),
@@ -706,6 +712,8 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
       observerLifetime.abort(new CoreError('E_CLOSED', 'Observer storage closed'))
       for (const d of owned.values()) d.close()
       owned.clear()
+      // A pin committed before close still finishes its own sync before the files are released.
+      await drainRetention()
       db.close()
       await drainObserver()
     },

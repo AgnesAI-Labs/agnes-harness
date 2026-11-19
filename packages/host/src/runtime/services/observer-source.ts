@@ -1,6 +1,27 @@
 import type { PersistenceObserverReadPort } from '@agnes/extension-api'
 import type { ObserverReadPort } from '@agnes/observability/contract'
-import { type EventEnvelope, inspectJsonData } from '@agnes/protocol'
+import type { EventEnvelope } from '@agnes/protocol'
+
+/**
+ * `inspectJsonData(value, maxBytes).ok` for a value JSON.parse returned. Such a value has only plain
+ * objects, dense arrays and own enumerable data properties, so that verdict reduces to: every
+ * number finite, nesting depth at most 32 (root at 0) and the UTF-8 JSON encoding within maxBytes.
+ */
+export function parsedJsonWithin(value: unknown, maxBytes: number): boolean {
+  const walk = (v: unknown, depth: number): boolean => {
+    if (depth > 32) return false
+    if (typeof v === 'number') return Number.isFinite(v)
+    if (v === null || typeof v !== 'object') return true
+    if (Array.isArray(v)) {
+      for (const item of v) if (!walk(item, depth + 1)) return false
+      return true
+    }
+    for (const key of Object.keys(v)) if (!walk((v as Record<string, unknown>)[key], depth + 1)) return false
+    return true
+  }
+  return walk(value, 0) && Buffer.byteLength(JSON.stringify(value)) <= maxBytes
+}
+const utf8 = new TextDecoder('utf-8', { fatal: true })
 /** Normalize only the explicitly admitted backend. Missing privacy is never a raw fallback. */
 export function normalizeObserverSource(
   raw: PersistenceObserverReadPort | undefined,
@@ -69,8 +90,8 @@ export function normalizeObserverSource(
       signal.throwIfAborted()
       if (row.encoded.byteLength > Math.min(query.maxEventBytes, 4 * 1024 * 1024))
         throw Error('eventTooLarge')
-      const event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(row.encoded)) as EventEnvelope
-      if (event.seq !== row.seq || !inspectJsonData(event, 65536).ok) throw Error('observerSourceUnsupported')
+      const event = JSON.parse(utf8.decode(row.encoded)) as EventEnvelope
+      if (event.seq !== row.seq || !parsedJsonWithin(event, 65536)) throw Error('observerSourceUnsupported')
       return event
     })
     return { events, sourceBytes: page.sourceBytes, nextSeq: page.nextSeq }
