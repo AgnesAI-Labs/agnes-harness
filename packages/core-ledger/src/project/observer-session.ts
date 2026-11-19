@@ -25,6 +25,7 @@ import {
   type ObserverProjectionIndex,
   runIndexedProjection,
 } from './projection-state.js'
+import { sameJcsValue } from './same-jcs.js'
 
 type SessionHeader = {
   lastSeq: number
@@ -101,11 +102,11 @@ export function openObserverSessionProjection(
     }
     // The last emitted view is its own immutable changed row, so the pointer names that row instead
     // of keeping a second serialized copy. A view jcs() accepts is plain JSON and survives the
-    // index's JSON round trip, so comparing canonical forms is the same comparison.
+    // index's JSON round trip, so comparing it with the stored row compares the canonical forms.
+    jcs(view)
     const lastKey = `last-view/${number(start)}/${number(callSeq)}`,
-      serialized = jcs(view),
       last = await get<number>(lastKey)
-    if (last !== undefined && jcs(await get(`changed/${number(last)}/${number(callSeq)}`)) === serialized)
+    if (last !== undefined && sameJcsValue(await get(`changed/${number(last)}/${number(callSeq)}`), view))
       return
     await set(`changed/${number(seq)}/${number(callSeq)}`, view)
     await set(lastKey, seq)

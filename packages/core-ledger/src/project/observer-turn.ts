@@ -19,6 +19,7 @@ import {
 } from './projection-state.js'
 import { updatePublicTextHeap } from './public-text-heap.js'
 import { type PublicTextCall, publicTextTiming } from './public-text-timing.js'
+import { sameJcsValue } from './same-jcs.js'
 import { createUsageAccountingState, usageAccountingCost, usageAccountingView } from './usage-accounting.js'
 
 export { type ObserverProjectionCall, observerProjectionCallView } from './observer-turn-accounting.js'
@@ -26,7 +27,10 @@ export { type ObserverProjectionCall, observerProjectionCallView } from './obser
 const hash = (value: unknown) => sha256Hex(jcs(value))
 /** Every event re-verifies its turn's rules snapshot; the same canonical text keeps its digest. */
 const rulesDigests = new Map<string, string>()
+// The last verified rules, kept as the parse of their canonical text, answer a repeat unserialized.
+let lastRules: { canonical: unknown; digest: string } | undefined
 const rulesHash = (rules: unknown): string => {
+  if (lastRules && sameJcsValue(rules, lastRules.canonical)) return lastRules.digest
   const text = jcs(rules)
   let digest = rulesDigests.get(text)
   if (digest === undefined) {
@@ -34,6 +38,7 @@ const rulesHash = (rules: unknown): string => {
     if (rulesDigests.size >= 4) rulesDigests.clear()
     rulesDigests.set(text, digest)
   }
+  lastRules = { canonical: JSON.parse(text), digest }
   return digest
 }
 type Range = { start: number; end: number | null }
