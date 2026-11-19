@@ -106,6 +106,8 @@ const PART = fields.map(
     `SELECT substr(CAST(${column} AS BLOB), ?, ?) AS chunk FROM events WHERE session_key = ? AND seq = ?`,
 )
 const OPTIONAL = new Set(['register', 'surface_op', 'source_event_seqs'])
+const N_KEYS = fields.map((_, i) => `n${i}`),
+  C_KEYS = fields.map((_, i) => `c${i}`)
 const PREFIX = fields.map(([, name, json]) => Buffer.from(`,"${name}":${json ? '' : '"'}`))
 const QUOTE = Buffer.from('"'),
   IGNORABLE = Buffer.from(',"ignorable":true'),
@@ -121,15 +123,16 @@ function* encodedChunks(db: DatabaseSync, key: string, seq: number, header: Head
       ? (preparedStatement(db, WHOLE).get(key, seq) as Record<string, Uint8Array | null> | undefined)
       : undefined
   if (header.n <= CHUNK && !whole) integrityFailure('source changed during snapshot')
-  for (const [index, [column, , json]] of fields.entries()) {
-    const n = header[`n${index}`]
+  for (let index = 0; index < fields.length; index++) {
+    const [column, , json] = fields[index] as (typeof fields)[number]
+    const n = header[N_KEYS[index] as `n${number}`]
     if (n === null || n === undefined) {
       if (OPTIONAL.has(column)) continue
       integrityFailure('missing event field')
     }
     yield PREFIX[index] as Buffer
     if (whole) {
-      const bytes = whole[`c${index}`]
+      const bytes = whole[C_KEYS[index] as string]
       if (!(bytes instanceof Uint8Array) || bytes.length !== n)
         integrityFailure('source changed during snapshot')
       if (n) yield json ? bytes : quotedChunk(bytes)

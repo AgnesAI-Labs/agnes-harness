@@ -3,7 +3,7 @@ import type { Event } from '@agnes/core'
 import {
   type IntegrityState,
   verifyIntegrityRowCooperatively,
-  verifyIntegrityRows,
+  verifyParsedIntegrityRow,
 } from '@agnes/core-ledger/log/integrity'
 import type { PersistenceObserverReadPort } from '@agnes/extension-api'
 import { preparedStatement } from './prepared-statements.js'
@@ -166,9 +166,9 @@ export async function page(
 
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 /**
- * Up to this many encoded bytes a row's digest is computed in one synchronous step, by the same
- * verifier and RFC 8785 encoder as ordinary ledger reads; that stays far below the 5 ms yield bound.
- * Larger rows hash token by token and yield in between. Both check the identical stored digest.
+ * Up to this many encoded bytes a row's digest is computed in one synchronous step from the value
+ * just parsed, far below the 5 ms yield bound. Larger rows hash token by token and yield in
+ * between. Both check the identical stored chain digest.
  */
 const SYNCHRONOUS_DIGEST_BYTES = 64 * 1024
 export async function verify(
@@ -186,7 +186,7 @@ export async function verify(
     const input = { sessionKey: row.key, event, integrity: row.integrity }
     state =
       row.encoded.byteLength <= SYNCHRONOUS_DIGEST_BYTES
-        ? verifyIntegrityRows([input], state)
+        ? verifyParsedIntegrityRow(input, state)
         : await verifyIntegrityRowCooperatively(input, state, cooperate)
     await cooperate()
   }
