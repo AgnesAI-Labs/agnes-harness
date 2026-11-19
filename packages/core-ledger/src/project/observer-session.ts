@@ -99,11 +99,16 @@ export function openObserverSessionProjection(
       startedAt: link.startedAt,
       endedAt: link.endedAt,
     }
+    // The last emitted view is its own immutable changed row, so the pointer names that row instead
+    // of keeping a second serialized copy. A view jcs() accepts is plain JSON and survives the
+    // index's JSON round trip, so comparing canonical forms is the same comparison.
     const lastKey = `last-view/${number(start)}/${number(callSeq)}`,
-      serialized = jcs(view)
-    if ((await get<string>(lastKey)) === serialized) return
+      serialized = jcs(view),
+      last = await get<number>(lastKey)
+    if (last !== undefined && jcs(await get(`changed/${number(last)}/${number(callSeq)}`)) === serialized)
+      return
     await set(`changed/${number(seq)}/${number(callSeq)}`, view)
-    await set(lastKey, serialized)
+    await set(lastKey, seq)
   }
   const apply = async (event: Readonly<EventEnvelope>) =>
     index.transaction(async () => {
@@ -290,7 +295,7 @@ export function openObserverSessionProjection(
             turnPrefix(target),
           )
           await index.set(`${turnPrefix(target)}header`, state)
-          await set(`cut/${number(event.seq)}`, currentCut(state, event.seq))
+          await set(`cut/${number(event.seq)}`, target)
           if (
             event.type === 'tool/call' &&
             event.trust === 'trusted' &&
@@ -341,7 +346,9 @@ export function openObserverSessionProjection(
       return !!(await index.next(`${prefix}active/`))
     },
     async fold(events: Iterable<Readonly<EventEnvelope>>) {
-      for (const event of events) await apply(event)
+      // The header only advances, and apply() returns for any event at or below it.
+      const folded = (await get<SessionHeader>('header'))?.lastSeq ?? 0
+      for (const event of events) if (event.seq > folded) await apply(event)
     },
     async nextRecord(after?: string): Promise<({ key: string } & Entry) | undefined> {
       const row = await index.next<Entry>(prefix + 'record/', after)
@@ -368,8 +375,11 @@ export function openObserverSessionProjection(
         limit > 64
       )
         throw Error('observerProjectionLimit')
-      const cut = await get<ObserverCanonicalCallCut>(`cut/${number(sourceCut)}`)
-      if (!cut) return
+      const target = await get<number>(`cut/${number(sourceCut)}`)
+      if (target === undefined) return
+      const header = await index.get<ObserverTurnHeader>(`${turnPrefix(target)}header`)
+      if (!header) throw Error('observerProjectionUnavailable')
+      const cut = currentCut(header, sourceCut)
       const key = prefix + `changed/${number(sourceCut)}/`
       if (cursor && !cursor.startsWith(key)) throw Error('observerProjectionCursor')
       const entries: ObserverCanonicalCallContext[] = []
