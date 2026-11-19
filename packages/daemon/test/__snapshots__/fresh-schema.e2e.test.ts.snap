@@ -198,6 +198,18 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "index",
       },
       {
+        "name": "observer_pin_sources_key_v1",
+        "sql": "CREATE INDEX observer_pin_sources_key_v1 ON observer_pin_sources_v1(source_key, from_seq, to_seq)",
+        "tbl_name": "observer_pin_sources_v1",
+        "type": "index",
+      },
+      {
+        "name": "observer_pins_session_v1",
+        "sql": "CREATE INDEX observer_pins_session_v1 ON observer_pins_v1(session_key)",
+        "tbl_name": "observer_pins_v1",
+        "type": "index",
+      },
+      {
         "name": "sqlite_autoindex_budget_reservations_1",
         "sql": null,
         "tbl_name": "budget_reservations",
@@ -261,6 +273,18 @@ exports[`fresh data directory schema > creates every database at its final schem
         "name": "sqlite_autoindex_ledger_verified_head_v1_1",
         "sql": null,
         "tbl_name": "ledger_verified_head_v1",
+        "type": "index",
+      },
+      {
+        "name": "sqlite_autoindex_observer_pin_sources_v1_1",
+        "sql": null,
+        "tbl_name": "observer_pin_sources_v1",
+        "type": "index",
+      },
+      {
+        "name": "sqlite_autoindex_observer_pins_v1_1",
+        "sql": null,
+        "tbl_name": "observer_pins_v1",
         "type": "index",
       },
       {
@@ -370,6 +394,28 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "table",
       },
       {
+        "name": "observer_pin_meta_v1",
+        "sql": "CREATE TABLE observer_pin_meta_v1 (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), version INTEGER NOT NULL CHECK (version = 1), poisoned INTEGER NOT NULL CHECK (poisoned IN (0, 1))) STRICT",
+        "tbl_name": "observer_pin_meta_v1",
+        "type": "table",
+      },
+      {
+        "name": "observer_pin_sources_v1",
+        "sql": "CREATE TABLE observer_pin_sources_v1 (reason_id TEXT NOT NULL REFERENCES observer_pins_v1(reason_id),
+    source_key TEXT NOT NULL, from_seq INTEGER NOT NULL CHECK (from_seq >= 1),
+    to_seq INTEGER NOT NULL CHECK (to_seq >= from_seq), PRIMARY KEY(reason_id, source_key)) STRICT",
+        "tbl_name": "observer_pin_sources_v1",
+        "type": "table",
+      },
+      {
+        "name": "observer_pins_v1",
+        "sql": "CREATE TABLE observer_pins_v1 (reason_id TEXT PRIMARY KEY, session_key TEXT NOT NULL,
+    from_seq INTEGER NOT NULL CHECK (from_seq >= 1), to_seq INTEGER NOT NULL CHECK (to_seq >= from_seq),
+    parts INTEGER NOT NULL CHECK (parts BETWEEN 1 AND 64)) STRICT",
+        "tbl_name": "observer_pins_v1",
+        "type": "table",
+      },
+      {
         "name": "registers",
         "sql": "CREATE TABLE registers (
      session_key TEXT NOT NULL, register TEXT NOT NULL, key BLOB NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL,
@@ -392,6 +438,79 @@ exports[`fresh data directory schema > creates every database at its final schem
      generation INTEGER NOT NULL DEFAULT 1)",
         "tbl_name": "writer_claims",
         "type": "table",
+      },
+      {
+        "name": "observer_pin_events_v1",
+        "sql": "CREATE TRIGGER observer_pin_events_v1 BEFORE DELETE ON events BEGIN
+    SELECT CASE WHEN 
+  NOT EXISTS (SELECT 1 FROM observer_pin_meta_v1 WHERE singleton = 1 AND version = 1 AND poisoned = 0)
+  OR EXISTS (SELECT 1 FROM observer_pin_meta_v1 WHERE singleton != 1 OR version != 1 OR poisoned != 0) THEN RAISE(ABORT, 'observer pin state unavailable') END;
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM observer_pin_sources_v1 WHERE source_key = OLD.session_key
+      AND OLD.seq BETWEEN from_seq AND to_seq) THEN RAISE(ABORT, 'observer source pinned') END;
+  END",
+        "tbl_name": "events",
+        "type": "trigger",
+      },
+      {
+        "name": "observer_pin_mark_observer_pin_sources_v1_delete",
+        "sql": "CREATE TRIGGER observer_pin_mark_observer_pin_sources_v1_delete AFTER DELETE ON observer_pin_sources_v1 BEGIN
+        UPDATE observer_pin_meta_v1 SET poisoned = 1 WHERE singleton = 1;
+      END",
+        "tbl_name": "observer_pin_sources_v1",
+        "type": "trigger",
+      },
+      {
+        "name": "observer_pin_mark_observer_pin_sources_v1_insert",
+        "sql": "CREATE TRIGGER observer_pin_mark_observer_pin_sources_v1_insert AFTER INSERT ON observer_pin_sources_v1 BEGIN
+        UPDATE observer_pin_meta_v1 SET poisoned = 1 WHERE singleton = 1;
+      END",
+        "tbl_name": "observer_pin_sources_v1",
+        "type": "trigger",
+      },
+      {
+        "name": "observer_pin_mark_observer_pin_sources_v1_update",
+        "sql": "CREATE TRIGGER observer_pin_mark_observer_pin_sources_v1_update AFTER UPDATE ON observer_pin_sources_v1 BEGIN
+        UPDATE observer_pin_meta_v1 SET poisoned = 1 WHERE singleton = 1;
+      END",
+        "tbl_name": "observer_pin_sources_v1",
+        "type": "trigger",
+      },
+      {
+        "name": "observer_pin_mark_observer_pins_v1_delete",
+        "sql": "CREATE TRIGGER observer_pin_mark_observer_pins_v1_delete AFTER DELETE ON observer_pins_v1 BEGIN
+        UPDATE observer_pin_meta_v1 SET poisoned = 1 WHERE singleton = 1;
+      END",
+        "tbl_name": "observer_pins_v1",
+        "type": "trigger",
+      },
+      {
+        "name": "observer_pin_mark_observer_pins_v1_insert",
+        "sql": "CREATE TRIGGER observer_pin_mark_observer_pins_v1_insert AFTER INSERT ON observer_pins_v1 BEGIN
+        UPDATE observer_pin_meta_v1 SET poisoned = 1 WHERE singleton = 1;
+      END",
+        "tbl_name": "observer_pins_v1",
+        "type": "trigger",
+      },
+      {
+        "name": "observer_pin_mark_observer_pins_v1_update",
+        "sql": "CREATE TRIGGER observer_pin_mark_observer_pins_v1_update AFTER UPDATE ON observer_pins_v1 BEGIN
+        UPDATE observer_pin_meta_v1 SET poisoned = 1 WHERE singleton = 1;
+      END",
+        "tbl_name": "observer_pins_v1",
+        "type": "trigger",
+      },
+      {
+        "name": "observer_pin_sessions_v1",
+        "sql": "CREATE TRIGGER observer_pin_sessions_v1 BEFORE DELETE ON sessions BEGIN
+    SELECT CASE WHEN 
+  NOT EXISTS (SELECT 1 FROM observer_pin_meta_v1 WHERE singleton = 1 AND version = 1 AND poisoned = 0)
+  OR EXISTS (SELECT 1 FROM observer_pin_meta_v1 WHERE singleton != 1 OR version != 1 OR poisoned != 0) THEN RAISE(ABORT, 'observer pin state unavailable') END;
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM observer_pins_v1 WHERE session_key = OLD.session_key)
+      OR EXISTS (SELECT 1 FROM observer_pin_sources_v1 WHERE source_key = OLD.session_key)
+      THEN RAISE(ABORT, 'observer source pinned') END;
+  END",
+        "tbl_name": "sessions",
+        "type": "trigger",
       },
     ],
     "version": 2,

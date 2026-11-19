@@ -179,6 +179,13 @@ export function createSupervisorObserver(
           pending = undefined
         })
   }
+  // Shutdown's stop phase: refuse new work, but do not wait for work that only the later worker
+  // drain releases (a pending shared-worker acquisition, an exit proof).
+  const stop = () => {
+    abort.abort()
+    if (timer) clearInterval(timer)
+    gate.close()
+  }
   return {
     policy,
     otlpHealth: () => ({ ...otlp.health(), coordinator: coordinator?.health() }),
@@ -215,10 +222,9 @@ export function createSupervisorObserver(
       fence,
       otlp: otlp.request,
     }),
+    stop,
     async dispose() {
-      abort.abort()
-      if (timer) clearInterval(timer)
-      gate.close()
+      stop()
       await coordinator?.dispose()
       await delivery.close()
       await pending

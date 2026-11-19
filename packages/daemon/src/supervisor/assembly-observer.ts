@@ -46,7 +46,8 @@ export function openSupervisorObserver(
       return session
     },
   )
-  lifetime.own({ stop: () => observer.dispose(), dispose: () => observer.dispose() })
+  // Stop only fences: in-flight Observer work can wait on the pool, which drains after this stop.
+  lifetime.own({ stop: () => observer.stop(), dispose: () => observer.dispose() })
   return observer
 }
 
