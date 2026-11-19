@@ -6,7 +6,13 @@ import {
   type UsageContext,
   usageFailureReason,
 } from './observer-usage-context.js'
-import { inspectUsageScope } from './observer-usage-scope.js'
+import { inspectUsageScope, type UsageScopeState } from './observer-usage-scope.js'
+
+/**
+ * Materialization progress for one session namespace, in the disposable projection index: the last
+ * record key already put, viewed and created, and the retained viewer count (null: recount).
+ */
+type Materialized = { namespace: string; after: string; retained: number | null }
 export function createUsageMaterializer(context: UsageContext) {
   const { signal, options, key, ready, retain, release, projector, generation } = context
   return {
@@ -46,8 +52,19 @@ export function createUsageMaterializer(context: UsageContext) {
       context.finishPreparation()
       const { index } = await ready()
       await index.transaction(() => index.set(`proof/${key(id)}`, null))
-      const { selected, grants, rebuild } = await inspectUsageScope(options.read, id, head, caller)
-      if (rebuild) await index.transaction(() => index.set(`seed/${key(id)}`, rebuild))
+      // Resumes the previous scope fold only after this pass's lease re-verifies its source cut.
+      const previous = await index.get<UsageScopeState>(`scope/${key(id)}`)
+      const { selected, grants, rebuild, state } = await inspectUsageScope(
+        options.read,
+        id,
+        head,
+        caller,
+        previous,
+      )
+      await index.transaction(async () => {
+        await index.set(`scope/${key(id)}`, state)
+        if (rebuild) await index.set(`seed/${key(id)}`, rebuild)
+      })
       await control.set(`session/${key(id)}`, {
         ...old,
         revision: old?.revision ?? 0,
@@ -91,15 +108,18 @@ export function createUsageMaterializer(context: UsageContext) {
       await index.transaction(() =>
         index.set(`proof/${key(id)}`, { generation, throughSeq: head, integrityDigest: digest }),
       )
-      const projection = await projector(id)
-      let after: string | undefined,
-        materialized = false
+      const projection = await projector(id),
+        progressKey = `materialized/${key(id)}`
+      const saved = await index.get<Materialized>(progressKey),
+        resumed = saved?.namespace === projection.namespace ? saved : undefined
+      // Records sort by source cut, so everything after the cursor is new. Each record's work is
+      // idempotent; the cursor advances with its viewer row, after the store and control writes.
+      let after = resumed?.after,
+        added = 0
       for (;;) {
         caller.throwIfAborted()
         const entry = await projection.nextRecord(after)
         if (!entry) break
-        after = entry.key
-        materialized = true
         await index.transaction(async () => {
           await index.set(`origin/${entry.record.recordId}`, entry.origin)
           await index.set(`turn-origin/${entry.origin.streamId}/${entry.origin.turnStartSeq}`, entry.origin)
@@ -107,29 +127,42 @@ export function createUsageMaterializer(context: UsageContext) {
         await store.put(entry.record)
         if (!(await control.get(`created/${entry.record.recordId}`)))
           await control.set(`created/${entry.record.recordId}`, { at: new Date().toISOString() })
-        await index.transaction(() =>
-          index.set(
-            `viewer/${key(id)}/${String(entry.record.sourceCut).padStart(16, '0')}/${entry.record.recordId}`,
-            entry.record.recordId,
-          ),
-        )
+        const cursor = entry.key,
+          viewer = `viewer/${key(id)}/${String(entry.record.sourceCut).padStart(16, '0')}/${entry.record.recordId}`
+        await index.transaction(async () => {
+          if ((await index.get(viewer)) !== entry.record.recordId) added++
+          await index.set(viewer, entry.record.recordId)
+          await index.set(progressKey, { namespace: projection.namespace, after: cursor, retained: null })
+        })
+        after = cursor
       }
-      await store.maintain()
-      let viewerCursor: string | undefined,
+      const materialized = after !== undefined
+      // Only retention removes canonical records, so the viewer rows are re-read only after it did,
+      // or when no earlier complete count exists for this namespace.
+      const removed = await store.maintain()
+      let retainedRecords = resumed?.retained ?? null
+      if (retainedRecords !== null && !removed) retainedRecords += added
+      else {
+        let viewerCursor: string | undefined
         retainedRecords = 0
-      for (;;) {
-        const row = await index.next<string>(`viewer/${key(id)}/`, viewerCursor)
-        if (!row) break
-        viewerCursor = row[0]
-        try {
-          await store.read(row[1])
-          retainedRecords++
-        } catch (error) {
-          if (!(error instanceof Error) || error.message !== 'usageRecordMissing') throw error
-          const hold = await control.get<Hold>(`hold/usage:${sha256Hex(jcs([id, row[1]]))}`)
-          if (hold && hold.state !== 'released') await release(hold, caller)
-          await index.transaction(() => index.set(row[0], null))
+        for (;;) {
+          const row = await index.next<string>(`viewer/${key(id)}/`, viewerCursor)
+          if (!row) break
+          viewerCursor = row[0]
+          try {
+            await store.read(row[1])
+            retainedRecords++
+          } catch (error) {
+            if (!(error instanceof Error) || error.message !== 'usageRecordMissing') throw error
+            const hold = await control.get<Hold>(`hold/usage:${sha256Hex(jcs([id, row[1]]))}`)
+            if (hold && hold.state !== 'released') await release(hold, caller)
+            await index.transaction(() => index.set(row[0], null))
+          }
         }
+      }
+      if (after !== undefined) {
+        const progress: Materialized = { namespace: projection.namespace, after, retained: retainedRecords }
+        await index.transaction(() => index.set(progressKey, progress))
       }
       if (materialized && !(await projection.hasOpenTurns()) && state.hold) {
         const hold = await control.get<Hold>(`hold/${state.hold}`)

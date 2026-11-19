@@ -75,7 +75,8 @@ export interface UsageStore {
   accept(grant: ObserverGrant, pairs: readonly UsagePair[]): Promise<void>
   /** Owner discard: unknown or ever-prepared records retain both bytes and source holds. */
   discard(recordId: string): Promise<boolean>
-  maintain(): Promise<void>
+  /** Applies retention; true when it removed any canonical segment. */
+  maintain(): Promise<boolean>
   close(): Promise<void>
 }
 type UsageIndexEntry = UsagePair &
@@ -422,16 +423,18 @@ class FileUsageStore implements UsageStore {
     await this.retainExpired()
     this.used = await this.measureBytes()
   }
-  private async retainExpired(): Promise<void> {
-    if (!this.options.retention || this.deliveryFailure) return
+  private async retainExpired(): Promise<boolean> {
+    if (!this.options.retention || this.deliveryFailure) return false
     const now = (this.options.now?.() ?? new Date()).getTime()
     let cursor: string | undefined,
       file: string | undefined,
-      remove = true
+      remove = true,
+      removed = false
     const prune = async (): Promise<void> => {
       if (!file || !remove) return
       const prefix = `o|${basename(file)}|`
       // Stage only a bounded batch; a segment is deleted first, then its derived keys disappear.
+      removed = true
       await this.segments.remove(file)
       this.used = await this.measureBytes()
       for (;;) {
@@ -489,6 +492,7 @@ class FileUsageStore implements UsageStore {
       await new Promise<void>((resolve) => setImmediate(resolve))
     }
     await prune()
+    return removed
   }
   private run = <T>(action: () => Promise<T>): Promise<T> => {
     if (this.closing || this.closed) return Promise.reject(usageFailure('usageStoreClosed'))
@@ -569,7 +573,7 @@ class FileUsageStore implements UsageStore {
       }
     })
   }
-  maintain = (): Promise<void> => this.run(() => this.retainExpired())
+  maintain = (): Promise<boolean> => this.run(() => this.retainExpired())
   discard = (id: string): Promise<boolean> =>
     this.run(async () => {
       if (this.deliveryFailure) return false
