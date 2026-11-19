@@ -134,7 +134,12 @@ export function strictObserverSources(db: DatabaseSync, key: string, cut: number
   return { sources: observerSources(db, key, cut), ancestry }
 }
 
-export async function page(db: DatabaseSync, sources: SourceRange[], query: Query, cooperate: Cooperate) {
+export async function page(
+  db: DatabaseSync,
+  sources: readonly SourceRange[],
+  query: Query,
+  cooperate: Cooperate,
+) {
   const rows: SourceRow[] = []
   let sourceBytes = 0
   let nextSeq = query.fromSeq

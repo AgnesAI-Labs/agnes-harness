@@ -1,16 +1,9 @@
-import type { DatabaseSync } from 'node:sqlite'
-import type { IntegrityState } from '@agnes/core-ledger/log/integrity'
 import type { PersistenceObserverReadPort } from '@agnes/extension-api'
 import { type ObserverReadCall, observerReadAdmission } from './storage-observer-admission.js'
 import { observerPrivacyParents } from './storage-observer-ancestry.js'
-import {
-  type Cooperate,
-  integrityFailure,
-  OBSERVER_EVENT_BYTES,
-  OBSERVER_PAGE_BYTES,
-} from './storage-observer-encoding.js'
-import type { SourceRange } from './storage-observer-retention.js'
-import { observerSources, page, verify } from './storage-observer-scan.js'
+import { observerCheckpoints, observerVerification } from './storage-observer-checkpoints.js'
+import { integrityFailure, OBSERVER_EVENT_BYTES, OBSERVER_PAGE_BYTES } from './storage-observer-encoding.js'
+import { observerSources, page } from './storage-observer-scan.js'
 import { openObserverSnapshot } from './storage-observer-snapshot.js'
 import { strictObserverReads } from './storage-observer-walk.js'
 
@@ -35,34 +28,17 @@ export function observerRead(
     return work
   }
   const strict = strictObserverReads(snapshot, lifetime, admission.unavailable)
-  async function prefix(
-    db: DatabaseSync,
-    sources: SourceRange[],
-    cut: number,
-    cooperate: Cooperate,
-  ): Promise<IntegrityState> {
-    let state: IntegrityState = { lastSeq: 0, legacyThroughSeq: 0, headDigest: null }
-    while (state.lastSeq < cut) {
-      const read = await page(
-        db,
-        sources,
-        {
-          fromSeq: state.lastSeq + 1,
-          toSeq: cut,
-          limit: 64,
-          maxBytes: OBSERVER_PAGE_BYTES,
-          maxEventBytes: OBSERVER_EVENT_BYTES,
-        },
-        cooperate,
-      )
-      state = await verify(read.rows, state, cooperate)
-      await cooperate(true)
-    }
-    return state
-  }
+  // Integrity argument: verified resume points never outlive this process or the original file.
+  const checkpoints = observerCheckpoints(admission.generation)
+  const checked = <T>(work: Promise<T>): Promise<T> =>
+    work.catch((error: unknown) => {
+      checkpoints.failed(error)
+      throw error
+    })
   async function openLease(key: string, cut: number, signal: AbortSignal) {
     signal.throwIfAborted()
     const release = admission.enter()
+    const scope = checkpoints.begin()
     let original: Awaited<ReturnType<typeof openObserverSnapshot>>
     try {
       original = await openObserverSnapshot(
@@ -75,6 +51,7 @@ export function observerRead(
         (db, failure) => {
           admission.quarantine({ connection: db, failure })
         },
+        scope,
       )
     } catch (error) {
       release()
@@ -82,8 +59,8 @@ export function observerRead(
     }
     let closing: Promise<void> | undefined
     const lease = {
-      scan: original.scan.bind(original),
-      integrityAt: original.integrityAt.bind(original),
+      scan: (...args: Parameters<typeof original.scan>) => checked(original.scan(...args)),
+      integrityAt: (seq: number, signal: AbortSignal) => checked(original.integrityAt(seq, signal)),
       close() {
         if (!closing)
           closing = Promise.resolve()
@@ -160,21 +137,31 @@ export function observerRead(
         maxBytes: Math.min(query.maxBytes, OBSERVER_PAGE_BYTES),
         maxEventBytes: Math.min(query.maxEventBytes, OBSERVER_EVENT_BYTES),
       }
-      return snapshot(signal, async (db, cooperate) => {
-        const sources = observerSources(db, key, query.toSeq)
-        const state = await prefix(db, sources, query.fromSeq - 1, cooperate)
-        const read = await page(db, sources, bounded, cooperate)
-        await verify(read.rows, state, cooperate)
-        return { ...read, rows: read.rows.map(({ key: _key, ...row }) => row) }
-      })
+      const scope = checkpoints.begin()
+      return checked(
+        snapshot(signal, async (db, cooperate) => {
+          scope.confirm()
+          const sources = observerSources(db, key, query.toSeq)
+          const verification = observerVerification(db, key, sources, cooperate, scope)
+          await verification.advance(query.fromSeq - 1)
+          const read = await page(db, sources, bounded, cooperate)
+          await verification.returned(read.rows)
+          return { ...read, rows: read.rows.map(({ key: _key, ...row }) => row) }
+        }),
+      )
     },
     async integrityAt(key, seq, signal) {
       if (!positive(seq)) throw new RangeError('observer integrity requires a positive cut')
-      return snapshot(signal, async (db, cooperate) => {
-        const state = await prefix(db, observerSources(db, key, seq), seq, cooperate)
-        if (!state.headDigest) integrityFailure('missing digest at source cut')
-        return state.headDigest
-      })
+      const scope = checkpoints.begin()
+      return checked(
+        snapshot(signal, async (db, cooperate) => {
+          scope.confirm()
+          const sources = observerSources(db, key, seq)
+          const state = await observerVerification(db, key, sources, cooperate, scope).advance(seq)
+          if (!state.headDigest) integrityFailure('missing digest at source cut')
+          return state.headDigest
+        }),
+      )
     },
     async privacyParents(key, signal) {
       return snapshot(signal, async (db) => observerPrivacyParents(db, key))

@@ -1,4 +1,4 @@
-import { closeSync, fstatSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
@@ -145,5 +145,20 @@ export function observerReadAdmission(file: string, lifetime: AbortSignal) {
     if (!result) integrityFailure('source result unavailable')
     return result.value
   }
-  return { run, enter, quarantine, unavailable: () => unavailable, uncertainty: () => retained }
+  /** The original file's identity while its canonical path still names that one regular file. */
+  const generation = (): string | undefined => {
+    if (!originalIdentity) return undefined
+    try {
+      const stat = lstatSync(originalIdentity.path, { bigint: true })
+      return stat.isFile() &&
+        stat.nlink === 1n &&
+        String(stat.dev) === originalIdentity.device &&
+        String(stat.ino) === originalIdentity.inode
+        ? `${originalIdentity.device}:${originalIdentity.inode}`
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return { run, enter, quarantine, generation, unavailable: () => unavailable, uncertainty: () => retained }
 }

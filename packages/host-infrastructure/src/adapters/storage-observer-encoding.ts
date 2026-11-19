@@ -102,7 +102,8 @@ function* encodedChunks(db: DatabaseSync, key: string, seq: number, header: Head
     yield Buffer.from(`,"${name}":${json ? '' : '"'}`)
     if (whole) {
       const bytes = whole[`c${index}`]
-      if (!(bytes instanceof Uint8Array) || bytes.length !== n) integrityFailure('source changed during snapshot')
+      if (!(bytes instanceof Uint8Array) || bytes.length !== n)
+        integrityFailure('source changed during snapshot')
       if (n) yield json ? bytes : quotedChunk(bytes)
     } else
       for (let at = 0; at < n; ) {
