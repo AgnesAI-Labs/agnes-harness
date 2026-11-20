@@ -38,6 +38,23 @@ Observer 有三个通道：运维 OTLP 导出（通道 1）、用量记录（通
 
 默认子会话工厂仅在 Core 能证明原工具或 loop 调用时记录本机来源。关联证明缺失或过期时，普通会话仍可使用。Observer 开启期间，本机连续性修复在后台运行，只开启本机用量记录时也会执行；原工作尚未排空时可能等待。origin 元数据不继承父 grant、不开放内容预览，也不把 delegated fork 变成根。导入或复制的历史需要显式新登记和新 grant。
 
+## 子代理的 OTLP 导出
+
+用 `subagent_spawn` 启动的子代理以自己的子会话运行。运维导出开启期间，所有者可以为仍存活的子代理单独授权 OTLP 导出，与父会话分开。Web 的 **Observer** 区块不提供此操作：它的会话选择器只列出会话列表中的会话，而会话列表不含子代理。也没有对应的 CLI 命令。请以父会话所有者的身份，用子代理的会话 ID 调用所有者方法：
+
+1. `_agnes/v1/admin.observer.enrollContinuation` 带 `reason: "fork"`，记录子代理自己的本机身份。
+2. `_agnes/v1/admin.observer.activate` 带 `channel: "otlp"` 和 `get` 返回的 OTLP `destinationId`，为其授权。
+3. `_agnes/v1/admin.observer.revoke` 带 `channel: "otlp"`，结束授权。`get` 显示状态：登记前为 `blocked`，登记后为 `local`，授权期间为 `active`。
+
+与其他所有者变更一样，`enrollContinuation`、`activate` 和 `revoke` 都带上预期的策略命名空间和修订号。
+
+- 子代理只在自己的授权下导出，从不继承父会话的授权。为父会话授权或撤销授权不改变子代理的授权，反之亦然。
+- 只限 OTLP。对子代理的用量和轨迹授权，以及用量记录方法（`usagePage`、`status`、`rebuild`、`discard`）都会被拒绝。子代理自己创建的子代理不能授权。
+- 授权只在子代理存活期间有效。只导出授权后开始的轮次：子代理创建时运行的轮次不导出，之后的轮次（例如由 `subagent_send_message` 启动的轮次）会导出。撤销后，仍存活的子代理可以再次授权。子代理结束时，授权随之结束。在 Worker 或 daemon 重启之前授权过的子代理 ID 不能再次授权。
+- 子代理导出的每条 span 和日志记录都带资源属性 `session.parent_id`。其值是父会话在该目的地下的不透明会话标识，与父会话自身记录的 `session.id` 是同一个按目的地加盐的值，因此收集端无需任何原始 ID 就能把两者关联起来。即使父会话本身没有导出，该属性也存在。根会话和普通 fork 不带 `session.parent_id`。
+- 与其他会话一样，导出的是结构元数据（见[导出的数据](#导出的数据)）。
+- 运维导出关闭时，以上都不运行。所有通道都关闭时，什么都不运行，也不会查询任何子代理。
+
 ## 升级说明
 
 - **Observer 默认关闭。** 升级不会开启任何通道。在所有者设置 Observer 并开启某个通道之前，不记录也不导出任何内容。
@@ -58,7 +75,7 @@ Observer 有三个通道：运维 OTLP 导出（通道 1）、用量记录（通
 
 同进程/home 的代际租约共享水位和队列。关闭、更换目的地或改变脱敏级别会清除旧队列并计数，同时重置活动采集和关联。旧请求的迟到完成不能把新配置标记为成功。同目的地代际重叠保留序号水位。队列、关联与绑定会话数量均有界；规范切面不可用或元数据被淘汰时会丢弃并计数。进程崩溃可能丢失队列。经过认证的 scoped 请求若无法证明原始网络清理，会保留请求、字节与 scope 配额，并且不会越过未知执行重试；旧的非 scoped 尽力请求保留其普通重试行为。此尽力通道不替代账本或持久授权/回执机制。
 
-Host 消费可信、精确切面的规范调用视图，并在可选 `observeCanonical` SPI 之前调用唯一的 `mapGenAiAttributes`。官方导出器不再从原始 `cost/ledger` token 字段计数。字段固定于 [GenAI 语义约定 e6658f1](https://github.com/open-telemetry/semantic-conventions-genai/blob/e6658f14c9d9ea0760825f029cb82e7673f48fab/model/gen-ai/spans.yaml)：input 包含一次缓存读写，output 已包含 reasoning，未知数值省略，规范费用单位/来源/完整性原样保留，不估算费用。修正以相同原调用身份输出替换 gauge 和关联记账日志，不重复累加替换总数。缺少精确模型关联时关联原始轮次，不猜测当前模型。
+Host 消费可信、精确切面的规范调用视图，并在可选 `observeCanonical` SPI 之前调用唯一的 `mapGenAiAttributes`。官方导出器不再从原始 `cost/ledger` token 字段计数。字段固定于 [GenAI 语义约定 e6658f1](https://github.com/open-telemetry/semantic-conventions-genai/blob/e6658f14c9d9ea0760825f029cb82e7673f48fab/model/gen-ai/spans.yaml)：input 包含一次缓存读写，output 已包含 reasoning，未知数值省略，规范费用单位/来源/完整性原样保留，不估算费用。修正以相同原调用身份输出替换 gauge 和关联记账日志，不重复累加替换总数。缺少精确模型关联时关联原始轮次，不猜测当前模型。可选的仅记账 `observeCanonicalRevision` 通道接收经过认证的新语义修订，保留按目的地加盐的稳定原始 call/turn 标识；原始 span 关联被淘汰后省略不可用的 trace/span 标识和历史资源，不重放旧 span，也不重复累加替换总额。
 
 公开标识符白名单 v1 包含精确的规范模型字符串 `gpt-4.1`、`gpt-4.1-mini`、`gpt-4.1-nano`；这是保守的隐私白名单，不是完整模型目录或 provider 证明。未知 provider/operation 省略。工具明文标签修订 v1 仅覆盖 `@agnes/base@0.0.0` 默认 `read`、`write`、`edit`、`shell`、`todo` 定义，并要求独立 owner 证明匹配原始 SHA-256 定义指纹。名称相同、不同包版本/配置和任意别名均不能证明内置身份。原始标签和指纹不交给所选导出器；规范工具语义分类仍由原始不可变规则决定。
 
@@ -155,5 +172,3 @@ Token 的五个桶新增可选观测元数据：`reported`、带版本化规则�
 v1 side-call API 仍要求数值 credits。用量未给出 credits 时，按其冻结的旧报价计价，并带有 `creditObservation: 'quote'`，未知价格的兼容零值也带此标记。本地账单与树预算像其他支出一样按此数值结算；规范费用保持不完整。terminal 与 cost 行必须和已提交的原报价一致。
 
 当前 daemon 策略所有者在经过认证的上下文通道不可用时拒绝正向 OTLP 保存与测试；关闭状态草稿仍可通过受保护的旧管理方法保存。usage 和 trajectory 分别维护策略 floor。标准安装不提供外部接收批准，外部 usage 和轨迹共享在可执行组装层验证真实接收契约之前都不可用。冷策略读取不会启动 Worker 或执行恢复。启动时 `AGH_TELEMETRY_DISABLED=1` 或 `true` 在所有者 checkpoint 转换成功后持久使既有 usage/trajectory grant 失效；移除覆盖值后必须重新激活。其他非空值属于配置错误。重启、配额及失败边界见[后端授权](../develop/observer-authority.zh-CN.md)。
-
-经过认证的 scoped 请求若无法证明原始网络执行已完成清理，会保留请求、字节与 scope 配额，并且不会越过该未知执行重试。可选 `observeCanonicalRevision` 仅处理新的语义会计修订，保留按目的地加盐的原始 call/turn 标识；原始 span 关联被淘汰后省略不可用的 trace/span 标识和历史资源，不重放旧 span 或重复累加替换总额。

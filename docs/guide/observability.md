@@ -38,6 +38,23 @@ By default, sending is scheduled when 512 records are queued or the oldest pendi
 
 The default child factory records a local origin only when Core can prove the original tool or loop invocation. Missing or expired association proof leaves ordinary conversation usable. While the Observer is on, local continuity repair runs in the background, including when only local usage recording is enabled; it may wait for original work to drain. Origin metadata does not inherit a parent grant, open content previews, or turn a delegated fork into a root. Imported or copied history requires explicit new enrollment and a fresh grant.
 
+## OTLP export for subagents
+
+A subagent started with `subagent_spawn` runs as its own child session. While operator export is on, the owner can grant OTLP export to a live subagent separately from its parent. The Web **Observer** block does not offer this: its session picker lists the sessions in your session list, which does not include subagents. There is no CLI command for it either. As the owner of the parent session, call the owner methods with the subagent's session ID:
+
+1. `_agnes/v1/admin.observer.enrollContinuation` with `reason: "fork"` records the subagent's own local identity.
+2. `_agnes/v1/admin.observer.activate` with `channel: "otlp"` and the OTLP `destinationId` that `get` reports grants it.
+3. `_agnes/v1/admin.observer.revoke` with `channel: "otlp"` ends the grant. `get` shows the state: `blocked` before enrollment, `local` after it and `active` while granted.
+
+Like other owner changes, `enrollContinuation`, `activate` and `revoke` carry the expected policy namespace and revision.
+
+- A subagent is exported only under its own grant and never inherits its parent's grant. Granting or revoking the parent does not change the subagent's grant, and the reverse.
+- Only OTLP. Usage and trajectory activation, and the usage record methods (`usagePage`, `status`, `rebuild`, `discard`), are refused for a subagent. A subagent's own subagents cannot be granted.
+- The grant lasts while the subagent is live. Only turns that start after the grant are exported: the turn the subagent ran when it was spawned is not, while later turns, such as those started by `subagent_send_message`, are. After a revoke, a subagent that is still live can be granted again. When the subagent ends, its grant ends with it. A subagent ID granted before a Worker or daemon restart cannot be granted again.
+- Every span and log record a subagent exports carries the resource attribute `session.parent_id`. Its value is the parent's opaque session identity for that destination: the same destination-salted value as the parent's own `session.id`, so a collector can join the two without any raw ID. It is present even when the parent itself is not exported. Root sessions and ordinary forks carry no `session.parent_id`.
+- As for other sessions, the export is structural metadata (see [What is exported](#what-is-exported)).
+- None of this runs while operator export is off. While every channel is off, nothing runs and no subagent is looked up.
+
 ## Upgrade notes
 
 - **The Observer is off by default.** Upgrading turns no channel on. Nothing is recorded or exported until the owner sets up the Observer and turns a channel on.
