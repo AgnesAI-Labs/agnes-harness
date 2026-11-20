@@ -343,7 +343,22 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
           }
           await options.store.commit(target, policyId(), 'configure', view.stored.head)
         }
+        // Turning channel 3 off is a revoke-equivalent: after the fence and commit, every grant that
+        // may hold unsent bytes or pins is revoked and purged. A repeated disable retries this.
+        let unsettled = false
+        if (input.channel === 'trajectory' && !input.enabled && options.trajectoryDisable)
+          await options
+            .trajectoryDisable((sessionId, destinationId) => {
+              if (!options.session) throw policyFailure('observerSourceUnsupported')
+              const { expectedPolicyNamespaceId, expectedPolicyRevision } = input
+              const revoke = { expectedPolicyNamespaceId, expectedPolicyRevision, sessionId, destinationId }
+              return options.session.revoke({ ...revoke, channel: 'trajectory' }, target, context)
+            })
+            .catch(() => {
+              unsettled = true
+            })
         unblock()
+        if (unsettled) throw policyFailure('storageBlocked')
       })
       return snapshot(context)
     },

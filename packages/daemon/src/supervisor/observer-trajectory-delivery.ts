@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { observerEnvironmentSecrets } from '@agnes/error-sanitization/observer'
 import { jcs, type ObserverGrant } from '@agnes/protocol'
 import {
@@ -84,10 +86,13 @@ async function stepTrajectoryJob(ctx: TrajectoryContext, job: TrajectoryJob): Pr
   return true
 }
 
-/** Grants this session's later ledger revokes ended, each with the revoke row as its proof. */
-async function revokedTrajectoryGrants(ctx: TrajectoryContext, id: string, signal: AbortSignal) {
+/**
+ * Grants of this session that a later ledger fact ended: a revoke of that grant, or a newer grant
+ * epoch of the same stream. That row is the abandonment proof for its unsent bytes.
+ */
+async function endedTrajectoryGrants(ctx: TrajectoryContext, id: string, signal: AbortSignal) {
   const { options } = ctx
-  const grants: { grant: ObserverGrant; revoke?: number }[] = []
+  const grants: { grant: ObserverGrant; ended?: number }[] = []
   const head = (await options.withSourceBudget(id, signal, (abort) => options.head(id, abort))).seq
   if (!options.read.snapshot || head < 1) return grants
   const lease = await options.read.snapshot(id, head, signal)
@@ -95,21 +100,20 @@ async function revokedTrajectoryGrants(ctx: TrajectoryContext, id: string, signa
     await scanRows(lease, 1, head, signal, (event) => {
       const data = event.data as Record<string, unknown>
       if (event.origin !== 'system' || event.trust !== 'trusted' || event.lane !== 'main') return
-      if (data.channel !== 'trajectory') return
+      if (data.channel !== 'trajectory' || typeof data.epoch !== 'number') return
+      if (event.type !== 'x/observer/grant' && event.type !== 'x/observer/revoke') return
+      for (const entry of grants)
+        if (
+          entry.ended === undefined &&
+          entry.grant.streamId === data.streamId &&
+          data.epoch > entry.grant.epoch &&
+          (event.type === 'x/observer/grant' || entry.grant.destinationId === data.destinationId)
+        )
+          entry.ended = event.seq
       if (event.type === 'x/observer/grant') {
         if (grants.length >= 64) grants.shift()
         grants.push({ grant: event.data as ObserverGrant })
       }
-      if (event.type === 'x/observer/revoke')
-        for (const entry of grants)
-          if (
-            entry.revoke === undefined &&
-            entry.grant.streamId === data.streamId &&
-            entry.grant.destinationId === data.destinationId &&
-            typeof data.epoch === 'number' &&
-            data.epoch > entry.grant.epoch
-          )
-            entry.revoke = event.seq
     })
   } finally {
     await lease.close()
@@ -124,6 +128,8 @@ export function createObserverTrajectoryDelivery(options: TrajectoryDeliveryOpti
     signal = AbortSignal.any([lifetime.signal, options.signal])
   const jobs = new Map<string, TrajectoryJob>(),
     fenced = new Set<Promise<void>>(),
+    // Sessions granted in this lifetime (latest destination), kept across fences for disable.
+    granted = new Map<string, string>(),
     states = new Map<string, TrajectorySessionStatus>()
   const ctx: TrajectoryContext = {
     options,
@@ -195,6 +201,8 @@ export function createObserverTrajectoryDelivery(options: TrajectoryDeliveryOpti
     }
     if (existing) fence(id)
     if (!grant || jobs.size >= 1024) return
+    if (!granted.has(id) && granted.size >= 1024) granted.delete(granted.keys().next().value as string)
+    granted.set(id, grant.destinationId)
     const job: TrajectoryJob = {
       id,
       grant,
@@ -257,12 +265,36 @@ export function createObserverTrajectoryDelivery(options: TrajectoryDeliveryOpti
       states.delete(id)
       // A fenced sender settles before abandonment, so no later stage can recreate its bytes.
       await Promise.allSettled([...fenced])
-      const grants = await revokedTrajectoryGrants(ctx, id, signal)
-      if (!grants.some((entry) => entry.revoke !== undefined)) return
+      const grants = await endedTrajectoryGrants(ctx, id, signal)
+      if (!grants.some((entry) => entry.ended !== undefined)) return
       const spool = await ctx.spools.spool()
       for (const entry of grants)
-        if (entry.revoke !== undefined)
-          await spool.abandon(entry.grant, { seq: entry.revoke, sessionId: id }, signal)
+        if (entry.ended !== undefined)
+          await spool.abandon(entry.grant, { seq: entry.ended, sessionId: id }, signal)
+    },
+    /**
+     * Channel 3 was turned off (after its fence and policy commit): settle every grant that may hold
+     * unsent bytes or pins as revoked, through the owner's ordinary revoke and its purge.
+     */
+    async disabled(revoke: (id: string, destinationId: string) => Promise<void>) {
+      fence()
+      await Promise.allSettled([...fenced])
+      if (!existsSync(join(options.home, 'observability', 'trajectory'))) return
+      const targets = new Map<string, Set<string>>()
+      const add = (id: string, destinationId: string) =>
+        targets.set(id, (targets.get(id) ?? new Set<string>()).add(destinationId))
+      for (const [id, destinationId] of granted) add(id, destinationId)
+      const spool = await ctx.spools.spool()
+      for (let cursor: string | undefined, more = true; more; ) {
+        const page = await spool.retained(cursor, 64, signal)
+        for (const item of page.items) add(item.sessionId, item.grant.destinationId)
+        cursor = page.cursor
+        more = cursor !== undefined
+      }
+      for (const [id, destinations] of targets)
+        for (const destinationId of destinations) await revoke(id, destinationId)
+      if ((await spool.retained(undefined, 1, signal)).items.length) throw Error('storageBlocked')
+      granted.clear()
     },
     async close() {
       lifetime.abort()

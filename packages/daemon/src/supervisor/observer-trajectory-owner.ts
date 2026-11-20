@@ -122,12 +122,13 @@ export function createTrajectorySpoolOwner(options: TrajectoryOwnerOptions) {
         if (typeof id !== 'string' || seq <= grant.grantCut) throw Error('trajectoryAbandonmentUnverified')
         const { event } = await readVerifiedRow(options.read, id, seq, signal)
         const data = event.data as Record<string, unknown>
+        // A revoke of this grant, or a newer grant epoch of the same stream, ended it.
         if (
           !control(event) ||
-          event.type !== 'x/observer/revoke' ||
+          (event.type !== 'x/observer/revoke' && event.type !== 'x/observer/grant') ||
           data.channel !== 'trajectory' ||
           data.streamId !== grant.streamId ||
-          data.destinationId !== grant.destinationId ||
+          (event.type === 'x/observer/revoke' && data.destinationId !== grant.destinationId) ||
           typeof data.epoch !== 'number' ||
           data.epoch <= grant.epoch
         )

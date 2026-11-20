@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { ConnectionOptions } from 'node:tls'
 import type { ObserverAdminSnapshot } from '@agnes/protocol/gen/app-server'
 import { expect, it, vi } from 'vitest'
@@ -374,6 +375,112 @@ it('resumes the original prepared batch after a daemon restart through the outsi
       { data: { batchId: (prepared!.data as { batchId: string }).batchId } },
     ])
     expect(payloads(root)).toEqual([])
+  } finally {
+    await app?.close()
+    await server?.stop()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 120_000)
+
+it('turning channel 3 off revokes and purges staged bytes and pins, and re-enabling sends no backfill', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-trajectory-disable-')))
+  let app: Awaited<ReturnType<typeof home>> | undefined,
+    server: Awaited<ReturnType<typeof receiver>> | undefined
+  const pins = () => {
+    const db = new DatabaseSync(join(root, 'home', 'data', 'sessions.db'), { readOnly: true })
+    try {
+      return (
+        db
+          .prepare("SELECT count(*) AS n FROM observer_pins_v1 WHERE reason_id LIKE 'trajectory:%'")
+          .get() as {
+          n: number
+        }
+      ).n
+    } finally {
+      db.close()
+    }
+  }
+  try {
+    // No receiver yet: the batch is staged, prepared and pinned, then sending blocks.
+    routing.port = 1
+    app = await home(
+      root,
+      () => undefined,
+      () => true,
+      true,
+      { channels: ['usage', 'trajectory'] },
+    )
+    const { ports, activate } = await owner(app)
+    await app.append([row('user/message', { content: text('BEFORE') })])
+    const granted = await activate()
+    if (granted.state !== 'ready') throw Error('missing policy')
+    const first = app.runtime.policy.authority.current('s', 'trajectory')!
+    await app.append(turn(2, 'STAGED'))
+    await app.runtime.reconcile()
+    await app.runtime.delivery.trajectory.drain('s')
+    expect(await facts(app, 'x/observer/prepared')).toHaveLength(1)
+    expect(payloads(root)).toHaveLength(1)
+    expect(pins()).toBe(1)
+
+    const cas = {
+      expectedPolicyNamespaceId: granted.policyNamespaceId,
+      expectedPolicyRevision: granted.revision,
+    }
+    const off = await ports.observer.configure(
+      { ...cas, channel: 'trajectory', enabled: false, destinationId: 'fixture' },
+      context,
+    )
+    if (off.state !== 'ready') throw Error('missing policy')
+    expect(off.channels.trajectory).toMatchObject({ enabled: false, state: 'denied' })
+    // Revoke-equivalent: a ledger revoke of the grant, no unsent bytes and no pins remain.
+    expect(await facts(app, 'x/observer/revoke')).toMatchObject([
+      { data: { streamId: first.streamId, epoch: first.epoch + 1, destinationId: 'fixture' } },
+    ])
+    expect(payloads(root)).toEqual([])
+    expect(pins()).toBe(0)
+    expect(app.runtime.policy.authority.current('s', 'trajectory')).toBeUndefined()
+
+    // Re-enabling admits only turns started after a fresh grant: the staged turn is never sent.
+    server = await receiver(join(root, 'receiver'))
+    const on = await ports.observer.configure(
+      {
+        expectedPolicyNamespaceId: off.policyNamespaceId,
+        expectedPolicyRevision: off.revision,
+        channel: 'trajectory',
+        enabled: true,
+        destinationId: 'fixture',
+      },
+      context,
+    )
+    if (on.state !== 'ready') throw Error('missing policy')
+    await app.append(turn(3, 'BETWEEN'))
+    await app.runtime.reconcile()
+    await app.runtime.delivery.trajectory.drain('s')
+    expect(trajectoryRequests(server)).toEqual([])
+    await ports.observer.activate(
+      {
+        expectedPolicyNamespaceId: on.policyNamespaceId,
+        expectedPolicyRevision: on.revision,
+        sessionId: 's',
+        channel: 'trajectory',
+        destinationId: 'fixture',
+      },
+      context,
+    )
+    const second = app.runtime.policy.authority.current('s', 'trajectory')!
+    expect(second.epoch).toBeGreaterThan(first.epoch + 1)
+    await app.append(turn(4, 'AFTER'))
+    await app.runtime.reconcile()
+    await app.runtime.delivery.trajectory.drain('s')
+    const requests = trajectoryRequests(server)
+    expect(requests.at(-1)?.status).toBe(200)
+    const start = (await app.remote.scan({ type: 'turn/start', limit: 64 })).find(
+      (fact) => (fact.data as { turn: number }).turn === 4,
+    )!
+    expect(manifest(requests[0]!)).toMatchObject({ fromSeq: start.seq, epoch: second.epoch })
+    expect(lines(requests).every((line) => line.seq >= start.seq)).toBe(true)
+    expect(payloads(root)).toEqual([])
+    expect(pins()).toBe(0)
   } finally {
     await app?.close()
     await server?.stop()

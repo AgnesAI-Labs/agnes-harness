@@ -241,9 +241,7 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
     fence,
     fenceAcknowledged,
     telemetryDisabled: disabled || invalidOverride,
-    destination: trajectory.observerPolicyDestination(options, receiver, approved),
-    offered: trajectory.observerTrajectoryOffer(receiver, approved),
-    ...(options.trajectory ? { trajectoryEnrollment: options.trajectory.enroll } : {}),
+    ...trajectory.observerPolicyRoutes(options, receiver, approved),
     session: createPolicySessions({
       options,
       live,

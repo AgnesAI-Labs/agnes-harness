@@ -12,7 +12,7 @@ import type { ObserverUsageReceiver } from './observer-usage-delivery.js'
 /** The channel 3 owner the home composition hands the policy runtime. */
 export type ObserverTrajectoryPort = Pick<
   ObserverTrajectoryDelivery,
-  'enroll' | 'ready' | 'revoked' | 'status' | 'wake'
+  'enroll' | 'ready' | 'revoked' | 'disabled' | 'status' | 'wake'
 >
 type Approved = (id: string, channel?: 'usage' | 'trajectory') => boolean
 
@@ -41,6 +41,22 @@ export function observerTrajectoryOffer(receiver: ObserverUsageReceiver | undefi
     channel === 'trajectory' && receiver && approved(receiver.destination.id, 'trajectory')
       ? receiver.destination.id
       : undefined
+}
+
+/** The owner policy's route callbacks, and channel 3's enrollment and disable settlement. */
+export function observerPolicyRoutes(
+  options: RuntimeOptions,
+  receiver: ObserverUsageReceiver | undefined,
+  approved: Approved,
+) {
+  return {
+    destination: observerPolicyDestination(options, receiver, approved),
+    offered: observerTrajectoryOffer(receiver, approved),
+    ...(options.trajectory && {
+      trajectoryEnrollment: options.trajectory.enroll,
+      trajectoryDisable: options.trajectory.disabled,
+    }),
+  }
 }
 
 /** One session's channel 3 row: granted with its delivery state, not granted, or blocked. */

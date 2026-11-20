@@ -597,6 +597,31 @@ export async function openTrajectorySpool(input: TrajectorySpoolOptions): Promis
         })
       })
     },
+    retained(after, limit, caller) {
+      return own(async () => {
+        const joined = AbortSignal.any([signal, caller])
+        if (
+          !Number.isSafeInteger(limit) ||
+          limit < 1 ||
+          limit > 64 ||
+          (after !== undefined && !/^m\|[0-9a-f-]{36}$/.test(after))
+        )
+          throw usageFailure('trajectoryPageInvalid')
+        return serial(async () => {
+          const items: { sessionId: string; grant: ReturnType<typeof grant> }[] = []
+          let last = after
+          while (items.length < limit) {
+            joined.throwIfAborted()
+            const next = await controlCatalog.next<{ kind?: unknown }>('m|', last)
+            if (!next) return { items }
+            last = next[0]
+            const selection = next[1].kind === 'draft' ? draft(next[1]) : stored(next[1])
+            items.push({ sessionId: selection.sessionId, grant: selection.grant })
+          }
+          return { items, ...(last ? { cursor: last } : {}) }
+        })
+      })
+    },
     readManifest(batchId, caller) {
       return own(async () => {
         const joined = AbortSignal.any([signal, caller])

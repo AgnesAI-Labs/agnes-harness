@@ -98,6 +98,7 @@ function port(get: () => ObserverTrajectoryDelivery | undefined): ObserverTrajec
     enroll: () => current().enroll(),
     ready: () => current().ready(),
     revoked: (id) => current().revoked(id),
+    disabled: (revoke) => current().disabled(revoke),
     status: (id) => get()?.status(id),
     wake: (id, head) => get()?.wake(id, head),
   }
