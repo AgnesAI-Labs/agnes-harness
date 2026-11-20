@@ -1,6 +1,8 @@
 import { observabilityConfig, observabilityDestinationKey } from '@agnes/observability'
 import { jcs, type ObserverGrant, sha256Hex } from '@agnes/protocol'
 import type { ObserverPolicyDocument } from './observer-policy-contract.js'
+/** A live child's scope binding (contract §11 `ScopeChild`). */
+export type OtlpChildBinding = Readonly<{ parentSessionId: string; childIncarnation: string }>
 export type OtlpConfiguration = {
   destinationId: string
   configurationDigest: string
@@ -31,9 +33,17 @@ export type ObserverOtlpPolicyPort = {
   priority<T>(work: () => Promise<T>): Promise<T>
   configuration(): OtlpConfiguration | undefined
   prepareConfiguration(): Promise<void>
-  beforeActivate(id: string): Promise<void>
-  activate(id: string, grant: ObserverGrant, policy: ObserverPolicyDocument): Promise<void>
+  /** `child` names the same live child object for a child's own root admission and scopes. */
+  beforeActivate(id: string, child?: OtlpChildBinding): Promise<void>
+  activate(
+    id: string,
+    grant: ObserverGrant,
+    policy: ObserverPolicyDocument,
+    child?: OtlpChildBinding,
+  ): Promise<void>
   current(id: string, grant: ObserverGrant): boolean
   fence(id?: string): void
+  /** Joins the original retirement of every scope of that session (after a fence). */
+  drained(id: string): Promise<void>
   ownerChanged(): void
 }

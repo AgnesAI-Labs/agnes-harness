@@ -1323,3 +1323,138 @@ it.each([
     }
   },
 )
+
+it.each(['child', 'root', 'fork'] as const)(
+  'E1 binds a session with the verified child descriptor parent only for a child scope (%s)',
+  async (mode) => {
+    const { writeFile } = await import('node:fs/promises')
+    const { acquireObservability, observabilityConfig } = await import('@agnes/observability')
+    const { jcs, sha256Hex } = await import('@agnes/protocol')
+    const home = privateTempRoot('agh-feed-parent-')
+    await writeFile(
+      join(home, 'observability.json'),
+      JSON.stringify({ enabled: true, endpoint: 'http://collector.invalid' }),
+      { mode: 0o600 },
+    )
+    const config = observabilityConfig({}, { ...process.env, AGH_HOME: home }),
+      destination = observabilityDestinationKey(config),
+      hash = 'a'.repeat(64),
+      id = mode === 'root' ? 's' : 'p/c'
+    const descriptor = {
+      sessionId: id,
+      logicalTurnId: sha256Hex(jcs([hash, 2])),
+      grantActorDigest: hash,
+      policyNamespaceId: hash,
+      destinationKey: destination,
+      configurationDigest: sha256Hex(jcs(config)),
+      contentDigest: sha256Hex(jcs({ redaction: config.redaction ?? 'metadata' })),
+      sourceBinding: hash,
+      privacyDigest: hash,
+      routeGeneration: 1,
+      projectionGeneration: 'g',
+      captureEpoch: 1,
+      grant: {
+        channel: 'otlp' as const,
+        destinationId: destination,
+        streamId: hash,
+        epoch: 1,
+        policyRevision: 1,
+        rulesDigest: hash,
+        grantCut: 1,
+        rulesEventSeq: 1,
+        continuityId: hash,
+      },
+      ...(mode === 'child' ? { child: { parentSessionId: 'p', childIncarnation: 'b'.repeat(64) } } : {}),
+    }
+    const controller = new AbortController()
+    let guard: { current(): unknown } | undefined
+    const scope = Object.freeze({
+      signal: controller.signal,
+      destinationKey: destination,
+      beforeSend: () => guard?.current() === true,
+      authorizeSend: async () => {},
+    })
+    const provider = acquireObservability(home)
+    const binds: unknown[] = []
+    const bindSession = provider.bindSession.bind(provider)
+    provider.bindSession = (key, context) => {
+      binds.push([key, context])
+      return bindSession(key, context)
+    }
+    provider.observe = () => {}
+    provider.observeCanonical = async () => {}
+    provider.drainScope = () => Promise.resolve()
+    // An ordinary fork has a parent in its own log, but no child scope: the kernel is never asked.
+    const kernel = {
+      get: () => (mode === 'fork' ? { d: { log: { parent: { key: 'p', boundarySeq: 3 } } } } : undefined),
+      hooks: { on: () => () => {} },
+    }
+    const feed = await startObservabilityFeed({
+      home,
+      dataDir: home,
+      profileDir: home,
+      profileHash: 'pin',
+      kernel: kernel as never,
+      providers: { catalog: () => [catalogEntry('agnes.otel', true)], select: () => {} } as never,
+      host: { bindHost: async () => provider } as never,
+      sourceCurrent: {
+        bind: () => ({ signal: controller.signal, current: () => true, release() {} }),
+      } as never,
+      policyCurrent: { bind: () => ({ signal: controller.signal, current: () => true }) } as never,
+      canonicalExport: async () => ({
+        sourceSeq: 40,
+        cut: {
+          streamId: hash,
+          turnId: descriptor.logicalTurnId,
+          turnStartSeq: 2,
+          sourceCut: 40,
+          rulesDigest: hash,
+        },
+        projectionGeneration: 'g',
+        sourceProof: { throughSeq: 40, integrityDigest: hash },
+        destinationId: destination,
+        completion: 'turn-end',
+        context: { scope },
+        page: { entries: [] },
+      }),
+      finishCanonicalExport: () => {},
+    })
+    const { createObserverBackend } = await import('../src/runtime/services/observer-backend.js')
+    const backend = createObserverBackend({
+      kernel: { get: () => undefined } as never,
+      home,
+      dataDir: home,
+      profileDir: home,
+      signal: new AbortController().signal,
+      prepareLocalOtlp: feed.prepareLocal,
+      // The live-child check of a child scope (A6) is the Host's own reader; here it admits the target.
+      child: { target: async () => ({}) } as never,
+      deliver: async () => {},
+    })
+    try {
+      guard = (
+        (await backend.command(id, 'otlp.prepare.local', descriptor, controller.signal, scope)) as {
+          guard: { current(): unknown }
+        }
+      ).guard
+      await feed
+        .deliver(
+          id,
+          [{ ...envelope('turn/end', { reason: 'completed', lastAssistantSeq: null }), seq: 40 }],
+          { privateRoots: ['/synthetic-private'], memory: false },
+          new AbortController().signal,
+        )
+        .catch(() => undefined)
+      expect(binds).toHaveLength(1)
+      const [key, context] = binds[0] as [string, { parentSessionKey?: string }]
+      expect(key).toBe(id)
+      if (mode === 'child') expect(context.parentSessionKey).toBe('p')
+      else expect(context).not.toHaveProperty('parentSessionKey')
+    } finally {
+      feed.stop()
+      await provider.dispose()
+      await provider.lifetimeDrained
+      await rm(home, { recursive: true, force: true })
+    }
+  },
+)

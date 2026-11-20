@@ -100,6 +100,26 @@ describe('HostedSessions hibernates idle sessions and wakes them on demand', () 
     expect(purpose).toBe('observer')
   })
 
+  it('A5 refuses a child-targeted command through a hibernated or unopened parent without waking or opening it', async () => {
+    const t = await setup()
+    await t.open('parent')
+    const command = (key: string) =>
+      t.command(key, 'observer.command', {
+        operation: 'installRules',
+        input: { rulesVersion: 'v1' },
+        credential: { kind: 'local' },
+        runId: `observer:${key}`,
+        target: { sessionId: `${key}/child`, childIncarnation: 'a'.repeat(64) },
+      })
+    await t.idle(T)
+    expect(t.hibernated('parent')).toBe(true)
+    const creates = t.creates()
+    await expect(t.hosted.dispatch(command('parent'))).rejects.toThrow('observerAuthorityDenied')
+    await expect(t.hosted.dispatch(command('never-opened'))).rejects.toThrow('observerAuthorityDenied')
+    expect(t.hibernated('parent')).toBe(true)
+    expect(t.creates()).toBe(creates)
+  })
+
   it('hibernates idle sessions on time while Observer discovery reconciles them, and never wakes one to reconcile', async () => {
     const t = await setup()
     const observed = ['observed-a', 'observed-b', 'observed-c']

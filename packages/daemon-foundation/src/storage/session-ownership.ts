@@ -32,6 +32,11 @@ export interface SessionPrincipalOwnership {
   /** Fork parent and boundary ledger seq of an active forked session; callers scope by principal first. */
   lineage(sessionId: string): ForkLineage | undefined
   activeSessionIds(principalId: string): readonly string[]
+  /**
+   * Read-only state of any reservation for the id, pending or active; undefined when none exists. Optional: an
+   * implementation without it offers no way to prove that an id has no ordinary row.
+   */
+  reservationState?(sessionId: string): 'pending' | 'active' | undefined
 }
 
 export type ForkLineage = Readonly<{ parent: string; forkAt: number }>
@@ -244,6 +249,15 @@ export class SessionPrincipalOwnershipIndex implements SessionPrincipalOwnership
     }
   }
 
+  reservationState(sessionId: string): ReservationState | undefined {
+    if (!validIdentity(sessionId)) return undefined
+    try {
+      return this.read(sessionId)?.state
+    } catch {
+      throw unavailable()
+    }
+  }
+
   activeSessionIds(principalId: string): readonly string[] {
     if (!validIdentity(principalId)) return []
     try {
@@ -428,6 +442,10 @@ export class MemorySessionPrincipalOwnership implements SessionPrincipalOwnershi
     return r?.state === 'active' && r.kind === 'fork'
       ? Object.freeze({ parent: r.parentSessionId!, forkAt: r.boundarySeq! })
       : undefined
+  }
+
+  reservationState(sessionId: string): ReservationState | undefined {
+    return validIdentity(sessionId) ? this.owners.get(sessionId)?.state : undefined
   }
 
   activeSessionIds(principalId: string): readonly string[] {

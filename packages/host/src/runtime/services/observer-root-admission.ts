@@ -10,6 +10,11 @@ import {
   validateAgainst,
 } from '@agnes/protocol'
 import { ObserverGrant as GrantSchema } from '@agnes/protocol/gen/session-v1'
+import {
+  isObserverChildTarget,
+  type ObserverChildLiveReader,
+  type ObserverChildTarget,
+} from './observer-child-live.js'
 import { observerOwnBirth, observerParentPrefix, verifyObserverBirthLineage } from './observer-own-birth.js'
 import {
   type createObserverSourceCurrent,
@@ -19,13 +24,20 @@ import {
 
 type Prefix = { sourceProof: { throughSeq: number; integrityDigest: string } }
 type Query = Prefix & { grant: ObserverGrant; turnStartSeq: number; turnId: string }
-function query(raw: unknown): Query | Prefix | undefined {
+/** Each closed query may name a delegated child target; it then admits only that same live child. */
+function query(raw: unknown): { requested: Query | Prefix | undefined; child?: ObserverChildTarget } {
   const json = inspectJsonData(raw, 16 * 1024)
   if (!json.ok || !json.value || typeof json.value !== 'object' || Array.isArray(json.value))
     throw Error('observerSourceUnsupported')
-  const keys = Object.keys(json.value).sort().join()
+  const { child, ...rest } = json.value as Record<string, unknown>
+  if (Object.hasOwn(json.value, 'child') && !isObserverChildTarget(child))
+    throw Error('observerSourceUnsupported')
+  return { requested: prefixQuery(rest), ...(child ? { child: child as ObserverChildTarget } : {}) }
+}
+function prefixQuery(raw: Record<string, unknown>): Query | Prefix | undefined {
+  const keys = Object.keys(raw).sort().join()
   if (!keys) return
-  const value = json.value as unknown as Query
+  const value = raw as unknown as Query
   if (
     !value.sourceProof ||
     Object.keys(value.sourceProof).sort().join() !== 'integrityDigest,throughSeq' ||
@@ -62,6 +74,7 @@ export async function readObserverRoot(
     continuation?: import('@agnes/observability/contract').ObserverContinuityPort['inspect']
     sourceCurrent?: ReturnType<typeof createObserverSourceCurrent>
     root?(id: string, signal: AbortSignal): Promise<NonNullable<ReturnType<Kernel['get']>>>
+    child?: ObserverChildLiveReader
   },
   source: ObserverReadPort,
   id: string,
@@ -69,10 +82,24 @@ export async function readObserverRoot(
   raw: unknown = {},
 ) {
   if (!input.root || !source.snapshot || !input.sourceCurrent) return { supported: false as const }
-  let actual: NonNullable<ReturnType<Kernel['get']>>, requested: Query | Prefix | undefined
+  let actual: NonNullable<ReturnType<Kernel['get']>>,
+    requested: Query | Prefix | undefined,
+    resolve: () => Promise<NonNullable<ReturnType<Kernel['get']>>>,
+    delegation: Parameters<typeof observerOwnBirth>[2]
   try {
-    actual = await input.root(id, signal)
-    requested = query(raw)
+    const parsed = query(raw)
+    requested = parsed.requested
+    const { child } = parsed,
+      reader = input.child,
+      root = input.root
+    if (child && !reader) throw Error('observerSourceUnsupported')
+    // A child target never falls back to the ordinary root, which refuses every task-record child.
+    resolve = child ? async () => (await reader!.target(id, child, signal)).session : () => root(id, signal)
+    if (child) {
+      const value = await reader!.target(id, child, signal)
+      delegation = { kind: value.live.kind, creationId: value.live.creationId }
+      actual = value.session
+    } else actual = await resolve()
   } catch {
     return { supported: false as const }
   }
@@ -87,7 +114,7 @@ export async function readObserverRoot(
   let sourceClosed = false,
     published = false
   try {
-    const birth = observerOwnBirth(id, actual.d.log.parent)
+    const birth = observerOwnBirth(id, actual.d.log.parent, delegation)
     let inherited: Awaited<ReturnType<typeof observerParentPrefix>>
     try {
       inherited = await observerParentPrefix(source, actual.d.log.parent, signal)
@@ -233,7 +260,7 @@ export async function readObserverRoot(
       !token.current() ||
       (hasOrigins && !token.originsCurrent()) ||
       input.kernel.get(id) !== actual ||
-      (await input.root(id, signal).catch(() => undefined)) !== actual
+      (await resolve().catch(() => undefined)) !== actual
     ) {
       token.refuse()
       return { supported: false as const }

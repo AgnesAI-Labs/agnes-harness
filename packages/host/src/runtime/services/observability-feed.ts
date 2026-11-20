@@ -361,9 +361,12 @@ export async function startObservabilityFeed(input: {
               releases.delete(oldest)
               dropped++
             }
-            const generation = input.sessionGeneration?.(key)
+            const generation = input.sessionGeneration?.(key),
+              // E1: only a child scope's verified descriptor names a parent; roots and forks get none.
+              parentSessionKey = binding.childParent(page.context.scope, key)
             const resource: ObservabilitySession = {
               ...(generation ? { generation, pin: generation } : { pin: input.profileHash }),
+              ...(parentSessionKey ? { parentSessionKey } : {}),
             }
             releases.set(key, exporter.bindSession(key, resource))
           }

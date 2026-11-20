@@ -136,6 +136,8 @@ export class RemoteSession {
     credential: unknown,
     signal: AbortSignal,
     onDispatch?: (runId: string, execution: { drained: Promise<void> }) => void,
+    /** A live child of this session: the Worker runs the command on that child, never waking this one. */
+    target?: { sessionId: string; childIncarnation: string },
   ): Promise<unknown> {
     signal.throwIfAborted()
     const runId = `observer:${randomUUID()}`
@@ -156,7 +158,7 @@ export class RemoteSession {
       }
       const result = await this.link.command(
         'observer.command',
-        { operation, input, credential, runId },
+        { operation, input, credential, runId, ...(target ? { target } : {}) },
         { onReply: finish },
       )
       signal.throwIfAborted()

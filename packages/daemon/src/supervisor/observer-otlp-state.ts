@@ -53,4 +53,6 @@ export type OtlpSession = {
   resetOriginals?: readonly Promise<void>[]
   nativeRetained?: { settled: boolean; drained: Promise<void>; off(): void }
   activationPrepared?: OtlpRootProof
+  /** A live resident child's own session: every root query and scope names this same child object. */
+  child?: Readonly<{ parentSessionId: string; childIncarnation: string }>
 }

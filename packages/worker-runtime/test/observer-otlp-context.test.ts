@@ -214,6 +214,22 @@ it('refuses a second scope for the SAME live immutable turn tuple', async () => 
   await expect(t.lane.control(t.frame(2, 'install', hash('8')))).rejects.toThrow('observerOtlpControlRefused')
 })
 
+it.each([
+  ['child scope', { parentSessionId: 'parent', childIncarnation: hash('9') }, true],
+  ['extra key', { parentSessionId: 'parent', childIncarnation: hash('9'), creationId: 'x' }, false],
+  ['short incarnation', { parentSessionId: 'parent', childIncarnation: 'abc' }, false],
+  ['self parent', { parentSessionId: descriptor.sessionId, childIncarnation: hash('9') }, false],
+  ['null', null, false],
+] as const)(
+  'A6 installs a scope with an optional closed child binding only (%s)',
+  async (_name, child, ok) => {
+    const t = fixture()
+    const install = t.lane.control({ ...t.frame(1), descriptor: { ...descriptor, child } })
+    if (ok) await expect(install).resolves.toBeDefined()
+    else await expect(install).rejects.toThrow('observerOtlpControlRefused')
+  },
+)
+
 it('reclaims more than 512 sequential scope incarnations only after their original drain', async () => {
   const t = fixture()
   for (let turn = 1; turn <= 513; turn++) {

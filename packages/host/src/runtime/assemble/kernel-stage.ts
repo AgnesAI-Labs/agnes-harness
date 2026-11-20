@@ -37,6 +37,7 @@ import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { createNetFetch } from '../adapters/index.js'
 import type { ComputerUseHost } from '../computer-use/index.js'
 import { capabilityEnabled } from '../profile/session-capabilities.js'
+import { createObserverChildLive } from '../services/observer-child-live.js'
 import { createSessionHookPort, readTelemetryConsent } from '../sessions/session-hooks.js'
 import { scopeWithGeneration } from './child-agents.js'
 import { hostCommandPathScope } from './command-path-scope.js'
@@ -364,8 +365,22 @@ export async function createKernel(
     observerOrigin,
     /** The storage's raw Observer read port; absent when the storage cannot serve a local Observer source. */
     rawObserver: adapters.storage.observer,
-    observerRoot: createObserverRoot(kernel, adapters.storage, ctx.abort.signal),
-    observerOriginChild: observerChildLookup(kernel, adapters.storage, ctx.abort.signal, observerOrigin),
+    ...observerResolvers(kernel, adapters.storage, ctx.abort.signal, observerOrigin),
+  }
+}
+
+/** Root, live-child and origin-child resolvers, all bound to the SAME actual Kernel and storage. */
+function observerResolvers(
+  kernel: Kernel,
+  storage: ProcessServices['adapters']['storage'],
+  owner: AbortSignal,
+  slot: ObserverOriginSlot,
+) {
+  return {
+    observerRoot: createObserverRoot(kernel, storage, owner),
+    /** Beside the root resolver: live delegated children, never opened or woken. */
+    observerChild: createObserverChildLive(kernel, storage, owner),
+    observerOriginChild: observerChildLookup(kernel, storage, owner, slot),
   }
 }
 

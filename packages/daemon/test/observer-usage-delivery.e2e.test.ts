@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause, setImmediate as yieldControl } from 'node:timers/promises'
 import type { ConnectionOptions } from 'node:tls'
+import { createObservabilityIdentity } from '@agnes/observability'
 import { validateIngestManifest } from '@agnes/observability/observer'
 import type { ObserverGrant } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
+import { childHome, startCollector, step } from './fixtures/observer-child-home.js'
 import { home, startObserverDeliveryReceiver } from './fixtures/observer-delivery-home.js'
 
 const routing = vi.hoisted(() => ({
@@ -1355,3 +1357,122 @@ it.each(['normal', 'managed reset', 'revoke reactivation'])(
   },
   30_000,
 )
+
+it('A2-A7/C4/C7/E1 grants live resident children their own OTLP export, labelled with the parent id, through the real Worker and HTTP collector', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-child-otlp-')))
+  const collector = await startCollector()
+  let scenario: Awaited<ReturnType<typeof childHome>> | undefined
+  try {
+    // 1. Three live resident children A, B, C from one parent turn, before the parent has any grant (M9).
+    scenario = await childHome(root, collector.port, 3)
+    const { app, ownership, keys } = scenario
+    const [a, b, c] = keys as [string, string, string]
+    const destinationKey = (await scenario.ready()).channels.otlp.destinationId!
+    const identity = createObservabilityIdentity(join(root, 'home'))
+    const hashed = (id: string) => identity(destinationKey, 'session', id)
+    const exported = (id: string) => collector.spans().filter((span) => span.session === hashed(id))
+    // 2. After that turn ends the owner grants the parent, then A and B (continuity first); C gets an
+    // ordinary pending row first, so its activation is refused and the row stays as it was.
+    await step('reconcile', app.runtime.reconcile())
+    await scenario.activate('s')
+    for (const id of [a, b]) {
+      const before = await scenario.ready(id)
+      expect(before).toMatchObject({
+        canEnrollContinuation: true,
+        channels: {
+          otlp: { state: 'blocked', reason: 'observerSourceUnsupported', canActivate: false },
+          usage: { canActivate: false, canRevoke: false },
+          trajectory: { canActivate: false, canRevoke: false },
+        },
+      })
+      await scenario.enroll(id)
+      expect(await scenario.ready(id)).toMatchObject({
+        canEnrollContinuation: false,
+        channels: { otlp: { state: 'local', canActivate: true, canRevoke: false } },
+      })
+      const active = await scenario.activate(id)
+      expect(active).toMatchObject({ channels: { otlp: { state: 'active', canRevoke: true } } })
+      // C7: its own grant row, in its own ledger, above the inherited parent prefix.
+      const grants = (await step('rows', scenario.rows(id))).filter((row) => row.type === 'x/observer/grant')
+      expect(grants).toHaveLength(1)
+      expect(app.runtime.policy.authority.current(id, 'otlp')).toMatchObject({ channel: 'otlp' })
+      expect(app.runtime.policy.authority.current(id, 'usage')).toBeUndefined()
+    }
+    expect(ownership.bindNew(c, 'local-owner')).toBe(true)
+    await expect(scenario.enroll(c)).rejects.toThrow()
+    await expect(scenario.activate(c)).rejects.toThrow()
+    expect(ownership.reservationState(c)).toBe('pending')
+    expect(app.runtime.policy.authority.current(c, 'otlp')).toBeUndefined()
+    // Operator entries never become ordinary rows (A3).
+    expect(ownership.activeSessionIds('local-owner')).toEqual(['s'])
+    for (const id of [a, b]) expect(ownership.resolve(id)).toBeUndefined()
+    // 3. The parent's next real turn starts a new turn in every child; it spawns no child.
+    await step('message', scenario.message([a, b, c]))
+    for (const id of [a, b, c]) await scenario.turnsEnded(id, 2)
+    for (let n = 0; n < 40 && !(exported(a).length && exported(b).length); n++) {
+      await step('reconcile', app.runtime.reconcile())
+      await pause(50)
+    }
+    // C4: only A's and B's turn after their own grant; their first turns and all of C stay local.
+    for (const id of [a, b]) {
+      expect(exported(id).filter((span) => span.name === 'turn')).toHaveLength(1)
+    }
+    expect(exported(c)).toEqual([])
+    // Every record a child exports carries its parent's id as the fixed, hashed `session.parent_id`;
+    // the parent's own records carry none.
+    const groups = collector.resources()
+    const parentId = groups.find((group) => group.session === hashed('s'))?.session
+    expect(parentId).toBe(hashed('s'))
+    for (const id of [a, b]) {
+      const own = groups.filter((group) => group.session === hashed(id))
+      expect(own.map((group) => group.kind)).toEqual(
+        expect.arrayContaining(['resourceSpans', 'resourceLogs']),
+      )
+      expect(new Set(own.map((group) => group.parent))).toEqual(new Set([parentId]))
+    }
+    expect(groups.filter((group) => group.session === hashed('s') && group.parent)).toEqual([])
+    expect(JSON.stringify(collector.received)).not.toContain(a)
+    // Revoking A stops A only; B and the parent keep exporting.
+    await scenario.revoke(a)
+    expect(app.runtime.policy.authority.current(a, 'otlp')).toBeUndefined()
+    expect(app.runtime.policy.authority.current(b, 'otlp')).toMatchObject({ channel: 'otlp' })
+    expect(app.runtime.policy.authority.current('s', 'otlp')).toMatchObject({ channel: 'otlp' })
+    const aBefore = exported(a).length
+    await step('message', scenario.message([a, b]))
+    for (const id of [a, b]) await scenario.turnsEnded(id, 3)
+    for (let n = 0; n < 40 && exported(b).filter((span) => span.name === 'turn').length < 2; n++) {
+      await step('reconcile', app.runtime.reconcile())
+      await pause(50)
+    }
+    expect(exported(b).filter((span) => span.name === 'turn')).toHaveLength(2)
+    expect(exported(a)).toHaveLength(aBefore)
+    // Revoking the parent leaves B's own grant in place (C7).
+    await scenario.revoke('s')
+    expect(app.runtime.policy.authority.current('s', 'otlp')).toBeUndefined()
+    expect(app.runtime.policy.authority.current(b, 'otlp')).toMatchObject({ channel: 'otlp' })
+    await step('message', scenario.message([b]))
+    await scenario.turnsEnded(b, 4)
+    for (let n = 0; n < 40 && exported(b).filter((span) => span.name === 'turn').length < 3; n++) {
+      await step('reconcile', app.runtime.reconcile())
+      await pause(50)
+    }
+    expect(exported(b).filter((span) => span.name === 'turn')).toHaveLength(3)
+    // C is usable throughout: the refused activation changed nothing in its conversation.
+    expect(
+      (await step('rows', scenario.rows(c))).filter((row) => row.type.startsWith('x/observer/grant')),
+    ).toEqual([])
+  } finally {
+    console.info('child OTLP body settled', {
+      health: scenario?.app.runtime.otlpHealth(),
+      originals: scenario?.app.originalStatus(),
+    })
+    try {
+      await scenario?.app.close()
+      console.info('child OTLP cleanup', scenario?.app.cleanupStatus())
+    } finally {
+      await collector.close()
+      if (scenario?.app.cleanupStatus().originalExits === 'complete')
+        await rm(root, { recursive: true, force: true })
+    }
+  }
+}, 120_000)

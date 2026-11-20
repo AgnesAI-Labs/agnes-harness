@@ -87,6 +87,7 @@ export async function startKernelHooks(
     signal: ctx.abort.signal,
     raw: input.kernelStage.rawObserver,
     root: input.kernelStage.observerRoot,
+    child: input.kernelStage.observerChild,
     originChild: input.kernelStage.observerOriginChild,
     sourceCurrent,
     ...(observabilityFeed

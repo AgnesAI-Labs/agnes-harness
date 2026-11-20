@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   MemorySessionPrincipalOwnership,
+  type SessionPrincipalOwnership,
   SessionPrincipalOwnershipIndex,
 } from '../src/storage/session-ownership.js'
 import { sqliteTables } from './sqlite-tables.js'
@@ -67,6 +68,33 @@ describe.each([
     expect(f.ownership.lineage('child')).toEqual({ parent: 'parent', forkAt: 7 })
     expect(f.ownership.lineage('parent')).toBeUndefined()
     expect(f.ownership.lineage('other-child')).toBeUndefined()
+    await f.close()
+  })
+
+  it('A2 reports a reservation state, pending or active, without changing any existing answer', async () => {
+    const f = fixture()
+    const read = (id: string) => f.ownership.reservationState?.(id)
+    expect(read('session-a')).toBeUndefined()
+    expect(f.ownership.bindNew('session-a', 'owner-a')).toBe(true)
+    expect(read('session-a')).toBe('pending')
+    // A pending row is still invisible to the ordinary permission reads.
+    expect(f.ownership.resolve('session-a')).toBeUndefined()
+    expect(f.ownership.activeSessionIds('owner-a')).toEqual([])
+    expect(f.ownership.bindNew('session-a', 'owner-a')).toBe(true)
+    expect(f.ownership.activateNew('session-a', 'owner-a')).toBe(true)
+    expect(read('session-a')).toBe('active')
+    expect(f.ownership.resolve('session-a')).toEqual({ active: true, principalId: 'owner-a' })
+    expect(f.ownership.inherit('session-a', 'fork', 'owner-a', 3)).toBe(true)
+    expect(read('fork')).toBe('pending')
+    expect(f.ownership.lineage('fork')).toBeUndefined()
+    // The read never writes: inherit and bindNew keep their existing-row answers.
+    expect(f.ownership.inherit('session-a', 'fork', 'owner-a', 3)).toBe(true)
+    expect(f.ownership.bindNew('fork', 'owner-a')).toBe(false)
+    expect(f.ownership.activateFork('session-a', 'fork', 'owner-a', 3)).toBe(true)
+    expect(read('fork')).toBe('active')
+    expect(f.ownership.lineage('fork')).toEqual({ parent: 'session-a', forkAt: 3 })
+    expect(f.ownership.activeSessionIds('owner-a')).toEqual(['fork', 'session-a'])
+    for (const value of ['', 'bad\u0000id', 'x'.repeat(513)]) expect(read(value)).toBeUndefined()
     await f.close()
   })
 
@@ -191,6 +219,35 @@ it('rejects proxy and accessor-bearing storage capabilities without invoking the
     'session principal ownership unavailable',
   )
   expect(touched).toBe(false)
+})
+
+it('A2 keeps reservationState optional for other implementations of the exported interface', () => {
+  // Compiles without the optional member; callers treat its absence as "no child branch".
+  const minimal: SessionPrincipalOwnership = {
+    bindNew: () => false,
+    creator: () => undefined,
+    ownsNewReservation: () => false,
+    activateNew: () => false,
+    inherit: () => false,
+    activateFork: () => false,
+    resolve: () => undefined,
+    lineage: () => undefined,
+    activeSessionIds: () => [],
+  }
+  expect(minimal.reservationState).toBeUndefined()
+})
+
+it('fails closed on a corrupt row when reading the reservation state', async () => {
+  const tables = sqliteTables()
+  const table = tables.table('session_principal_ownership')
+  const ownership = new SessionPrincipalOwnershipIndex(table)
+  expect(ownership.bindNew('session-a', 'owner-a')).toBe(true)
+  table.exec('UPDATE session_principal_ownership SET reservation_state = ? WHERE session_id = ?', [
+    'forged',
+    'session-a',
+  ])
+  expect(() => ownership.reservationState('session-a')).toThrow('session principal ownership unavailable')
+  await tables.close()
 })
 
 it('fails closed when an active ownership row is structurally corrupt', async () => {

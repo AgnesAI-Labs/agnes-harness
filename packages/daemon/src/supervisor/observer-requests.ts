@@ -4,6 +4,17 @@ import type { StoresState } from './assembly-stores.js'
 import type { createObserverContinuity } from './observer-continuity.js'
 import type { createObserverSourceBudget, ObserverWorkerOwner } from './observer-source-budget.js'
 import type { WorkerPool } from './worker-pool.js'
+
+const CHILD_OPERATIONS = new Set([
+  'authorize',
+  'otlp.page',
+  'otlp.authorize',
+  'continuity.inspect',
+  'continuity.enroll',
+  'continuity.witness',
+  'continuity.anchor',
+  'continuity.repair-witness',
+])
 export function createObserverRequests(input: {
   state: AssemblyBase & StoresState
   pool: WorkerPool
@@ -12,6 +23,8 @@ export function createObserverRequests(input: {
   continuity: ReturnType<typeof createObserverContinuity>
   notify(id: string): void
   fence(id: string): void
+  /** A usable operator entry of a live child (Observer-only; never an ordinary permission). */
+  child?(id: string): boolean
   otlp?(
     id: string,
     operation: string,
@@ -19,7 +32,7 @@ export function createObserverRequests(input: {
     origin: ObserverWorkerOwner,
   ): Promise<unknown>
 }) {
-  const { state, pool, signal, budget, continuity, notify, fence, otlp } = input
+  const { state, pool, signal, budget, continuity, notify, fence, otlp, child } = input
   return async (
     id: string,
     raw: unknown,
@@ -47,7 +60,15 @@ export function createObserverRequests(input: {
     }
     if (operation === 'workspace') return (await state.workspaceCatalog.restoreBinding(id)).canonicalRoot
     const owner = state.sessionOwnership.resolve(id)
-    if (!owner?.active) throw Error('observerAuthorityDenied')
+    // A child reaches only its own owner command authority, continuity and OTLP pages; never usage.
+    if (
+      !owner?.active &&
+      !(
+        child?.(id) &&
+        (CHILD_OPERATIONS.has(operation) || (operation === 'export-admission' && !!input?.jobs))
+      )
+    )
+      throw Error('observerAuthorityDenied')
     if (
       operation === 'otlp.page' ||
       operation === 'otlp.authorize' ||
