@@ -154,10 +154,10 @@ type Fixture = {
   dataDir: string
 }
 
-const saveSwitch = (dataDir: string, enabled: boolean) => {
+const saveSwitch = async (dataDir: string, enabled: boolean) => {
   const store = new RefinementSettingsStore(dataDir, PROFILE, dataDir)
   store.save(
-    { credentialRef: reviewCredential(dataDir, dataDir), model: reviewModel, enabled, mode: 'auto' },
+    { credentialRef: await reviewCredential(dataDir, dataDir), model: reviewModel, enabled, mode: 'auto' },
     store.read().revision,
   )
 }
@@ -195,7 +195,7 @@ async function withHost(
   } finally {
     closeSync(credential)
   }
-  if (o.switchOn) saveSwitch(o.dataDir, true)
+  if (o.switchOn) await saveSwitch(o.dataDir, true)
   let next = 0
   const capture = await startWireCapture(async (body) => {
     if (JSON.stringify(body).includes(PLANNER_MARK)) throw new Error('Review reached the chat provider')
@@ -362,7 +362,7 @@ describe('the refinement loop in an assembled host', () => {
         async ({ session, planner, main, alternatePlanner }) => {
           await turn(session, 'Check the release notes.')
           const store = new RefinementSettingsStore(dataDir, PROFILE, dataDir)
-          const credentialRef = reviewCredential(dataDir, dataDir)
+          const credentialRef = await reviewCredential(dataDir, dataDir)
           const { revision } = store.save(
             { enabled: false, mode: 'manual', credentialRef },
             store.read().revision,
@@ -390,11 +390,14 @@ describe('the refinement loop in an assembled host', () => {
             revision,
             fallback,
           )
-          const review = await requestRefinement(session)
+          // The service bills the person's key at a price nobody here knows: their own review waits for
+          // them to accept it, every time.
+          await expect(requestRefinement(session)).rejects.toMatchObject({ data: { reason: 'unpriced' } })
+          const review = await requestRefinement(session, undefined, undefined, true)
           let queued: Awaited<ReturnType<typeof requestRefinement>>
           try {
             await until('the first review reaches the gateway', () => planner().length === 1)
-            queued = await requestRefinement(session)
+            queued = await requestRefinement(session, undefined, undefined, true)
             expect(session.state.refinementRuns.get(queued.runId)?.state).toBe('queued')
             // The test key is already in the local store when the owner changes addresses.
             await createCredentialStore({ root: dataDir }).putGeneric(credentialRef, alternateKey, {
@@ -432,7 +435,7 @@ describe('the refinement loop in an assembled host', () => {
             reason: 'settings-changed',
           })
           await turn(session, 'Check the release checklist.')
-          const next = await requestRefinement(session)
+          const next = await requestRefinement(session, undefined, undefined, true)
           await until(
             'the second review ends',
             () => session.state.refinementRuns.get(next.runId)?.state === 'no-op',
@@ -524,6 +527,12 @@ describe('the refinement loop in an assembled host', () => {
             'no-op',
           ])
           expect(planner()).toHaveLength(1)
+          // The person's key is billed by usage at a price nobody here knows: the review's cost row
+          // records its tokens, and neither a made-up zero nor NaN credits.
+          const costs = (await scan(session, 'cost/ledger')).filter((row) => row.lane === 'refinement')
+          expect(costs).toHaveLength(1)
+          expect(costs[0]?.data).not.toHaveProperty('credits')
+          expect(costs[0]?.data).toMatchObject({ purpose: 'side-call', creditSource: 'estimated' })
           expect(await scan(session, ['harness/refine', 'harness/entry'])).toEqual([])
           expect(entries(session)).toEqual([])
           await turn(session, 'Anything else?')
@@ -576,7 +585,12 @@ describe('the refinement loop in an assembled host', () => {
           async (t) => {
             session = t.session
             await turn(t.session, 'Read notes.txt and tell me what it says.')
-            const { runId } = await requestRefinement(t.session, 'where the notes file lives')
+            const { runId } = await requestRefinement(
+              t.session,
+              'where the notes file lives',
+              undefined,
+              true,
+            )
             await until('the planning call is sent', () => plannerWaiting)
             expect(t.session.state.refinementRuns.get(runId)?.state).toBe('planning')
             // Not blocked: this turn runs to its end while the planning call was unanswered at its start.
@@ -604,8 +618,8 @@ describe('the refinement loop in an assembled host', () => {
     '%s: with refinement switched off the same script writes and sends nothing of it',
     async (api) => {
       await withDataDir(async (dataDir) => {
-        saveSwitch(dataDir, true)
-        saveSwitch(dataDir, false)
+        await saveSwitch(dataDir, true)
+        await saveSwitch(dataDir, false)
         await withHost(
           { api, dataDir, switchOn: false, steps: loopSteps(), plan: () => NOTHING_TO_KEEP },
           async ({ session, main, planner }) => {
@@ -639,7 +653,7 @@ describe('the refinement loop in an assembled host', () => {
     async (api) => {
       await withDataDir(async (dataDir) => {
         await loop(api, dataDir)
-        saveSwitch(dataDir, false)
+        await saveSwitch(dataDir, false)
         // The baseline session reads this very switch: saved, now off, and not the never-saved default.
         const saved = new RefinementSettingsStore(dataDir, BASELINE_PROFILE).read()
         const neverSaved = new RefinementSettingsStore(join(dataDir, 'never-saved'), BASELINE_PROFILE).read()

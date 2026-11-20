@@ -24,6 +24,7 @@ export type {
   ObserverUsageRecord,
   TokenObservation,
 } from '../gen/ts/session-v1.js'
+export { observeTokenUsage, TOKEN_BUCKETS } from './observed-usage.js'
 
 /** Reserved backend control facts are private on every exporter surface. */
 export function isObserverControlEvent(type: string): boolean {

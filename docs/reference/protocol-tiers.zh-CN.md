@@ -165,6 +165,7 @@
 
 ### 凭据
 
+- `_agnes/v1/admin.cloud.authorize`
 - `_agnes/v1/admin.credentials.list`
 - `_agnes/v1/admin.credentials.create`
 - `_agnes/v1/admin.credentials.set`
