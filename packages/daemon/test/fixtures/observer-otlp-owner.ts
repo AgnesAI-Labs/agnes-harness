@@ -67,7 +67,9 @@ export async function otlpOwnerFixture(
   let head = 6,
     grants = 1,
     waited = false,
-    runtime: ReturnType<typeof createObserverOtlpRuntime>
+    runtime: ReturnType<typeof createObserverOtlpRuntime>,
+    /** Answers (or fails) the Host side of a turn-scope admission instead of the default proof. */
+    scopeRoot: ((verified: Record<string, unknown>) => unknown) | undefined
   const proof = () => ({ throughSeq: head, integrityDigest: hash })
   const cut = (sourceCut: number) => ({
     streamId: hash,
@@ -82,8 +84,8 @@ export async function otlpOwnerFixture(
     if (operation === 'otlp.root') roots.push(input)
     if (operation === 'otlp.root' && child?.refuseTurn?.() && (input as { turnId?: string }).turnId)
       return { supported: false }
-    if (operation === 'otlp.root')
-      return {
+    if (operation === 'otlp.root') {
+      const verified = {
         supported: true,
         ...proof(),
         startDigest: hash,
@@ -92,6 +94,8 @@ export async function otlpOwnerFixture(
         grantActorDigest: hash,
         grant,
       }
+      return scopeRoot && (input as { turnId?: unknown }).turnId ? scopeRoot(verified) : verified
+    }
     if (operation !== 'deliver') throw Error('unexpected source operation')
     const wire = (input as { otlpJobs: { jobId: string; sourceSeq: number; completion?: string }[] })
       .otlpJobs[0]!
@@ -157,6 +161,9 @@ export async function otlpOwnerFixture(
     proof,
     setHead: (value: number) => {
       head = value
+    },
+    setScopeRoot: (value: typeof scopeRoot) => {
+      scopeRoot = value
     },
     close: () => rm(home, { recursive: true, force: true }),
   }

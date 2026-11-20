@@ -17,7 +17,7 @@ import {
   settleOtlpChild,
 } from './observer-otlp-child.js'
 import { createOtlpControl, OtlpControlCapacity } from './observer-otlp-control.js'
-import { retainOtlpNative } from './observer-otlp-native.js'
+import { retainOtlpNative, unpublishedOtlpRoot } from './observer-otlp-native.js'
 import { readOtlpConfiguration } from './observer-otlp-policy.js'
 import { createOtlpProgress, createOtlpRecordBudget, OtlpRecordCapacity } from './observer-otlp-progress.js'
 import { createOtlpReset } from './observer-otlp-reset.js'
@@ -152,7 +152,8 @@ class ObserverOtlpRuntime {
     const result = (await this.options.source(id, signal, (abort) =>
       this.options.backend(id, 'otlp.root', input, abort, worker),
     )) as Root
-    if (result?.supported === false) throw new OtlpRootRefused()
+    // Only exactly `{supported:false}` is the Host's clear refusal; it published nothing.
+    if (unpublishedOtlpRoot(result)) throw new OtlpRootRefused()
     if (
       !result?.supported ||
       !Number.isSafeInteger(result.throughSeq) ||
@@ -287,9 +288,17 @@ class ObserverOtlpRuntime {
       signal,
       session.control.worker,
     ).catch((error: unknown) => {
-      // I-2: the Host refused this child's target (not the same live child).
+      // The Host clearly published nothing, so the claim covers no native target. Any uncertain
+      // outcome (a lost reply, a transport error) keeps it until the captured Worker exits.
+      if (error instanceof OtlpRootRefused) consumed()
+      // I-2: for a child, that refusal means it is not the same live child.
       throw session.child && error instanceof OtlpRootRefused ? new OtlpChildRefused() : error
     })
+    // F6: a verified prefix the Host refused to publish carries no source binding; nothing went live.
+    if (!Object.hasOwn(verified, 'sourceBinding')) {
+      consumed()
+      refuse()
+    }
     const candidate = this.options.policy().otlpCandidate(id),
       config = this.configuration()
     if (

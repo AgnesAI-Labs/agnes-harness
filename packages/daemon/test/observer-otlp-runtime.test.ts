@@ -638,3 +638,119 @@ it.each(['shared', 'worktree'] as const)(
     }
   },
 )
+
+it.each([
+  ['refused', () => ({ supported: false }), 'released'],
+  ['unpublished prefix (F6)', ({ sourceBinding: _, ...rest }: Record<string, unknown>) => rest, 'released'],
+  [
+    'transport error',
+    () => {
+      throw Error('synthetic link loss')
+    },
+    'held',
+  ],
+  ['missing reply', () => undefined, 'held'],
+  ['unclear refusal', () => ({ supported: false, extra: true }), 'held'],
+  [
+    'published, then refused',
+    (verified: Record<string, unknown>) => ({ ...verified, sourceBinding: 'b'.repeat(64) }),
+    'held',
+  ],
+] as const)(
+  'releases the native target claim only when the Host clearly published nothing (%s)',
+  async (_case, reply, claim) => {
+    const { otlpOwnerFixture } = await import('./fixtures/observer-otlp-owner.js')
+    const f = await otlpOwnerFixture(),
+      signal = new AbortController().signal
+    try {
+      const event = (seq: number, type: string, data: unknown) => ({
+        seq,
+        type,
+        data,
+        lane: 'main',
+        origin: 'system',
+        trust: 'trusted',
+      })
+      const batch = {
+        sessionId: 's',
+        fromSeq: 7,
+        toSeq: 8,
+        privacy: { privateRoots: ['/synthetic-private'], memory: false, tainted: false },
+        events: [event(7, 'turn/start', { turn: 1, trigger: 'prompt' }), event(8, 'cost/ledger', {})],
+      } as never
+      f.setHead(8)
+      f.setScopeRoot(reply)
+      f.runtime.stage(batch)
+      await expect(f.runtime.detached(batch, signal, f.proof())).rejects.toThrow()
+      expect(f.runtime.health()).toMatchObject({
+        scopes: 0,
+        jobs: 0,
+        retainedNative: claim === 'released' ? 0 : 1,
+      })
+      // A later tick, with the Host now publishing, installs only when no uncertain claim remains.
+      f.setScopeRoot(undefined)
+      f.runtime.stage(batch)
+      const retried = await f.runtime.detached(batch, signal, f.proof())
+      if (claim === 'released') {
+        expect(retried).toEqual({ acceptedThrough: 8 })
+        expect(f.delivered.map((value) => value.seq)).toEqual([7, 8])
+        expect(f.runtime.health()).toMatchObject({ scopes: 1, retainedNative: 0 })
+      } else {
+        expect(retried).toEqual({ acceptedThrough: 6 })
+        expect(f.delivered).toEqual([])
+        expect(f.runtime.health()).toMatchObject({ scopes: 0, retainedNative: 1 })
+      }
+    } finally {
+      f.originalExited(true)
+      await f.close()
+    }
+  },
+)
+
+it.each([
+  ['clear refusal', () => ({ supported: false }), 'released'],
+  ['unpublished prefix (F6)', ({ sourceBinding: _, ...rest }: Record<string, unknown>) => rest, 'released'],
+  [
+    'transport error',
+    () => {
+      throw Error('synthetic link loss')
+    },
+    'held',
+  ],
+] as const)('applies the same native claim rule to a child scope (%s)', async (reply, answer, claim) => {
+  const { otlpOwnerFixture } = await import('./fixtures/observer-otlp-owner.js')
+  const f = await otlpOwnerFixture(undefined, { binding: childBinding })
+  try {
+    const batch = turnBatch(7)
+    f.setHead(7)
+    f.setScopeRoot(answer)
+    f.runtime.stage(batch as never)
+    const outcome = await f.runtime.detached(batch as never, new AbortController().signal, f.proof()).then(
+      (value) => value,
+      (error: unknown) => error,
+    )
+    expect(f.runtime.health()).toMatchObject({
+      scopes: 0,
+      jobs: 0,
+      retainedNative: claim === 'released' ? 0 : 1,
+    })
+    // A clear refusal of the child's target also ends its operator entry (I-2) without failing the tick.
+    if (reply === 'clear refusal') {
+      expect(outcome).toEqual({ acceptedThrough: 6 })
+      expect(f.released).toEqual(['s'])
+    } else {
+      expect(outcome).toBeInstanceOf(Error)
+      expect(f.released).toEqual([])
+    }
+    // Its session then drops at once; only an uncertain claim waits for the captured Worker to exit.
+    f.runtime.fence('s')
+    const dropped = await Promise.race([
+      f.runtime.drop('s').then(() => 'dropped'),
+      new Promise((resolve) => setTimeout(resolve, 300, 'held')),
+    ])
+    expect(dropped).toBe(claim === 'released' ? 'dropped' : 'held')
+  } finally {
+    f.originalExited(true)
+    await f.close()
+  }
+})

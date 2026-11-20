@@ -11,7 +11,10 @@ export type OtlpSettledChild = {
   prepared?: import('./observer-otlp-state.js').OtlpRootProof
 }
 
-/** The Host answered root admission with `supported: false`; same message as every other root refusal. */
+/**
+ * The Host answered root admission with exactly `{supported: false}`, so nothing was published.
+ * Same message as every other root refusal.
+ */
 export class OtlpRootRefused extends Error {
   constructor() {
     super('observerOtlpUnavailable')
