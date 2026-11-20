@@ -10,8 +10,6 @@ import {
   otlpStatus,
   recordBytes,
   sessionStatus,
-  trajectoryStatus,
-  usageExternalStatus,
   usageStatus,
 } from '../src/settings/observer-model.js'
 
@@ -133,51 +131,12 @@ it('names the collector by the sanitized owner host, else the saved endpoint hos
   expect(otlpDestination(undefined, undefined)).toBeUndefined()
 })
 
-it('records usage locally without a destination and keeps external sending gated on a verified receiver', () => {
+it('records usage locally on this device only', () => {
   expect(usageStatus(unknown)).toEqual({ tone: 'muted', key: 'off', reason: 'setupFirst' })
   expect(usageStatus(ready())).toEqual({ tone: 'muted', key: 'off' })
-  const local = ready({ usage: { ...off, enabled: true, state: 'local' } })
-  expect(usageStatus(local)).toEqual({ tone: 'ok', key: 'recording' })
-  expect(usageExternalStatus(local)).toEqual({
-    tone: 'muted',
-    key: 'unavailable',
-    reason: 'receiverUnverified',
-  })
-  expect(usageExternalStatus({ ...local, telemetryDisabled: true })).toMatchObject({
-    reason: 'telemetryDisabled',
-  })
-  const routed = (state: string, reason?: string) =>
-    ready({ usage: { ...off, enabled: true, destinationId: 'r', state, ...(reason ? { reason } : {}) } })
-  expect(usageExternalStatus(routed('blocked', 'receiverUnverified'))).toEqual({
-    tone: 'warn',
-    key: 'blocked',
-    reason: 'receiverUnverified',
-  })
-  expect(usageExternalStatus(routed('active'))).toEqual({ tone: 'ok', key: 'sending' })
-  expect(usageExternalStatus(routed('local'))).toMatchObject({ key: 'notGranted' })
-})
-
-it('keeps trajectory unavailable without a verified receiver, and off, on or blocked with one', () => {
-  expect(trajectoryStatus(unknown)).toEqual({ tone: 'muted', key: 'off', reason: 'setupFirst' })
-  expect(trajectoryStatus(ready())).toEqual({
-    tone: 'muted',
-    key: 'unavailable',
-    reason: 'trajectoryReceiverUnverified',
-  })
-  const offered = { ...off, destinationId: 'fixture' }
-  expect(trajectoryStatus(ready({ trajectory: offered }))).toEqual({ tone: 'muted', key: 'off' })
-  expect(trajectoryStatus(ready({ trajectory: { ...offered, enabled: true, state: 'local' } }))).toEqual({
+  expect(usageStatus(ready({ usage: { ...off, enabled: true, state: 'local' } }))).toEqual({
     tone: 'ok',
-    key: 'on',
-  })
-  expect(
-    trajectoryStatus(
-      ready({ trajectory: { ...offered, enabled: true, state: 'blocked', reason: 'receiverUnverified' } }),
-    ),
-  ).toEqual({ tone: 'warn', key: 'blocked', reason: 'trajectoryReceiverUnverified' })
-  expect(trajectoryStatus(ready({ trajectory: offered }, { telemetryDisabled: true }))).toMatchObject({
-    key: 'unavailable',
-    reason: 'telemetryDisabled',
+    key: 'recording',
   })
 })
 

@@ -31,10 +31,10 @@ test('Observer owner loop: fresh home off, local usage on, a turn recorded and v
   await expect(tag(page, 'observer-state')).toHaveAttribute('data-state', 'off')
   await expect(tag(page, 'observer-otlp-state')).toHaveAttribute('data-state', 'off')
   await expect(tag(page, 'observer-usage-state')).toHaveAttribute('data-state', 'off')
-  await expect(tag(page, 'observer-usage-external')).toHaveAttribute('data-state', 'unavailable')
-  await expect(tag(page, 'observer-trajectory-state')).toHaveAttribute('data-state', 'off')
   await expect(tag(page, 'observer-usage-toggle')).toBeDisabled()
-  await expect(tag(page, 'observer-trajectory-toggle')).toHaveCount(0)
+  // Only operator export and local usage exist: nothing else is ever offered.
+  await expect(page.locator('[data-observer-card]')).toHaveCount(2)
+  await expect(tag(page, 'observer-usage-external')).toHaveCount(0)
   expect(existsSync(join(runtime.home, 'observability', 'usage'))).toBe(false)
   await translated(page)
   await accessible(page, info, 'observer-fresh-en')
@@ -49,22 +49,14 @@ test('Observer owner loop: fresh home off, local usage on, a turn recorded and v
   await expect(tag(page, 'observer-setup')).toHaveCount(0)
   await expect(tag(page, 'observer-usage-toggle')).toBeEnabled()
   await expect(tag(page, 'observer-state')).toHaveAttribute('data-state', 'off')
-  // Production has no verified receiving service: trajectory sharing stays unavailable, never offered.
-  await expect(tag(page, 'observer-trajectory-state')).toHaveAttribute('data-state', 'unavailable')
-  await expect(tag(page, 'observer-trajectory')).toContainText(
-    'No verified receiving service is configured, so nothing is shared.',
-  )
-  await expect(tag(page, 'observer-trajectory-toggle')).toHaveCount(0)
 
-  // Local usage recording on: no destination, external sending stays gated.
+  // Local usage recording on: records stay on this device.
   await tag(page, 'observer-usage-toggle').click()
   await expect(tag(page, 'observer-usage-toggle')).toHaveAttribute('aria-checked', 'true')
   await expect(tag(page, 'observer-usage-state')).toHaveAttribute('data-state', 'recording')
   await expect(tag(page, 'observer-state')).toHaveAttribute('data-state', 'on')
-  await expect(tag(page, 'observer-usage-external')).toHaveAttribute('data-state', 'unavailable')
   const owner = await client.request('_agnes/v1/admin.observer.get', {})
   expect(owner).toMatchObject({ state: 'ready', channels: { usage: { enabled: true, state: 'local' } } })
-  expect(owner.state === 'ready' && owner.channels.usage.destinationId).toBeFalsy()
   await evidence(page, info, 'observer-recording-en')
 
   // The conversation opened before recording was on is not recorded, even for a turn run now.
@@ -142,7 +134,7 @@ test('Observer owner loop: fresh home off, local usage on, a turn recorded and v
   await section(page, 'diagnostics')
   await expect(tag(page, 'observer-usage')).toContainText('用量摘要')
   await expect(tag(page, 'observer-otlp')).toContainText('运维导出（OTLP）')
-  await expect(tag(page, 'observer-trajectory')).toContainText('没有已验证的接收服务，不会共享任何内容。')
+  await expect(tag(page, 'observer-usage')).toContainText('记录只保存在本机。')
   await expect(tag(page, 'observer-state')).toHaveText('关闭')
   await translated(page)
   await accessible(page, info, 'observer-off-zh-CN')

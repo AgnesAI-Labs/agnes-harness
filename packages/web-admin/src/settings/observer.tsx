@@ -20,7 +20,7 @@ import {
   observerConflict,
   observerFailure,
 } from './observer-api.js'
-import { type ObserverCardContext, OtlpCard, TrajectoryCard, UsageCard } from './observer-cards.js'
+import { type ObserverCardContext, OtlpCard, UsageCard } from './observer-cards.js'
 import { OBSERVER_NAMESPACE, observerCatalog, observerReasonKey } from './observer-locale.js'
 import { observerHadSetup, observerOn, observerReady, observerSetup } from './observer-model.js'
 import { useVisits } from './prompt-config.js'
@@ -34,9 +34,9 @@ const origins = ['restore', 'copy', 'import', 'fork'] as const
 
 /**
  * The owner's Observer settings: an overview with setup and the session the per-session rows apply to,
- * then three independent cards (operator export, usage summaries, trajectory sharing). Every
- * permission, revision and receiver decision is the backend's; mutations carry the namespace and
- * revision last read, and a conflict re-reads them.
+ * then two independent cards (operator export and local usage summaries). Every permission and
+ * revision decision is the backend's; mutations carry the namespace and revision last read, and a
+ * conflict re-reads them.
  */
 export function ObserverPanel({
   api = browserApi,
@@ -163,7 +163,6 @@ export function ObserverPanel({
           {t(observerReasonKey(failure))}
         </Banner>
       )}
-      {snapshot?.telemetryDisabled && <Banner tone="info">{t('override')}</Banner>}
       {snapshot?.restartRequired && <Banner tone="warning">{t('restart')}</Banner>}
       <SettingsBlock
         label={t('observer')}
@@ -258,7 +257,6 @@ export function ObserverPanel({
         }}
       />
       <UsageCard c={c} />
-      <TrajectoryCard c={c} />
       <ConfirmDialog
         open={setupOpen}
         title={t('setupTitle')}

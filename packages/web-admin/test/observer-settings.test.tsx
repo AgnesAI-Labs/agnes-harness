@@ -108,12 +108,12 @@ it('shows a fresh home with everything off and sets up only after an explicit co
     return snapshot
   })
   const host = await draw(api)
-  expect(host.querySelectorAll('[data-observer-card]')).toHaveLength(3)
+  expect(host.querySelectorAll('[data-observer-card]')).toHaveLength(2)
   expect(state('observer-state')).toBe('off')
   expect(state('observer-otlp-state')).toBe('off')
   expect(state('observer-usage-state')).toBe('off')
-  expect(state('observer-usage-external')).toBe('unavailable')
-  expect(state('observer-trajectory-state')).toBe('off')
+  expect(q('observer-usage-external')).toBeNull()
+  expect(q('observer-trajectory')).toBeNull()
   expect(q('observer-usage-toggle')?.hasAttribute('disabled')).toBe(true)
   expect(host.textContent).toContain('Set up Observer first.')
   await click('observer-setup')
@@ -141,7 +141,7 @@ it('uses a first setup when the backend offers one', async () => {
   expect(calls.at(-1)).toEqual(['enrollPolicy', { mode: 'firstSetup', precondition }])
 })
 
-it('turns local usage recording on and off with the CAS pair it last read, keeping external sending gated', async () => {
+it('turns local usage recording on and off with the CAS pair it last read, with nothing to send', async () => {
   let usage: Record<string, unknown> = off
   let revision = 6
   const { api, calls } = backend((operation, params) => {
@@ -161,8 +161,8 @@ it('turns local usage recording on and off with the CAS pair it last read, keepi
   expect(state('observer-state')).toBe('on')
   expect(state('observer-usage-state')).toBe('recording')
   expect(q('observer-usage-toggle')?.getAttribute('aria-checked')).toBe('true')
-  expect(state('observer-usage-external')).toBe('unavailable')
-  expect(host.textContent).toContain('No verified receiving service is configured')
+  expect(q('observer-usage-session')).toBeNull()
+  expect(host.textContent).toContain('Records stay on this device.')
   await click('observer-usage-toggle')
   expect(calls.at(-1)).toEqual([
     'configure',
@@ -200,23 +200,11 @@ it('shows read-only users the state with no mutation controls', async () => {
   const { api, calls } = backend((operation) =>
     operation === 'usagePage'
       ? { records: ['{"a":1}\n'], status: { revision: 3, state: 'active' } }
-      : ready(
-          {
-            usage: { ...off, enabled: true, state: 'local', canConfigure: false },
-            trajectory: { ...off, enabled: true, canConfigure: false },
-          },
-          { readOnly: true },
-        ),
+      : ready({ usage: { ...off, enabled: true, state: 'local', canConfigure: false } }, { readOnly: true }),
   )
   const host = await draw(api, { sessionId: 'owned' })
   expect(state('observer-usage-state')).toBe('recording')
-  for (const control of [
-    'observer-usage-toggle',
-    'observer-setup',
-    'observer-trajectory-toggle',
-    'observer-trajectory-grant',
-    'observer-trajectory-revoke',
-  ])
+  for (const control of ['observer-usage-toggle', 'observer-setup', 'observer-otlp-grant'])
     expect(q(control)).toBeNull()
   expect(host.textContent).toContain('You can view these settings but not change them.')
   await click('observer-usage-records')
@@ -295,95 +283,10 @@ it('tells an upgraded home that saved export settings are not active yet', async
   expect(q('observer-otlp-last')?.textContent).toBe('Never')
 })
 
-it('keeps trajectory unavailable without a verified receiver and offers no way to turn it on', async () => {
-  const { api, calls } = backend(() => ready())
-  const host = await draw(api, { sessionId: 'owned' })
-  expect(state('observer-trajectory-state')).toBe('unavailable')
-  expect(host.querySelector('[data-observer-card="trajectory"]')?.textContent).toContain(
-    'No verified receiving service is configured, so nothing is shared.',
-  )
-  expect(q('observer-trajectory-destination')?.textContent).toBe('Not set')
-  for (const control of ['observer-trajectory-toggle', 'observer-trajectory-grant'])
-    expect(q(control)).toBeNull()
-  expect(calls.every(([operation]) => operation === 'get' || operation === 'usagePage')).toBe(true)
-})
-
-it('turns trajectory sharing on to the offered receiver with CAS, then grants and revokes one session', async () => {
-  const offered = { ...off, destinationId: 'fixture', endpointHost: 'receiver.example' }
-  let snapshot: unknown = ready({ trajectory: offered })
-  const { api, calls } = backend((operation, params) => {
-    const input = params as Record<string, unknown>
-    if (operation === 'configure')
-      snapshot = ready(
-        { trajectory: { ...offered, enabled: input.enabled, state: 'local', canActivate: true } },
-        { revision: 7 },
-      )
-    if (operation === 'activate')
-      snapshot = ready(
-        { trajectory: { ...offered, enabled: true, state: 'active', canActivate: true, canRevoke: true } },
-        { revision: 7 },
-      )
-    if (operation === 'revoke')
-      snapshot = ready(
-        { trajectory: { ...offered, enabled: true, state: 'local', canActivate: true } },
-        { revision: 7 },
-      )
-    return snapshot
-  })
-  await draw(api, { sessionId: 'owned' })
-  expect(state('observer-trajectory-state')).toBe('off')
-  expect(q('observer-trajectory-destination')?.textContent).toBe('receiver.example')
-  expect(q('observer-trajectory-grant')).toBeNull()
-  await click('observer-trajectory-toggle')
-  expect(calls.at(-1)).toEqual([
-    'configure',
-    {
-      expectedPolicyNamespaceId: id,
-      expectedPolicyRevision: 6,
-      channel: 'trajectory',
-      enabled: true,
-      destinationId: 'fixture',
-    },
-  ])
-  expect(state('observer-trajectory-state')).toBe('on')
-  expect(state('observer-trajectory-session')).toBe('notGranted')
-  await click('observer-trajectory-grant')
-  expect(calls.at(-1)).toEqual([
-    'activate',
-    {
-      expectedPolicyNamespaceId: id,
-      expectedPolicyRevision: 7,
-      sessionId: 'owned',
-      channel: 'trajectory',
-      destinationId: 'fixture',
-    },
-  ])
-  expect(state('observer-trajectory-session')).toBe('granted')
-  await click('observer-trajectory-revoke')
-  expect(calls.at(-1)).toMatchObject(['revoke', { sessionId: 'owned', channel: 'trajectory' }])
-  expect(state('observer-trajectory-session')).toBe('notGranted')
-})
-
-it('shows a blocked trajectory session with its fixed reason, and a refused enable with no destination', async () => {
-  const enabled = { ...off, enabled: true, destinationId: 'fixture', endpointHost: 'receiver.example' }
-  const { api } = backend((operation) =>
-    operation === 'configure'
-      ? rejected('observerDestinationRequired')
-      : ready({ trajectory: { ...enabled, state: 'blocked', reason: 'storageBlocked', canRevoke: true } }),
-  )
-  const host = await draw(api, { sessionId: 'owned' })
-  expect(state('observer-trajectory-session')).toBe('blocked')
-  expect(host.textContent).toContain('Local storage is full or unavailable.')
-  await click('observer-trajectory-toggle')
-  expect(host.textContent).toContain('Choose a verified receiving service before turning sharing on.')
-})
-
-it('shows the environment override and restart banners without granting the client any authority', async () => {
-  const { api, calls } = backend(() => ({ ...fresh, telemetryDisabled: true, restartRequired: true }))
+it('shows the restart banner without granting the client any authority', async () => {
+  const { api, calls } = backend(() => ({ ...fresh, restartRequired: true }))
   const host = await draw(api)
-  expect(host.textContent).toContain('AGH_TELEMETRY_DISABLED turns off sending')
   expect(host.textContent).toContain('Restart AGH')
-  expect(state('observer-usage-external')).toBe('unavailable')
   expect(calls).toEqual([['get', {}]])
 })
 
@@ -420,7 +323,7 @@ it('shows whole stored records exactly, pages by cursor, and rebuilds and discar
     ['usagePage', { sessionId: 'owned', limit: 100 }],
   ])
   await click('observer-discard')
-  expect(document.body.textContent).toContain('Records still authorized for sending are kept')
+  expect(document.body.textContent).toContain('Records a session grant still covers are kept')
   await click('observer-records-confirm')
   expect(calls.slice(-2)).toEqual([
     ['discard', { sessionId: 'owned', expectedRevision: 10 }],
