@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ResolvedProfile } from '@agnes/host'
+import { writeObserverPolicy } from '@agnes/observability/testkit'
 import type { ObserverGrant } from '@agnes/protocol'
 import { createPrivateDirectorySync } from '@agnes/system-node'
 import { expect } from 'vitest'
@@ -13,6 +15,7 @@ import { DEFAULT_LIMITS } from '../../src/supervisor/config.js'
 import { createSupervisorObserver } from '../../src/supervisor/observer.js'
 import { RemoteSession } from '../../src/supervisor/remote-session.js'
 import { listenUnix } from '../../src/supervisor/socket.js'
+import type { WorkerSessionChannel } from '../../src/supervisor/worker-link.js'
 import { WorkerPool } from '../../src/supervisor/worker-pool.js'
 import { localSocketPath } from '../local-socket-path.js'
 
@@ -195,29 +198,59 @@ export async function home(
     },
   }
   if (actualPolicy) delete (state.o as { observerRequestAuthority?: unknown }).observerRequestAuthority
+  // A fresh default-policy home opens its session only when first used, so the case can enable a
+  // channel first: the Observer is off by default and admits only sessions created while on.
+  const fresh = !existsSync(join(dataDir, 'sessions.db'))
+  let channel: WorkerSessionChannel | undefined, opening: Promise<void> | undefined
+  const binding = await workspaceBinding('s', root)
+  const open = () =>
+    (opening ??= (async () => {
+      channel = await pool.acquire('s', { cwd: root, binding, resume: true })
+      await channel.hello
+      remote = new RemoteSession('s', 'fixture', pool.businessWorker()!.generation, channel, root)
+    })())
+  const others = new Map<string, RemoteSession>()
   runtime = createSupervisorObserver(
     state as never,
     pool,
-    async () => remote!,
-    // Like the daemon assembly: only the session the current business Worker already hosts.
-    async (_id, owner, signal) => {
+    async (id) => {
+      const other = others.get(id)
+      if (other) return other
+      await open()
+      return remote!
+    },
+    // Like the daemon assembly: only a session the current business Worker already hosts.
+    async (id, owner, signal) => {
       signal.throwIfAborted()
-      const current = pool.businessWorker()
+      const current = pool.businessWorker(),
+        session = id === 's' ? remote : others.get(id)
       if (current?.link !== owner.link || current.generation !== owner.generation) return undefined
-      return remote?.generation === owner.generation ? remote : undefined
+      return session?.generation === owner.generation ? session : undefined
     },
   )
   runtime.policy.installConfigurationReadOnly(async () => route.readOnly === true)
   try {
-    const binding = await workspaceBinding('s', root)
-    let channel = await pool.acquire('s', { cwd: root, binding, resume: true })
-    await channel.hello
-    remote = new RemoteSession('s', 'fixture', pool.businessWorker()!.generation, channel, root)
+    // The Worker's Host owns the source database the owner policy binds to.
+    await pool.acquireSharedWorker()
+    if (!actualPolicy) {
+      // These cases record local usage: the owner enables channel 2 before the session exists.
+      if (fresh)
+        writeObserverPolicy({
+          home: ownerHome,
+          profile: 'test',
+          persistence: join(dataDir, 'sessions.db'),
+          privateRoot: join(root, 'witness'),
+          enabled: { usage: true },
+        })
+    }
+    if (!actualPolicy || !fresh) await open()
     const signal = new AbortController().signal
-    const command = (operation: Parameters<RemoteSession['observerCommand']>[0], input: unknown) =>
-      runtime!.withSourceBudget('s', signal, (abort) =>
+    const command = async (operation: Parameters<RemoteSession['observerCommand']>[0], input: unknown) => {
+      await open()
+      return runtime!.withSourceBudget('s', signal, (abort) =>
         remote!.observerCommand(operation, input, { kind: 'local' }, abort),
       )
+    }
 
     return {
       runtime,
@@ -241,42 +274,27 @@ export async function home(
         await channel.hello
         remote = new RemoteSession('s', 'fixture', pool.businessWorker()!.generation, channel, root)
       },
+      open,
+      /** Opens (creating when new) another session on the same Worker; it runs synthetic turns too. */
+      async session(key: string) {
+        const other = await pool.acquire(key, {
+          cwd: root,
+          binding: await workspaceBinding(key, root),
+          resume: true,
+        })
+        await other.hello
+        const session = new RemoteSession(key, 'fixture', pool.businessWorker()!.generation, other, root)
+        others.set(key, session)
+        return {
+          remote: session,
+          turns: async (count: number, first = 1) => {
+            await other.command('append', { tx: turnRows(count, first) })
+          },
+        }
+      },
       async turns(count: number, first = 1) {
-        const actor = { id: 'owner', org: 'test', role: 'owner', deptPath: [], attrs: {} }
-        const tx = Array.from({ length: count }, (_, index) => first + index).flatMap((turn) => [
-          {
-            type: 'turn/start',
-            data: { turn, trigger: 'prompt' },
-            actor,
-            origin: 'system',
-            trust: 'trusted',
-            lane: 'main',
-          },
-          {
-            type: 'cost/ledger',
-            data: {
-              purpose: 'inference',
-              effectId: `synthetic-${turn}`,
-              model: 'synthetic',
-              creditSource: 'gateway',
-              tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
-              billing: { usdMicros: 1, source: 'gateway', subscription: false },
-            },
-            actor,
-            origin: 'system',
-            trust: 'trusted',
-            lane: 'main',
-          },
-          {
-            type: 'turn/end',
-            data: { reason: 'completed', lastAssistantSeq: null },
-            actor,
-            origin: 'system',
-            trust: 'trusted',
-            lane: 'main',
-          },
-        ])
-        await channel.command('append', { tx })
+        await open()
+        await channel!.command('append', { tx: turnRows(count, first) })
       },
       async close() {
         // Capture THIS original set before shutdown. No replacement/generation lookup is proof.
@@ -321,4 +339,42 @@ export async function home(
     await listener.close()
     throw Error(`${String(error)}\n${stderr}`)
   }
+}
+
+/** Synthetic committed turns: start, one billed inference and end. */
+function turnRows(count: number, first: number) {
+  const actor = { id: 'owner', org: 'test', role: 'owner', deptPath: [], attrs: {} }
+  return Array.from({ length: count }, (_, index) => first + index).flatMap((turn) => [
+    {
+      type: 'turn/start',
+      data: { turn, trigger: 'prompt' },
+      actor,
+      origin: 'system',
+      trust: 'trusted',
+      lane: 'main',
+    },
+    {
+      type: 'cost/ledger',
+      data: {
+        purpose: 'inference',
+        effectId: `synthetic-${turn}`,
+        model: 'synthetic',
+        creditSource: 'gateway',
+        tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+        billing: { usdMicros: 1, source: 'gateway', subscription: false },
+      },
+      actor,
+      origin: 'system',
+      trust: 'trusted',
+      lane: 'main',
+    },
+    {
+      type: 'turn/end',
+      data: { reason: 'completed', lastAssistantSeq: null },
+      actor,
+      origin: 'system',
+      trust: 'trusted',
+      lane: 'main',
+    },
+  ])
 }

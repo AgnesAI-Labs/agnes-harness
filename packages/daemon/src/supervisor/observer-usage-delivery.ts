@@ -218,6 +218,8 @@ export function createObserverUsageDelivery(options: Options) {
   }
   return {
     drain,
+    /** No session delivery is running: every fenced sender has settled. */
+    idle: () => active.size === 0,
     status: (id: string) => states.get(id) ?? 'receiverUnverified',
     wake(id: string) {
       if (signal.aborted) return

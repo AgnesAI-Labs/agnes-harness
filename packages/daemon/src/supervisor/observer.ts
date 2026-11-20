@@ -1,9 +1,11 @@
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ObserverBackendOperation } from '@agnes/observability/contract'
 import { createObserverCoordinator } from '@agnes/observability/observer'
 import type { AssemblyBase } from './assembly-options.js'
 import type { StoresState } from './assembly-stores.js'
+import { createObserverActivation, drainObserver } from './observer-activation.js'
 import { createObserverBackendClient } from './observer-backend-client.js'
 import { observerCallbacks } from './observer-callbacks.js'
 import { createObserverContinuity } from './observer-continuity.js'
@@ -33,7 +35,7 @@ export function createSupervisorObserver(
     signal = abort.signal
   const physical = createObserverPolicyPhysicalStorage({ ...observerLocation(state), signal })
   let delivery: ReturnType<typeof createHomeUsageDelivery>
-  let timer: ReturnType<typeof setInterval> | undefined, pending: Promise<void> | undefined
+  let pending: Promise<void> | undefined
   let coordinator: ReturnType<typeof createObserverCoordinator> | undefined,
     workerGeneration: number | undefined
   const client = createObserverBackendClient(pool, signal)
@@ -78,27 +80,11 @@ export function createSupervisorObserver(
     policy: () => policy,
     usage: () => usage,
   })
-  policy = createObserverPolicyRuntime({
-    otlp,
-    state,
-    pool,
-    signal,
-    storage: physical,
-    read,
-    continuity,
-    inspectContinuity: (id, caller) => {
-      const owner = pool.businessWorker()
-      if (!owner) throw Error('observerOwnerChanged')
-      return budget.nested(id, owner, caller, () => continuity.inspect(id, caller))
-    },
-    head: (id, caller, owner) =>
-      backend(id, 'head', {}, caller, owner) as Promise<
-        import('./observer-policy-recovery.js').ObserverPolicyRecoveryHead
-      >,
-    session,
-    withSourceBudget,
+  policy = supervisorPolicy({
+    ...{ state, pool, signal, physical, read, continuity, budget, backend, session, withSourceBudget, otlp },
     notify: (id) => coordinator?.notify(id),
     fence: policyFence(gate, () => delivery, cancelDeliveries),
+    changed: () => void activation.evaluate(),
   })
   state.o.observerRequestAuthority ??= policy.authority
   const openUsage = () =>
@@ -119,8 +105,24 @@ export function createSupervisorObserver(
   const ownerQueue = createOwnerQueue(signal),
     serializeOwner = ownerQueue.run
   const tick = () => serializeOwner(reconcile)
+  const activation = createObserverActivation({
+    signal,
+    observing: policy.observing,
+    retained: () => existsSync(join(state.ownerHome, 'observability', 'usage', 'control')),
+    wake: () => wake(),
+  })
   async function reconcile() {
     if (signal.aborted) return
+    const work = await activation.next()
+    if (work === 'drain') {
+      const closed = async () => {
+        const old = coordinator
+        coordinator = workerGeneration = undefined
+        await old?.dispose()
+      }
+      if (await drainObserver({ signal, coordinator: closed, delivery, otlp, usage })) activation.drained()
+    }
+    if (work !== 'reconcile') return
     await policy.prepare()
     await pool.acquireSharedWorker()
     const generation = pool.businessWorker()?.generation
@@ -183,7 +185,7 @@ export function createSupervisorObserver(
   // drain releases (a pending shared-worker acquisition, an exit proof).
   const stop = () => {
     abort.abort()
-    if (timer) clearInterval(timer)
+    activation.stop()
     gate.close()
   }
   return {
@@ -196,15 +198,13 @@ export function createSupervisorObserver(
       return usage
     },
     reconcile: tick,
-    rebuildUsage: (...args: Parameters<typeof usage.rebuild>) => serializeOwner(() => usage.rebuild(...args)),
-    discardUsage: (...args: Parameters<typeof usage.discard>) => serializeOwner(() => usage.discard(...args)),
-    start() {
-      if (!timer) {
-        timer = setInterval(wake, 5000)
-        timer.unref()
-        wake()
-      }
-    },
+    rebuildUsage: (...args: Parameters<typeof usage.rebuild>) =>
+      serializeOwner(() => usage.rebuild(...args)).finally(activation.settle),
+    discardUsage: (...args: Parameters<typeof usage.discard>) =>
+      serializeOwner(() => usage.discard(...args)).finally(activation.settle),
+    /** Starts the tick only when the owner has a channel enabled (off by default). */
+    start: () => void activation.start(),
+    activation: activation.status,
     notify(id: string) {
       coordinator?.notify(id)
     },
@@ -441,4 +441,47 @@ function createSessionFence(
     cancel(id)
     delivery()?.fence(id)
   }
+}
+
+/** The home owner's policy runtime with this Observer's source, continuity and fence ports. */
+function supervisorPolicy(o: {
+  state: AssemblyBase & StoresState
+  pool: WorkerPool
+  signal: AbortSignal
+  physical: ReturnType<typeof createObserverPolicyPhysicalStorage>
+  read: import('@agnes/observability/contract').ObserverReadPort
+  continuity: ReturnType<typeof createObserverContinuity>
+  budget: ReturnType<typeof createObserverSourceBudget>
+  backend: ReturnType<typeof createObserverBackendClient>['backend']
+  session: (id: string, signal: AbortSignal) => Promise<import('./remote-session.js').RemoteSession>
+  withSourceBudget<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T>
+  otlp: ReturnType<typeof createObserverOtlpRuntime>
+  notify(id: string): void
+  fence(channels: readonly import('./observer-policy-contract.js').ObserverPolicyChannel[], id?: string): void
+  changed(): void
+}) {
+  const { pool, budget, continuity, backend } = o
+  return createObserverPolicyRuntime({
+    otlp: o.otlp,
+    state: o.state,
+    pool,
+    signal: o.signal,
+    storage: o.physical,
+    read: o.read,
+    continuity,
+    inspectContinuity: (id, caller) => {
+      const owner = pool.businessWorker()
+      if (!owner) throw Error('observerOwnerChanged')
+      return budget.nested(id, owner, caller, () => continuity.inspect(id, caller))
+    },
+    head: (id, caller, owner) =>
+      backend(id, 'head', {}, caller, owner) as Promise<
+        import('./observer-policy-recovery.js').ObserverPolicyRecoveryHead
+      >,
+    session: o.session,
+    withSourceBudget: o.withSourceBudget,
+    notify: o.notify,
+    fence: o.fence,
+    changed: o.changed,
+  })
 }

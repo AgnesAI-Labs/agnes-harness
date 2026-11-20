@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { Duplex } from 'node:stream'
 import type { Host } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
+import { writeObserverPolicy } from '@agnes/observability/testkit'
 import type { ObserverGrant } from '@agnes/protocol'
 import { encodeFrame, JsonlDecoder, runWorker } from '@agnes/worker-runtime'
 import { expect, it, vi } from 'vitest'
@@ -182,6 +183,8 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
           host = (
             await createTestHost({
               dataDir,
+              homeDir: home,
+              profileInputs: { user: { name: 'test' } },
               workspaceRoot: root,
               disableSessionTitle: true,
               provider,
@@ -213,6 +216,14 @@ it('runs actual home/store/Worker/Host preparation and receipt ownership over pr
             } as never,
             { source: 'fixture', trust: 'builtin' },
           )
+          // Off by default: the owner enables local usage (channel 2) before the session exists.
+          writeObserverPolicy({
+            home,
+            profile: 'test',
+            persistence: join(dataDir, 'sessions.db'),
+            privateRoot: witness,
+            enabled: { usage: true },
+          })
           await host.createSession({ key: 's', cwd: root })
           return host
         },

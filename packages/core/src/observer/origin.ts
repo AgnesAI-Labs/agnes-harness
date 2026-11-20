@@ -31,7 +31,8 @@ import { createOriginSeals, type OriginSeal, type OriginSealContext } from './or
 
 /** Host-private producer capability. Neither fields nor copied JSON can recreate its identity. */
 export type ObserverOriginBridge = Readonly<Record<never, never>>
-export type ObserverOriginSlot = { current?: ObserverOriginBridge | undefined }
+/** `admits`, when set, decides once per session open whether that open uses the bridge. */
+export type ObserverOriginSlot = { current?: ObserverOriginBridge | undefined; admits?: () => boolean }
 export type Producer = {
   record(session: SessionImpl, origin: Readonly<ObserverChildOrigin>, current: () => boolean): Promise<void>
   owns(session: SessionImpl): boolean

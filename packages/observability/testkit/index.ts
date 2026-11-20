@@ -35,3 +35,4 @@ export async function memoryCollector() {
       new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve()))),
   }
 }
+export { writeObserverPolicy } from './observer-policy.js'

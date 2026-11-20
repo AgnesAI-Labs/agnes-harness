@@ -11,6 +11,23 @@ type Expected = {
   configurationDigest: string
   destinationKey: string
 }
+/**
+ * New-session admission from the same physical policy the daemon owner writes. `admits` reads it
+ * afresh (a few bounded metadata reads, once per session open); `observing` is that last answer for
+ * hot paths such as per-append wake hints. Without readable policy nothing is admitted.
+ */
+export function createHostObserverAdmission(physical: Pick<Physical, 'observing'> | undefined) {
+  let last = physical?.observing() ?? false
+  return {
+    admits(): boolean {
+      last = physical?.observing() ?? false
+      return last
+    },
+    observing: () => last,
+  }
+}
+export type HostObserverAdmission = ReturnType<typeof createHostObserverAdmission>
+
 /** One readonly physical metadata cache, shared by the bounded local scopes; never permission. */
 export function createHostObserverPolicyCurrent(physical: Physical) {
   let known: Known | undefined, registryIdentity: string | undefined

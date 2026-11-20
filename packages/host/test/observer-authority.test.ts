@@ -1,7 +1,8 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type ObserverReadPort, observerTurnAdmission } from '@agnes/observability/observer'
+import { writeObserverPolicy } from '@agnes/observability/testkit'
 import type { ObserverProjectionRules } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
 import {
@@ -23,6 +24,18 @@ const rules: ObserverProjectionRules = {
   redactionVersion: 'v1',
   toolCategories: [],
 }
+/**
+ * The Observer is off by default: a case that records locally enables usage (channel 2) first. The
+ * policy is read through canonical paths, so such a case uses a real (symlink-free) root.
+ */
+const enableLocalUsage = (root: string, privateRoot: string) =>
+  writeObserverPolicy({
+    home: root,
+    profile: 'local-dev',
+    persistence: join(root, 'sessions.db'),
+    privateRoot,
+    enabled: { usage: true },
+  })
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
@@ -837,7 +850,7 @@ it('reopens a pre-feature session and injects the outside witness root into its 
 })
 
 it('commits original local admission before first-turn hooks without waiting for witness or supervisor authorization', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'observer-first-turn-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-first-turn-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   let deferred = false,
     enrollments = 0
@@ -871,6 +884,7 @@ it('commits original local admission before first-turn hooks without waiting for
     },
   })
   cleanups.push(() => host.close())
+  enableLocalUsage(root, join(root, 'outside'))
   const session = await host.createSession({ key: 'first', cwd: root })
   const rows = await session.scan({
     type: ['x/observer/rules', 'x/observer/identity', 'x/observer/local-admission'],
@@ -912,6 +926,7 @@ it('bounds default admission owner state across closed sessions while continuity
   const { initializeLocal } = await import('../src/runtime/services/observer-rules-commands.js')
   const context = createObserverContext({
     localSourceSupported: true,
+    localAdmission: () => true,
     rules: () => rules,
     session: async () => {
       throw Error('closed session')
@@ -988,6 +1003,7 @@ it('bounds default admission owner state across closed sessions while continuity
   const slot = f.host.kernel.o.observerOrigin
   if (!slot) throw Error('missing actual Kernel observer slot')
   slot.current = context.origin
+  slot.admits = () => true
   const overflow = await f.host.createSession({
     key: 'real-overflow',
     cwd: f.session.d.cwd,
@@ -1481,7 +1497,7 @@ it('commits a real default child origin while an original Observer witness tail 
   const { fakeModel, ScriptedProvider } = await import('@agnes/ai/testkit')
   const { textTurn, toolTurn } = await import('@agnes/core/testkit')
   const { Type } = await import('@sinclair/typebox')
-  const root = await mkdtemp(join(tmpdir(), 'observer-origin-host-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-origin-host-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const provider = new ScriptedProvider({
     models: [fakeModel({ route: 'gw', id: 'm1' })],
@@ -1554,6 +1570,7 @@ it('commits a real default child origin while an original Observer witness tail 
   )
   const command = host.observerCommand
   if (!command) throw new Error('expected actual Observer authority')
+  enableLocalUsage(root, join(root, 'outside-fixture-witness'))
   const parent = await host.createSession({ key: 'origin-parent', cwd: root, skipBackgroundWriters: true })
   actual = parent
   await command('origin-parent', 'installRules', { rulesVersion: 'v1' }, { credential: 'synthetic', signal })
@@ -1611,7 +1628,7 @@ it.each([
     const { normalizePluginExport } = await import('@agnes/plugin-runtime/host')
     const { fakeModel, ScriptedProvider } = await import('@agnes/ai/testkit')
     const { textTurn } = await import('@agnes/core/testkit')
-    const root = await mkdtemp(join(tmpdir(), 'observer-origin-loop-host-'))
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-origin-loop-host-')))
     cleanups.push(() => rm(root, { recursive: true, force: true }))
     const codec = loopCheckpointCodec(1, (value) => {
       if (value !== 'ready') throw Error('invalid checkpoint')
@@ -1756,6 +1773,8 @@ it.each([
       backend = host.observerBackend
     if (!observer || !backend) throw Error('missing actual Observer ports')
     cleanups.push(() => host.close())
+    // Every external channel is disabled; only local usage recording (channel 2) is enabled.
+    enableLocalUsage(root, join(root, 'outside-fixture-witness'))
     let parent = await host.createSession({ key: 'host-loop-parent', cwd: root, loop })
     const initial = (await backend(parent.key, 'head', {}, signal)) as {
       streamId: string

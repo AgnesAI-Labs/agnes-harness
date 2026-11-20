@@ -43,6 +43,14 @@ const keys = (v: unknown, names: string): v is Record<string, unknown> =>
 const channels = ['otlp', 'usage', 'trajectory'] as const
 const safeRevision = (n: number) => Number.isSafeInteger(n) && n >= 0
 
+/**
+ * The Observer runs only while the owner has enabled at least one channel: operator export (1),
+ * usage recording (2, local; external sending is a separate per-session grant) or trajectory
+ * sharing (3). With every channel off nothing is admitted, read or recorded.
+ */
+export const observerPolicyObserving = (policy: ObserverPolicyDocument): boolean =>
+  channels.some((name) => policy.channels[name].enabled)
+
 export function createObserverPolicyValidation(canonical: (value: unknown) => string) {
   const digest = (value: unknown) =>
     createHash('sha256')

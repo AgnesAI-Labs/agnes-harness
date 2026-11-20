@@ -114,7 +114,8 @@ export async function initializeLocal(
   session: import('../lifecycle/host.js').HostSession,
   signal: AbortSignal,
 ): Promise<void> {
-  if (!context.deps.localSourceSupported) return
+  // Off by default: with every Observer channel disabled a new session gets no Observer facts.
+  if (!context.deps.localSourceSupported || context.deps.localAdmission?.() !== true) return
   try {
     const { rules, rulesDigest } = resolveRules(context, 'v1')
     await session.locked(async () => {

@@ -2,6 +2,7 @@ import { mkdtemp, realpath, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createTestHost } from '@agnes/host/testkit'
+import { writeObserverPolicy } from '@agnes/observability/testkit'
 import type { ObserverGrant, ObserverProjectionRules } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { createSupervisorObserver } from '../src/supervisor/observer.js'
@@ -266,6 +267,8 @@ it('materializes a first local turn discovered after completion through the actu
     witnessAvailable = false
   const { host } = await createTestHost({
     dataDir: join(root, 'home', 'data'),
+    homeDir: join(root, 'home'),
+    profileInputs: { user: { name: 'test' } },
     workspaceRoot: root,
     disableSessionTitle: true,
     observer: {
@@ -299,6 +302,14 @@ it('materializes a first local turn discovered after completion through the actu
   let runtime: ReturnType<typeof createSupervisorObserver> | undefined
   const signal = new AbortController().signal
   try {
+    // Off by default: the owner enables local usage recording (channel 2) before the session exists.
+    writeObserverPolicy({
+      home: join(root, 'home'),
+      profile: 'test',
+      persistence: join(root, 'home', 'data', 'sessions.db'),
+      privateRoot: join(root, 'witness'),
+      enabled: { usage: true },
+    })
     const session = await host.createSession({ key: 'local', cwd: root })
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'hello' }],
@@ -469,6 +480,14 @@ it('materializes a first local turn discovered after completion through the actu
     expect((await runtime.usage.page({ sessionId: 'legacy' })).records).toEqual(rebuilt.records)
     await runtime.dispose()
     await rm(join(root, 'witness'), { recursive: true, force: true })
+    // The outside policy head lived in that root too: the owner enables local usage again.
+    writeObserverPolicy({
+      home: join(root, 'home'),
+      profile: 'test',
+      persistence: join(root, 'home', 'data', 'sessions.db'),
+      privateRoot: join(root, 'witness'),
+      enabled: { usage: true },
+    })
     runtime = createSupervisorObserver(
       state as never,
       pool as never,

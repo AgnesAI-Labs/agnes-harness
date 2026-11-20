@@ -8,7 +8,10 @@ import { startObservabilityFeed } from '../services/observability-feed.js'
 import { assembleObserverAuthority } from '../services/observer-assembly.js'
 import { createObserverBackend } from '../services/observer-backend.js'
 import { createObserverOriginState } from '../services/observer-origin-state.js'
-import { createHostObserverPolicyCurrent } from '../services/observer-policy-current.js'
+import {
+  createHostObserverAdmission,
+  createHostObserverPolicyCurrent,
+} from '../services/observer-policy-current.js'
 import { createObserverSourceCurrent } from '../services/observer-source-current.js'
 import { createSessionTasks } from '../sessions/session-tasks.js'
 import type { createCapabilities } from './capabilities.js'
@@ -38,18 +41,21 @@ export async function startKernelHooks(
   const home = deps.homeDir ?? dirname(dirname(deps.profileDir))
   const originState = createObserverOriginState()
   const sourceCurrent = createObserverSourceCurrent(kernel, ctx.abort.signal, originState)
-  const policyCurrent =
+  const physicalPolicy =
     deps.observer && ctx.profile.persistence === undefined
-      ? createHostObserverPolicyCurrent(
-          createObserverPolicyCurrent({
-            home,
-            profile: ctx.profile.name,
-            persistence: join(dataDir, 'sessions.db'),
-            privateRoot: deps.observer.privateRoot,
-            canonical: jcs,
-          }),
-        )
+      ? createObserverPolicyCurrent({
+          home,
+          profile: ctx.profile.name,
+          persistence: join(dataDir, 'sessions.db'),
+          privateRoot: deps.observer.privateRoot,
+          canonical: jcs,
+        })
       : undefined
+  const policyCurrent = physicalPolicy ? createHostObserverPolicyCurrent(physicalPolicy) : undefined
+  // Off by default: a new session is admitted only while the owner has a channel enabled.
+  const admission = createHostObserverAdmission(physicalPolicy)
+  const notify = deps.observer?.notify
+  const observerNotify = notify && ((key: string) => admission.observing() && notify(key))
   const observabilityHost = runtimeTarget.extensionServices.current
   const observabilityFeed = observabilityHost
     ? await startObservabilityFeed({
@@ -60,7 +66,7 @@ export async function startKernelHooks(
         home,
         kernel,
         profileHash: ctx.profile.hash,
-        ...(deps.observer?.notify ? { notify: deps.observer.notify } : {}),
+        ...(observerNotify ? { notify: observerNotify } : {}),
         ...(deps.observer?.canonicalExport ? { canonicalExport: deps.observer.canonicalExport } : {}),
         ...(deps.observer?.finishCanonicalExport
           ? { finishCanonicalExport: deps.observer.finishCanonicalExport }
@@ -136,12 +142,15 @@ export async function startKernelHooks(
           source: backend.source,
           integrityAt: backend.source.integrityAt,
           localSourceSupported: !!input.kernelStage.rawObserver,
+          localAdmission: admission.observing,
         }
       : undefined,
     ctx.abort.signal,
     env,
   )
   kernelStage.observerAdmission.current = observerCommand.initializeLocal
+  // Each open decides once from a fresh read; its local admission follows that same answer.
+  kernelStage.observerOrigin.admits = admission.admits
   kernelStage.observerOrigin.current = observerCommand.origin
   return {
     /** What this stage publishes on Assembled: session observation, then the Observer ports. */

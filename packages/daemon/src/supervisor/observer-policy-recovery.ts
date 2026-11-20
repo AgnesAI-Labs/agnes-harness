@@ -150,7 +150,11 @@ export function createObserverPolicySourceRecovery(ctx: {
   const { options, live, active, source, disabled, invalidOverride, denied, fenceAcknowledged } = ctx
   const { state, pool, signal, storage } = options
   return async (id: string) => {
-    if (!live.policy || disabled || invalidOverride) return
+    const channels = live.policy?.channels
+    // Local-only usage recording holds no session grant: nothing to restore, no writer to open.
+    if (!channels || (!channels.otlp.enabled && !(channels.usage.enabled && channels.usage.destinationId)))
+      return
+    if (disabled || invalidOverride) return
     const origin = pool.businessWorker(),
       warm = source.get(id)
     if (!origin || warm?.generation === origin.generation) return

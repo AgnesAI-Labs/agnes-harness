@@ -2,6 +2,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createTestHost } from '@agnes/host/testkit'
+import { writeObserverPolicy } from '@agnes/observability/testkit'
 import { expect, it } from 'vitest'
 import { createSupervisorObserver } from '../src/supervisor/observer.js'
 
@@ -81,6 +82,14 @@ it('holds the home page budget across actual Host generations, cancels the old p
       throw Error('no writer needed')
     })
     await runtime.usage.status({ sessionId: 's' })
+    // Off by default: the tick runs only once the owner has enabled a channel (local usage here).
+    writeObserverPolicy({
+      home,
+      profile: 'test',
+      persistence: join(home, 'data', 'sessions.db'),
+      privateRoot: join(root, 'outside-witness'),
+      enabled: { usage: true },
+    })
     runtime.start()
     await ready
     expect(recursive).toBe('observerRecursiveSource')

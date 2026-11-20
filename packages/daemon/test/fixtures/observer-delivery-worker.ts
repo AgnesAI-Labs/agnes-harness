@@ -16,9 +16,9 @@ await runWorkerExecutable({
     host = (
       await createTestHost({
         dataDir: profile.dataDir,
-        ...(existsSync(join(root, 'enable-otel-fixture'))
-          ? { homeDir: dirname(profile.dataDir), profileInputs: { user: { name: profile.name } } }
-          : {}),
+        // The daemon's home and profile, as in production: the Host reads the same owner policy.
+        homeDir: dirname(profile.dataDir),
+        profileInputs: { user: { name: profile.name } },
         workspaceRoot: root,
         disableSessionTitle: true,
         ...(existsSync(join(root, 'enable-otel-fixture'))

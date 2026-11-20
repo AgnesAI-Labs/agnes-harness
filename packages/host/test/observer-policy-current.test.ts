@@ -10,7 +10,10 @@ import {
   type ObserverPolicyHead,
 } from '@agnes/system-node/observer-policy-current'
 import { afterEach, expect, it } from 'vitest'
-import { createHostObserverPolicyCurrent } from '../src/runtime/services/observer-policy-current.js'
+import {
+  createHostObserverAdmission,
+  createHostObserverPolicyCurrent,
+} from '../src/runtime/services/observer-policy-current.js'
 
 const roots: string[] = [],
   hash = 'a'.repeat(64)
@@ -209,3 +212,43 @@ it.each(['home', 'profile', 'namespace'] as const)(
     expect(f.guard.bind(f.expected)?.current()).toBe(true)
   },
 )
+it('admits new sessions only while the owner policy, settled or mid-commit, keeps a channel enabled', () => {
+  const f = fixture()
+  const admission = createHostObserverAdmission(f.physical)
+  // Channel 1 alone (operator export) runs the Observer.
+  expect(admission.observing()).toBe(true)
+  const off = structuredClone(f.policy)
+  off.revision = 6
+  off.minimumGrantRevisionByChannel.otlp = 6
+  off.channels.otlp = { enabled: false, routeGeneration: 6 }
+  // A disable stops admission as soon as its target is written, before the local policy settles.
+  const disabling = f.target(off)
+  f.writeHead(disabling)
+  expect(admission.admits()).toBe(false)
+  expect(admission.observing()).toBe(false)
+  f.settle(disabling)
+  expect(admission.admits()).toBe(false)
+  let previous = off
+  for (const channel of ['usage', 'trajectory'] as const) {
+    const on = structuredClone(previous)
+    on.revision = previous.revision + 1
+    on.minimumGrantRevisionByChannel[channel] = on.revision
+    on.channels[channel] = { enabled: true, routeGeneration: on.revision }
+    const enabling = f.target(on)
+    f.writeHead(enabling)
+    // An enable admits once its target is the local policy too.
+    expect(admission.admits()).toBe(false)
+    f.settle(enabling)
+    expect(admission.admits()).toBe(true)
+    const next = structuredClone(on)
+    next.revision = on.revision + 1
+    next.minimumGrantRevisionByChannel[channel] = next.revision
+    next.channels[channel] = { enabled: false, routeGeneration: next.revision }
+    f.settle(f.target(next))
+    expect(admission.admits()).toBe(false)
+    previous = next
+  }
+  rmSync(f.physical.path)
+  expect(admission.admits()).toBe(false)
+  expect(createHostObserverAdmission(undefined).admits()).toBe(false)
+})

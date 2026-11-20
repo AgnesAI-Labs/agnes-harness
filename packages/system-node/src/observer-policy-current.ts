@@ -7,6 +7,7 @@ import {
   type ObserverPolicyChannel,
   type ObserverPolicyDocument,
   type ObserverPolicyHead,
+  observerPolicyObserving,
 } from './observer-policy-validation.js'
 
 export type {
@@ -16,7 +17,7 @@ export type {
   ObserverPolicyMarker,
   ObserverPolicySelection,
 } from './observer-policy-validation.js'
-export { createObserverPolicyValidation } from './observer-policy-validation.js'
+export { createObserverPolicyValidation, observerPolicyObserving } from './observer-policy-validation.js'
 export type ObserverPolicyCurrentRead = {
   current: boolean
   registryIdentity?: string
@@ -205,12 +206,36 @@ export function createObserverPolicyCurrent(options: ObserverPolicyPhysicalReadO
       return { current: false }
     }
   }
+  /**
+   * Whether a new session is admitted now. A settled policy decides alone; during a configure
+   * commit both the policy on disk and its target must be observing, so a disable stops admission
+   * as soon as it starts writing and an enable admits once its target is written. Unknown,
+   * missing or unsafe metadata admits nothing.
+   */
+  const observing = (): boolean => {
+    try {
+      const { local, outside, settled } = inspect()
+      if (settled) return observerPolicyObserving(local)
+      return (
+        outside.kind === 'configure' &&
+        outside.phase === 'target' &&
+        !!outside.target &&
+        local.bindingId === outside.bindingId &&
+        local.policyNamespaceId === outside.policyNamespaceId &&
+        observerPolicyObserving(outside.target) &&
+        observerPolicyObserving(local)
+      )
+    } catch {
+      return false
+    }
+  }
   return {
     key,
     path,
     registry,
     readEnvelope,
     check,
+    observing,
     current: (
       selected: ObserverPolicyDocument,
       channel?: ObserverPolicyChannel,

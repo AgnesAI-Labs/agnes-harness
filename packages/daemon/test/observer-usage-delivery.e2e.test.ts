@@ -1216,6 +1216,8 @@ it.each(['normal', 'managed reset', 'revoke reactivation'])(
         ),
       )
       expect(saved.settings.enabled).toBe(true)
+      // Operator export (channel 1) is on: the session created now is admitted.
+      await phase('open', app.open())
       const policy = await ports.observer.get({ sessionId: 's' }, context)
       if (policy.state !== 'ready') throw Error('missing OTLP policy')
       await phase(

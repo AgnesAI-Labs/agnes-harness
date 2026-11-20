@@ -286,7 +286,9 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
     async configure(input, context) {
       await mutate('configure', input, context, async () => {
         const view = await current(input, true, input.enabled ? undefined : { channel: input.channel })
-        if (input.enabled && options.telemetryDisabled) throw policyFailure('telemetryDisabled')
+        // The override denies external usage and trajectory; local-only usage recording stays available.
+        const external = input.channel !== 'usage' || input.destinationId !== undefined
+        if (input.enabled && external && options.telemetryDisabled) throw policyFailure('telemetryDisabled')
         if (
           input.enabled &&
           input.destinationId &&

@@ -50,6 +50,11 @@ export type ObserverAuthorityDeps = {
   /** Backend-admitted original-byte source, supplied only by trusted executable composition. */
   source?: ObserverReadPort
   localSourceSupported?: boolean
+  /**
+   * Whether a newly created root session gets its initial local facts: true only while the owner has
+   * an Observer channel enabled. Missing means off, the default.
+   */
+  localAdmission?(): boolean
   integrityAt(id: string, seq: number, signal: AbortSignal): Promise<string>
   /** Strict synchronous executable incarnation/fence check; never a cached actor assertion. */
   authorityGeneration?(id: string, channel?: ObserverChannel): string

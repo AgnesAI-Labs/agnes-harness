@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { jcs, sha256Hex } from '@agnes/protocol'
 import {
   type Hold,
@@ -12,6 +14,10 @@ export function createUsageManagement(
 ) {
   const { signal, options, key, ready, release, projector, generation, status, mutate, requireRevision } =
     context
+  // A home that never recorded (the Observer is off by default) has no local usage files; reads and
+  // the off drain leave it that way.
+  const recorded = () => existsSync(join(options.home, 'observability', 'usage', 'control'))
+  const unrecorded = { revision: 0, state: 'outOfScope' as const }
   return {
     async rebuild(
       input: { sessionId: string; expectedRevision: number },
@@ -145,8 +151,9 @@ export function createUsageManagement(
         ...(toolProof ? { toolProof } : {}),
       }
     },
-    status: async (input: { sessionId: string }) => status(input.sessionId),
+    status: async (input: { sessionId: string }) => (recorded() ? status(input.sessionId) : unrecorded),
     async page(input: { sessionId: string; cursor?: string; limit?: number }) {
+      if (!recorded()) return { records: [] as string[], status: unrecorded }
       const { index, store } = await ready(),
         prefix = `viewer/${key(input.sessionId)}/`,
         limit = input.limit ?? 100
@@ -172,6 +179,22 @@ export function createUsageManagement(
         cursor = item[0]
       }
       return { records, ...(cursor ? { cursor } : {}), status: state }
+    },
+    /**
+     * Off: release every session's inspection source hold. Record holds stay under the retention
+     * rules. A home that never recorded has no control directory and gets none.
+     */
+    async releaseInspection(caller: AbortSignal) {
+      if (!recorded()) return
+      caller = AbortSignal.any([signal, caller])
+      const control = await context.controlReady()
+      for (let cursor: string | undefined; ; ) {
+        const row = await control.next<SessionState>('session/', cursor)
+        if (!row) return
+        cursor = row[0]
+        const hold = row[1]?.hold ? await control.get<Hold>(`hold/${row[1].hold}`) : undefined
+        if (hold && hold.state !== 'released') await release(hold, caller)
+      }
     },
     async blocked(id: string, error: unknown) {
       const control = await context.controlReady(),

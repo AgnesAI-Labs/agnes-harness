@@ -7,6 +7,7 @@ import {
 } from '@agnes/observability'
 import type { ObserverReadPort } from '@agnes/observability/contract'
 import { jcs, type ObserverGrant, sha256Hex } from '@agnes/protocol'
+import { observerPolicyObserving } from '@agnes/system-node/observer-policy-current'
 import type { AssemblyBase } from './assembly-options.js'
 import type { StoresState } from './assembly-stores.js'
 import type { createObserverContinuity } from './observer-continuity.js'
@@ -66,6 +67,8 @@ export type RuntimeOptions = {
   withSourceBudget<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T>
   fence(channels: readonly ObserverPolicyChannel[], sessionId?: string): void
   notify(id: string): void
+  /** After every owner policy operation settles, so the home owner can start or drain its tick. */
+  changed?(): void
 }
 export type RuntimeLive = {
   policy?: ObserverPolicyDocument | undefined
@@ -475,7 +478,7 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
   } = ctx
   const { state, signal, storage } = options
   const pending = new Set<Promise<unknown>>()
-  const run = createPolicyAdminRun(access, refresh, pending)
+  const run = createPolicyAdminRun(access, refresh, pending, () => options.changed?.())
   let readOnly: (() => Promise<boolean>) | undefined,
     overrideSettled = !disabled
   const backgroundContext = Object.freeze({ ownerGeneration: state.lock.owner.generation })
@@ -511,6 +514,12 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
       return readOnly()
     }),
     acknowledgeCaptureFence: () => fenceAcknowledged(['otlp']),
+    /** Cold policy read: true while any channel is enabled, false off, undefined unknown. */
+    async observing() {
+      await refresh()
+      if (live.policy) return observerPolicyObserving(live.policy)
+      return (await storage.store.read().catch(() => ({ head: true }))).head ? undefined : false
+    },
     revision() {
       if (!live.policy) throw Error('observerPolicyUnavailable')
       return live.policy.revision
@@ -551,7 +560,9 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
               )
                 throw Error('observerSourceUnsupported')
               const result = await owner[name as keyof ObserverOwnerAdminPort](input, context)
-              if (!overrideSettled && name === 'get')
+              // With usage and trajectory both off (a default-off home) the override has nothing to deny.
+              const moot = !live.policy?.channels.usage.enabled && !live.policy?.channels.trajectory.enabled
+              if (!overrideSettled && !moot && name === 'get')
                 return {
                   state: 'unknown' as const,
                   reason: 'observerPolicyUnknown' as const,
@@ -719,6 +730,7 @@ function createPolicyAdminRun(
   access: AsyncLocalStorage<Authorize>,
   refresh: () => Promise<void>,
   pending: Set<Promise<unknown>>,
+  changed: () => void,
 ) {
   return <T>(guard: Authorize, work: () => Promise<T>) => {
     const operation = access.run(guard, async () => {
@@ -727,6 +739,7 @@ function createPolicyAdminRun(
         return await work()
       } finally {
         await refresh()
+        changed()
       }
     })
     pending.add(operation)

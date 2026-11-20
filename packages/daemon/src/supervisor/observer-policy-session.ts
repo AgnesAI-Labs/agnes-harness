@@ -61,7 +61,9 @@ export function observerPolicyChannelSnapshot(
   const destination = selected.destinationId
     ? options.destination?.(channel, selected.destinationId)
     : undefined
-  const overridden = channel !== 'otlp' && options.telemetryDisabled === true
+  // Usage enabled without a destination is local recording only, which the override preserves.
+  const local = channel === 'usage' && selected.enabled && !selected.destinationId
+  const overridden = channel !== 'otlp' && options.telemetryDisabled === true && !local
   const denied = !selected.enabled || overridden
   const routeSupported =
     !selected.destinationId ||
@@ -70,7 +72,7 @@ export function observerPolicyChannelSnapshot(
         destination.configurationDigest === selected.configurationDigest))
   const reason = overridden
     ? 'telemetryDisabled'
-    : denied
+    : denied || local
       ? undefined
       : !routeSupported
         ? 'receiverUnverified'
@@ -83,7 +85,7 @@ export function observerPolicyChannelSnapshot(
     ...(destination && /^[a-zA-Z0-9.:[\]-]{1,253}$/.test(destination.endpointHost)
       ? { endpointHost: destination.endpointHost }
       : {}),
-    state: denied ? 'denied' : !routeSupported || !status ? 'blocked' : status.state,
+    state: denied ? 'denied' : local ? 'local' : !routeSupported || !status ? 'blocked' : status.state,
     ...(reason ? { reason } : {}),
     canActivate:
       !readOnly &&
