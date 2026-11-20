@@ -162,9 +162,6 @@ it('refuses a closed own-birth reply for a foreign target before acquiring its s
         }
       },
     } as never,
-    mixed: async () => {
-      throw Error('foreign reply cannot reach mixed proof')
-    },
   })
   await expect(
     budget.authority(

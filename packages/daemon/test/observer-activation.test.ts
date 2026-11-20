@@ -90,19 +90,14 @@ it('changes mode before start without a timer and drains an earlier period left 
   expect(retained.value.status()).toEqual({ mode: 'on', timer: true })
 })
 
-it('drains only after fenced deliveries and OTLP scopes settle, then releases inspection holds', async () => {
+it('drains only after OTLP scopes settle, then releases inspection holds', async () => {
   const order: string[] = []
-  let idle = false,
-    scopes = 1
+  let scopes = 1
   const drain = () =>
     drainObserver({
       signal: new AbortController().signal,
       coordinator: async () => {
         order.push('coordinator')
-      },
-      delivery: {
-        fenceAll: () => order.push('delivery-fence'),
-        idle: () => idle,
       },
       otlp: { fence: () => order.push('otlp-fence'), health: () => ({ scopes, jobs: 0 }) },
       usage: {
@@ -112,22 +107,9 @@ it('drains only after fenced deliveries and OTLP scopes settle, then releases in
       },
     })
   expect(await drain()).toBe(false)
-  idle = true
-  expect(await drain()).toBe(false)
   scopes = 0
   expect(await drain()).toBe(true)
-  expect(order).toEqual([
-    'coordinator',
-    'delivery-fence',
-    'otlp-fence',
-    'coordinator',
-    'delivery-fence',
-    'otlp-fence',
-    'coordinator',
-    'delivery-fence',
-    'otlp-fence',
-    'release',
-  ])
+  expect(order).toEqual(['coordinator', 'otlp-fence', 'coordinator', 'otlp-fence', 'release'])
 })
 
 const rules: ObserverProjectionRules = {

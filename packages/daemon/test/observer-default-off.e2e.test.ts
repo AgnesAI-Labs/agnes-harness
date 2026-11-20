@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -7,7 +7,7 @@ import { MemorySessionPrincipalOwnership } from '@agnes/daemon-foundation/storag
 import { requireSessionOwner } from '@agnes/daemon-rpc/local/methods/agnes'
 import { expect, it } from 'vitest'
 import { observerAdminGuard } from '../src/supervisor/observer-policy-guard.js'
-import { home } from './fixtures/observer-delivery-home.js'
+import { home } from './fixtures/observer-home.js'
 
 const context = { conn: { credential: { kind: 'local' }, principalId: 'local-owner' } }
 const observerFacts = async (session: {
@@ -25,12 +25,7 @@ it('runs nothing by default, records only sessions created while local usage is 
       if (Date.now() > deadline) throw Error(`${label}: ${JSON.stringify(app?.runtime.activation())}`)
   }
   try {
-    app = await home(
-      root,
-      () => undefined,
-      () => true,
-      true,
-    )
+    app = await home(root, true)
     app.runtime.start()
     // Default off: a fresh home's Worker runs turns with no tick, no Observer files and no facts.
     await app.turns(2)
@@ -115,6 +110,79 @@ it('runs nothing by default, records only sessions created while local usage is 
   }
 }, 90_000)
 
+it('rebuilds the local view through the default owner without an external policy or outside witness', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-local-policy-')))
+  let app: Awaited<ReturnType<typeof home>> | undefined
+  try {
+    app = await home(root, true)
+    const signal = new AbortController().signal,
+      context = { conn: { credential: { kind: 'local' }, principalId: 'local-owner' } }
+    let readOnly = false,
+      authenticated = true
+    const ports = app.runtime.policy.admin(async () => {
+      if (!authenticated) throw Error('observerAuthorityDenied')
+      return { readOnly }
+    })
+    await writeFile(join(root, 'source-witness-unavailable'), 'synthetic')
+    await app.turns(1)
+    await app.runtime.reconcile()
+    const before = await app.remote.scan({ order: 'asc', limit: 64 })
+    expect((await ports.observer.get({ sessionId: 's' }, context)).state).toBe('unknown')
+    await expect(
+      app.runtime.rebuildUsage(
+        { sessionId: 's', expectedRevision: 0 },
+        () => ports.rebuildLocal('s', context),
+        signal,
+      ),
+    ).resolves.toMatchObject({ state: 'active', revision: 1 })
+    const after = await app.remote.scan({ order: 'asc', limit: 64 })
+    const controls = after.filter(
+      (row) => row.seq > (before.at(-1)?.seq ?? 0) && row.type.startsWith('x/observer/'),
+    )
+    expect(controls.length).toBeGreaterThan(0)
+    expect(
+      controls.every((row) =>
+        ['x/observer/rules', 'x/observer/identity', 'x/observer/rebuild-binding'].includes(row.type),
+      ),
+    ).toBe(true)
+    expect(
+      after.filter((row) => row.type === 'x/observer/grant' || row.type === 'x/observer/revoke'),
+    ).toEqual([])
+    expect((await app.runtime.usage.page({ sessionId: 's' })).records.length).toBeGreaterThan(0)
+    const outside = await readdir(join(root, 'witness'))
+    for (const file of outside.filter((name) => name.endsWith('.json'))) {
+      const value = JSON.parse(readFileSync(join(root, 'witness', file), 'utf8')) as {
+        sessionId?: string
+        head?: unknown
+      }
+      expect(value.sessionId).toBeUndefined()
+      expect(value.head).toBeUndefined()
+    }
+    readOnly = true
+    await expect(
+      app.runtime.rebuildUsage(
+        { sessionId: 's', expectedRevision: 1 },
+        () => ports.rebuildLocal('s', context),
+        signal,
+      ),
+    ).rejects.toThrow('E_ADMIN_READ_ONLY')
+    readOnly = false
+    authenticated = false
+    await expect(
+      app.runtime.rebuildUsage(
+        { sessionId: 's', expectedRevision: 1 },
+        () => ports.rebuildLocal('s', context),
+        signal,
+      ),
+    ).rejects.toThrow('observerAuthorityDenied')
+    expect(await app.remote.scan({ order: 'asc', limit: 64 })).toEqual(after)
+    expect(await readdir(join(root, 'witness'))).toEqual(outside)
+  } finally {
+    await app?.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 30_000)
+
 it('C6 runs no child lookup and writes no Observer fact for a live resident child while every channel is off', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-default-off-child-')))
   let app: Awaited<ReturnType<typeof home>> | undefined
@@ -122,13 +190,7 @@ it('C6 runs no child lookup and writes no Observer fact for a live resident chil
     const ownership = new MemorySessionPrincipalOwnership()
     ownership.bindNew('s', 'local-owner')
     ownership.activateNew('s', 'local-owner')
-    app = await home(
-      root,
-      () => undefined,
-      () => true,
-      true,
-      { children: true, ownership },
-    )
+    app = await home(root, true, { children: true, ownership })
     app.runtime.start()
     await app.prompt([
       { tool: 'tool_describe', args: { name: 'subagent_spawn' } },

@@ -173,38 +173,6 @@ it('witnesses only committed source grant/revoke revisions across identity repla
   expect(f.witnesses.at(-1)).toMatchObject({ seq: f.session.lastSeq, policyRevision: 3 })
 })
 
-it('keeps an unchanged whole grant through unrelated policy CAS and fences an affected floor', async () => {
-  const f = await fixture()
-  const authorize = f.deps.authorize
-  let floor = 1
-  f.deps.authorize = async (...args) => {
-    const current = await authorize(...args)
-    return {
-      ...current,
-      policy: {
-        ...current.policy,
-        policyNamespaceId: 'a'.repeat(64),
-        minimumGrantRevisionByChannel: { otlp: 1, usage: floor, trajectory: 1 },
-      },
-    }
-  }
-  await f.install()
-  const grant = await f.activate()
-  const retained = structuredClone(grant)
-  f.policy(2)
-  expect(await f.authority.admitRequest('s', grant, signal, () => 'sent')).toBe('sent')
-  expect(grant).toEqual(retained)
-  floor = 2
-  await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow(
-    'observerGrantInactive',
-  )
-  floor = 0
-  f.deps.authorize = authorize
-  await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow(
-    'observerGrantInactive',
-  )
-})
-
 it('refuses unknown rules, caller-owned authority fields, stale policy and child scope', async () => {
   const f = await fixture()
   await expect(f.authority.installRules('s', { rulesVersion: 'unknown' }, signal)).rejects.toThrow()
@@ -258,42 +226,16 @@ it('never publishes a grant before durable witness, without blocking ordinary co
   f.failWitness()
   release()
   await expect(granting).rejects.toThrow('witness failed')
-  const [row] = await f.session.scan({ type: 'x/observer/grant', limit: 1 })
-  await expect(f.authority.admitRequest('s', row!.data as never, signal, () => 'sent')).rejects.toThrow()
 })
 
-it('fresh epochs fence revoke and environment disable, and receipt JSON is never authority', async () => {
+it('a revoke and a later grant get a fresh epoch and cut', async () => {
   const f = await fixture()
   await f.install()
   const first = await f.activate()
-  expect(await f.authority.admitRequest('s', first, signal, () => 'sent')).toBe('sent')
   await f.authority.revoke('s', 'usage', 'synthetic', signal)
-  await expect(f.authority.admitRequest('s', first, signal, () => 'sent')).rejects.toThrow()
   const second = await f.activate()
   expect(second.epoch).toBeGreaterThan(first.epoch)
   expect(second.grantCut).toBeGreaterThan(first.grantCut)
-  f.disable(true)
-  await expect(f.authority.admitRequest('s', second, signal, () => 'sent')).rejects.toThrow()
-  f.disable(false)
-  await expect(f.authority.admitRequest('s', second, signal, () => 'sent')).rejects.toThrow()
-  const third = await f.activate()
-  expect(third.epoch).toBeGreaterThan(second.epoch)
-  await expect(
-    f.authority.acknowledge(
-      's',
-      {
-        version: 'agh-observer-ingest/1',
-        channel: 'usage',
-        destinationId: third.destinationId,
-        streamId: third.streamId,
-        epoch: third.epoch,
-        batchId: 'a'.repeat(64),
-        durable: true,
-        accepted: [],
-      },
-      signal,
-    ),
-  ).rejects.toThrow()
 })
 
 it('cancels while waiting for the writer and rechecks owner inside admission', async () => {
@@ -320,82 +262,7 @@ it('cancels while waiting for the writer and rechecks owner inside admission', a
   expect(await f.session.scan({ type: 'x/observer/grant', limit: 1 })).toEqual([])
 })
 
-it.each(['prepared', 'receipt'] as const)(
-  'keeps %s commit failures unsendable and accepts only verifier-bound receipts',
-  async (failure) => {
-    const f = await fixture()
-    await f.install()
-    const grant = await f.activate()
-    const manifest = {
-      version: 'agh-observer-ingest/1' as const,
-      channel: 'usage' as const,
-      destinationId: grant.destinationId,
-      streamId: grant.streamId,
-      epoch: grant.epoch,
-      batchId: 'a'.repeat(64),
-      rulesDigest: grant.rulesDigest,
-      firstPreparedAt: '2026-11-13T00:00:00.000Z',
-      records: [{ recordId: 'b'.repeat(64), recordDigest: 'c'.repeat(64) }],
-    }
-    await expect(f.authority.prepare('s', manifest, signal)).rejects.toThrow('observerPreparedUnverified')
-    f.deps.verifyPrepared = (_id, value) => JSON.stringify(value) === JSON.stringify(manifest)
-    if (failure === 'prepared') {
-      const original = f.session.append.bind(f.session)
-      f.session.append = async (tx) => {
-        if (tx.some((row) => row.type === 'x/observer/prepared')) throw new Error('commit failed')
-        return original(tx)
-      }
-      await expect(f.authority.prepare('s', manifest, signal)).rejects.toThrow('commit failed')
-      expect(await f.session.scan({ type: 'x/observer/prepared', limit: 1 })).toEqual([])
-      await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow()
-      return
-    }
-    const prepared = await f.authority.prepare('s', manifest, signal)
-    expect(prepared.seq).toBeGreaterThan(grant.grantCut)
-    const authorize = f.deps.authorize
-    f.deps.authorize = async (...args) => {
-      const current = await authorize(...args)
-      return {
-        ...current,
-        policy: {
-          ...current.policy,
-          policyNamespaceId: 'a'.repeat(64),
-          minimumGrantRevisionByChannel: { otlp: 2, usage: 1, trajectory: 1 },
-        },
-      }
-    }
-    f.policy(2)
-    await f.session.locked(() => f.session.append([f.session.ev('x/test/later', {}, { ignorable: true })]))
-    expect(await f.authority.prepare('s', manifest, signal)).toEqual(prepared)
-    expect(f.witnesses.at(-1)).toMatchObject({ seq: f.session.lastSeq, policyRevision: 1 })
-    const receipt = {
-      version: manifest.version,
-      channel: manifest.channel,
-      destinationId: manifest.destinationId,
-      streamId: manifest.streamId,
-      epoch: manifest.epoch,
-      batchId: manifest.batchId,
-      durable: true as const,
-      accepted: manifest.records,
-    }
-    await expect(f.authority.acknowledge('s', receipt, signal)).rejects.toThrow('observerReceiptUnverified')
-    f.deps.verifyReceipt = (_id, value) => JSON.stringify(value) === JSON.stringify(receipt)
-    const accepted = await f.authority.acknowledge('s', receipt, signal)
-    expect((await f.session.scan({ fromSeq: accepted.seq, toSeq: accepted.seq, limit: 1 }))[0]?.data).toEqual(
-      receipt,
-    )
-    const original = f.session.append.bind(f.session)
-    f.session.append = async (tx) => {
-      if (tx.some((row) => row.type === 'x/observer/receipt')) throw new Error('commit failed')
-      return original(tx)
-    }
-    await expect(f.authority.acknowledge('s', receipt, signal)).rejects.toThrow('commit failed')
-    expect(await f.session.scan({ type: 'x/observer/receipt', limit: 64 })).toHaveLength(1)
-    await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow()
-  },
-)
-
-it('serializes grant cuts with real turn admission and fences requests queued behind completed revocation', async () => {
+it('serializes grant cuts with real turn admission', async () => {
   const f = await fixture()
   await f.install()
   await f.session.enqueue('next-turn', {
@@ -413,56 +280,6 @@ it('serializes grant cuts with real turn admission and fences requests queued be
   expect(
     observerTurnAdmission(await f.session.scan({ order: 'asc', limit: 64 }), grant, 'main', 1).eligible,
   ).toBe(start!.seq > grant.grantCut)
-  let admitted = 0
-  let release!: () => void
-  const held = f.session.locked(
-    () =>
-      new Promise<void>((resolve) => {
-        release = resolve
-      }),
-  )
-  await new Promise<void>((resolve) => setImmediate(resolve))
-  const revoking = f.authority.revoke('s', 'usage', 'synthetic', signal)
-  await new Promise<void>((resolve) => setImmediate(resolve))
-  const requesting = f.authority.admitRequest('s', grant, signal, () => {
-    admitted++
-    return 'sent'
-  })
-  const refused = expect(requesting).rejects.toThrow()
-  release()
-  await held
-  await revoking
-  await refused
-  expect(admitted).toBe(0)
-})
-
-it('rechecks owner after awaited source reads immediately before request admission', async () => {
-  const f = await fixture()
-  await f.install()
-  const grant = await f.activate()
-  let release!: () => void, reading!: () => void
-  const held = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const started = new Promise<void>((resolve) => {
-    reading = resolve
-  })
-  const scan = f.session.scan.bind(f.session)
-  f.session.scan = async (query) => {
-    reading()
-    await held
-    return scan(query)
-  }
-  let admitted = 0
-  const requesting = f.authority.admitRequest('s', grant, signal, () => {
-    admitted++
-    return 'sent'
-  })
-  await started
-  f.permit(false)
-  release()
-  await expect(requesting).rejects.toThrow('owner required')
-  expect(admitted).toBe(0)
 })
 
 it('destination changes and explicit import enrollment never transfer the previous grant', async () => {
@@ -476,7 +293,6 @@ it('destination changes and explicit import enrollment never transfer the previo
   )
   expect(alternate.epoch).toBeGreaterThan(first.epoch)
   expect(alternate.grantCut).toBeGreaterThan(first.grantCut)
-  await expect(f.authority.admitRequest('s', first, signal, () => 'sent')).rejects.toThrow()
   const imported = await fixture(true)
   await imported.install()
   expect(await imported.session.scan({ type: 'x/observer/identity', limit: 1 })).toEqual([])
@@ -490,28 +306,6 @@ it('destination changes and explicit import enrollment never transfer the previo
   const fresh = await imported.activate()
   expect(fresh.streamId).toBe(enrolled.streamId)
   expect(fresh.grantCut).toBeGreaterThan(enrolled.inheritedThrough)
-})
-
-it('does not hold turn admission while an already-started request awaits its response', async () => {
-  const f = await fixture()
-  await f.install()
-  const grant = await f.activate()
-  let started!: () => void, finish!: (value: string) => void
-  const admitted = new Promise<void>((resolve) => {
-    started = resolve
-  })
-  const response = new Promise<string>((resolve) => {
-    finish = resolve
-  })
-  const request = f.authority.admitRequest('s', grant, signal, () => {
-    started()
-    return response
-  })
-  await admitted
-  await f.authority.revoke('s', 'usage', 'synthetic', signal)
-  finish('accepted-before-revoke')
-  expect(await request).toBe('accepted-before-revoke')
-  await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow()
 })
 
 it('refuses unavailable historical rule implementations and snapshots queued command inputs', async () => {
@@ -534,20 +328,6 @@ it('refuses unavailable historical rule implementations and snapshots queued com
   expect(grant.destinationId).toBe('synthetic')
   f.deps.rules = () => undefined
   await expect(f.activate()).rejects.toThrow('projectionRulesUnavailable')
-})
-
-it('never transfers an active grant to a changed fitted owner', async () => {
-  const f = await fixture()
-  await f.install()
-  const grant = await f.activate()
-  const authorize = f.deps.authorize
-  f.deps.authorize = async (id, abort) => {
-    const current = await authorize(id, abort)
-    return { ...current, actor: { ...current.actor, id: 'replacement-owner' } }
-  }
-  await expect(f.authority.admitRequest('s', grant, signal, () => 'sent')).rejects.toThrow(
-    'observerGrantInactive',
-  )
 })
 
 it.each(['owner', 'cancel', 'head'] as const)(
@@ -674,37 +454,14 @@ it('reconstructs exact referenced facts beyond 4096 controls without a whole-his
       return []
     },
   }
-  const facts = await observerFacts(source as never, signal, { batchId: manifest.batchId })
+  // An old preparation row (seq 42) stays readable history; it is no fact of any grant.
+  const facts = await observerFacts(source as never, signal)
   expect(facts.sourcePolicyRevision).toBe(9)
   expect(facts.grant('usage')).toEqual(lastGrant)
   expect(facts.grant('otlp')).toBeUndefined()
   expect(facts.epoch('usage')).toBe(5001)
   expect(await facts.rules(digest)).toMatchObject({ seq: 2, data: { rules, rulesDigest: digest } })
-  expect(await facts.prepared(manifest.batchId)).toEqual({ seq: 42, data: manifest })
 })
-
-it.each(['absent', 'integrity', 'privacy'] as const)(
-  'initializes locally but refuses %s source admission',
-  async (failure) => {
-    const f = await fixture()
-    if (failure === 'absent') delete f.deps.source
-    else if (failure === 'integrity') f.deps.source!.integrityAt = async () => 'b'.repeat(64)
-    else
-      f.deps.source!.privacy = async () => {
-        throw new Error('privacy unavailable')
-      }
-    await f.install()
-    const grant = await f.activate()
-    let admitted = 0
-    await expect(
-      f.authority.admitRequest('s', grant, signal, () => {
-        admitted++
-        return 'sent'
-      }),
-    ).rejects.toThrow()
-    expect(admitted).toBe(0)
-  },
-)
 
 it('reopens a pre-feature session and injects the outside witness root into its real exporter privacy context', async () => {
   const { observabilityKind } = await import('@agnes/observability')
@@ -1069,118 +826,36 @@ it('binds explicit local rebuild through the sole writer while the outside witne
   expect(await session.scan({ type: 'x/observer/grant', limit: 10 })).toEqual([])
 })
 
-it.each(['delivery', 'command'] as const)(
-  'keeps the exact %s writer execution draining after caller cancellation',
-  async (kind) => {
-    const f = await fixture()
-    await f.install()
-    const grant = await f.activate()
-    const manifest = {
-      version: 'agh-observer-ingest/1' as const,
-      channel: 'usage' as const,
-      destinationId: grant.destinationId,
-      streamId: grant.streamId,
-      epoch: grant.epoch,
-      batchId: 'a'.repeat(64),
-      rulesDigest: grant.rulesDigest,
-      firstPreparedAt: '2026-11-13T00:00:00.000Z',
-      records: [{ recordId: 'b'.repeat(64), recordDigest: 'c'.repeat(64) }],
-    }
-    f.deps.verifyPrepared = () => true
-    let release!: () => void
-    f.holdWitness(
-      new Promise<void>((resolve) => {
-        release = resolve
-      }),
-    )
-    const abort = new AbortController()
-    const execution =
-      kind === 'delivery'
-        ? f.authority.executeDelivery('s', 'prepare', manifest, abort.signal)
-        : f.authority.executeCommand('s', 'prepare', manifest, abort.signal)
-    const rejected = expect(execution.result).rejects.toThrow('cancel delivery')
-    while (!(await f.session.scan({ type: 'x/observer/prepared', limit: 1 })).length)
-      await new Promise<void>((resolve) => setImmediate(resolve))
-    let drained = false
-    const completion = execution.drained.then(() => {
-      drained = true
-    })
-    abort.abort(Error('cancel delivery'))
-    await rejected
-    expect(drained).toBe(false)
-    release()
-    await completion
-    expect(drained).toBe(true)
-  },
-)
-
-it('recovers one ledger batch only with matching original source and a covering continuity witness', async () => {
-  const { readUsageDeliveryRecovery } = await import('../src/runtime/services/observer-usage-recovery.js')
+it('keeps the exact writer command execution draining after caller cancellation', async () => {
   const f = await fixture()
   await f.install()
   const grant = await f.activate()
-  f.deps.verifyPrepared = () => true
-  f.deps.verifyReceipt = () => true
-  const manifest = {
-    version: 'agh-observer-ingest/1' as const,
-    channel: 'usage' as const,
-    destinationId: grant.destinationId,
-    streamId: grant.streamId,
-    epoch: grant.epoch,
-    batchId: 'a'.repeat(64),
-    rulesDigest: grant.rulesDigest,
-    firstPreparedAt: '2026-11-01T00:00:00.000Z',
-    records: [{ recordId: 'b'.repeat(64), recordDigest: 'c'.repeat(64) }],
-  }
-  await f.authority.prepare('s', manifest, signal)
-  await f.session.append([
-    f.session.ev('turn/start', { turn: 1, trigger: 'prompt' }),
-    f.session.ev('turn/end', { reason: 'completed', lastAssistantSeq: null }),
-  ])
-  const receipt = {
-    version: manifest.version,
-    channel: manifest.channel,
-    destinationId: manifest.destinationId,
-    streamId: manifest.streamId,
-    epoch: manifest.epoch,
-    batchId: manifest.batchId,
-    durable: true as const,
-    accepted: manifest.records,
-  }
-  await f.authority.acknowledge('s', receipt, signal)
-  let altered = false
-  const source: ObserverReadPort = {
-    ...f.deps.source!,
-    scan: async (_id, query) => {
-      const events = await f.session.scan(query)
-      return {
-        events: altered ? events.map((row) => ({ ...row, ts: '2000-01-01T00:00:00.000Z' })) : events,
-        nextSeq: (events.at(-1)?.seq ?? query.fromSeq - 1) + 1,
-        done: true,
-        sourceBytes: 0,
-      }
-    },
-  }
-  source.snapshot = async (_id, head) => {
-    let next: number | undefined
-    return {
-      async scan(query) {
-        if (next !== undefined && query.fromSeq !== next) throw Error('snapshotSequenceMismatch')
-        const page = await source.scan('s', { ...query, toSeq: head }, signal)
-        next = page.nextSeq
-        return page
-      },
-      integrityAt: async () => 'a'.repeat(64),
-      close: async () => {},
-    }
-  }
-  const read = () => readUsageDeliveryRecovery(f.session, source, f.deps.continuity, { grant }, signal)
-  expect(await read()).toMatchObject({ manifest, receipt, sourceProof: { integrityDigest: 'a'.repeat(64) } })
-  altered = true
-  await expect(read()).rejects.toThrow('observerSourceMismatch')
-  altered = false
-  f.deps.continuity.inspect = async () => ({ state: 'continuationRequired' })
-  await expect(read()).rejects.toThrow('observerContinuityUnavailable')
+  let release!: () => void
+  f.holdWitness(
+    new Promise<void>((resolve) => {
+      release = resolve
+    }),
+  )
+  const abort = new AbortController()
+  const execution = f.authority.executeCommand(
+    's',
+    'revoke',
+    { channel: grant.channel, destinationId: grant.destinationId },
+    abort.signal,
+  )
+  const rejected = expect(execution.result).rejects.toThrow('cancel command')
+  while (!(await f.session.scan({ type: 'x/observer/revoke', limit: 1 })).length)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  let drained = false
+  const completion = execution.drained.then(() => {
+    drained = true
+  })
+  abort.abort(Error('cancel command'))
+  await rejected
+  expect(drained).toBe(false)
+  release()
+  await completion
+  expect(drained).toBe(true)
 })
 
 it.each(['root', 'import', 'child', 'missing-lookup', 'failed-lookup', 'closed'] as const)(
@@ -1594,12 +1269,13 @@ it('commits a real default child origin while an original Observer witness tail 
     release()
     await activating
   }
-  const grant = await activating
+  await activating
+  // The unwitnessed origin keeps the parent blocked: no new grant until it is repaired.
   await expect(
     command(
       'origin-parent',
-      'admitRequest',
-      { grant, attempt: 'after-origin' },
+      'activate',
+      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
       { credential: 'synthetic', signal },
     ),
   ).rejects.toThrow('observerContinuityUnavailable')
@@ -1904,7 +1580,6 @@ it.each([
           { ...anchor, policyRevision: 1 },
           verified.prefix.throughSeq,
           signal,
-          undefined,
           verified.prefix,
         ),
       ).rejects.toThrow('observerOriginRepairRequired')
@@ -1916,7 +1591,6 @@ it.each([
           anchor,
           verified.prefix.throughSeq,
           signal,
-          undefined,
           { ...verified.prefix, policyRevision: 1 },
         ),
       ).rejects.toThrow('observerOriginRepairRequired')

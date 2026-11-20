@@ -39,7 +39,6 @@ import { telemetryOverrideRetries } from './observer-policy-overrides.js'
 import {
   createObserverPolicySourceRecovery,
   type ObserverPolicyRecoveryHead,
-  observerUsageRouteDigest,
 } from './observer-policy-recovery.js'
 import { createPolicySessions } from './observer-policy-runtime-sessions.js'
 import type { RemoteSession } from './remote-session.js'
@@ -134,13 +133,9 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
     if (id && !scope?.size) localDenied.delete(id)
   }
   const access = new AsyncLocalStorage<Authorize>(),
-    active = new Map<string, RuntimeGrantActive>(),
     otlpActive = new Map<string, RuntimeGrantActive>()
   const children = createRuntimeChildren(options, live, otlpActive)
   const source = new Map<string, { generation: number; state: string }>()
-  const receiver = state.o.observerUsageReceiver,
-    route = receiver ? jcs(receiver.destination) : '',
-    routeGeneration = receiver?.generation
   const override = process.env.AGH_TELEMETRY_DISABLED
   const disabled = override === '1' || override === 'true',
     invalidOverride = !!override && !disabled
@@ -174,42 +169,33 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
       return undefined
     }
   }
-  const approved = (id: string, channel: 'usage' | 'trajectory' = 'usage') =>
-    !!receiver &&
-    receiver.contractVersion === 'agh-observer-ingest/1' &&
-    receiver.generation === routeGeneration &&
-    jcs(receiver.destination) === route &&
-    receiver.destination.id === id &&
-    receiver.destination.channels.includes(channel) &&
-    new URL(receiver.destination.origin).protocol === 'https:'
+  /**
+   * The current session grant of a channel. Only channel 1 has grants: channel 2 records locally and
+   * sends nothing, and channel 3 was removed (design 16.10).
+   */
   const current = (id: string, channel: ObserverPolicyChannel, ready = true) => {
-    // Channel 3 (trajectory sharing) was removed: it never holds a grant (design 16.10).
-    const value = (channel === 'otlp' ? otlpActive : channel === 'usage' ? active : undefined)?.get(id),
-      selected = live.policy?.channels[channel],
+    const value = channel === 'otlp' ? otlpActive.get(id) : undefined,
+      selected = live.policy?.channels.otlp,
       configuration = options.otlp?.configuration()
     if (
       !value ||
       !live.policy ||
-      !storage.isCurrent(live.policy, channel, live.policyHead) ||
+      !storage.isCurrent(live.policy, 'otlp', live.policyHead) ||
       !selected?.enabled ||
-      (channel !== 'otlp' && disabled) ||
       invalidOverride ||
       live.policy.policyNamespaceId !== value.namespace ||
       value.grant.policyRevision > live.policy.revision ||
-      value.grant.policyRevision < live.policy.minimumGrantRevisionByChannel[channel] ||
+      value.grant.policyRevision < live.policy.minimumGrantRevisionByChannel.otlp ||
       selected.destinationId !== value.grant.destinationId ||
-      selected.configurationDigest !==
-        (channel === 'otlp' ? configuration?.configurationDigest : observerUsageRouteDigest(receiver)) ||
+      selected.configurationDigest !== configuration?.configurationDigest ||
       live.ack?.host !== value.hostIncarnation ||
-      (channel === 'otlp'
-        ? !configuration ||
-          configuration.destinationId !== value.grant.destinationId ||
-          (ready && options.otlp?.current(id, value.grant) !== true)
-        : !approved(value.grant.destinationId, channel) || receiver?.current(id, value.grant) !== true) ||
+      !configuration ||
+      configuration.destinationId !== value.grant.destinationId ||
+      (ready && options.otlp?.current(id, value.grant) !== true) ||
       value.generation !==
         `${state.lock.owner.generation}:${pool.businessWorker()?.generation ?? 'closed'}` ||
-      // A live child has no ordinary row; only channel 1 consults its operator entry (I-7).
-      (channel === 'otlp' && !state.sessionOwnership.resolve(id)
+      // A live child has no ordinary row; it consults its operator entry (I-7).
+      (!state.sessionOwnership.resolve(id)
         ? !children.current(id, value.principal)
         : state.sessionOwnership.resolve(id)?.principalId !== value.principal)
     )
@@ -229,7 +215,6 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
       // An owner-wide fence removes every child operator entry (after its work drains).
       if (!id) children.removeAll()
     }
-    if (affected.includes('usage')) for (const key of active.keys()) if (!id || key === id) active.delete(key)
   }
   if (disabled) fence(['usage', 'trajectory'])
   const fenceAcknowledged = createPolicyFenceAcknowledger(options, live)
@@ -262,28 +247,18 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
     fence,
     fenceAcknowledged,
     telemetryDisabled: disabled || invalidOverride,
+    // Only channel 1 has a destination: the owner's own collector.
     destination: (channel: ObserverPolicyChannel, id: string) => {
       const configuration = options.otlp?.configuration()
-      if (channel === 'otlp' && configuration?.destinationId === id)
-        return { ...configuration, approved: true }
-      const digest = observerUsageRouteDigest(receiver)
-      return channel === 'usage' && receiver && approved(id) && digest
-        ? {
-            endpointHost: new URL(receiver.destination.origin).host,
-            approved: true,
-            configurationDigest: digest,
-          }
+      return channel === 'otlp' && configuration?.destinationId === id
+        ? { ...configuration, approved: true }
         : undefined
     },
     session: createPolicySessions({
       options,
       live,
-      active,
       otlpActive,
       source,
-      receiver,
-      route,
-      approved,
       current,
       credential,
       command,
@@ -312,12 +287,10 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
   return createPolicyRuntimePorts({
     options,
     live,
-    active,
     otlpActive,
     source,
     disabled,
     invalidOverride,
-    approved,
     current,
     authorize,
     refresh,
@@ -338,12 +311,10 @@ type PortsContext = {
   command: ReturnType<typeof createPolicyCommand>
   options: RuntimeOptions
   live: RuntimeLive
-  active: RuntimeActive
   otlpActive: RuntimeActive
   source: RuntimeSource
   disabled: boolean
   invalidOverride: boolean
-  approved(id: string, channel?: 'usage' | 'trajectory'): boolean
   current(id: string, channel: ObserverPolicyChannel, ready?: boolean): ObserverGrant | undefined
   authorize: Authorize
   refresh(): Promise<string | undefined>
@@ -361,7 +332,6 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
   const {
     options,
     live,
-    active,
     source,
     disabled,
     invalidOverride,
@@ -434,11 +404,6 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
     },
     authority: {
       current,
-      credential: async (id: string) => {
-        const value = current(id, 'usage') && active.get(id)
-        if (!value) throw Error('observerRequestFenced')
-        return value.credential
-      },
       authorizeLocalRebuild: async (
         id: string,
         raw: unknown,
@@ -540,16 +505,13 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
     sourceReady: createObserverPolicySourceRecovery({
       options,
       live,
-      active,
       source,
       disabled,
       invalidOverride,
       denied,
-      fenceAcknowledged,
     }),
     ownerChanged() {
       live.overrideEpoch++
-      active.clear()
       children.removeAll()
       // Retained metadata is generation-stale and cannot publish until the manager proves its old reset receipt.
       options.otlp?.ownerChanged()

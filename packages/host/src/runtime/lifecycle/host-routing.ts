@@ -5,7 +5,6 @@ import type { Host } from './host.js'
 export const HOST_MEMBER_SCOPES = {
   systemPromptPreview: 'deployment',
   observerCommand: 'session',
-  observerDelivery: 'session',
   observerBackend: 'session',
   bindAutoTitleEligibility: 'deployment',
   securityStatus: 'deployment',

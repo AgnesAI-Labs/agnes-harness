@@ -4,20 +4,13 @@ import type {
   ObserverReadPort,
   ObserverWriterPort,
 } from '@agnes/observability/contract'
-import type {
-  Actor,
-  ObserverGrant,
-  ObserverPrepared,
-  ObserverProjectionRules,
-  ObserverReceipt,
-} from '@agnes/protocol'
+import type { Actor, ObserverProjectionRules } from '@agnes/protocol'
 import type { HostSession } from '../lifecycle/host.js'
 import { queueObserverCommands } from './observer-queue.js'
 import { createObserverContext } from './observer-writer.js'
 
 export { observerDenied, observerInput } from './observer-writer.js'
 
-import { acknowledge, admitRequest, prepare } from './observer-delivery-commands.js'
 import { activate, enrollContinuation, revoke } from './observer-identity-commands.js'
 import {
   bindLocalRebuild,
@@ -60,13 +53,6 @@ export type ObserverAuthorityDeps = {
   authorityGeneration?(id: string, channel?: ObserverChannel): string
   /** Synchronous sender-owner fence: invalidate admission before revoke can finish. */
   fenceRequests(id: string, channel: ObserverChannel, destinationId: string): void
-  /** Internal capability checks, never a schema-only assertion or a network call. Missing means refuse. */
-  verifyPrepared?(id: string, manifest: Readonly<ObserverPrepared>, grant: Readonly<ObserverGrant>): boolean
-  verifyReceipt?(
-    id: string,
-    receipt: Readonly<ObserverReceipt>,
-    prepared: Readonly<ObserverPrepared>,
-  ): boolean
 }
 export type ObserverExecution<T> = Readonly<{ result: Promise<T>; drained: Promise<void> }>
 export interface ObserverAuthority extends ObserverWriterPort {
@@ -74,17 +60,10 @@ export interface ObserverAuthority extends ObserverWriterPort {
   /** Exact original private command execution, including witness cleanup after outward cancellation. */
   executeCommand(
     id: string,
-    operation: keyof ObserverWriterPort | 'admitRequest' | 'rebuildLocal' | 'reconcileLocal',
+    operation: keyof ObserverWriterPort | 'rebuildLocal' | 'reconcileLocal',
     input: unknown,
     signal: AbortSignal,
   ): ObserverExecution<unknown>
-  /** Private delivery lifetime on this exact producer, including its witness reconciliation. */
-  executeDelivery(
-    id: string,
-    operation: 'prepare' | 'acknowledge',
-    input: ObserverPrepared | ObserverReceipt,
-    signal: AbortSignal,
-  ): ObserverExecution<{ seq: number }>
 
   reconcileLocal(id: string, signal: AbortSignal): Promise<void>
   rebuildLocal(
@@ -94,13 +73,6 @@ export interface ObserverAuthority extends ObserverWriterPort {
   ): ReturnType<typeof rebuildLocal>
   /** Unpublished new session capability, only available to trusted Host admission. */
   initializeLocal(session: HostSession, signal: AbortSignal): Promise<void>
-  /** Invoke request start synchronously inside the authorization boundary; await its result outside. */
-  admitRequest<T>(
-    id: string,
-    grant: ObserverGrant,
-    signal: AbortSignal,
-    start: () => T | Promise<T>,
-  ): Promise<T>
 }
 /** The only Observer fact producer. Consumers receive commands, never a ledger append port. */
 export function createObserverAuthority(deps: ObserverAuthorityDeps): ObserverAuthority {
@@ -117,9 +89,6 @@ export function createObserverAuthority(deps: ObserverAuthorityDeps): ObserverAu
       enrollContinuation: (id, raw, signal) => enrollContinuation(context, id, raw, signal),
       activate: (id, raw, signal) => activate(context, id, raw, signal),
       revoke: (id, channel, destinationId, signal) => revoke(context, id, channel, destinationId, signal),
-      prepare: (id, raw, signal) => prepare(context, id, raw, signal),
-      acknowledge: (id, raw, signal) => acknowledge(context, id, raw, signal),
-      admitRequest: (id, grant, signal, start) => admitRequest(context, id, grant, signal, start),
     },
     context.flush,
   )

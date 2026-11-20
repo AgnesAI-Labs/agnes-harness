@@ -48,7 +48,7 @@ export async function repairObserverOrigins(
   if (birthProof && birthProof.streamId !== anchor.streamId) throw Error('observerBirthMismatch')
   const baseline = birthProof ? birthProof.prefix : context.recovery.baseline(session, anchor)
   let after = baseline.throughSeq
-  let gap = await readObserverOriginGap(source, id, head, anchor, after, signal, async () => {}, baseline)
+  let gap = await readObserverOriginGap(source, id, head, anchor, after, signal, baseline)
   if (!owns() || session.lastSeq !== head) throw Error('observerWriterMoved')
   if (!context.recovery.owner(session)) {
     if (gap.origin) throw Error('observerOriginIssuerRequired')
@@ -121,7 +121,7 @@ export async function repairObserverOrigins(
     await revalidateObserverOriginHead(source, id, head, gap.integrityDigest, signal)
     if (!current() || session.lastSeq !== head) throw Error('observerWriterMoved')
     after = origin.seq
-    gap = await readObserverOriginGap(source, id, head, anchor, after, signal, async () => {}, baseline)
+    gap = await readObserverOriginGap(source, id, head, anchor, after, signal, baseline)
   }
   if (!current() || session.lastSeq !== head || head < captured.requiredSeq)
     throw Error('observerWriterMoved')

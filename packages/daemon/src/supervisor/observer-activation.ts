@@ -77,23 +77,21 @@ export type ObserverActivation = ReturnType<typeof createObserverActivation>
 
 /**
  * Drain after the last channel is disabled: no new source reads or pins. Revocation fences already
- * ran synchronously in the policy operation; this waits for fenced deliveries and OTLP scopes to
- * settle and releases each session's inspection source hold (record holds stay under retention).
- * Returns false to retry on the next tick.
+ * ran synchronously in the policy operation; this waits for OTLP scopes to settle and releases each
+ * session's inspection source hold (record holds stay under retention). Returns false to retry on
+ * the next tick.
  */
 export async function drainObserver(o: {
   signal: AbortSignal
   /** Disposes the coordinator: discovery, source pages and pins stop. */
   coordinator(): Promise<void>
-  delivery: { fenceAll(): void; idle(): boolean }
   otlp: { fence(): void; health(): { scopes: number; jobs: number } }
   usage: { releaseInspection(signal: AbortSignal): Promise<void> }
 }): Promise<boolean> {
   await o.coordinator()
-  o.delivery.fenceAll()
   o.otlp.fence()
   const otlp = o.otlp.health()
-  if (!o.delivery.idle() || otlp.scopes || otlp.jobs) return false
+  if (otlp.scopes || otlp.jobs) return false
   await o.usage.releaseInspection(o.signal)
   return true
 }

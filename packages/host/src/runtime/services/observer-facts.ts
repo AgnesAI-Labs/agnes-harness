@@ -2,7 +2,6 @@ import type {
   EventEnvelope,
   ObserverGrant,
   ObserverIdentity,
-  ObserverPrepared,
   ObserverRebuildBinding,
   ObserverRulesEvent,
 } from '@agnes/protocol'
@@ -12,10 +11,10 @@ import { createControlReader } from './observer-control-read.js'
 import { observerSourceRevision } from './observer-source-revision.js'
 
 type Fact<T> = { seq: number; data: T }
-export type ObserverFactQuery = { rulesDigest?: string; batchId?: string; rebuild?: boolean }
+export type ObserverFactQuery = { rulesDigest?: string; rebuild?: boolean }
 export type ObserverFacts = Awaited<ReturnType<typeof observerFacts>>
 
-/** Keep three channel heads/epochs and at most two requested rules snapshots plus one manifest.
+/** Keep three channel heads/epochs and at most two requested rules snapshots.
  * Historical facts stay on the ledger. Every control read requests only one row, with no total cap. */
 export async function observerFacts(
   session: HostSession,
@@ -59,14 +58,6 @@ export async function observerFacts(
     if (data && sha256Hex(jcs(data.rules)) !== digest) throw new Error('observerRulesDigestMismatch')
     requested.set(digest, row && data ? { seq: row.seq, data } : undefined)
   }
-  const prepared = query.batchId
-    ? await read.find(
-        ['x/observer/prepared'],
-        (row) => (row.data as ObserverPrepared).batchId === query.batchId,
-        lower,
-        'asc',
-      )
-    : undefined
   const rebuild = query.rebuild
     ? await read.find(['x/observer/rebuild-binding'], undefined, 1, 'asc')
     : undefined
@@ -111,10 +102,6 @@ export async function observerFacts(
     rebuild: (): Fact<ObserverRebuildBinding> | undefined => {
       if (!query.rebuild) throw new Error('observerFactsQueryNotPrefetched')
       return rebuild ? { seq: rebuild.seq, data: rebuild.data as ObserverRebuildBinding } : undefined
-    },
-    prepared: (batchId: string): Fact<ObserverPrepared> | undefined => {
-      if (batchId !== query.batchId) throw new Error('observerFactsQueryNotPrefetched')
-      return prepared ? { seq: prepared.seq, data: prepared.data as ObserverPrepared } : undefined
     },
   }
 }

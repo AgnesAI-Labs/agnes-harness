@@ -2,7 +2,7 @@ import type { ObserverAuthority, ObserverExecution } from './observer-authority.
 import { observerDenied, observerInput } from './observer-writer.js'
 
 export function queueObserverCommands(
-  port: Omit<ObserverAuthority, 'executeDelivery' | 'executeCommand'>,
+  port: Omit<ObserverAuthority, 'executeCommand'>,
   flush: (id: string, signal: AbortSignal) => Promise<void>,
 ): ObserverAuthority {
   const tails = new Map<string, Promise<unknown>>()
@@ -59,15 +59,7 @@ export function queueObserverCommands(
         id,
         signal,
         () => forward(port, id, operation, copy, signal),
-        !['admitRequest', 'rebuildLocal', 'reconcileLocal'].includes(operation),
-      )
-    },
-    executeDelivery: (id, operation, input, signal) => {
-      const copy = structuredClone(input)
-      return execute(id, signal, () =>
-        operation === 'prepare'
-          ? port.prepare(id, copy as Parameters<typeof port.prepare>[1], signal)
-          : port.acknowledge(id, copy as Parameters<typeof port.acknowledge>[1], signal),
+        !['rebuildLocal', 'reconcileLocal'].includes(operation),
       )
     },
     origin: port.origin,
@@ -88,28 +80,16 @@ export function queueObserverCommands(
     activate: (id, input, signal) => submit(id, input, signal, (copy) => port.activate(id, copy, signal)),
     revoke: (id, channel, destinationId, signal) =>
       enqueue(id, signal, () => port.revoke(id, channel, destinationId, signal)),
-    prepare: (id, input, signal) => submit(id, input, signal, (copy) => port.prepare(id, copy, signal)),
-    acknowledge: (id, input, signal) =>
-      submit(id, input, signal, (copy) => port.acknowledge(id, copy, signal)),
-    admitRequest: port.admitRequest,
   }
 }
 
 function forward(
-  port: Omit<ObserverAuthority, 'executeDelivery' | 'executeCommand'>,
+  port: Omit<ObserverAuthority, 'executeCommand'>,
   id: string,
   operation: Parameters<ObserverAuthority['executeCommand']>[1],
   input: unknown,
   signal: AbortSignal,
 ): Promise<unknown> {
-  if (operation === 'admitRequest') {
-    const args = observerInput(input as { grant: import('@agnes/protocol').ObserverGrant; attempt: string }, [
-      'grant',
-      'attempt',
-    ])
-    if (typeof args.attempt !== 'string' || args.attempt.length > 128) observerDenied()
-    return port.admitRequest(id, args.grant, signal, () => ({ attempt: args.attempt }))
-  }
   if (operation === 'revoke') {
     const args = observerInput(
       input as { channel: Parameters<typeof port.revoke>[1]; destinationId: string },

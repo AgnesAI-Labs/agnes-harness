@@ -6,7 +6,7 @@ import { MemorySessionPrincipalOwnership } from '@agnes/daemon-foundation/storag
 import { requireSessionOwner } from '@agnes/daemon-rpc/local/methods/agnes'
 import type { ObserverAdminSnapshot } from '@agnes/protocol/gen/app-server'
 import { observerAdminGuard } from '../../src/supervisor/observer-policy-guard.js'
-import { home } from './observer-delivery-home.js'
+import { home } from './observer-home.js'
 
 export const ownerContext = () => ({
   conn: { credential: { kind: 'local' }, principalId: 'local-owner' },
@@ -116,13 +116,7 @@ export async function childHome(
   const ownership = new MemorySessionPrincipalOwnership()
   if (!ownership.bindNew('s', 'local-owner') || !ownership.activateNew('s', 'local-owner'))
     throw Error('missing parent owner')
-  const app = await home(
-    root,
-    () => undefined,
-    () => true,
-    true,
-    { otlp: true, children: true, ownership },
-  )
+  const app = await home(root, true, { otlp: true, children: true, ownership })
   const cx = {
     sessionOwnership: ownership,
     registry: { get: () => undefined },

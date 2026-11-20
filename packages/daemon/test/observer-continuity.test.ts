@@ -260,10 +260,8 @@ it('composes real writer facts and witness publication across revoke, rules chan
       signal,
     )
     expect(restored.streamId).not.toBe(first.streamId)
-    await expect(authority.admitRequest('s', third, signal, () => 'sent')).rejects.toThrow()
     const fourth = await activate()
     expect(fourth.streamId).toBe(restored.streamId)
-    expect(await createObserverAuthority(deps).admitRequest('s', fourth, signal, () => 'sent')).toBe('sent')
   } finally {
     await host.close()
     await rm(root, { recursive: true, force: true })

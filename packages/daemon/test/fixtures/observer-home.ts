@@ -1,15 +1,12 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ResolvedProfile } from '@agnes/host'
 import { writeObserverPolicy } from '@agnes/observability/testkit'
-import type { ObserverGrant } from '@agnes/protocol'
 import { createPrivateDirectorySync } from '@agnes/system-node'
-import { expect } from 'vitest'
 import { workspaceBinding } from '../../../daemon-foundation/test/workspace-authority.js'
 import { DEFAULT_LIMITS } from '../../src/supervisor/config.js'
 import { createSupervisorObserver } from '../../src/supervisor/observer.js'
@@ -20,73 +17,20 @@ import type { WorkerSessionChannel } from '../../src/supervisor/worker-link.js'
 import { WorkerPool } from '../../src/supervisor/worker-pool.js'
 import { localSocketPath } from '../local-socket-path.js'
 
-type Received = { kind: 'request'; header: string; body: string; authorizationLength: number; lost?: boolean }
-export async function startObserverDeliveryReceiver(directory: string, mode = 'ack') {
-  const child = spawn(
-    process.execPath,
-    [
-      '--import',
-      'tsx',
-      fileURLToPath(
-        new URL('../../../observability/test/fixtures/observer-delivery-receiver.ts', import.meta.url),
-      ),
-      directory,
-      mode,
-    ],
-    { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] },
-  )
-  let stderr = ''
-  child.stderr?.on('data', (data) => {
-    stderr += String(data)
-  })
-  const requests: Received[] = []
-  const waiters: (() => void)[] = []
-  child.on('message', (value) => {
-    if ((value as Received).kind === 'request') {
-      requests.push(value as Received)
-      for (const wake of waiters.splice(0)) wake()
-    }
-  })
-  const stop = async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return
-    const exited = once(child, 'exit')
-    child.kill('SIGKILL')
-    await exited
-  }
-  const ready = await Promise.race([
-    once(child, 'message').then(([value]) => value as { port: number; runtime: string }),
-    once(child, 'exit').then(() => {
-      throw Error(`receiver exited: ${stderr}`)
-    }),
-  ])
-  expect(ready.runtime).toBe(process.version)
-  return {
-    requests,
-    port: ready.port,
-    stop,
-    async next() {
-      if (!requests.length) await new Promise<void>((resolve) => waiters.push(resolve))
-      return requests[0]!
-    },
-  }
-}
+/**
+ * A real Worker home with the daemon's Observer. With `actualPolicy` the default owner policy runtime
+ * decides everything; otherwise a stand-in request authority answers and channel 2 starts enabled.
+ */
 export async function home(
   root: string,
-  current: () => ObserverGrant | undefined,
-  permitted: () => boolean,
   actualPolicy = false,
   route: {
-    origin?: string
-    generation?: string
-    secretRef?: string
     readOnly?: boolean
     otlp?: boolean
     /** A real ownership index instead of the fixture's "every id is the owner's" stand-in. */
     ownership?: import('@agnes/daemon-foundation/storage/session-ownership').SessionPrincipalOwnership
     /** Real Base subagent tools with a scripted parent model (see the worker fixture). */
     children?: boolean
-    /** Approved receiver channels; `false` installs no receiver (production). */
-    channels?: readonly ('usage' | 'trajectory')[] | false
   } = {},
 ) {
   const ownerHome = join(root, 'home'),
@@ -140,7 +84,7 @@ export async function home(
     profileFile: file,
     execPath: process.execPath,
     execArgv: ['--import', 'tsx'],
-    workerEntry: fileURLToPath(new URL('./observer-delivery-worker.ts', import.meta.url)),
+    workerEntry: fileURLToPath(new URL('./observer-home-worker.ts', import.meta.url)),
     clock: Date.now,
     spawn: ((...args: Parameters<typeof spawn>) => {
       const child = spawn(args[0], Array.isArray(args[1]) ? args[1] : [], {
@@ -186,31 +130,12 @@ export async function home(
       profileDir: ownerHome,
       observerContinuityRoot: join(root, 'witness'),
       observerRequestAuthority: {
-        current,
-        credential: async () => ({ kind: 'local' }),
-        policy: async () => ({
-          revision: 0,
-          telemetryDisabled: false,
-          destinations: [{ channel: 'usage', destinationId: 'fixture' }],
-        }),
-      },
-      observerUsageReceiver: {
-        destination: {
-          id: 'fixture',
-          origin: route.origin ?? 'https://receiver.example',
-          channels: route.channels || ['usage'],
-          secretRef: route.secretRef ?? 'synthetic',
-        },
-        contractVersion: 'agh-observer-ingest/1',
-        generation: route.generation ?? 'synthetic-fixture-v1',
-        verify: async () => permitted(),
-        current: permitted,
-        resolveSecret: async () => 's'.repeat(8192),
+        current: () => undefined,
+        policy: async () => ({ revision: 0, telemetryDisabled: false, destinations: [] }),
       },
     },
   }
   if (actualPolicy) delete (state.o as { observerRequestAuthority?: unknown }).observerRequestAuthority
-  if (route.channels === false) delete (state.o as { observerUsageReceiver?: unknown }).observerUsageReceiver
   // A fresh default-policy home opens its session only when first used, so the case can enable a
   // channel first: the Observer is off by default and admits only sessions created while on.
   const fresh = !existsSync(join(dataDir, 'sessions.db'))

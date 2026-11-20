@@ -404,30 +404,6 @@ it('retains an unpublished original source stage until the captured original Wor
   }
 })
 
-it('keeps the two retained usage proof slots across owner replacement in the same home budget', async () => {
-  const { otlpOwnerFixture } = await import('./fixtures/observer-otlp-owner.js')
-  const f = await otlpOwnerFixture()
-  const first = f.runtime.reserveRecovery({ sessionId: 'a' }, 64, 128 * 1024)
-  const second = f.runtime.reserveRecovery({ sessionId: 'b' }, 64, 128 * 1024)
-  try {
-    f.runtime.ownerChanged()
-    const before = f.runtime.health()
-    expect(() => f.runtime.reserveRecovery({ sessionId: 'c' }, 64, 128 * 1024)).toThrow(
-      'observerOtlpCapacity',
-    )
-    expect(f.runtime.health().records).toBe(before.records)
-    expect(f.runtime.health().bytes).toBe(before.bytes)
-    first()
-    const replacement = f.runtime.reserveRecovery({ sessionId: 'c' }, 64, 128 * 1024)
-    replacement()
-  } finally {
-    first()
-    second()
-    f.originalExited(true)
-    await f.close()
-  }
-})
-
 const childBinding = { parentSessionId: 'parent', childIncarnation: 'c'.repeat(64) }
 const turnBatch = (seq: number) => ({
   sessionId: 's',

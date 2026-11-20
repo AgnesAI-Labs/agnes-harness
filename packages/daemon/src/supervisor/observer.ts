@@ -17,11 +17,9 @@ import {
 import { createObserverOtlpRuntime } from './observer-otlp-runtime.js'
 import { createObserverPolicyPhysicalStorage } from './observer-policy-checkpoint.js'
 import { createObserverPolicyRuntime } from './observer-policy-runtime.js'
-import { createHomeObserverRequestGate } from './observer-request-gate.js'
 import { createObserverRequests } from './observer-requests.js'
 import { createObserverSourceBudget } from './observer-source-budget.js'
 import { createObserverUsageOwner } from './observer-usage.js'
-import { createHomeUsageDelivery } from './observer-usage-delivery.js'
 import type { WorkerPool } from './worker-pool.js'
 
 /** This lifetime is created only after the canonical home's daemon lock has been acquired. */
@@ -34,7 +32,6 @@ export function createSupervisorObserver(
   const abort = new AbortController(),
     signal = abort.signal
   const physical = createObserverPolicyPhysicalStorage({ ...observerLocation(state), signal })
-  let delivery: ReturnType<typeof createHomeUsageDelivery>
   let pending: Promise<void> | undefined
   let coordinator: ReturnType<typeof createObserverCoordinator> | undefined,
     workerGeneration: number | undefined
@@ -50,8 +47,8 @@ export function createSupervisorObserver(
     const joined = AbortSignal.any([signal, caller])
     return budget.authority(id, joined, () => operation(joined))
   }
-  const gate = createHomeObserverRequestGate(state, pool, withSourceBudget, session)
-  const fence = createSessionFence(gate, cancelDeliveries, () => delivery)
+  // A session fence cancels that session's in-flight OTLP page deliveries.
+  const fence = cancelDeliveries
   state.o.observerFenceRequests = fence
   const continuity = createSupervisorContinuity(
     state,
@@ -60,12 +57,7 @@ export function createSupervisorObserver(
     budget,
     backend,
     (input, original) => otlp.recovery(input, original),
-    createObserverOriginRecovery({
-      pool,
-      budget,
-      client,
-      mixed: (id, control, caller) => usage.delivery.verifyRecovery(id, control, caller),
-    }),
+    createObserverOriginRecovery({ pool, budget, client }),
   )
 
   let policy: ReturnType<typeof createObserverPolicyRuntime>
@@ -84,7 +76,9 @@ export function createSupervisorObserver(
     ...{ state, pool, signal, physical, read, continuity, budget, backend, session, withSourceBudget, otlp },
     ...{ child: client.child, existing: existingSession },
     notify: (id) => coordinator?.notify(id),
-    fence: policyFence(gate, () => delivery, cancelDeliveries),
+    fence: (affected, id) => {
+      if (affected.includes('otlp') && id) cancelDeliveries(id)
+    },
     changed: () => void activation.evaluate(),
   })
   state.o.observerRequestAuthority ??= policy.authority
@@ -96,13 +90,9 @@ export function createSupervisorObserver(
       storage: physical,
       authority: withSourceBudget,
       beforeProjectionOpen: otlp.beforeProjectionOpen,
-      reserveRecovery: otlp.reserveRecovery,
     })
   usage = openUsage()
   let usageGeneration: number | undefined
-  const openDelivery = () =>
-    createHomeUsageDelivery({ state, pool, gate, signal, withSourceBudget, backend, view: usage.delivery })
-  delivery = openDelivery()
   const ownerQueue = createOwnerQueue(signal),
     serializeOwner = ownerQueue.run
   const tick = () => serializeOwner(reconcile)
@@ -121,7 +111,7 @@ export function createSupervisorObserver(
         coordinator = workerGeneration = undefined
         await old?.dispose()
       }
-      if (await drainObserver({ signal, coordinator: closed, delivery, otlp, usage })) activation.drained()
+      if (await drainObserver({ signal, coordinator: closed, otlp, usage })) activation.drained()
     }
     if (work !== 'reconcile') return
     await policy.prepare()
@@ -133,11 +123,9 @@ export function createSupervisorObserver(
       if (usageGeneration !== undefined && usageGeneration !== generation) {
         otlp.ownerChanged()
         await otlp.prepareReset()
-        await delivery.close()
         await usage.close()
         otlp.projectionClosed()
         usage = openUsage()
-        delivery = openDelivery()
       }
       usageGeneration = generation
       workerGeneration = generation
@@ -156,7 +144,6 @@ export function createSupervisorObserver(
           ...(existingSession ? { existingSession } : {}),
           operatedChild: (id, caller) => policy.authority.childLive(id, caller),
         }),
-        wakeDelivery: (id) => delivery.wake(id),
         sourceReady: async (id) => {
           await policy.sourceReady(id)
           await otlp.recover(id)
@@ -168,8 +155,6 @@ export function createSupervisorObserver(
   }
   const ownerChanged = () => {
     policy.ownerChanged()
-    gate.invalidate()
-    void delivery.close().catch(() => undefined)
     workerGeneration = undefined
     void coordinator?.dispose().catch(() => undefined)
   }
@@ -188,14 +173,10 @@ export function createSupervisorObserver(
   const stop = () => {
     abort.abort()
     activation.stop()
-    gate.close()
   }
   return {
     policy,
     otlpHealth: () => ({ ...otlp.health(), coordinator: coordinator?.health() }),
-    get delivery() {
-      return delivery
-    },
     get usage() {
       return usage
     },
@@ -210,7 +191,6 @@ export function createSupervisorObserver(
     notify(id: string) {
       coordinator?.notify(id)
     },
-    gate,
     ownerChanged,
     withSourceBudget,
     source: read,
@@ -229,7 +209,6 @@ export function createSupervisorObserver(
     async dispose() {
       stop()
       await coordinator?.dispose()
-      await delivery.close()
       await pending
       await ownerQueue.drain()
       await budget.drain()
@@ -249,10 +228,9 @@ function openSupervisorCoordinator(options: {
   usage: ReturnType<typeof createObserverUsageOwner>
   otlp: ReturnType<typeof createObserverOtlpRuntime>
   discover: ReturnType<typeof createObserverOriginDiscovery>
-  wakeDelivery(id: string): void
   sourceReady(id: string): Promise<void>
 }) {
-  const { state, read, signal, budget, backend, usage, otlp, discover, wakeDelivery, sourceReady } = options
+  const { state, read, signal, budget, backend, usage, otlp, discover, sourceReady } = options
   return createObserverCoordinator({
     read,
     signal,
@@ -288,13 +266,12 @@ function openSupervisorCoordinator(options: {
           // (the fold skips them), so only an injected committed hook needs the page read again.
           detachedRead: (id: string) => !!state.o.observerCommitted || otlp.detachedRead(id),
         }),
-    ...usageContextHooks(usage, wakeDelivery, sourceReady),
+    ...usageContextHooks(usage, sourceReady),
   })
 }
 
 function usageContextHooks(
   usage: ReturnType<typeof createObserverUsageOwner>,
-  wake: (id: string) => void,
   sourceReady: (id: string) => Promise<void>,
 ) {
   return {
@@ -312,7 +289,6 @@ function usageContextHooks(
       try {
         await usage.afterContext(id, head, digest, caller)
         await sourceReady(id)
-        wake(id)
       } catch (error) {
         await usage.blocked(id, error).catch(() => undefined)
         throw error
@@ -353,7 +329,7 @@ function openSupervisorUsage(
   state: AssemblyBase,
   options: Pick<
     import('./observer-usage-context.js').ObserverUsageOptions,
-    'read' | 'backend' | 'signal' | 'storage' | 'authority' | 'beforeProjectionOpen' | 'reserveRecovery'
+    'read' | 'backend' | 'signal' | 'storage' | 'authority' | 'beforeProjectionOpen'
   >,
 ) {
   return createObserverUsageOwner({
@@ -362,25 +338,6 @@ function openSupervisorUsage(
     current: (id) => state.o.observerRequestAuthority?.current(id, 'usage'),
   })
 }
-function policyFence(
-  gate: ReturnType<typeof createHomeObserverRequestGate>,
-  delivery: () => ReturnType<typeof createHomeUsageDelivery>,
-  cancel: (id: string) => void,
-) {
-  return (
-    affected: readonly import('./observer-policy-contract.js').ObserverPolicyChannel[],
-    id?: string,
-  ) => {
-    if (id) gate.fence(id, affected)
-    else gate.invalidate(affected)
-    if (affected.includes('usage')) {
-      if (id) delivery()?.fence(id)
-      else delivery()?.fenceAll()
-    }
-    if (affected.includes('otlp') && id) cancel(id)
-  }
-}
-
 function homeObserverSourceBudget(pool: WorkerPool) {
   return createObserverSourceBudget({
     owner: () => pool.businessWorker(),
@@ -432,18 +389,6 @@ function createSupervisorContinuity(
       >,
     integrityAt: (id, seq, caller) => continuityRead(id, 'integrityAt', { seq }, caller) as Promise<string>,
   })
-}
-
-function createSessionFence(
-  gate: ReturnType<typeof createHomeObserverRequestGate>,
-  cancel: (id: string) => void,
-  delivery: () => ReturnType<typeof createHomeUsageDelivery> | undefined,
-) {
-  return (id: string) => {
-    gate.fence(id)
-    cancel(id)
-    delivery()?.fence(id)
-  }
 }
 
 /** The home owner's policy runtime with this Observer's source, continuity and fence ports. */

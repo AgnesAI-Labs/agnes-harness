@@ -66,7 +66,6 @@ export async function readObserverOriginGap(
   anchor: Pick<ObserverRecoveryAnchor, 'seq' | 'streamId' | 'integrityDigest' | 'policyRevision'>,
   after: number,
   signal: AbortSignal,
-  mixed?: (event: Readonly<EventEnvelope>) => Promise<void>,
   certified?: { throughSeq: number; integrityDigest?: string; policyRevision: number },
 ) {
   let origin: Origin | undefined,
@@ -105,14 +104,9 @@ export async function readObserverOriginGap(
         return
       }
       if (event.seq <= anchor.seq) return
-      // Mixed preparation and receipt require an original retained proof, never a replayed issuer.
-      if (event.type !== 'x/observer/child-origin') {
-        if (mixed && (event.type === 'x/observer/prepared' || event.type === 'x/observer/receipt')) {
-          await mixed(event)
-          return
-        }
-        denied()
-      }
+      // Any other Observer fact after the anchor (an old preparation or receipt included) has no
+      // original retained proof here: refuse.
+      denied()
     },
   )
   if (streamId !== anchor.streamId || policyRevision < anchor.policyRevision) denied()

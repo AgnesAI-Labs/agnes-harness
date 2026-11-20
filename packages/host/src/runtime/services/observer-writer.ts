@@ -226,13 +226,8 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
             id: '00000000000000000000000000',
             ts: new Date(0).toISOString(),
           } as never)
-          if (
-            ['identity', 'grant', 'revoke', 'prepared', 'receipt'].some(
-              (name) => type === `x/observer/${name}`,
-            )
-          ) {
+          if (['identity', 'grant', 'revoke'].some((name) => type === `x/observer/${name}`))
             markDirty(session, expected)
-          }
           return expected
         }
         if (policy?.telemetryDisabled) {

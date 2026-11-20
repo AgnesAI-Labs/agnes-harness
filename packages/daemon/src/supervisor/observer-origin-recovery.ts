@@ -8,7 +8,7 @@ import {
   verifyObserverChildBirth,
   verifyObserverOriginSource,
 } from '@agnes/observability/observer'
-import { jcs, type ObserverPrepared, type ObserverReceipt } from '@agnes/protocol'
+import { jcs } from '@agnes/protocol'
 import type { createObserverBackendClient } from './observer-backend-client.js'
 import type { ObserverRecoveryFrom, ObserverRecoveryTarget } from './observer-continuity.js'
 import type { createObserverSourceBudget } from './observer-source-budget.js'
@@ -19,11 +19,6 @@ export function createObserverOriginRecovery(options: {
   pool: WorkerPool
   budget: ReturnType<typeof createObserverSourceBudget>
   client: ReturnType<typeof createObserverBackendClient>
-  mixed(
-    id: string,
-    control: ObserverPrepared | ObserverReceipt,
-    signal: AbortSignal,
-  ): Promise<{ sourceProof: { throughSeq: number; integrityDigest: string }; committed(): void }>
 }) {
   return async (
     id: string,
@@ -68,14 +63,6 @@ export function createObserverOriginRecovery(options: {
         throw Error('observerOriginRepairRequired')
       return value
     }
-    const used = new Set<Awaited<ReturnType<typeof options.mixed>>>()
-    const mixed = async (event: Readonly<import('@agnes/protocol').EventEnvelope>) => {
-      current()
-      const metadata = await options.mixed(id, event.data as ObserverPrepared | ObserverReceipt, signal)
-      if (!used.has(metadata) && used.size >= 2) throw Error('observerMixedProofUnavailable')
-      used.add(metadata)
-      current()
-    }
     const seal = proof.from.originSeal
     let birthProof: Awaited<ReturnType<typeof verifyObserverBirthSource>> | undefined
     if (!seal) {
@@ -108,16 +95,7 @@ export function createObserverOriginRecovery(options: {
       : birthProof?.prefix
     if (!baseline) throw Error('observerBirthMismatch')
     let after = baseline.throughSeq
-    let gap = await readObserverOriginGap(
-      source,
-      id,
-      proof.target.seq,
-      proof.from,
-      after,
-      signal,
-      mixed,
-      baseline,
-    )
+    let gap = await readObserverOriginGap(source, id, proof.target.seq, proof.from, after, signal, baseline)
     while (gap.origin) {
       current()
       if (
@@ -141,40 +119,15 @@ export function createObserverOriginRecovery(options: {
       await revalidateObserverOriginHead(source, id, proof.target.seq, proof.target.integrityDigest, signal)
       current()
       after = origin.seq
-      gap = await readObserverOriginGap(
-        source,
-        id,
-        proof.target.seq,
-        proof.from,
-        after,
-        signal,
-        mixed,
-        baseline,
-      )
+      gap = await readObserverOriginGap(source, id, proof.target.seq, proof.from, after, signal, baseline)
     }
     if (
       gap.integrityDigest !== proof.target.integrityDigest ||
       gap.policyRevision !== proof.target.policyRevision
     )
       throw Error('observerSourceMismatch')
-    for (const metadata of used) {
-      if (metadata.sourceProof.throughSeq > proof.target.seq) throw Error('observerSourceMismatch')
-      await revalidateObserverOriginHead(
-        source,
-        id,
-        metadata.sourceProof.throughSeq,
-        metadata.sourceProof.integrityDigest,
-        signal,
-      )
-      current()
-    }
     if (birthProof) await revalidateObserverBirthParent(source, birthProof, signal)
-    let marked = false
-    return () => {
-      if (marked) return
-      marked = true
-      for (const metadata of used) metadata.committed()
-    }
+    return undefined
   }
 }
 

@@ -8,7 +8,6 @@ import type { ObserverAssemblyOptions, ObserverLocalBackendCommand } from './obs
 import { observerHead } from './observer-head.js'
 import { readObserverRoot } from './observer-root-admission.js'
 import { normalizeObserverSource } from './observer-source.js'
-import { readUsageDeliveryRecovery } from './observer-usage-recovery.js'
 
 export function createObserverBackend(input: {
   raw?: PersistenceObserverReadPort | undefined
@@ -134,7 +133,7 @@ export function createObserverBackend(input: {
         !Number.isSafeInteger(value.toSeq) ||
         value.toSeq < value.fromSeq ||
         typeof value.reasonId !== 'string' ||
-        !/^(usage|trajectory):[a-f0-9]{64}$/.test(value.reasonId)
+        !/^usage:[a-f0-9]{64}$/.test(value.reasonId)
       )
         throw Error('observerSourceUnsupported')
       await input.raw.pin({ sessionId: id, ...value }, signal)
@@ -147,22 +146,11 @@ export function createObserverBackend(input: {
         !value ||
         Object.keys(value).join() !== 'reasonId' ||
         typeof value.reasonId !== 'string' ||
-        !/^(usage|trajectory):[a-f0-9]{64}$/.test(value.reasonId)
+        !/^usage:[a-f0-9]{64}$/.test(value.reasonId)
       )
         throw Error('observerSourceUnsupported')
       await input.raw.release(value.reasonId, signal)
       return {}
-    }
-    if (operation === 'usage.delivery-recovery') {
-      const session = input.kernel.get(id)
-      if (!session || !input.options) throw Error('observerRecoveryUnavailable')
-      return readUsageDeliveryRecovery(
-        session,
-        source,
-        input.options.continuity,
-        args as Parameters<typeof readUsageDeliveryRecovery>[3],
-        signal,
-      )
     }
     if (operation === 'otlp.prepare.local') {
       if (!input.prepareLocalOtlp) throw Error('observerOtlpProviderUnavailable')

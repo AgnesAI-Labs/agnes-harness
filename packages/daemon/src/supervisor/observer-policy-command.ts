@@ -2,7 +2,6 @@ import type { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import { jcs, sha256Hex } from '@agnes/protocol'
 import type { ObserverPolicyChannel } from './observer-policy-contract.js'
-import { observerUsageRouteDigest } from './observer-policy-recovery.js'
 import type { RuntimeLive, RuntimeOptions } from './observer-policy-runtime.js'
 import type { RemoteSession } from './remote-session.js'
 
@@ -213,11 +212,10 @@ export function createRuntimePolicyAuthority(ctx: {
   denied(id: string, channel: ObserverPolicyChannel): boolean
   disabled: boolean
   invalidOverride: boolean
-  approved(id: string, channel?: 'usage' | 'trajectory'): boolean
   /** A usable operator entry of a live child, with its parent; never an ordinary row. */
   child(id: string): { parentId: string } | undefined
 }) {
-  const { options, live, denied, disabled, invalidOverride, approved } = ctx
+  const { options, live, denied, disabled, invalidOverride } = ctx
   const { state, storage } = options
   return async (
     id: string,
@@ -244,29 +242,14 @@ export function createRuntimePolicyAuthority(ctx: {
       policyNamespaceId: live.policy.policyNamespaceId,
       minimumGrantRevisionByChannel: { ...live.policy.minimumGrantRevisionByChannel },
       telemetryDisabled: disabled || invalidOverride,
-      destinations: [
-        ...((owned || !denied(id, 'otlp')) &&
+      // Only channel 1 has a destination (design 16.10); a child lists it too (N-4).
+      destinations:
+        (owned || !denied(id, 'otlp')) &&
         live.policy.channels.otlp.enabled &&
         options.otlp?.configuration()?.destinationId === live.policy.channels.otlp.destinationId &&
         options.otlp?.configuration()?.configurationDigest === live.policy.channels.otlp.configurationDigest
           ? [{ channel: 'otlp' as const, destinationId: live.policy.channels.otlp.destinationId! }]
-          : []),
-        // N-4: a child lists only its OTLP destination; usage and trajectory never.
-        ...(['usage', 'trajectory'] as const).flatMap((channel) => {
-          const selected = live.policy!.channels[channel]
-          return !child &&
-            (owned || !denied(id, channel)) &&
-            !disabled &&
-            !invalidOverride &&
-            selected.enabled &&
-            selected.destinationId &&
-            selected.configurationDigest ===
-              observerUsageRouteDigest(options.state.o.observerUsageReceiver) &&
-            approved(selected.destinationId, channel)
-            ? [{ channel, destinationId: selected.destinationId }]
-            : []
-        }),
-      ],
+          : [],
     }
   }
 }

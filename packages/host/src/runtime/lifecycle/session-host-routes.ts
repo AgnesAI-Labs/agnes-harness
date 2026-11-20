@@ -15,11 +15,6 @@ export function sessionHostRoutes(
   return {
     kernel: current().kernel,
     observerBackend: observerBackendRoute((id) => (id ? owner(id, true) : current())),
-    observerDelivery: (id, operation, input, context) => {
-      const delivery = owner(id).observerDelivery
-      if (!delivery) throw Error('observerDeliveryUnavailable')
-      return delivery(id, operation, input, context)
-    },
     observerCommand: Object.assign(
       (
         id: string,

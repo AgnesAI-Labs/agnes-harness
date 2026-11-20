@@ -619,7 +619,7 @@ it('F6 never publishes across an origin appended after the head read, even with 
   binding?.release()
 }, 60_000)
 
-it('F3 keeps the witness gates: no new scope, no activate and no Task 6 admission until repair', async () => {
+it('F3 keeps the witness gates: no new scope and no activate until repair', async () => {
   const f = await grantedParent()
   await f.turn(['spawn_child'])
   await f.turn([])
@@ -633,53 +633,9 @@ it('F3 keeps the witness gates: no new scope, no activate and no Task 6 admissio
       owner,
     ),
   ).rejects.toThrow('observerContinuityUnavailable')
-  await expect(
-    f.command(
-      's',
-      'admitRequest',
-      { grant: { ...f.grant, channel: 'usage' }, attempt: 'during-repair' },
-      owner,
-    ),
-  ).rejects.toThrow('observerContinuityUnavailable')
-  const batch = {
-    version: 'agh-observer-ingest/1',
-    destinationId: 'synthetic',
-    streamId: f.grant.streamId,
-    epoch: 1,
-    batchId: 'c'.repeat(64),
-  }
-  const delivery = f.host.observerDelivery
-  if (!delivery) throw Error('missing actual Observer delivery')
-  await expect(
-    delivery(
-      's',
-      'prepare',
-      {
-        ...batch,
-        rulesDigest: f.grant.rulesDigest,
-        firstPreparedAt: new Date(0).toISOString(),
-        channel: 'usage',
-        records: [],
-      } as never,
-      owner,
-    ).result,
-  ).rejects.toThrow('observerContinuityUnavailable')
-  await expect(
-    delivery('s', 'acknowledge', { ...batch, durable: true, channel: 'usage', accepted: [] } as never, owner)
-      .result,
-  ).rejects.toThrow('observerReceiptUnverified')
   await f.repair()
   const admitted = await f.admit(start)
   expect(admitted).toMatchObject({ supported: true, sourceBinding: expect.any(String) })
-  // The Task 6 fence lifted: the same request now reaches the grant check instead.
-  await expect(
-    f.command(
-      's',
-      'admitRequest',
-      { grant: { ...f.grant, channel: 'usage' }, attempt: 'after-repair' },
-      owner,
-    ),
-  ).rejects.toThrow('observerGrantInactive')
 }, 60_000)
 
 /** A live session stand-in whose committed-row notifications the test delivers. */

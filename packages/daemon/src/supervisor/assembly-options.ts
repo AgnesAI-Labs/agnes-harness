@@ -56,13 +56,12 @@ export type StartSupervisorOptions = {
     signal: AbortSignal,
   ): Promise<void>
   observerExportAuthority?(id: string, seqs: readonly number[], signal: AbortSignal): Promise<void>
-  /** Trusted owner settings/receiver assembly. Omission keeps external requests local-only. */
+  /** Trusted owner settings assembly: current session grants and the policy a Host command reads. */
   observerRequestAuthority?: {
     current(
       id: string,
       channel: import('@agnes/protocol').ObserverGrant['channel'],
     ): import('@agnes/protocol').ObserverGrant | undefined
-    credential(id: string, signal: AbortSignal): Promise<unknown>
     authorizeLocalRebuild?(
       id: string,
       credential: unknown,
@@ -87,7 +86,6 @@ export type StartSupervisorOptions = {
       }[]
     }>
   }
-  observerUsageReceiver?: import('./observer-usage-delivery.js').ObserverUsageReceiver
   observerFenceRequests?: (sessionId: string) => void
   config: DaemonConfig
   profile: ResolvedProfile

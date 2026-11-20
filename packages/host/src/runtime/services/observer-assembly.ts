@@ -82,25 +82,17 @@ export type ObserverAssemblyOptions = Omit<
   /** Current server-owned grant and logical-turn eligibility; missing means no exporter delivery. */
   authorizeExport?(id: string, seqs: readonly number[], signal: AbortSignal): Promise<void>
 }
-export type ObserverHostDelivery = (
-  id: string,
-  operation: 'prepare' | 'acknowledge',
-  input: Parameters<ObserverAuthority['executeDelivery']>[2],
-  context: { credential: unknown; signal: AbortSignal },
-) => ReturnType<ObserverAuthority['executeDelivery']>
 /** The Observer ports a Host exposes to its backend owner; a Host without Observer has none of them. */
 export type ObserverHostPorts = {
   observerBackend?: ObserverLocalBackendCommand
   observerCommand?: ObserverHostCommand
-  observerDelivery?: ObserverHostDelivery
 }
 export type ObserverHostCommand = ((
   id: string,
-  operation: keyof ObserverWriterPort | 'admitRequest' | 'rebuildLocal' | 'reconcileLocal',
+  operation: keyof ObserverWriterPort | 'rebuildLocal' | 'reconcileLocal',
   input: unknown,
   context: { credential: unknown; signal: AbortSignal; runId?: string },
 ) => Promise<unknown>) & {
-  delivery?: ObserverHostDelivery
   execute?: (...args: Parameters<ObserverHostCommand>) => ReturnType<ObserverAuthority['executeCommand']>
 }
 
@@ -171,17 +163,7 @@ export function assembleObserverAuthority(
     )
   }
   const command: ObserverHostCommand = async (...args) => execute(...args).result
-  const delivery: ObserverHostDelivery = (id, operation, input, context) => {
-    signal.throwIfAborted()
-    context.signal.throwIfAborted()
-    if (!authority) observerDenied('observerPolicyUnavailable')
-    return contexts.run(
-      { credential: context.credential, command: { operation, inputDigest: sha256Hex(jcs(input)) } },
-      () => authority.executeDelivery(id, operation, input, AbortSignal.any([signal, context.signal])),
-    )
-  }
   return Object.assign(command, {
-    delivery,
     execute,
     ...(authority ? { origin: authority.origin } : {}),
     initializeLocal: async (session: import('../lifecycle/host.js').HostSession, abort: AbortSignal) => {
@@ -190,13 +172,8 @@ export function assembleObserverAuthority(
   })
 }
 
-/** The public command facade never carries the private delivery member. */
+/** The Observer ports a Host exposes: the backend lane and the command facade. */
 export function observerHostPorts(command: ObserverHostCommand, backend: ObserverLocalBackendCommand) {
-  const observerDelivery: ObserverHostDelivery = (...args) => {
-    const delivery = command.delivery
-    if (!delivery) throw Error('observerDeliveryUnavailable')
-    return delivery(...args)
-  }
   return {
     observerBackend: backend,
     observerCommand: Object.assign((...args: Parameters<ObserverHostCommand>) => command(...args), {
@@ -205,6 +182,5 @@ export function observerHostPorts(command: ObserverHostCommand, backend: Observe
         return command.execute(...args)
       },
     }),
-    observerDelivery,
   }
 }

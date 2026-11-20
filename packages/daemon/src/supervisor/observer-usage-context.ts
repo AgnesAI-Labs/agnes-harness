@@ -48,8 +48,6 @@ export type ObserverUsageOptions = {
   backend: ObserverBackendCommand
   authority<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T>
   current?(id: string): ObserverGrant | undefined
-  /** Same home metadata budget, reserved before original retained proof capture. */
-  reserveRecovery?(input: unknown, count: number, bytes: number): () => void
   /** Private synchronous capture fencing before every actual disposable index reset. */
   beforeProjectionOpen?(newUsageGeneration: string): void
   /** One admitted home lifetime, shared with policy and every replacement Worker context. */

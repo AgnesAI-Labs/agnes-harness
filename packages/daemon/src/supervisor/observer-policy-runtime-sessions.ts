@@ -12,12 +12,8 @@ import type {
 type SessionContext = {
   options: RuntimeOptions
   live: RuntimeLive
-  active: RuntimeActive
   otlpActive: RuntimeActive
   source: RuntimeSource
-  receiver: RuntimeOptions['state']['o']['observerUsageReceiver']
-  route: string
-  approved(id: string): boolean
   current(id: string, channel: ObserverPolicyChannel): ObserverGrant | undefined
   commandGuard(context: unknown, id: string): Promise<{ readOnly: boolean }>
   credential(context: unknown): { credential: unknown; principal: string }
@@ -61,20 +57,7 @@ function childSessionSnapshot(
   }
 }
 export function createPolicySessions(ctx: SessionContext): SessionPort {
-  const {
-    options,
-    live,
-    active,
-    otlpActive,
-    source,
-    receiver,
-    route,
-    approved,
-    current,
-    credential,
-    command,
-    children,
-  } = ctx
+  const { options, live, otlpActive, source, current, credential, command, children } = ctx
   const { state, pool, signal } = options
   return {
     snapshot: async (id, selected): Promise<ObserverPolicySessionSnapshot | undefined> => {
@@ -84,8 +67,7 @@ export function createPolicySessions(ctx: SessionContext): SessionPort {
           : undefined
       const warm = source.get(id)
       if (!warm || warm.generation !== pool.businessWorker()?.generation) return undefined
-      const grant = current(id, 'usage'),
-        continuous = warm.state === 'continuous'
+      const continuous = warm.state === 'continuous'
       return {
         sessionId: id,
         policyNamespaceId: selected.policyNamespaceId,
@@ -101,39 +83,22 @@ export function createPolicySessions(ctx: SessionContext): SessionPort {
             : blocked,
           // Channel 3 was removed (design 16.10): it is never offered to a session.
           trajectory: blocked,
-          usage: {
-            state: grant ? 'active' : continuous ? 'local' : 'blocked',
-            ...(continuous
-              ? {}
-              : ({
-                  reason:
-                    warm.state === 'continuationRequired'
-                      ? 'observerContinuationRequired'
-                      : 'observerSourceUnsupported',
-                } as const)),
-            canActivate: continuous,
-            canRevoke: !!grant,
-          },
+          // Channel 2 records on this device only: it has no session grant (design 16.10).
+          usage: { state: 'local', canActivate: false, canRevoke: false },
         },
         canEnrollContinuation: warm.state === 'continuationRequired',
       }
     },
     async activate(input, selected, context) {
-      const otlp = input.channel === 'otlp',
-        configuration = options.otlp?.configuration()
-      if (
-        otlp
-          ? !options.otlp || configuration?.destinationId !== input.destinationId
-          : input.channel !== 'usage' || !approved(input.destinationId)
-      )
+      // Only channel 1 is granted per session: channel 2 sends nothing and channel 3 was removed (16.10).
+      const configuration = options.otlp?.configuration()
+      if (input.channel !== 'otlp' || !options.otlp || configuration?.destinationId !== input.destinationId)
         throw Error('observerSourceUnsupported')
-      const selectedActive = otlp ? otlpActive : active
-      if (!selectedActive.has(input.sessionId) && selectedActive.size >= 1024)
-        throw Error('observerMutationPending')
+      if (!otlpActive.has(input.sessionId) && otlpActive.size >= 1024) throw Error('observerMutationPending')
       const value = credential(context),
         ordinary = state.sessionOwnership.resolve(input.sessionId)
-      // N-4: only an OTLP activation consults a live child's operator entry; usage never does (I-7).
-      if (ordinary ? ordinary.principalId !== value.principal : !otlp) throw Error('observerAuthorityDenied')
+      // N-4: an activation of a live child consults its operator entry (I-7).
+      if (ordinary && ordinary.principalId !== value.principal) throw Error('observerAuthorityDenied')
       const child = ordinary ? undefined : await children.begin(input.sessionId, value.principal, signal)
       const origin = pool.businessWorker(),
         originAck = live.ack
@@ -153,7 +118,7 @@ export function createPolicySessions(ctx: SessionContext): SessionPort {
         command(input.sessionId, operation, body, context, false, child?.target)
       let grant: ObserverGrant
       try {
-        if (otlp) await options.otlp!.beforeActivate(input.sessionId, binding)
+        await options.otlp.beforeActivate(input.sessionId, binding)
         await run('installRules', { rulesVersion: 'v1' })
         await run('reconcileLocal', {})
         grant = (await run('activate', {
@@ -165,19 +130,6 @@ export function createPolicySessions(ctx: SessionContext): SessionPort {
         if (child) children.inert(input.sessionId, child.identity)
         throw error
       }
-      if (
-        !otlp &&
-        (receiver?.current(input.sessionId, grant) !== true ||
-          (await receiver.verify(input.sessionId, grant, signal)) !== true)
-      ) {
-        await command(
-          input.sessionId,
-          'revoke',
-          { channel: input.channel, destinationId: input.destinationId },
-          context,
-        )
-        throw Error('receiverUnverified')
-      }
       if ((await ctx.commandGuard(context, input.sessionId)).readOnly) throw Error('E_ADMIN_READ_ONLY')
       if (
         pool.businessWorker()?.link !== origin.link ||
@@ -186,22 +138,20 @@ export function createPolicySessions(ctx: SessionContext): SessionPort {
         !options.storage.isCurrent(selected, input.channel, live.policyHead)
       )
         throw Error('observerOwnerChanged')
-      selectedActive.set(input.sessionId, {
+      otlpActive.set(input.sessionId, {
         grant: structuredClone(grant),
         hostIncarnation: originAck.host,
         namespace: selected.policyNamespaceId,
-        route: otlp ? configuration!.configurationDigest : route,
+        route: configuration.configurationDigest,
         generation: `${state.lock.owner.generation}:${origin.generation}`,
         ...value,
       })
-      if (otlp) {
-        try {
-          await options.otlp!.activate(input.sessionId, grant, selected, binding)
-        } catch (error) {
-          selectedActive.delete(input.sessionId)
-          if (child) children.inert(input.sessionId, child.identity)
-          throw error
-        }
+      try {
+        await options.otlp.activate(input.sessionId, grant, selected, binding)
+      } catch (error) {
+        otlpActive.delete(input.sessionId)
+        if (child) children.inert(input.sessionId, child.identity)
+        throw error
       }
       source.set(input.sessionId, { generation: origin.generation, state: 'continuous' })
       options.notify(input.sessionId)

@@ -78,11 +78,10 @@ async function childFixtureProvider(root: string): Promise<Provider> {
 await runWorkerExecutable({
   async buildHost(profile, _prompter, resources) {
     const root = dirname(dirname(profile.dataDir))
-    let host: Awaited<ReturnType<typeof createTestHost>>['host']
     const observer = resources.observer!
     const children = existsSync(join(root, 'child-otlp-fixture')),
       otel = existsSync(join(root, 'enable-otel-fixture'))
-    host = (
+    const host = (
       await createTestHost({
         dataDir: profile.dataDir,
         // The daemon's home and profile, as in production: the Host reads the same owner policy.
@@ -157,14 +156,6 @@ await runWorkerExecutable({
             async witness(id, input, signal) {
               if (existsSync(join(root, 'source-witness-unavailable')))
                 throw Error('syntheticSourceWitnessUnavailable')
-              const rows = await host.readSessionRows(id, { fromSeq: input.seq, toSeq: input.seq, limit: 1 })
-              if (rows[0]?.type === 'x/observer/prepared' && existsSync(join(root, 'hold-prepared'))) {
-                await writeFile(join(root, 'writer-entered'), 'synthetic')
-                // Test an uncooperative trusted write: cancellation must still drain this exact work.
-                while (existsSync(join(root, 'hold-prepared'))) await pause(10)
-              }
-              if (rows[0]?.type === 'x/observer/receipt' && existsSync(join(root, 'fail-receipt')))
-                throw Error('syntheticReceiptWitnessFailure')
               await observer.continuity.witness(id, input, signal)
             },
           },

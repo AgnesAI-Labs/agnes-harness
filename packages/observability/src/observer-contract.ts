@@ -1,4 +1,4 @@
-import type { EventEnvelope, ObserverGrant, ObserverPrepared, ObserverReceipt } from '@agnes/protocol'
+import type { EventEnvelope, ObserverGrant } from '@agnes/protocol'
 
 export type ObserverChannel = 'otlp' | 'usage' | 'trajectory'
 export type ActivateObserverInput = {
@@ -76,8 +76,6 @@ export interface ObserverWriterPort {
     destinationId: string,
     signal: AbortSignal,
   ): Promise<void>
-  prepare(sessionId: string, manifest: ObserverPrepared, signal: AbortSignal): Promise<{ seq: number }>
-  acknowledge(sessionId: string, receipt: ObserverReceipt, signal: AbortSignal): Promise<{ seq: number }>
 }
 
 export interface ObserverRetentionPort {
@@ -168,7 +166,6 @@ export type ObserverBackendOperation =
   | 'otlp.child'
   | 'otlp.prepare'
   | 'otlp.prepare.local'
-  | 'usage.delivery-recovery'
   | 'origin.child'
   | 'retention.pin'
   | 'retention.release'

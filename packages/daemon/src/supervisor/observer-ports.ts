@@ -11,8 +11,6 @@ const FIELDS: Record<keyof ObserverWriterPort | 'rebuildLocal', readonly string[
   enrollContinuation: ['expectedPolicyRevision', 'reason'],
   activate: ['channel', 'destinationId', 'expectedPolicyRevision'],
   revoke: ['channel', 'destinationId'],
-  prepare: [],
-  acknowledge: [],
 }
 /** A supervisor invocation gets only specific writer commands and an owner-fitted credential. */
 export function observerPorts(deps: {
@@ -81,9 +79,5 @@ export function observerPorts(deps: {
     revoke: async (id, channel, destinationId, signal) => {
       await call('revoke', id, { channel, destinationId }, signal)
     },
-    prepare: (id, input, signal) =>
-      call('prepare', id, input, signal) as ReturnType<ObserverWriterPort['prepare']>,
-    acknowledge: (id, input, signal) =>
-      call('acknowledge', id, input, signal) as ReturnType<ObserverWriterPort['acknowledge']>,
   }
 }

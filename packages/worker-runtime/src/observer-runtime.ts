@@ -7,7 +7,6 @@ import type { ObserverBackendOperation, ObserverRecoveryExecution } from '@agnes
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { inspectJsonData, jcs, type ObserverProjectionRules, sha256Hex } from '@agnes/protocol'
 import type { SupervisorToWorker, WorkerMethod } from './frames.js'
-import { createWorkerDeliveryLane } from './observer-delivery-capabilities.js'
 import { createWorkerOtlpContexts, isOtlpScopeDead, OTLP_SCOPE_DEAD } from './observer-otlp-context.js'
 import { createWorkerOtlpPages } from './observer-otlp-pages.js'
 import type { SharedSessionChannel } from './shared-session-channel.js'
@@ -249,8 +248,7 @@ export function createWorkerObserverRuntime(
     },
   })
   const policy = workerPolicyFence(host, generation, (id) => otlp.fence(id), hostIncarnation)
-  const delivery = createWorkerDeliveryLane(host, generation),
-    backend = workerObserverBackend(host)
+  const backend = workerObserverBackend(host)
   const sourceOptions = options ?? workerObserverOptions(channel, host, policy.incarnation)
   const pages = createWorkerOtlpPages(otlp, (id, input, signal) => call(id, 'otlp.page', input, signal))
   return {
@@ -269,10 +267,7 @@ export function createWorkerObserverRuntime(
             return pages.run(params.id, input.otlpJobs, () => backend.call(params), input.events)
           return backend.call(params)
         }
-        if (method === 'observer.delivery') return delivery.execute(params)
-        if (method === 'observer.delivery.inspect') return delivery.inspect()
-        if (method === 'observer.delivery.reconcile') return delivery.reconcile(params)
-        throw Error('observerDeliveryUnavailable')
+        throw Error('observerSourceUnsupported')
       },
       cancelFrame(frame: SupervisorToWorker, send: (frame: unknown) => void): boolean {
         if (!('kind' in frame) || frame.kind !== 'command') return false
@@ -306,14 +301,12 @@ export function createWorkerObserverRuntime(
         }
         if (frame.method !== 'observer.cancel') return false
         backend.cancel(frame.params.runId)
-        delivery.cancel(frame.params.runId)
         send({ kind: 'reply', requestId: frame.requestId, result: {} })
         return true
       },
       async close() {
         otlp.fence()
         backend.close()
-        await delivery.close()
       },
     },
     observer: {
@@ -336,8 +329,6 @@ export function createWorkerObserverRuntime(
             },
           }),
       authorityGeneration: policy.current,
-      verifyPrepared: delivery.verifyPrepared,
-      verifyReceipt: delivery.verifyReceipt,
     },
   }
 }

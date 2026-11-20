@@ -2,7 +2,6 @@ import type { Host, HostSession } from '@agnes/host'
 import type { ObserverWriterPort } from '@agnes/observability/observer'
 
 const METHODS = [
-  'admitRequest',
   'rebuildLocal',
   'reconcileLocal',
   'installRules',
@@ -11,10 +10,8 @@ const METHODS = [
   'enrollContinuation',
   'activate',
   'revoke',
-  'prepare',
-  'acknowledge',
 ] as const
-export type ObserverCommand = keyof ObserverWriterPort | 'admitRequest' | 'rebuildLocal' | 'reconcileLocal'
+export type ObserverCommand = keyof ObserverWriterPort | 'rebuildLocal' | 'reconcileLocal'
 
 type Target = { sessionId: string; childIncarnation: string }
 const isTarget = (value: unknown): value is Target =>
