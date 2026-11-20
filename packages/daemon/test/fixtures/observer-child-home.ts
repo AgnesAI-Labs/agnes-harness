@@ -102,14 +102,16 @@ export async function step<T>(name: string, work: Promise<T>) {
 /**
  * A real Worker home with a real ownership index, the production admin guard, enabled channel 1 and a
  * parent 's' (owned by 'local-owner') that spawns `spawns` live resident children with Base
- * `subagent_spawn`. With `grantParent` the owner grants the parent before its spawning turn (4c);
- * otherwise the parent is not granted during that turn.
+ * `subagent_spawn`. With `grantParent` the owner grants the parent before its spawning turn (4c):
+ * `scope-first` installs the turn's scope before the first spawn; `origin-first` holds the turn's
+ * scope admission, started before the spawn, until the child exists, with no repair in between.
+ * Otherwise the parent is not granted during that turn.
  */
 export async function childHome(
   root: string,
   collectorPort: number,
   spawns: number,
-  options: { grantParent?: boolean } = {},
+  options: { grantParent?: 'scope-first' | 'origin-first' } = {},
 ) {
   const ownership = new MemorySessionPrincipalOwnership()
   if (!ownership.bindNew('s', 'local-owner') || !ownership.activateNew('s', 'local-owner'))
@@ -184,7 +186,9 @@ export async function childHome(
         ...(hold && !n ? { hold: true } : {}),
       })),
     ])
-  if (options.grantParent) {
+  /** Every reply to the parent's held turn-scope admissions (`origin-first` only), in order. */
+  const scopeAdmissions: unknown[] = []
+  if (options.grantParent === 'scope-first') {
     // The parent's spawning turn is granted and its scope is installed before the first spawn.
     await activate('s')
     await step('reconcile', app.runtime.reconcile())
@@ -196,6 +200,53 @@ export async function childHome(
     }
     await rm(join(root, 'hold-parent-step'))
     await step('spawn', turn)
+  } else if (options.grantParent === 'origin-first') {
+    await activate('s')
+    await step('reconcile', app.runtime.reconcile())
+    await writeFile(join(root, 'hold-parent-step'), 'synthetic')
+    const turn = spawning(true)
+    // On the captured Worker link, answer the parent's turn-scope admission only once the child (and so
+    // its origin) exists. The serialized tick that sent it ran discovery before the spawn, so no repair
+    // can witness that origin first.
+    const worker = app.pool.businessWorker()
+    if (!worker) throw Error('missing captured Worker')
+    const link = worker.link as {
+      command(method: string, params: unknown, options?: unknown): Promise<unknown>
+    }
+    const command = link.command
+    let admitting!: () => void
+    const admitted = new Promise<void>((resolve) => {
+      admitting = resolve
+    })
+    link.command = async (method, params, opts) => {
+      const value = params as { id?: unknown; operation?: unknown; input?: { turnStartSeq?: unknown } }
+      if (
+        method !== 'observer.backend' ||
+        value?.id !== 's' ||
+        value.operation !== 'otlp.root' ||
+        value.input?.turnStartSeq === undefined
+      )
+        return command.call(link, method, params, opts)
+      admitting()
+      while (!(await app.childKeys()).length) await pause(10)
+      const result = await command.call(link, method, params, opts)
+      scopeAdmissions.push(result)
+      return result
+    }
+    try {
+      let tick: Promise<unknown> = Promise.resolve()
+      for (let entered = false, deadline = Date.now() + 20_000; !entered; ) {
+        if (Date.now() > deadline) throw Error('the spawning turn scope admission did not start')
+        tick = app.runtime.reconcile()
+        entered = await Promise.race([admitted.then(() => true), tick.then(() => false)])
+        if (!entered) await pause(25)
+      }
+      await rm(join(root, 'hold-parent-step'))
+      await step('spawn', turn)
+      await step('held reconcile', tick)
+    } finally {
+      link.command = command
+    }
   } else await step('spawn', spawning(false))
   const keys = await app.childKeys()
   if (keys.length !== spawns) throw Error(`expected ${spawns} children, got ${JSON.stringify(keys)}`)
@@ -219,6 +270,7 @@ export async function childHome(
     ownership,
     ports,
     keys,
+    scopeAdmissions,
     ready,
     async enroll(id: string) {
       return step(

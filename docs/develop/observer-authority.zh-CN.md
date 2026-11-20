@@ -125,6 +125,6 @@ own birth 仅从真实首个正常会话头提交捕获。fork 使用全新 opaq
 
 默认选定 SPI 动作前，只有在本地登记的同一 scope 才会重新验证 daemon 当前物理元数据及真实 Host actor，随后同步重查原生、来源和配置 guard。该授权与原始 SPI Promise 共同计入待完成传递，结束前不得退休。只读私有授权请求的外层取消与其经过认证的原始回复不同；链路丢失或原始结果未知时保留 scope，不返还清理配额。每个准入动作新增 actor 解析和有界物理元数据读取，不代表性能验收。
 
-目标 Root 查询可在安装 ACK 前，将一个原生 claim 保留在同一已计费 Session/frontier 上。精确安装成功后接纳该 claim；拒绝、派发失败或回复不确定时，新的目标查询保持不可用，直到预先捕获的原始 Worker 真实退出。期间 frontier 始终保留原生记录、查询及回复的保守字节预留。不会按超时返还配额或强制关闭普通 Worker，本阶段不声称已实现未使用 claim 的主动清理。
+目标 Root 查询可在安装 ACK 前，将一个原生 claim 保留在同一已计费 Session/frontier 上。精确安装成功后接纳该 claim。Host 经认证的回复明确表示未发布任何内容（`{supported: false}`，或已验证前缀但没有 source binding）时释放该 claim，之后的 tick 可以再次准入该目标，例如在 origin 见证之后。派发失败、回复丢失或不确定，或已发布 binding 后被拒绝时，新的目标查询仍保持不可用，直到预先捕获的原始 Worker 真实退出。期间 frontier 始终保留原生记录、查询及回复的保守字节预留。不会按超时返还配额或强制关闭普通 Worker，本阶段不声称已实现未使用 claim 的主动清理。
 
 Supervisor 关闭时先封锁并等待原始 scope 退休，再关闭派生索引及原始 Worker 链路所有者。原始授权、SPI 或 provider 清理未知时，该关闭可保持等待；关闭期限不是排空证明。

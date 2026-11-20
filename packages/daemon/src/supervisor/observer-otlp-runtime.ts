@@ -11,7 +11,7 @@ import type { OtlpPageJob } from '@agnes/worker-runtime'
 import type { createObserverBackendClient } from './observer-backend-client.js'
 import { prepareOtlpActivation, settleOtlpActivation } from './observer-otlp-activation.js'
 import { createOtlpControl, OtlpControlCapacity } from './observer-otlp-control.js'
-import { retainOtlpNative } from './observer-otlp-native.js'
+import { OtlpRootUnpublished, retainOtlpNative, unpublishedOtlpRoot } from './observer-otlp-native.js'
 import { readOtlpConfiguration } from './observer-otlp-policy.js'
 import { createOtlpProgress, createOtlpRecordBudget, OtlpRecordCapacity } from './observer-otlp-progress.js'
 import { createOtlpReset } from './observer-otlp-reset.js'
@@ -142,6 +142,7 @@ class ObserverOtlpRuntime {
     const result = (await this.options.source(id, signal, (abort) =>
       this.options.backend(id, 'otlp.root', input, abort, worker),
     )) as Root
+    if (unpublishedOtlpRoot(result)) throw new OtlpRootUnpublished()
     if (
       !result?.supported ||
       !Number.isSafeInteger(result.throughSeq) ||
@@ -244,7 +245,17 @@ class ObserverOtlpRuntime {
       },
       signal,
       session.control.worker,
-    )
+    ).catch((error: unknown) => {
+      // The Host clearly published nothing, so the claim covers no native target. Any uncertain
+      // outcome (a lost reply, a transport error) keeps it until the captured Worker exits.
+      if (error instanceof OtlpRootUnpublished) consumed()
+      throw error
+    })
+    // F6: a verified prefix the Host refused to publish carries no source binding; nothing went live.
+    if (!Object.hasOwn(verified, 'sourceBinding')) {
+      consumed()
+      refuse()
+    }
     const candidate = this.options.policy().otlpCandidate(id),
       config = this.configuration()
     if (
