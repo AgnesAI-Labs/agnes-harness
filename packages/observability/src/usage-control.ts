@@ -88,6 +88,10 @@ export async function openUsageControl(options: {
     set: (key: string, value: unknown) =>
       serial(async () => {
         if (key.length > 2048) throw usageFailure('usageControlInvalid')
+        // The index takes a value only after its row was synced, and recovery keeps the last row
+        // per key. A row repeating the current value text therefore changes nothing durable.
+        const text = JSON.stringify(value)
+        if (text !== undefined && index.holds(key, text)) return
         const bytes = Buffer.from(JSON.stringify({ key, value }) + '\n')
         if (bytes.length > 32 * 1024) throw usageFailure('usageControlInvalid')
         // Once the journal bytes may have reached the file, the index cannot prove what it holds.

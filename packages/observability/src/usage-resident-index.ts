@@ -347,6 +347,13 @@ export class ResidentUsageIndex {
     }
     return node
   }
+  /** Whether `key` currently holds exactly this JSON value text. */
+  holds(key: string, text: string): boolean {
+    const node = this.descend(key, false)
+    if (!node) return false
+    const index = search(node.keys, key, false)
+    return node.keys[index] === key && node.values[index] === text
+  }
   get<T>(key: string): T | undefined {
     const node = this.descend(key, false)
     if (!node) return undefined
