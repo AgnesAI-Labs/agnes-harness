@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -82,8 +82,16 @@ async function waitFor<T>(read: () => Promise<T | undefined>, timeoutMs = 30_000
   }
   throw new Error('owned release process readiness unavailable')
 }
-/** Tiny real Host/Worker/Core path on already built artifacts. Always functional, never a perf gate. */
-export async function releaseSmoke(checkout: string, directory: string) {
+/**
+ * Tiny real Host/Worker/Core path on already built artifacts. Always functional, never a perf gate.
+ * `default` enables no Observer channel and must leave no Observer files; `channel2` first enables
+ * local usage recording through the owner policy methods and waits for the session's local records.
+ */
+export async function releaseSmoke(
+  checkout: string,
+  directory: string,
+  scenario: 'default' | 'channel2' = 'default',
+) {
   const builds = releaseArtifacts(checkout)
   const prepared = await prepareReleaseFixture(checkout, directory)
   const { defaultProcessIdentity } = await importPublic(
@@ -206,6 +214,10 @@ export async function releaseSmoke(checkout: string, directory: string) {
         await connect()
         await client.workspace.add(workspace)
         note('workspace-admitted')
+        if (scenario === 'channel2') {
+          await enableLocalUsage(client)
+          note('local-usage-enabled')
+        }
         const session = await client.createSession({ cwd: workspace, permission: 'read-only' })
         note('session-created', { sessionId: session.id })
         await selectFixedModel(session)
@@ -224,9 +236,22 @@ export async function releaseSmoke(checkout: string, directory: string) {
           turns.push(turn)
           note('public-sdk-turn-completed', { ...turn })
         }
+        const observer = join(home, 'observability')
+        if (scenario === 'default' && existsSync(observer))
+          throw new Error('default scenario wrote Observer files with no channel enabled')
+        if (scenario === 'channel2') {
+          await waitFor(async () => {
+            const status = await client.request('_agnes/v1/admin.observer.status', { sessionId: session.id })
+            return status?.state === 'active' ? status : undefined
+          })
+          note('local-usage-recorded')
+        }
         return {
           status: 'functional' as const,
-          scenario: 'default/local-only synthetic turns',
+          scenario:
+            scenario === 'default'
+              ? 'default/no-channel synthetic turns'
+              : 'channel2/local-usage synthetic turns',
           performanceAcceptance: 'unverified' as const,
           prepared,
           lifecycle,
@@ -267,6 +292,26 @@ export async function releaseSmoke(checkout: string, directory: string) {
       }
     },
   )
+}
+
+/** The owner enables channel 2 (local recording only, no destination) on a fresh home's policy. */
+// biome-ignore lint/suspicious/noExplicitAny: the selected revision's SDK client is loaded dynamically.
+async function enableLocalUsage(client: any) {
+  const initial = await client.request('_agnes/v1/admin.observer.get', {})
+  if (!initial?.precondition || !initial.canNewNamespace) throw new Error('observer policy setup unavailable')
+  const ready = await client.request('_agnes/v1/admin.observer.enrollPolicy', {
+    mode: 'newNamespace',
+    precondition: initial.precondition,
+    abandonPreviousObserverPermissions: true,
+  })
+  if (ready?.state !== 'ready') throw new Error('observer policy setup failed')
+  const enabled = await client.request('_agnes/v1/admin.observer.configure', {
+    expectedPolicyNamespaceId: ready.policyNamespaceId,
+    expectedPolicyRevision: ready.revision,
+    channel: 'usage',
+    enabled: true,
+  })
+  if (enabled?.channels?.usage?.enabled !== true) throw new Error('local usage recording not enabled')
 }
 
 export async function selectFixedModel(session: {

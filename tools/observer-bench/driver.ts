@@ -6,7 +6,7 @@ import { probeCoverage as verifyProbe } from './methodology.js'
 import { prepareProbe } from './probe-build.js'
 import { childEnvironment, OwnedProcess } from './processes.js'
 import { releaseSmoke } from './release.js'
-import { budgets, gaps, metadata, protocol, unverifiedMetrics } from './report.js'
+import { budgets, gaps, metadata, protocol, scenarios, unverifiedMetrics } from './report.js'
 import { fileHash, importPublic, releaseArtifacts, resolvePublicExport } from './revision.js'
 import { seedWorkload } from './workload.js'
 
@@ -34,8 +34,7 @@ function options(argv: string[]) {
     if (arg === '--checkout') checkout = resolve(value)
     if (arg === '--output') output = resolve(value)
   }
-  if (!['all', 'baseline', 'default', 'channel1', 'channel2', 'channel3', 'all-channels'].includes(scenario))
-    throw new Error('unknown scenario')
+  if (scenario !== 'all' && !Object.hasOwn(scenarios, scenario)) throw new Error('unknown scenario')
   if (release && !smoke) throw new Error('--release requires --smoke')
   return { smoke, release, scenario, checkout, output }
 }
@@ -126,7 +125,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       if (args.release) {
         const releaseDirectory = join(output, 'release-diagnostic')
         mkdirSync(releaseDirectory, { mode: 0o700 })
-        const release = await releaseSmoke(args.checkout, releaseDirectory)
+        const release = await releaseSmoke(
+          args.checkout,
+          releaseDirectory,
+          args.scenario === 'channel2' ? 'channel2' : 'default',
+        )
         releaseDiagnostic = release
         if (
           release.lifecycle.find((event) => event.stage === 'observed-process-cleanup')?.status !==
@@ -145,6 +148,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     schemaVersion: 1,
     mode: args.smoke ? 'functional-smoke' : 'performance-unverified',
     scenario: args.scenario,
+    scenarios,
     diagnosticError,
     functionalGate,
     performanceAcceptance: 'unverified',

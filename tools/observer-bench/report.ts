@@ -53,6 +53,24 @@ export const budgets = Object.freeze({
     offlineTailBytesPerChannel: 1048576,
   },
 })
+/**
+ * The Observer is off by default (§16.8). `default` enables no channel and must match the baseline
+ * within noise under the `default` budgets: no Observer files, timers, events or extra processes.
+ * Any enabled channel, including local-only usage recording (channel 2), uses the `enabled` column.
+ */
+export const scenarios = Object.freeze({
+  baseline: { channels: [], budget: null, description: 'baseline revision' },
+  default: { channels: [], budget: 'default', description: 'no channel enabled' },
+  channel1: { channels: ['otlp'], budget: 'enabled', description: 'operator OTLP export' },
+  channel2: { channels: ['usage'], budget: 'enabled', description: 'local usage recording' },
+  channel3: { channels: ['trajectory'], budget: 'enabled', description: 'trajectory sharing' },
+  'all-channels': {
+    channels: ['otlp', 'usage', 'trajectory'],
+    budget: 'enabled',
+    description: 'every channel enabled',
+  },
+} as const)
+export type ObserverBenchScenario = keyof typeof scenarios
 export const gaps = [
   'actual installed Observer delivery owner, trajectory sender/spool and private continuity witness integration unavailable',
   'actual owner grant cut before first physical backlog turn and enabled workload admission unavailable',
