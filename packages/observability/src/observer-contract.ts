@@ -24,8 +24,6 @@ export interface ObserverReadSnapshot {
     events: readonly Readonly<EventEnvelope>[]
     nextSeq: number
     sourceBytes: number
-    /** Optional verified chained row digests aligned with events (null: absent proof); never wire data. */
-    rowIntegrity?: readonly { seq: number; digest: string | null }[]
   }>
   integrityAt(seq: number, signal: AbortSignal): Promise<string>
   close(): Promise<void>

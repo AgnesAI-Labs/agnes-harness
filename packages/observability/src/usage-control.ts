@@ -10,7 +10,6 @@ import {
 } from './usage-journal.js'
 import { ResidentUsageIndex } from './usage-resident-index.js'
 
-export { openCheckpointedControl } from './usage-checkpoint-control.js'
 /**
  * Private owner decisions, not source accounting, grants, preparation or acknowledgement authority.
  * The synced journal is the authority; every open rebuilds its resident index from it.
