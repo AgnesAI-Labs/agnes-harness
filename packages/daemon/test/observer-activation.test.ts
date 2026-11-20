@@ -127,7 +127,7 @@ const observerFacts = async (session: {
 }) =>
   (await session.scan({ limit: 512 })).map((row) => row.type).filter((type) => type.startsWith('x/observer/'))
 
-it.each(['otlp', 'usage', 'trajectory'] as const)(
+it.each(['otlp', 'usage'] as const)(
   'runs the Observer while only channel %s is enabled and admits only sessions created meanwhile',
   async (channel) => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-activation-')))
@@ -210,10 +210,15 @@ it.each(['otlp', 'usage', 'trajectory'] as const)(
     expect(runtime.activation()).toEqual({ mode: 'off', timer: false })
     expect(await observerFacts(before)).toEqual([])
     expect(existsSync(join(home, 'observability'))).toBe(false)
+    // An older policy that enabled channel 3 alone keeps the Observer off: that slot never counts.
+    writeObserverPolicy({ ...location, enabled: { trajectory: true } })
+    await owner.observer.get({}, context)
+    expect(runtime.activation()).toEqual({ mode: 'off', timer: false })
+    expect(await observerFacts(await host.createSession({ key: 'legacy', cwd: root }))).toEqual([])
 
     writeObserverPolicy({
       ...location,
-      enabled: { otlp: channel === 'otlp', usage: channel === 'usage', trajectory: channel === 'trajectory' },
+      enabled: { otlp: channel === 'otlp', usage: channel === 'usage' },
     })
     await owner.observer.get({}, context)
     await until(() => runtime.activation().timer)

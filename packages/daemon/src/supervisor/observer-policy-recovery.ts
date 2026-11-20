@@ -47,15 +47,12 @@ export function createObserverPolicySourceRecovery(ctx: {
   options: import('./observer-policy-runtime.js').RuntimeOptions
   live: import('./observer-policy-runtime.js').RuntimeLive
   source: import('./observer-policy-runtime.js').RuntimeSource
-  disabled: boolean
-  invalidOverride: boolean
   denied(id: string, channel: 'otlp'): boolean
 }) {
-  const { options, live, source, disabled, invalidOverride, denied } = ctx
+  const { options, live, source, denied } = ctx
   const { state, pool, signal, storage } = options
   return async (id: string) => {
     if (!live.policy?.channels.otlp.enabled) return
-    if (disabled || invalidOverride) return
     // A4: nothing is opened for an id with no active ordinary owner, such as a live child.
     if (!state.sessionOwnership.resolve(id)?.active) return
     const origin = pool.businessWorker(),

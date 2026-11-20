@@ -340,7 +340,8 @@ function workerPolicyFence(
   fenceOtlp: (id?: string) => void,
   hostIncarnation: string,
 ) {
-  const global = { otlp: 0, usage: 0, trajectory: 0 }
+  // The live channels; the persisted trajectory slot is never fenced (design 16.10).
+  const global = { otlp: 0, usage: 0 }
   const sessions = new Map<string, typeof global>()
   let namespace: string | null | undefined,
     revision: number | null | undefined,
@@ -356,7 +357,7 @@ function workerPolicyFence(
     const local = sessions.get(id)
     return channel
       ? `${hostIncarnation}:${global[channel]}:${local?.[channel] ?? 0}`
-      : ['otlp', 'usage', 'trajectory'].map((name) => current(id, name as keyof typeof global)).join('/')
+      : ['otlp', 'usage'].map((name) => current(id, name as keyof typeof global)).join('/')
   }
   return {
     incarnation: hostIncarnation,
@@ -401,14 +402,14 @@ function workerPolicyFence(
         (input.policyNamespaceId === null) !== (input.policyRevision === null) ||
         !Array.isArray(input.channels) ||
         !input.channels.length ||
-        input.channels.length > 3 ||
+        input.channels.length > 2 ||
         new Set(input.channels).size !== input.channels.length ||
         input.channels.some((name) => typeof name !== 'string' || !Object.hasOwn(global, name)) ||
         (input.sessionId !== undefined &&
           (typeof input.sessionId !== 'string' || !input.sessionId || input.sessionId.length > 1024))
       )
         fail()
-      const wholeFence = input.sessionId === undefined && input.channels.length === 3
+      const wholeFence = input.sessionId === undefined && input.channels.length === 2
       if (namespace !== undefined && input.policyNamespaceId !== namespace && !replacement && !wholeFence)
         fail()
       if (
@@ -423,7 +424,7 @@ function workerPolicyFence(
       let target = global
       if (input.sessionId !== undefined) {
         if (!sessions.has(input.sessionId) && sessions.size >= 1024) fail()
-        target = sessions.get(input.sessionId) ?? { otlp: 0, usage: 0, trajectory: 0 }
+        target = sessions.get(input.sessionId) ?? { otlp: 0, usage: 0 }
         sessions.set(input.sessionId, target)
       }
       if (input.channels.includes('otlp')) fenceOtlp(input.sessionId)

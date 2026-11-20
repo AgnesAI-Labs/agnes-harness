@@ -34,8 +34,7 @@ export async function observerFacts(
     (firstRules?.data as ObserverRulesEvent | undefined)?.rulesDigest
   const lower = (identityRow?.seq ?? 0) + 1
   const latest = new Map<string, EventEnvelope>(),
-    epochs = new Map<string, number>(),
-    revoked = new Set<string>()
+    epochs = new Map<string, number>()
   let sourcePolicyRevision = 0
   for await (const row of read.rows(['x/observer/grant', 'x/observer/revoke'])) {
     sourcePolicyRevision = observerSourceRevision(sourcePolicyRevision, row)
@@ -69,7 +68,7 @@ export async function observerFacts(
   }
   const grant = (channel: string): ObserverGrant | undefined => {
     const row = latest.get(channel)
-    return !revoked.has(channel) && row?.type === 'x/observer/grant' ? (row.data as ObserverGrant) : undefined
+    return row?.type === 'x/observer/grant' ? (row.data as ObserverGrant) : undefined
   }
   return {
     get sourcePolicyRevision() {
@@ -94,10 +93,6 @@ export async function observerFacts(
         const value = grant(channel)
         return value ? [value] : []
       }),
-    markRevoked: (channel: string, epoch: number) => {
-      revoked.add(channel)
-      epochs.set(channel, epoch)
-    },
     imported: Boolean((start?.data as { imported?: unknown } | undefined)?.imported),
     rebuild: (): Fact<ObserverRebuildBinding> | undefined => {
       if (!query.rebuild) throw new Error('observerFactsQueryNotPrefetched')

@@ -15,7 +15,7 @@ import {
 
 const id = 'b'.repeat(64)
 const precondition = { ownerInstanceId: id, bindingId: id, observedPolicyNamespaceId: null, setupToken: id }
-const flags = { readOnly: false, telemetryDisabled: false, restartRequired: false }
+const flags = { readOnly: false, restartRequired: false }
 const off = {
   enabled: false,
   state: 'denied',
@@ -23,12 +23,12 @@ const off = {
   canRevoke: false,
   canConfigure: true,
 } as const
-const ready = (channels: Partial<Record<'otlp' | 'usage' | 'trajectory', object>> = {}, extra = {}) =>
+const ready = (channels: Partial<Record<'otlp' | 'usage', object>> = {}, extra = {}) =>
   ({
     state: 'ready',
     policyNamespaceId: id,
     revision: 3,
-    channels: { otlp: off, usage: off, trajectory: off, ...channels },
+    channels: { otlp: off, usage: off, ...channels },
     canEnrollContinuation: false,
     precondition,
     canFirstSetup: false,

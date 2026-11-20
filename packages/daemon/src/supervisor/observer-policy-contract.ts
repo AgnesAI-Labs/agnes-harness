@@ -77,13 +77,15 @@ export type ObserverPolicyMetadata = {
   evidence: 'fresh' | 'unenrolled' | 'unknown' | 'unsafe' | 'futureFormat'
 }
 export type { ObserverOwnerAdminPort } from '@agnes/daemon-rpc/local/methods/observer'
+/** The channels the owner sees: the persisted trajectory slot is never shown (design 16.10). */
+export type ObserverAdminChannelName = 'otlp' | 'usage'
 export type ObserverPolicySessionSnapshot = {
   sessionId: string
   policyNamespaceId: string
   /** Current policy CAS revision, not the retained grant's issuance revision. */
   policyRevision: number
   channels: Record<
-    ObserverPolicyChannel,
+    ObserverAdminChannelName,
     Pick<ObserverAdminChannel, 'state' | 'reason' | 'canActivate' | 'canRevoke'>
   >
   canEnrollContinuation: boolean
@@ -121,13 +123,6 @@ export interface ObserverPolicyOwnerOptions {
     channel: ObserverPolicyChannel,
     destinationId: string,
   ): { endpointHost: string; approved: boolean; configurationDigest?: string } | undefined
-  /** The one approved route an owner may select for a channel that has none selected yet. */
-  offered?(channel: ObserverPolicyChannel): string | undefined
-  /** Channel 3's empty catalog enrollment, run under the enabling fence before the floor rises. */
-  trajectoryEnrollment?(): Promise<void>
-  /** After a channel 3 disable is fenced and committed: settle its grants as revoked via `revoke`. */
-  trajectoryDisable?(revoke: (sessionId: string, destinationId: string) => Promise<void>): Promise<void>
-  telemetryDisabled?: boolean
   restartRequired?: boolean
 }
 export interface ObserverPolicyStoreOptions {

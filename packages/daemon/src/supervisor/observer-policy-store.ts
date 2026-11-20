@@ -402,8 +402,7 @@ export function createObserverPolicyStore(options: ObserverPolicyStoreOptions): 
               throw policyFailure('observerRevisionChanged')
           }
         }
-        if (changed !== 1 && !(changed === 2 && negativeTelemetryPair(before, target)))
-          throw policyFailure('observerRevisionChanged')
+        if (changed !== 1) throw policyFailure('observerRevisionChanged')
         const next: ObserverPolicyHead = {
           version: 1,
           bindingId: target.bindingId,
@@ -424,17 +423,3 @@ export function createObserverPolicyStore(options: ObserverPolicyStoreOptions): 
 }
 
 export { head as isObserverPolicyHead, marker as isObserverPolicyMarker, policy as isObserverPolicyDocument }
-
-/** The only multi-channel transition is a fixed loss of usage/trajectory eligibility. */
-function negativeTelemetryPair(before: ObserverPolicyDocument, target: ObserverPolicyDocument) {
-  return (
-    jcs(before.channels.otlp) === jcs(target.channels.otlp) &&
-    before.minimumGrantRevisionByChannel.otlp === target.minimumGrantRevisionByChannel.otlp &&
-    (['usage', 'trajectory'] as const).every(
-      (channel) =>
-        jcs(target.channels[channel]) ===
-          jcs({ ...before.channels[channel], routeGeneration: target.revision }) &&
-        target.minimumGrantRevisionByChannel[channel] === target.revision,
-    )
-  )
-}

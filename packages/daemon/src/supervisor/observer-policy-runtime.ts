@@ -12,11 +12,7 @@ import type { StoresState } from './assembly-stores.js'
 import { createObserverChildOperators } from './observer-child-operators.js'
 import type { createObserverContinuity } from './observer-continuity.js'
 import { recoverOtlpPolicy } from './observer-otlp-recovery.js'
-import {
-  createObserverPolicyLegacyAdapter,
-  createObserverPolicyOwner,
-  reconcileObserverTelemetryOverride,
-} from './observer-policy.js'
+import { createObserverPolicyLegacyAdapter, createObserverPolicyOwner } from './observer-policy.js'
 import type { createObserverPolicyPhysicalStorage } from './observer-policy-checkpoint.js'
 import { createPolicyChildAccess, type PolicyChildAccess } from './observer-policy-child.js'
 import {
@@ -35,7 +31,6 @@ import type {
 } from './observer-policy-contract.js'
 import type { ObserverAdminAuthorize, ObserverGuardScope } from './observer-policy-guard.js'
 import { createObserverPolicyInventory } from './observer-policy-inventory.js'
-import { telemetryOverrideRetries } from './observer-policy-overrides.js'
 import {
   createObserverPolicySourceRecovery,
   type ObserverPolicyRecoveryHead,
@@ -54,7 +49,8 @@ export type RuntimeGrantActive = {
   credential: unknown
   principal: string
 }
-const channels = ['otlp', 'usage', 'trajectory'] as const
+/** The live channels; the persisted trajectory slot is never fenced (design 16.10). */
+const channels = ['otlp', 'usage'] as const
 /** Actual home owner. Endpoint guards and live Host actor authorization remain their owning ports. */
 export type RuntimeOptions = {
   state: AssemblyBase & StoresState
@@ -136,10 +132,6 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
     otlpActive = new Map<string, RuntimeGrantActive>()
   const children = createRuntimeChildren(options, live, otlpActive)
   const source = new Map<string, { generation: number; state: string }>()
-  const override = process.env.AGH_TELEMETRY_DISABLED
-  const disabled = override === '1' || override === 'true',
-    invalidOverride = !!override && !disabled
-  if (invalidOverride) throw Error('AGH_TELEMETRY_DISABLED must be 1, true, or empty')
   const authorize: Authorize = (context, write, id) => {
     const guard = access.getStore()
     if (!guard) throw Error('observerAuthorityDenied')
@@ -182,7 +174,6 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
       !live.policy ||
       !storage.isCurrent(live.policy, 'otlp', live.policyHead) ||
       !selected?.enabled ||
-      invalidOverride ||
       live.policy.policyNamespaceId !== value.namespace ||
       value.grant.policyRevision > live.policy.revision ||
       value.grant.policyRevision < live.policy.minimumGrantRevisionByChannel.otlp ||
@@ -216,7 +207,6 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
       if (!id) children.removeAll()
     }
   }
-  if (disabled) fence(['usage', 'trajectory'])
   const fenceAcknowledged = createPolicyFenceAcknowledger(options, live)
   const barrier = async () => {
     const worker = pool.businessWorker()
@@ -246,7 +236,6 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
     authorize,
     fence,
     fenceAcknowledged,
-    telemetryDisabled: disabled || invalidOverride,
     // Only channel 1 has a destination: the owner's own collector.
     destination: (channel: ObserverPolicyChannel, id: string) => {
       const configuration = options.otlp?.configuration()
@@ -289,8 +278,6 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
     live,
     otlpActive,
     source,
-    disabled,
-    invalidOverride,
     current,
     authorize,
     refresh,
@@ -313,8 +300,6 @@ type PortsContext = {
   live: RuntimeLive
   otlpActive: RuntimeActive
   source: RuntimeSource
-  disabled: boolean
-  invalidOverride: boolean
   current(id: string, channel: ObserverPolicyChannel, ready?: boolean): ObserverGrant | undefined
   authorize: Authorize
   refresh(): Promise<string | undefined>
@@ -333,8 +318,6 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
     options,
     live,
     source,
-    disabled,
-    invalidOverride,
     current,
     authorize,
     refresh,
@@ -349,41 +332,18 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
     command: ownerCommand,
     children,
   } = ctx
-  const { state, signal, storage } = options
+  const { state, storage } = options
   const pending = new Set<Promise<unknown>>()
   const run = createPolicyAdminRun(access, refresh, pending, () => options.changed?.())
-  let readOnly: (() => Promise<boolean>) | undefined,
-    overrideSettled = !disabled
-  const retries = telemetryOverrideRetries()
-  const backgroundContext = Object.freeze({ ownerGeneration: state.lock.owner.generation })
-  const backgroundGuard: Authorize = async (context) => {
-    signal.throwIfAborted()
-    if (context !== backgroundContext || !readOnly) throw Error('observerAuthorityDenied')
-    return { readOnly: await readOnly() }
-  }
+  let readOnly: (() => Promise<boolean>) | undefined
   return {
     installConfigurationReadOnly(port: () => Promise<boolean>) {
       if (readOnly) throw Error('observerAuthorityDenied')
       readOnly = port
     },
+    /** Each tick reads the settled owner policy first. */
     async prepare() {
-      const unsettled = await refresh()
-      // A repeat refused for the same unknown policy would only re-read the package list.
-      if (overrideSettled || !retries.due(unsettled)) return
-      try {
-        await run(backgroundGuard, () =>
-          reconcileObserverTelemetryOverride(owner, backgroundContext, async () => {
-            await refresh()
-            if (!live.policy || !storage.isCurrent(live.policy, 'usage', live.policyHead))
-              throw Error('observerPolicyUnknown')
-            await fenceAcknowledged(['usage', 'trajectory'])
-          }),
-        )
-        overrideSettled = true
-      } catch (error) {
-        // Immediate denial remains; unknown/read-only/quota never becomes success.
-        retries.refused(unsettled, error)
-      }
+      await refresh()
     },
     ...createOtlpRuntimePolicy(ctx, async () => {
       if (!readOnly) throw Error('observerAuthorityDenied')
@@ -449,17 +409,6 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
               )
                 throw Error('observerSourceUnsupported')
               const result = await owner[name as keyof ObserverOwnerAdminPort](input, context)
-              // With usage and trajectory both off (a default-off home) the override has nothing to deny.
-              const moot = !live.policy?.channels.usage.enabled && !live.policy?.channels.trajectory.enabled
-              if (!overrideSettled && !moot && name === 'get')
-                return {
-                  state: 'unknown' as const,
-                  reason: 'observerPolicyUnknown' as const,
-                  readOnly: result.readOnly,
-                  telemetryDisabled: true,
-                  restartRequired: false,
-                }
-
               if (name === 'enrollPolicy') unfence(channels)
               else if (name !== 'get')
                 unfence(
@@ -502,14 +451,7 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
           }),
       }
     },
-    sourceReady: createObserverPolicySourceRecovery({
-      options,
-      live,
-      source,
-      disabled,
-      invalidOverride,
-      denied,
-    }),
+    sourceReady: createObserverPolicySourceRecovery({ options, live, source, denied }),
     ownerChanged() {
       live.overrideEpoch++
       children.removeAll()
@@ -555,14 +497,13 @@ function createRuntimeChildren(options: RuntimeOptions, live: RuntimeLive, otlpA
 
 function adminScope(method: string, input: unknown): ObserverGuardScope {
   const channel = (input as { channel?: unknown } | undefined)?.channel
-  return ['activate', 'revoke', 'configure'].includes(method) &&
-    (channel === 'otlp' || channel === 'usage' || channel === 'trajectory')
+  return ['activate', 'revoke', 'configure'].includes(method) && (channel === 'otlp' || channel === 'usage')
     ? { method, channel }
     : { method }
 }
 
 function createOtlpRuntimePolicy(ctx: PortsContext, readOnly: () => Promise<boolean>) {
-  const { options, live, otlpActive, current, invalidOverride, denied, fenceAcknowledged } = ctx
+  const { options, live, otlpActive, current, denied, fenceAcknowledged } = ctx
   const { signal } = options
   return {
     recoverOtlp: (id: string, grant: ObserverGrant, actorDigest: string) =>
@@ -572,7 +513,7 @@ function createOtlpRuntimePolicy(ctx: PortsContext, readOnly: () => Promise<bool
           live,
           active: otlpActive,
           readOnly,
-          denied: (id) => invalidOverride || denied(id, 'otlp'),
+          denied: (id) => denied(id, 'otlp'),
           acknowledge: () => fenceAcknowledged(['otlp']),
         },
         id,

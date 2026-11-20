@@ -44,7 +44,6 @@ export function registerObserverUsage(
           [
             'observerRevisionChanged',
             'observerRetentionUnknown',
-            'observerAuthorizedPending',
             'projectionRulesUnavailable',
             'observerContinuationRequired',
             'storageBlocked',

@@ -138,7 +138,7 @@ it('routes supervisor commands through the assembled Host and Worker to the real
       privateRoot: join(root, 'witness'),
       authorize: async (_id, credential) => {
         if ((credential as { kind?: string })?.kind !== 'synthetic-backend') throw new Error('owner required')
-        return { actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }
+        return { actor, policy: { revision: 0, destinations: [] } }
       },
       rules: (version) => (version === 'v1' ? rules : undefined),
       continuity: {
@@ -204,56 +204,3 @@ it('routes supervisor commands through the assembled Host and Worker to the real
     command('activate', { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 0 }),
   ).rejects.toThrow('observerPolicyDisabled')
 })
-
-it.each(['1', 'true', 'invalid'])(
-  'keeps the process-start %s telemetry override after the environment object changes',
-  async (value) => {
-    const root = await mkdtemp(join(tmpdir(), 'observer-override-'))
-    cleanups.push(() => rm(root, { recursive: true, force: true }))
-    const env: NodeJS.ProcessEnv = { AGH_TELEMETRY_DISABLED: value }
-    let stream: string | undefined
-    const { host } = await createTestHost({
-      dataDir: join(root, 'data'),
-      workspaceRoot: root,
-      env,
-      disableSessionTitle: true,
-      observer: {
-        privateRoot: join(root, 'synthetic-witness'),
-        authorize: async () => ({
-          actor,
-          policy: {
-            revision: 1,
-            telemetryDisabled: false,
-            destinations: [{ channel: 'usage', destinationId: 'synthetic' }],
-          },
-        }),
-        rules: () => rules,
-        integrityAt: async () => 'a'.repeat(64),
-        fenceRequests() {},
-        continuity: {
-          inspect: async () =>
-            stream ? { state: 'continuous', continuityId: 'synthetic' } : { state: 'continuationRequired' },
-          enroll: async (_id, id) => {
-            stream = id
-          },
-          witness: async () => undefined,
-        },
-      },
-    })
-    cleanups.push(() => host.close())
-    await host.createSession({ key: 's', cwd: root, skipBackgroundWriters: true })
-    const command = host.observerCommand
-    if (!command) throw new Error('observer command missing')
-    const context = { credential: { kind: 'synthetic-backend' }, signal: new AbortController().signal }
-    await command('s', 'installRules', { rulesVersion: 'v1' }, context)
-    delete env.AGH_TELEMETRY_DISABLED
-    await expect(
-      command(
-        's',
-        'activate',
-        { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
-        context,
-      ),
-    ).rejects.toThrow('observerPolicyDisabled')
-  },
-)

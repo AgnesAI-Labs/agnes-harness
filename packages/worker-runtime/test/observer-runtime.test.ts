@@ -175,9 +175,9 @@ it('installs the real executable backend lane, reads cold facts without a run, a
     expect(
       (await command('observer.policy', { ...fence, sequence: 2, workerGeneration: 2 })).error,
     ).toBeDefined()
-    expect(
-      (await command('observer.policy', { ...fence, sequence: 2, channels: ['unknown'] })).error,
-    ).toBeDefined()
+    // The retired trajectory slot is not a fence channel any more (design 16.10).
+    for (const channels of [['unknown'], ['trajectory'], ['otlp', 'usage', 'trajectory']])
+      expect((await command('observer.policy', { ...fence, sequence: 2, channels })).error).toBeDefined()
     const named = {
       ...fence,
       sequence: 2,
@@ -187,8 +187,7 @@ it('installs the real executable backend lane, reads cold facts without a run, a
     }
     expect((await command('observer.policy', named)).error).toBeDefined()
     expect(
-      (await command('observer.policy', { ...fence, sequence: 2, channels: ['otlp', 'usage', 'trajectory'] }))
-        .error,
+      (await command('observer.policy', { ...fence, sequence: 2, channels: ['otlp', 'usage'] })).error,
     ).toBeUndefined()
     expect((await command('observer.policy', { ...named, sequence: 3 })).error).toBeUndefined()
     expect(

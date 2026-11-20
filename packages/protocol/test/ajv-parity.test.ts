@@ -8875,14 +8875,7 @@ const observerSamples = JSON.parse(readFileSync(`${pkgRoot}test/observer-samples
 Object.assign(SESSION_SAMPLES, observerSamples)
 for (const name of Object.keys(observerSamples))
   SESSION_DEFS[name] = (SessionGen as unknown as Record<string, TSchema>)[name] as TSchema
-for (const name of [
-  'ObserverGrant',
-  'ObserverPrepared',
-  'ObserverReceipt',
-  'ObserverSettings',
-  'ObserverStatus',
-])
-  AppSamples[name] = observerSamples[name] as Sample
+for (const name of ['ObserverGrant']) AppSamples[name] = observerSamples[name] as Sample
 Object.assign(AppSamples, {
   ObserverAdminGetParams: {
     valid: {},
@@ -8915,7 +8908,7 @@ Object.assign(AppSamples, {
     valid: {
       expectedPolicyNamespaceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       expectedPolicyRevision: 1,
-      channel: 'usage',
+      channel: 'otlp',
       sessionId: 'owned',
       destinationId: 'approved',
     },
@@ -8935,7 +8928,7 @@ Object.assign(AppSamples, {
     valid: {
       expectedPolicyNamespaceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       expectedPolicyRevision: 1,
-      channel: 'usage',
+      channel: 'otlp',
       sessionId: 'owned',
       destinationId: 'approved',
     },
@@ -9038,7 +9031,6 @@ Object.assign(AppSamples, {
       state: 'unknown',
       reason: 'observerPolicyUnknown',
       readOnly: false,
-      telemetryDisabled: false,
       restartRequired: false,
     },
     invalid: [
@@ -9046,7 +9038,6 @@ Object.assign(AppSamples, {
         state: 'unknown',
         reason: 'observerPolicyUnknown',
         readOnly: false,
-        telemetryDisabled: false,
         restartRequired: false,
         authority: true,
       },
@@ -10711,7 +10702,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
       expectedPolicyNamespaceId: 'a'.repeat(64),
       expectedPolicyRevision: 1,
       sessionId: 'owned',
-      channel: 'usage',
+      channel: 'otlp',
       destinationId: 'approved',
     },
     invalid: [{ arbitrary: true }],
@@ -10722,7 +10713,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
       expectedPolicyNamespaceId: 'a'.repeat(64),
       expectedPolicyRevision: 1,
       sessionId: 'owned',
-      channel: 'trajectory',
+      channel: 'otlp',
       destinationId: 'approved',
     },
     invalid: [{ arbitrary: true }],

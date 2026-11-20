@@ -33,7 +33,7 @@ export async function startKernelHooks(
     runtimeTarget: RuntimeTargetHost
   }>,
 ) {
-  const { deps, rollback, env } = ctx
+  const { deps, rollback } = ctx
   const { kernel, kernelStage, capabilities, ecosystem, runtimeTarget } = input
   const { extensionSessions, compositionLease } = kernelStage
   const { compositionForPreset, sessionCapabilities } = capabilities
@@ -150,7 +150,6 @@ export async function startKernelHooks(
         }
       : undefined,
     ctx.abort.signal,
-    env,
   )
   kernelStage.observerAdmission.current = observerCommand.initializeLocal
   // Each open decides once from a fresh read; its local admission follows that same answer.

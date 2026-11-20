@@ -239,7 +239,8 @@ it('admits new sessions only while the owner policy, settled or mid-commit, keep
     // An enable admits once its target is the local policy too.
     expect(admission.admits()).toBe(false)
     f.settle(enabling)
-    expect(admission.admits()).toBe(true)
+    // An older policy that enabled channel 3 never admits: that slot no longer counts (design 16.10).
+    expect(admission.admits()).toBe(channel === 'usage')
     const next = structuredClone(on)
     next.revision = on.revision + 1
     next.minimumGrantRevisionByChannel[channel] = next.revision

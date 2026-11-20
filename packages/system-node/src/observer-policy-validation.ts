@@ -44,12 +44,13 @@ const channels = ['otlp', 'usage', 'trajectory'] as const
 const safeRevision = (n: number) => Number.isSafeInteger(n) && n >= 0
 
 /**
- * The Observer runs only while the owner has enabled at least one channel: operator export (1),
- * usage recording (2, local; external sending is a separate per-session grant) or trajectory
- * sharing (3). With every channel off nothing is admitted, read or recorded.
+ * The Observer runs only while the owner has enabled operator export (channel 1) or local usage
+ * recording (channel 2). Channel 3 (trajectory sharing) was removed: its persisted slot is written
+ * disabled and never counts, even in an older policy that enabled it. With every channel off nothing
+ * is admitted, read or recorded.
  */
 export const observerPolicyObserving = (policy: ObserverPolicyDocument): boolean =>
-  channels.some((name) => policy.channels[name].enabled)
+  policy.channels.otlp.enabled || policy.channels.usage.enabled
 
 export function createObserverPolicyValidation(canonical: (value: unknown) => string) {
   const digest = (value: unknown) =>

@@ -1,13 +1,13 @@
 import { jcs, validateAgainst } from '@agnes/protocol'
 import { ObserverAdminChannel } from '@agnes/protocol/gen/app-server'
 import type {
-  ObserverPolicyChannel,
+  ObserverAdminChannelName,
   ObserverPolicyDocument,
   ObserverPolicyOwnerOptions,
   ObserverPolicySessionSnapshot,
 } from './observer-policy-contract.js'
 
-const channels = ['otlp', 'usage', 'trajectory'] as const
+const channels = ['otlp', 'usage'] as const
 function closed(value: unknown, keys: string): value is Record<string, unknown> {
   return (
     !!value &&
@@ -53,26 +53,23 @@ export function observerPolicyChannelSnapshot(
   options: ObserverPolicyOwnerOptions,
   policy: ObserverPolicyDocument,
   source: ObserverPolicySessionSnapshot | undefined,
-  channel: ObserverPolicyChannel,
+  channel: ObserverAdminChannelName,
   readOnly: boolean,
 ): ObserverAdminChannel {
   const selected = policy.channels[channel],
     status = source?.channels[channel]
-  // Before any selection, channel 3 offers the one approved route (none in production).
-  const destinationId = selected.destinationId ?? (selected.enabled ? undefined : options.offered?.(channel))
+  // Usage records on this device only: it has no destination, even when an older policy named one.
+  const local = channel === 'usage' && selected.enabled
+  const destinationId = channel === 'otlp' ? selected.destinationId : undefined
   const destination = destinationId ? options.destination?.(channel, destinationId) : undefined
-  // Usage enabled without a destination is local recording only, which the override preserves.
-  const local = channel === 'usage' && selected.enabled && !selected.destinationId
-  const overridden = channel !== 'otlp' && options.telemetryDisabled === true && !local
-  const denied = !selected.enabled || overridden
+  const denied = !selected.enabled
   const routeSupported =
-    !selected.destinationId ||
+    !destinationId ||
     (destination?.approved === true &&
       (destination.configurationDigest === undefined ||
         destination.configurationDigest === selected.configurationDigest))
-  const reason = overridden
-    ? 'telemetryDisabled'
-    : denied || local
+  const reason =
+    denied || local
       ? undefined
       : !routeSupported
         ? 'receiverUnverified'
@@ -90,11 +87,11 @@ export function observerPolicyChannelSnapshot(
     canActivate:
       !readOnly &&
       !denied &&
-      !!selected.destinationId &&
+      !!destinationId &&
       destination?.approved === true &&
       status?.canActivate === true &&
       typeof options.session?.activate === 'function',
     canRevoke: !readOnly && status?.canRevoke === true && typeof options.session?.revoke === 'function',
-    canConfigure: !readOnly && channel !== 'otlp',
+    canConfigure: !readOnly && channel === 'usage',
   }
 }

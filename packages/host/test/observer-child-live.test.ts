@@ -84,7 +84,6 @@ async function residentChild(spawns = 1) {
         actor,
         policy: {
           revision: 0,
-          telemetryDisabled: false,
           destinations: [{ channel: 'otlp', destinationId: 'synthetic' }],
         },
       }),

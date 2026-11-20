@@ -20,14 +20,14 @@ it('keeps all six owner methods unavailable until fitted and guards owner, sessi
     activate: {
       expectedPolicyNamespaceId: 'a'.repeat(64),
       expectedPolicyRevision: 1,
-      channel: 'usage',
+      channel: 'otlp',
       sessionId: 'owned',
       destinationId: 'approved',
     },
     revoke: {
       expectedPolicyNamespaceId: 'a'.repeat(64),
       expectedPolicyRevision: 1,
-      channel: 'usage',
+      channel: 'otlp',
       sessionId: 'owned',
       destinationId: 'approved',
     },

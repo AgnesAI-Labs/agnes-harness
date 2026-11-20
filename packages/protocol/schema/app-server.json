@@ -4207,18 +4207,6 @@
     "ObserverGrant": {
       "$ref": "session-v1.json#/$defs/ObserverGrant"
     },
-    "ObserverPrepared": {
-      "$ref": "session-v1.json#/$defs/ObserverPrepared"
-    },
-    "ObserverReceipt": {
-      "$ref": "session-v1.json#/$defs/ObserverReceipt"
-    },
-    "ObserverSettings": {
-      "$ref": "session-v1.json#/$defs/ObserverSettings"
-    },
-    "ObserverStatus": {
-      "$ref": "session-v1.json#/$defs/ObserverStatus"
-    },
     "ObserverUsageLocalStatus": {
       "type": "object",
       "properties": {
@@ -4337,15 +4325,10 @@
           "maximum": 9007199254740991
         },
         "channel": {
-          "enum": ["usage", "trajectory"]
+          "enum": ["usage"]
         },
         "enabled": {
           "type": "boolean"
-        },
-        "destinationId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
         }
       },
       "required": ["expectedPolicyNamespaceId", "expectedPolicyRevision", "channel", "enabled"]
@@ -4371,7 +4354,7 @@
           "maxLength": 1024
         },
         "channel": {
-          "enum": ["otlp", "usage", "trajectory"]
+          "enum": ["otlp"]
         },
         "destinationId": {
           "type": "string",
@@ -4408,7 +4391,7 @@
           "maxLength": 1024
         },
         "channel": {
-          "enum": ["otlp", "usage", "trajectory"]
+          "enum": ["otlp"]
         },
         "destinationId": {
           "type": "string",
@@ -4557,7 +4540,6 @@
             "observerSourceUnsupported",
             "receiverUnverified",
             "storageBlocked",
-            "telemetryDisabled",
             "restartRequired",
             "pending",
             "blocked",
@@ -4588,9 +4570,6 @@
             "readOnly": {
               "type": "boolean"
             },
-            "telemetryDisabled": {
-              "type": "boolean"
-            },
             "restartRequired": {
               "type": "boolean"
             },
@@ -4614,12 +4593,9 @@
                 },
                 "usage": {
                   "$ref": "#/$defs/ObserverAdminChannel"
-                },
-                "trajectory": {
-                  "$ref": "#/$defs/ObserverAdminChannel"
                 }
               },
-              "required": ["otlp", "usage", "trajectory"]
+              "required": ["otlp", "usage"]
             },
             "canEnrollContinuation": {
               "type": "boolean"
@@ -4637,7 +4613,6 @@
           "required": [
             "state",
             "readOnly",
-            "telemetryDisabled",
             "restartRequired",
             "policyNamespaceId",
             "revision",
@@ -4658,9 +4633,6 @@
             "readOnly": {
               "type": "boolean"
             },
-            "telemetryDisabled": {
-              "type": "boolean"
-            },
             "restartRequired": {
               "type": "boolean"
             },
@@ -4680,7 +4652,6 @@
                 "observerSourceUnsupported",
                 "receiverUnverified",
                 "storageBlocked",
-                "telemetryDisabled",
                 "restartRequired",
                 "pending",
                 "blocked",
@@ -4700,7 +4671,6 @@
           "required": [
             "state",
             "readOnly",
-            "telemetryDisabled",
             "restartRequired",
             "reason",
             "precondition",
@@ -4716,9 +4686,6 @@
               "const": "unknown"
             },
             "readOnly": {
-              "type": "boolean"
-            },
-            "telemetryDisabled": {
               "type": "boolean"
             },
             "restartRequired": {
@@ -4740,7 +4707,6 @@
                 "observerSourceUnsupported",
                 "receiverUnverified",
                 "storageBlocked",
-                "telemetryDisabled",
                 "restartRequired",
                 "pending",
                 "blocked",
@@ -4757,7 +4723,7 @@
               "type": "boolean"
             }
           },
-          "required": ["state", "readOnly", "telemetryDisabled", "restartRequired", "reason"]
+          "required": ["state", "readOnly", "restartRequired", "reason"]
         }
       ]
     }

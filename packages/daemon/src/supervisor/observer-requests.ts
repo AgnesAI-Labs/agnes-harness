@@ -102,7 +102,7 @@ export function createObserverRequests(input: {
           state.o.observerRequestAuthority!.policy!(id, input?.credential, caller, input?.command as never),
         )
       if (credential?.kind !== 'local') throw Error('observerAuthorityDenied')
-      return { revision: 0, telemetryDisabled: false, destinations: [] }
+      return { revision: 0, destinations: [] }
     }
     if (operation === 'continuity.anchor' || operation === 'continuity.repair-witness') {
       const kind = operation === 'continuity.anchor' ? 'anchor' : 'witness'

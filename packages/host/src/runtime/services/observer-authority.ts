@@ -24,7 +24,6 @@ export type ObserverPolicy = Readonly<{
   revision: number
   policyNamespaceId?: string
   minimumGrantRevisionByChannel?: Readonly<Record<ObserverChannel, number>>
-  telemetryDisabled: boolean
   destinations: readonly { channel: ObserverChannel; destinationId: string }[]
 }>
 export type ObserverAuthorityDeps = {

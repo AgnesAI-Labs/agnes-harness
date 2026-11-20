@@ -36,7 +36,7 @@ export function ownerOtlpExport(input: { endpoint: string; privateRoot: string; 
   const observer: ObserverAssemblyOptions = {
     privateRoot: input.privateRoot,
     rules: (version) => (version === rules.rulesVersion ? rules : undefined),
-    authorize: async () => ({ actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }),
+    authorize: async () => ({ actor, policy: { revision: 0, destinations: [] } }),
     integrityAt: async () => 'a'.repeat(64),
     fenceRequests() {},
     continuity: {

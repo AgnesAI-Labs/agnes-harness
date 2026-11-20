@@ -156,7 +156,7 @@ it('materializes a first local turn discovered after completion through the actu
         if (!ownerWrite) throw Error('no external authority')
         return {
           actor: { id: 'owner', org: 'synthetic', role: 'owner', deptPath: [], attrs: {} },
-          policy: { revision: 0, telemetryDisabled: false, destinations: [] },
+          policy: { revision: 0, destinations: [] },
         }
       },
       continuity: {
@@ -559,32 +559,6 @@ it('installs the default policy owner cold without acquiring a Worker or creatin
     await rm(outside, { recursive: true, force: true })
   }
 })
-
-it.each(['0', 'false', 'TRUE', 'yes', ' '])(
-  'rejects the nonempty unsupported telemetry override %j as a configuration error',
-  (value) => {
-    const prior = process.env.AGH_TELEMETRY_DISABLED
-    process.env.AGH_TELEMETRY_DISABLED = value
-    try {
-      expect(() =>
-        createSupervisorObserver(
-          {
-            ownerHome: '/synthetic',
-            lock: { owner: { generation: 'test' } },
-            o: { profile: { name: 'test' }, config: { dataDir: '/synthetic/data' } },
-          } as never,
-          {} as never,
-          async () => {
-            throw Error('must not open')
-          },
-        ),
-      ).toThrow('AGH_TELEMETRY_DISABLED must be 1, true, or empty')
-    } finally {
-      if (prior === undefined) delete process.env.AGH_TELEMETRY_DISABLED
-      else process.env.AGH_TELEMETRY_DISABLED = prior
-    }
-  },
-)
 
 it('retains the original source lease admission after a lost close reply until the captured old process exits', async () => {
   let exited!: (proven: boolean) => void, closeEntered!: () => void

@@ -309,7 +309,6 @@ describe('import command', () => {
           actor: owner,
           policy: {
             revision: 0,
-            telemetryDisabled: false,
             destinations: [{ channel: 'otlp', destinationId: 'fixture' }],
           },
         }),

@@ -53,7 +53,6 @@ async function fixture(imported = false) {
   })
   let permitted = true,
     revision = 1,
-    disabled = false,
     failWitness = false
   let witnessHold: Promise<void> | undefined
   let stream: string | undefined
@@ -70,10 +69,9 @@ async function fixture(imported = false) {
         policy: {
           revision,
           destinations: [
-            { channel: 'usage', destinationId: 'synthetic' },
-            { channel: 'usage', destinationId: 'alternate' },
+            { channel: 'otlp', destinationId: 'synthetic' },
+            { channel: 'otlp', destinationId: 'alternate' },
           ],
-          telemetryDisabled: disabled,
         },
       }
     },
@@ -107,7 +105,7 @@ async function fixture(imported = false) {
   const activate = () =>
     authority.activate(
       's',
-      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: revision },
+      { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: revision },
       signal,
     )
   return {
@@ -123,9 +121,6 @@ async function fixture(imported = false) {
     },
     policy: (value: number) => {
       revision = value
-    },
-    disable: (value: boolean) => {
-      disabled = value
     },
     failWitness: () => {
       failWitness = true
@@ -169,7 +164,7 @@ it('witnesses only committed source grant/revoke revisions across identity repla
   await f.activate()
   expect(f.witnesses.at(-1)?.policyRevision).toBe(2)
   f.policy(3)
-  await f.authority.revoke('s', 'usage', 'synthetic', signal)
+  await f.authority.revoke('s', 'otlp', 'synthetic', signal)
   expect(f.witnesses.at(-1)).toMatchObject({ seq: f.session.lastSeq, policyRevision: 3 })
 })
 
@@ -181,7 +176,7 @@ it('refuses unknown rules, caller-owned authority fields, stale policy and child
     await expect(
       f.authority.activate(
         's',
-        { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1, ...extra },
+        { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: 1, ...extra },
         signal,
       ),
     ).rejects.toThrow()
@@ -191,7 +186,7 @@ it('refuses unknown rules, caller-owned authority fields, stale policy and child
   await expect(
     f.authority.activate(
       'child',
-      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+      { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: 1 },
       signal,
     ),
   ).rejects.toThrow()
@@ -199,7 +194,7 @@ it('refuses unknown rules, caller-owned authority fields, stale policy and child
   await expect(
     f.authority.activate(
       's',
-      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+      { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: 1 },
       signal,
     ),
   ).rejects.toThrow()
@@ -232,7 +227,7 @@ it('a revoke and a later grant get a fresh epoch and cut', async () => {
   const f = await fixture()
   await f.install()
   const first = await f.activate()
-  await f.authority.revoke('s', 'usage', 'synthetic', signal)
+  await f.authority.revoke('s', 'otlp', 'synthetic', signal)
   const second = await f.activate()
   expect(second.epoch).toBeGreaterThan(first.epoch)
   expect(second.grantCut).toBeGreaterThan(first.grantCut)
@@ -252,7 +247,7 @@ it('cancels while waiting for the writer and rechecks owner inside admission', a
   const ac = new AbortController()
   const waiting = f.authority.activate(
     's',
-    { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+    { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: 1 },
     ac.signal,
   )
   ac.abort()
@@ -288,7 +283,7 @@ it('destination changes and explicit import enrollment never transfer the previo
   const first = await f.activate()
   const alternate = await f.authority.activate(
     's',
-    { channel: 'usage', destinationId: 'alternate', expectedPolicyRevision: 1 },
+    { channel: 'otlp', destinationId: 'alternate', expectedPolicyRevision: 1 },
     signal,
   )
   expect(alternate.epoch).toBeGreaterThan(first.epoch)
@@ -319,7 +314,7 @@ it('refuses unavailable historical rule implementations and snapshots queued com
       }),
   )
   await new Promise<void>((resolve) => setImmediate(resolve))
-  const input = { channel: 'usage' as const, destinationId: 'synthetic', expectedPolicyRevision: 1 }
+  const input = { channel: 'otlp' as const, destinationId: 'synthetic', expectedPolicyRevision: 1 }
   const activating = f.authority.activate('s', input, signal)
   input.destinationId = 'alternate'
   release()
@@ -361,7 +356,7 @@ it.each(['owner', 'cancel', 'head'] as const)(
     const ac = new AbortController()
     const granting = f.authority.activate(
       's',
-      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+      { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: 1 },
       ac.signal,
     )
     const refusal = expect(granting).rejects.toThrow()
@@ -566,7 +561,7 @@ it('reopens a pre-feature session and injects the outside witness root into its 
         page: { entries: [] },
         context: exportContext,
       }),
-      authorize: async () => ({ actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }),
+      authorize: async () => ({ actor, policy: { revision: 0, destinations: [] } }),
       rules: () => rules,
       integrityAt: async () => 'a'.repeat(64),
       fenceRequests() {},
@@ -619,7 +614,7 @@ it('commits original local admission before first-turn hooks without waiting for
       rules: (version) => (version === 'v1' ? rules : undefined),
       authorize: async () => {
         if (!deferred) throw Error('admission must not await supervisor')
-        return { actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }
+        return { actor, policy: { revision: 0, destinations: [] } }
       },
       continuity: {
         inspect: async () =>
@@ -688,7 +683,7 @@ it('bounds default admission owner state across closed sessions while continuity
     session: async () => {
       throw Error('closed session')
     },
-    authorize: async () => ({ actor, policy: { revision: 0, telemetryDisabled: false, destinations: [] } }),
+    authorize: async () => ({ actor, policy: { revision: 0, destinations: [] } }),
     continuity: {
       inspect: async () => ({ state: 'continuityUnavailable' }),
       enroll: async () => {
@@ -737,8 +732,7 @@ it('bounds default admission owner state across closed sessions while continuity
     actor,
     policy: {
       revision: 0,
-      telemetryDisabled: false,
-      destinations: [{ channel: 'usage', destinationId: 'synthetic' }],
+      destinations: [{ channel: 'otlp', destinationId: 'synthetic' }],
     },
   })
   await initializeLocal(context, f.session, signal)
@@ -750,7 +744,7 @@ it('bounds default admission owner state across closed sessions while continuity
     activate(
       context,
       's',
-      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 0 },
+      { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: 0 },
       signal,
     ),
   ).rejects.toThrow('observerContinuityUnavailable')
@@ -781,7 +775,7 @@ it('binds explicit local rebuild through the sole writer while the outside witne
     observer: {
       privateRoot: join(root, 'outside'),
       rules: () => rules,
-      authorize: async () => ({ actor, policy: { revision: 4, telemetryDisabled: false, destinations: [] } }),
+      authorize: async () => ({ actor, policy: { revision: 4, destinations: [] } }),
       continuity: {
         inspect: async () => ({ state: 'continuityUnavailable' }),
         enroll: async () => {
@@ -903,7 +897,6 @@ it.each(['import', 'fork', 'copy', 'restore', 'delegated-fork'] as const)(
           actor,
           policy: {
             revision: 0,
-            telemetryDisabled: false,
             destinations: [{ channel: 'otlp', destinationId: 'synthetic' }],
           },
         }),
@@ -981,23 +974,9 @@ it.each(['import', 'fork', 'copy', 'restore', 'delegated-fork'] as const)(
   },
 )
 
-it('invalidates local source-current OTLP evidence synchronously on the actual privileged revoke while usage stays independent', async () => {
+it('invalidates local source-current OTLP evidence synchronously on the actual privileged revoke', async () => {
   const { createObserverSourceCurrent } = await import('../src/runtime/services/observer-source-current.js')
-  const f = await fixture(),
-    original = f.deps.authorize
-  f.deps.authorize = async (...args) => {
-    const value = await original(...args)
-    return {
-      ...value,
-      policy: {
-        ...value.policy,
-        destinations: [
-          ...value.policy.destinations,
-          { channel: 'otlp' as const, destinationId: 'synthetic' },
-        ],
-      },
-    }
-  }
+  const f = await fixture()
   await f.install()
   const grant = await f.authority.activate(
     's',
@@ -1010,8 +989,6 @@ it('invalidates local source-current OTLP evidence synchronously on the actual p
   const grantActorDigest = sha256Hex(jcs(actor))
   const bindingId = token.publish(grant, 'a'.repeat(64), grantActorDigest)
   const binding = source.bind('s', grant, bindingId!, grantActorDigest)
-  expect(binding?.current()).toBe(true)
-  await f.activate()
   expect(binding?.current()).toBe(true)
   await f.authority.revoke('s', 'otlp', 'synthetic', signal)
   expect(binding?.current()).toBe(false)
@@ -1203,8 +1180,7 @@ it('commits a real default child origin while an original Observer witness tail 
         actor: actual?.d.actor ?? actor,
         policy: {
           revision: 1,
-          telemetryDisabled: false,
-          destinations: [{ channel: 'usage', destinationId: 'synthetic' }],
+          destinations: [{ channel: 'otlp', destinationId: 'synthetic' }],
         },
       }),
       continuity: {
@@ -1253,7 +1229,7 @@ it('commits a real default child origin while an original Observer witness tail 
   const activating = command(
     'origin-parent',
     'activate',
-    { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+    { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: 1 },
     { credential: 'synthetic', signal },
   )
   try {
@@ -1275,7 +1251,7 @@ it('commits a real default child origin while an original Observer witness tail 
     command(
       'origin-parent',
       'activate',
-      { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+      { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: 1 },
       { credential: 'synthetic', signal },
     ),
   ).rejects.toThrow('observerContinuityUnavailable')
@@ -1394,7 +1370,7 @@ it.each([
         rules: () => rules,
         authorize: async () => ({
           actor,
-          policy: { revision: 0, telemetryDisabled: true, destinations: [] },
+          policy: { revision: 0, destinations: [] },
         }),
         continuity: {
           inspect: async () => ({
@@ -2092,7 +2068,7 @@ it.each([
                 rules: () => rules,
                 authorize: async () => ({
                   actor,
-                  policy: { revision: 0, telemetryDisabled: true, destinations: [] },
+                  policy: { revision: 0, destinations: [] },
                 }),
                 integrityAt: async () => 'a'.repeat(64),
                 fenceRequests() {},

@@ -35,9 +35,7 @@ const reasons = new Set([
   'observerContinuationRequired',
   'observerSourceUnsupported',
   'receiverUnverified',
-  'observerDestinationRequired',
   'storageBlocked',
-  'telemetryDisabled',
 ])
 /** Closed owner API factory. An uninstalled owner remains unavailable. */
 export function registerObserver(

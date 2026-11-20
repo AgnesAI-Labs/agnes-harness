@@ -1343,8 +1343,8 @@ it('closes owner observer methods around namespace CAS and an explicit denial-on
   const values = {
     get: {},
     configure: { ...cas, channel: 'usage', enabled: false },
-    activate: { ...cas, sessionId: 'owned', channel: 'trajectory', destinationId: 'approved' },
-    revoke: { ...cas, sessionId: 'owned', channel: 'usage', destinationId: 'approved' },
+    activate: { ...cas, sessionId: 'owned', channel: 'otlp', destinationId: 'approved' },
+    revoke: { ...cas, sessionId: 'owned', channel: 'otlp', destinationId: 'approved' },
     enrollContinuation: { ...cas, sessionId: 'owned', reason: 'restore' },
     enrollPolicy: { mode: 'newNamespace', precondition, abandonPreviousObserverPermissions: true },
   }
@@ -1354,6 +1354,18 @@ it('closes owner observer methods around namespace CAS and an explicit denial-on
     expect(validateMethod(method, 'params', input)?.ok, operation).toBe(true)
     expect(validateMethod(method, 'params', { ...input, capability: true })?.ok, operation).toBe(false)
   }
+  // Channel 2 sends nothing and channel 3 was removed: neither has a destination or a session grant.
+  for (const [operation, input] of [
+    ['configure', { ...values.configure, destinationId: 'approved' }],
+    ['configure', { ...values.configure, channel: 'trajectory' }],
+    ['activate', { ...values.activate, channel: 'usage' }],
+    ['activate', { ...values.activate, channel: 'trajectory' }],
+    ['revoke', { ...values.revoke, channel: 'usage' }],
+  ] as const)
+    expect(
+      validateMethod(`_agnes/v1/admin.observer.${operation}`, 'params', input)?.ok,
+      `${operation} ${JSON.stringify(input)}`,
+    ).toBe(false)
   expect(
     validateMethod('_agnes/v1/admin.observer.configure', 'params', {
       ...values.configure,
@@ -1376,7 +1388,6 @@ it('closes owner observer methods around namespace CAS and an explicit denial-on
       state: 'unknown',
       reason: 'observerPolicyUnavailable',
       readOnly: true,
-      telemetryDisabled: false,
       restartRequired: false,
     })?.ok,
   ).toBe(true)
@@ -1386,7 +1397,6 @@ it('closes owner observer methods around namespace CAS and an explicit denial-on
       reason: 'observerPolicyUnavailable',
       revision: 0,
       readOnly: true,
-      telemetryDisabled: false,
       restartRequired: false,
     })?.ok,
   ).toBe(false)

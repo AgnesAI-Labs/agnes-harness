@@ -544,7 +544,6 @@ it('A2-A7/C4/C7/E1 grants live resident children their own OTLP export, labelled
         channels: {
           otlp: { state: 'blocked', reason: 'observerSourceUnsupported', canActivate: false },
           usage: { canActivate: false, canRevoke: false },
-          trajectory: { canActivate: false, canRevoke: false },
         },
       })
       await scenario.enroll(id)

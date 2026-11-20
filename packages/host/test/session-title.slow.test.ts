@@ -734,7 +734,7 @@ it('defers a pending historical title during a cold Observer command and rearms 
     privateRoot: `${root}-synthetic-witness`,
     authorize: async () => ({
       actor: { id: 'local', org: 'local', role: 'owner', deptPath: [], attrs: {} },
-      policy: { revision: 0, telemetryDisabled: false, destinations: [] },
+      policy: { revision: 0, destinations: [] },
     }),
     rules: () => ({
       rulesVersion: 'v1',

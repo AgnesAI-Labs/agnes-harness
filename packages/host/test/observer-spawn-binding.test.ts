@@ -150,7 +150,6 @@ async function grantedParent() {
         actor,
         policy: {
           revision: 1,
-          telemetryDisabled: false,
           destinations: [{ channel: 'otlp', destinationId: 'synthetic' }],
         },
       }),

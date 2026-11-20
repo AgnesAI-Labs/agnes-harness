@@ -1,8 +1,9 @@
 import type { EventEnvelope, ObserverGrant } from '@agnes/protocol'
 
+/** Grant channels a ledger may name; only `otlp` is ever granted now (design 16.10). */
 export type ObserverChannel = 'otlp' | 'usage' | 'trajectory'
 export type ActivateObserverInput = {
-  channel: ObserverChannel
+  channel: 'otlp'
   destinationId: string
   expectedPolicyRevision: number
 }

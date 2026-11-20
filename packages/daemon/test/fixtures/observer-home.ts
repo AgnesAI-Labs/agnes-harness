@@ -131,7 +131,7 @@ export async function home(
       observerContinuityRoot: join(root, 'witness'),
       observerRequestAuthority: {
         current: () => undefined,
-        policy: async () => ({ revision: 0, telemetryDisabled: false, destinations: [] }),
+        policy: async () => ({ revision: 0, destinations: [] }),
       },
     },
   }

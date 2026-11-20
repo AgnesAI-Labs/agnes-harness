@@ -204,8 +204,7 @@ it('composes real writer facts and witness publication across revoke, rules chan
         actor: session.d.actor,
         policy: {
           revision: 1,
-          telemetryDisabled: false,
-          destinations: [{ channel: 'usage' as const, destinationId: 'synthetic' }],
+          destinations: [{ channel: 'otlp' as const, destinationId: 'synthetic' }],
         },
       }),
       rules: (rulesVersion: string) => ({
@@ -236,11 +235,11 @@ it('composes real writer facts and witness publication across revoke, rules chan
     const activate = () =>
       authority.activate(
         's',
-        { channel: 'usage', destinationId: 'synthetic', expectedPolicyRevision: 1 },
+        { channel: 'otlp', destinationId: 'synthetic', expectedPolicyRevision: 1 },
         signal,
       )
     const first = await activate()
-    await authority.revoke('s', 'usage', 'synthetic', signal)
+    await authority.revoke('s', 'otlp', 'synthetic', signal)
     expect(await continuity.inspect('s', signal)).toMatchObject({ state: 'continuous' })
     const second = await activate()
     expect(second.streamId).toBe(first.streamId)

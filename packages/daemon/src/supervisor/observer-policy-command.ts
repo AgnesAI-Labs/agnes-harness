@@ -6,7 +6,8 @@ import type { RuntimeLive, RuntimeOptions } from './observer-policy-runtime.js'
 import type { RemoteSession } from './remote-session.js'
 
 type Authorize = (context: unknown, write: boolean, sessionId?: string) => Promise<{ readOnly: boolean }>
-const channels = ['otlp', 'usage', 'trajectory'] as const
+/** The live channels; the persisted trajectory slot is never fenced (design 16.10). */
+const channels = ['otlp', 'usage'] as const
 /** The exact live child object a child-addressed owner command targets, through its parent. */
 export type ObserverChildTarget = Readonly<{ parentId: string; childIncarnation: string }>
 
@@ -210,12 +211,10 @@ export function createRuntimePolicyAuthority(ctx: {
   options: RuntimeOptions
   live: RuntimeLive
   denied(id: string, channel: ObserverPolicyChannel): boolean
-  disabled: boolean
-  invalidOverride: boolean
   /** A usable operator entry of a live child, with its parent; never an ordinary row. */
   child(id: string): { parentId: string } | undefined
 }) {
-  const { options, live, denied, disabled, invalidOverride } = ctx
+  const { options, live, denied } = ctx
   const { state, storage } = options
   return async (
     id: string,
@@ -241,7 +240,6 @@ export function createRuntimePolicyAuthority(ctx: {
       revision: live.policy.revision,
       policyNamespaceId: live.policy.policyNamespaceId,
       minimumGrantRevisionByChannel: { ...live.policy.minimumGrantRevisionByChannel },
-      telemetryDisabled: disabled || invalidOverride,
       // Only channel 1 has a destination (design 16.10); a child lists it too (N-4).
       destinations:
         (owned || !denied(id, 'otlp')) &&

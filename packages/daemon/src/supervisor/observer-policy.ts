@@ -1,6 +1,7 @@
 import { jcs, validateMethod } from '@agnes/protocol'
 import type { ObserverAdminSetupPrecondition, ObserverAdminSnapshot } from '@agnes/protocol/gen/app-server'
 import type {
+  ObserverAdminChannelName,
   ObserverOwnerAdminPort,
   ObserverPolicyChannel,
   ObserverPolicyDocument,
@@ -13,8 +14,6 @@ import {
   policyId,
   safeRevision,
 } from './observer-policy-namespace.js'
-
-import { persistObserverTelemetryOverride } from './observer-policy-overrides.js'
 import { observerPolicyChannelSnapshot, observerPolicySessionSnapshot } from './observer-policy-session.js'
 
 type LegacyPort = import('./observer-policy-contract.js').ObserverPolicyLegacyPort
@@ -22,7 +21,8 @@ const ownerStates = new WeakMap<
   ObserverOwnerAdminPort,
   { options: ObserverPolicyOwnerOptions; state: ReturnType<typeof createPolicyOwnerState> }
 >()
-const channels = ['otlp', 'usage', 'trajectory'] as const
+/** The live channels; the persisted trajectory slot stays disabled and is never fenced or offered. */
+const channels = ['otlp', 'usage'] as const
 /** Library owner. Production installation must supply actual source, checkpoint and fence ports. */
 function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
   const challenge = createPolicySetupChallenge()
@@ -30,11 +30,7 @@ function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
   let mutationGeneration = 0
   let blocked = false
   let legacy: LegacyPort | undefined
-  const flags = (readOnly: boolean) => ({
-    readOnly,
-    telemetryDisabled: options.telemetryDisabled === true,
-    restartRequired: options.restartRequired === true,
-  })
+  const flags = (readOnly: boolean) => ({ readOnly, restartRequired: options.restartRequired === true })
   async function inspect() {
     const metadata = await options.metadata()
     if (
@@ -55,7 +51,6 @@ function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
     const fingerprint = jcs({
       metadata,
       stored: { policy: stored.policy ?? null, marker: stored.marker ?? null, head: stored.head ?? null },
-      telemetryDisabled: options.telemetryDisabled === true,
       restartRequired: options.restartRequired === true,
     })
     return { metadata, stored, namespace, fingerprint }
@@ -100,7 +95,7 @@ function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
     const source = await observerPolicySessionSnapshot(options, sessionId, policy, context)
     if (busy || blocked || generation !== mutationGeneration)
       return { state: 'unknown', reason: 'observerMutationPending', ...base }
-    const state = (channel: ObserverPolicyChannel) =>
+    const state = (channel: ObserverAdminChannelName) =>
       observerPolicyChannelSnapshot(options, policy, source, channel, access.readOnly)
     return {
       state: 'ready',
@@ -108,7 +103,7 @@ function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
       ...setup,
       policyNamespaceId: policy.policyNamespaceId,
       revision: policy.revision,
-      channels: { otlp: state('otlp'), usage: state('usage'), trajectory: state('trajectory') },
+      channels: { otlp: state('otlp'), usage: state('usage') },
       canEnrollContinuation:
         !access.readOnly &&
         source?.canEnrollContinuation === true &&
@@ -122,14 +117,12 @@ function createPolicyOwnerState(options: ObserverPolicyOwnerOptions) {
       | 'revoke'
       | 'enrollContinuation'
       | 'enrollPolicy'
-      | 'legacyObservability'
-      | 'telemetryOverride',
+      | 'legacyObservability',
     input: unknown,
     context: unknown,
     action: () => Promise<T>,
   ): Promise<T> {
     if (
-      operation !== 'telemetryOverride' &&
       !validateMethod(
         operation === 'legacyObservability'
           ? '_agnes/v1/admin.observability'
@@ -283,33 +276,18 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
       })
       return snapshot(context)
     },
+    /** Channel 2 only: local usage recording on or off. It has no destination (design 16.10). */
     async configure(input, context) {
       await mutate('configure', input, context, async () => {
         const view = await current(input, true, input.enabled ? undefined : { channel: input.channel })
-        // The override denies external usage and trajectory; local-only usage recording stays available.
-        const external = input.channel !== 'usage' || input.destinationId !== undefined
-        if (input.enabled && external && options.telemetryDisabled) throw policyFailure('telemetryDisabled')
-        // Sharing is granted per session AND destination: an enabled channel 3 without one would turn
-        // the Observer on with nothing it could ever share.
-        if (input.enabled && input.channel === 'trajectory' && !input.destinationId)
-          throw policyFailure('observerDestinationRequired')
-        if (
-          input.enabled &&
-          input.destinationId &&
-          !options.destination?.(input.channel, input.destinationId)?.approved
-        )
-          throw policyFailure('receiverUnverified')
-        const configurationDigest = input.destinationId
-          ? options.destination?.(input.channel, input.destinationId)?.configurationDigest
-          : undefined
-        if (configurationDigest !== undefined && !/^[a-f0-9]{64}$/.test(configurationDigest))
-          throw policyFailure('observerPolicyUnavailable')
+        // An older selection may still name a route; recording on this device never keeps one.
+        const unchanged = (selected: ObserverPolicyDocument['channels']['usage']) =>
+          selected.enabled === input.enabled &&
+          selected.destinationId === undefined &&
+          selected.configurationDigest === undefined
         if (view.pending) {
-          const selected = view.policy.channels[input.channel]
           if (
-            selected.enabled !== input.enabled ||
-            selected.destinationId !== input.destinationId ||
-            selected.configurationDigest !== configurationDigest ||
+            !unchanged(view.policy.channels[input.channel]) ||
             view.policy.minimumGrantRevisionByChannel[input.channel] !== view.policy.revision
           )
             throw policyFailure('observerRevisionChanged')
@@ -320,45 +298,14 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
         }
         await fence([input.channel])
         const target = structuredClone(view.policy)
-        const previous = target.channels[input.channel]
-        if (
-          previous.enabled !== input.enabled ||
-          previous.destinationId !== input.destinationId ||
-          previous.configurationDigest !== configurationDigest
-        ) {
-          if (input.enabled && input.channel === 'trajectory') {
-            if (!options.trajectoryEnrollment) throw policyFailure('observerSourceUnsupported')
-            await options.trajectoryEnrollment().catch(() => {
-              throw policyFailure('storageBlocked')
-            })
-          }
+        if (!unchanged(target.channels[input.channel])) {
           if (!safeRevision(target.revision + 1)) throw policyFailure('observerRevisionChanged')
           target.revision++
           target.minimumGrantRevisionByChannel[input.channel] = target.revision
-          target.channels[input.channel] = {
-            enabled: input.enabled,
-            ...(input.destinationId ? { destinationId: input.destinationId } : {}),
-            routeGeneration: target.revision,
-            ...(configurationDigest ? { configurationDigest } : {}),
-          }
+          target.channels[input.channel] = { enabled: input.enabled, routeGeneration: target.revision }
           await options.store.commit(target, policyId(), 'configure', view.stored.head)
         }
-        // Turning channel 3 off is a revoke-equivalent: after the fence and commit, every grant that
-        // may hold unsent bytes or pins is revoked and purged. A repeated disable retries this.
-        let unsettled = false
-        if (input.channel === 'trajectory' && !input.enabled && options.trajectoryDisable)
-          await options
-            .trajectoryDisable((sessionId, destinationId) => {
-              if (!options.session) throw policyFailure('observerSourceUnsupported')
-              const { expectedPolicyNamespaceId, expectedPolicyRevision } = input
-              const revoke = { expectedPolicyNamespaceId, expectedPolicyRevision, sessionId, destinationId }
-              return options.session.revoke({ ...revoke, channel: 'trajectory' }, target, context)
-            })
-            .catch(() => {
-              unsettled = true
-            })
         unblock()
-        if (unsettled) throw policyFailure('storageBlocked')
       })
       return snapshot(context)
     },
@@ -366,12 +313,8 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
       await mutate('activate', input, context, async () => {
         const { policy } = await current(input)
         const selection = policy.channels[input.channel]
-        if (
-          !selection.enabled ||
-          selection.destinationId !== input.destinationId ||
-          (input.channel !== 'otlp' && options.telemetryDisabled)
-        )
-          throw policyFailure('telemetryDisabled')
+        if (!selection.enabled || selection.destinationId !== input.destinationId)
+          throw policyFailure('receiverUnverified')
         const destination = options.destination?.(input.channel, input.destinationId)
         if (
           !destination?.approved ||
@@ -512,19 +455,4 @@ export function createObserverPolicyLegacyAdapter(owner: ObserverOwnerAdminPort,
       throw policyFailure('observerPolicyUnavailable')
     return result
   }
-}
-
-/** Same owner queue and checkpoint CAS as the six public operations, without a new RPC. */
-export async function reconcileObserverTelemetryOverride(
-  owner: ObserverOwnerAdminPort,
-  context: unknown,
-  settled: () => Promise<void>,
-) {
-  const owned = ownerStates.get(owner)
-  if (owned?.options.telemetryDisabled !== true) throw policyFailure('observerPolicyUnavailable')
-  const { options, state } = owned
-  await state.mutate('telemetryOverride', {}, context, async () => {
-    await persistObserverTelemetryOverride(options, { inspect: state.inspect, fence: state.fence, settled })
-    state.unblock()
-  })
 }

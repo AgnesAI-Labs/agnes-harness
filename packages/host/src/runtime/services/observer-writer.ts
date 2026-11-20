@@ -24,7 +24,6 @@ export function observerInput<T>(input: T, keys: readonly string[]): T {
 }
 const sameActor = (a: Actor, b: Actor) => jcs(a) === jcs(b)
 const channelAllowed = (policy: ObserverPolicy, channel: ObserverChannel, destinationId: string) =>
-  !(policy.telemetryDisabled && channel !== 'otlp') &&
   policy.destinations.some((d) => d.channel === channel && d.destinationId === destinationId)
 
 export type ObserverTransaction<P extends ObserverPolicy | undefined = ObserverPolicy> = {
@@ -112,7 +111,7 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
   ): Promise<T> => {
     signal.throwIfAborted()
     const generations = new Map(
-      [undefined, 'otlp', 'usage', 'trajectory'].map((channel) => [
+      [undefined, 'otlp', 'usage'].map((channel) => [
         channel,
         deps.authorityGeneration?.(id, channel as never),
       ]),
@@ -140,7 +139,6 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
             !policy ||
             !Number.isSafeInteger(policy.revision) ||
             policy.revision < 0 ||
-            typeof policy.telemetryDisabled !== 'boolean' ||
             !Array.isArray(policy.destinations) ||
             (policy.policyNamespaceId !== undefined && !/^[0-9a-f]{64}$/.test(policy.policyNamespaceId)) ||
             (policy.minimumGrantRevisionByChannel !== undefined &&
@@ -229,21 +227,6 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
           if (['identity', 'grant', 'revoke'].some((name) => type === `x/observer/${name}`))
             markDirty(session, expected)
           return expected
-        }
-        if (policy?.telemetryDisabled) {
-          for (const grant of facts.grants().filter((grant) => grant.channel !== 'otlp')) {
-            deps.fenceRequests(id, grant.channel, grant.destinationId)
-            const epoch = facts.epoch(grant.channel) + 1
-            await append('x/observer/revoke', {
-              channel: grant.channel,
-              destinationId: grant.destinationId,
-              streamId: grant.streamId,
-              epoch,
-              policyRevision: policy.revision,
-              reason: 'environment',
-            })
-            facts.markRevoked(grant.channel, epoch)
-          }
         }
         return {
           retry: false as const,

@@ -1397,7 +1397,6 @@ describe('a host assembled from a profile naming @agnes/base', () => {
                   actor: { id: 'owner', org: 'synthetic', role: 'owner', deptPath: [], attrs: {} },
                   policy: {
                     revision: 0,
-                    telemetryDisabled: false,
                     destinations:
                       observer === 'channel-off'
                         ? []

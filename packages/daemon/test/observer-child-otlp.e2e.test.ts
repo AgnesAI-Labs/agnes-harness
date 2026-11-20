@@ -69,12 +69,12 @@ it('A3/A4/I-7/M2 keeps ordinary permissions and admits a child only for its OTLP
       channels: {
         otlp: { state: 'blocked', reason: 'observerSourceUnsupported', canActivate: false, canRevoke: false },
         usage: { canActivate: false, canRevoke: false },
-        trajectory: { canActivate: false, canRevoke: false },
       },
     })
+    expect('trajectory' in first.channels).toBe(false)
     expect(shared).not.toHaveBeenCalled()
     expect(frames).toContainEqual({ method: 'observer.backend', operation: 'otlp.child', id: a })
-    // I-7: usage and trajectory never take the child branch: refused at the guard, nothing opened.
+    // I-7: no other channel takes the child branch: refused at the guard, nothing opened.
     frames.length = 0
     for (const channel of ['usage', 'trajectory'] as const)
       await expect(owner.activate(a, channel)).rejects.toSatisfy(ownerRefused)

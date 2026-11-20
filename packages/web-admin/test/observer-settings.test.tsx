@@ -36,12 +36,12 @@ const off = {
   canRevoke: false,
   canConfigure: true,
 }
-const flags = { readOnly: false, telemetryDisabled: false, restartRequired: false }
+const flags = { readOnly: false, restartRequired: false }
 const ready = (channels: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({
   state: 'ready',
   policyNamespaceId: id,
   revision: 6,
-  channels: { otlp: { ...off, canConfigure: false }, usage: off, trajectory: off, ...channels },
+  channels: { otlp: { ...off, canConfigure: false }, usage: off, ...channels },
   canEnrollContinuation: false,
   precondition,
   canFirstSetup: false,

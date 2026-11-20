@@ -22,10 +22,6 @@ const TARGETS: Array<{
         from: 'schema/session-v1.json',
         defs: [
           'ObserverGrant',
-          'ObserverPrepared',
-          'ObserverReceipt',
-          'ObserverSettings',
-          'ObserverStatus',
           'ObserverProjectionRules',
           'ObserverTokens',
           'ObserverTiming',

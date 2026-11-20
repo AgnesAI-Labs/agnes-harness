@@ -29,7 +29,7 @@ const blocked = {
 }
 /**
  * N-1: a live child (reachable only through the guard's child branch) is described from the warm source
- * map alone; `get` takes no source authority and starts no Worker. Usage and trajectory stay blocked.
+ * map alone; `get` takes no source authority and starts no Worker. Usage stays blocked.
  */
 function childSessionSnapshot(
   ctx: SessionContext,
@@ -51,7 +51,6 @@ function childSessionSnapshot(
           ? { state: 'local', canActivate: true, canRevoke: false }
           : blocked,
       usage: blocked,
-      trajectory: blocked,
     },
     canEnrollContinuation: !continuous,
   }
@@ -81,8 +80,6 @@ export function createPolicySessions(ctx: SessionContext): SessionPort {
                 canRevoke: !!current(id, 'otlp'),
               }
             : blocked,
-          // Channel 3 was removed (design 16.10): it is never offered to a session.
-          trajectory: blocked,
           // Channel 2 records on this device only: it has no session grant (design 16.10).
           usage: { state: 'local', canActivate: false, canRevoke: false },
         },

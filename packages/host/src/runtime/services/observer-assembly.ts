@@ -100,7 +100,6 @@ export function assembleObserverAuthority(
   kernel: Kernel,
   options: ObserverAssemblyOptions | undefined,
   signal: AbortSignal,
-  env: NodeJS.ProcessEnv,
 ): ObserverHostCommand & {
   initializeLocal(session: import('../lifecycle/host.js').HostSession, signal: AbortSignal): Promise<void>
   origin?: import('@agnes/core').ObserverOriginBridge
@@ -109,7 +108,6 @@ export function assembleObserverAuthority(
     credential: unknown
     command: { operation: string; inputDigest: string; runId?: string }
   }>()
-  const telemetryOverride = env.AGH_TELEMETRY_DISABLED
   const authority = options
     ? createObserverAuthority({
         ...options,
@@ -118,13 +116,7 @@ export function assembleObserverAuthority(
         authorize: (id, abort) => {
           const context = contexts.getStore()
           if (!context) observerDenied()
-          return options.authorize(id, context.credential, abort, context.command).then((current) => {
-            const disabled = telemetryOverride
-            if (!disabled) return current
-            if (disabled !== '1' && disabled !== 'true')
-              return { ...current, policy: { ...current.policy, destinations: [], telemetryDisabled: true } }
-            return { ...current, policy: { ...current.policy, telemetryDisabled: true } }
-          })
+          return options.authorize(id, context.credential, abort, context.command)
         },
         authorizeLocalRebuild: (id: string, abort: AbortSignal) => {
           const context = contexts.getStore()

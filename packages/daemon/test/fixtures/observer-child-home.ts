@@ -163,11 +163,12 @@ export async function childHome(
     return { expectedPolicyNamespaceId: value.policyNamespaceId, expectedPolicyRevision: value.revision }
   }
   const destinationId = async () => (await ready()).channels.otlp.destinationId!
-  const activate = async (id: string, channel: 'otlp' | 'usage' | 'trajectory' = 'otlp') =>
+  /** Channels other than `otlp` are not grantable; a case passes one to prove it is refused. */
+  const activate = async (id: string, channel = 'otlp') =>
     step(
       `activate ${id} ${channel}`,
       ports.observer.activate(
-        { ...(await cas()), sessionId: id, channel, destinationId: await destinationId() },
+        { ...(await cas()), sessionId: id, channel: channel as 'otlp', destinationId: await destinationId() },
         ownerContext(),
       ),
     )

@@ -651,104 +651,20 @@ it('composes the real outside checkpoint with one admitted physical budget and c
   await expect(stat(deniedRoot)).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-it.each(['settled', 'target'] as const)(
-  'persists the fixed negative usage/trajectory pair through a %s checkpoint cut',
-  async (phase) => {
-    const f = await fixture(),
-      store = createObserverPolicyStore(f.options)
-    const initial = target()
-    initial.channels.usage = {
-      enabled: true,
-      destinationId: 'usage',
-      configurationDigest: id(4),
-      routeGeneration: initial.revision,
-    }
-    initial.channels.trajectory = {
-      enabled: true,
-      destinationId: 'trajectory',
-      routeGeneration: initial.revision,
-    }
-    // Setup itself remains all-denied; select each channel through ordinary exact CAS.
-    const intent = await store.beginSetup(id(1), id(2), id(3))
-    await store.finishSetup(intent, target())
-    for (const channel of ['usage', 'trajectory'] as const) {
-      const previous = await store.read(),
-        next = structuredClone(previous.policy!)
-      next.revision++
-      next.minimumGrantRevisionByChannel[channel] = next.revision
-      next.channels[channel] = { ...initial.channels[channel], routeGeneration: next.revision }
-      await store.commit(next, id(channel === 'usage' ? 4 : 5), 'configure', previous.head)
-    }
-    const previous = await store.read(),
-      next = structuredClone(previous.policy!)
-    next.revision++
-    for (const channel of ['usage', 'trajectory'] as const) {
-      next.minimumGrantRevisionByChannel[channel] = next.revision
-      next.channels[channel].routeGeneration = next.revision
-    }
-    const originalRead = f.options.checkpoint.read
-    let armed = phase === 'target'
-    f.options.checkpoint.read = async () => {
-      const head = (await originalRead()) as ObserverPolicyHead | undefined
-      if (armed && head?.operationId === id(6) && head.phase === 'target') {
-        armed = false
-        throw Error('checkpoint readback unavailable')
-      }
-      return head
-    }
-    if (phase === 'target')
-      await expect(store.commit(next, id(6), 'configure', previous.head)).rejects.toThrow(
-        'checkpoint readback unavailable',
-      )
-    else await store.commit(next, id(6), 'configure', previous.head)
-    const reopened = createObserverPolicyStore({
-      ...f.options,
-      budget: createUsageStorageBudget(16 * 1024 * 1024),
-      admit: async (account) => {
-        let bytes = Buffer.byteLength(`${jcs(f.head())}\n`)
-        for (const name of await readdir(f.directory))
-          bytes += (await readFile(join(f.directory, name))).length
-        account.reserve(bytes, true)
-      },
-    })
-    if (phase === 'target') {
-      expect((await reopened.read()).policy).toBeUndefined()
-      const pending = (await reopened.read()).head
-      expect(pending).toMatchObject({ phase: 'target', target: next })
-      await reopened.commit(next, id(6), 'configure', pending)
-    }
-    expect((await reopened.read()).policy).toEqual(next)
-    expect(next.channels.otlp).toEqual(previous.policy!.channels.otlp)
-    expect(next.minimumGrantRevisionByChannel.otlp).toBe(previous.policy!.minimumGrantRevisionByChannel.otlp)
-  },
-)
-
-it.each(['enable', 'destination', 'digest', 'otlp', 'floor', 'route'] as const)(
-  'refuses a negative pair that also changes %s',
-  async (mutation) => {
-    const f = await fixture(),
-      store = createObserverPolicyStore(f.options)
-    const intent = await store.beginSetup(id(1), id(2), id(3))
-    await store.finishSetup(intent, target())
-    const previous = await store.read(),
-      next = structuredClone(previous.policy!)
-    next.revision++
-    for (const channel of ['usage', 'trajectory'] as const) {
-      next.minimumGrantRevisionByChannel[channel] = next.revision
-      next.channels[channel].routeGeneration = next.revision
-    }
-    if (mutation === 'enable') next.channels.usage.enabled = true
-    if (mutation === 'destination') next.channels.trajectory.destinationId = 'changed'
-    if (mutation === 'digest') next.channels.usage.configurationDigest = id(4)
-    if (mutation === 'otlp') {
-      next.channels.otlp.routeGeneration = next.revision
-      next.minimumGrantRevisionByChannel.otlp = next.revision
-    }
-    if (mutation === 'floor') next.minimumGrantRevisionByChannel.trajectory--
-    if (mutation === 'route') next.channels.trajectory.routeGeneration--
-    await expect(store.commit(next, id(4), 'configure', previous.head)).rejects.toThrow(
-      'observerRevisionChanged',
-    )
-    expect((await store.read()).policy).toEqual(previous.policy)
-  },
-)
+it('refuses a commit that changes more than one channel, including the retired usage/trajectory pair', async () => {
+  const f = await fixture(),
+    store = createObserverPolicyStore(f.options)
+  const intent = await store.beginSetup(id(1), id(2), id(3))
+  await store.finishSetup(intent, target())
+  const previous = await store.read(),
+    next = structuredClone(previous.policy!)
+  next.revision++
+  for (const channel of ['usage', 'trajectory'] as const) {
+    next.minimumGrantRevisionByChannel[channel] = next.revision
+    next.channels[channel].routeGeneration = next.revision
+  }
+  await expect(store.commit(next, id(4), 'configure', previous.head)).rejects.toThrow(
+    'observerRevisionChanged',
+  )
+  expect((await store.read()).policy).toEqual(previous.policy)
+})

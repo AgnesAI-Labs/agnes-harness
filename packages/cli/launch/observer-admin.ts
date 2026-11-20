@@ -16,7 +16,7 @@ const operations = [
 ] as const
 export type ObserverAdminOperation = (typeof operations)[number]
 export type ObserverAdminInvoker = (operation: ObserverAdminOperation, input: unknown) => Promise<unknown>
-/** Exact-origin allowlist; all owner, session, revision and receiver decisions stay in the backend. */
+/** Exact-origin allowlist; all owner, session and revision decisions stay in the backend. */
 export function observerAdmin(origin: string, invoke: ObserverAdminInvoker) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const url = new URL(request.url ?? '/', origin)

@@ -79,7 +79,6 @@ export type StartSupervisorOptions = {
       minimumGrantRevisionByChannel?: Readonly<
         Record<import('@agnes/protocol').ObserverGrant['channel'], number>
       >
-      telemetryDisabled: boolean
       destinations: readonly {
         channel: import('@agnes/protocol').ObserverGrant['channel']
         destinationId: string
