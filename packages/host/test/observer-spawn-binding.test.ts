@@ -799,17 +799,22 @@ const unrelated = {
   }),
   'ordinary row': row('turn/start', { turn: 2, trigger: 'prompt' }),
 }
-async function boundSource() {
+/** A published, bound OTLP binding; with `withOrigins` its prefix held a witnessed origin. */
+async function boundSource(withOrigins = false) {
   const live = notifiedSession(),
     lifetime = new AbortController(),
     origins = createObserverOriginState(),
     ownerKey = {}
   origins.bindOwner(() => ownerKey)
+  if (withOrigins) {
+    const marked = origins.capture(live.session as never, 'origin')(1)
+    origins.complete(live.session as never, marked, { throughSeq: 1, integrityDigest: hex('f') })
+  }
   const source = createObserverSourceCurrent(live.kernel as never, lifetime.signal, origins)
   cleanups.push(async () => lifetime.abort())
   const token = source.begin('s', live.session as never)
   const actorDigest = hex('d')
-  const published = token.publish(otlpGrant, hex('e'), actorDigest)
+  const published = token.publish(otlpGrant, hex('e'), actorDigest, withOrigins)
   const binding = published ? source.bind('s', otlpGrant, published, actorDigest) : undefined
   if (!binding?.current()) throw Error('missing published binding')
   const home = privateTempRoot('observer-spawn-control-')
@@ -863,24 +868,35 @@ it.each(Object.keys(unrelated) as (keyof typeof unrelated)[])(
   },
 )
 
-it('F2 origin marks and witness completion keep a published binding; rebind, birth and replacement marks fail it', async () => {
-  const f = await boundSource()
-  const session = f.session as never
-  // An origin mark (the writer's cause) and its witness completion.
-  const marked = f.origins.capture(session, 'origin')(9)
-  expect(f.binding.current()).toBe(true)
-  expect(f.origins.complete(session, marked, { throughSeq: 9, integrityDigest: hex('f') })).toBe(true)
-  expect(f.binding.current()).toBe(true)
-  f.origins.capture(session, 'origin')(10)
-  expect(f.binding.current()).toBe(true)
-  // A rebind restore or birth seeding mark (repair's own marks) fails it.
-  f.origins.mark(session, 10)
-  expect(f.binding.current()).toBe(false)
+it.each([false, true])(
+  'F2 origin marks and witness completion keep a published binding (prefix origins=%s)',
+  async (withOrigins) => {
+    const f = await boundSource(withOrigins)
+    const session = f.session as never
+    // An origin mark (the writer's cause) and its witness completion.
+    const marked = f.origins.capture(session, 'origin')(9)
+    expect(f.binding.current()).toBe(true)
+    expect(f.origins.complete(session, marked, { throughSeq: 9, integrityDigest: hex('f') })).toBe(true)
+    expect(f.binding.current()).toBe(true)
+    f.origins.capture(session, 'origin')(10)
+    expect(f.binding.current()).toBe(true)
+  },
+)
 
-  // A recognized replacement of the session object carries only the obligation.
-  const replaced = await boundSource()
-  replaced.origins.capture(replaced.session as never, 'origin')(9)
-  expect(replaced.binding.current()).toBe(true)
-  replaced.origins.get({ ...replaced.session } as never)
-  expect(replaced.binding.current()).toBe(false)
+it.each([false, true])(
+  'F2 a rebind restore or birth seeding mark fails only a binding whose prefix held origins (prefix origins=%s)',
+  async (withOrigins) => {
+    // A binding with no origin in its prefix never depended on origin state: a woken session's
+    // first repair (owner restore, then an 'other' mark) must not fail it mid-turn.
+    const f = await boundSource(withOrigins)
+    f.origins.mark(f.session as never, 10)
+    expect(f.binding.current()).toBe(!withOrigins)
+    expect(f.binding.signal.aborted).toBe(false)
+  },
+)
+
+it('F2 a recognized replacement of the session object fails a binding whose prefix held origins', async () => {
+  const f = await boundSource(true)
+  f.origins.get({ ...f.session } as never)
+  expect(f.binding.current()).toBe(false)
 })

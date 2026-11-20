@@ -190,9 +190,11 @@ export function createObserverSourceCurrent(
           record.grant = serialized
           record.grantActorDigest = grantActorDigest
           record.sourceBinding = binding
-          // F2: only a rebind, birth seeding or replacement fails it; origin marks and the witness never do.
+          // F2: a binding whose prefix held origins fails only on a rebind, birth seeding or replacement;
+          // origin marks and the witness never fail it. One without origins never depended on origin state.
           const fence = origins?.fence(session)
-          record.originCurrent = origins ? () => origins.fence(session) === fence : () => true
+          record.originCurrent =
+            requiresOrigins && origins ? () => origins.fence(session) === fence : () => true
           record.ready = true
           return binding
         },
