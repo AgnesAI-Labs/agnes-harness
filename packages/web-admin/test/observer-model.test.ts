@@ -157,16 +157,27 @@ it('records usage locally without a destination and keeps external sending gated
   expect(usageExternalStatus(routed('local'))).toMatchObject({ key: 'notGranted' })
 })
 
-it('keeps trajectory unavailable unless a policy enabled it elsewhere', () => {
+it('keeps trajectory unavailable without a verified receiver, and off, on or blocked with one', () => {
+  expect(trajectoryStatus(unknown)).toEqual({ tone: 'muted', key: 'off', reason: 'setupFirst' })
   expect(trajectoryStatus(ready())).toEqual({
     tone: 'muted',
     key: 'unavailable',
-    reason: 'trajectoryUnavailable',
+    reason: 'trajectoryReceiverUnverified',
   })
-  expect(trajectoryStatus(unknown)).toMatchObject({ key: 'unavailable' })
-  expect(trajectoryStatus(ready({ trajectory: { ...off, enabled: true } }))).toMatchObject({
-    tone: 'warn',
-    key: 'onUnsupported',
+  const offered = { ...off, destinationId: 'fixture' }
+  expect(trajectoryStatus(ready({ trajectory: offered }))).toEqual({ tone: 'muted', key: 'off' })
+  expect(trajectoryStatus(ready({ trajectory: { ...offered, enabled: true, state: 'local' } }))).toEqual({
+    tone: 'ok',
+    key: 'on',
+  })
+  expect(
+    trajectoryStatus(
+      ready({ trajectory: { ...offered, enabled: true, state: 'blocked', reason: 'receiverUnverified' } }),
+    ),
+  ).toEqual({ tone: 'warn', key: 'blocked', reason: 'trajectoryReceiverUnverified' })
+  expect(trajectoryStatus(ready({ trajectory: offered }, { telemetryDisabled: true }))).toMatchObject({
+    key: 'unavailable',
+    reason: 'telemetryDisabled',
   })
 })
 
