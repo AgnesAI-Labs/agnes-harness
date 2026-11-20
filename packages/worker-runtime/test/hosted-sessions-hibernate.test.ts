@@ -100,6 +100,34 @@ describe('HostedSessions hibernates idle sessions and wakes them on demand', () 
     expect(purpose).toBe('observer')
   })
 
+  it('hibernates idle sessions on time while Observer discovery reconciles them, and never wakes one to reconcile', async () => {
+    const t = await setup()
+    const observed = ['observed-a', 'observed-b', 'observed-c']
+    for (const key of [...observed, 'unobserved']) await t.open(key)
+    const reconcile = (key: string) =>
+      t.hosted.dispatch(
+        t.command(key, 'observer.command', {
+          operation: 'reconcileLocal',
+          input: {},
+          credential: { kind: 'local' },
+          runId: `observer:${key}`,
+        }),
+      )
+    // Discovery reconciles every registered session on each 5-second tick; this host has no policy,
+    // so each live reconcile is refused, as in a local-only home.
+    for (let elapsed = 0; elapsed < T; elapsed += 5_000) {
+      for (const key of observed) await expect(reconcile(key)).rejects.toThrow('observerPolicyUnavailable')
+      await t.idle(5_000)
+    }
+    for (const key of [...observed, 'unobserved']) expect(t.hibernated(key)).toBe(true)
+    const creates = t.creates()
+    for (const key of observed) {
+      await expect(reconcile(key)).resolves.toBeUndefined()
+      expect(t.hibernated(key)).toBe(true)
+    }
+    expect(t.creates()).toBe(creates)
+  })
+
   it('hibernates a session idle for T and releases its writer lease', async () => {
     const t = await setup()
     const session = await t.open('idle')
