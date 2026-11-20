@@ -24,12 +24,12 @@ import type {
   ObserverPolicyHead,
 } from './observer-policy-contract.js'
 import { createObserverPolicyInventory } from './observer-policy-inventory.js'
+import { telemetryOverrideRetries } from './observer-policy-overrides.js'
 import {
   createObserverPolicySourceRecovery,
   type ObserverPolicyRecoveryHead,
   observerUsageRouteDigest,
 } from './observer-policy-recovery.js'
-import { telemetryOverrideRetries } from './observer-policy-overrides.js'
 import { createPolicySessions } from './observer-policy-runtime-sessions.js'
 import type { RemoteSession } from './remote-session.js'
 import type { WorkerPool } from './worker-pool.js'
