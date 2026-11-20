@@ -149,12 +149,31 @@ export function createUsageContext(options: ObserverUsageOptions) {
     }
   }
   const ready = () => (resources ??= open())
+  // Every projection row of a session carries its key. A number allocated in the index, which is
+  // rebuilt with it on every open, replaces the 64-character digest in each of those rows.
+  const projectionKey = async (index: Awaited<ReturnType<typeof ready>>['index'], id: string) => {
+    const alias = `alias/${key(id)}`
+    const known = await index.get<number>(alias)
+    if (known !== undefined) return String(known)
+    return index.transaction(async () => {
+      const raced = await index.get<number>(alias)
+      if (raced !== undefined) return String(raced)
+      const next = (await index.get<number>('alias/next')) ?? 0
+      await index.set('alias/next', next + 1)
+      await index.set(alias, next)
+      return String(next)
+    })
+  }
   const projector = async (id: string) => {
     const { index } = await ready()
     const rebuild = await index.get<RebuildSeed>(`seed/${key(id)}`)
     const namespace = rebuild ? `binding-${rebuild.binding.seq}` : 'live'
+    const projectionId = await projectionKey(index, id)
     return {
-      ...openObserverSessionProjection(id, index, rebuild ? { rebuild, namespace } : {}),
+      ...openObserverSessionProjection(id, index, {
+        key: projectionId,
+        ...(rebuild ? { rebuild, namespace } : {}),
+      }),
       namespace,
     }
   }
