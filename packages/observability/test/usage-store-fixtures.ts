@@ -3,13 +3,8 @@ import { appendFile, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { observerRecordBytes } from '@agnes/core-ledger/project/observer-usage'
-import type { ObserverGrant, ObserverUsageRecord } from '@agnes/protocol'
-import {
-  openUsageStore,
-  type UsagePreparationCheckpoint,
-  type UsageStore,
-  type UsageStoreOptions,
-} from '../src/usage-store.js'
+import type { ObserverUsageRecord } from '@agnes/protocol'
+import { openUsageStore, type UsageStore, type UsageStoreOptions } from '../src/usage-store.js'
 import { privateTempRoot } from './fixtures/private-temp.js'
 
 const roots: string[] = []
@@ -30,17 +25,7 @@ export async function spilledPages(directory: string) {
   return pages
 }
 export const hash = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')
-export const grant: ObserverGrant = {
-  channel: 'usage',
-  destinationId: 'fixture',
-  streamId: 'stream',
-  epoch: 1,
-  grantCut: 5,
-  policyRevision: 1,
-  rulesDigest: 'a'.repeat(64),
-  rulesEventSeq: 1,
-  continuityId: 'continuous',
-}
+const rulesDigest = 'a'.repeat(64)
 export function record(id = 1): ObserverUsageRecord {
   const unknown = { value: null, state: 'unknown' as const }
   const tool = { calls: 0, errors: null, durationMs: null }
@@ -98,24 +83,8 @@ export async function fixture() {
       streamId: 'stream',
       turnStartSeq: Number.parseInt(id, 16) === 2 ? 4 : 6,
       sourceCut: 10 + Number.parseInt(id, 16),
-      rulesDigest: grant.rulesDigest,
+      rulesDigest,
     }),
-    eligible: async (g, origin) =>
-      JSON.stringify(g) === JSON.stringify(grant) && origin.turnStartSeq > g.grantCut,
-    preparation: {
-      namespace: 'fixture-home/usage',
-      read: async () => {
-        try {
-          return JSON.parse(await readFile(join(root, 'witness.json'), 'utf8')) as UsagePreparationCheckpoint
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-          throw error
-        }
-      },
-      commit: async (next) => {
-        await writeFile(join(root, 'witness.json'), JSON.stringify(next), { mode: 0o600, flush: true })
-      },
-    },
     retainSource: async (origin, recordId) => {
       await appendFile(join(root, 'source-pins.jsonl'), `${JSON.stringify({ recordId, origin })}\n`, {
         mode: 0o600,

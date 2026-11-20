@@ -22,7 +22,6 @@ import type {
 } from './observer-policy-contract.js'
 import { createObserverPolicyStore, observerPolicyDigest } from './observer-policy-store.js'
 import { resolveObserverRoot } from './observer-root.js'
-import { usagePreparationLocation } from './observer-usage-witness.js'
 
 const registryBytes = Buffer.byteLength(
   `${JSON.stringify({ version: 1, continuityId: '00000000-0000-0000-0000-000000000000' })}\n`,
@@ -46,18 +45,8 @@ export function createObserverPolicyPhysicalStorage(options: PhysicalOptions) {
     directory = join(options.home, 'observability', 'policy')
   const physical = createObserverPolicyCurrent({ ...options, canonical: jcs })
   const { key, path, registry, readEnvelope } = physical
-  const preparation = usagePreparationLocation({ ...options, root: options.privateRoot })
   const metadata = () => readPolicyMetadata(options, registry)
-  const admit = createPhysicalAdmission(
-    options,
-    budget,
-    charged,
-    usageRoot,
-    directory,
-    path,
-    preparation.path,
-    metadata,
-  )
+  const admit = createPhysicalAdmission(options, budget, charged, usageRoot, directory, path, metadata)
   const { open, openPrivate } = createPrivatePolicyOwner(options, charged, admit, registry)
   const checkpoint = createPhysicalCheckpoint(options, key, registry, readEnvelope, open)
   const store = createObserverPolicyStore({
@@ -125,7 +114,6 @@ function createPhysicalAdmission(
   usageRoot: string,
   directory: string,
   path: string,
-  preparation: string,
   metadata: () => Promise<unknown>,
 ) {
   let admission: Promise<void> | undefined
@@ -140,7 +128,6 @@ function createPhysicalAdmission(
             .map((name) => join(usageRoot, name))
             .concat(directory),
           files: [
-            { account: 'outside-preparation-checkpoint', path: preparation },
             { account: 'outside-policy-checkpoint', path },
             {
               account: 'outside-registry',

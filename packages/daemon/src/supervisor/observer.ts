@@ -332,11 +332,7 @@ function openSupervisorUsage(
     'read' | 'backend' | 'signal' | 'storage' | 'authority' | 'beforeProjectionOpen'
   >,
 ) {
-  return createObserverUsageOwner({
-    ...observerLocation(state),
-    ...options,
-    current: (id) => state.o.observerRequestAuthority?.current(id, 'usage'),
-  })
+  return createObserverUsageOwner({ home: state.ownerHome, ...options })
 }
 function homeObserverSourceBudget(pool: WorkerPool) {
   return createObserverSourceBudget({

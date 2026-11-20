@@ -33,7 +33,6 @@ import {
 } from '@agnes/system-node/owner-lock'
 
 import type { UsageStorageAccount } from './usage-budget.js'
-import { usageChainBytes, usageChainRow } from './usage-chain.js'
 
 const windows = process.platform === 'win32' // guards-allow-platform: private usage journal primitives.
 export const USAGE_SEGMENT_BYTES = 1024 * 1024
@@ -547,106 +546,4 @@ export async function removeUsageFiles(paths: readonly string[], durable = true)
     unlinkSync(path)
   }
   if (durable && paths[0]) await syncDirectory(dirname(paths[0]))
-}
-
-export type UsagePreparationCheckpoint = Readonly<{
-  namespace: string
-  journalId: string
-  sequence: number
-  digest: string
-}>
-export interface UsagePreparationWitness {
-  /** Durable owner/home namespace; the witness is outside the disposable projection directory. */
-  namespace: string
-  /** null attests first-ever enrollment, not simply an absent witness file. Missing prior proof must throw. */
-  read(signal: AbortSignal): Promise<UsagePreparationCheckpoint | null>
-  commit(checkpoint: UsagePreparationCheckpoint, signal: AbortSignal): Promise<void>
-}
-
-/** A separate hash-chained preparation log; its enrolled prefix must survive every rebuild. */
-export class UsagePreparationJournal {
-  private sequence = 0
-  private digest = '0'.repeat(64)
-  private journalId = ''
-  constructor(
-    private segments: UsageSegments,
-    private witness: UsagePreparationWitness,
-    private signal: AbortSignal,
-  ) {}
-
-  async recover(consume: (value: unknown, sequence: number) => Promise<void>): Promise<void> {
-    const expected = await this.witness.read(this.signal)
-    this.signal.throwIfAborted()
-    if (expected === undefined || !this.witness.namespace || this.witness.namespace.length > 256)
-      throw usageFailure('replayWindowUnknown')
-    let matched = false
-    await this.segments.recover(async (bytes) => {
-      let row: { version: number; sequence: number; previous: string; payload: unknown }
-      try {
-        row = usageChainRow(JSON.parse(bytes.toString('utf8')), this.sequence + 1, this.digest)
-      } catch {
-        throw usageFailure('replayWindowUnknown')
-      }
-      this.sequence = row.sequence
-      this.digest = usageDigest(bytes)
-      if (this.sequence === 1) {
-        const header = row.payload as { namespace: string; journalId: string; kind: string }
-        if (
-          !header ||
-          Object.keys(header).sort().join() !== 'journalId,kind,namespace' ||
-          header.kind !== 'enrollment' ||
-          header.namespace !== this.witness.namespace ||
-          !/^[0-9a-f-]{36}$/.test(header.journalId)
-        )
-          throw usageFailure('replayWindowUnknown')
-        this.journalId = header.journalId
-      } else await consume(row.payload, this.sequence)
-      if (expected?.sequence === this.sequence)
-        matched =
-          expected.namespace === this.witness.namespace &&
-          expected.journalId === this.journalId &&
-          expected.digest === this.digest
-    })
-    if ((expected && !matched) || (!expected && this.sequence > 1)) throw usageFailure('replayWindowUnknown')
-    if (!this.sequence) {
-      if (expected) throw usageFailure('replayWindowUnknown')
-      this.journalId = randomUUID()
-      await this.append({ kind: 'enrollment', namespace: this.witness.namespace, journalId: this.journalId })
-    }
-    await this.enroll()
-  }
-
-  async append(payload: unknown, writing?: () => void): Promise<void> {
-    const bytes = usageChainBytes(payload, this.sequence + 1, this.digest)
-    await this.segments.append(bytes, writing)
-    this.sequence++
-    this.digest = usageDigest(bytes)
-  }
-
-  close(): void {
-    this.segments.close()
-  }
-
-  checkpoint(): UsagePreparationCheckpoint {
-    return {
-      namespace: this.witness.namespace,
-      journalId: this.journalId,
-      sequence: this.sequence,
-      digest: this.digest,
-    }
-  }
-
-  async enroll(): Promise<void> {
-    this.signal.throwIfAborted()
-    await this.witness.commit(
-      {
-        namespace: this.witness.namespace,
-        journalId: this.journalId,
-        sequence: this.sequence,
-        digest: this.digest,
-      },
-      this.signal,
-    )
-    this.signal.throwIfAborted()
-  }
 }

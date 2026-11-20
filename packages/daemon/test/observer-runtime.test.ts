@@ -376,11 +376,13 @@ it('materializes a first local turn discovered after completion through the actu
     )
     await runtime.reconcile()
     expect((await runtime.usage.page({ sessionId: 'legacy' })).records).toEqual(rebuilt.records)
-    expect(await runtime.usage.discard({ sessionId: 'legacy', expectedRevision: 1 }, signal)).toMatchObject({
+    // Nothing outside the home decides local retention: the never-granted session discards in full.
+    expect(await runtime.usage.discard({ sessionId: 'legacy', expectedRevision: 1 }, signal)).toEqual({
       state: 'discarded',
       revision: 2,
-      reason: 'observerRetentionUnknown',
+      sourceRetention: 'released',
     })
+    expect((await runtime.usage.page({ sessionId: 'legacy' })).records).toEqual([])
     ownerWrite = true
     const unsupported = await host.createSession({ key: 'unsupported-rules', cwd: root })
     const commandContext = { credential: { kind: 'local' }, signal }

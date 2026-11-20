@@ -14,10 +14,9 @@ import {
   type UsageOrigin,
   type UsageStorageBudget,
 } from '@agnes/observability/observer'
-import { jcs, type ObserverGrant, sha256Hex } from '@agnes/protocol'
+import { jcs, sha256Hex } from '@agnes/protocol'
 import { usageBootstrap } from './observer-usage-bootstrap.js'
 import type { RebuildSeed } from './observer-usage-scope.js'
-import { usagePreparationWitness } from './observer-usage-witness.js'
 export type UsageLocalStatus = {
   revision: number
   state: 'active' | 'blocked' | 'outOfScope' | 'discarded'
@@ -40,24 +39,14 @@ export type SessionState = UsageLocalStatus & {
 }
 export type ObserverUsageOptions = {
   home: string
-  profile: string
-  persistence?: string
-  privateRoot: string
   read: ObserverReadPort
   signal: AbortSignal
   backend: ObserverBackendCommand
   authority<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T>
-  current?(id: string): ObserverGrant | undefined
   /** Private synchronous capture fencing before every actual disposable index reset. */
   beforeProjectionOpen?(newUsageGeneration: string): void
   /** One admitted home lifetime, shared with policy and every replacement Worker context. */
-  storage?: {
-    budget: UsageStorageBudget
-    admit(): Promise<void>
-    openPrivate(): Promise<
-      Awaited<ReturnType<typeof import('@agnes/system-node').openObserverContinuityStore>>
-    >
-  }
+  storage?: { budget: UsageStorageBudget; admit(): Promise<void> }
 }
 /**
  * Every projection row of a session carries its key. A number allocated in the projection index,
@@ -129,24 +118,8 @@ export function createUsageContext(options: ObserverUsageOptions) {
         signal,
         encode: observerRecordBytes,
         origin,
-        eligible: async (grant, base) => {
-          const full = await index.get<ObserverRecordOrigin>(
-            `turn-origin/${base.streamId}/${base.turnStartSeq}`,
-          )
-          if (!full || full.historical) return false
-          const current = options.current?.(full.sessionId)
-          return current ? jcs(current) === jcs(grant) : undefined
-        },
         retainSource: pin,
-        preparation: usagePreparationWitness({
-          home: options.home,
-          profile: options.profile,
-          ...(options.persistence ? { persistence: options.persistence } : {}),
-          root: options.privateRoot,
-          control,
-          budget,
-          ...(options.storage ? { openPrivate: options.storage.openPrivate } : {}),
-        }),
+        // Only a session whose scope fold saw no grant at all proves never-authorized records.
         retention: async (id) => {
           const full = await origin(id)
           if (!full) return

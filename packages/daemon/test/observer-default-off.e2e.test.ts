@@ -149,7 +149,9 @@ it('rebuilds the local view through the default owner without an external policy
       after.filter((row) => row.type === 'x/observer/grant' || row.type === 'x/observer/revoke'),
     ).toEqual([])
     expect((await app.runtime.usage.page({ sessionId: 's' })).records.length).toBeGreaterThan(0)
-    const outside = await readdir(join(root, 'witness'))
+    // Nothing outside the home records local usage; whatever lives there names no session or head.
+    const listOutside = async () => (existsSync(join(root, 'witness')) ? readdir(join(root, 'witness')) : [])
+    const outside = await listOutside()
     for (const file of outside.filter((name) => name.endsWith('.json'))) {
       const value = JSON.parse(readFileSync(join(root, 'witness', file), 'utf8')) as {
         sessionId?: string
@@ -176,7 +178,7 @@ it('rebuilds the local view through the default owner without an external policy
       ),
     ).rejects.toThrow('observerAuthorityDenied')
     expect(await app.remote.scan({ order: 'asc', limit: 64 })).toEqual(after)
-    expect(await readdir(join(root, 'witness'))).toEqual(outside)
+    expect(await listOutside()).toEqual(outside)
   } finally {
     await app?.close()
     await rm(root, { recursive: true, force: true })
