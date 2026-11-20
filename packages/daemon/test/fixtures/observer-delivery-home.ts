@@ -314,7 +314,13 @@ export async function home(
       },
       /** One real model turn of 's': the parent model takes these steps, then answers with text. */
       async prompt(
-        steps: readonly { tool?: string; args?: Record<string, string | boolean>; text?: string }[],
+        steps: readonly {
+          tool?: string
+          args?: Record<string, string | boolean>
+          text?: string
+          /** Answered only once the test removes `hold-parent-step` (see the worker fixture). */
+          hold?: boolean
+        }[],
       ) {
         await open()
         await writeFile(join(root, 'parent-script.json'), JSON.stringify([...steps, { text: 'parent done' }]))

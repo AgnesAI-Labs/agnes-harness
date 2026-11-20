@@ -138,7 +138,8 @@ export async function readObserverRoot(
       otlpGrants = 0,
       digest: string | undefined,
       valid = false,
-      hasOrigins = false
+      hasOrigins = false,
+      unwitnessed = false
     try {
       const prefixes = [requested?.sourceProof, token.originProof, inherited]
         .filter((value) => value !== undefined)
@@ -161,7 +162,8 @@ export async function readObserverRoot(
           if (!birth.fold(event)) continue
           if (event.type === 'x/observer/child-origin') {
             hasOrigins = true
-            if (!token.originsCurrent()) throw Error('observerOriginRepairRequired')
+            unwitnessed = !token.originsCurrent()
+            if (unwitnessed) throw Error('observerOriginRepairRequired')
           }
           if (event.seq === targetQuery?.turnStartSeq) target = structuredClone(event)
           if (control !== 'otlp') continue
@@ -189,7 +191,8 @@ export async function readObserverRoot(
         throw Error('observerSourceUnsupported')
       valid = true
     } catch {
-      token.refuse()
+      // F5: waiting for the witness is not a source fault; it never aborts the session's live scopes.
+      if (!unwitnessed) token.refuse()
     } finally {
       await closeOriginal(original, token)
       sourceClosed = true
@@ -258,13 +261,13 @@ export async function readObserverRoot(
     if (
       !valid ||
       !token.current() ||
-      (hasOrigins && !token.originsCurrent()) ||
       input.kernel.get(id) !== actual ||
       (await resolve().catch(() => undefined)) !== actual
     ) {
       token.refuse()
       return { supported: false as const }
     }
+    if (hasOrigins && !token.originsCurrent()) return { supported: false as const }
     const sourceBinding = targetQuery
       ? token.publish(currentGrant, startDigest, grantActorDigest, hasOrigins)
       : currentGrant && grantActorDigest

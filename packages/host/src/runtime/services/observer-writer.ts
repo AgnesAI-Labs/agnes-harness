@@ -51,7 +51,7 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
     blocked.add(session.key)
     if (origin) {
       if (committed) committed()
-      else dirty.mark(session, seq)
+      else dirty.mark(session, seq, 'origin')
     }
   }
   const clearBlocked = (id: string) => {
@@ -62,7 +62,8 @@ export function createObserverContext(deps: ObserverAuthorityDeps) {
       await session.locked(async () => {
         if (!current() || session.closingOrClosed) return
         const expected = session.lastSeq + 1
-        const committed = dirty.capture(session)
+        // An origin mark never fails a published OTLP binding (F2); only its witness gates new scopes.
+        const committed = dirty.capture(session, 'origin')
         const result = await session.append(
           [session.ev('x/observer/child-origin', fact, { ignorable: true })],
           {

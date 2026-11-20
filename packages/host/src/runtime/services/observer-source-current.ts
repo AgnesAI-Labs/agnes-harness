@@ -61,6 +61,8 @@ type State = {
   references: number
   ready: boolean
   failed: boolean
+  /** Valid child origins appended to this live session (F6). */
+  origins: number
   abort: AbortController
   off(): void
   grantActorDigest?: string
@@ -112,13 +114,18 @@ export function createObserverSourceCurrent(
           references: 0,
           ready: false,
           failed: false,
+          origins: 0,
           abort: new AbortController(),
           off() {},
         }
         record.off = session.onAppended((events) => {
           for (const event of events) {
             const kind = observerSourceControl(event)
-            if (kind === 'otlp' || kind === 'unknown') invalidate(record)
+            // F1: a valid child origin is non-permission metadata; the witness gates new scopes instead.
+            if (kind === 'otlp' && event.type === 'x/observer/child-origin') {
+              if (Number.isSafeInteger(record.origins + 1)) record.origins++
+              else invalidate(record)
+            } else if (kind === 'otlp' || kind === 'unknown') invalidate(record)
           }
         })
         states.set(id, record)
@@ -127,7 +134,8 @@ export function createObserverSourceCurrent(
       const origin = origins?.get(session)
       const originsCurrent = () => !!origin?.proof && origins?.get(session) === origin
       const record = state,
-        epoch = state.epoch
+        epoch = state.epoch,
+        appended = state.origins
       return {
         current: () =>
           !signal.aborted && !record.failed && record.epoch === epoch && kernel.get(id) === session,
@@ -157,6 +165,8 @@ export function createObserverSourceCurrent(
             signal.aborted ||
             record.failed ||
             record.epoch !== epoch ||
+            // F6: an origin this admission's head did not cover is witnessed before any publication.
+            record.origins !== appended ||
             kernel.get(id) !== session ||
             !grant ||
             !grantActorDigest ||
@@ -180,7 +190,9 @@ export function createObserverSourceCurrent(
           record.grant = serialized
           record.grantActorDigest = grantActorDigest
           record.sourceBinding = binding
-          record.originCurrent = requiresOrigins ? originsCurrent : () => true
+          // F2: only a rebind, birth seeding or replacement fails it; origin marks and the witness never do.
+          const fence = origins?.fence(session)
+          record.originCurrent = origins ? () => origins.fence(session) === fence : () => true
           record.ready = true
           return binding
         },

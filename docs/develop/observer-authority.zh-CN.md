@@ -94,7 +94,7 @@ Observer 开启期间，普通新会话的钩子启动首轮之前，唯一 Host
 
 Core 仅从正常提交的 intent 及实际消耗的工具 permit 或 loop receipt 捕获子会话来源。默认工厂先将一次性捕获绑定，再创建或延后子会话。同一 producer 所有的逻辑会话单元把当前首次起点、停放的 continuation、receipt 和未排空原始工作合计限制为 64 个槽位。取消和有界重开立即关闭资格，原 dispatch、作者调用及已开始的创建工作仍继续占票；未知冷所有者或外来所有者不能重置配额，也不能从 JSON 重建 token。版本 1 保留真实非空 step 起点；版本 2 仅表达真实 loop 没有 step 的情况，要求 null，不伪造 step 或 span。 实际 tracked writer 还绑定精确一次性的私有 append 输入；调用者 JSON、复制字段，以及通过 session 或 log append 的并发重放都不能签发另一个 origin。已提交 origin 的真实正常行和 payload 摘要仍保留在同一 receipt 槽中，直到原见证经验证覆盖；作者工作结束本身不释放这项证明占票。
 
-同一 Host producer 通过一次普通父锁和账本 append 提交 origin，绕过 Observer 命令及 witness 尾部，在 ACK 前同步标记来源 dirty，再唤醒后台发现。前台不扫描来源、不等待投影、supervisor callback 或见证 I/O；普通账本锁和存储仍是真实依赖。dirty origin 同步使旧 current guard 失效，旧完成不能清除新代。新的正向来源证明必须等待真实修复。
+同一 Host producer 通过一次普通父锁和账本 append 提交 origin，绕过 Observer 命令及 witness 尾部，在 ACK 前同步标记来源 dirty，再唤醒后台发现。前台不扫描来源、不等待投影、supervisor callback 或见证 I/O；普通账本锁和存储仍是真实依赖。dirty origin 同步阻止新的正向证明：根准入、scope 安装、`activate` 与 Task 6 准入都等待真实修复，旧完成不能清除新代。有效 origin 不会使同一存活会话已发布的 OTLP guard 失效，当前轮次持续采集到真实结束，已排队的记录也不会被清除；origin 脏标记及其见证完成都不会使该 guard 失败。其他 Observer 控制、无效 origin 行、重绑恢复、出生种子和会话替换仍使其失效。仅因等待见证而拒绝的根准入不会使会话失效，也不会跨越读取头部之后追加的 origin 发布。改变家族隐私视图的创建（例如 worktree 隔离）仍由隐私摘要检查隔离。
 
 发现回调位于 unchanged-head 快捷跳过之前。后台先排空原父快照，再验证所选子会话自身来源和创建记录，排空原子快照，最后重验父来源。发现的 head 只能选择 cut；继承前缀或 deferred/cancelled/creating 阶段不能证明自身 birth，也不能单独证明来源不存在。仅 origin 的父见证不发布子关系、根身份或外发 grant。缺少实时父所有权或原始证明仍拒绝。OTLP 和全部外发通道关闭时也可执行本机修复。
 
