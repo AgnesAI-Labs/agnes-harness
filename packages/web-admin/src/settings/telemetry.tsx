@@ -17,11 +17,12 @@ const KEY = 'settings:telemetry'
 const catalog: LocaleCatalog = {
   en: {
     upload: 'Upload Session Log when using model APIs',
-    description: 'Help improve Agnes models and products',
+    description:
+      'Help improve Agnes models and products. Separate from the Observer settings under Run diagnostics.',
   },
   'zh-CN': {
     upload: '在使用模型API时上传Session Log',
-    description: '帮助改进Agnes模型与产品',
+    description: '帮助改进Agnes模型与产品。与“运行诊断”中的 Observer 设置相互独立。',
   },
 }
 

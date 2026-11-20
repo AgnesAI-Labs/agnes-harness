@@ -32,6 +32,21 @@ const DEFAULTS = {
   timeoutMs: 3000,
   shutdownPolicy: 'flush',
 } as const
+/**
+ * The daemon owner refuses, rather than queues, a change made while another owner change runs (such as
+ * the Observer's first pass after export is enabled). That refusal is transient: try again shortly.
+ */
+async function settled<T>(send: () => Promise<T>, request: { isCurrent(): boolean }): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await send()
+    } catch (error) {
+      const reason = (error as { reason?: unknown }).reason
+      if (reason !== 'observerMutationPending' || attempt >= 10 || !request.isCurrent()) throw error
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    }
+  }
+}
 const sameSettings = (a: ObservabilitySettings, b: ObservabilitySettings) =>
   JSON.stringify(a) === JSON.stringify(b)
 type Health = AdminObservabilityResult['health']
@@ -46,23 +61,50 @@ const healthTone = (status: Health['status'] | undefined) =>
 export function ObservabilityPanel({
   canSave = true,
   ownerReady = true,
+  ownerEnabled = true,
+  onSnapshot,
 }: {
   canSave?: boolean
   ownerReady?: boolean
+  /** Whether the owner policy has operator export on; saved settings alone export nothing. */
+  ownerEnabled?: boolean
+  /** Each settings and health read, for a summary shown outside this form. */
+  onSnapshot?: ((value: AdminObservabilityResult) => void) | undefined
 }) {
   // Permission changes start a new autosave owner as well as a new read lifetime.
   return (
-    <ObservabilitySettingsPanel key={`${canSave}:${ownerReady}`} canSave={canSave} canEnable={ownerReady} />
+    <ObservabilitySettingsPanel
+      key={`${canSave}:${ownerReady}`}
+      canSave={canSave}
+      canEnable={ownerReady}
+      ownerEnabled={ownerEnabled}
+      onSnapshot={onSnapshot}
+    />
   )
 }
 
-function ObservabilitySettingsPanel({ canSave, canEnable }: { canSave: boolean; canEnable: boolean }) {
+function ObservabilitySettingsPanel({
+  canSave,
+  canEnable,
+  ownerEnabled,
+  onSnapshot,
+}: {
+  canSave: boolean
+  canEnable: boolean
+  ownerEnabled: boolean
+  onSnapshot?: ((value: AdminObservabilityResult) => void) | undefined
+}) {
   const { t } = useUiText('@agnes/web/observability', observabilityCatalog)
   const lifetime = useRef<AbortController | undefined>(undefined)
   const [snapshot, setSnapshot] = useState<AdminObservabilityResult>()
+  const report = useRef(onSnapshot)
+  report.current = onSnapshot
+  useEffect(() => {
+    if (snapshot) report.current?.(snapshot)
+  }, [snapshot])
   const [busy, setBusy] = useState(true)
   const [readFailed, setReadFailed] = useState(false)
-  const [notice, setNotice] = useState<'' | 'ok' | 'failed'>('')
+  const [notice, setNotice] = useState<'' | 'ok' | 'failed' | 'testUnavailable'>('')
   const [header, setHeader] = useState({ name: '', env: '' })
   const [headerErrors, setHeaderErrors] = useState(false)
   // biome-ignore lint/correctness/useExhaustiveDependencies: scope changes retire pending callbacks and reset their UI state.
@@ -91,7 +133,7 @@ function ObservabilitySettingsPanel({ canSave, canEnable }: { canSave: boolean; 
       if (!canSave || (next.enabled && !canEnable)) throw new Error('Exporter settings unavailable')
       const request = captureRequest(lifetime)
       if (!request.isCurrent()) return
-      const value = await observabilityRequest({ settings: next }, request.signal)
+      const value = await settled(() => observabilityRequest({ settings: next }, request.signal), request)
       if (request.isCurrent()) setSnapshot(value)
     },
   })
@@ -101,16 +143,17 @@ function ObservabilitySettingsPanel({ canSave, canEnable }: { canSave: boolean; 
     setBusy(true)
     setNotice('')
     try {
-      const value = await observabilityRequest(
-        action === 'refresh' || !settings.value ? {} : { settings: settings.value, test: true },
-        request.signal,
-      )
+      const input = action === 'refresh' || !settings.value ? {} : { settings: settings.value, test: true }
+      const value = await settled(() => observabilityRequest(input, request.signal), request)
       if (!request.isCurrent()) return
       setSnapshot(value)
       if (action === 'test')
         setNotice(value.connection === 'ok' ? 'ok' : value.connection === 'failed' ? 'failed' : '')
-    } catch {
-      if (request.isCurrent()) setNotice('failed')
+    } catch (error) {
+      // A daemon owner without a synthetic probe refuses the test: say so instead of blaming the collector.
+      const reason = (error as { reason?: unknown }).reason
+      if (request.isCurrent())
+        setNotice(action === 'test' && reason === 'observerPolicyUnavailable' ? 'testUnavailable' : 'failed')
     } finally {
       if (request.isCurrent()) setBusy(false)
     }
@@ -125,6 +168,8 @@ function ObservabilitySettingsPanel({ canSave, canEnable }: { canSave: boolean; 
     settings.set(next, when)
   }
   type Headers = Record<string, { secretRef: string }>
+  // Saved settings that the owner policy has not turned on export nothing; never show them as healthy.
+  const active = value.enabled && ownerEnabled
   const headers = Object.entries((value.headers ?? {}) as Headers)
   const health = snapshot?.health
   const statusText = (status: Health['status'] | undefined) =>
@@ -157,8 +202,8 @@ function ObservabilitySettingsPanel({ canSave, canEnable }: { canSave: boolean; 
       description={t('help')}
       value={
         snapshot ? (
-          <SettingsTag tone={value.enabled ? healthTone(health?.status) : 'muted'} data-testid="otlp-state">
-            {value.enabled ? statusText(health?.status) : t('disabled')}
+          <SettingsTag tone={active ? healthTone(health?.status) : 'muted'} data-testid="otlp-state">
+            {active ? statusText(health?.status) : value.enabled ? t('inactive') : t('disabled')}
           </SettingsTag>
         ) : undefined
       }
@@ -365,13 +410,22 @@ function ObservabilitySettingsPanel({ canSave, canEnable }: { canSave: boolean; 
           </SettingsBlock>
         </SettingsDrill>
       </SettingsBlock>
+      {snapshot && value.enabled && !ownerEnabled && (
+        <Banner tone="warning" data-testid="otlp-inactive">
+          {t('inactiveHelp')}
+        </Banner>
+      )}
       {value.redaction === 'content' && (
         <Banner tone="warning" data-testid="otlp-privacy">
           {t('privacy')}
         </Banner>
       )}
       {notice && (
-        <Banner tone={notice === 'ok' ? 'info' : 'error'} role="status" data-testid="otlp-notice">
+        <Banner
+          tone={notice === 'ok' ? 'info' : notice === 'testUnavailable' ? 'warning' : 'error'}
+          role="status"
+          data-testid="otlp-notice"
+        >
           {t(notice)}
         </Banner>
       )}

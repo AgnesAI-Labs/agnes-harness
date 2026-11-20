@@ -16,10 +16,34 @@ afterEach(async () => {
 })
 
 it.each([
-  ['en', 'Upload Session Log when using model APIs', 'Help improve Agnes models and products', true, false],
-  ['zh-CN', '在使用模型API时上传Session Log', '帮助改进Agnes模型与产品', true, false],
-  ['en', 'Upload Session Log when using model APIs', 'Help improve Agnes models and products', false, false],
-  ['zh-CN', '在使用模型API时上传Session Log', '帮助改进Agnes模型与产品', true, true],
+  [
+    'en',
+    'Upload Session Log when using model APIs',
+    'Help improve Agnes models and products. Separate from the Observer settings under Run diagnostics.',
+    true,
+    false,
+  ],
+  [
+    'zh-CN',
+    '在使用模型API时上传Session Log',
+    '帮助改进Agnes模型与产品。与“运行诊断”中的 Observer 设置相互独立。',
+    true,
+    false,
+  ],
+  [
+    'en',
+    'Upload Session Log when using model APIs',
+    'Help improve Agnes models and products. Separate from the Observer settings under Run diagnostics.',
+    false,
+    false,
+  ],
+  [
+    'zh-CN',
+    '在使用模型API时上传Session Log',
+    '帮助改进Agnes模型与产品。与“运行诊断”中的 Observer 设置相互独立。',
+    true,
+    true,
+  ],
 ] as const)('shows the General switch in %s', async (lang, title, description, canSave, disabledByEnv) => {
   document.documentElement.lang = lang
   const saves: unknown[] = []

@@ -144,3 +144,47 @@ it.each(['saved', 'failed'] as const)(
     expect(host.querySelector('[data-testid="otlp-notice"]')).toBeNull()
   },
 )
+
+it('says a connection test is unavailable when the daemon owner has no synthetic probe, without blaming the collector', async () => {
+  const value = {
+    settings: { enabled: true, endpoint: 'https://collector.example' },
+    health: { status: 'idle', queued: 0, dropped: 0, failures: 0 },
+  }
+  const bodies: unknown[] = []
+  // The first attempt meets another owner change still running and is retried; the second is the answer.
+  const reasons = ['observerMutationPending', 'observerPolicyUnavailable']
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { test?: boolean }
+      bodies.push(body)
+      return body.test
+        ? Response.json(
+            {
+              error: {
+                code: -32011,
+                data: { code: 'SEMANTIC_REJECTED', reason: reasons.shift() },
+              },
+            },
+            { status: 400 },
+          )
+        : Response.json(value)
+    }),
+  )
+  const host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+  await act(async () =>
+    root?.render(
+      createElement(SettingsSubpageFrame, { header: null }, createElement(ObservabilityPanel, {})),
+    ),
+  )
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="otlp-settings"]')?.click())
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="otlp-test"]')?.click())
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 400)))
+  expect(bodies.filter((body) => (body as { test?: boolean }).test)).toHaveLength(2)
+  expect(host.querySelector('[data-testid="otlp-notice"]')?.textContent).toBe(
+    'Connection testing is not available on this AGH. Nothing was sent and no settings were saved.',
+  )
+  // The test sends the form's current values with `test`, and the backend probe saves nothing.
+  expect(bodies.at(-1)).toMatchObject({ test: true })
+})
