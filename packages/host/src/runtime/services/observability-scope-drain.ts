@@ -16,6 +16,7 @@ export function createObservabilityScopeDrain(
       capture: (scope: ObservabilityExportScope, _provider: ObservabilityProvider) => !scope.signal.aborted,
       track: (_scope: ObservabilityExportScope, _pending: Promise<unknown>) => {},
       seal: (_scope: ObservabilityExportScope) => {},
+      ended: (_scope: ObservabilityExportScope) => {},
       close() {},
     }
   const scopes = new Map<ObservabilityExportScope, Scope>(),
@@ -80,6 +81,16 @@ export function createObservabilityScopeDrain(
       void pending.then(settled, settled).catch(() => undefined)
     },
     seal,
+    /**
+     * N-2: the scope ended (invalidated, or its final page arrived) and serves nothing more. One this
+     * feed captured seals as usual; one no provider ever received had no original work to drain.
+     */
+    ended(scope: ObservabilityExportScope) {
+      if (scopes.has(scope)) return seal(scope)
+      if (sealed.has(scope)) return
+      sealed.add(scope)
+      finish?.(scope, Promise.resolve())
+    },
     close() {
       for (const scope of scopes.keys()) seal(scope)
     },

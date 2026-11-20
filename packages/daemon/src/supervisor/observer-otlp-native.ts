@@ -1,3 +1,4 @@
+import { OTLP_SCOPE_DEAD } from '@agnes/worker-runtime'
 import type { OtlpSession } from './observer-otlp-state.js'
 
 /** Exactly `{supported: false}`: the Host's only refusal shape, always returned before publication. */
@@ -7,6 +8,16 @@ export const unpublishedOtlpRoot = (reply: unknown) =>
   !Array.isArray(reply) &&
   Object.keys(reply).join() === 'supported' &&
   (reply as { supported?: unknown }).supported === false
+
+/**
+ * N-2: the captured Worker's authenticated reply that it fenced a page's or an install's scope for good:
+ * nothing more runs under it, and an install under it bound nothing. A local error is never this reply.
+ */
+export const deadOtlpScope = (reply: unknown) =>
+  !!reply &&
+  typeof reply === 'object' &&
+  !(reply instanceof Error) &&
+  (reply as { code?: unknown }).code === OTLP_SCOPE_DEAD
 
 /** ONE unused native target claim remains charged by its original Session/frontier. */
 export function retainOtlpNative(session: OtlpSession) {

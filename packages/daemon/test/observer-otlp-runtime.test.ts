@@ -754,3 +754,154 @@ it.each([
     await f.close()
   }
 })
+
+/** The Worker's one closed refusal naming a scope it fenced for good; any other reply is not definitive. */
+const scopeDead = () => Promise.reject({ code: 'E_OBSERVER_SCOPE_DEAD', message: 'Worker operation failed.' })
+const n2Event = (seq: number, type: string, data: unknown) => ({
+  seq,
+  type,
+  data,
+  lane: 'main',
+  origin: 'system',
+  trust: 'trusted',
+})
+const n2Privacy = { privateRoots: ['/synthetic-private'], memory: false, tainted: false }
+
+it.each([
+  ['scope dead', scopeDead, 'settled'],
+  ['transport error', () => Promise.reject(Error('synthetic link loss')), 'held'],
+  ['other refusal', () => Promise.reject({ code: 'E_WORKER', message: 'Worker operation failed.' }), 'held'],
+  ['missing reply', () => new Promise<never>(() => {}), 'held'],
+] as const)(
+  'N-2 settles a scope whose Host guard died without a Daemon fence, only on the definitive refusal (%s)',
+  async (_case, refusal, outcome) => {
+    const { setTimeout: pause } = await import('node:timers/promises')
+    const { otlpOwnerFixture } = await import('./fixtures/observer-otlp-owner.js')
+    const f = await otlpOwnerFixture(),
+      signal = new AbortController().signal
+    f.noRevisionWait()
+    const ledger = [
+      n2Event(7, 'turn/start', { turn: 1, trigger: 'prompt' }),
+      n2Event(8, 'cost/ledger', {}),
+      n2Event(9, 'cost/ledger', {}),
+      n2Event(10, 'cost/ledger', {}),
+      n2Event(11, 'turn/end', { reason: 'completed', lastAssistantSeq: null }),
+    ]
+    let delivered = 6
+    // One coordinator tick: the page from the first undelivered row through the head.
+    const tick = async (through: number) => {
+      f.setHead(through)
+      const events = ledger.filter((row) => row.seq > delivered && row.seq <= through)
+      const batch = {
+        sessionId: 's',
+        fromSeq: events[0]!.seq,
+        toSeq: events.at(-1)!.seq,
+        privacy: n2Privacy,
+        events,
+      } as never
+      f.runtime.stage(batch)
+      const result = await Promise.race([
+        f.runtime.detached(batch, signal, f.proof()).catch(() => 'refused' as const),
+        pause(300, 'pending' as const),
+      ])
+      if (typeof result === 'object') delivered = result.acceptedThrough
+      return result
+    }
+    try {
+      expect(await tick(8)).toEqual({ acceptedThrough: 8 })
+      const baseline = f.runtime.health()
+      expect(baseline).toMatchObject({ scopes: 1, jobs: 0 })
+      // The Host guard of that live scope dies; the Daemon gets no fence.
+      f.setDelivery(refusal)
+      if (outcome === 'held') {
+        expect(await tick(9)).toBe(_case === 'missing reply' ? 'pending' : 'refused')
+        // An uncertain outcome keeps today's holds: the job, its scope and their reservations (and the
+        // staged page while its delivery is still pending).
+        const stages = _case === 'missing reply' ? 1 : 0
+        expect(f.runtime.health()).toMatchObject({
+          scopes: 1,
+          jobs: 1,
+          stages,
+          records: baseline.records + stages,
+        })
+        expect(f.runtime.health().dropped).toBe(0)
+        return
+      }
+      for (const through of [9, 10, 11]) await tick(through)
+      // No job leaks per tick: the refused job settles through retirement, its scope and every
+      // reservation return to the session frontier, and each undelivered row is counted as dropped.
+      await expect
+        .poll(() => f.runtime.health().scopes, { timeout: 1000 })
+        .toBe(0)
+        .catch(() => undefined)
+      expect(f.runtime.health()).toMatchObject({ scopes: 0, jobs: 0, stages: 0, records: 1 })
+      expect(f.runtime.health().dropped).toBe(3)
+      expect(delivered).toBe(11)
+      expect(f.delivered.map((value) => value.seq)).toEqual([7, 8])
+      // A later turn installs a new scope and exports.
+      f.setDelivery(undefined)
+      f.setTurnStart(12)
+      ledger.push(
+        n2Event(12, 'turn/start', { turn: 2, trigger: 'prompt' }),
+        n2Event(13, 'cost/ledger', {}),
+        n2Event(14, 'turn/end', { reason: 'completed', lastAssistantSeq: null }),
+      )
+      expect(await tick(14)).toEqual({ acceptedThrough: 14 })
+      expect(f.delivered.map((value) => value.seq)).toEqual([7, 8, 12, 13, 14])
+      await expect.poll(() => f.runtime.health().scopes).toBe(0)
+      expect(f.runtime.health()).toMatchObject({ jobs: 0, records: 1, dropped: 3 })
+    } finally {
+      f.originalExited(true)
+      await f.close()
+    }
+  },
+)
+
+it.each([
+  ['scope dead', scopeDead, 'released'],
+  ['transport error', () => Promise.reject(Error('synthetic link loss')), 'held'],
+  ['other refusal', () => Promise.reject({ code: 'E_WORKER', message: 'Worker operation failed.' }), 'held'],
+] as const)(
+  'N-2 releases a refused install, its scope and its native claim only on the definitive refusal (%s)',
+  async (_case, refusal, claim) => {
+    const { setTimeout: pause } = await import('node:timers/promises')
+    const { otlpOwnerFixture } = await import('./fixtures/observer-otlp-owner.js')
+    const f = await otlpOwnerFixture(),
+      signal = new AbortController().signal
+    const batch = {
+      sessionId: 's',
+      fromSeq: 7,
+      toSeq: 8,
+      privacy: n2Privacy,
+      events: [n2Event(7, 'turn/start', { turn: 1, trigger: 'prompt' }), n2Event(8, 'cost/ledger', {})],
+    } as never
+    try {
+      f.setHead(8)
+      // Root admission published; the Host binding then died before the scope's install.
+      f.setControl((value) => (value.operation === 'install' ? refusal() : undefined))
+      f.runtime.stage(batch)
+      const first = await Promise.race([
+        f.runtime.detached(batch, signal, f.proof()),
+        pause(300, 'pending' as const),
+      ])
+      if (claim === 'held') {
+        // An uncertain install outcome keeps the scope and the claim until the captured Worker exits.
+        expect(first).toBe('pending')
+        expect(f.runtime.health()).toMatchObject({ scopes: 1, retainedNative: 1 })
+        return
+      }
+      // Nothing was installed or scanned: the row waits for a later tick, with no scope or claim left.
+      expect(first).toEqual({ acceptedThrough: 6 })
+      await expect.poll(() => f.runtime.health().scopes).toBe(0)
+      expect(f.runtime.health()).toMatchObject({ jobs: 0, retainedNative: 0, records: 1, dropped: 0 })
+      f.setControl(undefined)
+      f.runtime.stage(batch)
+      expect(await f.runtime.detached(batch, signal, f.proof())).toEqual({ acceptedThrough: 8 })
+      expect(f.delivered.map((value) => value.seq)).toEqual([7, 8])
+      expect(f.runtime.health()).toMatchObject({ scopes: 1, retainedNative: 0 })
+    } finally {
+      f.originalExited(true)
+      await f.close()
+    }
+  },
+)

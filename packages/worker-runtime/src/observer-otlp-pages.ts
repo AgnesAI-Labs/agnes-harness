@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { ObserverAssemblyOptions, ObserverCanonicalExportPage } from '@agnes/host'
 import { type EventEnvelope, inspectJsonData, jcs, sha256Hex, validateAgainst } from '@agnes/protocol'
 import { TurnEnd } from '@agnes/protocol/gen/session-v1'
-import type { createWorkerOtlpContexts } from './observer-otlp-context.js'
+import { type createWorkerOtlpContexts, otlpScopeDead } from './observer-otlp-context.js'
 
 export type OtlpPageJob = {
   jobId: string
@@ -196,8 +196,25 @@ export function createWorkerOtlpPages(
             const event = events?.find((event) => event.seq === job.sourceSeq)
             if (!terminalPreview(event)) denied()
           }
+        // N-2: every job's scope is fenced and the closed verdict returned (`failed`), or none is.
+        const dead = (failed: boolean) =>
+          jobs.length > 0 && jobs.map((job) => contexts.refuse(job.scopeId, id, failed)).every(Boolean)
+        // A scope that serves no further page (its Host guard died, for example) is refused before the Host runs.
+        if (jobs.some((job) => contexts.refuse(job.scopeId, id))) {
+          if (dead(true)) throw otlpScopeDead()
+          denied()
+        }
         const executionToken = {}
-        for (const job of jobs) contexts.retainJob(job.scopeId, id, job.jobId, job, executionToken)
+        let settle!: () => void
+        const settled = new Promise<void>((resolve) => {
+          settle = resolve
+        })
+        try {
+          for (const job of jobs) contexts.retainJob(job.scopeId, id, job.jobId, job, executionToken, settled)
+        } catch (error) {
+          settle()
+          throw error
+        }
         const active: Active = {
           id,
           live: true,
@@ -205,13 +222,23 @@ export function createWorkerOtlpPages(
         }
         return execution.run(active, async () => {
           try {
-            const result = await work()
-            if ([...active.jobs.values()].some((state) => !state.done || state.busy)) denied()
+            const outcome = await work().then(
+              (value) => ({ value }),
+              () => undefined,
+            )
+            const states = [...active.jobs.values()]
             active.live = false
+            // An execution that ended without every page leaves its scopes unable to serve another:
+            // they are fenced, and the Host's own failure text never crosses the link.
+            if (!outcome || states.some((state) => !state.done || state.busy)) {
+              if (!states.some((state) => state.busy) && dead(true)) throw otlpScopeDead()
+              denied()
+            }
             for (const job of jobs) contexts.completeJob(job.scopeId, id, job.jobId, executionToken)
-            return result
+            return outcome.value
           } finally {
             active.live = false
+            settle()
           }
         })
       } catch (error) {

@@ -33,7 +33,25 @@ type RecordScope = {
   authorizations: Set<Promise<void>>
   completedThrough: number
   execution?: object
+  /** Original page executions holding jobs of this scope; retirement joins them. */
+  executions: Set<Promise<void>>
+  /** The context reached the Host feed; only then can original provider work exist for it. */
+  exposed: boolean
 }
+/**
+ * N-2: the one closed refusal for a job or install whose scope the Worker fenced for good. Only this
+ * fixed code crosses the link; Host text never does.
+ */
+export const OTLP_SCOPE_DEAD = 'E_OBSERVER_SCOPE_DEAD'
+const scopeDeadErrors = new WeakSet<object>()
+export function otlpScopeDead() {
+  const error = Object.assign(Error('observerOtlpScopeDead'), { code: OTLP_SCOPE_DEAD })
+  scopeDeadErrors.add(error)
+  return error
+}
+/** Whether this Worker raised `error` itself with the closed scope-dead verdict. */
+export const isOtlpScopeDead = (error: unknown) =>
+  !!error && typeof error === 'object' && scopeDeadErrors.has(error)
 const hash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const bounded = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= max
@@ -140,6 +158,8 @@ export function createWorkerOtlpContexts(options: {
       jobs: new Map(),
       completedThrough: 0,
       authorizations: new Set(),
+      executions: new Set(),
+      exposed: false,
     } as RecordScope
     const scope: ObservabilityExportScope = Object.freeze({
       signal: abort.signal,
@@ -233,19 +253,25 @@ export function createWorkerOtlpContexts(options: {
               if (proof.signal.aborted) invalidate()
               if (record.state !== 'installing' || !current(record)) throw Error('observerOtlpControlRefused')
               record.state = 'active'
-            } catch (error) {
+            } catch {
               record.state = 'fenced'
               record.abort.abort()
-              throw error
+              // The fenced record never became active, so nothing was installed under it.
+              throw otlpScopeDead()
             }
           }
           if (input.operation === 'retire') {
             // Arrival only wakes this counted retirement; the exact original promise is
-            // still required and awaited separately before any cleanup credit.
-            await record.drainReady
-            const original = record.originalDrain
-            if (!original) throw Error('observerOtlpControlRefused')
-            await original
+            // still required and awaited separately before any cleanup credit. A context the
+            // Host feed never received has no original provider work (N-2); its page
+            // executions are still joined.
+            if (record.exposed) {
+              await record.drainReady
+              const original = record.originalDrain
+              if (!original) throw Error('observerOtlpControlRefused')
+              await original
+            }
+            if (record.executions.size) await Promise.allSettled([...record.executions])
             record.state = 'retired'
             record.abort.abort()
             await Promise.allSettled(record.authorizations)
@@ -276,9 +302,26 @@ export function createWorkerOtlpContexts(options: {
     },
     context(scopeId: string, id: string): ObservabilityObservationContext | undefined {
       const record = records.get(scopeId)
-      return record?.state === 'active' && record.descriptor.sessionId === id && current(record)
-        ? record.context
-        : undefined
+      if (record?.state !== 'active' || record.descriptor.sessionId !== id || !current(record)) return
+      record.exposed = true
+      return record.context
+    },
+    /**
+     * N-2: whether this session's scope serves no further page; such a scope is fenced, so the verdict
+     * is final. `failed` fences one whose original execution ended without every page. A missing or
+     * foreign record is not this verdict.
+     */
+    refuse(scopeId: string, id: string, failed = false) {
+      const record = records.get(scopeId)
+      if (!record || record.descriptor.sessionId !== id) return false
+      // An execution that settled without completing its jobs leaves its token: no later job is admitted.
+      const stale = record.execution !== undefined && !record.executions.size
+      if (!failed && record.state === 'active' && current(record) && !stale) return false
+      if (record.state === 'active' || record.state === 'installing') {
+        record.state = 'fenced'
+        record.abort.abort()
+      }
+      return true
     },
     descriptor(scopeId: string, id: string) {
       const record = records.get(scopeId)
@@ -286,7 +329,14 @@ export function createWorkerOtlpContexts(options: {
         ? structuredClone(record.descriptor)
         : undefined
     },
-    retainJob(scopeId: string, id: string, jobId: string, value: unknown, execution: object) {
+    retainJob(
+      scopeId: string,
+      id: string,
+      jobId: string,
+      value: unknown,
+      execution: object,
+      settled: Promise<void>,
+    ) {
       const record = records.get(scopeId),
         checked = inspectJsonData(value, 16 * 1024)
       const sourceSeq =
@@ -309,6 +359,10 @@ export function createWorkerOtlpContexts(options: {
       const size = Buffer.byteLength(jcs(checked.value))
       if (bytes + size > 1024 * 1024) throw Error('observerOtlpPageRefused')
       record.execution ??= execution
+      if (!record.executions.has(settled)) {
+        record.executions.add(settled)
+        void settled.then(() => record.executions.delete(settled))
+      }
       record.jobs.set(jobId, { bytes: size, sourceSeq: sourceSeq as number })
       record.bytes += size
       bytes += size

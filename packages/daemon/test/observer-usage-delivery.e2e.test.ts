@@ -1142,7 +1142,7 @@ it.each(['readOnly', 'unknown', 'quota'] as const)(
   30_000,
 )
 
-it.each(['normal', 'managed reset', 'revoke reactivation'])(
+it.each(['normal', 'managed reset', 'revoke reactivation', 'host-only failure'])(
   'exports normal default-owner OTLP through authenticated original scopes and indexed pages to the owned collector (%s)',
   async (mode) => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-default-otlp-')))
@@ -1295,6 +1295,74 @@ it.each(['normal', 'managed reset', 'revoke reactivation'])(
         await phase('fresh-reconcile', app.runtime.reconcile())
         await phase('fresh-collector', arrived)
         expect(app.runtime.policy.authority.current('s', 'otlp')).toEqual(fresh)
+      }
+      if (mode === 'host-only failure') {
+        // N-2: a scope whose Host guard dies while the Daemon gets no fence must neither leak nor wedge.
+        const runtime = app.runtime
+        const settle = () =>
+          expect
+            .poll(() => runtime.otlpHealth().scopes, { timeout: 5000, interval: 5 })
+            .toBe(0)
+            .catch(() => undefined)
+        await settle()
+        const baseline = runtime.otlpHealth()
+        expect(baseline).toMatchObject({ scopes: 0, jobs: 0 })
+        const calls = () => (JSON.stringify(received).match(/agh\.accounting\.call/g) ?? []).length
+        const before = calls()
+        // The session closes and reopens on its Worker after its turn's scope installed and its first
+        // page exported, as idle hibernation or a client reopen does mid-delivery: that scope's Host
+        // guard dies with the old session object, and the Daemon gets no fence.
+        const worker = app.pool.businessWorker()
+        if (!worker) throw Error('missing captured Worker')
+        const link = worker.link as {
+          command(method: string, params: unknown, options?: unknown): Promise<unknown>
+        }
+        const command = link.command
+        let delivers = 0,
+          delivered = 0
+        link.command = async (method, params, options) => {
+          const value = params as { id?: unknown; operation?: unknown }
+          if (method !== 'observer.backend' || value?.id !== 's' || value.operation !== 'deliver')
+            return command.call(link, method, params, options)
+          if (++delivers === 2) await app!.reopen()
+          const result = await command.call(link, method, params, options)
+          delivered++
+          return result
+        }
+        try {
+          await phase('turn', app.turns(1, 2))
+          for (let tick = 0; tick < 3; tick++) await phase('dead-reconcile', runtime.reconcile())
+        } finally {
+          link.command = command
+        }
+        // Only the turn start was delivered; the dead scope's inference job was refused.
+        expect({ delivers, delivered }).toEqual({ delivers: 2, delivered: 1 })
+        await settle()
+        // No job leaks per tick; the scope and every reservation return to the baseline, and the two
+        // rows the dead scope never delivered (the inference and the turn end) are counted as dropped.
+        expect(runtime.otlpHealth()).toMatchObject({
+          scopes: 0,
+          jobs: 0,
+          stages: 0,
+          retainedNative: 0,
+          records: baseline.records,
+          bytes: baseline.bytes,
+        })
+        // Each of the turn's three rows is either delivered or counted as dropped.
+        expect(delivered + runtime.otlpHealth().dropped).toBe(3)
+        expect(runtime.otlpHealth().dropped).toBe(2)
+        expect(calls()).toBe(before)
+        // A later turn installs a new scope on the reopened session and exports.
+        await phase('later-turn', app.turns(1, 3))
+        await phase('later-reconcile', runtime.reconcile())
+        await expect.poll(calls, { timeout: 5000, interval: 5 }).toBeGreaterThan(before)
+        await settle()
+        expect(runtime.otlpHealth()).toMatchObject({
+          scopes: 0,
+          jobs: 0,
+          records: baseline.records,
+          dropped: 2,
+        })
       }
       if (mode === 'managed reset') {
         await phase('restart', app.restartWorker())
