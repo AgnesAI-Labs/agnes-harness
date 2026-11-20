@@ -526,7 +526,7 @@ it('A2-A7/C4/C7/E1 grants live resident children their own OTLP export, labelled
   let scenario: Awaited<ReturnType<typeof childHome>> | undefined
   try {
     // 1. Three live resident children A, B, C from one parent turn, before the parent has any grant (M9).
-    scenario = await childHome(root, collector.port, 3)
+    scenario = await childHome(root, collector.port, 3, { parentTurnFirst: true })
     const { app, ownership, keys } = scenario
     const [a, b, c] = keys as [string, string, string]
     const destinationKey = (await scenario.ready()).channels.otlp.destinationId!
@@ -618,6 +618,20 @@ it('A2-A7/C4/C7/E1 grants live resident children their own OTLP export, labelled
       await pause(50)
     }
     expect(exported(b).filter((span) => span.name === 'turn')).toHaveLength(3)
+    // P-1: an enrolled child's local usage view holds only its own admitted turns, never the parent's.
+    const streams = async (id: string) =>
+      new Set(
+        (await app.runtime.usage.page({ sessionId: id, limit: 100 })).records.map(
+          (record) => (JSON.parse(record) as { streamId: string }).streamId,
+        ),
+      )
+    const parentStreams = await streams('s')
+    expect(parentStreams.size).toBe(1)
+    for (const id of [a, b]) {
+      const own = await streams(id)
+      expect(own.size).toBe(1)
+      for (const stream of own) expect(parentStreams.has(stream)).toBe(false)
+    }
     // C is usable throughout: the refused activation changed nothing in its conversation.
     expect(
       (await step('rows', scenario.rows(c))).filter((row) => row.type.startsWith('x/observer/grant')),

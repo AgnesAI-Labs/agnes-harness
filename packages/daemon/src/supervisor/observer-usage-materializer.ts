@@ -164,6 +164,15 @@ export function createUsageMaterializer(context: UsageContext) {
         caller.throwIfAborted()
         const entry = await projection.nextRecord(after)
         if (!entry) break
+        const claimed = await index.get<{ sessionId: string }>(`origin/${entry.record.recordId}`)
+        // P-1: a record another session already owns is never re-attributed, stored or listed here.
+        if (claimed && claimed.sessionId !== entry.origin.sessionId) {
+          await index.transaction(() =>
+            index.set(progressKey, { namespace: projection.namespace, after: entry.key, retained: null }),
+          )
+          after = entry.key
+          continue
+        }
         await index.transaction(async () => {
           await index.set(`origin/${entry.record.recordId}`, entry.origin)
           await index.set(`turn-origin/${entry.origin.streamId}/${entry.origin.turnStartSeq}`, entry.origin)

@@ -111,7 +111,11 @@ export async function childHome(
   root: string,
   collectorPort: number,
   spawns: number,
-  options: { grantParent?: 'scope-first' | 'origin-first' } = {},
+  options: {
+    grantParent?: 'scope-first' | 'origin-first'
+    /** One ordinary parent turn before the spawning turn: the children then inherit a completed turn. */
+    parentTurnFirst?: boolean
+  } = {},
 ) {
   const ownership = new MemorySessionPrincipalOwnership()
   if (!ownership.bindNew('s', 'local-owner') || !ownership.activateNew('s', 'local-owner'))
@@ -150,6 +154,7 @@ export async function childHome(
   )
   // Channel 1 is on before the parent exists, so the parent is admitted.
   await step('open', app.open())
+  if (options.parentTurnFirst) await step('parent turn', app.prompt([]))
   const ready = async (id?: string): Promise<Extract<ObserverAdminSnapshot, { state: 'ready' }>> => {
     const value = await step(
       `get ${id ?? ''}`,

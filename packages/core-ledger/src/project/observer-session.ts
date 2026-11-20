@@ -32,6 +32,11 @@ type SessionHeader = {
   identity?: { seq: number; data: ObserverIdentity }
   boundary?: { seq: number; rulesDigest: string; effectiveAfterSeq: number }
   admission?: number
+  /**
+   * False from an inherited ancestor's `session/start` until this session's own start (its key is this
+   * session's id): inherited rows are never this session's turns. Absent in older headers: eligible.
+   */
+  own?: boolean
 }
 export type ObserverRecordOrigin = Readonly<{
   sessionId: string
@@ -129,6 +134,10 @@ export function openObserverSessionProjection(
         delete header.identity
         delete header.boundary
         delete header.admission
+        header.own = data.key === sessionId
+        // No turn or step of an ancestor ever continues into this session's own rows.
+        await set(`active/${lane}`, null)
+        await set(`step/${lane}`, null)
       }
       if (event.type === 'x/observer/rules' && trusted) {
         const row = event.data as ObserverRulesEvent
@@ -167,8 +176,10 @@ export function openObserverSessionProjection(
           throw Error('projectionRulesUnavailable')
         header.admission = event.seq
       }
-      const eligibleLocal = header.admission !== undefined && event.seq > header.admission
+      const own = header.own !== false
+      const eligibleLocal = own && header.admission !== undefined && event.seq > header.admission
       const rebuilt =
+        own &&
         !eligibleLocal &&
         options.rebuild &&
         event.seq >= options.rebuild.binding.data.fromSeq &&

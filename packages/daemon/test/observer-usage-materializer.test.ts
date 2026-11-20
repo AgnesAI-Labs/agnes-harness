@@ -1,7 +1,11 @@
 import type { ObserverReadPort } from '@agnes/observability/contract'
 import type { EventEnvelope } from '@agnes/protocol'
 import { expect, it } from 'vitest'
-import { foldsUsagePrefix, foldUsagePrefix } from '../src/supervisor/observer-usage-materializer.js'
+import {
+  createUsageMaterializer,
+  foldsUsagePrefix,
+  foldUsagePrefix,
+} from '../src/supervisor/observer-usage-materializer.js'
 import { inspectUsageScope } from '../src/supervisor/observer-usage-scope.js'
 
 const event = (seq: number, type: string, data: unknown = {}): EventEnvelope =>
@@ -126,4 +130,77 @@ it('M-1 refuses the prefix fold when the source no longer verifies to the inspec
     'observerSourceChanged',
   )
   expect(target.folded).toEqual([])
+})
+
+it('P-1 never re-attributes, stores or lists under a child a record whose origin another session wrote', async () => {
+  const index = new Map<string, unknown>(),
+    control = new Map<string, unknown>(),
+    stored: string[] = []
+  const map = (rows: Map<string, unknown>) => ({
+    get: async <T>(key: string) => rows.get(key) as T | undefined,
+    set: async (key: string, value: unknown) => {
+      if (value === null) rows.delete(key)
+      else rows.set(key, structuredClone(value))
+    },
+    next: async <T>(prefix: string, after?: string) =>
+      [...rows.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .find(([key]) => key.startsWith(prefix) && (!after || key > after)) as [string, T] | undefined,
+    transaction: async <T>(work: () => Promise<T>) => work(),
+  })
+  const origin = (sessionId: string, streamId: string, turnStartSeq: number) => ({
+    sessionId,
+    streamId,
+    turnStartSeq,
+    sourceCut: turnStartSeq + 2,
+    rulesDigest: 'r'.repeat(64),
+    rulesEventSeq: 2,
+    createdAt: '2026-11-01T00:00:00.000Z',
+    historical: false,
+  })
+  const parentOrigin = origin('parent', 'parent-stream', 5),
+    childOrigin = origin('parent/c', 'child-stream', 16)
+  index.set('origin/' + 'a'.repeat(64), parentOrigin)
+  control.set('session/parent/c', { revision: 0, state: 'active', scope: true, head: 18 })
+  const entries = [
+    {
+      key: 'record/1',
+      record: { recordId: 'a'.repeat(64), sourceCut: 7 },
+      origin: { ...parentOrigin, sessionId: 'parent/c' },
+    },
+    { key: 'record/2', record: { recordId: 'b'.repeat(64), sourceCut: 18 }, origin: childOrigin },
+  ]
+  const materializer = createUsageMaterializer({
+    signal: new AbortController().signal,
+    options: {},
+    key: (id: string) => id,
+    generation: 'g',
+    ready: async () => ({
+      index: map(index),
+      control: map(control),
+      store: {
+        put: async (record: { recordId: string }) => {
+          stored.push(record.recordId)
+        },
+        maintain: async () => false,
+        read: async () => ({}),
+      },
+    }),
+    retain: async () => {},
+    release: async () => {},
+    projector: async () => ({
+      namespace: 'live',
+      nextRecord: async (after?: string) => entries.find((entry) => !after || entry.key > after),
+      hasOpenTurns: async () => false,
+    }),
+  } as never)
+  await materializer.afterContext('parent/c', 18, 'd'.repeat(64), new AbortController().signal)
+  // The parent's record keeps the parent's origin (and so its retention evidence); only the child's own is kept.
+  expect(index.get('origin/' + 'a'.repeat(64))).toEqual(parentOrigin)
+  expect(index.get('origin/' + 'b'.repeat(64))).toEqual(childOrigin)
+  expect(stored).toEqual(['b'.repeat(64)])
+  expect([...index.keys()].filter((key) => key.startsWith('viewer/parent/c/'))).toEqual([
+    `viewer/parent/c/${'18'.padStart(16, '0')}/${'b'.repeat(64)}`,
+  ])
+  expect(index.get('materialized/parent/c')).toMatchObject({ after: 'record/2' })
 })

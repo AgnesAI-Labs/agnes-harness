@@ -668,3 +668,85 @@ describe('canonical Observer turn usage', () => {
     expect(await keyed.changedCalls(5)).toEqual(before)
   })
 })
+
+it('P-1 records only a delegated child its own admitted turns, never its inherited parent prefix', async () => {
+  const rows = new Map<string, unknown>()
+  const index = {
+    async get<T>(key: string): Promise<T | undefined> {
+      return structuredClone(rows.get(key)) as T | undefined
+    },
+    async set(key: string, value: unknown) {
+      rows.set(key, structuredClone(value))
+    },
+    async next<T>(prefix: string, after = prefix): Promise<[string, T] | undefined> {
+      const key = [...rows.keys()]
+        .sort()
+        .find((key) => key.startsWith(prefix) && key > after && rows.get(key) !== null)
+      return key ? [key, structuredClone(rows.get(key)) as T] : undefined
+    },
+    async floor<T>(prefix: string, at: string): Promise<[string, T] | undefined> {
+      const key = [...rows.keys()]
+        .sort()
+        .reverse()
+        .find((key) => key.startsWith(prefix) && key <= at && rows.get(key) !== null)
+      return key ? [key, structuredClone(rows.get(key)) as T] : undefined
+    },
+    async transaction<T>(work: () => Promise<T>): Promise<T> {
+      return work()
+    },
+  }
+  const admission = (identitySeq: number) => ({
+    schemaVersion: 1,
+    rulesEventSeq: 2,
+    identitySeq,
+    rulesDigest,
+  })
+  // The parent's own ledger up to the spawn: one finished turn and one still open at the boundary (9).
+  const parent = [
+    event(1, 'session/start', { key: 'parent' }),
+    event(2, 'x/observer/rules', { rules, rulesDigest }),
+    event(3, 'x/observer/identity', { streamId: 'parent-stream', rulesDigest, rulesEventSeq: 2 }),
+    event(4, 'x/observer/local-admission', admission(3)),
+    event(5, 'turn/start', { turn: 1, trigger: 'user' }),
+    event(6, 'cost/ledger', cost('parent-a')),
+    event(7, 'turn/end', { turn: 1, reason: 'completed' }),
+    event(8, 'turn/start', { turn: 2, trigger: 'user' }),
+    event(9, 'cost/ledger', cost('parent-b')),
+  ]
+  // The child's reads: that inherited prefix, then its own start, its first (unadmitted) turn, its own
+  // enrollment and its first admitted turn.
+  const child = [
+    ...parent,
+    event(10, 'session/start', {
+      key: 'parent/c',
+      parent: { key: 'parent', boundarySeq: 9 },
+      delegation: { kind: 'spawn', creationId: 'parent:main:t2:1', rootTaskId: 'r', generationDepth: 1 },
+    }),
+    event(11, 'turn/start', { turn: 1, trigger: 'user' }),
+    event(12, 'cost/ledger', cost('child-before-admission')),
+    event(13, 'turn/end', { turn: 1, reason: 'completed' }),
+    event(14, 'x/observer/identity', { streamId: 'child-stream', rulesDigest, rulesEventSeq: 2 }),
+    event(15, 'x/observer/local-admission', admission(14)),
+    event(16, 'turn/start', { turn: 2, trigger: 'user' }),
+    event(17, 'cost/ledger', cost('child-own')),
+    event(18, 'turn/end', { turn: 2, reason: 'completed' }),
+  ]
+  const records = async (owner: ReturnType<typeof projection.openObserverSessionProjection>) => {
+    const found: { streamId: string; turnStart: number; sourceCut: number }[] = []
+    for (let row = await owner.nextRecord(); row; row = await owner.nextRecord(row.key))
+      found.push({
+        streamId: row.record.streamId,
+        turnStart: row.origin.turnStartSeq,
+        sourceCut: row.record.sourceCut,
+      })
+    return found
+  }
+  const childOwner = projection.openObserverSessionProjection('parent/c', index)
+  await childOwner.fold(child)
+  expect(await records(childOwner)).toEqual([{ streamId: 'child-stream', turnStart: 16, sourceCut: 18 }])
+  expect(await childOwner.hasOpenTurns()).toBe(false)
+  // The parent's own projection of its own rows still records its own turn.
+  const parentOwner = projection.openObserverSessionProjection('parent', index)
+  await parentOwner.fold(parent)
+  expect((await records(parentOwner)).map((row) => row.streamId)).toEqual(['parent-stream'])
+})
