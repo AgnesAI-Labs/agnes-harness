@@ -1,4 +1,6 @@
+import { rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { MemorySessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
 import { requireSessionOwner } from '@agnes/daemon-rpc/local/methods/agnes'
@@ -47,6 +49,26 @@ export async function startCollector() {
         }),
       )
     },
+    /** Every exported log record with its resource `session.id`, event type and ledger seq. */
+    logs() {
+      return received.flatMap((body) =>
+        ((body.resourceLogs ?? []) as (Resourced & { scopeLogs?: { logRecords?: unknown[] }[] })[]).flatMap(
+          (value) =>
+            (value.scopeLogs ?? []).flatMap((scope) =>
+              (
+                (scope.logRecords ?? []) as {
+                  body?: { stringValue?: string }
+                  attributes?: { key: string; value: { doubleValue?: number } }[]
+                }[]
+              ).map((record) => ({
+                session: attributeOf(value, 'session.id'),
+                type: record.body?.stringValue,
+                seq: record.attributes?.find((row) => row.key === 'agh.ledger.seq')?.value.doubleValue,
+              })),
+            ),
+        ),
+      )
+    },
     /** Every exported trace, log and metric resource group with its `session.id` and `session.parent_id`. */
     resources() {
       return received.flatMap((body) =>
@@ -64,11 +86,6 @@ export async function startCollector() {
   }
 }
 
-/**
- * A real Worker home with a real ownership index, the production admin guard, enabled channel 1 and a
- * parent 's' (owned by 'local-owner') that spawns `spawns` live resident children with Base
- * `subagent_spawn`. The parent is not granted during its spawning turn (M9).
- */
 /** Names the failed scenario step; keeps the original error (and its RPC code) as the cause. */
 export async function step<T>(name: string, work: Promise<T>) {
   try {
@@ -82,7 +99,18 @@ export async function step<T>(name: string, work: Promise<T>) {
     throw wrapped
   }
 }
-export async function childHome(root: string, collectorPort: number, spawns: number) {
+/**
+ * A real Worker home with a real ownership index, the production admin guard, enabled channel 1 and a
+ * parent 's' (owned by 'local-owner') that spawns `spawns` live resident children with Base
+ * `subagent_spawn`. With `grantParent` the owner grants the parent before its spawning turn (4c);
+ * otherwise the parent is not granted during that turn.
+ */
+export async function childHome(
+  root: string,
+  collectorPort: number,
+  spawns: number,
+  options: { grantParent?: boolean } = {},
+) {
   const ownership = new MemorySessionPrincipalOwnership()
   if (!ownership.bindNew('s', 'local-owner') || !ownership.activateNew('s', 'local-owner'))
     throw Error('missing parent owner')
@@ -126,16 +154,49 @@ export async function childHome(root: string, collectorPort: number, spawns: num
   )
   // Channel 1 is on before the parent exists, so the parent is admitted.
   await step('open', app.open())
-  await step(
-    'spawn',
+  const ready = async (id?: string): Promise<Extract<ObserverAdminSnapshot, { state: 'ready' }>> => {
+    const value = await step(
+      `get ${id ?? ''}`,
+      ports.observer.get(id ? { sessionId: id } : {}, ownerContext()),
+    )
+    if (value.state !== 'ready') throw Error(`policy not ready: ${JSON.stringify(value)}`)
+    return value
+  }
+  const cas = async () => {
+    const value = await ready()
+    return { expectedPolicyNamespaceId: value.policyNamespaceId, expectedPolicyRevision: value.revision }
+  }
+  const destinationId = async () => (await ready()).channels.otlp.destinationId!
+  const activate = async (id: string, channel: 'otlp' | 'usage' | 'trajectory' = 'otlp') =>
+    step(
+      `activate ${id} ${channel}`,
+      ports.observer.activate(
+        { ...(await cas()), sessionId: id, channel, destinationId: await destinationId() },
+        ownerContext(),
+      ),
+    )
+  const spawning = (hold: boolean) =>
     app.prompt([
       { tool: 'tool_describe', args: { name: 'subagent_spawn' } },
       ...Array.from({ length: spawns }, (_, n) => ({
         tool: 'subagent_spawn',
         args: { task: `child task ${n}`, isolation: 'shared', wait: true },
+        ...(hold && !n ? { hold: true } : {}),
       })),
-    ]),
-  )
+    ])
+  if (options.grantParent) {
+    // The parent's spawning turn is granted and its scope is installed before the first spawn.
+    await activate('s')
+    await step('reconcile', app.runtime.reconcile())
+    await writeFile(join(root, 'hold-parent-step'), 'synthetic')
+    const turn = spawning(true)
+    for (const deadline = Date.now() + 20_000; !app.runtime.otlpHealth().scopes; await pause(25)) {
+      if (Date.now() > deadline) throw Error('the spawning turn scope was not installed')
+      await step('reconcile', app.runtime.reconcile())
+    }
+    await rm(join(root, 'hold-parent-step'))
+    await step('spawn', turn)
+  } else await step('spawn', spawning(false))
   const keys = await app.childKeys()
   if (keys.length !== spawns) throw Error(`expected ${spawns} children, got ${JSON.stringify(keys)}`)
   // The parent's spawns recorded origins: wait until the real repair witnessed them (root admission).
@@ -153,19 +214,6 @@ export async function childHome(root: string, collectorPort: number, spawns: num
     if (Date.now() > deadline) throw Error('parent origins were not repaired')
     await step('reconcile', app.runtime.reconcile())
   }
-  const ready = async (id?: string): Promise<Extract<ObserverAdminSnapshot, { state: 'ready' }>> => {
-    const value = await step(
-      `get ${id ?? ''}`,
-      ports.observer.get(id ? { sessionId: id } : {}, ownerContext()),
-    )
-    if (value.state !== 'ready') throw Error(`policy not ready: ${JSON.stringify(value)}`)
-    return value
-  }
-  const cas = async () => {
-    const value = await ready()
-    return { expectedPolicyNamespaceId: value.policyNamespaceId, expectedPolicyRevision: value.revision }
-  }
-  const destinationId = async () => (await ready()).channels.otlp.destinationId!
   return {
     app,
     ownership,
@@ -181,15 +229,7 @@ export async function childHome(root: string, collectorPort: number, spawns: num
         ),
       )
     },
-    async activate(id: string, channel: 'otlp' | 'usage' | 'trajectory' = 'otlp') {
-      return step(
-        `activate ${id} ${channel}`,
-        ports.observer.activate(
-          { ...(await cas()), sessionId: id, channel, destinationId: await destinationId() },
-          ownerContext(),
-        ),
-      )
-    },
+    activate,
     async revoke(id: string) {
       return step(
         `revoke ${id}`,

@@ -1476,3 +1476,101 @@ it('A2-A7/C4/C7/E1 grants live resident children their own OTLP export, labelled
     }
   }
 }, 120_000)
+
+it('4c.7 F1-F6 a parent granted before it spawns exports its whole spawning turn, and its next turn after repair, through the real Worker and HTTP collector', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-spawn-otlp-')))
+  const collector = await startCollector()
+  let scenario: Awaited<ReturnType<typeof childHome>> | undefined
+  try {
+    // The 4a M9 precondition is lifted: the owner grants the parent before the turn that spawns.
+    scenario = await childHome(root, collector.port, 1, { grantParent: true })
+    const { app, keys } = scenario
+    const [a] = keys as [string]
+    const destinationKey = (await scenario.ready()).channels.otlp.destinationId
+    if (!destinationKey) throw Error('missing OTLP destination')
+    const identity = createObservabilityIdentity(join(root, 'home'))
+    const hashed = (id: string) => identity(destinationKey, 'session', id)
+    const exported = (id: string) =>
+      new Set(collector.logs().flatMap((log) => (log.session === hashed(id) ? [log.seq] : [])))
+    const turns = (id: string) =>
+      collector.spans().filter((span) => span.session === hashed(id) && span.name === 'turn').length
+    const drain = async (done: () => boolean) => {
+      for (let n = 0; n < 80 && !done(); n++) {
+        await step('reconcile', app.runtime.reconcile())
+        await pause(50)
+      }
+    }
+    const rows = await step('rows', scenario.rows('s'))
+    const origin = rows.find((row) => row.type === 'x/observer/child-origin')
+    if (!origin) throw Error('missing the spawning turn origin')
+    const start = rows.filter((row) => row.type === 'turn/start' && row.seq < origin.seq).at(-1)
+    const end = rows.find((row) => row.type === 'turn/end' && row.seq > origin.seq)
+    if (!start || !end) throw Error('missing the spawning turn')
+    // A turn's own records, before and after its origin (the origin row itself is private).
+    const ownRows = (all: typeof rows, from: number, to: number) =>
+      all.filter(
+        (row) =>
+          row.seq >= from &&
+          row.seq <= to &&
+          [
+            'turn/start',
+            'step/start',
+            'assistant/message',
+            'tool/call',
+            'tool/result',
+            'step/end',
+            'turn/end',
+          ].includes(row.type),
+      )
+    const own = ownRows(rows, start.seq, end.seq)
+    expect(own.some((row) => row.seq < origin.seq)).toBe(true)
+    expect(own.filter((row) => row.seq > origin.seq).map((row) => row.type)).toEqual(
+      expect.arrayContaining(['tool/result', 'turn/end']),
+    )
+    await drain(() => exported('s').has(end.seq))
+    expect(own.filter((row) => !exported('s').has(row.seq))).toEqual([])
+    expect(exported('s').has(origin.seq)).toBe(false)
+    expect(turns('s')).toBe(1)
+    // Both tools of the turn (tool_describe, then subagent_spawn) close their spans.
+    expect(
+      collector.spans().filter((span) => span.session === hashed('s') && span.name === 'tool'),
+    ).toHaveLength(2)
+    // The original work drained: no progress job or scope leaked into the shared Daemon budget.
+    await drain(() => app.runtime.otlpHealth().scopes === 0)
+    expect(app.runtime.otlpHealth()).toMatchObject({ scopes: 0, jobs: 0, stages: 0 })
+    // The child keeps its own independent grant path (A7), and the parent's next turn, which runs
+    // after its origin was repaired, exports as usual; the child's records name the parent (E1).
+    await scenario.enroll(a)
+    await scenario.activate(a)
+    await step('message', scenario.message([a]))
+    await scenario.turnsEnded(a, 2)
+    await drain(() => turns('s') >= 2 && turns(a) >= 1)
+    expect(turns('s')).toBe(2)
+    // The next turn's start row waited for its scope; nothing of that turn was skipped.
+    const later = await step('rows', scenario.rows('s'))
+    const nextStart = later.find((row) => row.type === 'turn/start' && row.seq > end.seq)
+    const nextEnd = nextStart && later.find((row) => row.type === 'turn/end' && row.seq > nextStart.seq)
+    if (!nextStart || !nextEnd) throw Error('missing the next parent turn')
+    expect(ownRows(later, nextStart.seq, nextEnd.seq).filter((row) => !exported('s').has(row.seq))).toEqual(
+      [],
+    )
+    expect(turns(a)).toBe(1)
+    const groups = collector.resources().filter((group) => group.session === hashed(a))
+    expect(new Set(groups.map((group) => group.parent))).toEqual(new Set([hashed('s')]))
+    await drain(() => app.runtime.otlpHealth().scopes === 0)
+    expect(app.runtime.otlpHealth()).toMatchObject({ scopes: 0, jobs: 0, stages: 0 })
+  } finally {
+    console.info('spawning parent OTLP body settled', {
+      health: scenario?.app.runtime.otlpHealth(),
+      originals: scenario?.app.originalStatus(),
+    })
+    try {
+      await scenario?.app.close()
+      console.info('spawning parent OTLP cleanup', scenario?.app.cleanupStatus())
+    } finally {
+      await collector.close()
+      if (scenario?.app.cleanupStatus().originalExits === 'complete')
+        await rm(root, { recursive: true, force: true })
+    }
+  }
+}, 180_000)

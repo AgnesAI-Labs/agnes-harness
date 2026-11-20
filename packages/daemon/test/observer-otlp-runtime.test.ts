@@ -587,3 +587,54 @@ it('M3/I-1 drops a child OTLP session at its first recovery check once its reset
   expect(sessions.has('child')).toBe(false)
   expect(budget.health().records).toBe(0)
 })
+
+it.each(['shared', 'worktree'] as const)(
+  'F4 keeps a live parent scope across a spawn that keeps the family privacy view and fences one that changes it (%s)',
+  async (isolation) => {
+    const { otlpOwnerFixture } = await import('./fixtures/observer-otlp-owner.js')
+    const f = await otlpOwnerFixture(),
+      signal = new AbortController().signal
+    try {
+      const event = (seq: number, type: string, data: unknown) => ({
+        seq,
+        type,
+        data,
+        lane: 'main',
+        origin: 'system',
+        trust: 'trusted',
+      })
+      const privacy = { privateRoots: ['/synthetic-private'], memory: false, tainted: false }
+      const page = (fromSeq: number, events: unknown[], view: typeof privacy) =>
+        ({ sessionId: 's', fromSeq, toSeq: fromSeq + events.length - 1, privacy: view, events }) as never
+      f.setHead(8)
+      const first = page(
+        7,
+        [event(7, 'turn/start', { turn: 1, trigger: 'prompt' }), event(8, 'cost/ledger', {})],
+        privacy,
+      )
+      f.runtime.stage(first)
+      expect(await f.runtime.detached(first, signal, f.proof())).toEqual({ acceptedThrough: 8 })
+      expect(f.runtime.health().scopes).toBe(1)
+      // Only a worktree child adds its private roots to the parent's family privacy view.
+      f.setHead(9)
+      const view =
+        isolation === 'worktree'
+          ? { ...privacy, privateRoots: [...privacy.privateRoots, '/synthetic-worktree'] }
+          : privacy
+      const next = page(9, [event(9, 'cost/ledger', {})], view)
+      f.runtime.stage(next)
+      if (isolation === 'shared') {
+        expect(await f.runtime.detached(next, signal, f.proof())).toEqual({ acceptedThrough: 9 })
+        expect(f.runtime.health().scopes).toBe(1)
+        expect(f.delivered.map((value) => value.seq)).toEqual([7, 8, 9])
+      } else {
+        await expect(f.runtime.detached(next, signal, f.proof())).rejects.toThrow('observerOtlpUnavailable')
+        await expect.poll(() => f.runtime.health().scopes).toBe(0)
+        expect(f.delivered.map((value) => value.seq)).toEqual([7, 8])
+      }
+    } finally {
+      f.originalExited(true)
+      await f.close()
+    }
+  },
+)

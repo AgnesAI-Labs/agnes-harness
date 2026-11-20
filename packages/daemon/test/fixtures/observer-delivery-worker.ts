@@ -13,6 +13,7 @@ import { runWorkerExecutable } from '@agnes/worker-runtime'
 /**
  * Real Base subagent tools on the real default loop. The parent model follows the steps the test writes
  * to `parent-script.json`; each child answers with text and records its key once, in first-seen order.
+ * A step marked `hold` is answered only once the test removes `hold-parent-step`.
  */
 async function childFixtureProvider(root: string): Promise<Provider> {
   // Loaded only for the child fixture, so every other case starts its Worker exactly as before.
@@ -61,7 +62,16 @@ async function childFixtureProvider(root: string): Promise<Provider> {
   })
   return {
     models: () => models,
-    infer: (request, options) => (request.sessionKey === 's' ? parent : child).infer(request, options),
+    infer: (request, options) =>
+      request.sessionKey === 's'
+        ? (async function* () {
+            const [step] = JSON.parse(readFileSync(file('parent-script.json'), 'utf8')) as {
+              hold?: boolean
+            }[]
+            while (step?.hold && existsSync(file('hold-parent-step'))) await pause(10)
+            yield* parent.infer(request, options)
+          })()
+        : child.infer(request, options),
   }
 }
 
