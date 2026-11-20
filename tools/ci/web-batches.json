@@ -129,7 +129,8 @@
           "question-surfaces.spec.ts",
           "large-upload.spec.ts",
           "credentials.spec.ts",
-          "observability.spec.ts"
+          "observability.spec.ts",
+          "observer.spec.ts"
         ],
         "widths": "",
         "timeoutMinutes": 10
@@ -359,6 +360,7 @@
           "mcp-management.spec.ts",
           "mcp-oauth.spec.ts",
           "observability.spec.ts",
+          "observer.spec.ts",
           "webhooks.spec.ts",
           "tool-recovery.spec.ts"
         ],
