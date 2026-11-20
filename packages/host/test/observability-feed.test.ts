@@ -949,7 +949,7 @@ it.each([true, false])(
   },
 )
 
-it.each(['completion', 'invalidation'])(
+it.each(['completion', 'invalidation', 'uncaptured final page'])(
   'keeps one live scope across partial cuts and seals on authenticated %s',
   async (mode) => {
     const home = privateTempRoot('agh-feed-live-scope-')
@@ -1007,6 +1007,21 @@ it.each(['completion', 'invalidation'])(
     })
     try {
       const privacy = { privateRoots: ['/private'], memory: false }
+      if (mode === 'uncaptured final page') {
+        // N-2: a final page this feed never captured (a private event here) still ends its scope, with
+        // a settled proof: no provider ever received that scope.
+        await feed.deliver(
+          's',
+          [{ ...envelope('x/feedback/rating', {}), seq: 3 }],
+          privacy,
+          new AbortController().signal,
+        )
+        expect(observed).toEqual([])
+        expect(finished).toHaveLength(1)
+        expect(finished[0]).not.toBe(original)
+        await expect(finished[0]).resolves.toBeUndefined()
+        return
+      }
       await feed.deliver(
         's',
         [{ ...envelope('turn/start', { turn: 1, trigger: 'user' }), seq: 1 }],
@@ -1053,6 +1068,7 @@ it.each([
   'auth-held',
   'native-denied',
   'registration-removed',
+  'invalidated before capture',
 ] as const)(
   'streams every authenticated indexed page and holds logical finish behind the original eighteenth callback (%s)',
   async (mode) => {
@@ -1261,6 +1277,16 @@ it.each([
                 guard: { current(): unknown }
               }
             ).guard
+      if (mode === 'invalidated before capture') {
+        // N-2: an installed scope invalidated before this feed captured it had no provider work: it
+        // finishes at once with a settled proof instead of waiting for a drain that never comes.
+        controller.abort()
+        expect(finished).toHaveLength(1)
+        expect(finished[0]).not.toBe(originalDrain)
+        await expect(finished[0]).resolves.toBeUndefined()
+        expect(selectedSPI).toEqual([])
+        return
+      }
       delivering = feed.deliver(
         's',
         [{ ...envelope('turn/end', { reason: 'completed', lastAssistantSeq: null }), seq: 40 }],

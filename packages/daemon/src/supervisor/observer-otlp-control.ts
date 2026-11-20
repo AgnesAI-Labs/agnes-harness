@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import type { OtlpScopeDescriptor } from '@agnes/observability/observer'
 import { jcs } from '@agnes/protocol'
+import { deadOtlpScope } from './observer-otlp-native.js'
 import type { WorkerPool } from './worker-pool.js'
 
 type Worker = NonNullable<ReturnType<WorkerPool['businessWorker']>>
@@ -125,6 +126,8 @@ export function createOtlpControl(pool: WorkerPool, ownerGeneration: string) {
             if (jcs(result) !== jcs(expected)) throw Error('observerOtlpControlRefused')
             if (operation === 'install' && !current()) throw Error('observerOwnerChanged')
           } catch (error) {
+            // N-2: an install refused with its scope fenced bound nothing; no exit proof is needed.
+            if (operation === 'install' && deadOtlpScope(error)) throw error
             if ((await exit) !== true) await never()
             throw error
           }

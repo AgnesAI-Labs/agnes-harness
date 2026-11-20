@@ -208,6 +208,81 @@ it('admits exact authenticated job pages once, keeps the SAME scope, and refuses
   await expect(lane.run('root', [job], async () => {})).rejects.toThrow('observerOtlpPageRefused')
 })
 
+it.each(['guard dead', 'guard dies mid-page', 'failed execution', 'live replay', 'never exposed'] as const)(
+  'N-2 refuses a job of a scope that serves no further page with the one closed code and fences it (%s)',
+  async (mode) => {
+    const { setImmediate: yieldControl } = await import('node:timers/promises')
+    const { createWorkerOtlpPages } = await import('../src/observer-otlp-pages.js')
+    const t = fixture()
+    await t.lane.control(t.frame(1))
+    const job = (sourceSeq: number) => ({
+      jobId: sourceSeq.toString(16).padStart(64, '0'),
+      scopeId: hash('4'),
+      sourceCut: sourceSeq,
+      sourceSeq,
+      projectionGeneration: 'projection-1',
+      changeDigest: hash('7'),
+      sourceProof: { throughSeq: 30, integrityDigest: hash('8') },
+    })
+    const lane = createWorkerOtlpPages(t.lane, async (_id, input) => ({
+      sourceSeq: input.sourceSeq,
+      cut: {
+        streamId: descriptor.grant.streamId,
+        turnId: descriptor.logicalTurnId,
+        sourceCut: input.sourceCut,
+        turnStartSeq: 10,
+        rulesDigest: descriptor.grant.rulesDigest,
+      },
+      projectionGeneration: 'projection-1',
+      destinationId: descriptor.grant.destinationId,
+      sourceProof: input.sourceProof,
+      page: { entries: [] },
+    }))
+    const signal = new AbortController().signal,
+      record = () => t.lane.context(hash('4'), 'root')
+    // An earlier job hands the scope to the Host, unless the scope is never exposed.
+    const live = mode === 'never exposed' ? undefined : record()?.scope
+    if (live)
+      await lane.run('root', [job(20)], async () => {
+        await lane.page('root', { sourceCut: 20, limit: 64 }, signal)
+      })
+    if (mode === 'guard dead' || mode === 'never exposed') t.deny()
+    const refused = await lane
+      .run('root', [job(mode === 'live replay' ? 20 : 21)], async () => {
+        if (mode === 'guard dies mid-page') t.deny()
+        if (mode === 'failed execution') throw Object.assign(Error('synthetic Host text'), { code: 'E_HOST' })
+        await lane.page('root', { sourceCut: 21, limit: 64 }, signal)
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error as { code?: unknown; message?: unknown },
+      )
+    if (mode === 'live replay') {
+      // A live scope's own protocol refusal is not this verdict, and the scope stays live.
+      expect(refused).toMatchObject({ message: 'observerOtlpPageRefused' })
+      expect(refused?.code).toBeUndefined()
+      expect(record()?.scope).toBe(live)
+      return
+    }
+    expect(refused).toMatchObject({ code: 'E_OBSERVER_SCOPE_DEAD', message: 'observerOtlpScopeDead' })
+    // The verdict is final: the record is fenced and never serves a page again.
+    expect(record()).toBeUndefined()
+    if (live) expect(live.signal.aborted).toBe(true)
+    let retired = false
+    const retiring = t.lane.control(t.frame(2, 'retire')).then(() => {
+      retired = true
+    })
+    await yieldControl()
+    if (live) {
+      // A scope the Host held still joins its original provider drain before retirement.
+      expect(retired).toBe(false)
+      t.lane.finish(live, Promise.resolve())
+    }
+    await retiring
+    expect(t.lane.health()).toEqual({ records: 0, bytes: 0 })
+  },
+)
+
 it('refuses a second scope for the SAME live immutable turn tuple', async () => {
   const t = fixture()
   await t.lane.control(t.frame(1))
@@ -332,6 +407,21 @@ it('never publishes a held original provider prepare after an acknowledged prior
   }
 })
 
+it('N-2 refuses an install the Host binding fails with the closed code, and retires that never-active record at once', async () => {
+  const t = fixture(async () => {
+    throw Object.assign(Error('synthetic Host binding text'), { code: 'E_HOST' })
+  })
+  await expect(t.lane.control(t.frame(1))).rejects.toMatchObject({
+    code: 'E_OBSERVER_SCOPE_DEAD',
+    message: 'observerOtlpScopeDead',
+  })
+  expect(t.lane.context(hash('4'), 'root')).toBeUndefined()
+  // No Host feed ever held it, so no original provider drain exists to wait for.
+  await t.lane.control(t.frame(2, 'fence'))
+  await t.lane.control(t.frame(3, 'retire'))
+  expect(t.lane.health()).toEqual({ records: 0, bytes: 0 })
+})
+
 it('masks configured content when default grant/current proofs lack owning whole-family content permission', async () => {
   const { mkdtemp, rm, writeFile } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
@@ -361,7 +451,8 @@ it('masks configured content when default grant/current proofs lack owning whole
     const actor = { role: 'owner', id: 'owner' }
     value.grantActorDigest = sha256Hex(jcs(actor))
     value.grant = { ...value.grant, destinationId: value.destinationKey }
-    let actorResolved = false
+    let actorResolved = false,
+      prepareFails = false
     const actorCredentials: unknown[] = []
     const sourceCut = 11,
       jobId = hash('8'),
@@ -382,6 +473,7 @@ it('masks configured content when default grant/current proofs lack owning whole
         originalScope?: unknown,
       ) => {
         if (operation === 'otlp.prepare.local') {
+          if (prepareFails) throw Object.assign(Error('synthetic Host binding text'), { code: 'E_HOST' })
           expect(Object.isFrozen(originalScope)).toBe(true)
           expect((originalScope as { signal: AbortSignal }).signal).toBe(signal)
           receivedScope = originalScope as typeof receivedScope
@@ -521,6 +613,20 @@ it('masks configured content when default grant/current proofs lack owning whole
     automatic = true
     await receivedScope!.authorizeSend!(new AbortController().signal)
     expect(actorResolved).toBe(true)
+    // N-2: an install the Host binding refuses crosses the link as the one closed code, never Host text.
+    prepareFails = true
+    const refused = await frame('observer.otlp.context', {
+      version: 1,
+      ownerGeneration: 'owner-1',
+      workerGeneration: 1,
+      hostIncarnation,
+      sequence: 2,
+      nonce: hash('6'),
+      scopeId: hash('9'),
+      operation: 'install',
+      descriptor: { ...value, logicalTurnId: hash('a') },
+    })
+    expect(refused.error).toEqual({ code: 'E_OBSERVER_SCOPE_DEAD', message: 'Worker operation failed.' })
     channel.closeAll()
   } finally {
     await runtime?.observerBackend.close()
@@ -581,8 +687,10 @@ it.each(['logical-turn', 'source-proof', 'generation', 'completion'] as const)(
           },
         ] as never,
       ),
-    ).rejects.toThrow('observerOtlpPageRefused')
+      // N-2: the execution ended without its page, so its scope is fenced with the closed verdict.
+    ).rejects.toMatchObject({ code: 'E_OBSERVER_SCOPE_DEAD' })
     expect(delivered).toEqual([])
+    expect(t.lane.context(hash('4'), 'root')).toBeUndefined()
   },
 )
 

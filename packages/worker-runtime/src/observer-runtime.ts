@@ -8,7 +8,7 @@ import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { inspectJsonData, jcs, type ObserverProjectionRules, sha256Hex } from '@agnes/protocol'
 import type { SupervisorToWorker, WorkerMethod } from './frames.js'
 import { createWorkerDeliveryLane } from './observer-delivery-capabilities.js'
-import { createWorkerOtlpContexts } from './observer-otlp-context.js'
+import { createWorkerOtlpContexts, isOtlpScopeDead, OTLP_SCOPE_DEAD } from './observer-otlp-context.js'
 import { createWorkerOtlpPages } from './observer-otlp-pages.js'
 import type { SharedSessionChannel } from './shared-session-channel.js'
 
@@ -279,11 +279,15 @@ export function createWorkerObserverRuntime(
         if (frame.method === 'observer.otlp.context') {
           void otlp.control(frame.params).then(
             (result) => send({ kind: 'reply', requestId: frame.requestId, result }),
-            () =>
+            (error: unknown) =>
               send({
                 kind: 'reply',
                 requestId: frame.requestId,
-                error: { code: 'E_WORKER', message: 'Worker operation failed.' },
+                // N-2: only the fixed scope-dead code is distinguished; nothing else crosses.
+                error: {
+                  code: isOtlpScopeDead(error) ? OTLP_SCOPE_DEAD : 'E_WORKER',
+                  message: 'Worker operation failed.',
+                },
               }),
           )
           return true

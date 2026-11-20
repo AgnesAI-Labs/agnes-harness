@@ -53,10 +53,15 @@ export async function otlpOwnerFixture(
   const exit = new Promise<boolean>((resolve) => {
     originalExited = resolve
   })
+  /** The Worker's reply to a scope control or a page delivery instead of the default acknowledgment. */
+  let control: ((value: Record<string, unknown>) => Promise<unknown> | undefined) | undefined,
+    delivery: (() => Promise<unknown>) | undefined
   const worker = {
     generation: 1,
     link: {
       command: async (_method: string, value: Record<string, unknown>) => {
+        const reply = control?.(value)
+        if (reply) return reply
         if (value.operation === 'retire') await retire?.()
         const { descriptor: _, ...ack } = value
         return ack
@@ -67,14 +72,15 @@ export async function otlpOwnerFixture(
   let head = 6,
     grants = 1,
     waited = false,
+    turnStart = 7,
     runtime: ReturnType<typeof createObserverOtlpRuntime>,
     /** Answers (or fails) the Host side of a turn-scope admission instead of the default proof. */
     scopeRoot: ((verified: Record<string, unknown>) => unknown) | undefined
   const proof = () => ({ throughSeq: head, integrityDigest: hash })
   const cut = (sourceCut: number) => ({
     streamId: hash,
-    turnId: sha256Hex(jcs([hash, 7])),
-    turnStartSeq: 7,
+    turnId: sha256Hex(jcs([hash, turnStart])),
+    turnStartSeq: turnStart,
     sourceCut,
     rulesDigest: hash,
   })
@@ -97,6 +103,7 @@ export async function otlpOwnerFixture(
       return scopeRoot && (input as { turnId?: unknown }).turnId ? scopeRoot(verified) : verified
     }
     if (operation !== 'deliver') throw Error('unexpected source operation')
+    if (delivery) return delivery()
     const wire = (input as { otlpJobs: { jobId: string; sourceSeq: number; completion?: string }[] })
       .otlpJobs[0]!
     await runtime.request('s', 'export-admission', { jobs: [wire.jobId], seqs: [wire.sourceSeq] }, worker)
@@ -164,6 +171,20 @@ export async function otlpOwnerFixture(
     },
     setScopeRoot: (value: typeof scopeRoot) => {
       scopeRoot = value
+    },
+    setControl: (value: typeof control) => {
+      control = value
+    },
+    setDelivery: (value: typeof delivery) => {
+      delivery = value
+    },
+    /** The logical turn every later canonical cut belongs to. */
+    setTurnStart: (value: number) => {
+      turnStart = value
+    },
+    /** The cut-10 canonical read no longer waits for every scope to retire. */
+    noRevisionWait: () => {
+      waited = true
     },
     close: () => rm(home, { recursive: true, force: true }),
   }

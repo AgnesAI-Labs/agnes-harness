@@ -14,6 +14,7 @@ import { workspaceBinding } from '../../../daemon-foundation/test/workspace-auth
 import { DEFAULT_LIMITS } from '../../src/supervisor/config.js'
 import { createSupervisorObserver } from '../../src/supervisor/observer.js'
 import { RemoteSession } from '../../src/supervisor/remote-session.js'
+import { observeSessionRequests } from '../../src/supervisor/session-request-events.js'
 import { listenUnix } from '../../src/supervisor/socket.js'
 import type { WorkerSessionChannel } from '../../src/supervisor/worker-link.js'
 import { WorkerPool } from '../../src/supervisor/worker-pool.js'
@@ -291,6 +292,17 @@ export async function home(
         remote = new RemoteSession('s', 'fixture', pool.businessWorker()!.generation, channel, root)
       },
       open,
+      /**
+       * Closes 's' on its Worker and opens it there again, as idle hibernation or a client close and
+       * reopen do: the Host gets a new session object, and the Observer gets no fence.
+       */
+      async reopen() {
+        await open()
+        await channel!.closeSession('synthetic-session-reopen')
+        channel = await pool.acquire('s', { cwd: root, binding, resume: true })
+        await channel.hello
+        remote = new RemoteSession('s', 'fixture', pool.businessWorker()!.generation, channel, root)
+      },
       /** Opens (creating when new) another session on the same Worker; it runs synthetic turns too. */
       async session(key: string) {
         const other = await pool.acquire(key, {
@@ -310,7 +322,11 @@ export async function home(
       },
       async turns(count: number, first = 1) {
         await open()
-        await channel!.command('append', { tx: turnRows(count, first) })
+        const tx = turnRows(count, first)
+        await channel!.command('append', { tx })
+        // This Worker pushes the fixture no session events: its turn rows bound the session's
+        // Worker-initiated requests here, as pushed rows do in the daemon assembly.
+        for (const row of tx) observeSessionRequests(pool, 's', row as never)
       },
       /** One real model turn of 's': the parent model takes these steps, then answers with text. */
       async prompt(
