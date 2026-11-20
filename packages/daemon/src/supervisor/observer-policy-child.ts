@@ -65,16 +65,14 @@ export function createPolicyChildAccess(ctx: {
   }
   // §16.8 and A3: no child lookup reaches the Worker unless channel 1 is enabled.
   const enabled = () => !!options.otlp && !!options.child && live.policy?.channels.otlp.enabled === true
-  /** A1: only with the currently captured Worker; never acquires a Worker, opens or wakes a session. */
+  /**
+   * A1: only with the currently captured Worker; never acquires a Worker, opens or wakes a session. Undefined
+   * means the Host refused (no such live child); a transport failure throws and removes nothing (M-3).
+   */
   const lookup = async (id: string, signal: AbortSignal) => {
-    if (!pool.businessWorker()) return undefined
-    try {
-      const value = await options.child!(id, signal)
-      return isLive(value, id) ? value : undefined
-    } catch {
-      signal.throwIfAborted()
-      return undefined
-    }
+    if (!pool.businessWorker()) throw Error('observerOwnerChanged')
+    const value = await options.child!(id, signal)
+    return isLive(value, id) ? value : undefined
   }
   /** An entry for a child that is no longer the same live object is removed after its work drains. */
   const reconcile = (id: string, child: ObserverChildLive | undefined) => {
@@ -115,12 +113,25 @@ export function createPolicyChildAccess(ctx: {
   return {
     /** The guard's child branch: the caller owns the live child's parent; never for other cases. */
     async guard(id: string, principal: string, scope: ObserverGuardScope | undefined, signal: AbortSignal) {
-      return observerChildScope(scope) && !!(await resolve(id, principal, signal))
+      if (!observerChildScope(scope)) return false
+      try {
+        return !!(await resolve(id, principal, signal))
+      } catch {
+        // No answer from the Worker: refuse this operation, keep the entry.
+        signal.throwIfAborted()
+        return false
+      }
     },
     /** A2: an explicit `enrollContinuation` or `activate` registers (or exactly retries) its entry. */
     async begin(id: string, principal: string, signal: AbortSignal) {
       if (operators.full())
-        for (const key of operators.ids()) reconcile(key, await lookup(key, signal).catch(() => undefined))
+        for (const key of operators.ids()) {
+          const answer = await lookup(key, signal).then(
+            (child) => ({ child }),
+            () => undefined,
+          )
+          if (answer) reconcile(key, answer.child)
+        }
       const child = await resolve(id, principal, signal),
         worker = pool.businessWorker(),
         ack = live.ack
@@ -150,6 +161,17 @@ export function createPolicyChildAccess(ctx: {
       if (!child || entry?.principal !== principal || entry.childIncarnation !== child.childIncarnation)
         throw Error('observerAuthorityDenied')
       return { target: target(child), identity: entry }
+    },
+    /**
+     * I-2: an operated child is reconciled only while the Host confirms it is the same live child object the
+     * entry names; otherwise its entry ends. A transport failure throws and removes nothing.
+     */
+    async live(id: string, signal: AbortSignal) {
+      const entry = usable(id)
+      if (!entry) return false
+      const child = await lookup(id, signal)
+      reconcile(id, child)
+      return !!child && usable(id) === entry
     },
     inert: operators.inert,
     remove: operators.remove,

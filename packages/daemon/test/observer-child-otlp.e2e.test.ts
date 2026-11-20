@@ -206,9 +206,11 @@ it('A5 sends child commands through the parent with an exact target and authoriz
 it('M3 never takes the OTLP recovery path for a child: after an owner change it needs a new explicit activation', async () => {
   await scenario(1, async ({ app, keys, ...owner }) => {
     const [a] = keys as [string]
+    const baseline = app.runtime.otlpHealth().records
     await owner.enroll(a)
     await owner.activate(a)
     expect(app.runtime.policy.authority.current(a, 'otlp')).toMatchObject({ channel: 'otlp' })
+    expect(app.runtime.otlpHealth().records).toBe(baseline + 1)
     const resolveActor = vi.spyOn(RemoteSession.prototype, 'resolveActor')
     await app.restartWorker()
     const frames = recordFrames(app)
@@ -222,5 +224,39 @@ it('M3 never takes the OTLP recovery path for a child: after an owner change it 
     expect(app.coldOpens.filter((id) => id === a)).toEqual([])
     expect(resolveActor).not.toHaveBeenCalled()
     expect(app.runtime.policy.authority.current(a, 'otlp')).toBeUndefined()
+    // I-1: the child's session is dropped once its originals drain; its reservation is back.
+    await expect.poll(() => app.runtime.otlpHealth().records, { timeout: 10_000 }).toBe(baseline)
+    expect(app.runtime.otlpHealth().sessions).toBe(0)
   })
 }, 120_000)
+
+it('I-1/I-2 frees a dead child at the next discovery and re-activates a live child after its revoke', async () => {
+  await scenario(2, async ({ app, keys, ...owner }) => {
+    const [a, b] = keys as [string, string]
+    const baseline = app.runtime.otlpHealth().records
+    for (const id of [a, b]) {
+      await owner.enroll(id)
+      await owner.activate(id)
+    }
+    expect(app.runtime.otlpHealth()).toMatchObject({ records: baseline + 2, sessions: 2 })
+    // Revoking A ends its entry and drops its OTLP session; the same live child can be granted again.
+    await owner.revoke(a)
+    await expect.poll(() => app.runtime.otlpHealth().records, { timeout: 10_000 }).toBe(baseline + 1)
+    await owner.activate(a)
+    expect(app.runtime.policy.authority.current(a, 'otlp')).toMatchObject({ channel: 'otlp' })
+    expect(app.runtime.otlpHealth()).toMatchObject({ records: baseline + 2, sessions: 2 })
+    // The parent's real subagent_cancel ends B; discovery asks the Host, ends B's entry and frees B.
+    await app.prompt([
+      { tool: 'tool_describe', args: { name: 'subagent_cancel' } },
+      { tool: 'subagent_cancel', args: { childKey: b } },
+    ])
+    for (let n = 0; n < 40 && app.runtime.policy.authority.current(b, 'otlp'); n++) {
+      await app.runtime.reconcile()
+      await pause(50)
+    }
+    expect(app.runtime.policy.authority.current(b, 'otlp')).toBeUndefined()
+    await expect.poll(() => app.runtime.otlpHealth().records, { timeout: 10_000 }).toBe(baseline + 1)
+    expect(app.runtime.policy.authority.current(a, 'otlp')).toMatchObject({ channel: 'otlp' })
+    expect(app.coldOpens.filter((id) => keys.includes(id))).toEqual([])
+  })
+}, 180_000)

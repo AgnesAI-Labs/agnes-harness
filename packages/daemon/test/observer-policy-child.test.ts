@@ -20,7 +20,8 @@ function fixture(enabled = true, drained: () => Promise<unknown> = () => Promise
   ownership.bindNew('parent', 'owner')
   ownership.activateNew('parent', 'owner')
   const worker = { link: {}, generation: 1 }
-  let captured: typeof worker | undefined = worker
+  let captured: typeof worker | undefined = worker,
+    transport = false
   const lookups: string[] = []
   const replies = new Map<string, unknown>([
     ['parent/c', live('parent/c', 'parent')],
@@ -30,10 +31,11 @@ function fixture(enabled = true, drained: () => Promise<unknown> = () => Promise
     state: { sessionOwnership: ownership },
     pool: { businessWorker: () => captured },
     otlp: {},
+    // null: the Worker answered that the Host has no such live child; a throw: no answer (transport).
     child: async (id: string) => {
       lookups.push(id)
-      if (!replies.has(id)) throw Error('observerSourceUnsupported')
-      return replies.get(id)
+      if (transport) throw Error('worker link closed')
+      return replies.has(id) ? replies.get(id) : null
     },
   }
   const state = { policy: { channels: { otlp: { enabled } } }, ack: { worker, host: 'h'.repeat(64) } }
@@ -49,6 +51,9 @@ function fixture(enabled = true, drained: () => Promise<unknown> = () => Promise
     replies,
     dropWorker: () => {
       captured = undefined
+    },
+    transport: (value: boolean) => {
+      transport = value
     },
   }
 }
@@ -206,4 +211,38 @@ it('A5 sends a child command through the existing parent session only, keyed and
         }),
     ),
   ).rejects.toThrow('observerAuthorityDenied')
+})
+
+it('M-3 keeps the entry on a transport failure and refuses the operation; only a Host refusal removes it', async () => {
+  const f = fixture()
+  await f.access.begin('parent/c', 'owner', signal)
+  f.transport(true)
+  expect(await f.access.guard('parent/c', 'owner', { method: 'get' }, signal)).toBe(false)
+  await expect(f.access.begin('parent/c', 'owner', signal)).rejects.toThrow('worker link closed')
+  await expect(f.access.live('parent/c', signal)).rejects.toThrow('worker link closed')
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(f.access.current('parent/c', 'owner')).toBe(true)
+  f.transport(false)
+  f.replies.delete('parent/c')
+  expect(await f.access.guard('parent/c', 'owner', { method: 'get' }, signal)).toBe(false)
+  expect(f.access.current('parent/c', 'owner')).toBe(false)
+})
+
+it('I-2 reports an operated child reconciled only while it is the same live child', async () => {
+  const f = fixture()
+  // Without an operator entry nothing is asked.
+  expect(await f.access.live('parent/c', signal)).toBe(false)
+  expect(f.lookups).toEqual([])
+  await f.access.begin('parent/c', 'owner', signal)
+  expect(await f.access.live('parent/c', signal)).toBe(true)
+  // A replacement object (another incarnation) is not the operated child: its entry ends.
+  f.replies.set('parent/c', live('parent/c', 'parent', 'b'.repeat(64)))
+  expect(await f.access.live('parent/c', signal)).toBe(false)
+  expect(f.access.current('parent/c', 'owner')).toBe(false)
+  // A dead child: refused, entry gone.
+  const g = fixture()
+  await g.access.begin('parent/c', 'owner', signal)
+  g.replies.delete('parent/c')
+  expect(await g.access.live('parent/c', signal)).toBe(false)
+  expect(g.access.current('parent/c', 'owner')).toBe(false)
 })

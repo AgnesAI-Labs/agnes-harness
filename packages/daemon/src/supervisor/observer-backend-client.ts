@@ -183,11 +183,20 @@ export function createObserverBackendClient(pool: WorkerPool, signal: AbortSigna
   return {
     backend,
     read,
-    /** A1: `otlp.child` only through the currently captured Worker; it never acquires one. */
-    child(id: string, caller: AbortSignal) {
+    /**
+     * A1: `otlp.child` only through the currently captured Worker; it never acquires one. Null means the
+     * Worker answered with a refusal (the Host has no such live child); a transport failure throws.
+     */
+    async child(id: string, caller: AbortSignal) {
       const owner = pool.businessWorker()
-      if (!owner) return Promise.reject(Error('observerOwnerChanged'))
-      return backend(id, 'otlp.child', { version: 1, childSessionId: id }, caller, owner)
+      if (!owner) throw Error('observerOwnerChanged')
+      try {
+        return await backend(id, 'otlp.child', { version: 1, childSessionId: id }, caller, owner)
+      } catch (error) {
+        // A reply error is the plain frame error; link loss, timeouts and owner changes are Error instances.
+        if (error && typeof error === 'object' && !(error instanceof Error) && 'code' in error) return null
+        throw error
+      }
     },
     readOwned(owner: NonNullable<ReturnType<WorkerPool['businessWorker']>>): ObserverReadPort {
       return {

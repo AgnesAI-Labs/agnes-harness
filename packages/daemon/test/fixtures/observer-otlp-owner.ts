@@ -7,7 +7,14 @@ import { readOtlpConfiguration } from '../../src/supervisor/observer-otlp-policy
 import { createObserverOtlpRuntime } from '../../src/supervisor/observer-otlp-runtime.js'
 
 /** Owning-protocol fixture only; it supplies no production source/provider permission proof. */
-export async function otlpOwnerFixture(retire?: () => Promise<void>) {
+export async function otlpOwnerFixture(
+  retire?: () => Promise<void>,
+  child?: {
+    binding: { parentSessionId: string; childIncarnation: string }
+    /** The Host refuses this child's turn root admission (it is no longer the same live child). */
+    refuseTurn?: () => boolean
+  },
+) {
   const home = await mkdtemp(join(tmpdir(), 'otlp-owner-contract-'))
   await writeFile(
     join(home, 'observability.json'),
@@ -16,7 +23,7 @@ export async function otlpOwnerFixture(retire?: () => Promise<void>) {
   )
   const hash = 'a'.repeat(64),
     configuration = readOtlpConfiguration(home)!
-  const grant = {
+  let grant = {
     channel: 'otlp' as const,
     destinationId: configuration.destinationId,
     streamId: hash,
@@ -58,6 +65,7 @@ export async function otlpOwnerFixture(retire?: () => Promise<void>) {
   }
   const policy = { policyNamespaceId: hash, channels: { otlp: { routeGeneration: 3 } } }
   let head = 6,
+    grants = 1,
     waited = false,
     runtime: ReturnType<typeof createObserverOtlpRuntime>
   const proof = () => ({ throughSeq: head, integrityDigest: hash })
@@ -68,13 +76,18 @@ export async function otlpOwnerFixture(retire?: () => Promise<void>) {
     sourceCut,
     rulesDigest: hash,
   })
+  const roots: unknown[] = [],
+    released: string[] = []
   const backend = async (_id: string | undefined, operation: string, input: unknown) => {
+    if (operation === 'otlp.root') roots.push(input)
+    if (operation === 'otlp.root' && child?.refuseTurn?.() && (input as { turnId?: string }).turnId)
+      return { supported: false }
     if (operation === 'otlp.root')
       return {
         supported: true,
         ...proof(),
         startDigest: hash,
-        otlpGrants: 1,
+        otlpGrants: grants,
         sourceBinding: hash,
         grantActorDigest: hash,
         grant,
@@ -107,6 +120,7 @@ export async function otlpOwnerFixture(retire?: () => Promise<void>) {
       ({
         otlpCandidate: () => ({ grant, policy, worker, host: hash }),
         acknowledgeCaptureFence: async () => {},
+        releaseChild: (id: string) => released.push(id),
       }) as never,
     usage: () =>
       ({
@@ -126,10 +140,18 @@ export async function otlpOwnerFixture(retire?: () => Promise<void>) {
       }) as never,
   })
   runtime.beforeProjectionOpen('g')
-  await runtime.activate('s', grant)
+  await runtime.activate('s', grant, undefined, child?.binding)
   return {
     home,
     runtime,
+    roots,
+    released,
+    grant: () => grant,
+    /** A new own grant row: the next activation's grant and root proof. */
+    regrant: (value: typeof grant) => {
+      grant = value
+      grants++
+    },
     originalExited,
     delivered,
     proof,

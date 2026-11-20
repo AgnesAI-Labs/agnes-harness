@@ -191,9 +191,10 @@ export function createObserverOriginDiscovery(options: {
   existingSession?: ExistingObserverSession
   /**
    * A live child operated through its parent has no session of its own to reconcile on; its explicit
-   * owner commands already ran through the parent with its exact target. Nothing is opened for it.
+   * owner commands already ran through the parent with its exact target. True only while the Host confirms
+   * (A1, captured Worker) the same live child the operator entry names; nothing is opened for it.
    */
-  operatedChild?(id: string): boolean
+  operatedChild?(id: string, signal: AbortSignal): Promise<boolean>
 }) {
   return async (id: string, _head: number, caller: AbortSignal) => {
     const owner = options.pool.businessWorker(),
@@ -213,7 +214,7 @@ export function createObserverOriginDiscovery(options: {
         current()
         const remote = await existing(id, owner, signal)
         current()
-        if (!remote && options.operatedChild?.(id)) return
+        if (!remote && (await options.operatedChild?.(id, signal))) return
         if (!remote || remote.generation !== owner.generation) throw Error('observerSourceUnsupported')
         const exited =
           typeof options.pool.waitForGenerationExit === 'function'
