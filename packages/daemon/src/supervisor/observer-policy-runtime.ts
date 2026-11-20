@@ -26,12 +26,9 @@ import type {
 } from './observer-policy-contract.js'
 import { createObserverPolicyInventory } from './observer-policy-inventory.js'
 import { telemetryOverrideRetries } from './observer-policy-overrides.js'
-import {
-  createObserverPolicySourceRecovery,
-  type ObserverPolicyRecoveryHead,
-  observerUsageRouteDigest,
-} from './observer-policy-recovery.js'
+import { type ObserverPolicyRecoveryHead, observerUsageRouteDigest } from './observer-policy-recovery.js'
 import { createPolicySessions } from './observer-policy-runtime-sessions.js'
+import * as trajectory from './observer-trajectory-policy.js'
 import type { RemoteSession } from './remote-session.js'
 import type { WorkerPool } from './worker-pool.js'
 
@@ -50,6 +47,7 @@ const channels = ['otlp', 'usage', 'trajectory'] as const
 export type RuntimeOptions = {
   state: AssemblyBase & StoresState
   otlp?: import('./observer-otlp-policy.js').ObserverOtlpPolicyPort
+  trajectory?: trajectory.ObserverTrajectoryPort
   pool: WorkerPool
   signal: AbortSignal
   read: ObserverReadPort
@@ -115,7 +113,8 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
   }
   const access = new AsyncLocalStorage<Authorize>(),
     active = new Map<string, RuntimeGrantActive>(),
-    otlpActive = new Map<string, RuntimeGrantActive>()
+    otlpActive = new Map<string, RuntimeGrantActive>(),
+    trajectoryActive = new Map<string, RuntimeGrantActive>()
   const source = new Map<string, { generation: number; state: string }>()
   const receiver = state.o.observerUsageReceiver,
     route = receiver ? jcs(receiver.destination) : '',
@@ -153,21 +152,20 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
       return undefined
     }
   }
-  const approved = (id: string) =>
+  const approved = (id: string, channel: 'usage' | 'trajectory' = 'usage') =>
     !!receiver &&
     receiver.contractVersion === 'agh-observer-ingest/1' &&
     receiver.generation === routeGeneration &&
     jcs(receiver.destination) === route &&
     receiver.destination.id === id &&
-    receiver.destination.channels.includes('usage') &&
+    receiver.destination.channels.includes(channel) &&
     new URL(receiver.destination.origin).protocol === 'https:'
   const current = (id: string, channel: ObserverPolicyChannel, ready = true) => {
-    const value = (channel === 'otlp' ? otlpActive : active).get(id),
+    const value = (channel === 'otlp' ? otlpActive : channel === 'usage' ? active : trajectoryActive).get(id),
       selected = live.policy?.channels[channel],
       configuration = options.otlp?.configuration()
     if (
       !value ||
-      (channel !== 'usage' && channel !== 'otlp') ||
       !live.policy ||
       !storage.isCurrent(live.policy, channel, live.policyHead) ||
       !selected?.enabled ||
@@ -184,7 +182,7 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
         ? !configuration ||
           configuration.destinationId !== value.grant.destinationId ||
           (ready && options.otlp?.current(id, value.grant) !== true)
-        : !approved(value.grant.destinationId) || receiver?.current(id, value.grant) !== true) ||
+        : !approved(value.grant.destinationId, channel) || receiver?.current(id, value.grant) !== true) ||
       value.generation !==
         `${state.lock.owner.generation}:${pool.businessWorker()?.generation ?? 'closed'}` ||
       state.sessionOwnership.resolve(id)?.principalId !== value.principal
@@ -209,6 +207,8 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
       for (const key of otlpActive.keys()) if (!id || key === id) otlpActive.delete(key)
     }
     if (affected.includes('usage')) for (const key of active.keys()) if (!id || key === id) active.delete(key)
+    for (const key of trajectoryActive.keys())
+      if (affected.includes('trajectory') && (!id || key === id)) trajectoryActive.delete(key)
   }
   if (disabled) fence(['usage', 'trajectory'])
   const fenceAcknowledged = createPolicyFenceAcknowledger(options, live)
@@ -241,24 +241,15 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
     fence,
     fenceAcknowledged,
     telemetryDisabled: disabled || invalidOverride,
-    destination: (channel, id) => {
-      const configuration = options.otlp?.configuration()
-      if (channel === 'otlp' && configuration?.destinationId === id)
-        return { ...configuration, approved: true }
-      const digest = observerUsageRouteDigest(receiver)
-      return channel === 'usage' && receiver && approved(id) && digest
-        ? {
-            endpointHost: new URL(receiver.destination.origin).host,
-            approved: true,
-            configurationDigest: digest,
-          }
-        : undefined
-    },
+    destination: trajectory.observerPolicyDestination(options, receiver, approved),
+    offered: trajectory.observerTrajectoryOffer(receiver, approved),
+    ...(options.trajectory ? { trajectoryEnrollment: options.trajectory.enroll } : {}),
     session: createPolicySessions({
       options,
       live,
       active,
       otlpActive,
+      trajectoryActive,
       source,
       receiver,
       route,
@@ -292,6 +283,7 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
     live,
     active,
     otlpActive,
+    trajectoryActive,
     source,
     disabled,
     invalidOverride,
@@ -445,10 +437,11 @@ type PortsContext = {
   live: RuntimeLive
   active: RuntimeActive
   otlpActive: RuntimeActive
+  trajectoryActive: RuntimeActive
   source: RuntimeSource
   disabled: boolean
   invalidOverride: boolean
-  approved(id: string): boolean
+  approved(id: string, channel?: 'usage' | 'trajectory'): boolean
   current(id: string, channel: ObserverPolicyChannel, ready?: boolean): ObserverGrant | undefined
   authorize: Authorize
   refresh(): Promise<string | undefined>
@@ -466,6 +459,7 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
     options,
     live,
     active,
+    trajectoryActive,
     source,
     disabled,
     invalidOverride,
@@ -536,8 +530,10 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
     authority: {
       current,
       credential: async (id: string) => {
-        const value = active.get(id)
-        if (!value || !current(id, 'usage')) throw Error('observerRequestFenced')
+        const value = current(id, 'usage')
+          ? active.get(id)
+          : current(id, 'trajectory') && trajectoryActive.get(id)
+        if (!value) throw Error('observerRequestFenced')
         return value.credential
       },
       authorizeLocalRebuild: async (
@@ -563,7 +559,7 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
               await authorize(context, name !== 'get', (input as { sessionId?: string }).sessionId)
               if (
                 ((name === 'configure' && (input as { enabled?: boolean }).enabled) || name === 'activate') &&
-                !['usage', ...(options.otlp ? ['otlp'] : [])].includes(
+                !['usage', 'trajectory', ...(options.otlp ? ['otlp'] : [])].includes(
                   (input as { channel?: string }).channel ?? '',
                 )
               )
@@ -622,10 +618,11 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
           }),
       }
     },
-    sourceReady: createObserverPolicySourceRecovery({
+    sourceReady: trajectory.createObserverSourceRecovery({
       options,
       live,
       active,
+      trajectoryActive,
       source,
       disabled,
       invalidOverride,
@@ -635,6 +632,7 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
     ownerChanged() {
       live.overrideEpoch++
       active.clear()
+      trajectoryActive.clear()
       // Retained metadata is generation-stale and cannot publish until the manager proves its old reset receipt.
       options.otlp?.ownerChanged()
       source.clear()
@@ -790,16 +788,19 @@ function createRuntimePolicyAuthority(ctx: PortsContext) {
         options.otlp?.configuration()?.configurationDigest === live.policy.channels.otlp.configurationDigest
           ? [{ channel: 'otlp' as const, destinationId: live.policy.channels.otlp.destinationId! }]
           : []),
-        ...((owned || !denied(id, 'usage')) &&
-        !disabled &&
-        !invalidOverride &&
-        live.policy.channels.usage.enabled &&
-        live.policy.channels.usage.destinationId &&
-        live.policy.channels.usage.configurationDigest ===
-          observerUsageRouteDigest(options.state.o.observerUsageReceiver) &&
-        approved(live.policy.channels.usage.destinationId)
-          ? [{ channel: 'usage' as const, destinationId: live.policy.channels.usage.destinationId }]
-          : []),
+        ...(['usage', 'trajectory'] as const).flatMap((channel) => {
+          const selected = live.policy!.channels[channel]
+          return (owned || !denied(id, channel)) &&
+            !disabled &&
+            !invalidOverride &&
+            selected.enabled &&
+            selected.destinationId &&
+            selected.configurationDigest ===
+              observerUsageRouteDigest(options.state.o.observerUsageReceiver) &&
+            approved(selected.destinationId, channel)
+            ? [{ channel, destinationId: selected.destinationId }]
+            : []
+        }),
       ],
     }
   }

@@ -35,6 +35,7 @@ const reasons = new Set([
   'observerContinuationRequired',
   'observerSourceUnsupported',
   'receiverUnverified',
+  'observerDestinationRequired',
   'storageBlocked',
   'telemetryDisabled',
 ])

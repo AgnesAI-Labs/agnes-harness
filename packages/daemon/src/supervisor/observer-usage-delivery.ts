@@ -218,6 +218,8 @@ export function createObserverUsageDelivery(options: Options) {
   }
   return {
     drain,
+    /** The single accepted issuer and network of this generation, shared with channel 3. */
+    issuer: () => (transport ? { client, transport } : undefined),
     /** No session delivery is running: every fenced sender has settled. */
     idle: () => active.size === 0,
     status: (id: string) => states.get(id) ?? 'receiverUnverified',

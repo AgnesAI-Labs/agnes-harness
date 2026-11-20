@@ -73,6 +73,7 @@ export function normalizeObserverSource(
     page: Awaited<ReturnType<PersistenceObserverReadPort['scanBounded']>>,
     query: { fromSeq: number; limit: number; maxBytes: number; maxEventBytes: number },
     signal: AbortSignal,
+    verified = false,
   ) => {
     if (
       !Array.isArray(page.rows) ||
@@ -94,7 +95,14 @@ export function normalizeObserverSource(
       if (event.seq !== row.seq || !parsedJsonWithin(event, 65536)) throw Error('observerSourceUnsupported')
       return event
     })
-    return { events, sourceBytes: page.sourceBytes, nextSeq: page.nextSeq }
+    if (!verified) return { events, sourceBytes: page.sourceBytes, nextSeq: page.nextSeq }
+    // A snapshot page's rows passed its lease verification: additive chained row digests for the
+    // trajectory projector. Null keeps absent legacy proof absent; nothing here reaches a wire.
+    const rowIntegrity = page.rows.map((row) => ({
+      seq: row.seq,
+      digest: row.integrity && /^[a-f0-9]{64}$/.test(row.integrity.digest) ? row.integrity.digest : null,
+    }))
+    return { events, sourceBytes: page.sourceBytes, nextSeq: page.nextSeq, rowIntegrity }
   }
   return {
     ...(raw?.snapshot
@@ -126,7 +134,7 @@ export function normalizeObserverSource(
             }
             return {
               scan: async (query: Parameters<typeof lease.scan>[0], signal: AbortSignal) =>
-                decode(await lease.scan(query, signal), query, signal),
+                decode(await lease.scan(query, signal), query, signal, true),
               integrityAt: (seq: number, signal: AbortSignal) => lease.integrityAt(seq, signal),
               close,
             }

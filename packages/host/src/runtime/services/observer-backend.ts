@@ -132,7 +132,7 @@ export function createObserverBackend(input: {
         !Number.isSafeInteger(value.toSeq) ||
         value.toSeq < value.fromSeq ||
         typeof value.reasonId !== 'string' ||
-        !/^usage:[a-f0-9]{64}$/.test(value.reasonId)
+        !/^(usage|trajectory):[a-f0-9]{64}$/.test(value.reasonId)
       )
         throw Error('observerSourceUnsupported')
       await input.raw.pin({ sessionId: id, ...value }, signal)
@@ -145,7 +145,7 @@ export function createObserverBackend(input: {
         !value ||
         Object.keys(value).join() !== 'reasonId' ||
         typeof value.reasonId !== 'string' ||
-        !/^usage:[a-f0-9]{64}$/.test(value.reasonId)
+        !/^(usage|trajectory):[a-f0-9]{64}$/.test(value.reasonId)
       )
         throw Error('observerSourceUnsupported')
       await input.raw.release(value.reasonId, signal)

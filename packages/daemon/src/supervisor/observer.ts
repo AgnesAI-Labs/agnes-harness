@@ -20,8 +20,9 @@ import { createObserverPolicyRuntime } from './observer-policy-runtime.js'
 import { createHomeObserverRequestGate } from './observer-request-gate.js'
 import { createObserverRequests } from './observer-requests.js'
 import { createObserverSourceBudget } from './observer-source-budget.js'
+import * as channel3 from './observer-trajectory-home.js'
 import { createObserverUsageOwner } from './observer-usage.js'
-import { createHomeUsageDelivery } from './observer-usage-delivery.js'
+import type { createHomeUsageDelivery } from './observer-usage-delivery.js'
 import type { WorkerPool } from './worker-pool.js'
 
 /** This lifetime is created only after the canonical home's daemon lock has been acquired. */
@@ -34,7 +35,7 @@ export function createSupervisorObserver(
   const abort = new AbortController(),
     signal = abort.signal
   const physical = createObserverPolicyPhysicalStorage({ ...observerLocation(state), signal })
-  let delivery: ReturnType<typeof createHomeUsageDelivery>
+  let delivery: ReturnType<typeof channel3.withTrajectory>
   let pending: Promise<void> | undefined
   let coordinator: ReturnType<typeof createObserverCoordinator> | undefined,
     workerGeneration: number | undefined
@@ -83,7 +84,7 @@ export function createSupervisorObserver(
   policy = supervisorPolicy({
     ...{ state, pool, signal, physical, read, continuity, budget, backend, session, withSourceBudget, otlp },
     notify: (id) => coordinator?.notify(id),
-    fence: policyFence(gate, () => delivery, cancelDeliveries),
+    ...channel3.policy(policyFence, gate, cancelDeliveries, () => delivery),
     changed: () => void activation.evaluate(),
   })
   state.o.observerRequestAuthority ??= policy.authority
@@ -99,8 +100,8 @@ export function createSupervisorObserver(
     })
   usage = openUsage()
   let usageGeneration: number | undefined
-  const deliveryOptions = { state, pool, gate, signal, withSourceBudget, backend }
-  const openDelivery = () => createHomeUsageDelivery({ ...deliveryOptions, view: usage.delivery })
+  const deliveryOptions = { state, pool, gate, signal, withSourceBudget, backend, physical, read }
+  const openDelivery = () => channel3.withTrajectory(deliveryOptions, usage.delivery)
   delivery = openDelivery()
   const ownerQueue = createOwnerQueue(signal),
     serializeOwner = ownerQueue.run
@@ -155,6 +156,7 @@ export function createSupervisorObserver(
           ...(existingSession ? { existingSession } : {}),
         }),
         wakeDelivery: (id) => delivery.wake(id),
+        trajectoryContext: channel3.context(() => ({ policy, delivery })),
         sourceReady: async (id) => {
           await policy.sourceReady(id)
           await otlp.recover(id)
@@ -248,6 +250,7 @@ function openSupervisorCoordinator(options: {
   discover: ReturnType<typeof createObserverOriginDiscovery>
   wakeDelivery(id: string): void
   sourceReady(id: string): Promise<void>
+  trajectoryContext(id: string, head: number): Promise<void>
 }) {
   const { state, read, signal, budget, backend, usage, otlp, discover, wakeDelivery, sourceReady } = options
   return createObserverCoordinator({
@@ -285,7 +288,7 @@ function openSupervisorCoordinator(options: {
           // (the fold skips them), so only an injected committed hook needs the page read again.
           detachedRead: (id: string) => !!state.o.observerCommitted || otlp.detachedRead(id),
         }),
-    ...usageContextHooks(usage, wakeDelivery, sourceReady),
+    ...usageContextHooks(usage, wakeDelivery, sourceReady, options.trajectoryContext),
   })
 }
 
@@ -293,9 +296,12 @@ function usageContextHooks(
   usage: ReturnType<typeof createObserverUsageOwner>,
   wake: (id: string) => void,
   sourceReady: (id: string) => Promise<void>,
+  trajectory: (id: string, head: number) => Promise<void>,
 ) {
   return {
     beforeContext: async (id: string, head: number, caller: AbortSignal) => {
+      // Channel 3 recovers and wakes from this fixed head itself, independent of local usage below.
+      await trajectory(id, head).catch(() => undefined)
       // Only a live Host creation capability can enroll; local materialization does not depend on it.
       try {
         await usage.beforeContext(id, head, caller)
@@ -456,6 +462,7 @@ function supervisorPolicy(o: {
   session: (id: string, signal: AbortSignal) => Promise<import('./remote-session.js').RemoteSession>
   withSourceBudget<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T>
   otlp: ReturnType<typeof createObserverOtlpRuntime>
+  trajectory: import('./observer-trajectory-policy.js').ObserverTrajectoryPort
   notify(id: string): void
   fence(channels: readonly import('./observer-policy-contract.js').ObserverPolicyChannel[], id?: string): void
   changed(): void
@@ -481,6 +488,7 @@ function supervisorPolicy(o: {
     session: o.session,
     withSourceBudget: o.withSourceBudget,
     notify: o.notify,
+    trajectory: o.trajectory,
     fence: o.fence,
     changed: o.changed,
   })

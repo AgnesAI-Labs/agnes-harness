@@ -20,7 +20,13 @@ export interface ObserverReadSnapshot {
   scan(
     query: { fromSeq: number; limit: number; maxBytes: number; maxEventBytes: number },
     signal: AbortSignal,
-  ): Promise<{ events: readonly Readonly<EventEnvelope>[]; nextSeq: number; sourceBytes: number }>
+  ): Promise<{
+    events: readonly Readonly<EventEnvelope>[]
+    nextSeq: number
+    sourceBytes: number
+    /** Optional verified chained row digests aligned with events (null: absent proof); never wire data. */
+    rowIntegrity?: readonly { seq: number; digest: string | null }[]
+  }>
   integrityAt(seq: number, signal: AbortSignal): Promise<string>
   close(): Promise<void>
 }

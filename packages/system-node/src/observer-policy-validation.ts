@@ -77,8 +77,8 @@ export function createObserverPolicyValidation(canonical: (value: unknown) => st
           keys(selected, 'enabled,routeGeneration,destinationId') ||
           keys(selected, 'enabled,routeGeneration,configurationDigest') ||
           keys(selected, 'enabled,routeGeneration,destinationId,configurationDigest')) &&
-        (selected.configurationDigest === undefined ||
-          ((name === 'otlp' || name === 'usage') && hex(selected.configurationDigest))) &&
+        // Each channel's route binds its approved configuration; channel 3 binds its receiver like 2.
+        (selected.configurationDigest === undefined || hex(selected.configurationDigest)) &&
         typeof selected.enabled === 'boolean' &&
         safeRevision(selected.routeGeneration) &&
         selected.routeGeneration <= (v.revision as number) &&

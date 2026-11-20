@@ -121,6 +121,10 @@ export interface ObserverPolicyOwnerOptions {
     channel: ObserverPolicyChannel,
     destinationId: string,
   ): { endpointHost: string; approved: boolean; configurationDigest?: string } | undefined
+  /** The one approved route an owner may select for a channel that has none selected yet. */
+  offered?(channel: ObserverPolicyChannel): string | undefined
+  /** Channel 3's empty catalog enrollment, run under the enabling fence before the floor rises. */
+  trajectoryEnrollment?(): Promise<void>
   telemetryDisabled?: boolean
   restartRequired?: boolean
 }

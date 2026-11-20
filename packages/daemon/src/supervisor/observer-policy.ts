@@ -289,6 +289,10 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
         // The override denies external usage and trajectory; local-only usage recording stays available.
         const external = input.channel !== 'usage' || input.destinationId !== undefined
         if (input.enabled && external && options.telemetryDisabled) throw policyFailure('telemetryDisabled')
+        // Sharing is granted per session AND destination: an enabled channel 3 without one would turn
+        // the Observer on with nothing it could ever share.
+        if (input.enabled && input.channel === 'trajectory' && !input.destinationId)
+          throw policyFailure('observerDestinationRequired')
         if (
           input.enabled &&
           input.destinationId &&
@@ -322,6 +326,12 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
           previous.destinationId !== input.destinationId ||
           previous.configurationDigest !== configurationDigest
         ) {
+          if (input.enabled && input.channel === 'trajectory') {
+            if (!options.trajectoryEnrollment) throw policyFailure('observerSourceUnsupported')
+            await options.trajectoryEnrollment().catch(() => {
+              throw policyFailure('storageBlocked')
+            })
+          }
           if (!safeRevision(target.revision + 1)) throw policyFailure('observerRevisionChanged')
           target.revision++
           target.minimumGrantRevisionByChannel[input.channel] = target.revision

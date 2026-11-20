@@ -7,16 +7,18 @@ import type {
   RuntimeOptions,
   RuntimeSource,
 } from './observer-policy-runtime.js'
+import { trajectorySessionRow } from './observer-trajectory-policy.js'
 
 type SessionContext = {
   options: RuntimeOptions
   live: RuntimeLive
   active: RuntimeActive
   otlpActive: RuntimeActive
+  trajectoryActive: RuntimeActive
   source: RuntimeSource
   receiver: RuntimeOptions['state']['o']['observerUsageReceiver']
   route: string
-  approved(id: string): boolean
+  approved(id: string, channel?: 'usage' | 'trajectory'): boolean
   current(id: string, channel: ObserverPolicyChannel): ObserverGrant | undefined
   commandGuard(context: unknown, id: string): Promise<{ readOnly: boolean }>
   credential(context: unknown): { credential: unknown; principal: string }
@@ -30,6 +32,7 @@ export function createPolicySessions(
     live,
     active,
     otlpActive,
+    trajectoryActive,
     source,
     receiver,
     route,
@@ -64,7 +67,7 @@ export function createPolicySessions(
                 canRevoke: !!current(id, 'otlp'),
               }
             : blocked,
-          trajectory: blocked,
+          trajectory: trajectorySessionRow(options.trajectory, id, continuous, current(id, 'trajectory')),
           usage: {
             state: grant ? 'active' : continuous ? 'local' : 'blocked',
             ...(continuous
@@ -88,10 +91,10 @@ export function createPolicySessions(
       if (
         otlp
           ? !options.otlp || configuration?.destinationId !== input.destinationId
-          : input.channel !== 'usage' || !approved(input.destinationId)
+          : input.channel === 'otlp' || !approved(input.destinationId, input.channel)
       )
         throw Error('observerSourceUnsupported')
-      const selectedActive = otlp ? otlpActive : active
+      const selectedActive = otlp ? otlpActive : input.channel === 'usage' ? active : trajectoryActive
       if (!selectedActive.has(input.sessionId) && selectedActive.size >= 1024)
         throw Error('observerMutationPending')
       const value = credential(context)
@@ -108,6 +111,8 @@ export function createPolicySessions(
         throw Error('observerOwnerChanged')
       live.policy = selected
       if (otlp) await options.otlp!.beforeActivate(input.sessionId)
+      // Channel 3 grants only exist after the empty catalog was enrolled; that is never bootstrapped here.
+      if (input.channel === 'trajectory') await options.trajectory!.ready()
       await command(input.sessionId, 'installRules', { rulesVersion: 'v1' }, context)
       await command(input.sessionId, 'reconcileLocal', {}, context)
       const grant = (await command(
@@ -128,7 +133,7 @@ export function createPolicySessions(
         await command(
           input.sessionId,
           'revoke',
-          { channel: 'usage', destinationId: input.destinationId },
+          { channel: input.channel, destinationId: input.destinationId },
           context,
         )
         throw Error('receiverUnverified')
@@ -158,6 +163,7 @@ export function createPolicySessions(
         }
       }
       source.set(input.sessionId, { generation: origin.generation, state: 'continuous' })
+      if (input.channel === 'trajectory') options.trajectory!.wake(input.sessionId)
       options.notify(input.sessionId)
     },
     async revoke(input, selected, context) {
@@ -168,6 +174,8 @@ export function createPolicySessions(
         { channel: input.channel, destinationId: input.destinationId },
         context,
       )
+      // Revocation purges unsent channel 3 bytes; the ledger revoke above is their proof.
+      if (input.channel === 'trajectory') await options.trajectory?.revoked(input.sessionId)
       options.notify(input.sessionId)
     },
     async enrollContinuation(input, selected, context) {

@@ -58,9 +58,9 @@ export function observerPolicyChannelSnapshot(
 ): ObserverAdminChannel {
   const selected = policy.channels[channel],
     status = source?.channels[channel]
-  const destination = selected.destinationId
-    ? options.destination?.(channel, selected.destinationId)
-    : undefined
+  // Before any selection, channel 3 offers the one approved route (none in production).
+  const destinationId = selected.destinationId ?? (selected.enabled ? undefined : options.offered?.(channel))
+  const destination = destinationId ? options.destination?.(channel, destinationId) : undefined
   // Usage enabled without a destination is local recording only, which the override preserves.
   const local = channel === 'usage' && selected.enabled && !selected.destinationId
   const overridden = channel !== 'otlp' && options.telemetryDisabled === true && !local
@@ -81,7 +81,7 @@ export function observerPolicyChannelSnapshot(
           : status.reason
   return {
     enabled: selected.enabled,
-    ...(selected.destinationId ? { destinationId: selected.destinationId } : {}),
+    ...(destinationId ? { destinationId } : {}),
     ...(destination && /^[a-zA-Z0-9.:[\]-]{1,253}$/.test(destination.endpointHost)
       ? { endpointHost: destination.endpointHost }
       : {}),
