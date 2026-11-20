@@ -1,5 +1,6 @@
 import { jcs, type ObserverGrant, validateAgainst } from '@agnes/protocol'
 import { ObserverGrant as GrantSchema } from '@agnes/protocol/gen/session-v1'
+import { isOtlpScopeChild, type OtlpScopeChild } from './observer-otlp-child.js'
 export type OtlpScopeDescriptor = {
   grantActorDigest: string
   sessionId: string
@@ -14,6 +15,8 @@ export type OtlpScopeDescriptor = {
   projectionGeneration: string
   captureEpoch: number
   grant: ObserverGrant
+  /** Present only for a live resident child's scope: the Host binds it to that same child object. */
+  child?: OtlpScopeChild
 }
 
 const hash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
@@ -30,8 +33,16 @@ export function isOtlpScopeDescriptor(value: unknown): value is OtlpScopeDescrip
     !d ||
     !closed(
       d,
-      'captureEpoch,configurationDigest,contentDigest,destinationKey,grant,grantActorDigest,logicalTurnId,policyNamespaceId,privacyDigest,projectionGeneration,routeGeneration,sessionId,sourceBinding',
+      [
+        ...(d.child === undefined ? [] : ['child']),
+        ...'captureEpoch,configurationDigest,contentDigest,destinationKey,grant,grantActorDigest,logicalTurnId,policyNamespaceId,privacyDigest,projectionGeneration,routeGeneration,sessionId,sourceBinding'.split(
+          ',',
+        ),
+      ]
+        .sort()
+        .join(),
     ) ||
+    (d.child !== undefined && (!isOtlpScopeChild(d.child) || d.child.parentSessionId === d.sessionId)) ||
     !bounded(d.sessionId, 512) ||
     !bounded(d.logicalTurnId, 512) ||
     !bounded(d.projectionGeneration, 128) ||

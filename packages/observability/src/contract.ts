@@ -22,6 +22,11 @@ export interface ObservabilitySession {
   generation?: string
   pin?: string
   version?: string
+  /**
+   * Set by the Host only for a live child session, from its verified child scope: the parent session
+   * key. The official provider exports it only as the opaque `session.parent_id`; never send it raw.
+   */
+  parentSessionKey?: string
   /** Content involving these private roots is always omitted. */
   privateRoots?: readonly string[]
 }

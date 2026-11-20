@@ -80,6 +80,13 @@ export function createObservabilityExportBinding(options: {
     prepare,
     finishStreaming,
     wasInstalled: (scope: ObservabilityExportScope) => installed.has(scope),
+    /** E1: the parent named by a streaming child scope's verified descriptor for this session (A6). */
+    childParent(scope: ObservabilityExportScope, sessionId: string) {
+      const original = streaming.get(scope)
+      return original?.descriptor.sessionId === sessionId
+        ? original.descriptor.child?.parentSessionId
+        : undefined
+    },
     streaming(scope: ObservabilityExportScope, sessionId: string, logicalTurnId: string) {
       const original = streaming.get(scope)
       if (

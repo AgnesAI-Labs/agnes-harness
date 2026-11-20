@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomBytes } from 'node:crypto'
 import {
   administerObservability,
   observabilityDestinationKey,
@@ -10,6 +9,7 @@ import { jcs, type ObserverGrant, sha256Hex } from '@agnes/protocol'
 import { observerPolicyObserving } from '@agnes/system-node/observer-policy-current'
 import type { AssemblyBase } from './assembly-options.js'
 import type { StoresState } from './assembly-stores.js'
+import { createObserverChildOperators } from './observer-child-operators.js'
 import type { createObserverContinuity } from './observer-continuity.js'
 import { recoverOtlpPolicy } from './observer-otlp-recovery.js'
 import {
@@ -18,12 +18,22 @@ import {
   reconcileObserverTelemetryOverride,
 } from './observer-policy.js'
 import type { createObserverPolicyPhysicalStorage } from './observer-policy-checkpoint.js'
+import { createPolicyChildAccess, type PolicyChildAccess } from './observer-policy-child.js'
+import {
+  createPolicyAdminRun,
+  createPolicyCommand,
+  createPolicyFenceAcknowledger,
+  createRuntimePolicyAuthority,
+  exactOwnerCommand,
+  type PrivateCommand,
+} from './observer-policy-command.js'
 import type {
   ObserverOwnerAdminPort,
   ObserverPolicyChannel,
   ObserverPolicyDocument,
   ObserverPolicyHead,
 } from './observer-policy-contract.js'
+import type { ObserverAdminAuthorize, ObserverGuardScope } from './observer-policy-guard.js'
 import { createObserverPolicyInventory } from './observer-policy-inventory.js'
 import { telemetryOverrideRetries } from './observer-policy-overrides.js'
 import {
@@ -65,6 +75,14 @@ export type RuntimeOptions = {
     owner: NonNullable<ReturnType<WorkerPool['businessWorker']>>,
   ): Promise<ObserverPolicyRecoveryHead>
   session(id: string, signal: AbortSignal): Promise<RemoteSession>
+  /** The session the captured Worker already hosts; never opens or wakes one. */
+  existing?(
+    id: string,
+    owner: NonNullable<ReturnType<WorkerPool['businessWorker']>>,
+    signal: AbortSignal,
+  ): Promise<RemoteSession | undefined>
+  /** `otlp.child` through the captured Worker only (A1). */
+  child?(id: string, signal: AbortSignal): Promise<unknown>
   withSourceBudget<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T>
   fence(channels: readonly ObserverPolicyChannel[], sessionId?: string): void
   notify(id: string): void
@@ -96,6 +114,8 @@ export type RuntimeLive = {
         link: object
         host: string
         epoch: number
+        /** Present for a live child's command: the parent it was sent through. */
+        via?: string
       }
     | undefined
 }
@@ -116,6 +136,7 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
   const access = new AsyncLocalStorage<Authorize>(),
     active = new Map<string, RuntimeGrantActive>(),
     otlpActive = new Map<string, RuntimeGrantActive>()
+  const children = createRuntimeChildren(options, live, otlpActive)
   const source = new Map<string, { generation: number; state: string }>()
   const receiver = state.o.observerUsageReceiver,
     route = receiver ? jcs(receiver.destination) : '',
@@ -187,15 +208,13 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
         : !approved(value.grant.destinationId) || receiver?.current(id, value.grant) !== true) ||
       value.generation !==
         `${state.lock.owner.generation}:${pool.businessWorker()?.generation ?? 'closed'}` ||
-      state.sessionOwnership.resolve(id)?.principalId !== value.principal
+      // A live child has no ordinary row; only channel 1 consults its operator entry (I-7).
+      (channel === 'otlp' && !state.sessionOwnership.resolve(id)
+        ? !children.current(id, value.principal)
+        : state.sessionOwnership.resolve(id)?.principalId !== value.principal)
     )
       return undefined
     return structuredClone(value.grant)
-  }
-  const credential = (context: unknown) => {
-    const conn = (context as { conn?: { credential?: unknown; principalId?: string } })?.conn
-    if (!conn?.credential || typeof conn.principalId !== 'string') throw Error('observerAuthorityDenied')
-    return { credential: conn.credential, principal: conn.principalId }
   }
   const fence = (affected: readonly ObserverPolicyChannel[], id?: string) => {
     options.fence(affected, id)
@@ -207,6 +226,8 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
     if (affected.includes('otlp')) {
       options.otlp?.fence(id)
       for (const key of otlpActive.keys()) if (!id || key === id) otlpActive.delete(key)
+      // An owner-wide fence removes every child operator entry (after its work drains).
+      if (!id) children.removeAll()
     }
     if (affected.includes('usage')) for (const key of active.keys()) if (!id || key === id) active.delete(key)
   }
@@ -266,6 +287,7 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
       current,
       credential,
       command,
+      children,
       commandGuard: (context, id) => authorize(context, true, id),
     }),
   })
@@ -308,135 +330,8 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
     fence,
     fenceAcknowledged,
     command,
+    children,
   })
-}
-
-function createPolicyCommand(
-  options: RuntimeOptions,
-  live: RuntimeLive,
-  credential: (context: unknown) => { credential: unknown; principal: string },
-  fence: (channels: readonly ObserverPolicyChannel[], id?: string) => void,
-  access: AsyncLocalStorage<Authorize>,
-) {
-  const { pool, signal } = options
-  return async (
-    id: string,
-    operation: Parameters<RemoteSession['observerCommand']>[0],
-    input: unknown,
-    context: unknown,
-    local = false,
-  ) => {
-    if (local && operation !== 'rebuildLocal') throw Error('observerAuthorityDenied')
-    const guard = access.getStore()
-    if (!guard) throw Error('observerAuthorityDenied')
-    const recheck = () => guard(context, true, id)
-    if ((await recheck()).readOnly) throw Error('E_ADMIN_READ_ONLY')
-    const value = credential(context)
-    return options.withSourceBudget(id, signal, async (caller) => {
-      if (live.ownerCommand !== undefined || (!local && !live.policy) || !live.ack)
-        throw Error('observerAuthorityDenied')
-      const selected = live.policy,
-        acknowledged = live.ack
-      let originalDrain: Promise<void> | undefined, originalExit: Promise<boolean> | undefined
-      try {
-        return await (await options.session(id, caller)).observerCommand(
-          operation,
-          input,
-          value.credential,
-          caller,
-          (runId, execution) => {
-            const worker = pool.businessWorker()
-            if (
-              !worker ||
-              worker.link !== acknowledged.worker.link ||
-              worker.generation !== acknowledged.worker.generation
-            )
-              throw Error('observerOwnerChanged')
-            originalDrain = execution.drained
-            if (live.exitOwner?.link !== worker.link || live.exitOwner.generation !== worker.generation) {
-              live.exitOwner = worker
-              live.exitProof = pool.waitForGenerationExit('@shared', worker.generation)
-            }
-            originalExit = live.exitProof
-            live.ownerCommand = {
-              kind: local ? 'localRebuild' : 'policy',
-              recheck,
-              id,
-              operation,
-              runId,
-              inputDigest: sha256Hex(jcs(input)),
-              namespace: selected?.policyNamespaceId,
-              revision: selected?.revision,
-              credential: jcs(value.credential),
-              generation: worker.generation,
-              link: worker.link,
-              host: acknowledged.host,
-              epoch: live.overrideEpoch,
-            }
-          },
-        )
-      } catch (error) {
-        // Unknown outward completion removes permission immediately; it grants no drain credit.
-        fence(channels, id)
-        throw error
-      } finally {
-        if (originalDrain && originalExit) {
-          await Promise.race([
-            originalDrain,
-            originalExit.then((proven) => (proven ? undefined : new Promise<void>(() => {}))),
-          ])
-        }
-        live.ownerCommand = undefined
-      }
-    })
-  }
-}
-
-function createPolicyFenceAcknowledger(options: RuntimeOptions, live: RuntimeLive) {
-  const { state, pool } = options
-  return async (affected: readonly ObserverPolicyChannel[], id?: string) => {
-    try {
-      await pool.acquireSharedWorker()
-      const worker = pool.businessWorker()
-      if (!worker || !Number.isSafeInteger(live.sequence + 1)) throw Error('observerFenceUnavailable')
-      const nonce = randomBytes(32).toString('hex'),
-        next = ++live.sequence
-      const command = () =>
-        worker.link.command('observer.policy', {
-          version: 1,
-          ownerGeneration: String(state.lock.owner.generation),
-          workerGeneration: worker.generation,
-          nonce,
-          sequence: next,
-          policyNamespaceId: live.policy?.policyNamespaceId ?? null,
-          policyRevision: live.policy?.revision ?? null,
-          channels: [...affected],
-          ...(id ? { sessionId: id } : {}),
-        })
-      const result = (await (options.otlp ? options.otlp.priority(command) : command())) as Record<
-        string,
-        unknown
-      >
-      const actual = pool.businessWorker()
-      if (
-        actual?.link !== worker.link ||
-        actual.generation !== worker.generation ||
-        result.nonce !== nonce ||
-        result.sequence !== next ||
-        result.workerGeneration !== worker.generation ||
-        result.ownerGeneration !== String(state.lock.owner.generation) ||
-        typeof result.hostIncarnation !== 'string' ||
-        !/^[a-f0-9]{64}$/.test(result.hostIncarnation) ||
-        (live.ack?.worker.link === worker.link &&
-          live.ack.worker.generation === worker.generation &&
-          live.ack.host !== result.hostIncarnation)
-      )
-        throw Error('observerFenceUnavailable')
-      live.ack = { worker, host: result.hostIncarnation, sequence: next }
-    } catch {
-      throw Error('observerFenceUnavailable')
-    }
-  }
 }
 
 type PortsContext = {
@@ -460,6 +355,7 @@ type PortsContext = {
   fence: (channels: readonly ObserverPolicyChannel[], id?: string) => void
   fenceAcknowledged: ReturnType<typeof createPolicyFenceAcknowledger>
   unfence(channels: readonly ObserverPolicyChannel[], id?: string): void
+  children: PolicyChildAccess
 }
 function createPolicyRuntimePorts(ctx: PortsContext) {
   const {
@@ -481,6 +377,7 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
     fenceAcknowledged,
     denied,
     command: ownerCommand,
+    children,
   } = ctx
   const { state, signal, storage } = options
   const pending = new Set<Promise<unknown>>()
@@ -552,14 +449,28 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
           throw Error('observerAuthorityDenied')
         if ((await owned.recheck()).readOnly) throw Error('E_ADMIN_READ_ONLY')
       },
-      policy: createRuntimePolicyAuthority(ctx),
+      policy: createRuntimePolicyAuthority({ ...ctx, child: (id) => children.usable(id) }),
+      /** A usable child operator entry for Observer requests (never an ordinary permission). */
+      child: (id: string) => !!children.usable(id),
     },
-    admin(guard: Authorize) {
+    /** The admin guard's child branch (A3), for the endpoint guard only. */
+    childGuard: (id: string, caller: unknown, scope?: ObserverGuardScope) => {
+      const call = caller as { conn?: { principalId?: unknown }; signal?: AbortSignal }
+      return typeof call?.conn?.principalId === 'string' && call.signal
+        ? children.guard(id, call.conn.principalId, scope, call.signal)
+        : Promise.resolve(false)
+    },
+    admin(guard: ObserverAdminAuthorize) {
+      // M2: one operation's guard sees the same method and channel, including every nested recheck.
+      const bound =
+        (scope: ObserverGuardScope): Authorize =>
+        (context, write, id) =>
+          guard(context, write, id, scope)
       const observer = Object.fromEntries(
         Object.keys(owner).map((name) => [
           name,
           (input: never, context: unknown) =>
-            run(guard, async () => {
+            run(bound(adminScope(name, input)), async () => {
               await authorize(context, name !== 'get', (input as { sessionId?: string }).sessionId)
               if (
                 ((name === 'configure' && (input as { enabled?: boolean }).enabled) || name === 'activate') &&
@@ -595,7 +506,7 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
       return {
         observer,
         rebuildLocal: (id: string, context: unknown) =>
-          run(guard, async () => {
+          run(bound({ method: 'rebuildLocal' }), async () => {
             if ((await authorize(context, true, id)).readOnly) throw Error('E_ADMIN_READ_ONLY')
             fence(channels, id)
             await fenceAcknowledged(channels, id)
@@ -603,7 +514,7 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
             unfence(channels, id)
           }),
         observability: (input: Parameters<typeof legacy>[0], context: unknown) =>
-          run(guard, async () => {
+          run(bound({ method: 'observability' }), async () => {
             await authorize(context, !!(input.settings || input.test))
             if ((input.settings?.enabled || input.test) && !options.otlp)
               throw Error('observerPolicyUnavailable')
@@ -635,6 +546,7 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
     ownerChanged() {
       live.overrideEpoch++
       active.clear()
+      children.removeAll()
       // Retained metadata is generation-stale and cannot publish until the manager proves its old reset receipt.
       options.otlp?.ownerChanged()
       source.clear()
@@ -647,37 +559,41 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
   }
 }
 
-type PrivateCommand = { operation: string; inputDigest: string; runId?: string; hostIncarnation?: string }
-function exactOwnerCommand(
-  options: RuntimeOptions,
-  live: RuntimeLive,
-  kind: 'policy' | 'localRebuild',
-  id: string,
-  raw: unknown,
-  command?: PrivateCommand,
-) {
-  const owned = live.ownerCommand,
-    worker = options.pool.businessWorker()
-  if (
-    !owned ||
-    owned.kind !== kind ||
-    owned.id !== id ||
-    owned.operation !== command?.operation ||
-    owned.runId !== command.runId ||
-    owned.inputDigest !== command.inputDigest ||
-    owned.credential !== jcs(raw) ||
-    owned.generation !== worker?.generation ||
-    owned.link !== worker?.link ||
-    owned.host !== command.hostIncarnation ||
-    owned.epoch !== live.overrideEpoch ||
-    (kind === 'policy' &&
-      (owned.namespace !== live.policy?.policyNamespaceId || owned.revision !== live.policy?.revision))
-  )
-    return undefined
-  return owned
+export type RuntimeCommand = ReturnType<typeof createPolicyCommand>
+
+function credential(context: unknown) {
+  const conn = (context as { conn?: { credential?: unknown; principalId?: string } })?.conn
+  if (!conn?.credential || typeof conn.principalId !== 'string') throw Error('observerAuthorityDenied')
+  return { credential: conn.credential, principal: conn.principalId }
+}
+/** Child operator entries; removing one drops the child's OTLP grant at once and waits for its scopes. */
+function createRuntimeChildren(options: RuntimeOptions, live: RuntimeLive, otlpActive: RuntimeActive) {
+  const { pool } = options
+  return createPolicyChildAccess({
+    options,
+    live,
+    operators: createObserverChildOperators(options.state.sessionOwnership, {
+      current: (entry) =>
+        pool.businessWorker()?.link === entry.worker.link &&
+        pool.businessWorker()?.generation === entry.worker.generation &&
+        live.ack?.host === entry.host,
+      drained: (id) => {
+        otlpActive.delete(id)
+        options.fence(['otlp'], id)
+        options.otlp?.fence(id)
+        return options.otlp?.drained(id) ?? Promise.resolve()
+      },
+    }),
+  })
 }
 
-export type RuntimeCommand = ReturnType<typeof createPolicyCommand>
+function adminScope(method: string, input: unknown): ObserverGuardScope {
+  const channel = (input as { channel?: unknown } | undefined)?.channel
+  return ['activate', 'revoke', 'configure'].includes(method) &&
+    (channel === 'otlp' || channel === 'usage' || channel === 'trajectory')
+    ? { method, channel }
+    : { method }
+}
 
 function createOtlpRuntimePolicy(ctx: PortsContext, readOnly: () => Promise<boolean>) {
   const { options, live, otlpActive, current, invalidOverride, denied, fenceAcknowledged } = ctx
@@ -732,75 +648,5 @@ function createOtlpRuntimePolicy(ctx: PortsContext, readOnly: () => Promise<bool
         throw Error('observerRequestFenced')
       return value.credential
     },
-  }
-}
-
-function createPolicyAdminRun(
-  access: AsyncLocalStorage<Authorize>,
-  refresh: () => Promise<unknown>,
-  pending: Set<Promise<unknown>>,
-  changed: () => void,
-) {
-  return <T>(guard: Authorize, work: () => Promise<T>) => {
-    const operation = access.run(guard, async () => {
-      await refresh()
-      try {
-        return await work()
-      } finally {
-        await refresh()
-        changed()
-      }
-    })
-    pending.add(operation)
-    void operation.finally(() => pending.delete(operation)).catch(() => undefined)
-    return operation
-  }
-}
-
-function createRuntimePolicyAuthority(ctx: PortsContext) {
-  const { options, live, denied, disabled, invalidOverride, approved } = ctx
-  const { state, storage } = options
-  return async (
-    id: string,
-    raw: unknown,
-    caller: AbortSignal,
-    command?: { operation: string; inputDigest: string; runId?: string; hostIncarnation?: string },
-  ) => {
-    caller.throwIfAborted()
-    const owned = exactOwnerCommand(options, live, 'policy', id, raw, command)
-    if (owned && (await owned.recheck()).readOnly) throw Error('E_ADMIN_READ_ONLY')
-    if (
-      (live.ownerCommand && !owned) ||
-      !live.policy ||
-      (!owned && channels.every((channel) => denied(id, channel))) ||
-      !storage.isCurrent(live.policy, 'usage', live.policyHead) ||
-      !(raw as { kind?: string })?.kind ||
-      !state.sessionOwnership.resolve(id)?.active
-    )
-      throw Error('observerPolicyUnavailable')
-    return {
-      revision: live.policy.revision,
-      policyNamespaceId: live.policy.policyNamespaceId,
-      minimumGrantRevisionByChannel: { ...live.policy.minimumGrantRevisionByChannel },
-      telemetryDisabled: disabled || invalidOverride,
-      destinations: [
-        ...((owned || !denied(id, 'otlp')) &&
-        live.policy.channels.otlp.enabled &&
-        options.otlp?.configuration()?.destinationId === live.policy.channels.otlp.destinationId &&
-        options.otlp?.configuration()?.configurationDigest === live.policy.channels.otlp.configurationDigest
-          ? [{ channel: 'otlp' as const, destinationId: live.policy.channels.otlp.destinationId! }]
-          : []),
-        ...((owned || !denied(id, 'usage')) &&
-        !disabled &&
-        !invalidOverride &&
-        live.policy.channels.usage.enabled &&
-        live.policy.channels.usage.destinationId &&
-        live.policy.channels.usage.configurationDigest ===
-          observerUsageRouteDigest(options.state.o.observerUsageReceiver) &&
-        approved(live.policy.channels.usage.destinationId)
-          ? [{ channel: 'usage' as const, destinationId: live.policy.channels.usage.destinationId }]
-          : []),
-      ],
-    }
   }
 }

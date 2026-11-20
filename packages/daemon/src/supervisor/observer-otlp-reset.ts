@@ -57,8 +57,10 @@ export function createOtlpReset(options: {
         receipt = old?.reset,
         epoch = options.epoch(),
         generation = options.generation()
+      // M3: a child's OTLP session never takes the recovery path; it needs a new explicit activation.
       if (
         !old ||
+        old.child ||
         !receipt?.verified ||
         !receipt.closed ||
         receipt.consumed ||

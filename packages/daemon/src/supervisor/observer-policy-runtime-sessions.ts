@@ -1,4 +1,5 @@
 import type { ObserverGrant } from '@agnes/protocol'
+import type { PolicyChildAccess } from './observer-policy-child.js'
 import type { ObserverPolicyChannel, ObserverPolicySessionSnapshot } from './observer-policy-contract.js'
 import type {
   RuntimeActive,
@@ -21,10 +22,45 @@ type SessionContext = {
   commandGuard(context: unknown, id: string): Promise<{ readOnly: boolean }>
   credential(context: unknown): { credential: unknown; principal: string }
   command: RuntimeCommand
+  children: PolicyChildAccess
 }
-export function createPolicySessions(
+type SessionPort = NonNullable<import('./observer-policy-contract.js').ObserverPolicyOwnerOptions['session']>
+const blocked = {
+  state: 'blocked' as const,
+  reason: 'observerSourceUnsupported' as const,
+  canActivate: false,
+  canRevoke: false,
+}
+/**
+ * N-1: a live child (reachable only through the guard's child branch) is described from the warm source
+ * map alone; `get` takes no source authority and starts no Worker. Usage and trajectory stay blocked.
+ */
+function childSessionSnapshot(
   ctx: SessionContext,
-): NonNullable<import('./observer-policy-contract.js').ObserverPolicyOwnerOptions['session']> {
+  id: string,
+  selected: Parameters<NonNullable<SessionPort['snapshot']>>[1],
+): ObserverPolicySessionSnapshot {
+  const warm = ctx.source.get(id),
+    continuous =
+      warm?.generation === ctx.options.pool.businessWorker()?.generation && warm?.state === 'continuous',
+    active = !!ctx.current(id, 'otlp')
+  return {
+    sessionId: id,
+    policyNamespaceId: selected.policyNamespaceId,
+    policyRevision: selected.revision,
+    channels: {
+      otlp: active
+        ? { state: 'active', canActivate: continuous, canRevoke: true }
+        : continuous
+          ? { state: 'local', canActivate: true, canRevoke: false }
+          : blocked,
+      usage: blocked,
+      trajectory: blocked,
+    },
+    canEnrollContinuation: !continuous,
+  }
+}
+export function createPolicySessions(ctx: SessionContext): SessionPort {
   const {
     options,
     live,
@@ -37,18 +73,17 @@ export function createPolicySessions(
     current,
     credential,
     command,
+    children,
   } = ctx
   const { state, pool, signal } = options
   return {
     snapshot: async (id, selected): Promise<ObserverPolicySessionSnapshot | undefined> => {
+      if (!state.sessionOwnership.resolve(id))
+        return options.otlp && !state.sessionOwnership.reservationState?.(id)
+          ? childSessionSnapshot(ctx, id, selected)
+          : undefined
       const warm = source.get(id)
       if (!warm || warm.generation !== pool.businessWorker()?.generation) return undefined
-      const blocked = {
-        state: 'blocked' as const,
-        reason: 'observerSourceUnsupported' as const,
-        canActivate: false,
-        canRevoke: false,
-      }
       const grant = current(id, 'usage'),
         continuous = warm.state === 'continuous'
       return {
@@ -94,9 +129,11 @@ export function createPolicySessions(
       const selectedActive = otlp ? otlpActive : active
       if (!selectedActive.has(input.sessionId) && selectedActive.size >= 1024)
         throw Error('observerMutationPending')
-      const value = credential(context)
-      if (state.sessionOwnership.resolve(input.sessionId)?.principalId !== value.principal)
-        throw Error('observerAuthorityDenied')
+      const value = credential(context),
+        ordinary = state.sessionOwnership.resolve(input.sessionId)
+      // N-4: only an OTLP activation consults a live child's operator entry; usage never does (I-7).
+      if (ordinary ? ordinary.principalId !== value.principal : !otlp) throw Error('observerAuthorityDenied')
+      const child = ordinary ? undefined : await children.begin(input.sessionId, value.principal, signal)
       const origin = pool.businessWorker(),
         originAck = live.ack
       if (
@@ -107,19 +144,26 @@ export function createPolicySessions(
       )
         throw Error('observerOwnerChanged')
       live.policy = selected
-      if (otlp) await options.otlp!.beforeActivate(input.sessionId)
-      await command(input.sessionId, 'installRules', { rulesVersion: 'v1' }, context)
-      await command(input.sessionId, 'reconcileLocal', {}, context)
-      const grant = (await command(
-        input.sessionId,
-        'activate',
-        {
+      const binding = child && {
+        parentSessionId: child.target.parentId,
+        childIncarnation: child.target.childIncarnation,
+      }
+      const run = (operation: Parameters<RuntimeCommand>[1], body: unknown) =>
+        command(input.sessionId, operation, body, context, false, child?.target)
+      let grant: ObserverGrant
+      try {
+        if (otlp) await options.otlp!.beforeActivate(input.sessionId, binding)
+        await run('installRules', { rulesVersion: 'v1' })
+        await run('reconcileLocal', {})
+        grant = (await run('activate', {
           channel: input.channel,
           destinationId: input.destinationId,
           expectedPolicyRevision: selected.revision,
-        },
-        context,
-      )) as ObserverGrant
+        })) as ObserverGrant
+      } catch (error) {
+        if (child) children.inert(input.sessionId, child.identity)
+        throw error
+      }
       if (
         !otlp &&
         (receiver?.current(input.sessionId, grant) !== true ||
@@ -151,9 +195,10 @@ export function createPolicySessions(
       })
       if (otlp) {
         try {
-          await options.otlp!.activate(input.sessionId, grant, selected)
+          await options.otlp!.activate(input.sessionId, grant, selected, binding)
         } catch (error) {
           selectedActive.delete(input.sessionId)
+          if (child) children.inert(input.sessionId, child.identity)
           throw error
         }
       }
@@ -161,13 +206,25 @@ export function createPolicySessions(
       options.notify(input.sessionId)
     },
     async revoke(input, selected, context) {
+      const ordinary = state.sessionOwnership.resolve(input.sessionId)
+      if (!ordinary && input.channel !== 'otlp') throw Error('observerAuthorityDenied')
+      const child = ordinary
+        ? undefined
+        : await children.existing(input.sessionId, credential(context).principal, signal)
       live.policy = selected
-      await command(
-        input.sessionId,
-        'revoke',
-        { channel: input.channel, destinationId: input.destinationId },
-        context,
-      )
+      try {
+        await command(
+          input.sessionId,
+          'revoke',
+          { channel: input.channel, destinationId: input.destinationId },
+          context,
+          false,
+          child?.target,
+        )
+      } finally {
+        // A child revoke ends its operator entry; it stays charged until its scopes drain.
+        if (child) children.remove(input.sessionId)
+      }
       options.notify(input.sessionId)
     },
     async enrollContinuation(input, selected, context) {
@@ -181,12 +238,22 @@ export function createPolicySessions(
       )
         throw Error('observerOwnerChanged')
       live.policy = selected
-      await command(
-        input.sessionId,
-        'enrollContinuation',
-        { expectedPolicyRevision: selected.revision, reason: input.reason },
-        context,
-      )
+      const child = state.sessionOwnership.resolve(input.sessionId)
+        ? undefined
+        : await children.begin(input.sessionId, credential(context).principal, signal)
+      try {
+        await command(
+          input.sessionId,
+          'enrollContinuation',
+          { expectedPolicyRevision: selected.revision, reason: input.reason },
+          context,
+          false,
+          child?.target,
+        )
+      } catch (error) {
+        if (child) children.inert(input.sessionId, child.identity)
+        throw error
+      }
       if ((await ctx.commandGuard(context, input.sessionId)).readOnly) throw Error('E_ADMIN_READ_ONLY')
       if (
         pool.businessWorker()?.link !== origin.link ||

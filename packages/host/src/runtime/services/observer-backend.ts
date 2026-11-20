@@ -32,6 +32,8 @@ export function createObserverBackend(input: {
   sourceCurrent?: ReturnType<typeof import('./observer-source-current.js').createObserverSourceCurrent>
   prepareOtlp?(input: unknown, signal: AbortSignal): Promise<unknown>
   root?(id: string, signal: AbortSignal): Promise<NonNullable<ReturnType<Kernel['get']>>>
+  /** Live resident children of the SAME Kernel and storage; read only, never opens or wakes. */
+  child?: import('./observer-child-live.js').ObserverChildLiveReader
   signal: AbortSignal
   deliver(
     id: string,
@@ -164,7 +166,17 @@ export function createObserverBackend(input: {
     }
     if (operation === 'otlp.prepare.local') {
       if (!input.prepareLocalOtlp) throw Error('observerOtlpProviderUnavailable')
+      // A child scope binds only to the same live child object it was admitted for.
+      const target = (args as { child?: unknown } | undefined)?.child
+      if (target !== undefined) {
+        if (!input.child) throw Error('observerOtlpProviderUnavailable')
+        await input.child.target(id, target, signal)
+      }
       return input.prepareLocalOtlp(args, signal, localScope)
+    }
+    if (operation === 'otlp.child') {
+      if (!input.child) throw Error('observerSourceUnsupported')
+      return input.child.lookup(id, args, signal)
     }
     if (operation === 'otlp.root')
       return readObserverRoot(

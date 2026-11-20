@@ -218,6 +218,10 @@ export function createObservability(
         s.root.resource ??= {}
         Object.assign(s.root.resource, {
           'session.id': hash(key, 'session'),
+          // E1: hashed like `session.id`, so it equals the parent's own exported session id.
+          ...(s.context.parentSessionKey
+            ? { 'session.parent_id': hash(s.context.parentSessionKey, 'session') }
+            : {}),
           ...(s.context.workspace ? { 'agh.workspace.id': hash(s.context.workspace, 'workspace') } : {}),
           ...(s.context.generation ? { 'agh.generation.id': hash(s.context.generation, 'generation') } : {}),
           ...(s.context.pin ? { 'agh.pin.id': hash(s.context.pin, 'pin') } : {}),

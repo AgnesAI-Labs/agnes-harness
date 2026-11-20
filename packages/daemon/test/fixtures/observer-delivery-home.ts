@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ResolvedProfile } from '@agnes/host'
@@ -80,6 +80,10 @@ export async function home(
     secretRef?: string
     readOnly?: boolean
     otlp?: boolean
+    /** A real ownership index instead of the fixture's "every id is the owner's" stand-in. */
+    ownership?: import('@agnes/daemon-foundation/storage/session-ownership').SessionPrincipalOwnership
+    /** Real Base subagent tools with a scripted parent model (see the worker fixture). */
+    children?: boolean
   } = {},
 ) {
   const ownerHome = join(root, 'home'),
@@ -103,6 +107,10 @@ export async function home(
   }
   await writeFile(file, JSON.stringify(profile))
   if (route.otlp) await writeFile(join(root, 'enable-otel-fixture'), 'synthetic')
+  if (route.children) {
+    await writeFile(join(root, 'child-otlp-fixture'), 'synthetic')
+    await writeFile(join(root, 'parent-script.json'), '[]')
+  }
   let runtime: ReturnType<typeof createSupervisorObserver> | undefined, remote: RemoteSession | undefined
   let stderr = ''
   const originals: Array<{
@@ -122,7 +130,8 @@ export async function home(
       dataDir,
       socketPath: localSocketPath(join(root, 'c.sock')),
       workersSocketPath: localSocketPath(join(root, 'w.sock')),
-      limits: { ...DEFAULT_LIMITS, workerStartupMs: 30_000 },
+      // The real Base package loads every extension through tsx: allow its first transform.
+      limits: { ...DEFAULT_LIMITS, workerStartupMs: route.children ? 240_000 : 30_000 },
     },
     profile,
     profileFile: file,
@@ -166,7 +175,7 @@ export async function home(
   const state = {
     lock: { owner: { generation: actualPolicy ? randomUUID() : 'fixture-daemon' } },
     ownerHome,
-    sessionOwnership: { resolve: () => ({ active: true, principalId: 'local-owner' }) },
+    sessionOwnership: route.ownership ?? { resolve: () => ({ active: true, principalId: 'local-owner' }) },
     workspaceCatalog: { restoreBinding: async () => ({ canonicalRoot: root }) },
     o: {
       config: { dataDir },
@@ -210,10 +219,13 @@ export async function home(
       remote = new RemoteSession('s', 'fixture', pool.businessWorker()!.generation, channel, root)
     })())
   const others = new Map<string, RemoteSession>()
+  /** Every id the ordinary cold-opening resolver was asked for, in order. */
+  const coldOpens: string[] = []
   runtime = createSupervisorObserver(
     state as never,
     pool,
     async (id) => {
+      coldOpens.push(id)
       const other = others.get(id)
       if (other) return other
       await open()
@@ -254,6 +266,7 @@ export async function home(
 
     return {
       runtime,
+      coldOpens,
       ownerGeneration: state.lock.owner.generation,
       pool,
       originalStatus,
@@ -295,6 +308,27 @@ export async function home(
       async turns(count: number, first = 1) {
         await open()
         await channel!.command('append', { tx: turnRows(count, first) })
+      },
+      /** One real model turn of 's': the parent model takes these steps, then answers with text. */
+      async prompt(
+        steps: readonly { tool?: string; args?: Record<string, string | boolean>; text?: string }[],
+      ) {
+        await open()
+        await writeFile(join(root, 'parent-script.json'), JSON.stringify([...steps, { text: 'parent done' }]))
+        await remote!.enqueue('next-turn', {
+          content: [{ type: 'text', text: 'delegate' }],
+          actor: { id: 'owner', org: 'test', role: 'owner', deptPath: [], attrs: {} },
+          kind: 'prompt',
+        })
+        return remote!.run({ until: 'turn-end', signal: new AbortController().signal })
+      },
+      /** Child keys in the order each child first called the model. */
+      async childKeys() {
+        try {
+          return JSON.parse(await readFile(join(root, 'children.json'), 'utf8')) as string[]
+        } catch {
+          return []
+        }
       },
       async close() {
         // Capture THIS original set before shutdown. No replacement/generation lookup is proof.

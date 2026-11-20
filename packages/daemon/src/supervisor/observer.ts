@@ -82,6 +82,7 @@ export function createSupervisorObserver(
   })
   policy = supervisorPolicy({
     ...{ state, pool, signal, physical, read, continuity, budget, backend, session, withSourceBudget, otlp },
+    ...{ child: client.child, existing: existingSession },
     notify: (id) => coordinator?.notify(id),
     fence: policyFence(gate, () => delivery, cancelDeliveries),
     changed: () => void activation.evaluate(),
@@ -153,6 +154,7 @@ export function createSupervisorObserver(
           budget,
           signal,
           ...(existingSession ? { existingSession } : {}),
+          operatedChild: (id) => policy.authority.child(id),
         }),
         wakeDelivery: (id) => delivery.wake(id),
         sourceReady: async (id) => {
@@ -221,6 +223,7 @@ export function createSupervisorObserver(
       notify: (id) => coordinator?.notify(id),
       fence,
       otlp: otlp.request,
+      child: (id) => policy.authority.child(id),
     }),
     stop,
     async dispose() {
@@ -454,6 +457,8 @@ function supervisorPolicy(o: {
   budget: ReturnType<typeof createObserverSourceBudget>
   backend: ReturnType<typeof createObserverBackendClient>['backend']
   session: (id: string, signal: AbortSignal) => Promise<import('./remote-session.js').RemoteSession>
+  existing?: ExistingObserverSession | undefined
+  child(id: string, signal: AbortSignal): Promise<unknown>
   withSourceBudget<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T>
   otlp: ReturnType<typeof createObserverOtlpRuntime>
   notify(id: string): void
@@ -479,6 +484,8 @@ function supervisorPolicy(o: {
         import('./observer-policy-recovery.js').ObserverPolicyRecoveryHead
       >,
     session: o.session,
+    ...(o.existing ? { existing: o.existing } : {}),
+    child: o.child,
     withSourceBudget: o.withSourceBudget,
     notify: o.notify,
     fence: o.fence,

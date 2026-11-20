@@ -183,6 +183,12 @@ export function createObserverBackendClient(pool: WorkerPool, signal: AbortSigna
   return {
     backend,
     read,
+    /** A1: `otlp.child` only through the currently captured Worker; it never acquires one. */
+    child(id: string, caller: AbortSignal) {
+      const owner = pool.businessWorker()
+      if (!owner) return Promise.reject(Error('observerOwnerChanged'))
+      return backend(id, 'otlp.child', { version: 1, childSessionId: id }, caller, owner)
+    },
     readOwned(owner: NonNullable<ReturnType<WorkerPool['businessWorker']>>): ObserverReadPort {
       return {
         list: (cursor, limit, caller) =>

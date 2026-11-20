@@ -300,6 +300,13 @@ export class HostedSessions {
           this.openingAborts.delete(frame.requestId)
         }
       })
+    // A command for a live child goes through its open parent; it never wakes or opens the parent.
+    if (
+      frame.method === 'observer.command' &&
+      Object.hasOwn(frame.params as object, 'target') &&
+      (this.dormant(frame.sessionKey) || !this.sessions.has(frame.sessionKey))
+    )
+      throw new Error('observerAuthorityDenied')
     // Background reconciliation never wakes a hibernated session. What the host keeps for it is
     // reconciled by the first discovery tick after the session wakes for its own reasons.
     if (

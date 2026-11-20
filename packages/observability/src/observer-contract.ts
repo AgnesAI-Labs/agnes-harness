@@ -161,6 +161,7 @@ export type ObserverBackendOperation =
   | 'deliver'
   | 'head'
   | 'otlp.root'
+  | 'otlp.child'
   | 'otlp.prepare'
   | 'otlp.prepare.local'
   | 'usage.delivery-recovery'

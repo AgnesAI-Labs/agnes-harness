@@ -67,6 +67,7 @@ export function createObserverOtlpRuntime(options: OtlpRuntimeOptions) {
     activate: runtime.activate,
     current: runtime.current,
     fence: runtime.fence,
+    drained: runtime.drained,
     ownerChanged: runtime.ownerChanged,
     beforeProjectionOpen: runtime.beforeProjectionOpen,
     stage: runtime.stage,
@@ -164,6 +165,11 @@ class ObserverOtlpRuntime {
       scope.release()
       session.scopes.delete(scope.descriptor.logicalTurnId)
     })())
+  /** Joins the original retirement of every scope of that (fenced) session. */
+  drained = async (id: string) => {
+    const session = this.sessions.get(id)
+    if (session) await Promise.all([...session.scopes.values()].map((scope) => this.retire(session, scope)))
+  }
   fence = (id?: string) => {
     for (const [key, session] of this.sessions)
       if (!id || id === key) {
@@ -234,6 +240,7 @@ class ObserverOtlpRuntime {
         turnStartSeq: cut.turnStartSeq,
         turnId: cut.turnId,
         sourceProof: view.first.sourceProof,
+        ...(session.child ? { child: session.child } : {}),
       },
       signal,
       session.control.worker,
@@ -265,6 +272,7 @@ class ObserverOtlpRuntime {
       routeGeneration: candidate.policy.channels.otlp.routeGeneration,
       projectionGeneration: session.generation,
       captureEpoch: session.epoch,
+      ...(session.child ? { child: structuredClone(session.child) } : {}),
     }
     const release = this.budget.reserve(descriptor, 1, 2 * otlpAuthorizationBytes(descriptor)),
       scope: Scope = {
@@ -314,22 +322,24 @@ class ObserverOtlpRuntime {
     )
       refuse()
   }
-  beforeActivate = async (id: string) => {
+  beforeActivate = async (id: string, child?: Session['child']) => {
     const release = this.budget.reserve({ sessionId: id, preflight: true })
     try {
-      await prepareOtlpActivation(this.sessions.get(id), (input) => this.root(id, input, this.options.signal))
+      await prepareOtlpActivation(this.sessions.get(id), (input) =>
+        this.root(id, { ...(input as object), ...(child ? { child } : {}) }, this.options.signal),
+      )
     } finally {
       release()
     }
   }
-  activate = async (id: string, grant: ObserverGrant) => {
+  activate = async (id: string, grant: ObserverGrant, _policy?: unknown, child?: Session['child']) => {
     const resources = await this.options.usage().otlpIndex()
     await this.barrier
     const activationEpoch = this.epoch
     const candidate = this.options.policy().otlpCandidate(id)
     if (!candidate || jcs(candidate.grant) !== jcs(grant) || resources.generation !== this.generation)
       refuse()
-    const proof = await this.root(id, {}, this.options.signal)
+    const proof = await this.root(id, child ? { child } : {}, this.options.signal)
     if (
       !proof.sourceBinding ||
       !proof.grantActorDigest ||
@@ -366,6 +376,7 @@ class ObserverOtlpRuntime {
       generation: resources.generation,
       control,
       fenced: true,
+      ...(child ? { child: structuredClone(child) } : {}),
     }
     this.sessions.set(id, next)
     prior?.progress.releaseFrontier()

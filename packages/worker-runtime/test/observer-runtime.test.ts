@@ -237,3 +237,74 @@ it('installs the real executable backend lane, reads cold facts without a run, a
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it.each([
+  [
+    'not this parent',
+    { parentSessionId: 'other', childIncarnation: 'a'.repeat(64) },
+    { childIncarnation: 'a'.repeat(64) },
+  ],
+  ['closed or unknown', undefined, { childIncarnation: 'a'.repeat(64) }],
+  [
+    'old incarnation',
+    { parentSessionId: 'parent', childIncarnation: 'b'.repeat(64) },
+    { childIncarnation: 'a'.repeat(64) },
+  ],
+  [
+    'extra key',
+    { parentSessionId: 'parent', childIncarnation: 'a'.repeat(64) },
+    { childIncarnation: 'a'.repeat(64), x: 1 },
+  ],
+  [
+    'the parent itself',
+    { parentSessionId: 'parent', childIncarnation: 'a'.repeat(64) },
+    { childIncarnation: 'a'.repeat(64), sessionId: 'parent' },
+  ],
+] as const)(
+  'A5 runs a child-targeted command only on that live child of this parent (%s)',
+  async (_name, live, target) => {
+    const { observerCommand } = await import('../src/observer-commands.js')
+    const executed: string[] = [],
+      looked: string[] = []
+    const host = {
+      observerBackend: async (id: string, operation: string) => {
+        looked.push(`${id}:${operation}`)
+        if (!live) throw Error('observerSourceUnsupported')
+        return { version: 1, childSessionId: id, creationId: 'c', kind: 'spawn', boundarySeq: 3, ...live }
+      },
+      observerCommand: {
+        execute: (id: string) => {
+          executed.push(id)
+          return { result: Promise.resolve('done'), drained: Promise.resolve() }
+        },
+      },
+    } as unknown as Host
+    const session = { key: 'parent', ac: new AbortController() } as never
+    const params = (value: unknown) => ({
+      operation: 'installRules',
+      input: { rulesVersion: 'v1' },
+      credential: { kind: 'local' },
+      runId: `observer:${Math.random()}`,
+      target: value,
+    })
+    await expect(
+      observerCommand(host, session, params({ sessionId: 'parent/c', ...target }), new Map()),
+    ).rejects.toThrow('observerAuthorityDenied')
+    expect(executed).toEqual([])
+    // The exact live child of this parent runs on the child, never on the parent.
+    const exact = { parentSessionId: 'parent', childIncarnation: 'a'.repeat(64) }
+    const ok = {
+      ...host,
+      observerBackend: async (id: string) => ({ version: 1, childSessionId: id, ...exact }),
+    }
+    await expect(
+      observerCommand(
+        ok as unknown as Host,
+        session,
+        params({ sessionId: 'parent/c', childIncarnation: 'a'.repeat(64) }),
+        new Map(),
+      ),
+    ).resolves.toBe('done')
+    expect(executed).toEqual(['parent/c'])
+  },
+)

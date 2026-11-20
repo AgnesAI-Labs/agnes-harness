@@ -3,7 +3,10 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
+import { MemorySessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
+import { requireSessionOwner } from '@agnes/daemon-rpc/local/methods/agnes'
 import { expect, it } from 'vitest'
+import { observerAdminGuard } from '../src/supervisor/observer-policy-guard.js'
 import { home } from './fixtures/observer-delivery-home.js'
 
 const context = { conn: { credential: { kind: 'local' }, principalId: 'local-owner' } }
@@ -109,3 +112,81 @@ it('runs nothing by default, records only sessions created while local usage is 
     await rm(root, { recursive: true, force: true })
   }
 }, 90_000)
+
+it('C6 runs no child lookup and writes no Observer fact for a live resident child while every channel is off', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'observer-default-off-child-')))
+  let app: Awaited<ReturnType<typeof home>> | undefined
+  try {
+    const ownership = new MemorySessionPrincipalOwnership()
+    ownership.bindNew('s', 'local-owner')
+    ownership.activateNew('s', 'local-owner')
+    app = await home(
+      root,
+      () => undefined,
+      () => true,
+      true,
+      { children: true, ownership },
+    )
+    app.runtime.start()
+    await app.prompt([
+      { tool: 'tool_describe', args: { name: 'subagent_spawn' } },
+      { tool: 'subagent_spawn', args: { task: 'child task', isolation: 'shared', wait: true } },
+    ])
+    const [child] = await app.childKeys()
+    expect(child).toBeDefined()
+    const frames: string[] = []
+    const link = app.pool.businessWorker()!.link as { command(...args: unknown[]): Promise<unknown> }
+    const original = link.command.bind(link)
+    link.command = (...args) => {
+      frames.push(String(args[0]))
+      return original(...args)
+    }
+    const cx = {
+      sessionOwnership: ownership,
+      registry: { get: () => undefined },
+      workspaces: { sessionPath: () => undefined },
+    }
+    const ports = app.runtime.policy.admin(
+      observerAdminGuard({
+        local: () => {},
+        owner: (id, caller) => requireSessionOwner(cx)('observer', id, caller),
+        child: app.runtime.policy.childGuard,
+        readOnly: async () => false,
+      }),
+    )
+    const caller = { ...context, signal: new AbortController().signal }
+    // The child branch does not run while off: the ordinary refusal stands, with no Worker round trip.
+    // SESSION_NOT_FOUND (-32003) or CAPABILITY_DENIED (-32006): the ordinary owner refusal.
+    await expect(ports.observer.get({ sessionId: child! }, caller)).rejects.toSatisfy((error) =>
+      [-32003, -32006].includes((error as { code?: number }).code ?? 0),
+    )
+    expect(frames).toEqual([])
+    link.command = original
+    await app.runtime.reconcile()
+    expect(app.runtime.activation()).toEqual({ mode: 'off', timer: false })
+    expect(app.runtime.otlpHealth().coordinator).toBeUndefined()
+    const head = (await app.pool.businessWorker()!.link.command('observer.backend', {
+      id: child,
+      operation: 'head',
+      input: {},
+      runId: 'probe-head',
+    })) as { seq: number }
+    const types: string[] = []
+    for (let fromSeq = 1; fromSeq <= head.seq; ) {
+      const page = await app.runtime.source.scan(
+        child!,
+        { fromSeq, toSeq: head.seq, limit: 64, maxBytes: 1024 * 1024, maxEventBytes: 1024 * 1024 },
+        new AbortController().signal,
+      )
+      types.push(...page.events.map((row) => row.type))
+      fromSeq = page.nextSeq
+    }
+    expect(types).toContain('turn/end')
+    expect(types.filter((type) => type.startsWith('x/observer/'))).toEqual([])
+    expect(existsSync(join(root, 'home', 'observability'))).toBe(false)
+    expect(existsSync(join(root, 'witness'))).toBe(false)
+  } finally {
+    await app?.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 120_000)

@@ -20,8 +20,15 @@ export async function observerParentPrefix(
   }
 }
 
-/** Inherited controls remain source evidence; they never supply this root's identity or grants. */
-export function observerOwnBirth(id: string, parent: { key: string; boundarySeq: number } | undefined) {
+/**
+ * Inherited controls remain source evidence; they never supply this root's identity or grants. A delegated
+ * child folds only with its committed task record's `delegation`, which its own start must equal.
+ */
+export function observerOwnBirth(
+  id: string,
+  parent: { key: string; boundarySeq: number } | undefined,
+  delegation?: Readonly<{ kind: 'spawn' | 'fork'; creationId: string }>,
+) {
   const ownSeq = (parent?.boundarySeq ?? 0) + 1
   let startDigest: string | undefined,
     requiresContinuity = !!parent,
@@ -40,13 +47,17 @@ export function observerOwnBirth(id: string, parent: { key: string; boundarySeq:
           key?: string
           parent?: { key?: string; boundarySeq?: number }
           imported?: unknown
-          delegation?: unknown
+          delegation?: { kind?: unknown; creationId?: unknown }
         }
         if (
           event.seq !== ownSeq ||
           startDigest ||
           data.key !== id ||
-          data.delegation !== undefined ||
+          (delegation
+            ? !parent ||
+              data.delegation?.kind !== delegation.kind ||
+              data.delegation.creationId !== delegation.creationId
+            : data.delegation !== undefined) ||
           jcs(data.parent ?? null) !== jcs(parent ?? null) ||
           event.origin !== 'system' ||
           event.trust !== 'trusted' ||

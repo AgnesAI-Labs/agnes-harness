@@ -155,6 +155,8 @@ export function createObserverPolicySourceRecovery(ctx: {
     if (!channels || (!channels.otlp.enabled && !(channels.usage.enabled && channels.usage.destinationId)))
       return
     if (disabled || invalidOverride) return
+    // A4: nothing is opened for an id with no active ordinary owner, such as a live child.
+    if (!state.sessionOwnership.resolve(id)?.active) return
     const origin = pool.businessWorker(),
       warm = source.get(id)
     if (!origin || warm?.generation === origin.generation) return

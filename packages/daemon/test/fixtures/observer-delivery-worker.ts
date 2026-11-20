@@ -1,18 +1,77 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { defaultLoopPlugin } from '@agnes/base'
 import { createTestHost } from '@agnes/host/testkit'
 import { observabilityPlugin } from '@agnes/observability'
 import { normalizePluginExport } from '@agnes/plugin-runtime/host'
+import type { InferenceEvent, Provider } from '@agnes/protocol'
 import { runWorkerExecutable } from '@agnes/worker-runtime'
+
+/**
+ * Real Base subagent tools on the real default loop. The parent model follows the steps the test writes
+ * to `parent-script.json`; each child answers with text and records its key once, in first-seen order.
+ */
+async function childFixtureProvider(root: string): Promise<Provider> {
+  // Loaded only for the child fixture, so every other case starts its Worker exactly as before.
+  const { fakeModel, ScriptedProvider } = await import('@agnes/ai/testkit')
+  const models = [fakeModel({ route: 'gw', id: 'm1' })]
+  const file = (name: string) => join(root, name)
+  const next = (): InferenceEvent[] => {
+    const steps = JSON.parse(readFileSync(file('parent-script.json'), 'utf8')) as {
+      tool?: string
+      args?: Record<string, string | boolean>
+      text?: string
+    }[]
+    const step = steps.shift() ?? { text: 'parent idle' }
+    writeFileSync(file('parent-script.json'), JSON.stringify(steps))
+    return step.tool
+      ? [
+          {
+            type: 'toolcall_end',
+            call: { toolUseId: '', name: step.tool, args: step.args ?? {}, ordinal: 0 },
+            via: 'native',
+          },
+          { type: 'done', reason: 'toolUse' },
+        ]
+      : [
+          { type: 'text_delta', delta: step.text ?? 'parent idle' },
+          { type: 'done', reason: 'stop' },
+        ]
+  }
+  const parent = new ScriptedProvider({ models, scripts: [() => next()], onExhausted: 'repeat-last' })
+  const child = new ScriptedProvider({
+    models,
+    scripts: [
+      (request) => {
+        const known = existsSync(file('children.json'))
+          ? (JSON.parse(readFileSync(file('children.json'), 'utf8')) as string[])
+          : []
+        if (!known.includes(request.sessionKey))
+          writeFileSync(file('children.json'), JSON.stringify([...known, request.sessionKey]))
+        return [
+          { type: 'text_delta', delta: 'child turn' },
+          { type: 'done', reason: 'stop' },
+        ]
+      },
+    ],
+    onExhausted: 'repeat-last',
+  })
+  return {
+    models: () => models,
+    infer: (request, options) => (request.sessionKey === 's' ? parent : child).infer(request, options),
+  }
+}
 
 await runWorkerExecutable({
   async buildHost(profile, _prompter, resources) {
     const root = dirname(dirname(profile.dataDir))
     let host: Awaited<ReturnType<typeof createTestHost>>['host']
     const observer = resources.observer!
+    const children = existsSync(join(root, 'child-otlp-fixture')),
+      otel = existsSync(join(root, 'enable-otel-fixture'))
     host = (
       await createTestHost({
         dataDir: profile.dataDir,
@@ -21,7 +80,15 @@ await runWorkerExecutable({
         profileInputs: { user: { name: profile.name } },
         workspaceRoot: root,
         disableSessionTitle: true,
-        ...(existsSync(join(root, 'enable-otel-fixture'))
+        // Children use the real Base package (its subagent extension, default loop and OTLP provider).
+        ...(children
+          ? {
+              packageDirs: { '@agnes/base': fileURLToPath(new URL('../../../base', import.meta.url)) },
+              provider: await childFixtureProvider(root),
+              limits: { 'lease.ttl_ms': 14_400_000 },
+            }
+          : {}),
+        ...(otel
           ? {
               packages: {
                 '@agnes/base': {

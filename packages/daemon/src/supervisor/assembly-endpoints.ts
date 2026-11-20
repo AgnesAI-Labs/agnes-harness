@@ -59,6 +59,7 @@ import { daemonDoctor } from './doctor.js'
 import { feedbackPorts } from './feedback-ports.js'
 import { registerOwnerInputReview } from './managed-input-review.js'
 import { registerManagedWorkspaceGrants } from './managed-workspace-grants.js'
+import { observerAdminGuard } from './observer-policy-guard.js'
 import { observerPorts } from './observer-ports.js'
 import { registerPluginRuntimeIngress } from './plugin-runtime-ingress.js'
 import { activateForkOwnership } from './registry-facade.js'
@@ -585,13 +586,14 @@ function registerAdminEndpoints(
         localPackageAdminAuthority(['packages.read'])(caller),
       ),
     )
-  const policy = state.observer.policy.admin(async (raw, write, id) => {
-    const caller = raw as CallContext
-    caller.signal.throwIfAborted()
-    requireLocalAdminAuthority(caller, authority, write)
-    if (id !== undefined) requireSessionOwner(cx)('observer', id, caller)
-    return { readOnly: await readOnly(caller) }
-  })
+  const policy = state.observer.policy.admin(
+    observerAdminGuard({
+      local: (caller, write) => requireLocalAdminAuthority(caller, authority, write),
+      owner: (id, caller) => requireSessionOwner(cx)('observer', id, caller),
+      child: state.observer.policy.childGuard,
+      readOnly,
+    }),
+  )
   registerDiagnostics(ep, {
     ...(o.telemetry ? { administerTelemetry: o.telemetry.admin } : {}),
     observer: policy.observer,

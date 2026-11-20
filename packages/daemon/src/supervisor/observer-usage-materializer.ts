@@ -8,6 +8,33 @@ import {
 } from './observer-usage-context.js'
 import { inspectUsageScope, type UsageScopeState } from './observer-usage-scope.js'
 
+/** Folds the source prefix [1, head] under one lease; rows already folded are skipped by the projection. */
+async function foldPrefix(
+  read: UsageContext['options']['read'],
+  projection: { fold(events: Iterable<Readonly<import('@agnes/protocol').EventEnvelope>>): Promise<unknown> },
+  id: string,
+  head: number,
+  signal: AbortSignal,
+) {
+  const lease = await read.snapshot?.(id, head, signal)
+  try {
+    for (let from = 1; from <= head; ) {
+      const query = {
+        fromSeq: from,
+        toSeq: head,
+        limit: 64,
+        maxBytes: 1024 * 1024,
+        maxEventBytes: 4 * 1024 * 1024,
+      }
+      const page = lease ? await lease.scan(query, signal) : await read.scan(id, query, signal)
+      if (page.nextSeq <= from || page.nextSeq > head + 1) throw Error('observerSourceUnsupported')
+      await projection.fold(page.events)
+      from = page.nextSeq
+    }
+  } finally {
+    await lease?.close()
+  }
+}
 /**
  * Materialization progress for one session namespace, in the disposable projection index: the last
  * record key already put, viewed and created, and the retained viewer count (null: recount).
@@ -65,6 +92,9 @@ export function createUsageMaterializer(context: UsageContext) {
         await index.set(`scope/${key(id)}`, state)
         if (rebuild) await index.set(`seed/${key(id)}`, rebuild)
       })
+      // Admitted only after an earlier out-of-scope inspection (an explicitly enrolled live child):
+      // nothing is folded yet, so fold its prefix now; the coordinator's next page then continues in order.
+      if (selected && old && !old.scope) await foldPrefix(options.read, await projector(id), id, head, caller)
       await control.set(`session/${key(id)}`, {
         ...old,
         revision: old?.revision ?? 0,
