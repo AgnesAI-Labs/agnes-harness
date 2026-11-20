@@ -171,6 +171,7 @@ export async function startObservabilityFeed(input: {
     },
     ...(input.sourceCurrent ? { sourceCurrent: input.sourceCurrent } : {}),
     ...(input.policyCurrent ? { policyCurrent: input.policyCurrent } : {}),
+    ended: (scope) => scopeDrain.ended(scope),
     open: () =>
       openObservabilityExporter({
         providers: input.providers,
@@ -294,6 +295,8 @@ export async function startObservabilityFeed(input: {
       }
       const touched = new Set<import('@agnes/observability/contract').ObservabilityExportScope>()
       const completed = new Set<import('@agnes/observability/contract').ObservabilityExportScope>()
+      // Scopes whose final page arrived; one this delivery never captured still ends (N-2).
+      const finals = new Set<import('@agnes/observability/contract').ObservabilityExportScope>()
       try {
         for (const event of events) {
           if (metadata && event.seq > metadata.sourceCut) {
@@ -321,6 +324,7 @@ export async function startObservabilityFeed(input: {
             dropped++
             continue
           }
+          if (page.completion && !page.page.cursor) finals.add(page.context.scope)
           try {
             identity ??= createObservabilityIdentity(input.home)
           } catch {
@@ -491,6 +495,7 @@ export async function startObservabilityFeed(input: {
             scopeDrain.seal(scope)
           }
         }
+        for (const scope of finals) if (!touched.has(scope)) scopeDrain.ended(scope)
       }
     },
     // Registration owns facade disposal. Abort admission only; early disposal would decref twice.

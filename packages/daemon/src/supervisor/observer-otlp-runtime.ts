@@ -17,7 +17,7 @@ import {
   settleOtlpChild,
 } from './observer-otlp-child.js'
 import { createOtlpControl, OtlpControlCapacity } from './observer-otlp-control.js'
-import { retainOtlpNative, unpublishedOtlpRoot } from './observer-otlp-native.js'
+import { deadOtlpScope, retainOtlpNative, unpublishedOtlpRoot } from './observer-otlp-native.js'
 import { readOtlpConfiguration } from './observer-otlp-policy.js'
 import { createOtlpProgress, createOtlpRecordBudget, OtlpRecordCapacity } from './observer-otlp-progress.js'
 import { createOtlpReset } from './observer-otlp-reset.js'
@@ -96,6 +96,8 @@ class ObserverOtlpRuntime {
   private readonly settled = new Map<string, OtlpSettledChild>()
   private readonly dropping = new Map<string, Promise<void>>()
   private epoch = 0
+  /** N-2: scanned rows never delivered, settled as dropped (channel 1 is best effort with counted loss). */
+  private dropped = 0
   private generation: string | undefined
   private barrier = Promise.resolve()
   private boundary = 'idle'
@@ -171,12 +173,26 @@ class ObserverOtlpRuntime {
     (scope.retiring ??= (async () => {
       scope.closed = true
       // The authenticated retire reply joins Host/provider original drain; only captured true exit is an alternative.
-      await scope.control.retire(scope.id, session.fenced)
+      await scope.control.retire(scope.id, session.fenced || scope.dead === true)
       for (const range of scope.ranges) await session.progress.drained(range)
-      for (const [id, job] of this.jobs) if (job.scope === scope) this.jobs.delete(id)
+      // A job its scope never completed delivered no confirmed row: it settles here as dropped.
+      for (const [id, job] of this.jobs)
+        if (job.scope === scope) {
+          this.jobs.delete(id)
+          this.dropped++
+        }
       scope.release()
       session.scopes.delete(scope.descriptor.logicalTurnId)
     })())
+  /**
+   * N-2: the captured Worker fenced this scope for good (its Host guard died, for example) while this
+   * owner got no fence. It retires through the drain rules as if fenced; the rest of a live turn is dropped.
+   */
+  private deadScope = (session: Session, scope: Scope, turn: boolean) => {
+    scope.dead = true
+    if (turn && !scope.revision) session.deadTurn = scope.descriptor.logicalTurnId
+    void this.retire(session, scope).catch(() => undefined)
+  }
   /** I-1: a child's OTLP session ends for good once its original work drains; ordinary sessions are kept. */
   drop = (id: string): Promise<void> => {
     const session = this.sessions.get(id)
@@ -347,12 +363,20 @@ class ObserverOtlpRuntime {
         session.scopes.delete(cut.turnId)
         scope.release()
       }
+      // N-2: an install refused with its scope fenced bound no native target: the claim ends, the scope
+      // retires, and nothing was scanned, so a later tick admits this row again.
+      if (deadOtlpScope(error)) {
+        consumed()
+        this.deadScope(session, scope, false)
+        if (!session.child) throw new OtlpRecordCapacity()
+      }
       // A refusal reply (not a transport failure) to a child scope's install: the Host refused its target.
       throw session.child && !(error instanceof Error) ? new OtlpChildRefused() : error
     }
     this.boundary = 'scope-installed'
     if (!this.ownerCurrent(session)) refuse()
     consumed()
+    if (originalStart) delete session.deadTurn
     return { scope, revision: !originalStart }
   }
   prepareConfiguration = async () => {
@@ -548,6 +572,14 @@ class ObserverOtlpRuntime {
         )
         const event = batch.events.find((event) => event.seq === row.seq)
         this.boundary = view ? (event ? 'scope-admission' : 'filtered-cut') : 'no-indexed-cut'
+        // N-2: the rest of a logical turn whose live scope died is dropped and counted, never delivered.
+        if (view && event && view.first.cut.turnId === session.deadTurn) {
+          this.dropped++
+          if (row.completion) delete session.deadTurn
+          await session.progress.scan(row.seq, undefined, proof)
+          accepted = row.seq
+          continue
+        }
         const eligible =
           view && event
             ? await this.scopeFor(batch.sessionId, session, view, batch, row.seq, signal)
@@ -591,6 +623,7 @@ class ObserverOtlpRuntime {
           this.jobs.set(wire.jobId, job)
           scope.ranges.add(progressId)
           this.boundary = 'original-delivery'
+          let dead = false
           try {
             await this.options.backend(
               batch.sessionId,
@@ -599,8 +632,18 @@ class ObserverOtlpRuntime {
               signal,
               session.control.worker,
             )
+          } catch (error) {
+            // N-2: only the Worker's definitive refusal settles the job; an uncertain outcome holds it.
+            if (!deadOtlpScope(error)) throw error
+            dead = true
           } finally {
             job.active = false
+          }
+          if (dead) {
+            this.boundary = 'scope-dead'
+            this.deadScope(session, scope, true)
+            accepted = row.seq
+            continue
           }
           if (!job.done) {
             this.boundary = 'page-unconsumed'
@@ -725,6 +768,7 @@ class ObserverOtlpRuntime {
   health = () => ({
     ...this.budget.health(),
     boundary: this.boundary,
+    dropped: this.dropped,
     sessions: this.sessions.size,
     scopes: [...this.sessions.values()].reduce((n, value) => n + value.scopes.size, 0),
     retainedNative: [...this.sessions.values()].filter((session) => !!session.nativeRetained).length,

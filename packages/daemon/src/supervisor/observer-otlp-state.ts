@@ -23,6 +23,8 @@ export type OtlpScope = {
   closed: boolean
   revision: boolean
   retiring?: Promise<void>
+  /** N-2: the Worker fenced this scope for good; it retires as if fenced. */
+  dead?: boolean
 }
 export type OtlpJob = {
   wire: OtlpPageJob
@@ -53,6 +55,8 @@ export type OtlpSession = {
   resetOriginals?: readonly Promise<void>[]
   nativeRetained?: { settled: boolean; drained: Promise<void>; off(): void }
   activationPrepared?: OtlpRootProof
+  /** N-2: the logical turn whose live scope died; its later rows are dropped and counted. */
+  deadTurn?: string
   /** A live resident child's own session: every root query and scope names this same child object. */
   child?: Readonly<{ parentSessionId: string; childIncarnation: string }>
 }

@@ -15,6 +15,8 @@ export function createObservabilityExportBinding(options: {
   signal: AbortSignal
   sourceCurrent?: ReturnType<typeof createObserverSourceCurrent>
   policyCurrent?: ReturnType<typeof createHostObserverPolicyCurrent>
+  /** An installed local scope was invalidated; it may end before the feed ever captured it. */
+  ended?(scope: ObservabilityExportScope): void
   open(): Promise<ObservabilityProvider | undefined>
   configuration(): {
     enabled: boolean
@@ -158,6 +160,9 @@ export function createObservabilityExportBinding(options: {
         })
         joined.addEventListener('abort', remove, { once: true })
         if (joined.aborted) remove()
+        const ended = () => options.ended?.(scope)
+        scope.signal.addEventListener('abort', ended, { once: true })
+        if (scope.signal.aborted) ended()
       }
       return Object.freeze({ configuration, guard })
     },
