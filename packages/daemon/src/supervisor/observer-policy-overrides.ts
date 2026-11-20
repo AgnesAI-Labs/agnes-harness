@@ -40,3 +40,22 @@ export async function persistObserverTelemetryOverride(
   await options.store.commit(target, policyId(), 'configure', view.stored.head)
   await ports.settled()
 }
+
+/**
+ * When the telemetry override is attempted again. Without a settled policy of this binding, an attempt
+ * re-applies the same fence and is refused as an unknown policy, so a repeat is due only once the
+ * stored policy changes. `unsettled` is the stored policy's identity while no settled policy of this
+ * binding exists; with one (undefined), every tick attempts, as before.
+ */
+export function telemetryOverrideRetries() {
+  let refused: string | undefined
+  return {
+    due: (unsettled: string | undefined) => unsettled === undefined || unsettled !== refused,
+    refused(unsettled: string | undefined, error: unknown) {
+      refused =
+        unsettled !== undefined && error instanceof Error && error.message === 'observerPolicyUnknown'
+          ? unsettled
+          : undefined
+    },
+  }
+}
