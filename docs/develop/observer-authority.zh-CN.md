@@ -12,17 +12,17 @@ Observer 控制事实只能由既有会话写者产生。Host 的内部专用命
 
 ## 连续性与请求准入
 
-可信组装层提供位于 home 之外的私有登记根目录，以及规范化的 home、profile 和持久化位置。登记文件绑定平台文件身份、stream、已见证的源序号和摘要、策略修订及待确认清单身份。文件通过私有权限、原子替换和同步落盘更新，并拒绝与受管理的 home、数据及备份根目录重叠。同一登记位置的普通重启可以保留 stream。不同位置的副本、缺失见证、可检测的回退或文件身份变化不能恢复被复制的发送者。显式登记会记录新的 stream 和已验证的本机 lineage，不继承旧授权。
+可信组装层提供位于 home 之外的私有登记根目录，以及规范化的 home、profile 和持久化位置。登记文件绑定平台文件身份、stream、已见证的源序号和摘要、策略修订及待确认清单身份。文件通过私有权限、原子替换和同步落盘更新，并拒绝与受管理的 home、数据及备份根目录重叠。同一登记位置的普通重启可以保留 stream。不同位置的副本、缺失见证、可检测的回退或文件身份变化不能恢复被复制的 stream。显式登记会记录新的 stream 和已验证的本机 lineage，不继承旧授权。
 
-见证 I/O 不占用轮次准入锁。只有账本中的 grant 或 prepared 事实还不能发送；见证必须先可靠持久化。见证失败只阻塞 Observer，普通会话写者仍可继续。登记根目录进入实际组装的导出隐私上下文，包括父子会话的内容污染传播；它不会改变既有会话不可变的工作区沙箱身份。
+见证 I/O 不占用轮次准入锁。只有账本中的 grant 还不能导出；见证必须先可靠持久化。见证失败只阻塞 Observer，普通会话写者仍可继续。登记根目录进入实际组装的导出隐私上下文，包括父子会话的内容污染传播；它不会改变既有会话不可变的工作区沙箱身份。
 
-进程内请求助手在写者边界内重新检查所有者、策略、stream、目的地和 epoch，然后同步调用请求开始回调；等待请求结果时已经释放写者锁。监督进程中的真实发送者还必须持有每 home 的请求闸门：在等待向 Worker 转发撤销、禁用、目的地或规则变化之前，`observerFenceRequests` 必须同步关闭该闸门。每次请求都要取得并重新检查同一个闸门。Worker grant 快照本身不是跨进程准入协议。
+在向 Worker 转发撤销、禁用、目的地或规则变化之前，每 home 的 `observerFenceRequests` 回调会同步取消该会话在途的 OTLP 页投递。Worker grant 快照本身不是跨进程准入协议。通道 2 不发送任何内容，通道 3 已移除（设计 16.10），因此不再有请求闸门、投递通道、prepare 或回执命令；较早的 `x/observer/prepared` 与 `x/observer/receipt` 行仍作为可读历史保留。
 
-控制状态重建只保留三个通道的当前事实和 epoch 最大值、最多两份精确引用的规则快照，以及一份被请求的清单。每次控制查询只请求一行，没有总历史条数上限。查询在轮次锁之外进行，遍历时协作让出；写者 head 改变时重新读取。精确历史引用可能需要线性查找；生产控制索引和原始字节分页准入仍由所属后端负责。
+控制状态重建只保留三个通道的当前事实和 epoch 最大值，以及最多两份精确引用的规则快照。每次控制查询只请求一行，没有总历史条数上限。查询在轮次锁之外进行，遍历时协作让出；写者 head 改变时重新读取。精确历史引用可能需要线性查找；生产控制索引和原始字节分页准入仍由所属后端负责。
 
 ## 组装与上线
 
-`ObserverAssemblyOptions` 是可信可执行程序的组装输入，经 Worker 启动和 Host 组装传播。它提供所有者和当前策略校验、固定规则查找、连续性、源完整性、发送者 fencing，以及内部清单和回执能力验证。缺失或未知的外部策略会拒绝 grant。请求准入还必须注入后端正式接纳的 `ObserverReadPort`，不能用会话控制扫描代替。完整性和隐私读取在轮次锁之外进行，请求开始前再检查当前 head、grant 和所有者。缺失清单或接收端证明时，prepare 和 acknowledge 默认拒绝；JSON 通过 schema 校验不等于通过权限验证。`AGH_TELEMETRY_DISABLED=1` 或 `true` 在进程启动时读取一次，不受所提供设置影响，禁止 usage 和 trajectory 授权；其他非空值属于配置错误。已知的仅本机策略仍可初始化本机规则和身份。
+`ObserverAssemblyOptions` 是可信可执行程序的组装输入，经 Worker 启动和 Host 组装传播。它提供所有者和当前策略校验、固定规则查找、连续性、源完整性和导出 fencing。缺失或未知的外部策略会拒绝 grant。源读取还必须注入后端正式接纳的 `ObserverReadPort`，不能用会话控制扫描代替。`AGH_TELEMETRY_DISABLED` 只控制 AGH 内置遥测，不改变 Observer。已知的仅本机策略仍可初始化本机规则和身份。
 
 守护进程在既有 home 所有权锁下安装一个后台协调器。追加、会话和子任务钩子只提交有界唤醒提示；每五秒的对账也会发现丢失的提示。源读取通过经过认证的专用 Worker 请求/回复通道，使用实际选中的持久化 provider。缺少或不完整的 Observer 能力会拒绝观察，但不会切换数据库或阻止普通会话。可执行程序在既有 home 独占锁下安装所有者；缺失或不可信策略保持未知，直到显式登记，不伪造 revision、凭据或外发同意。
 
@@ -38,16 +38,16 @@ Observer 控制事实只能由既有会话写者产生。Host 的内部专用命
 
 本机批次仍保留五个字段，其中 `privacy` 的 `ObserverSourcePrivacy` 包含有效家族 `privateRoots`、源 `memory` 标志和可选 `tainted`。在 `onContext` 中，只有已经证明的污染才标记为 `true`；缺省表示尚未解决，不能作为内容公开的证明。完成全部重建并验证新的投递 cut 后，`onCommitted` 和可信守护进程 `onExport` 适配器才接收明确布尔值。投影和完整轨迹消费者必须为后续不含路径的负载保留家族污染，拒绝未解决上下文，并对自身完整有界源应用共享强制过滤；通道一预览截断不能充当完整轨迹源。插件绑定或观察之前必须去掉这些私有根及原始本机上下文。
 
-守护进程的独占源预算覆盖整个快照生命周期和所有 Observer 授权转发路径，包括重叠的 Worker 代际。Host 也串行执行源工作；只读取元数据的 privacy 查询不占此通道。策略变化先封锁请求，再等待预算；Worker 生命周期变化会同步取消旧协调器和请求尝试。嵌套连续性回调只能为精确的当前授权会话，以及经过认证的当前 Worker 连接与代际读取。它只协调资源，不产生线上的权限。页回调只可等待本机非源 I/O：递归源读取或需要重建源的写者调用会立即拒绝。后续 prepare、admit 和规则工作必须在快照关闭后、回调上下文之外执行。
+守护进程的独占源预算覆盖整个快照生命周期和所有 Observer 授权转发路径，包括重叠的 Worker 代际。Host 也串行执行源工作；只读取元数据的 privacy 查询不占此通道。策略变化先封锁导出，再等待预算；Worker 生命周期变化会同步取消旧协调器和在途导出。嵌套连续性回调只能为精确的当前授权会话，以及经过认证的当前 Worker 连接与代际读取。它只协调资源，不产生线上的权限。页回调只可等待本机非源 I/O：递归源读取或需要重建源的写者调用会立即拒绝。规则工作必须在快照关闭后、回调上下文之外执行。
 
-home 请求闸门保存一次性尝试，绑定精确 grant、所有者代际、会话、通道、目的地、stream 和 epoch。收到写者认证回复后，在真实请求开始前同步重新检查当前 home 闸门。撤销在转发写者命令之前封锁待处理尝试；迟到回复不能重新打开它们。快照取消使用明确的 Worker 取消帧，清理始终绑定原 Worker 代际及创建租约的精确内部 Host。冷会话打开不能重新路由已有租约。快照创建同时接收调用者和 Host 生命周期取消信号；原所有者绑定必须保留到关闭排空完成。
+快照取消使用明确的 Worker 取消帧，清理始终绑定原 Worker 代际及创建租约的精确内部 Host。冷会话打开不能重新路由已有租约。快照创建同时接收调用者和 Host 生命周期取消信号；原所有者绑定必须保留到关闭排空完成。
 
-实际 scope、来源、provider 和网络证明齐备时，默认所有者支持普通根会话的经过认证 OTLP 元数据，也支持存活常驻子会话在其自身授权下的经过认证 OTLP 元数据（见[存活子会话的 OTLP 授权](#存活子会话的-otlp-授权)）。其他子会话/委派来源以及缺少整组关联会话实时隐私证明的内容仍被拒绝。外部 usage 需要可执行程序验证真实接收契约；trajectory 的实际 catalog/来源钩子缺失时仍不可用。这些边界不构成完整功能或性能验收。完整机器或虚拟机连同 home 外的登记一起复制，可能与普通重启无法区分；操作者必须在继续使用克隆前显式登记新分支。本机见证不是防克隆的分布式 fencing 服务。
+实际 scope、来源、provider 和网络证明齐备时，默认所有者支持普通根会话的经过认证 OTLP 元数据，也支持存活常驻子会话在其自身授权下的经过认证 OTLP 元数据（见[存活子会话的 OTLP 授权](#存活子会话的-otlp-授权)）。其他子会话/委派来源以及缺少整组关联会话实时隐私证明的内容仍被拒绝。用量记录只保存在本机：不再有外发 usage 或轨迹共享（设计 16.10）。这些边界不构成完整功能或性能验收。完整机器或虚拟机连同 home 外的登记一起复制，可能与普通重启无法区分；操作者必须在继续使用克隆前显式登记新分支。本机见证不是防克隆的分布式 fencing 服务。
 
 
 ## 默认关闭
 
-只有在已落定的所有者策略中至少开启一个通道时，Observer 才运行：`channels.otlp.enabled`（运维导出）、`channels.usage.enabled`（用量记录；`destinationId` 另外选择外发路由，发送仍需要按会话授权）或 `channels.trajectory.enabled`。不带目的地开启的 usage 只做本机记录，所有者快照报告 `local` 状态，`AGH_TELEMETRY_DISABLED` 不会拒绝它。没有环境变量或单独开关。
+只有在已落定的所有者策略中开启 `channels.otlp.enabled`（运维导出）或 `channels.usage.enabled`（本机用量记录）时，Observer 才运行。usage 没有目的地，也没有会话授权，所有者快照报告 `local` 状态。持久化的 `channels.trajectory` 槽位写入时保持关闭，即使较早的策略开启了它也不计入。没有环境变量或单独开关。
 
 daemon 与每个 Host 读取同一份物理策略。daemon 的策略运行时在有界刷新后回答开、关或未知。Host 在每次打开会话时通过 `@agnes/system-node/observer-policy-current` 同步判断一次：已落定的策略单独决定；configure 提交过程中，磁盘上的策略和正在提交的目标都必须开启某个通道，因此关闭操作在写入目标后立即停止准入。未知、缺失或不安全的元数据不准入任何会话。这次打开用同一个答案决定其 origin generation 和本机事实。
 
@@ -55,13 +55,13 @@ daemon 与每个 Host 读取同一份物理策略。daemon 的策略运行时在
 
 ## Home 策略与当前 usage 权限
 
-六个所有者管理方法共享全局 namespace/revision CAS，并分别维护三个通道的最小 grant revision。完整 grant 保留原签发修订：其他通道的配置不会改变它；受影响通道要求 floor ≤ 签发 revision ≤ 当前 revision，且原始 stream、epoch、cut、目的地及 actor 全部匹配。namespace 登记盘点所选源的所有历史身份，只从有效、特权的 grant/revoke 事实取最大值；rules、identity、prepared 和 receipt 不会把 UI 修订写成源最大值。home 外见证绑定完整的当前提交 head 及其源最大值。
+六个所有者管理方法共享全局 namespace/revision CAS，并持久化三个最小 grant revision（trajectory floor 为保留槽位继续保存）。完整 grant 保留原签发修订：其他通道的配置不会改变它；受影响通道要求 floor ≤ 签发 revision ≤ 当前 revision，且原始 stream、epoch、cut、目的地及 actor 全部匹配。namespace 登记盘点所选源的所有历史身份，只从有效、特权的 grant/revoke 事实取最大值；rules、identity、prepared 和 receipt 不会把 UI 修订写成源最大值。home 外见证绑定完整的当前提交 head 及其源最大值。
 
-默认 daemon 所有者接入既有 usage issuer 和请求闸门。冷状态只读有界的已有元数据及当前所有者的温热状态，不启动 Worker、不扫描源、不修复存储、不探测接收端。缺少 OTLP 上下文准入或 trajectory catalog 证明时，正向操作明确拒绝。usage 必须具有可执行组装层提供的真实接收契约和最新路由/认证证明；标准安装不预置外部接收批准。持久指纹绑定规范目的地、契约版本以及权威的路由/认证/secret-version generation，只包含 secret 引用标识，不含 secret 值。即使目的地 ID 与 enabled 未变，证明变化仍要求显式配置并提升受影响通道 floor。
+所有者 API 的 `configure` 只接受不带目的地的 `usage` 通道，`activate`/`revoke` 只接受 `otlp` 通道。冷状态只读有界的已有元数据及当前所有者的温热状态，不启动 Worker、不扫描源、不修复存储。缺少 OTLP 上下文准入时，正向操作明确拒绝。唯一的目的地是所有者配置的 OTLP 收集器：持久化的配置摘要绑定规范化的导出设置，修改它们需要显式配置并提升该通道 floor。
 
-普通后台恢复只在核对当前源连续性、实时 Host actor/owner、接收端、namespace、floor 及原 Worker/Host 后恢复同一个完整 grant 和原 prepared 重试，不追加 grant。启动时 `AGH_TELEMETRY_DISABLED=1` 或 `true` 会立即拒绝 usage 和 trajectory，取得私有优先级 Worker ACK，再通过同一所有者队列及精确 checkpoint CAS 原子提升两个 floor，保留 enabled 选择、独立 OTLP 和本机用量。移除覆盖值后必须重新激活，旧 grant/batch 不恢复资格。未知、只读或配额失败继续拒绝，不报告持久覆盖成功；其他非空环境值属于配置错误。
+普通后台恢复不恢复也不追加任何 grant。通道 1 开启期间，它只读取普通会话已验证的 head 和连续性见证，刷新会话快照与 OTLP 授权读取的温热源状态；OTLP 恢复随后经其自身的重置路径进行。
 
-home 生命周期内只有一个物理预算，覆盖 usage control/projection/records、policy、准备 checkpoint，以及由这些路径引起的 registry 和临时峰值，最多十六个固定账户并保留既有 1 MiB 控制预留。Worker 换代复用已准入盘点，未知计费不得重置。每会话源连续性见证属于源授权存储，不纳入此派生 usage 配额。私有 checkpoint envelope 连同 wrapper 总计最多 16 KiB，并绑定实际 home 外 registry。不安全、未来版本或绑定不符的元数据不会被修复成权限。同步 current 检查会读取有界的私有元数据和物理身份；本次不作性能验收声明。
+home 生命周期内只有一个物理预算，覆盖 usage control/projection/records、policy，以及由这些路径引起的 registry 和临时峰值，最多十六个固定账户并保留既有 1 MiB 控制预留。Worker 换代复用已准入盘点，未知计费不得重置。每会话源连续性见证属于源授权存储，不纳入此派生 usage 配额。私有 checkpoint envelope 连同 wrapper 总计最多 16 KiB，并绑定实际 home 外 registry。不安全、未来版本或绑定不符的元数据不会被修复成权限。同步 current 检查会读取有界的私有元数据和物理身份；本次不作性能验收声明。
 
 私有所有者源命令精确绑定 operation、input、run ID、credential、session、namespace/revision 及原 Worker/Host。对外结果未知会立即撤去权限，但仍占用 home 源预算，直到原认证回复及 drain，或预先捕获的原进程真实退出证明完成。网络 current/请求开始检查不能借用这个临时命令上下文。既有异步 Host 授权仍可能占用普通父 mutex，优先策略拒绝不能穿透该普通 held-lock 限制。物理绑定检查拒绝普通所选文件替换，但不能证明未观察到的文件系统 ABA，也不能区分包含 registry 的整机克隆。
 
@@ -73,7 +73,7 @@ Observer 开启期间，普通新会话的钩子启动首轮之前，唯一 Host
 
 本机所有者只在重建完成并关闭源租约后发布 proof。规范调用读取器只读取已经验证的精确 cut 快照和独立的可信原始工具指纹，不在 export 中读取源或调用写者。cut、源摘要和投影代际都是证据，不是发送权限。官方及自定义导出器仍须另有存活的所有者授权，覆盖原始逻辑轮和目的地资格；缺少授权则拒绝投递。缺少原始 spawning-parent 证据不会让子会话变成根会话。
 
-全部本机用量存储共享一个默认 256 MiB 配额（范围 16 MiB–1 GiB），包含规范分段、投影与控制索引、日志、临时发布文件和通道专属的外部准备 checkpoint。最后 1 MiB 留给控制操作。启动时先盘点所有自有组件及外部 checkpoint，再允许恢复分配索引页或临时文件。控制引导路径先持久化计划 hold 并 pin provider，随后才打开普通投影存储；写者锁字节在发布前预留。配额失败保留源 hold，且仍可通过控制存储读取本机状态。准备 checkpoint 独立于会话连续性中的 prepared IDs，绑定精确 namespace、journal identity、sequence 和 digest。旧 checkpoint 证据缺失会隔离外发，但已验证的本机记录仍可读。可丢弃的投影索引每次打开均重建；规范、prepared、accepted 字节各自的权威边界保持不变。正因为每次都重建（投影由已验证的来源重建，记录存储与普通控制索引由各自已同步的日志重建），这些索引不发布根：其页面在固定上限内留在内存，更冷的页面溢出到私有文件，这些文件计入同一配额，读回时只接受与内存中记录的长度和摘要一致的页面。带 checkpoint 的轨迹 catalog 仍保留其已发布的磁盘索引。
+全部本机用量存储共享一个默认 256 MiB 配额（范围 16 MiB–1 GiB），包含规范分段、投影与控制索引、日志和临时发布文件。最后 1 MiB 留给控制操作。启动时先盘点所有自有组件，再允许恢复分配索引页或临时文件。控制引导路径先持久化计划 hold 并 pin provider，随后才打开普通投影存储；写者锁字节在发布前预留。配额失败保留源 hold，且仍可通过控制存储读取本机状态。可丢弃的投影索引每次打开均重建；规范字节的权威边界保持不变。较早的 `prepared-v1-*` 和 `accepted-v1-*` 日志、`preparation/<namespace>` 控制键以及外部 `usage-preparation-v1` 文件不再读取，原样保留。正因为每次都重建（投影由已验证的来源重建，记录存储与普通控制索引由各自已同步的日志重建），这些索引不发布根：其页面在固定上限内留在内存，更冷的页面溢出到私有文件，这些文件计入同一配额，读回时只接受与内存中记录的长度和摘要一致的页面。
 
 以下所有者 RPC 要求经过认证的本机管理权限和会话所有权；修改还要求写管理权限及可写配置。它们不会启动模型轮次。
 
@@ -84,21 +84,21 @@ Observer 开启期间，普通新会话的钩子启动首轮之前，唯一 Host
 | `rebuild` | `sessionId`、`expectedRevision` | 唯一写者固定历史 rebuild binding 并完成重建后的新本机 revision。 |
 | `discard` | `sessionId`、`expectedRevision` | 丢弃本机视图；经验证从未授权的字节及 hold 可删除。 |
 
-客户端不能选择 rebuild 的规则版本、源 cut 或 stream。旧未标记会话必须显式调用此操作；它始终只作用于本机，在外发见证不可用时仍可成功。过期 revision 会拒绝修改。discard 先持久化所有者决定；未知或存在准备历史的记录保留字节和源 hold，并报告 `observerRetentionUnknown`，不会伪造回执或放弃已授权待发批次。自动 30 天清理也只接受经验证的从未授权或已接受证据；pending 和未知证据继续保留。取消和关闭会先排空自有存储工作，再释放写者锁。
+客户端不能选择 rebuild 的规则版本、源 cut 或 stream。旧未标记会话必须显式调用此操作；它始终只作用于本机，在外发见证不可用时仍可成功。过期 revision 会拒绝修改。discard 先持久化所有者决定；没有经验证的从未授权证据的记录（任何 grant 覆盖过的会话，包括 OTLP）保留字节和源 hold，并报告 `observerRetentionUnknown`。自动 30 天清理也只接受经验证的从未授权证据；未知证据继续保留。取消和关闭会先排空自有存储工作，再释放写者锁。
 
 ## 子会话来源与本机连续性修复
 
 Core 仅从正常提交的 intent 及实际消耗的工具 permit 或 loop receipt 捕获子会话来源。默认工厂先将一次性捕获绑定，再创建或延后子会话。同一 producer 所有的逻辑会话单元把当前首次起点、停放的 continuation、receipt 和未排空原始工作合计限制为 64 个槽位。取消和有界重开立即关闭资格，原 dispatch、作者调用及已开始的创建工作仍继续占票；未知冷所有者或外来所有者不能重置配额，也不能从 JSON 重建 token。版本 1 保留真实非空 step 起点；版本 2 仅表达真实 loop 没有 step 的情况，要求 null，不伪造 step 或 span。实际 tracked writer 还绑定精确一次性的私有 append 输入；调用者 JSON、复制字段，以及通过 session 或 log append 的并发重放都不能签发另一个 origin。已提交 origin 的真实正常行和 payload 摘要仍保留在同一 receipt 槽中，直到原见证经验证覆盖；作者工作结束本身不释放这项证明占票。
 
-同一 Host producer 通过一次普通父锁和账本 append 提交 origin，绕过 Observer 命令及 witness 尾部，在 ACK 前同步标记来源 dirty，再唤醒后台发现。前台不扫描来源、不等待投影、supervisor callback 或见证 I/O；普通账本锁和存储仍是真实依赖。dirty origin 同步阻止新的正向证明：根准入、scope 安装、`activate` 与 Task 6 准入都等待真实修复，旧完成不能清除新代。有效 origin 不会使同一存活会话已发布的 OTLP guard 失效，当前轮次持续采集到真实结束，已排队的记录也不会被清除；origin 脏标记及其见证完成都不会使该 guard 失败。其他 Observer 控制和无效 origin 行仍使其失效。重绑恢复、出生种子和会话替换会使前缀含 origin 的 guard 失败；前缀不含 origin 的 guard 从不依赖 origin 状态，所以唤醒后会话的首次修复不会使其失败。仅因等待见证而拒绝的根准入不会使会话失效，也不会跨越读取头部之后追加的 origin 发布。改变家族隐私视图的创建（例如 worktree 隔离）仍由隐私摘要检查隔离。
+同一 Host producer 通过一次普通父锁和账本 append 提交 origin，绕过 Observer 命令及 witness 尾部，在 ACK 前同步标记来源 dirty，再唤醒后台发现。前台不扫描来源、不等待投影、supervisor callback 或见证 I/O；普通账本锁和存储仍是真实依赖。dirty origin 同步阻止新的正向证明：根准入、scope 安装与 `activate` 都等待真实修复，旧完成不能清除新代。有效 origin 不会使同一存活会话已发布的 OTLP guard 失效，当前轮次持续采集到真实结束，已排队的记录也不会被清除；origin 脏标记及其见证完成都不会使该 guard 失败。其他 Observer 控制和无效 origin 行仍使其失效。重绑恢复、出生种子和会话替换会使前缀含 origin 的 guard 失败；前缀不含 origin 的 guard 从不依赖 origin 状态，所以唤醒后会话的首次修复不会使其失败。仅因等待见证而拒绝的根准入不会使会话失效，也不会跨越读取头部之后追加的 origin 发布。改变家族隐私视图的创建（例如 worktree 隔离）仍由隐私摘要检查隔离。
 
-发现回调位于 unchanged-head 快捷跳过之前。后台先排空原父快照，再验证所选子会话自身来源和创建记录，排空原子快照，最后重验父来源。发现的 head 只能选择 cut；继承前缀或 deferred/cancelled/creating 阶段不能证明自身 birth，也不能单独证明来源不存在。仅 origin 的父见证不发布子关系、根身份或外发 grant。缺少实时父所有权或原始证明仍拒绝。OTLP 和全部外发通道关闭时也可执行本机修复。
+发现回调位于 unchanged-head 快捷跳过之前。后台先排空原父快照，再验证所选子会话自身来源和创建记录，排空原子快照，最后重验父来源。发现的 head 只能选择 cut；继承前缀或 deferred/cancelled/creating 阶段不能证明自身 birth，也不能单独证明来源不存在。仅 origin 的父见证不发布子关系、根身份或外发 grant。缺少实时父所有权或原始证明仍拒绝。OTLP 关闭时也可执行本机修复。
 
 同一 producer 关闭后重开只转移未完成义务，不复制正向 guard。全部 Core 槽位真实排空后，既有 continuity 行中的私有版本化前缀 seal 允许后台重新接入同一 producer；替换 Host 无法认证它。seal 通过每个 producer 的私有 MAC 绑定原物理 continuity 与已验证正常前缀，不授予权限，也不证明旧 I/O 清理。即使更晚的普通 witness 携带较旧 seal，修复仍从 seal 认证的覆盖前缀开始，每个后续 origin 仍需原始 receipt。旧 guard 永久失效，重开会话须等全新来源验证及原 full-head CAS、fsync、清理排空后才恢复正向。版本 1 continuity 仍可读取，但缺少 seal 时不能恢复已丢失的 origin owner。不会保留关闭会话历史或永久配额槽。
 
 own birth 仅从真实首个正常会话头提交捕获。fork 使用全新 opaque construction handle 和规范的一次性 receipt，existing-child 返回、复制字段或 callback 都不能填充证明；普通新根使用真实私有会话头 append scope。既有有界 local-admission holder 只保留一个小型 birth token，直到原初始化及 birth-only full-head seal 真正排空，零 child 会话也如此。fork 仍须独立建立 continuation 和 local admission。后台通过闭合私有 birth descriptor，先排空父前缀，再读取自身来源，核验正常会话头摘要及完整 policy 最大值。已验证自身域之前的继承 origin 关联不属于新 owner 的 issuer 扫描。birth 来源不使委派会话成为普通根，也不转移 grant。
 
-只有原私有 continuity producer 能以精确旧行 CAS 推进严格完整当前 head 见证。它验证全部中间 origin，以及混合 prepared/receipt 的原保留来源、规范 preparation 和字节、真实 transport receipt 或持久 accepted journal；不重放 Host 一次性 verifier，也不签发替代回执。同一 home 所有者最多接纳七个普通工作，保留第八槽供 fence；元数据仍共用原 512 条/1 MiB 预算。最多两个尚未完成的 usage proof 句柄，各在捕获前预留 64 条和 128 KiB；只有原 client 工作排空且原 witness 写入、fsync、cleanup 真正成功后才释放。私有同 client 的 never-issued-write 证明可在原工作排空后释放未使用捕获。失联、取消或 false exit 结果都不是 drain；caller Worker 真实退出也只证明该 Worker 工作结束，不能证明 daemon I/O 完成。这些本机元数据证明不授予发送或内容权限，父子 grant 和当前隐私仍各自独立。
+只有原私有 continuity producer 能以精确旧行 CAS 推进严格完整当前 head 见证。它按原保留来源验证全部中间 origin；锚点之后较早的 prepared 或 receipt 行没有保留证明，修复会被拒绝。同一 home 所有者最多接纳七个普通工作，保留第八槽供 fence；元数据仍共用原 512 条/1 MiB 预算。失联、取消或 false exit 结果都不是 drain；caller Worker 真实退出也只证明该 Worker 工作结束，不能证明 daemon I/O 完成。这些本机元数据证明不授予发送或内容权限，父子 grant 和当前隐私仍各自独立。
 
 ## 经过认证的 OTLP scope
 
@@ -133,7 +133,7 @@ Supervisor 关闭时先封锁并等待原始 scope 退休，再关闭派生索�
 
 只读的 `observer.backend` 操作 `otlp.child`（`{version: 1, childSessionId}`）向 Host 询问某个 ID 是否为存活子会话。Host 返回父会话 ID、创建 ID、类型（`spawn` 或 `fork`）、边界序号和子会话实例号：实例号是按每个存活会话对象保存的 64 位十六进制随机值，从不由 JSON 推导，替换后的对象得到新值。daemon 只在当前捕获的 Worker 上发送该查询，从不获取 Worker，也不打开或唤醒会话；查询本身不授予任何权限。Host 拒绝表示子会话不再存活；传输错误只拒绝当前操作，保留条目。
 
-管理包装层把每次操作的 `{method, channel}` 绑定进它为该操作安装的入口检查，嵌套 recheck 看到同一个范围。对没有普通行的 ID，入口检查的子会话分支只在通道 1 开启期间、只对 `get`、`enrollContinuation`，以及 `channel: "otlp"` 的 `activate` 或 `revoke`，接受存活子会话的父会话的活动普通所有者。usage 或 trajectory 的授权与撤销、`rebuildLocal`、用量方法和旧 observability 方法仍按普通所有者拒绝（`-32003` 或 `-32006`）。子会话自己的子会话会被拒绝，因为它们的父会话没有普通所有者。`current(childId, 'usage')` 和 `current(childId, 'trajectory')` 从不查询操作者条目；子会话的嵌套策略授权只列出 OTLP 目的地。
+管理包装层把每次操作的 `{method, channel}` 绑定进它为该操作安装的入口检查，嵌套 recheck 看到同一个范围。对没有普通行的 ID，入口检查的子会话分支只在通道 1 开启期间、只对 `get`、`enrollContinuation`，以及 `channel: "otlp"` 的 `activate` 或 `revoke`，接受存活子会话的父会话的活动普通所有者。其他通道、`rebuildLocal`、用量方法和旧 observability 方法仍按普通所有者拒绝（`-32003` 或 `-32006`）。子会话自己的子会话会被拒绝，因为它们的父会话没有普通所有者。只有通道 1 有授权，子会话的嵌套策略授权只列出 OTLP 目的地。
 
 `enrollContinuation` 或 `activate` 登记条目；`get` 和 `revoke` 从不登记，`revoke` 要求条目已存在。检查与插入在 daemon 的同一个同步步骤中完成，中间没有 await。条目保存父会话 ID、创建 ID、子会话实例号、主体（父会话的活动普通所有者）、Worker 连接与代际，以及 Host 实例号。登记只有五种结果：
 

@@ -20,8 +20,6 @@ export const protocol = Object.freeze({
   sampleCadenceMs: 100,
   eventLoopResolutionMs: 1,
   acceptanceMs: 10,
-  offlineTailSeconds: 60,
-  catchupSeconds: 180,
   boundaryEventBytes: 4194304,
 })
 export const budgets = Object.freeze({
@@ -47,34 +45,26 @@ export const budgets = Object.freeze({
   writes: {
     usagePerRevisionBytes: 16384,
     usageFixedBytes: 1048576,
-    trajectorySourceMultiple: 3,
-    trajectoryFixedBytes: 2097152,
-    retainedRetryPayloadRewrites: 0,
-    offlineTailBytesPerChannel: 1048576,
   },
 })
 /**
  * The Observer is off by default (§16.8). `default` enables no channel and must match the baseline
  * within noise under the `default` budgets: no Observer files, timers, events or extra processes.
- * Any enabled channel, including local-only usage recording (channel 2), uses the `enabled` column.
+ * Any enabled channel, operator export (channel 1) or local usage recording (channel 2), uses the
+ * `enabled` column. Nothing is sent for channel 2 and channel 3 was removed (§16.10).
  */
 export const scenarios = Object.freeze({
   baseline: { channels: [], budget: null, description: 'baseline revision' },
   default: { channels: [], budget: 'default', description: 'no channel enabled' },
   channel1: { channels: ['otlp'], budget: 'enabled', description: 'operator OTLP export' },
   channel2: { channels: ['usage'], budget: 'enabled', description: 'local usage recording' },
-  channel3: { channels: ['trajectory'], budget: 'enabled', description: 'trajectory sharing' },
-  'all-channels': {
-    channels: ['otlp', 'usage', 'trajectory'],
-    budget: 'enabled',
-    description: 'every channel enabled',
-  },
+  'all-channels': { channels: ['otlp', 'usage'], budget: 'enabled', description: 'every channel enabled' },
 } as const)
 export type ObserverBenchScenario = keyof typeof scenarios
 export const gaps = [
-  'actual installed Observer delivery owner, trajectory sender/spool and private continuity witness integration unavailable',
+  'actual installed private continuity witness integration unavailable',
   'actual owner grant cut before first physical backlog turn and enabled workload admission unavailable',
-  'durable 10ms ingestion, offline/retry/quiet-tail and 180s catch-up integration unavailable',
+  'durable 10ms ingestion integration unavailable',
   'complete product descendant census, exited-generation final drain and simultaneous tree coverage not validated',
   'raw merged event-loop histogram coverage and complete native SQLite/VFS/mmap/copy write coverage unavailable',
   'same-host paired baseline release build provenance, reference machine/storage/power and full matrix not verified',
@@ -90,8 +80,6 @@ export function unverifiedMetrics() {
       ['peakTreeUsedHeap', 'bytes'],
       ['eventLoopP99', 'ms'],
       ['observerWrites', 'bytes'],
-      ['offlineTailWrites', 'bytes'],
-      ['catchup', 'seconds'],
     ] as const
   ).map(([name, unit]) => metric(name, unit, null, ['full performance evidence unavailable']))
 }
