@@ -154,7 +154,7 @@ export function createSupervisorObserver(
           budget,
           signal,
           ...(existingSession ? { existingSession } : {}),
-          operatedChild: (id) => policy.authority.child(id),
+          operatedChild: (id, caller) => policy.authority.childLive(id, caller),
         }),
         wakeDelivery: (id) => delivery.wake(id),
         sourceReady: async (id) => {

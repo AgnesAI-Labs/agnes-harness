@@ -420,6 +420,8 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
       return readOnly()
     }),
     acknowledgeCaptureFence: () => fenceAcknowledged(['otlp']),
+    /** I-2: the Host refused this child's target; its operator entry ends (after its work drains). */
+    releaseChild: (id: string) => children.remove(id),
     /** Cold policy read: true while any channel is enabled, false off, undefined unknown. */
     async observing() {
       await refresh()
@@ -452,6 +454,8 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
       policy: createRuntimePolicyAuthority({ ...ctx, child: (id) => children.usable(id) }),
       /** A usable child operator entry for Observer requests (never an ordinary permission). */
       child: (id: string) => !!children.usable(id),
+      /** I-2: an operated child the Host confirms is still the same live object (discovery). */
+      childLive: (id: string, signal: AbortSignal) => children.live(id, signal),
     },
     /** The admin guard's child branch (A3), for the endpoint guard only. */
     childGuard: (id: string, caller: unknown, scope?: ObserverGuardScope) => {
@@ -581,7 +585,7 @@ function createRuntimeChildren(options: RuntimeOptions, live: RuntimeLive, otlpA
         otlpActive.delete(id)
         options.fence(['otlp'], id)
         options.otlp?.fence(id)
-        return options.otlp?.drained(id) ?? Promise.resolve()
+        return options.otlp?.drop(id) ?? Promise.resolve()
       },
     }),
   })

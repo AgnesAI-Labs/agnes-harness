@@ -43,7 +43,7 @@ export type ObserverOtlpPolicyPort = {
   ): Promise<void>
   current(id: string, grant: ObserverGrant): boolean
   fence(id?: string): void
-  /** Joins the original retirement of every scope of that session (after a fence). */
-  drained(id: string): Promise<void>
+  /** Ends a child's OTLP session for good once its original work drains; ordinary sessions are kept. */
+  drop(id: string): Promise<void>
   ownerChanged(): void
 }

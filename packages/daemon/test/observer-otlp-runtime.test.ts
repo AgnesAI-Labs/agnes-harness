@@ -183,6 +183,9 @@ it.each(['drain', 'missing', 'corrupt', 'unclosed', 'source', 'epoch'] as const)
       generation: () => generation,
       root: async () =>
         ({ ...root, ...(mode === 'source' ? { sourceBinding: 'b'.repeat(64) } : {}) }) as never,
+      drop: async () => {
+        throw Error('an ordinary session is never dropped')
+      },
     })
     if (mode === 'missing') oldRows.delete('otlp/progress/s')
     if (mode === 'corrupt') oldRows.set('otlp/progress/s', { version: 2 })
@@ -423,4 +426,164 @@ it('keeps the two retained usage proof slots across owner replacement in the sam
     f.originalExited(true)
     await f.close()
   }
+})
+
+const childBinding = { parentSessionId: 'parent', childIncarnation: 'c'.repeat(64) }
+const turnBatch = (seq: number) => ({
+  sessionId: 's',
+  fromSeq: seq,
+  toSeq: seq,
+  privacy: { privateRoots: ['/synthetic-private'], memory: false },
+  events: [
+    {
+      seq,
+      type: 'turn/start',
+      data: { turn: 1, trigger: 'prompt' },
+      origin: 'system',
+      trust: 'trusted',
+      lane: 'main',
+    },
+  ],
+})
+
+it('I-1 drops a child OTLP session for good, returns its reservation, and settles a re-activation against its recorded cut', async () => {
+  const { otlpOwnerFixture } = await import('./fixtures/observer-otlp-owner.js')
+  const f = await otlpOwnerFixture(undefined, { binding: childBinding })
+  try {
+    expect(f.runtime.health()).toMatchObject({ sessions: 1, records: 1 })
+    // Every root query of a child session names its live child target.
+    expect(f.roots.every((input) => JSON.stringify(input).includes(childBinding.childIncarnation))).toBe(true)
+    f.runtime.fence('s')
+    await f.runtime.drop('s')
+    expect(f.runtime.health()).toMatchObject({ sessions: 0, records: 0, bytes: 0 })
+    // The same live child, re-granted after its revoke, settles against the dropped session's recorded cut.
+    f.setHead(8)
+    await f.runtime.beforeActivate('s', childBinding)
+    // The activate command then writes the new own grant row.
+    f.setHead(9)
+    f.regrant({ ...f.grant(), epoch: 2, grantCut: 8 })
+    await f.runtime.activate('s', f.grant(), undefined, childBinding)
+    expect(f.runtime.health()).toMatchObject({ sessions: 1, records: 1 })
+    expect(f.runtime.current('s', f.grant())).toBe(true)
+    // After a Worker change nothing settled survives: a fresh activation of an already-granted child is refused.
+    f.runtime.fence('s')
+    await f.runtime.drop('s')
+    f.runtime.ownerChanged()
+    f.regrant({ ...f.grant(), epoch: 3, grantCut: 9 })
+    await expect(f.runtime.beforeActivate('s', childBinding)).rejects.toThrow(
+      'observerOtlpActivationUnproved',
+    )
+    expect(f.runtime.health()).toMatchObject({ sessions: 0, records: 0 })
+  } finally {
+    f.originalExited(true)
+    await f.close()
+  }
+})
+
+it('I-2 ends a child operator entry when the Host refuses its child target, without failing the tick', async () => {
+  const { otlpOwnerFixture } = await import('./fixtures/observer-otlp-owner.js')
+  let refuse = false
+  const f = await otlpOwnerFixture(undefined, { binding: childBinding, refuseTurn: () => refuse })
+  try {
+    refuse = true
+    const batch = turnBatch(7)
+    f.runtime.stage(batch as never)
+    f.setHead(7)
+    const accepted = await f.runtime.detached(batch as never, new AbortController().signal, f.proof())
+    expect(accepted).toEqual({ acceptedThrough: 6 })
+    expect(f.released).toEqual(['s'])
+    expect(f.delivered).toEqual([])
+  } finally {
+    f.originalExited(true)
+    await f.close()
+  }
+})
+
+it('M3/I-1 drops a child OTLP session at its first recovery check once its reset originals drain', async () => {
+  const { createOtlpProgress, createOtlpRecordBudget } = await import(
+    '../src/supervisor/observer-otlp-progress.js'
+  )
+  const { createOtlpReset } = await import('../src/supervisor/observer-otlp-reset.js')
+  const hash = 'a'.repeat(64)
+  const rows = new Map<string, unknown>()
+  const index = {
+    get: async <T>(key: string) => rows.get(key) as T | undefined,
+    set: async (key: string, value: unknown) => {
+      if (value === null) rows.delete(key)
+      else rows.set(key, structuredClone(value))
+    },
+    next: async <T>(prefix: string, after?: string) =>
+      [...rows.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .find(([key]) => key.startsWith(prefix) && (!after || key > after)) as [string, T] | undefined,
+    transaction: async <T>(work: () => Promise<T>) => work(),
+  }
+  const budget = createOtlpRecordBudget(),
+    progress = createOtlpProgress({
+      index,
+      budget,
+      key: 'child',
+      sourceBinding: hash,
+      projectionGeneration: 'old',
+    })
+  await progress.baseline(10, { throughSeq: 10, integrityDigest: hash })
+  progress.fence()
+  let release!: () => void
+  const original = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const child = {
+    root: { supported: true, throughSeq: 10, integrityDigest: hash, startDigest: hash, otlpGrants: 1 },
+    grant: {},
+    progress,
+    scopes: new Map(),
+    epoch: 1,
+    generation: 'old',
+    control: { worker: { generation: 1, link: {} } },
+    fenced: true,
+    resetOriginals: [original],
+    child: childBinding,
+  }
+  const sessions = new Map([['child', child]])
+  const roots: unknown[] = []
+  let epoch = 1,
+    generation = 'old'
+  const reset = createOtlpReset({
+    ownerGeneration: 'owner',
+    sessions: sessions as never,
+    budget,
+    controls: { capture: () => ({ current: () => true }) } as never,
+    policy: () => ({}) as never,
+    usage: () => ({}) as never,
+    epoch: () => epoch,
+    generation: () => generation,
+    root: async (...args: unknown[]) => {
+      roots.push(args)
+      throw Error('a child never takes a root call on recovery')
+    },
+    drop: async (id) => {
+      const { settleOtlpChild } = await import('../src/supervisor/observer-otlp-child.js')
+      const session = sessions.get(id)!
+      if (await settleOtlpChild(session as never, async () => {})) sessions.delete(id)
+    },
+  })
+  // An ordinary tick's recovery call before any owner change leaves a live child's session alone.
+  const live = { ...child, resetOriginals: undefined }
+  sessions.set('child', live as never)
+  await reset.recover('child')
+  expect(sessions.get('child')).toBe(live)
+  sessions.set('child', child)
+  await reset.prepare()
+  reset.closed()
+  epoch = 2
+  generation = 'next'
+  const pending = reset.recover('child')
+  await Promise.resolve()
+  expect(sessions.has('child')).toBe(true)
+  expect(budget.health().records).toBe(1)
+  release()
+  await pending
+  expect(roots).toEqual([])
+  expect(sessions.has('child')).toBe(false)
+  expect(budget.health().records).toBe(0)
 })

@@ -1,4 +1,5 @@
 import { jcs, type ObserverGrant } from '@agnes/protocol'
+import type { OtlpSettledChild } from './observer-otlp-child.js'
 import type { OtlpRootProof, OtlpSession } from './observer-otlp-state.js'
 
 function refuse(): never {
@@ -8,7 +9,22 @@ function refuse(): never {
 export async function prepareOtlpActivation(
   prior: OtlpSession | undefined,
   read: (input: unknown) => Promise<OtlpRootProof>,
+  /** A same-Worker child session this owner already settled and dropped (I-1). */
+  settled?: OtlpSettledChild,
 ) {
+  if (!prior && settled) {
+    const proof = await read({
+      sourceProof: { throughSeq: settled.throughSeq, integrityDigest: settled.integrityDigest },
+    })
+    if (
+      proof.startDigest !== settled.startDigest ||
+      proof.otlpGrants !== settled.otlpGrants ||
+      proof.throughSeq < settled.throughSeq
+    )
+      refuse()
+    settled.prepared = proof
+    return
+  }
   if (!prior) {
     const proof = await read({})
     if (proof.otlpGrants !== 0) refuse()
@@ -35,7 +51,21 @@ export async function settleOtlpActivation(
   prior: OtlpSession | undefined,
   proof: OtlpRootProof,
   grant: ObserverGrant,
+  settled?: OtlpSettledChild,
 ) {
+  if (!prior && settled) {
+    const prepared = settled.prepared
+    if (
+      !prepared ||
+      prepared.startDigest !== proof.startDigest ||
+      proof.throughSeq <= prepared.throughSeq ||
+      proof.otlpGrants !== prepared.otlpGrants + 1 ||
+      grant.grantCut < prepared.throughSeq ||
+      jcs(proof.grant) !== jcs(grant)
+    )
+      refuse()
+    return
+  }
   if (!prior) return
   if (prior.nativeRetained && !prior.nativeRetained.settled) throw Error('observerOtlpNativeRetained')
   const prepared = prior.activationPrepared

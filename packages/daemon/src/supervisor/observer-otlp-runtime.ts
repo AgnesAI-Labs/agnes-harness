@@ -10,6 +10,12 @@ import { TurnEnd } from '@agnes/protocol/gen/session-v1'
 import type { OtlpPageJob } from '@agnes/worker-runtime'
 import type { createObserverBackendClient } from './observer-backend-client.js'
 import { prepareOtlpActivation, settleOtlpActivation } from './observer-otlp-activation.js'
+import {
+  OtlpChildRefused,
+  OtlpRootRefused,
+  type OtlpSettledChild,
+  settleOtlpChild,
+} from './observer-otlp-child.js'
 import { createOtlpControl, OtlpControlCapacity } from './observer-otlp-control.js'
 import { retainOtlpNative } from './observer-otlp-native.js'
 import { readOtlpConfiguration } from './observer-otlp-policy.js'
@@ -67,7 +73,7 @@ export function createObserverOtlpRuntime(options: OtlpRuntimeOptions) {
     activate: runtime.activate,
     current: runtime.current,
     fence: runtime.fence,
-    drained: runtime.drained,
+    drop: runtime.drop,
     ownerChanged: runtime.ownerChanged,
     beforeProjectionOpen: runtime.beforeProjectionOpen,
     stage: runtime.stage,
@@ -86,6 +92,9 @@ class ObserverOtlpRuntime {
   private readonly sessions = new Map<string, Session>()
   private readonly jobs = new Map<string, Job>()
   private readonly stages: Staged[] = []
+  /** Dropped child sessions of the current Worker, for a re-activation's settlement only; bounded, no charge. */
+  private readonly settled = new Map<string, OtlpSettledChild>()
+  private readonly dropping = new Map<string, Promise<void>>()
   private epoch = 0
   private generation: string | undefined
   private barrier = Promise.resolve()
@@ -103,6 +112,7 @@ class ObserverOtlpRuntime {
       epoch: () => this.epoch,
       generation: () => this.generation,
       root: (id, input = {}) => this.root(id, input, this.options.signal),
+      drop: (id) => this.drop(id),
     })
   }
   configuration = () => readOtlpConfiguration(this.options.home)
@@ -142,6 +152,7 @@ class ObserverOtlpRuntime {
     const result = (await this.options.source(id, signal, (abort) =>
       this.options.backend(id, 'otlp.root', input, abort, worker),
     )) as Root
+    if (result?.supported === false) throw new OtlpRootRefused()
     if (
       !result?.supported ||
       !Number.isSafeInteger(result.throughSeq) ||
@@ -165,10 +176,41 @@ class ObserverOtlpRuntime {
       scope.release()
       session.scopes.delete(scope.descriptor.logicalTurnId)
     })())
-  /** Joins the original retirement of every scope of that (fenced) session. */
-  drained = async (id: string) => {
+  /** I-1: a child's OTLP session ends for good once its original work drains; ordinary sessions are kept. */
+  drop = (id: string): Promise<void> => {
     const session = this.sessions.get(id)
-    if (session) await Promise.all([...session.scopes.values()].map((scope) => this.retire(session, scope)))
+    if (!session?.child) return Promise.resolve()
+    const pending =
+      this.dropping.get(id) ??
+      (async () => {
+        const worker = session.control.worker,
+          root = session.root
+        const cut = await settleOtlpChild(session, (scope) => this.retire(session, scope)).catch(
+          () => undefined,
+        )
+        if (!cut || this.sessions.get(id) !== session) return
+        this.sessions.delete(id)
+        const current = this.options.pool.businessWorker()
+        if (current?.link !== worker.link || current.generation !== worker.generation) return
+        if (!this.settled.has(id) && this.settled.size >= 512)
+          this.settled.delete(this.settled.keys().next().value!)
+        this.settled.set(id, {
+          worker: { link: worker.link, generation: worker.generation },
+          startDigest: root.startDigest,
+          otlpGrants: root.otlpGrants,
+          ...cut,
+        })
+      })().finally(() => this.dropping.delete(id))
+    this.dropping.set(id, pending)
+    return pending
+  }
+  /** The settled record of a dropped child session, only while the same Worker is captured. */
+  private settledChild = (id: string) => {
+    const value = this.settled.get(id),
+      worker = this.options.pool.businessWorker()
+    return value && worker?.link === value.worker.link && worker.generation === value.worker.generation
+      ? value
+      : undefined
   }
   fence = (id?: string) => {
     for (const [key, session] of this.sessions)
@@ -244,7 +286,10 @@ class ObserverOtlpRuntime {
       },
       signal,
       session.control.worker,
-    )
+    ).catch((error: unknown) => {
+      // I-2: the Host refused this child's target (not the same live child).
+      throw session.child && error instanceof OtlpRootRefused ? new OtlpChildRefused() : error
+    })
     const candidate = this.options.policy().otlpCandidate(id),
       config = this.configuration()
     if (
@@ -293,7 +338,8 @@ class ObserverOtlpRuntime {
         session.scopes.delete(cut.turnId)
         scope.release()
       }
-      throw error
+      // A refusal reply (not a transport failure) to a child scope's install: the Host refused its target.
+      throw session.child && !(error instanceof Error) ? new OtlpChildRefused() : error
     }
     this.boundary = 'scope-installed'
     if (!this.ownerCurrent(session)) refuse()
@@ -325,8 +371,11 @@ class ObserverOtlpRuntime {
   beforeActivate = async (id: string, child?: Session['child']) => {
     const release = this.budget.reserve({ sessionId: id, preflight: true })
     try {
-      await prepareOtlpActivation(this.sessions.get(id), (input) =>
-        this.root(id, { ...(input as object), ...(child ? { child } : {}) }, this.options.signal),
+      const prior = this.sessions.get(id)
+      await prepareOtlpActivation(
+        prior,
+        (input) => this.root(id, { ...(input as object), ...(child ? { child } : {}) }, this.options.signal),
+        !prior && child ? this.settledChild(id) : undefined,
       )
     } finally {
       release()
@@ -348,8 +397,10 @@ class ObserverOtlpRuntime {
       resources.generation !== this.generation
     )
       refuse()
-    const prior = this.sessions.get(id)
-    await settleOtlpActivation(prior, proof, grant)
+    const prior = this.sessions.get(id),
+      settled = !prior && child ? this.settledChild(id) : undefined
+    await settleOtlpActivation(prior, proof, grant, settled)
+    if (settled) this.settled.delete(id)
     const control = this.controls.capture(candidate.worker, candidate.host)
     const progress = createOtlpProgress({
       index: resources.index,
@@ -400,6 +451,8 @@ class ObserverOtlpRuntime {
   }
   ownerChanged = () => {
     this.fence()
+    // A child granted under the old Worker is not re-grantable (child grants are live-only).
+    this.settled.clear()
     for (const session of this.sessions.values()) {
       session.resetOriginals ??= [...session.scopes.values()].map((scope) => this.retire(session, scope))
       if (session.nativeRetained && !session.resetOriginals.includes(session.nativeRetained.drained))
@@ -555,6 +608,11 @@ class ObserverOtlpRuntime {
     } catch (error) {
       if (error instanceof OtlpControlCapacity || error instanceof OtlpRecordCapacity)
         return { acceptedThrough: accepted }
+      // I-2: end the child's operator entry; this session stops, every other session continues.
+      if (error instanceof OtlpChildRefused) {
+        this.options.policy().releaseChild(batch.sessionId)
+        return { acceptedThrough: accepted }
+      }
       throw error
     } finally {
       this.releaseStage(stage)

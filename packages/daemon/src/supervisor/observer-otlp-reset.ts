@@ -19,6 +19,8 @@ export function createOtlpReset(options: {
   epoch(): number
   generation(): string | undefined
   root(id: string, input?: unknown): Promise<OtlpRootProof>
+  /** Ends a child's OTLP session for good once its original work drains (I-1); no root call. */
+  drop(id: string): Promise<void>
 }) {
   return {
     async prepare() {
@@ -57,10 +59,11 @@ export function createOtlpReset(options: {
         receipt = old?.reset,
         epoch = options.epoch(),
         generation = options.generation()
-      // M3: a child's OTLP session never takes the recovery path; it needs a new explicit activation.
+      // M3: a child's OTLP session never takes the recovery path; after an owner change it is dropped for
+      // good once its originals drain. Every other call (each tick's sourceReady) leaves it alone.
+      if (old?.child) return old.resetOriginals ? options.drop(id) : undefined
       if (
         !old ||
-        old.child ||
         !receipt?.verified ||
         !receipt.closed ||
         receipt.consumed ||
