@@ -289,6 +289,10 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
         // The override denies external usage and trajectory; local-only usage recording stays available.
         const external = input.channel !== 'usage' || input.destinationId !== undefined
         if (input.enabled && external && options.telemetryDisabled) throw policyFailure('telemetryDisabled')
+        // Sharing is granted per session AND destination: an enabled channel 3 without one would turn
+        // the Observer on with nothing it could ever share.
+        if (input.enabled && input.channel === 'trajectory' && !input.destinationId)
+          throw policyFailure('observerDestinationRequired')
         if (
           input.enabled &&
           input.destinationId &&
@@ -322,6 +326,12 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
           previous.destinationId !== input.destinationId ||
           previous.configurationDigest !== configurationDigest
         ) {
+          if (input.enabled && input.channel === 'trajectory') {
+            if (!options.trajectoryEnrollment) throw policyFailure('observerSourceUnsupported')
+            await options.trajectoryEnrollment().catch(() => {
+              throw policyFailure('storageBlocked')
+            })
+          }
           if (!safeRevision(target.revision + 1)) throw policyFailure('observerRevisionChanged')
           target.revision++
           target.minimumGrantRevisionByChannel[input.channel] = target.revision
@@ -333,7 +343,22 @@ export function createObserverPolicyOwner(options: ObserverPolicyOwnerOptions): 
           }
           await options.store.commit(target, policyId(), 'configure', view.stored.head)
         }
+        // Turning channel 3 off is a revoke-equivalent: after the fence and commit, every grant that
+        // may hold unsent bytes or pins is revoked and purged. A repeated disable retries this.
+        let unsettled = false
+        if (input.channel === 'trajectory' && !input.enabled && options.trajectoryDisable)
+          await options
+            .trajectoryDisable((sessionId, destinationId) => {
+              if (!options.session) throw policyFailure('observerSourceUnsupported')
+              const { expectedPolicyNamespaceId, expectedPolicyRevision } = input
+              const revoke = { expectedPolicyNamespaceId, expectedPolicyRevision, sessionId, destinationId }
+              return options.session.revoke({ ...revoke, channel: 'trajectory' }, target, context)
+            })
+            .catch(() => {
+              unsettled = true
+            })
         unblock()
+        if (unsettled) throw policyFailure('storageBlocked')
       })
       return snapshot(context)
     },

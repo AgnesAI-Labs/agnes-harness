@@ -7,6 +7,10 @@ export async function observerHead(source: ObserverReadPort, id: string, head: n
     policyRevision = 0,
     authoritySeq = 0
   let usageGrant: ObserverGrant | undefined, grantActorDigest: string | undefined
+  let trajectoryGrant: ObserverGrant | undefined, trajectoryActorDigest: string | undefined
+  // Channel 3 progress of the current grant only: its accepted coverage and its last prepared batch.
+  let trajectoryAcceptedThrough: number | undefined,
+    trajectoryLast: { batchId: string; preparedSeq: number; receiptSeq: number | null } | undefined
   const prepared = new Set<string>()
   const lease = head ? await source.snapshot?.(id, head, signal) : undefined
   try {
@@ -31,8 +35,8 @@ export async function observerHead(source: ObserverReadPort, id: string, head: n
         const data = row.data as Record<string, unknown>
         if (row.type === 'x/observer/identity' && typeof data.streamId === 'string') {
           streamId = data.streamId
-          usageGrant = undefined
-          grantActorDigest = undefined
+          usageGrant = trajectoryGrant = undefined
+          grantActorDigest = trajectoryActorDigest = undefined
           prepared.clear()
         }
         policyRevision = observerSourceRevision(policyRevision, row)
@@ -44,6 +48,25 @@ export async function observerHead(source: ObserverReadPort, id: string, head: n
           if (row.type === 'x/observer/revoke') {
             usageGrant = undefined
             grantActorDigest = undefined
+          }
+        }
+        if (data.channel === 'trajectory' && data.streamId === streamId) {
+          if (row.type === 'x/observer/grant' || row.type === 'x/observer/revoke') {
+            trajectoryGrant = row.type === 'x/observer/grant' ? (row.data as ObserverGrant) : undefined
+            trajectoryActorDigest = trajectoryGrant ? sha256Hex(jcs(row.actor)) : undefined
+            trajectoryAcceptedThrough = trajectoryLast = undefined
+          } else if (
+            trajectoryGrant &&
+            data.epoch === trajectoryGrant.epoch &&
+            data.destinationId === trajectoryGrant.destinationId &&
+            typeof data.batchId === 'string'
+          ) {
+            if (row.type === 'x/observer/prepared')
+              trajectoryLast = { batchId: data.batchId, preparedSeq: row.seq, receiptSeq: null }
+            if (row.type === 'x/observer/receipt' && typeof data.acceptedThrough === 'number') {
+              trajectoryAcceptedThrough = Math.max(trajectoryAcceptedThrough ?? 0, data.acceptedThrough)
+              if (trajectoryLast?.batchId === data.batchId) trajectoryLast.receiptSeq = row.seq
+            }
           }
         }
         if (row.type === 'x/observer/prepared' && typeof data.batchId === 'string') prepared.add(data.batchId)
@@ -63,5 +86,13 @@ export async function observerHead(source: ObserverReadPort, id: string, head: n
     authoritySeq,
     preparedIds: [...prepared],
     ...(usageGrant ? { usageGrant, grantActorDigest } : {}),
+    ...(trajectoryGrant
+      ? {
+          trajectoryGrant,
+          trajectoryActorDigest,
+          ...(trajectoryAcceptedThrough === undefined ? {} : { trajectoryAcceptedThrough }),
+          ...(trajectoryLast ? { trajectoryLast } : {}),
+        }
+      : {}),
   }
 }

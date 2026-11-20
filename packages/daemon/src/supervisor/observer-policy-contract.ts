@@ -121,6 +121,12 @@ export interface ObserverPolicyOwnerOptions {
     channel: ObserverPolicyChannel,
     destinationId: string,
   ): { endpointHost: string; approved: boolean; configurationDigest?: string } | undefined
+  /** The one approved route an owner may select for a channel that has none selected yet. */
+  offered?(channel: ObserverPolicyChannel): string | undefined
+  /** Channel 3's empty catalog enrollment, run under the enabling fence before the floor rises. */
+  trajectoryEnrollment?(): Promise<void>
+  /** After a channel 3 disable is fenced and committed: settle its grants as revoked via `revoke`. */
+  trajectoryDisable?(revoke: (sessionId: string, destinationId: string) => Promise<void>): Promise<void>
   telemetryDisabled?: boolean
   restartRequired?: boolean
 }

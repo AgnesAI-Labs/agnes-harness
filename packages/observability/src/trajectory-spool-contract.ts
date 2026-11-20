@@ -182,6 +182,17 @@ export interface TrajectorySpool {
     limit: number,
     signal: AbortSignal,
   ): Promise<TrajectorySpoolPage>
+  /** Bounded keyset page of every retained selection (draft or batch): its session and whole grant. */
+  retained(
+    cursor: string | undefined,
+    limit: number,
+    signal: AbortSignal,
+  ): Promise<
+    Readonly<{
+      items: readonly Readonly<{ sessionId: string; grant: Readonly<ObserverGrant> }>[]
+      cursor?: string
+    }>
+  >
   readManifest(batchId: string, signal: AbortSignal): Promise<TrajectoryStored>
   readFrame(batchId: string, index: number, signal: AbortSignal): Promise<Uint8Array>
   markPrepared(batch: TrajectoryStored, proof: unknown, signal: AbortSignal): Promise<void>

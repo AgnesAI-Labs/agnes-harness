@@ -84,6 +84,8 @@ export async function home(
     ownership?: import('@agnes/daemon-foundation/storage/session-ownership').SessionPrincipalOwnership
     /** Real Base subagent tools with a scripted parent model (see the worker fixture). */
     children?: boolean
+    /** Approved receiver channels; `false` installs no receiver (production). */
+    channels?: readonly ('usage' | 'trajectory')[] | false
   } = {},
 ) {
   const ownerHome = join(root, 'home'),
@@ -195,7 +197,7 @@ export async function home(
         destination: {
           id: 'fixture',
           origin: route.origin ?? 'https://receiver.example',
-          channels: ['usage'],
+          channels: route.channels || ['usage'],
           secretRef: route.secretRef ?? 'synthetic',
         },
         contractVersion: 'agh-observer-ingest/1',
@@ -207,6 +209,7 @@ export async function home(
     },
   }
   if (actualPolicy) delete (state.o as { observerRequestAuthority?: unknown }).observerRequestAuthority
+  if (route.channels === false) delete (state.o as { observerUsageReceiver?: unknown }).observerUsageReceiver
   // A fresh default-policy home opens its session only when first used, so the case can enable a
   // channel first: the Observer is off by default and admits only sessions created while on.
   const fresh = !existsSync(join(dataDir, 'sessions.db'))
@@ -329,6 +332,11 @@ export async function home(
         } catch {
           return []
         }
+      },
+      /** Appends synthetic committed rows to the default session. */
+      async append(tx: readonly unknown[]) {
+        await open()
+        await channel!.command('append', { tx })
       },
       async close() {
         // Capture THIS original set before shutdown. No replacement/generation lookup is proof.

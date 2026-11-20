@@ -333,12 +333,22 @@ it('abandons only the proven whole grant and preserves another epoch selection',
     b = await selection(f, 7, 2)
   const second = await store.stage(b.admission, b.open, signal),
     proof = Symbol('abandoned original grant')
+  // The bounded retained listing names each selection's session and whole grant, one page at a time.
+  const page = await store.retained(undefined, 1, signal)
+  expect(page.items).toHaveLength(1)
+  const rest = await store.retained(page.cursor, 64, signal)
+  expect([...page.items, ...rest.items].map((item) => item.grant.epoch).sort()).toEqual([1, 2])
+  expect(rest.cursor).toBeUndefined()
+  await expect(store.retained('q|forged', 1, signal)).rejects.toThrow('trajectoryPageInvalid')
   f.owner.verifyAbandonment = async (grant, evidence) => {
     if (evidence !== proof || jcs(grant) !== jcs(first.grant)) throw Error('sourceUnavailable')
   }
   await store.abandon(first.grant, proof, signal)
   await expect(store.readManifest(first.frame0.batchId, signal)).rejects.toThrow('trajectoryBatchUnavailable')
   expect(await store.readManifest(second.frame0.batchId, signal)).toEqual(second)
+  expect((await store.retained(undefined, 64, signal)).items).toEqual([
+    { sessionId: 'session', grant: second.grant },
+  ])
   expect((await store.recover(signal)).head.unpreparedCount).toBe(1)
 })
 it('abandons an intact original draft after incomplete output without manufacturing a prepared batch', async () => {

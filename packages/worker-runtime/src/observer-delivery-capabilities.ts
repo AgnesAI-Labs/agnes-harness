@@ -66,9 +66,11 @@ function snapshot(raw: unknown, generation: number): Envelope {
     (e.operation === 'acknowledge' && !validateAgainst(ReceiptSchema, e.receipt).ok)
   )
     denied()
+  // Usage and trajectory share this one-use lane; each proof binds one channel's grant and manifest.
   if (
-    e.grant.channel !== 'usage' ||
-    e.manifest.channel !== 'usage' ||
+    (e.grant.channel !== 'usage' && e.grant.channel !== 'trajectory') ||
+    e.manifest.channel !== e.grant.channel ||
+    (e.receipt !== undefined && e.receipt.channel !== e.grant.channel) ||
     e.grant.destinationId !== e.manifest.destinationId ||
     e.grant.streamId !== e.manifest.streamId ||
     e.grant.epoch !== e.manifest.epoch ||

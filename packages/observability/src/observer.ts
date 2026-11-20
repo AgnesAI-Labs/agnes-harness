@@ -14,7 +14,13 @@ export {
   validateIngestAck,
   validateIngestManifest,
 } from './ingest-contract.js'
-export { createIngestTransport } from './ingest-transport.js'
+export {
+  createIngestTransport,
+  type IngestTransportResult,
+  type TrajectoryFrameResult,
+  type TrajectoryManifest,
+  type TrajectoryReceipt,
+} from './ingest-transport.js'
 export { createOriginalObserverTurnAdmission, observerTurnAdmission } from './observer-admission.js'
 export { revalidateObserverBirthParent, verifyObserverBirthSource } from './observer-birth-source.js'
 export type {
@@ -58,13 +64,33 @@ export {
   type OtlpScopeDescriptor,
   otlpAuthorizationBytes,
 } from './observer-otlp-descriptor.js'
-export { filterObserverEvent, requireObserverPrivacy } from './observer-privacy.js'
+export {
+  filterObserverEvent,
+  type ObserverPrivacy,
+  observerEventTaint,
+  requireObserverPrivacy,
+} from './observer-privacy.js'
 export {
   isObserverOriginSeal,
   isObserverRecoveryAnchor,
   isObserverRecoveryRequest,
   isObserverRecoveryWitness,
 } from './observer-recovery-contract.js'
+export type {
+  TrajectoryExecutionTarget,
+  TrajectoryPolicyImplementation,
+  TrajectorySourceRow,
+} from './trajectory-delivery-contract.js'
+export { projectTrajectory } from './trajectory-project.js'
+export { openTrajectorySpool } from './trajectory-spool.js'
+export type {
+  OwnedBatchProjection,
+  TrajectoryHead,
+  TrajectorySpool,
+  TrajectorySpoolOwner,
+  TrajectoryStageAdmission,
+  TrajectoryStored,
+} from './trajectory-spool-contract.js'
 export {
   createUsageStorageBudget,
   type UsageStorageAccount,

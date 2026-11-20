@@ -106,11 +106,21 @@ export function usageExternalStatus(snapshot: ObserverAdminSnapshot | undefined)
   return delivery(channel, 'sending')
 }
 
-/** Channel 3 has no supported enablement yet. An enabled policy can still be turned off. */
+/**
+ * Channel 3 for the whole home. It needs a verified receiving service: without one (production
+ * today) it stays unavailable, and an enabled policy whose route lost approval shows as blocked.
+ */
 export function trajectoryStatus(snapshot: ObserverAdminSnapshot | undefined): ObserverStatus {
   const channel = observerReady(snapshot)?.channels.trajectory
-  if (channel?.enabled) return { tone: 'warn', key: 'onUnsupported', reason: channel.reason }
-  return { tone: 'muted', key: 'unavailable', reason: 'trajectoryUnavailable' }
+  if (!channel) return { tone: 'muted', key: 'off', reason: 'setupFirst' }
+  if (snapshot?.telemetryDisabled) return { tone: 'muted', key: 'unavailable', reason: 'telemetryDisabled' }
+  if (channel.enabled)
+    return channel.reason === 'receiverUnverified'
+      ? { tone: 'warn', key: 'blocked', reason: 'trajectoryReceiverUnverified' }
+      : { tone: 'ok', key: 'on' }
+  if (!channel.destinationId)
+    return { tone: 'muted', key: 'unavailable', reason: 'trajectoryReceiverUnverified' }
+  return { tone: 'muted', key: 'off' }
 }
 
 /** One session's state in an enabled channel: granted, not granted, or blocked with a reason. */

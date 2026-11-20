@@ -236,6 +236,67 @@ it('serializes global namespace CAS and preserves unaffected channel floors; own
   await owner.enrollContinuation({ ...latest, sessionId: 'owned', reason: 'restore' }, ownerContext)
   expect(f.events.slice(-3)).toEqual(['fence', 'ack', 'continuation'])
 })
+it('refuses channel 3 without a destination and enrolls its empty catalog only before a changed enable commits', async () => {
+  const f = fixture()
+  f.setMetadata({ ...f.metadata(), evidence: 'unenrolled' })
+  const owner = createObserverPolicyOwner(f.options)
+  const cold = await owner.get({}, ownerContext)
+  if (cold.state !== 'required') throw Error('required missing')
+  const ready = await owner.enrollPolicy(
+    { mode: 'firstSetup', precondition: cold.precondition },
+    ownerContext,
+  )
+  if (ready.state !== 'ready') throw Error('ready missing')
+  const cas = { expectedPolicyNamespaceId: ready.policyNamespaceId, expectedPolicyRevision: ready.revision }
+  // An enabled channel 3 with nothing to share would turn the Observer on: a fixed refusal, no commit.
+  const before = f.events.length
+  await expect(
+    owner.configure({ ...cas, channel: 'trajectory', enabled: true }, ownerContext),
+  ).rejects.toThrow('observerDestinationRequired')
+  expect(f.events.slice(before)).not.toContain('commit')
+  // No installed channel 3 owner: the approved route alone cannot enable it.
+  await expect(
+    owner.configure(
+      { ...cas, channel: 'trajectory', enabled: true, destinationId: 'approved' },
+      ownerContext,
+    ),
+  ).rejects.toThrow('observerSourceUnsupported')
+  f.options.trajectoryEnrollment = async () => {
+    f.events.push('enroll')
+    throw Error('syntheticQuotaFailure')
+  }
+  await expect(
+    owner.configure(
+      { ...cas, channel: 'trajectory', enabled: true, destinationId: 'approved' },
+      ownerContext,
+    ),
+  ).rejects.toThrow('storageBlocked')
+  expect(f.events.slice(-1)).toEqual(['enroll'])
+  f.options.trajectoryEnrollment = async () => {
+    f.events.push('enroll')
+  }
+  const enabled = await owner.configure(
+    { ...cas, channel: 'trajectory', enabled: true, destinationId: 'approved' },
+    ownerContext,
+  )
+  expect(f.events.slice(-4)).toEqual(['fence', 'ack', 'enroll', 'commit'])
+  expect(enabled).toMatchObject({ channels: { trajectory: { enabled: true, destinationId: 'approved' } } })
+  if (enabled.state !== 'ready') throw Error('ready missing')
+  const stored = await f.options.store.read()
+  expect(stored.policy?.minimumGrantRevisionByChannel.trajectory).toBe(enabled.revision)
+  // An unchanged selection neither re-enrolls nor commits.
+  await owner.configure(
+    {
+      expectedPolicyNamespaceId: enabled.policyNamespaceId,
+      expectedPolicyRevision: enabled.revision,
+      channel: 'trajectory',
+      enabled: true,
+      destinationId: 'approved',
+    },
+    ownerContext,
+  )
+  expect(f.events.slice(-2)).toEqual(['fence', 'ack'])
+})
 it('rotates setup challenges on metadata changes and restart and refuses unsafe inventory/overflow', async () => {
   const f = fixture(),
     owner = createObserverPolicyOwner(f.options)

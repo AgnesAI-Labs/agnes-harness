@@ -32,9 +32,9 @@ test('Observer owner loop: fresh home off, local usage on, a turn recorded and v
   await expect(tag(page, 'observer-otlp-state')).toHaveAttribute('data-state', 'off')
   await expect(tag(page, 'observer-usage-state')).toHaveAttribute('data-state', 'off')
   await expect(tag(page, 'observer-usage-external')).toHaveAttribute('data-state', 'unavailable')
-  await expect(tag(page, 'observer-trajectory-state')).toHaveAttribute('data-state', 'unavailable')
+  await expect(tag(page, 'observer-trajectory-state')).toHaveAttribute('data-state', 'off')
   await expect(tag(page, 'observer-usage-toggle')).toBeDisabled()
-  await expect(tag(page, 'observer-trajectory-off')).toHaveCount(0)
+  await expect(tag(page, 'observer-trajectory-toggle')).toHaveCount(0)
   expect(existsSync(join(runtime.home, 'observability', 'usage'))).toBe(false)
   await translated(page)
   await accessible(page, info, 'observer-fresh-en')
@@ -49,6 +49,12 @@ test('Observer owner loop: fresh home off, local usage on, a turn recorded and v
   await expect(tag(page, 'observer-setup')).toHaveCount(0)
   await expect(tag(page, 'observer-usage-toggle')).toBeEnabled()
   await expect(tag(page, 'observer-state')).toHaveAttribute('data-state', 'off')
+  // Production has no verified receiving service: trajectory sharing stays unavailable, never offered.
+  await expect(tag(page, 'observer-trajectory-state')).toHaveAttribute('data-state', 'unavailable')
+  await expect(tag(page, 'observer-trajectory')).toContainText(
+    'No verified receiving service is configured, so nothing is shared.',
+  )
+  await expect(tag(page, 'observer-trajectory-toggle')).toHaveCount(0)
 
   // Local usage recording on: no destination, external sending stays gated.
   await tag(page, 'observer-usage-toggle').click()
@@ -136,7 +142,7 @@ test('Observer owner loop: fresh home off, local usage on, a turn recorded and v
   await section(page, 'diagnostics')
   await expect(tag(page, 'observer-usage')).toContainText('用量摘要')
   await expect(tag(page, 'observer-otlp')).toContainText('运维导出（OTLP）')
-  await expect(tag(page, 'observer-trajectory')).toContainText('此版本暂不可用。')
+  await expect(tag(page, 'observer-trajectory')).toContainText('没有已验证的接收服务，不会共享任何内容。')
   await expect(tag(page, 'observer-state')).toHaveText('关闭')
   await translated(page)
   await accessible(page, info, 'observer-off-zh-CN')

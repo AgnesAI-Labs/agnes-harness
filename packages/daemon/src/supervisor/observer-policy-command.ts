@@ -213,7 +213,7 @@ export function createRuntimePolicyAuthority(ctx: {
   denied(id: string, channel: ObserverPolicyChannel): boolean
   disabled: boolean
   invalidOverride: boolean
-  approved(id: string): boolean
+  approved(id: string, channel?: 'usage' | 'trajectory'): boolean
   /** A usable operator entry of a live child, with its parent; never an ordinary row. */
   child(id: string): { parentId: string } | undefined
 }) {
@@ -251,17 +251,21 @@ export function createRuntimePolicyAuthority(ctx: {
         options.otlp?.configuration()?.configurationDigest === live.policy.channels.otlp.configurationDigest
           ? [{ channel: 'otlp' as const, destinationId: live.policy.channels.otlp.destinationId! }]
           : []),
-        ...(!child &&
-        (owned || !denied(id, 'usage')) &&
-        !disabled &&
-        !invalidOverride &&
-        live.policy.channels.usage.enabled &&
-        live.policy.channels.usage.destinationId &&
-        live.policy.channels.usage.configurationDigest ===
-          observerUsageRouteDigest(options.state.o.observerUsageReceiver) &&
-        approved(live.policy.channels.usage.destinationId)
-          ? [{ channel: 'usage' as const, destinationId: live.policy.channels.usage.destinationId }]
-          : []),
+        // N-4: a child lists only its OTLP destination; usage and trajectory never.
+        ...(['usage', 'trajectory'] as const).flatMap((channel) => {
+          const selected = live.policy!.channels[channel]
+          return !child &&
+            (owned || !denied(id, channel)) &&
+            !disabled &&
+            !invalidOverride &&
+            selected.enabled &&
+            selected.destinationId &&
+            selected.configurationDigest ===
+              observerUsageRouteDigest(options.state.o.observerUsageReceiver) &&
+            approved(selected.destinationId, channel)
+            ? [{ channel, destinationId: selected.destinationId }]
+            : []
+        }),
       ],
     }
   }

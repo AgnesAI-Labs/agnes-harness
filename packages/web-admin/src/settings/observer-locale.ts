@@ -6,7 +6,7 @@ export const observerCatalog: LocaleCatalog = {
   en: {
     observer: 'Observer',
     observerHelp:
-      'Usage summaries and operator export, each switched on separately. Off until you turn on a channel. This is not the “Upload Session Log” setting under General.',
+      'Usage summaries, operator export and trajectory sharing, each switched on separately. Off until you turn on a channel. This is not the “Upload Session Log” setting under General.',
     on: 'On',
     off: 'Off',
     setupRow: 'Set up Observer',
@@ -71,10 +71,12 @@ export const observerCatalog: LocaleCatalog = {
     recordsHelp: 'View, rebuild or discard the stored records of the selected session.',
     recordsNoSession: 'Choose a session to view its records.',
     trajectory: 'Trajectory sharing',
-    trajectoryHelp: 'Shares redacted session events with a receiving service.',
-    trajectoryUnavailable: 'Not available in this version.',
-    onUnsupported: 'On',
-    turnOff: 'Turn off',
+    trajectoryHelp:
+      'Shares redacted events of granted sessions with a verified receiving service. Each session must be granted, and only turns that start after its grant are sent.',
+    shareTrajectory: 'Share with the receiving service',
+    trajectoryReceiverUnverified: 'No verified receiving service is configured, so nothing is shared.',
+    trajectoryGrantHelp:
+      'Sends this session’s turns that start after the grant. Earlier turns are never sent; revoking removes what was not sent yet.',
     viewerHelp: 'The exact stored records, at most 100 records or 1 MiB per page.',
     revision: 'Revision {revision}',
     'local.active': 'Recorded',
@@ -114,6 +116,7 @@ export const observerCatalog: LocaleCatalog = {
     observerAuthorityDenied: 'Only the session’s owner can change this.',
     observerOwnerChanged: 'The background worker restarted. Try again.',
     receiverUnverified: 'No verified receiving service is configured, so usage stays on this device.',
+    observerDestinationRequired: 'Choose a verified receiving service before turning sharing on.',
     telemetryDisabled: 'Turned off by AGH_TELEMETRY_DISABLED.',
     restartRequired: 'Restart AGH to apply the changed environment setting.',
     storageBlocked: 'Local storage is full or unavailable.',
@@ -132,7 +135,7 @@ export const observerCatalog: LocaleCatalog = {
   'zh-CN': {
     observer: 'Observer',
     observerHelp:
-      '用量摘要和运维导出，各自单独开启。在开启某个通道前一直关闭。它不是“通用”中的“上传 Session Log”设置。',
+      '用量摘要、运维导出和轨迹共享，各自单独开启。在开启某个通道前一直关闭。它不是“通用”中的“上传 Session Log”设置。',
     on: '开启',
     off: '关闭',
     setupRow: '设置 Observer',
@@ -191,10 +194,11 @@ export const observerCatalog: LocaleCatalog = {
     recordsHelp: '查看、重建或丢弃所选会话已保存的记录。',
     recordsNoSession: '选择一个会话以查看其记录。',
     trajectory: '轨迹共享',
-    trajectoryHelp: '把脱敏后的会话事件共享给接收服务。',
-    trajectoryUnavailable: '此版本暂不可用。',
-    onUnsupported: '开启',
-    turnOff: '关闭',
+    trajectoryHelp:
+      '把已授权会话的脱敏事件共享给已验证的接收服务。每个会话都要单独授权，只发送授权后开始的轮次。',
+    shareTrajectory: '共享给接收服务',
+    trajectoryReceiverUnverified: '没有已验证的接收服务，不会共享任何内容。',
+    trajectoryGrantHelp: '发送此会话在授权后开始的轮次。之前的轮次永不发送；撤销会删除尚未发送的内容。',
     viewerHelp: '保存的原始记录，每页最多 100 条或 1 MiB。',
     revision: '修订 {revision}',
     'local.active': '已记录',
@@ -231,6 +235,7 @@ export const observerCatalog: LocaleCatalog = {
     observerAuthorityDenied: '只有会话所有者可以更改。',
     observerOwnerChanged: '后台工作进程已重启，请重试。',
     receiverUnverified: '没有已验证的接收服务，用量只保存在本机。',
+    observerDestinationRequired: '开启共享前，请先选择已验证的接收服务。',
     telemetryDisabled: '已被 AGH_TELEMETRY_DISABLED 关闭。',
     restartRequired: '需要重启 AGH 才能应用已更改的环境设置。',
     storageBlocked: '本机存储已满或不可用。',

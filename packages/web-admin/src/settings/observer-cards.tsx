@@ -74,17 +74,19 @@ function SessionGrant({
   c,
   name,
   channel,
+  help = 'grantHelp',
 }: {
   c: ObserverCardContext
-  name: 'otlp' | 'usage'
+  name: 'otlp' | 'usage' | 'trajectory'
   channel: ObserverAdminChannel | undefined
+  help?: string
 }) {
   const status = sessionStatus(channel)
   const expected = cas(c)
   if (!c.sessionId || !status || !channel?.destinationId || !expected) return null
   const params = { ...expected, sessionId: c.sessionId, channel: name, destinationId: channel.destinationId }
   return (
-    <SettingsItem label={c.t('thisSession')} description={reason(c, status, c.t('grantHelp'))}>
+    <SettingsItem label={c.t('thisSession')} description={reason(c, status, c.t(help))}>
       <StatusTag c={c} status={status} testId={`observer-${name}-session`} />
       {c.canChange && channel.canActivate && channel.state !== 'active' && (
         <Button
@@ -216,37 +218,57 @@ export function UsageCard({ c }: { c: ObserverCardContext }) {
   )
 }
 
-/** Channel 3 has no supported enablement; a policy enabled elsewhere can still be turned off here. */
+/**
+ * Channel 3: on only toward the one verified receiving service the backend offers, then granted per
+ * session. Without a verified receiver (production) it stays unavailable with that fixed reason.
+ */
 export function TrajectoryCard({ c }: { c: ObserverCardContext }) {
   const channel = observerReady(c.snapshot)?.channels.trajectory
   const status = trajectoryStatus(c.snapshot)
   const expected = cas(c)
+  const destinationId = channel?.destinationId
   return (
     <SettingsBlock
       label={c.t('trajectory')}
       data-observer-card="trajectory"
       data-testid="observer-trajectory"
     >
-      <SettingsItem label={c.t('status')} info={c.t('trajectoryHelp')} description={reason(c, status)}>
+      <SettingsItem
+        label={c.t('shareTrajectory')}
+        info={c.t('trajectoryHelp')}
+        description={reason(c, status)}
+      >
         <StatusTag c={c} status={status} testId="observer-trajectory-state" />
-        {c.canChange && channel?.enabled && channel.canConfigure && expected && (
-          <Button
-            size="small"
-            data-testid="observer-trajectory-off"
-            disabled={c.busy}
-            onClick={() =>
-              c.run('configure', {
-                ...expected,
-                channel: 'trajectory',
-                enabled: false,
-                ...(channel.destinationId ? { destinationId: channel.destinationId } : {}),
-              })
+        {c.canChange && (channel?.enabled || destinationId) && (
+          <StateSwitch
+            testId="observer-trajectory-toggle"
+            label={c.t('shareTrajectory')}
+            checked={channel?.enabled ?? false}
+            busy={c.busy}
+            disabled={
+              c.busy ||
+              !channel?.canConfigure ||
+              !expected ||
+              (!channel.enabled && (!destinationId || c.snapshot?.telemetryDisabled === true))
             }
-          >
-            {c.t('turnOff')}
-          </Button>
+            onToggle={(enabled) => {
+              if (expected)
+                c.run('configure', {
+                  ...expected,
+                  channel: 'trajectory',
+                  enabled,
+                  ...(destinationId ? { destinationId } : {}),
+                })
+            }}
+          />
         )}
       </SettingsItem>
+      <SettingsItem label={c.t('destination')}>
+        <span className="agnes-settings-value" data-testid="observer-trajectory-destination">
+          {channel?.endpointHost ?? c.t('notSet')}
+        </span>
+      </SettingsItem>
+      <SessionGrant c={c} name="trajectory" channel={channel} help="trajectoryGrantHelp" />
     </SettingsBlock>
   )
 }
