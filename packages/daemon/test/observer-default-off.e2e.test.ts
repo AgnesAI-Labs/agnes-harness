@@ -44,7 +44,6 @@ it('runs nothing by default, records only sessions created while local usage is 
     })
     expect(existsSync(join(root, 'home', 'observability'))).toBe(false)
     expect(existsSync(join(root, 'witness'))).toBe(false)
-    expect(app.runtime.delivery.trajectory.idle()).toBe(true)
 
     // Enabling channel 2 (local usage recording) starts the tick for sessions created from then on.
     const ports = app.runtime.policy.admin(async () => ({ readOnly: false }))
@@ -106,8 +105,7 @@ it('runs nothing by default, records only sessions created while local usage is 
     await until(() => !app!.runtime.activation().timer, 'tick did not stop')
     expect(app.runtime.activation()).toEqual({ mode: 'off', timer: false })
     expect(app.runtime.otlpHealth().coordinator).toBeUndefined()
-    // Channel 3 never ran: no sender, and no trajectory storage from a usage-only period.
-    expect(app.runtime.delivery.trajectory.idle()).toBe(true)
+    // Nothing writes the retired trajectory storage.
     expect(existsSync(join(root, 'home', 'observability', 'trajectory'))).toBe(false)
     // Records from the enabled period stay readable through the owner viewer.
     expect((await app.runtime.usage.page({ sessionId: 'n' })).records.length).toBeGreaterThan(0)
