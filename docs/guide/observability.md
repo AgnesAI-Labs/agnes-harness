@@ -8,13 +8,15 @@ AGH includes an official `observability:otel` plugin in `@agnes/base`, implement
 
 The Observer has three channels: operator OTLP export (channel 1), usage recording (channel 2) and trajectory sharing (channel 3). Until the owner enables at least one of them, nothing runs: the daemon starts no Observer timer, writes no usage journal, control, index or projection files under `AGH_HOME/observability/`, reads no session source, and new sessions get no `x/observer/*` facts.
 
-The owner enables a channel through the owner policy methods under `_agnes/v1/admin.observer.*`, which require the expected policy namespace and revision. `configure` with `channel: "usage"` and `enabled: true` enables usage recording; without a `destinationId` it records locally only. Sending usage records to a receiver remains a separate per-session grant (`activate`) that also needs a verified receiver. Operator export is enabled through the OTLP settings below. Trajectory sharing cannot be enabled yet. There is no environment variable or other switch.
+In the Web app, open **Settings → Advanced → Run diagnostics**, choose **Set up Observer** (setup leaves every channel off), then turn on only the channels you want in their cards (see [Web diagnostics](#web-diagnostics)). Clients use the owner policy methods under `_agnes/v1/admin.observer.*`, which require the expected policy namespace and revision. `configure` with `channel: "usage"` and `enabled: true` enables usage recording; without a `destinationId` it records locally only. Sending usage records to a receiver remains a separate per-session grant (`activate`) that also needs a verified receiver. Operator export is enabled through the OTLP settings below. Trajectory sharing cannot be enabled yet. There is no environment variable or other switch.
 
 While a channel is enabled, sessions created from then on receive their local facts at creation and are recorded. Sessions created while every channel was off are not recorded; only an explicit owner rebuild covers them, and a rebuild never authorizes upload. When the last channel is disabled, new sessions stop being admitted at once, and background work runs only until fenced deliveries and source holds have drained, then stops. Records already written stay on disk under the usual retention rules. `AGH_TELEMETRY_DISABLED=1` or `true` denies external usage sending and trajectory sharing, and keeps local usage recording available.
 
 ## Enable OTLP export
 
-Create private `AGH_HOME/observability.json` (normally `~/.agh/observability.json`):
+Export runs only through the daemon owner. It needs the Observer set up, export turned on in the OTLP settings (the Web **Export settings** under **Operator export (OTLP)**, or `_agnes/v1/admin.observability`), which records the collector in the owner policy, and a grant for each session (**Grant** in the card, or `_agnes/v1/admin.observer.activate` with `channel: "otlp"`). Only turns that start after a grant are exported. Change the settings through these interfaces rather than by hand: export uses only the settings recorded in the owner policy.
+
+The settings are stored in private `AGH_HOME/observability.json` (normally `~/.agh/observability.json`):
 
 ```json
 {
@@ -30,11 +32,19 @@ Create private `AGH_HOME/observability.json` (normally `~/.agh/observability.jso
 }
 ```
 
-The official plugin reads validated changes within one second. Headers accept only `env:NAME` secret references; put the value in the service process environment, never in configuration. Missing secrets cause safe delivery backoff. Endpoints must be HTTP(S), without user credentials, query or fragment. Optional `tracesEndpoint`, `metricsEndpoint`, `logsEndpoint` are full signal URLs; `endpoint` is a base URL with `/v1/traces`, `/v1/metrics`, `/v1/logs` appended. There is no ambient plaintext OTLP header input. `OTEL_SDK_DISABLED=true` forces export off.
+Headers accept only `env:NAME` secret references; put the value in the service process environment, never in configuration. Missing secrets cause safe delivery backoff. Endpoints must be HTTP(S), without user credentials, query or fragment. Optional `tracesEndpoint`, `metricsEndpoint`, `logsEndpoint` are full signal URLs; `endpoint` is a base URL with `/v1/traces`, `/v1/metrics`, `/v1/logs` appended. There is no ambient plaintext OTLP header input. `OTEL_SDK_DISABLED=true` forces export off.
 
 By default, sending is scheduled when 512 records are queued or the oldest pending record has waited 5000 ms, whichever comes first. Empty queues send nothing; an active request or retry backoff takes precedence. These are dispatch thresholds, not delivery deadlines. Batch interval and timeout are 10–30000 ms. Queue size defaults to 1024 records and accepts 1–16384; batch size is 1–queue size. Each request contains at most 512 records; signal/resource grouping can produce smaller batches. Delivery is also bounded to 1 MiB including in-flight records. Shutdown policy is `flush` (default) or `discard`; the timeout stops further shutdown attempts; unproved original scoped cleanup can remain pending and charged afterward. Queue overflow, permanent refusal and partial rejection increment drop counters. Retryable collector failures retain records with jittered exponential backoff capped at 30 seconds. Delivery runs asynchronously and never awaits the collector from an agent turn.
 
 The default child factory records a local origin only when Core can prove the original tool or loop invocation. Missing or expired association proof leaves ordinary conversation usable. While the Observer is on, local continuity repair runs in the background, including when only local usage recording is enabled; it may wait for original work to drain. Origin metadata does not inherit a parent grant, open content previews, or turn a delegated fork into a root. Imported or copied history requires explicit new enrollment and a fresh grant.
+
+## Upgrade notes
+
+- **The Observer is off by default.** Upgrading turns no channel on. Nothing is recorded or exported until the owner sets up the Observer and turns a channel on.
+- **Turn OTLP export on again.** Export now runs only through the daemon owner policy and per-session grants. An existing `observability.json` with `"enabled": true` keeps its settings but exports nothing, and the Web shows it as **Saved, not active**. Set up the Observer, open **Export settings**, turn export off and on again, then grant each session.
+- **Logs no longer carry trace correlation.** Host log entries and Host audit records no longer include `traceId` and `spanId` fields.
+- **Session Log upload is a separate setting.** **Upload Session Log when using model APIs** under **Settings → General** (`telemetry.json`, `_agnes/v1/admin.telemetry`) is unchanged and independent of the Observer.
+- **Legacy consent is unchanged.** `agh consent` saves `telemetry.consent` in the same format as before. `ANON` and `FULL` turn on no Observer channel; the command says that Observer permissions are managed separately.
 
 ## What is exported
 
@@ -75,7 +85,15 @@ Open **Settings → Advanced → Run diagnostics** to view recent safe error rec
 
 **Status check** groups the runtime, data and security, isolation, and connection checks into compact cards. The service strip shows versions and the age of the last check. Unavailable workers use a hollow dot and are excluded from group totals. Checks that need attention show repair guidance and a direct link when available. **Check again** refreshes local checks; **Test model accounts** also tests model connections and shows the result on the account line.
 
-The OTLP settings card edits enable, endpoint, content policy, batch/queue limits, timeout, shutdown policy and header secret references. **Test connection** is unavailable on the current daemon owner; supported standalone administration adapters may send synthetic traces, metrics and logs without session content or saved edits. **Save settings** persists private configuration and verifies the actual selected provider before acknowledging enabled settings. Last success, queue depth, failures and drops describe the App Server and the running session Worker separately. A missing or unreachable Worker is reported explicitly; health reads never start one. The local-owner administration method is `_agnes/v1/admin.observability`. Diagnostic bundles remain content-free.
+The **Observer** block on the same page shows whether any channel is on, offers **Set up Observer** when the home is not set up, and selects the session that the per-session rows apply to (the open session by default). Three independent cards follow. A disabled channel shows **Off** even when its queue is empty.
+
+- **Operator export (OTLP)** shows the effective state from the owner policy, the collector host, the last success, and the pending and dropped records of the App Server and session Worker exporters together. For the selected session it shows the grant with **Grant** and **Revoke**. **Export settings** opens the settings described below. Saved settings that the owner policy has not turned on show as **Saved, not active**.
+- **Usage summaries**: **Record on this device** turns local recording on or off. **Send to a receiving service** shows **Unavailable** until a verified receiving service is configured. **Local records** opens the selected session's stored records exactly as stored, at most 100 records or 1 MiB per page, with **Rebuild** and **Discard** after a confirmation. Both carry the record status revision the page read and are refused if it has changed; Discard keeps records still authorized for sending.
+- **Trajectory sharing** is not available in this version.
+
+Each owner change carries the policy namespace and revision the page last read. A conflict or refusal shows its reason and the current settings. Read-only connections see the states without the controls. These settings are separate from **Upload Session Log** under **Settings → General**.
+
+The export settings edit enable, endpoint, content policy, batch/queue limits, timeout, shutdown policy and header secret references. **Test connection** is unavailable on the current daemon owner, and the page says so; nothing is sent and no settings are saved. Supported standalone administration adapters may send synthetic traces, metrics and logs without session content or saved edits. **Save settings** persists private configuration and verifies the actual selected provider before acknowledging enabled settings. Last success, queue depth, failures and drops describe the App Server and the running session Worker separately. A missing or unreachable Worker is reported explicitly; health reads never start one. The local-owner administration method is `_agnes/v1/admin.observability`. Diagnostic bundles remain content-free.
 
 ## Model-call timing and auxiliary usage
 

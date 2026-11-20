@@ -1,303 +1,285 @@
-import type {
-  ObserverAdminSnapshot,
-  ObserverUsageLocalStatus,
-  ObserverUsagePageResult,
-} from '@agnes/protocol/gen/app-server'
+import type { AdminObservabilityResult, ObserverAdminSnapshot } from '@agnes/protocol/gen/app-server'
 import {
   Banner,
   Button,
-  Field,
+  ConfirmDialog,
   Select,
+  type SessionOption,
+  SessionPicker,
   SettingsBlock,
-  SettingsChoice,
-  SettingsInput,
   SettingsItem,
-  StateSwitch,
+  SettingsTag,
   useUiText,
 } from '@agnes/web-ui'
 import { useEffect, useRef, useState } from 'react'
-import { ObservabilityPanel } from './observability.js'
-import { type ObserverApi, observerApi } from './observer-api.js'
-import { observerCatalog } from './observer-locale.js'
+import { jobsSessions } from './jobs-api.js'
+import {
+  type ObserverApi,
+  type ObserverOperation,
+  observerApi,
+  observerConflict,
+  observerFailure,
+} from './observer-api.js'
+import { type ObserverCardContext, OtlpCard, TrajectoryCard, UsageCard } from './observer-cards.js'
+import { OBSERVER_NAMESPACE, observerCatalog, observerReasonKey } from './observer-locale.js'
+import { observerHadSetup, observerOn, observerReady, observerSetup } from './observer-model.js'
+import { useVisits } from './prompt-config.js'
 
+type Sessions = { list(): Promise<SessionOption[]>; current(): string | undefined }
 const browserApi = observerApi()
-/** Independent channel controls. The backend supplies every permission and revision decision. */
+const browserSessions = jobsSessions()
+/** The session the page was opened from, when the address names one. */
+const openSession = () => new URL(window.location.href).searchParams.get('session') ?? undefined
+const origins = ['restore', 'copy', 'import', 'fork'] as const
+
+/**
+ * The owner's Observer settings: an overview with setup and the session the per-session rows apply to,
+ * then three independent cards (operator export, usage summaries, trajectory sharing). Every
+ * permission, revision and receiver decision is the backend's; mutations carry the namespace and
+ * revision last read, and a conflict re-reads them.
+ */
 export function ObserverPanel({
   api = browserApi,
   canSave = true,
   sessionId,
+  sessions = browserSessions,
 }: {
   api?: ObserverApi | undefined
   canSave?: boolean
   sessionId?: string | undefined
+  sessions?: Sessions
 }) {
-  const { t } = useUiText('@agnes/web/observer', observerCatalog)
+  const { t, locale } = useUiText(OBSERVER_NAMESPACE, observerCatalog)
   const [snapshot, setSnapshot] = useState<ObserverAdminSnapshot>()
-  const [busy, setBusy] = useState(false),
-    [failed, setFailed] = useState(false),
-    [abandon, setAbandon] = useState(false)
-  const [destinations, setDestinations] = useState({ usage: '', trajectory: '' })
-  const [page, setPage] = useState<ObserverUsagePageResult>(),
-    [localStatus, setLocalStatus] = useState<ObserverUsageLocalStatus>()
-  const [origin, setOrigin] = useState<'restore' | 'copy' | 'import' | 'fork'>('restore')
+  const [legacy, setLegacy] = useState<AdminObservabilityResult>()
+  const [busy, setBusy] = useState(true)
+  const [failure, setFailure] = useState<string>()
+  const [setupOpen, setSetupOpen] = useState(false)
+  const [origin, setOrigin] = useState<(typeof origins)[number]>('restore')
+  const open = () => sessionId ?? sessions.current() ?? openSession()
+  const [selected, setSelected] = useState(open)
+  const [options, setOptions] = useState<SessionOption[]>([])
+  const [reads, setReads] = useState(0)
   const lifetime = useRef<AbortController>()
   const pending = useRef(false)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: permission changes retire pending mutations and refresh backend flags.
+  const pendingReads = useRef(0)
+  // The settings dialog keeps this page mounted while closed: each time it is shown again, follow the
+  // session open now and read the owner state and the session list afresh.
+  const [visible, visits] = useVisits()
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new visit re-reads.
+  useEffect(() => {
+    if (!visits) return
+    let live = true
+    if (visits > 1) {
+      const current = open()
+      if (current) setSelected(current)
+      setReads((value) => value + 1)
+    }
+    sessions
+      .list()
+      .then((list) => {
+        if (live) setOptions(list)
+      })
+      // Without the list the open session (if any) is still offered.
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [sessions, visits])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: permission or session changes retire pending mutations; `reads` re-reads.
   useEffect(() => {
     const controller = new AbortController()
     lifetime.current = controller
+    pending.current = false
     setBusy(true)
-    setPage(undefined)
-    setLocalStatus(undefined)
-    setAbandon(false)
+    let retry: ReturnType<typeof setTimeout> | undefined
     void api
-      .call('get', sessionId ? { sessionId } : {}, controller.signal)
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          setSnapshot(result as ObserverAdminSnapshot)
-          setFailed(false)
-        }
+      .call('get', selected ? { sessionId: selected } : {}, controller.signal)
+      .then((value) => {
+        if (controller.signal.aborted) return
+        const next = value as ObserverAdminSnapshot
+        // Another owner change (such as an export save) is still running: keep what is shown and read
+        // again shortly, rather than flash every channel to unknown.
+        const settling = next.state === 'unknown' && next.reason === 'observerMutationPending'
+        if (settling && pendingReads.current++ < 20)
+          retry = setTimeout(() => setReads((count) => count + 1), 500)
+        else pendingReads.current = 0
+        setSnapshot((previous) => (settling && previous && retry ? previous : next))
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setFailed(true)
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) setFailure(observerFailure(error))
       })
       .finally(() => {
         if (!controller.signal.aborted) setBusy(false)
       })
-    return () => controller.abort()
-  }, [api, sessionId, canSave])
-  const ready = snapshot?.state === 'ready' ? snapshot : undefined
-  const locked = busy || !canSave || snapshot?.readOnly === true
-  const cas = ready
-    ? { expectedPolicyNamespaceId: ready.policyNamespaceId, expectedPolicyRevision: ready.revision }
-    : undefined
-  async function run(operation: string, params: unknown) {
-    if (pending.current) return
+    return () => {
+      controller.abort()
+      clearTimeout(retry)
+    }
+  }, [api, selected, canSave, reads])
+  async function run(operation: ObserverOperation, params: Record<string, unknown>) {
     const controller = lifetime.current
-    if (!controller || controller.signal.aborted) return
+    if (pending.current || !controller || controller.signal.aborted) return
     pending.current = true
     setBusy(true)
-    setFailed(false)
+    setFailure(undefined)
     try {
       const value = await api.call(operation, params, controller.signal)
+      if (!controller.signal.aborted) setSnapshot(value as ObserverAdminSnapshot)
+    } catch (error) {
       if (controller.signal.aborted) return
-      if (operation === 'usagePage') {
-        const result = value as ObserverUsagePageResult
-        setPage(result)
-        setLocalStatus(result.status)
-      } else if (operation === 'rebuild' || operation === 'discard') {
-        setLocalStatus(value as ObserverUsageLocalStatus)
-        setPage(undefined)
-      } else {
-        setSnapshot(value as ObserverAdminSnapshot)
-        setAbandon(false)
-      }
-    } catch {
-      if (!controller.signal.aborted) setFailed(true)
+      const reason = observerFailure(error)
+      setFailure(reason)
+      // A stale namespace or revision: show the current settings so the next attempt uses them.
+      if (observerConflict(reason)) setReads((value) => value + 1)
     } finally {
       pending.current = false
       if (!controller.signal.aborted) setBusy(false)
     }
   }
+  const ready = observerReady(snapshot)
+  const readOnly = !canSave || snapshot?.readOnly === true
+  const setup = readOnly ? undefined : observerSetup(snapshot)
+  const on = observerOn(snapshot)
+  const c: ObserverCardContext = {
+    t,
+    locale,
+    api,
+    snapshot,
+    sessionId: selected,
+    canChange: !readOnly,
+    canSave,
+    busy,
+    run: (operation, params) => void run(operation, params),
+  }
+  const choices =
+    selected && !options.some((option) => option.id === selected)
+      ? [{ id: selected, title: t('thisSession'), workspace: '', createdAt: '' }, ...options]
+      : options
   return (
-    <>
-      {failed && (
-        <Banner tone="error" role="status">
-          {t('failed')}
+    <div ref={visible} className="agnes-settings-stack" data-testid="observer-settings">
+      {failure && (
+        <Banner tone="error" role="status" data-testid="observer-failure">
+          {t(observerReasonKey(failure))}
         </Banner>
       )}
-      {snapshot?.telemetryDisabled && <Banner tone="warning">{t('override')}</Banner>}
+      {snapshot?.telemetryDisabled && <Banner tone="info">{t('override')}</Banner>}
       {snapshot?.restartRequired && <Banner tone="warning">{t('restart')}</Banner>}
-      {snapshot && !ready && (
-        <SettingsBlock label={t(snapshot.state)}>
-          {'canFirstSetup' in snapshot && snapshot.canFirstSetup && snapshot.precondition && (
+      <SettingsBlock
+        label={t('observer')}
+        data-testid="observer-overview"
+        aria-busy={busy}
+        state={busy && !snapshot ? 'loading' : undefined}
+        actions={
+          <Button
+            size="small"
+            data-testid="observer-refresh"
+            disabled={busy}
+            onClick={() => setReads((n) => n + 1)}
+          >
+            {t('refresh')}
+          </Button>
+        }
+      >
+        <SettingsItem
+          label={t('status')}
+          description={
+            readOnly
+              ? t('readOnly')
+              : snapshot?.state === 'unknown' && snapshot.reason === 'observerMutationPending'
+                ? t('pendingChange')
+                : t('observerHelp')
+          }
+        >
+          <SettingsTag tone={on ? 'ok' : 'muted'} data-testid="observer-state" data-state={on ? 'on' : 'off'}>
+            {t(on ? 'on' : 'off')}
+          </SettingsTag>
+        </SettingsItem>
+        {setup && (
+          <SettingsItem
+            label={t('setupRow')}
+            description={t(observerHadSetup(snapshot) ? 'setupHelpAgain' : 'setupHelp')}
+          >
             <Button
-              disabled={locked}
-              onClick={() =>
-                void run('enrollPolicy', { mode: 'firstSetup', precondition: snapshot.precondition })
-              }
+              size="small"
+              data-testid="observer-setup"
+              disabled={busy}
+              onClick={() => setSetupOpen(true)}
             >
               {t('setup')}
             </Button>
-          )}
-        </SettingsBlock>
-      )}
-      {snapshot?.canNewNamespace && snapshot.precondition && (
-        <SettingsBlock>
-          <SettingsChoice
-            data-testid="observer-abandon"
-            type="checkbox"
-            label={t('abandon')}
-            checked={abandon}
-            disabled={locked}
-            onChange={(event) => setAbandon(event.target.checked)}
+          </SettingsItem>
+        )}
+        <SettingsItem label={t('session')} description={t('sessionHelp')}>
+          <SessionPicker
+            testId="observer-session"
+            label={t('session')}
+            locale={locale}
+            sessions={choices}
+            value={selected}
+            disabled={!choices.length}
+            onChange={setSelected}
           />
-          <Button
-            data-testid="observer-reset"
-            disabled={locked || !abandon}
-            onClick={() =>
-              void run('enrollPolicy', {
-                mode: 'newNamespace',
-                precondition: snapshot.precondition,
-                abandonPreviousObserverPermissions: true,
-              })
-            }
-          >
-            {t('reset')}
-          </Button>
-        </SettingsBlock>
-      )}
-      <SettingsBlock label={t('otlp')} data-observer-card="otlp">
-        <ObservabilityPanel canSave={canSave && !snapshot?.readOnly} ownerReady={!!ready} />
-      </SettingsBlock>
-      {(['usage', 'trajectory'] as const).map((channel) => {
-        const state = ready?.channels[channel]
-        return (
-          <SettingsBlock key={channel} label={t(channel)} data-observer-card={channel}>
-            <SettingsItem label={t(channel)}>
-              <span data-testid={`observer-${channel}-state`}>{t(state?.state ?? 'denied')}</span>
-              <StateSwitch
-                testId={`observer-${channel}-toggle`}
-                label={t(state?.enabled ? 'disabled' : 'enabled')}
-                checked={state?.enabled ?? false}
-                disabled={locked || !state?.canConfigure}
-                onToggle={(enabled) => {
-                  if (cas)
-                    void run('configure', {
-                      ...cas,
-                      channel,
-                      enabled,
-                      ...(state?.destinationId ? { destinationId: state.destinationId } : {}),
-                    })
-                }}
-              />
-            </SettingsItem>
-            {state?.reason && <p role="status">{t(state.reason)}</p>}
-            {state?.endpointHost && (
-              <SettingsItem label={t('destination')}>{state.endpointHost}</SettingsItem>
-            )}
-            <Field label={t('destination')}>
-              <SettingsInput
-                aria-label={`${t(channel)} ${t('destination')}`}
-                maxLength={256}
-                value={destinations[channel]}
-                disabled={locked || !state?.canConfigure}
-                onChange={(event) => setDestinations((old) => ({ ...old, [channel]: event.target.value }))}
-              />
-            </Field>
-            <Button
-              disabled={locked || !state?.canConfigure || !destinations[channel]}
-              onClick={() => {
-                if (cas && state)
-                  void run('configure', {
-                    ...cas,
-                    channel,
-                    enabled: state.enabled,
-                    destinationId: destinations[channel],
-                  })
-              }}
-            >
-              {t('apply')}
-            </Button>
-            {sessionId && (
-              <>
-                <Button
-                  disabled={locked || !state?.canActivate || !state.destinationId}
-                  onClick={() => {
-                    if (cas && state?.destinationId)
-                      void run('activate', { ...cas, sessionId, channel, destinationId: state.destinationId })
-                  }}
-                >
-                  {t('activate')}
-                </Button>
-                <Button
-                  disabled={locked || !state?.canRevoke || !state.destinationId}
-                  onClick={() => {
-                    if (cas && state?.destinationId)
-                      void run('revoke', { ...cas, sessionId, channel, destinationId: state.destinationId })
-                  }}
-                >
-                  {t('revoke')}
-                </Button>
-              </>
-            )}
-            {channel === 'usage' && sessionId && (
-              <>
-                <Button
-                  data-testid="observer-view"
-                  disabled={busy}
-                  onClick={() => void run('usagePage', { sessionId, limit: 64 })}
-                >
-                  {t('view')}
-                </Button>
-                <Button
-                  data-testid="observer-rebuild"
-                  disabled={locked || !localStatus}
-                  onClick={() => {
-                    if (localStatus)
-                      void run('rebuild', { sessionId, expectedRevision: localStatus.revision })
-                  }}
-                >
-                  {t('rebuild')}
-                </Button>
-                <Button
-                  disabled={locked || !localStatus}
-                  onClick={() => {
-                    if (localStatus)
-                      void run('discard', { sessionId, expectedRevision: localStatus.revision })
-                  }}
-                >
-                  {t('discard')}
-                </Button>
-                {localStatus && (
-                  <p role="status">{t(localStatus.state === 'outOfScope' ? 'denied' : localStatus.state)}</p>
-                )}
-                {page && (
-                  <section aria-label={t('records')}>
-                    <pre data-testid="observer-whole-records">{page.records.join('')}</pre>
-                  </section>
-                )}
-                {page?.cursor && (
-                  <Button
-                    disabled={busy}
-                    onClick={() => void run('usagePage', { sessionId, limit: 64, cursor: page.cursor })}
-                  >
-                    {t('more')}
-                  </Button>
-                )}
-              </>
-            )}
-          </SettingsBlock>
-        )
-      })}
-      {!sessionId && <p>{t('noSession')}</p>}
-      {sessionId && (
-        <SettingsBlock label={t('continuation')}>
-          <Field label={t('reason')}>
-            <Select<typeof origin>
+        </SettingsItem>
+        {ready?.canEnrollContinuation && !readOnly && selected && (
+          <SettingsItem label={t('continuation')} description={t('continuationHelp')}>
+            <Select<(typeof origins)[number]>
               aria-label={t('reason')}
               value={origin}
-              disabled={locked || !ready?.canEnrollContinuation}
-              onChange={(value) => setOrigin(value)}
-              options={(['restore', 'copy', 'import', 'fork'] as const).map((reason) => ({
-                value: reason,
-                label: t(reason),
-              }))}
+              disabled={busy}
+              onChange={setOrigin}
+              options={origins.map((value) => ({ value, label: t(value) }))}
             />
-          </Field>
-          <Button
-            disabled={locked || !ready?.canEnrollContinuation}
-            onClick={() => {
-              if (cas) void run('enrollContinuation', { ...cas, sessionId, reason: origin })
-            }}
-          >
-            {t('continuation')}
-          </Button>
-        </SettingsBlock>
-      )}
-      <Button disabled={busy} onClick={() => void run('get', sessionId ? { sessionId } : {})}>
-        {t('refresh')}
-      </Button>
-    </>
+            <Button
+              size="small"
+              disabled={busy}
+              onClick={() =>
+                void run('enrollContinuation', {
+                  expectedPolicyNamespaceId: ready.policyNamespaceId,
+                  expectedPolicyRevision: ready.revision,
+                  sessionId: selected,
+                  reason: origin,
+                })
+              }
+            >
+              {t('enroll')}
+            </Button>
+          </SettingsItem>
+        )}
+      </SettingsBlock>
+      <OtlpCard
+        c={c}
+        legacy={legacy}
+        onLegacy={(value) => {
+          // A saved export change moves the owner's channel state: read it again.
+          if (legacy && JSON.stringify(legacy.settings) !== JSON.stringify(value.settings))
+            setReads((n) => n + 1)
+          setLegacy(value)
+        }}
+      />
+      <UsageCard c={c} />
+      <TrajectoryCard c={c} />
+      <ConfirmDialog
+        open={setupOpen}
+        title={t('setupTitle')}
+        busy={busy}
+        confirmLabel={t('setup')}
+        testIds={{ confirm: 'observer-setup-confirm', cancel: 'observer-setup-cancel' }}
+        onCancel={() => setSetupOpen(false)}
+        onConfirm={() => {
+          const precondition = snapshot && 'precondition' in snapshot ? snapshot.precondition : undefined
+          setSetupOpen(false)
+          if (!precondition || !setup) return
+          void run(
+            'enrollPolicy',
+            setup === 'first'
+              ? { mode: 'firstSetup', precondition }
+              : { mode: 'newNamespace', precondition, abandonPreviousObserverPermissions: true },
+          )
+        }}
+      >
+        <p>{t('setupBody')}</p>
+      </ConfirmDialog>
+    </div>
   )
 }

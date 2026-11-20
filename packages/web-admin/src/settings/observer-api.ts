@@ -21,6 +21,25 @@ export class ObserverRequestError extends Error {
     super('Observer unavailable')
   }
 }
+const field = (value: unknown, name: string): unknown =>
+  value && typeof value === 'object' && name in value ? (value as Record<string, unknown>)[name] : undefined
+/**
+ * The fixed reason a refusal carries, such as `observerRevisionChanged` or `E_ADMIN_READ_ONLY`. Anything
+ * else, including a transport failure, is `observerPolicyUnavailable`; free text never reaches the page.
+ */
+export function observerFailure(error: unknown): string {
+  const data = field(error instanceof ObserverRequestError ? error.envelope : undefined, 'data')
+  for (const value of [field(data, 'reason'), field(data, 'code')])
+    if (typeof value === 'string' && /^(?:observer|E_)[A-Za-z_]{1,64}$|^[a-z][A-Za-z]{1,64}$/.test(value))
+      return value
+  return 'observerPolicyUnavailable'
+}
+/** Revision and setup conflicts: the page re-reads the owner state so the next attempt uses it. */
+export const observerConflict = (reason: string) =>
+  reason === 'observerRevisionChanged' ||
+  reason === 'observerSetupChanged' ||
+  reason === 'observerMutationPending'
+
 export function observerApi(): ObserverApi {
   return {
     async call(operation, params, signal) {

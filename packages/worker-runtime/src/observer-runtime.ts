@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { Host, ObserverAssemblyOptions } from '@agnes/host'
 import { observabilityConfig, observabilityDestinationKey } from '@agnes/observability'
 import type { ObserverBackendOperation, ObserverRecoveryExecution } from '@agnes/observability/contract'
+import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { inspectJsonData, jcs, type ObserverProjectionRules, sha256Hex } from '@agnes/protocol'
 import type { SupervisorToWorker, WorkerMethod } from './frames.js'
 import { createWorkerDeliveryLane } from './observer-delivery-capabilities.js'
@@ -52,6 +53,8 @@ export function workerObserverOptions(
   }
   return {
     privateRoot: join(homedir(), '.agh-observer-continuity'),
+    // A runtime generation's profile names the built-in provider; it is the owner's canonical store.
+    canonicalPersistence: (selection) => selection.provider === RELEASE_DEFAULTS.persistenceProvider,
     rules: (version) => (version === rules.rulesVersion ? rules : undefined),
     async authorize(id, credential, signal, command) {
       const actor = await host().resolveActor(credential, 'session')

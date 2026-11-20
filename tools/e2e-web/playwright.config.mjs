@@ -23,6 +23,7 @@ export default defineConfig({
     'credentials.spec.ts',
     'diagnostics.spec.ts',
     'observability.spec.ts',
+    'observer.spec.ts',
     'prompt-trace.spec.ts',
     'fact-chain.spec.ts',
     'runtime.spec.ts',

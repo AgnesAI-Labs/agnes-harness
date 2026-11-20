@@ -39,7 +39,8 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 
 /**
  * Runtime and diagnostics: status checks in four compact groups (Recheck, Test model account), recent errors by day
- * and kind as a subpage with an ID lookup (see RecentErrors), and Integrations (OTLP export and the runtime details as
+ * and kind as a subpage with an ID lookup (see RecentErrors), the Observer cards (OTLP export, usage and trajectory),
+ * and Integrations (the runtime details as
  * subpages). The page header copies a summary and exports a redacted bundle after saying what it
  * contains; after a lookup finds an error, the bundle holds only that error.
  */
@@ -333,10 +334,13 @@ export function DiagnosticsPanel({
           </SettingsBlock>
         </SettingsDrill>
       </SettingsBlock>
-      <SettingsBlock label={t('integrations')} data-testid="diagnostics-runtime">
-        <ObserverPanel canSave={canSave} sessionId={sessionId} />
-        {integrations}
-      </SettingsBlock>
+      {/* Observer: its overview and three independent channel cards, each a block of its own. */}
+      <ObserverPanel canSave={canSave} sessionId={sessionId} />
+      {integrations && (
+        <SettingsBlock label={t('integrations')} data-testid="diagnostics-runtime">
+          {integrations}
+        </SettingsBlock>
+      )}
       <Dialog
         open={exporting}
         size="sm"

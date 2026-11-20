@@ -8,13 +8,15 @@ AGH 在 `@agnes/base` 中提供官方 `observability:otel` 插件，由 `@agnes/
 
 Observer 有三个通道：运维 OTLP 导出（通道 1）、用量记录（通道 2）和轨迹分享（通道 3）。在所有者至少开启其中一个之前，什么都不运行：daemon 不启动 Observer 定时器，不在 `AGH_HOME/observability/` 下写用量日志、控制、索引或投影文件，不读取会话源，新会话也不会写入 `x/observer/*` 事实。
 
-所有者通过 `_agnes/v1/admin.observer.*` 下的所有者策略方法开启通道，调用时须带上预期的策略命名空间和修订号。用 `configure` 设置 `channel: "usage"`、`enabled: true` 即开启用量记录；不带 `destinationId` 时只在本机记录。把用量记录发送给接收方仍是单独的按会话授权（`activate`），并且需要已验证的接收方。运维导出通过下文的 OTLP 设置开启。轨迹分享目前还不能开启。没有环境变量或其他开关。
+在 Web 中打开 **设置 → 高级 → 运行诊断**，选择 **设置 Observer**（设置后所有通道仍为关闭），再在各通道卡片中只开启需要的通道（见 [Web 诊断](#web-诊断)）。客户端通过 `_agnes/v1/admin.observer.*` 下的所有者策略方法开启通道，调用时须带上预期的策略命名空间和修订号。用 `configure` 设置 `channel: "usage"`、`enabled: true` 即开启用量记录；不带 `destinationId` 时只在本机记录。把用量记录发送给接收方仍是单独的按会话授权（`activate`），并且需要已验证的接收方。运维导出通过下文的 OTLP 设置开启。轨迹分享目前还不能开启。没有环境变量或其他开关。
 
 通道开启期间，此后新建的会话在创建时写入本机事实并被记录。所有通道都关闭时新建的会话不会被记录，只有所有者显式重建才会覆盖它们，且重建不授权上传。最后一个通道关闭后，新会话立即停止准入；后台工作只运行到已隔离的投递和源保留排空为止，然后停止。已写入的记录按常规保留规则留在磁盘上。`AGH_TELEMETRY_DISABLED=1` 或 `true` 会拒绝外发用量和轨迹分享，本机用量记录仍可开启。
 
 ## 开启 OTLP 导出
 
-创建私有配置 `AGH_HOME/observability.json`（通常为 `~/.agh/observability.json`）：
+导出只经由 daemon 所有者运行。需要：已设置 Observer；在 OTLP 设置中开启导出（Web 中 **运维导出（OTLP）** 下的 **导出设置**，或 `_agnes/v1/admin.observability`），这会把 collector 记入所有者策略；并为每个会话授权（卡片中的 **授权**，或以 `channel: "otlp"` 调用 `_agnes/v1/admin.observer.activate`）。只导出授权后开始的轮次。请通过这些界面修改设置，不要手工编辑：导出只使用所有者策略中记录的设置。
+
+设置保存在私有文件 `AGH_HOME/observability.json`（通常为 `~/.agh/observability.json`）中：
 
 ```json
 {
@@ -30,11 +32,19 @@ Observer 有三个通道：运维 OTLP 导出（通道 1）、用量记录（通
 }
 ```
 
-官方插件在一秒内读取经过验证的配置变化。请求头只接受 `env:NAME` secret ref；值放入服务进程环境，禁止明文写入配置。找不到 secret 时安全退避。端点为 HTTP(S)，禁止用户名、密码、query 或 fragment。可选 tracesEndpoint / metricsEndpoint / logsEndpoint 是完整 signal URL；endpoint 为自动追加 /v1/traces、/v1/metrics、/v1/logs 的基础 URL。不会读取明文 OTLP 请求头环境配置。OTEL_SDK_DISABLED=true 强制关闭。
+请求头只接受 `env:NAME` secret ref；值放入服务进程环境，禁止明文写入配置。找不到 secret 时安全退避。端点为 HTTP(S)，禁止用户名、密码、query 或 fragment。可选 tracesEndpoint / metricsEndpoint / logsEndpoint 是完整 signal URL；endpoint 为自动追加 /v1/traces、/v1/metrics、/v1/logs 的基础 URL。不会读取明文 OTLP 请求头环境配置。OTEL_SDK_DISABLED=true 强制关闭。
 
 默认在排队达到 512 条或最老待发记录等待 5000 毫秒时调度发送，以先到者为准。空队列不发送；在途请求与重试退避优先。这是调度阈值，不是送达时限。batchMs 和 timeoutMs 为 10–30000 毫秒，queueSize 默认 1024 条、可设为 1–16384 条，batchSize 为 1–queueSize；单个请求最多包含 512 条记录，按 signal/resource 分组可能更少。队列另有包含在途记录的 1 MiB 上限。shutdownPolicy 为 flush（默认）或 discard，timeoutMs 停止后续关闭尝试，但无法证明原 scope 清理完成时仍保留待完成状态与计费。溢出、永久拒绝和部分拒绝增加 drop 计数；可重试故障保留记录，以带抖动的指数退避重试，最长 30 秒。Agent turn 不等待 collector。
 
 默认子会话工厂仅在 Core 能证明原工具或 loop 调用时记录本机来源。关联证明缺失或过期时，普通会话仍可使用。Observer 开启期间，本机连续性修复在后台运行，只开启本机用量记录时也会执行；原工作尚未排空时可能等待。origin 元数据不继承父 grant、不开放内容预览，也不把 delegated fork 变成根。导入或复制的历史需要显式新登记和新 grant。
+
+## 升级说明
+
+- **Observer 默认关闭。** 升级不会开启任何通道。在所有者设置 Observer 并开启某个通道之前，不记录也不导出任何内容。
+- **需要重新开启 OTLP 导出。** 导出现在只经由 daemon 所有者策略和按会话授权运行。已有的 `observability.json` 即使为 `"enabled": true`，设置会保留，但不导出任何内容，Web 中显示为 **已保存，未生效**。请设置 Observer，打开 **导出设置**，先关闭再开启导出，然后为每个会话授权。
+- **日志不再带 trace 关联。** Host 日志条目和 Host 审计记录不再包含 `traceId` 和 `spanId` 字段。
+- **Session Log 上传是另一个设置。** **设置 → 通用** 中的 **在使用模型API时上传Session Log**（`telemetry.json`、`_agnes/v1/admin.telemetry`）保持不变，与 Observer 相互独立。
+- **旧版授权等级不变。** `agh consent` 仍以原格式保存 `telemetry.consent`。`ANON` 和 `FULL` 不会开启任何 Observer 通道；命令会提示 Observer 权限单独管理。
 
 ## 导出的数据
 
@@ -75,7 +85,15 @@ App Server 方法 `_agnes/v1/diagnostics.export` 支持可选 `sessionId`、`lim
 
 **状态检查**按运行环境、数据与安全、隔离、连接显示为紧凑分组。后台服务细带显示版本及上次检查距今时间。不可用的工作进程使用空心点，不计入分组总数。需要处理的检查会显示修复说明，并在有对应入口时提供直达链接。**重新检查**刷新本地检查；**测试模型账户**还会测试模型连接，结果显示在账户行上。
 
-OTLP 设置卡支持启用、端点、内容策略、批次/队列限制、超时、关闭策略和请求头 secret refs。当前 daemon owner 不支持测试连接；受支持的独立管理适配器可发送合成 traces、metrics 和 logs，不上传会话内容、不保存草稿。保存启用配置时，实际选中的提供者须应用并验证配置后才确认。页面分别显示 App Server 与运行中会话 Worker 的最近成功、队列、失败和丢弃数；Worker 不存在或查询失败会明确显示，健康查询不会启动 Worker。local-owner 管理方法为 `_agnes/v1/admin.observability`。诊断包始终不含内容。
+同一页面的 **Observer** 区块显示是否有通道开启；主目录尚未设置时提供 **设置 Observer**；并选择按会话设置所作用的会话（默认为当前打开的会话）。其后是三张相互独立的卡片。关闭的通道即使队列为空也显示为 **关闭**。
+
+- **运维导出（OTLP）** 显示所有者策略中的实际状态、collector 主机、最近成功时间，以及 App Server 与会话 Worker 导出器合计的待发送和已丢弃记录数。对所选会话显示授权状态，并提供 **授权** 与 **撤销**。**导出设置** 打开下文所述的设置。所有者策略尚未开启的已保存设置显示为 **已保存，未生效**。
+- **用量摘要**：**在本机记录** 开启或关闭本机记录。在配置已验证的接收服务之前，**发送到接收服务** 显示为 **不可用**。**本机记录** 按保存时的原样显示所选会话的记录，每页最多 100 条或 1 MiB；确认后可 **重建** 或 **丢弃**。两者都带上页面读到的记录状态修订号，修订号已变化时会被拒绝；丢弃会保留仍被授权发送的记录。
+- **轨迹共享** 在此版本中不可用。
+
+每项所有者变更都带上页面最近读到的策略命名空间和修订号。发生冲突或被拒绝时，页面显示原因和当前设置。只读连接只能看到状态，没有操作控件。这些设置与 **设置 → 通用** 中的 **上传 Session Log** 无关。
+
+导出设置支持启用、端点、内容策略、批次/队列限制、超时、关闭策略和请求头 secret refs。当前 daemon owner 不支持测试连接，页面会如实提示；不发送任何内容，也不保存设置。受支持的独立管理适配器可发送合成 traces、metrics 和 logs，不上传会话内容、不保存草稿。保存启用配置时，实际选中的提供者须应用并验证配置后才确认。页面分别显示 App Server 与运行中会话 Worker 的最近成功、队列、失败和丢弃数；Worker 不存在或查询失败会明确显示，健康查询不会启动 Worker。local-owner 管理方法为 `_agnes/v1/admin.observability`。诊断包始终不含内容。
 
 ## 模型调用计时与辅助用量
 

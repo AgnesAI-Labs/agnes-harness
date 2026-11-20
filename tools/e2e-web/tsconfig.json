@@ -47,6 +47,7 @@
     "i18n.ts",
     "../acceptance/provider-fixture.ts",
     "observability.spec.ts",
+    "observer.spec.ts",
     "human-controls.spec.ts",
     "references.spec.ts",
     "intelligent-ui.spec.ts",
