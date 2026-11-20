@@ -59,6 +59,11 @@ export function openObserverSessionProjection(
   index: ObserverProjectionIndex,
   options: {
     namespace?: string
+    /**
+     * The owner's key for this session, unique within `index` and kept with it; every row of the
+     * session carries it. Defaults to the session id's digest.
+     */
+    key?: string
     implementations?: readonly string[]
     rebuild?: {
       rulesEvent: { seq: number; data: ObserverRulesEvent }
@@ -67,7 +72,7 @@ export function openObserverSessionProjection(
     }
   } = {},
 ) {
-  const prefix = `session/${sha256Hex(sessionId)}/${options.namespace ?? 'live'}/`
+  const prefix = `session/${options.key ?? sha256Hex(sessionId)}/${options.namespace ?? 'live'}/`
   const get = <T>(key: string) => index.get<T>(prefix + key)
   const set = (key: string, value: unknown) => index.set(prefix + key, value)
   const turnPrefix = (start: number) => `${prefix}turn/${number(start)}/`

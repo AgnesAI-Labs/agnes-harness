@@ -25,6 +25,7 @@ import type {
   ObserverPolicyHead,
 } from './observer-policy-contract.js'
 import { createObserverPolicyInventory } from './observer-policy-inventory.js'
+import { telemetryOverrideRetries } from './observer-policy-overrides.js'
 import {
   createObserverPolicySourceRecovery,
   type ObserverPolicyRecoveryHead,
@@ -128,14 +129,17 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
     if (!guard) throw Error('observerAuthorityDenied')
     return guard(context, write, id)
   }
-  const refresh = async () => {
+  /** Resolves to the stored policy's identity while no settled policy of this binding exists. */
+  const refresh = async (): Promise<string | undefined> => {
     try {
       const metadata = await storage.metadata(),
         stored = await storage.store.read()
       if (stored.head?.phase === 'settled' && stored.policy?.bindingId === metadata.bindingId) {
         live.policy = stored.policy
         live.policyHead = stored.head
-      } else if (
+        return undefined
+      }
+      if (
         !live.policy ||
         metadata.bindingId !== live.policy.bindingId ||
         !storage.isCurrent(live.policy, 'usage', live.policyHead)
@@ -143,8 +147,10 @@ export function createObserverPolicyRuntime(options: RuntimeOptions) {
         live.policy = undefined
         live.policyHead = undefined
       }
+      return JSON.stringify([metadata, stored.head ?? null, stored.policy?.bindingId ?? null])
     } catch {
       live.policy = undefined
+      return undefined
     }
   }
   const approved = (id: string) =>
@@ -445,7 +451,7 @@ type PortsContext = {
   approved(id: string): boolean
   current(id: string, channel: ObserverPolicyChannel, ready?: boolean): ObserverGrant | undefined
   authorize: Authorize
-  refresh(): Promise<void>
+  refresh(): Promise<string | undefined>
   access: AsyncLocalStorage<Authorize>
   legacy: ReturnType<typeof createObserverPolicyLegacyAdapter>
   owner: ObserverOwnerAdminPort
@@ -481,6 +487,7 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
   const run = createPolicyAdminRun(access, refresh, pending, () => options.changed?.())
   let readOnly: (() => Promise<boolean>) | undefined,
     overrideSettled = !disabled
+  const retries = telemetryOverrideRetries()
   const backgroundContext = Object.freeze({ ownerGeneration: state.lock.owner.generation })
   const backgroundGuard: Authorize = async (context) => {
     signal.throwIfAborted()
@@ -493,8 +500,9 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
       readOnly = port
     },
     async prepare() {
-      await refresh()
-      if (overrideSettled) return
+      const unsettled = await refresh()
+      // A repeat refused for the same unknown policy would only re-read the package list.
+      if (overrideSettled || !retries.due(unsettled)) return
       try {
         await run(backgroundGuard, () =>
           reconcileObserverTelemetryOverride(owner, backgroundContext, async () => {
@@ -505,8 +513,9 @@ function createPolicyRuntimePorts(ctx: PortsContext) {
           }),
         )
         overrideSettled = true
-      } catch {
-        /* Immediate denial remains; unknown/read-only/quota never becomes success. */
+      } catch (error) {
+        // Immediate denial remains; unknown/read-only/quota never becomes success.
+        retries.refused(unsettled, error)
       }
     },
     ...createOtlpRuntimePolicy(ctx, async () => {
@@ -728,7 +737,7 @@ function createOtlpRuntimePolicy(ctx: PortsContext, readOnly: () => Promise<bool
 
 function createPolicyAdminRun(
   access: AsyncLocalStorage<Authorize>,
-  refresh: () => Promise<void>,
+  refresh: () => Promise<unknown>,
   pending: Set<Promise<unknown>>,
   changed: () => void,
 ) {

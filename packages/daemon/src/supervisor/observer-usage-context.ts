@@ -61,6 +61,23 @@ export type ObserverUsageOptions = {
     >
   }
 }
+/**
+ * Every projection row of a session carries its key. A number allocated in the projection index,
+ * which is rebuilt with it on every open, replaces the 64-character digest in each of those rows.
+ */
+async function projectionKey(index: Awaited<ReturnType<typeof openUsageProjection>>, sessionKey: string) {
+  const alias = `alias/${sessionKey}`
+  const known = await index.get<number>(alias)
+  if (known !== undefined) return String(known)
+  return index.transaction(async () => {
+    const raced = await index.get<number>(alias)
+    if (raced !== undefined) return String(raced)
+    const next = (await index.get<number>('alias/next')) ?? 0
+    await index.set('alias/next', next + 1)
+    await index.set(alias, next)
+    return String(next)
+  })
+}
 /** Default local producer. All source/writer work is outside page callbacks. */
 export function createUsageContext(options: ObserverUsageOptions) {
   const generation = randomUUID(),
@@ -153,8 +170,12 @@ export function createUsageContext(options: ObserverUsageOptions) {
     const { index } = await ready()
     const rebuild = await index.get<RebuildSeed>(`seed/${key(id)}`)
     const namespace = rebuild ? `binding-${rebuild.binding.seq}` : 'live'
+    const projectionId = await projectionKey(index, key(id))
     return {
-      ...openObserverSessionProjection(id, index, rebuild ? { rebuild, namespace } : {}),
+      ...openObserverSessionProjection(id, index, {
+        key: projectionId,
+        ...(rebuild ? { rebuild, namespace } : {}),
+      }),
       namespace,
     }
   }

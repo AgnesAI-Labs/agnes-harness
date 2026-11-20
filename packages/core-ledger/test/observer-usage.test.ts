@@ -653,5 +653,18 @@ describe('canonical Observer turn usage', () => {
     })
     expect(await linked.toolProof(8)).toBeUndefined()
     expect(await linked.hasOpenTurns()).toBe(false)
+    // An owner-supplied session key changes only the row keys: the same fold over a fresh index
+    // stores every row under that key and answers exactly as the digest-keyed projection did.
+    const digestRows = rows,
+      before = await sessionOwner.changedCalls(5)
+    rows = new Map()
+    const keyed = projection.openObserverSessionProjection('session', index, { key: '7' })
+    await keyed.fold(scoped)
+    expect([...rows.keys()].every((key) => key.startsWith('session/7/live/'))).toBe(true)
+    expect(rows.size).toBe([...digestRows.keys()].filter((key) => key.includes(sha256Hex('session'))).length)
+    const keyedFirst = await keyed.nextRecord()
+    expect(keyedFirst).toEqual({ ...first, key: first!.key.replace(sha256Hex('session'), '7') })
+    expect(await keyed.changedCalls(7)).toEqual(changed)
+    expect(await keyed.changedCalls(5)).toEqual(before)
   })
 })

@@ -69,13 +69,14 @@ export const SESSION_SCOPED_WORKER_METHODS: readonly string[] = [
   'resolveService',
 ]
 
-// Commands that change or run a session count as activity; reads, `ping` and a run-less `abort` do not.
+// Commands that change or run a session count as activity; reads, `ping`, a run-less `abort` and
+// Observer commands do not. Observer discovery reconciles every registered session on each 5-second
+// tick, so counting its commands would keep every idle session loaded for as long as it is registered.
 const ACTIVE_METHODS = new Set([
   'deliverSystemInput',
   'enqueue',
   'run',
   'append',
-  'observer.command',
   'setPreset',
   'setToolFilter',
   'setModel',
@@ -299,6 +300,14 @@ export class HostedSessions {
           this.openingAborts.delete(frame.requestId)
         }
       })
+    // Background reconciliation never wakes a hibernated session. What the host keeps for it is
+    // reconciled by the first discovery tick after the session wakes for its own reasons.
+    if (
+      frame.method === 'observer.command' &&
+      (frame.params as { operation?: unknown }).operation === 'reconcileLocal' &&
+      this.dormant(frame.sessionKey)
+    )
+      return undefined
     const stub = this.stubs.get(frame.sessionKey)
     // A stub answers these itself: a listing or a stray cancel must not wake a session.
     if (stub && frame.method === 'ping')
