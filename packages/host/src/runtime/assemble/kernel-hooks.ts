@@ -41,8 +41,11 @@ export async function startKernelHooks(
   const home = deps.homeDir ?? dirname(dirname(deps.profileDir))
   const originState = createObserverOriginState()
   const sourceCurrent = createObserverSourceCurrent(kernel, ctx.abort.signal, originState)
+  // The owner binds Observer policy to the canonical store; a named selection counts only when the
+  // trusted composer says it is that store (a runtime generation names the default explicitly).
+  const persistence = ctx.profile.persistence
   const physicalPolicy =
-    deps.observer && ctx.profile.persistence === undefined
+    deps.observer && (persistence === undefined || deps.observer.canonicalPersistence?.(persistence) === true)
       ? createObserverPolicyCurrent({
           home,
           profile: ctx.profile.name,

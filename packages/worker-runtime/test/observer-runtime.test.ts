@@ -237,3 +237,13 @@ it('installs the real executable backend lane, reads cold facts without a run, a
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('tells the Host that a runtime generation naming the built-in provider uses the canonical session store', async () => {
+  const { workerObserverOptions } = await import('../src/observer-runtime.js')
+  const options = workerObserverOptions({} as never, () => {
+    throw Error('no host needed')
+  })
+  // The session Worker's generation profile names the default provider explicitly.
+  expect(options.canonicalPersistence?.({ provider: 'sqlite' })).toBe(true)
+  expect(options.canonicalPersistence?.({ provider: 'community.store' })).toBe(false)
+})

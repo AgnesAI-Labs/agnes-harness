@@ -63,6 +63,12 @@ export type ObserverAssemblyOptions = Omit<
   ): Promise<import('@agnes/protocol').Actor>
   /** Outside-home private witness root, mandatory even while export is disabled. */
   privateRoot: string
+  /**
+   * Whether a profile's named persistence selection is the canonical session store the daemon owner
+   * binds Observer policy to (`sessions.db` under the data directory). Without it only an absent
+   * selection is; any other store has no Observer.
+   */
+  canonicalPersistence?(selection: { provider: string }): boolean
   workspace?(id: string, signal: AbortSignal): Promise<string>
   notify?(id: string): void
   /** Reads only already-verified indexed snapshots; never takes a source lease during export. */

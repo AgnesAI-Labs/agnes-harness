@@ -67,6 +67,8 @@ export function createObserverPolicyInventory(options: {
           head = row.lastSeq
           next = 1
           previous = 0
+          // A session with no committed rows holds no grant or revoke facts; a snapshot needs a positive cut.
+          if (head === 0) return { rows: [], more: false }
           lease = await options.read.snapshot?.(sessionId, head, options.signal)
           if (!lease) throw Error('observerSourceUnsupported')
         }
