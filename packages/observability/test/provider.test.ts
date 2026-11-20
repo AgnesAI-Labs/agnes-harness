@@ -233,6 +233,74 @@ it("E1 labels every record of a child bound with parentSessionKey with its paren
   }
 })
 
+it.each(['redaction', 'destination'] as const)(
+  'E1 keeps every bind-time resource attribute when configure() rebuilds the session roots (%s change)',
+  async (change) => {
+    const first = await memoryCollector(),
+      second = await memoryCollector()
+    const provider = createObservability({ enabled: true, endpoint: first.endpoint })
+    const releases = [
+      provider.bindSession('parent-session', { version: '1.2.3', workspace: '/synthetic-workspace' }),
+      provider.bindSession('parent-session/child', {
+        parentSessionKey: 'parent-session',
+        version: '1.2.3',
+        workspace: '/synthetic-workspace',
+      }),
+    ]
+    let seq = 0
+    const event = (key: string, type: EventEnvelope['type'], data: EventEnvelope['data']) =>
+      provider.observe(key, {
+        id: String(++seq),
+        actor: { id: 'synthetic', org: 'synthetic', role: 'owner', deptPath: [], attrs: {} },
+        origin: 'system',
+        trust: 'trusted',
+        seq,
+        ts: new Date().toISOString(),
+        type,
+        data,
+      } as EventEnvelope)
+    try {
+      provider.configure(
+        change === 'redaction'
+          ? { enabled: true, endpoint: first.endpoint, redaction: 'content' }
+          : { enabled: true, endpoint: second.endpoint },
+      )
+      for (const key of ['parent-session', 'parent-session/child']) {
+        event(key, 'turn/start', { turn: 1 })
+        event(key, 'turn/end', { reason: 'completed' })
+      }
+      for (const release of releases) release()
+      await provider.dispose()
+      const collector = change === 'redaction' ? first : second
+      expect(JSON.stringify(collector.requests)).not.toContain('parent-session')
+      type Resource = { resource?: { attributes?: { key: string; value: { stringValue?: string } }[] } }
+      const resources = collector.requests
+        .filter((r) => r.path === '/v1/traces')
+        .flatMap((r) => r.body.resourceSpans as Resource[])
+        .map((value) =>
+          Object.fromEntries(
+            (value.resource?.attributes ?? []).map((row) => [row.key, row.value.stringValue]),
+          ),
+        )
+        .filter((attributes) => attributes['session.id'])
+      const child = resources.filter((attributes) => attributes['session.parent_id'])
+      const parent = resources.filter((attributes) => !attributes['session.parent_id'])
+      expect(child.length).toBeGreaterThan(0)
+      expect(parent.length).toBeGreaterThan(0)
+      // The parent id still equals the parent's session id under the new destination salt.
+      for (const attributes of child) expect(attributes['session.parent_id']).toBe(parent[0]!['session.id'])
+      for (const attributes of [...child, ...parent]) {
+        expect(attributes['service.version']).toBe('1.2.3')
+        expect(attributes['agh.workspace.id']).toMatch(/^[a-f0-9]{64}$/)
+      }
+    } finally {
+      await provider.dispose()
+      await first.close()
+      await second.close()
+    }
+  },
+)
+
 it('bounds delivery and accepts collector refusal without failing the caller', async () => {
   const fetch = vi.fn(async () => new Response('{}', { status: 400 }))
   vi.stubGlobal('fetch', fetch)
