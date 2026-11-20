@@ -70,6 +70,18 @@ export function createObservability(
   }
   const hash = (value: string, kind = 'identifier') =>
     identity!(observabilityDestinationKey(config), kind, value)
+  /** A session's root resource from its bind context, hashed under the current destination. */
+  const sessionResource = (key: string, context: ObservabilitySession): Resource => ({
+    'session.id': hash(key, 'session'),
+    // E1: hashed like `session.id`, so it equals the parent's own exported session id.
+    ...(context.parentSessionKey ? { 'session.parent_id': hash(context.parentSessionKey, 'session') } : {}),
+    ...(context.workspace ? { 'agh.workspace.id': hash(context.workspace, 'workspace') } : {}),
+    ...(context.generation ? { 'agh.generation.id': hash(context.generation, 'generation') } : {}),
+    ...(context.pin ? { 'agh.pin.id': hash(context.pin, 'pin') } : {}),
+    ...(context.version && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(context.version)
+      ? { 'service.version': context.version }
+      : {}),
+  })
   const acceptsContext = (context?: ObservabilityObservationContext) =>
     context
       ? validExportScope(context.scope) &&
@@ -216,19 +228,7 @@ export function createObservability(
           ],
         }
         s.root.resource ??= {}
-        Object.assign(s.root.resource, {
-          'session.id': hash(key, 'session'),
-          // E1: hashed like `session.id`, so it equals the parent's own exported session id.
-          ...(s.context.parentSessionKey
-            ? { 'session.parent_id': hash(s.context.parentSessionKey, 'session') }
-            : {}),
-          ...(s.context.workspace ? { 'agh.workspace.id': hash(s.context.workspace, 'workspace') } : {}),
-          ...(s.context.generation ? { 'agh.generation.id': hash(s.context.generation, 'generation') } : {}),
-          ...(s.context.pin ? { 'agh.pin.id': hash(s.context.pin, 'pin') } : {}),
-          ...(s.context.version && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(s.context.version)
-            ? { 'service.version': s.context.version }
-            : {}),
-        })
+        Object.assign(s.root.resource, sessionResource(key, s.context))
       }
       let released = false
       return () => {
@@ -483,16 +483,10 @@ export function createObservability(
           s.turn = s.step = s.model = undefined
           s.tools.clear()
           s.rootBoundaryKnown = false
+          // The rebuilt root keeps every bind-time attribute, re-hashed under the new destination.
           s.root = {
             ...start('session', undefined, { 'session.id': hash(key, 'session') }),
-            resource: {
-              'session.id': hash(key, 'session'),
-              ...(s.context.workspace ? { 'agh.workspace.id': hash(s.context.workspace, 'workspace') } : {}),
-              ...(s.context.pin ? { 'agh.pin.id': hash(s.context.pin, 'pin') } : {}),
-              ...(s.context.generation
-                ? { 'agh.generation.id': hash(s.context.generation, 'generation') }
-                : {}),
-            },
+            resource: sessionResource(key, s.context),
           }
         }
       }
