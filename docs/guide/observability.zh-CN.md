@@ -4,6 +4,14 @@
 
 AGH 在 `@agnes/base` 中提供官方 `observability:otel` 插件，由 `@agnes/observability` 实现为进程范围的 service kind。**默认关闭导出**；仅设置 collector 地址不会开启。Core 不依赖导出器。
 
+## Observer 默认关闭
+
+Observer 有三个通道：运维 OTLP 导出（通道 1）、用量记录（通道 2）和轨迹分享（通道 3）。在所有者至少开启其中一个之前，什么都不运行：daemon 不启动 Observer 定时器，不在 `AGH_HOME/observability/` 下写用量日志、控制、索引或投影文件，不读取会话源，新会话也不会写入 `x/observer/*` 事实。
+
+所有者通过 `_agnes/v1/admin.observer.*` 下的所有者策略方法开启通道，调用时须带上预期的策略命名空间和修订号。用 `configure` 设置 `channel: "usage"`、`enabled: true` 即开启用量记录；不带 `destinationId` 时只在本机记录。把用量记录发送给接收方仍是单独的按会话授权（`activate`），并且需要已验证的接收方。运维导出通过下文的 OTLP 设置开启。轨迹分享目前还不能开启。没有环境变量或其他开关。
+
+通道开启期间，此后新建的会话在创建时写入本机事实并被记录。所有通道都关闭时新建的会话不会被记录，只有所有者显式重建才会覆盖它们，且重建不授权上传。最后一个通道关闭后，新会话立即停止准入；后台工作只运行到已隔离的投递和源保留排空为止，然后停止。已写入的记录按常规保留规则留在磁盘上。`AGH_TELEMETRY_DISABLED=1` 或 `true` 会拒绝外发用量和轨迹分享，本机用量记录仍可开启。
+
 ## 开启 OTLP 导出
 
 创建私有配置 `AGH_HOME/observability.json`（通常为 `~/.agh/observability.json`）：
@@ -26,7 +34,7 @@ AGH 在 `@agnes/base` 中提供官方 `observability:otel` 插件，由 `@agnes/
 
 默认在排队达到 512 条或最老待发记录等待 5000 毫秒时调度发送，以先到者为准。空队列不发送；在途请求与重试退避优先。这是调度阈值，不是送达时限。batchMs 和 timeoutMs 为 10–30000 毫秒，queueSize 默认 1024 条、可设为 1–16384 条，batchSize 为 1–queueSize；单个请求最多包含 512 条记录，按 signal/resource 分组可能更少。队列另有包含在途记录的 1 MiB 上限。shutdownPolicy 为 flush（默认）或 discard，timeoutMs 停止后续关闭尝试，但无法证明原 scope 清理完成时仍保留待完成状态与计费。溢出、永久拒绝和部分拒绝增加 drop 计数；可重试故障保留记录，以带抖动的指数退避重试，最长 30 秒。Agent turn 不等待 collector。
 
-默认子会话工厂仅在 Core 能证明原工具或 loop 调用时记录本机来源。关联证明缺失或过期时，普通会话仍可使用。本机连续性修复在后台运行，外发通道关闭时也可执行；原工作尚未排空时可能等待。origin 元数据不继承父 grant、不开放内容预览，也不把 delegated fork 变成根。导入或复制的历史需要显式新登记和新 grant。
+默认子会话工厂仅在 Core 能证明原工具或 loop 调用时记录本机来源。关联证明缺失或过期时，普通会话仍可使用。Observer 开启期间，本机连续性修复在后台运行，只开启本机用量记录时也会执行；原工作尚未排空时可能等待。origin 元数据不继承父 grant、不开放内容预览，也不把 delegated fork 变成根。导入或复制的历史需要显式新登记和新 grant。
 
 ## 导出的数据
 

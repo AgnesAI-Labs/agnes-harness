@@ -4,6 +4,14 @@ English | [简体中文](observability.zh-CN.md)
 
 AGH includes an official `observability:otel` plugin in `@agnes/base`, implemented by `@agnes/observability` as a process-scoped service kind. Export is **off by default**. Setting a collector endpoint alone does not enable it. Core has no exporter dependency.
 
+## The Observer is off by default
+
+The Observer has three channels: operator OTLP export (channel 1), usage recording (channel 2) and trajectory sharing (channel 3). Until the owner enables at least one of them, nothing runs: the daemon starts no Observer timer, writes no usage journal, control, index or projection files under `AGH_HOME/observability/`, reads no session source, and new sessions get no `x/observer/*` facts.
+
+The owner enables a channel through the owner policy methods under `_agnes/v1/admin.observer.*`, which require the expected policy namespace and revision. `configure` with `channel: "usage"` and `enabled: true` enables usage recording; without a `destinationId` it records locally only. Sending usage records to a receiver remains a separate per-session grant (`activate`) that also needs a verified receiver. Operator export is enabled through the OTLP settings below. Trajectory sharing cannot be enabled yet. There is no environment variable or other switch.
+
+While a channel is enabled, sessions created from then on receive their local facts at creation and are recorded. Sessions created while every channel was off are not recorded; only an explicit owner rebuild covers them, and a rebuild never authorizes upload. When the last channel is disabled, new sessions stop being admitted at once, and background work runs only until fenced deliveries and source holds have drained, then stops. Records already written stay on disk under the usual retention rules. `AGH_TELEMETRY_DISABLED=1` or `true` denies external usage sending and trajectory sharing, and keeps local usage recording available.
+
 ## Enable OTLP export
 
 Create private `AGH_HOME/observability.json` (normally `~/.agh/observability.json`):
@@ -26,7 +34,7 @@ The official plugin reads validated changes within one second. Headers accept on
 
 By default, sending is scheduled when 512 records are queued or the oldest pending record has waited 5000 ms, whichever comes first. Empty queues send nothing; an active request or retry backoff takes precedence. These are dispatch thresholds, not delivery deadlines. Batch interval and timeout are 10–30000 ms. Queue size defaults to 1024 records and accepts 1–16384; batch size is 1–queue size. Each request contains at most 512 records; signal/resource grouping can produce smaller batches. Delivery is also bounded to 1 MiB including in-flight records. Shutdown policy is `flush` (default) or `discard`; the timeout stops further shutdown attempts; unproved original scoped cleanup can remain pending and charged afterward. Queue overflow, permanent refusal and partial rejection increment drop counters. Retryable collector failures retain records with jittered exponential backoff capped at 30 seconds. Delivery runs asynchronously and never awaits the collector from an agent turn.
 
-The default child factory records a local origin only when Core can prove the original tool or loop invocation. Missing or expired association proof leaves ordinary conversation usable. Local continuity repair runs in the background, including when external channels are disabled; it may wait for original work to drain. Origin metadata does not inherit a parent grant, open content previews, or turn a delegated fork into a root. Imported or copied history requires explicit new enrollment and a fresh grant.
+The default child factory records a local origin only when Core can prove the original tool or loop invocation. Missing or expired association proof leaves ordinary conversation usable. While the Observer is on, local continuity repair runs in the background, including when only local usage recording is enabled; it may wait for original work to drain. Origin metadata does not inherit a parent grant, open content previews, or turn a delegated fork into a root. Imported or copied history requires explicit new enrollment and a fresh grant.
 
 ## What is exported
 

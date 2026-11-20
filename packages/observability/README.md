@@ -79,8 +79,10 @@ request fence is checked after secret resolution, DNS and TLS. Only a verified
 receiver acknowledgement followed by the source receipt and continuity witness
 permits local acceptance. A wire validator or HTTP success alone grants nothing.
 
-Default executable composition has no verified external receiver, so usage stays
-local and reports `receiverUnverified` before preparing a delivery. Synthetic
+The Observer is off by default: usage is recorded locally only while the owner has
+enabled usage recording or another Observer channel. Default executable composition
+has no verified external receiver, so usage stays local and reports
+`receiverUnverified` before preparing a delivery. Synthetic
 process/TLS fixtures demonstrate composition and restart behavior; controlled
 loopback routing does not establish a public route, actual service approval,
 180-day deduplication evidence, performance, or maintained-platform readiness.
