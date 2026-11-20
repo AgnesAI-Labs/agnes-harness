@@ -109,7 +109,10 @@ function connect(root: string) {
     journal: memoryJournal(CLIENT_ID),
     auth: { kind: 'local' },
     transport: { kind: 'unix', path: owner.socketPath },
-    timeouts: { request: STEP_MS },
+    // A load sent right after a source daemon starts sees its first progress only once the cold
+    // worker (tsx and jiti load the source graph) has opened the session: 20-41 s on CI runners,
+    // past the SDK's 30 s idle bound for a built worker. Bound it like every other step.
+    timeouts: { request: STEP_MS, loadIdle: STEP_MS },
   })
   return { client, socketPath: owner.socketPath }
 }

@@ -434,7 +434,10 @@ export async function startDaemon(opts: {
         journal: memoryJournal(clientId),
         auth: { kind: 'local' },
         transport: daemonTransport(owner),
-        timeouts: { request: STEP_MS },
+        // After a (re)start the source worker starts cold (tsx and jiti load the source graph), and
+        // a load sees its first progress only once that worker has opened the session: 20-41 s on
+        // CI runners, past the SDK's 30 s idle bound for a built worker. Bound it like every step.
+        timeouts: { request: STEP_MS, loadIdle: STEP_MS },
       })
       await current.initialize()
     } catch (error) {

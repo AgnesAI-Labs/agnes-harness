@@ -26,6 +26,10 @@ idle.onStartup(async () => {
       journal: memoryJournal(),
       auth: { kind: 'local' },
       transport: { kind: 'unix', path: socketPath },
+      // Startup fires once the daemon accepts connections, while its source worker still starts
+      // cold (tsx and jiti load the source graph): the load's first progress comes 20-41 s later on
+      // CI runners, past the SDK's 30 s idle bound for a built worker. Wait the test's step bound.
+      timeouts: { loadIdle: 60_000 },
     })
     try {
       await client.initialize()
