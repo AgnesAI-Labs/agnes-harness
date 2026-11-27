@@ -1,4 +1,4 @@
-import { Button, Disclosure, providerHue } from '@agnes/web-ui'
+import { Button, Disclosure, providerHue, renderRegion } from '@agnes/web-ui'
 import { createElement, type ReactElement } from 'react'
 
 type Provider = Readonly<{ id: string; label: string; authMethods?: readonly string[] }>
@@ -311,24 +311,38 @@ export function providerTiles(
 export function accountWelcome(
   providers: readonly Provider[],
   tr: (key: string) => string,
-  begin: () => void,
-  select: (id: string, preset?: RelayPreset) => void,
+  pick: (id: string, preset?: RelayPreset) => void,
   close: () => void,
 ) {
   return {
-    providerChoices: providerTiles(
-      providers,
-      tr,
-      (id, preset) => {
-        begin()
-        if (id) select(id, preset)
-      },
-      false,
-      false,
-    ),
+    providerChoices: providerTiles(providers, tr, pick, false, false),
     onDemo: () => {
       close()
       document.querySelector<HTMLButtonElement>('#new')?.click()
+    },
+  }
+}
+
+/** Lazily renders `#config-provider-choices` on demand and skips redundant mounts when locale and catalog match. */
+export function createProviderChoicesRenderer(getHost: () => HTMLElement | undefined) {
+  let lastHost: HTMLElement | undefined
+  let lastKey = ''
+  return {
+    reset: () => {
+      lastKey = ''
+    },
+    render: (
+      providers: readonly Provider[],
+      tr: (key: string) => string,
+      onSelect: (id: string, preset?: RelayPreset) => void,
+    ) => {
+      const host = getHost()
+      if (!host) return
+      const key = `${document.documentElement.lang || 'en'}|${providers.map((p) => p.id).join(',')}`
+      if (lastHost === host && lastKey === key && host.childElementCount > 0) return
+      lastHost = host
+      lastKey = key
+      renderRegion(host, providerTiles(providers, tr, onSelect))
     },
   }
 }

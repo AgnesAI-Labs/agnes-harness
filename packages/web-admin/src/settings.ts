@@ -9,7 +9,7 @@ import type {
 } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk/browser'
 import { tr } from '@agnes/web-foundation/locale-bridge'
-import { renderRegion, setDisclosureOpen, setSettingsSelectOptions } from '@agnes/web-ui'
+import { setDisclosureOpen, setSettingsSelectOptions } from '@agnes/web-ui'
 import { oauthControls } from './oauth-controls.js'
 import { createAccountPickers } from './provider-picker.js'
 import { compatibleModelsPanel } from './settings/account-compatible.js'
@@ -26,8 +26,6 @@ import {
   syncSettingsControlsAndEditor,
 } from './settings/account-controller-actions.js'
 import {
-  applyProviderSelectionValues,
-  applyRelaySwitchValues,
   bindAccountDialogControls,
   bindSettingsDialogShellEvents,
   buildAccountRequest,
@@ -36,8 +34,6 @@ import {
   buildOAuthStartInput,
   createAccountListRenderer,
   createAuxiliaryPanelsRenderer,
-  finalizeProviderSelection,
-  finalizeRelaySwitch,
   resetTestNotice,
   syncAccountDialogCopy,
   syncProviderFormFields,
@@ -48,12 +44,12 @@ import { accountNetworkFields } from './settings/account-network.js'
 import { bindAccountPage, linkedAccountRestorer, showAccountDiscard } from './settings/account-page.js'
 import { accountRelayGuide } from './settings/account-relay-guide.js'
 import { modelChoiceLabel } from './settings/account-save.js'
+import { createAccountSelectionActions, type WelcomeProviderChoice } from './settings/account-selection.js'
 import * as smart from './settings/account-smart-defaults.js'
 import {
   COMPATIBLE_PROVIDER,
+  createProviderChoicesRenderer,
   defaultAccountLabel,
-  providerTiles,
-  type RelayPreset,
   settledTest,
   syncKeyConsole,
 } from './settings/account-tiles.js'
@@ -169,6 +165,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       modelInputsSignature: modelInputs.signature(),
     })
   let editingId: string | undefined
+  let draftExpectedRevision: number | undefined
   let removingId: string | undefined
   const selectedAccount = (): ConfigAccount | undefined =>
     chatAccounts()?.find((row) => row.accountId === editingId)
@@ -386,8 +383,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     syncKeyConsole(providerId(), ui.baseUrl.value)
   }
 
-  const renderProviders = (): void => {
-    syncProviderFormFields({ ui, providers, saved: savedProvider(), providerId, tr })
+  const renderProviders = (preferredProviderId?: string): void => {
+    syncProviderFormFields({ ui, providers, saved: savedProvider(), preferredProviderId, providerId, tr })
     networkFields.load(selectedAccount())
     renderKeyHint()
   }
@@ -454,6 +451,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     preferredModelHint = undefined
     preservedDraft = undefined
     activePresetKey = ''
+    draftExpectedRevision = undefined
     keyAuth.reset()
     resetKeyFieldUi()
     closeAccountDialog()
@@ -485,6 +483,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         configuration = snapshot
         providers = nextProviders
         removingId = undefined
+        if (!changed && draftExpectedRevision === undefined) draftExpectedRevision = snapshot.revision
         if (!changed) return
         writeLoadPhase(chatAccounts()?.length ? 'ready' : 'empty')
         renderAccounts()
@@ -493,6 +492,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         configuration = snapshot
         providers = nextProviders
         removingId = undefined
+        draftExpectedRevision = snapshot.revision
         editingId = snapshot.defaultAccountId ?? chatAccounts()?.[0]?.accountId
         if (snapshot.accounts && !editingId) editingId = `acct-${crypto.randomUUID()}`
         if (accountName) accountName.value = selectedAccount()?.label ?? ''
@@ -569,7 +569,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       verifiedByProbe: isCompatible() ? compatible.hasVerifiedProbe() : true,
       isCompatible: isCompatible(),
       editingId,
-      expectedRevision: configuration?.revision,
+      expectedRevision: draftExpectedRevision ?? configuration?.revision,
       accountName,
       hasModelSettingsControls: Boolean(ui.thinking || ui.contextWindow),
       readRequest: input,
@@ -594,6 +594,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       },
       onCommitted: (saved) => {
         configuration = saved
+        draftExpectedRevision = saved.revision
         tested = undefined
         preservedDraft = undefined
         activePresetKey = ''
@@ -637,82 +638,56 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       hasFormError: () => form.hasError(),
     })
   }
-  const switchToRelay = (target: smart.RelaySwitchTarget, detection: smart.RelayKeyDetection) => {
-    const preservedKey = smart.cleanApiKey(ui.apiKey.value)
-    preferredModelHint = detection.preferredModelHint
-    preservedDraft = undefined
-    activePresetKey = target.id === 'custom' ? '' : smart.presetKeyFor(target.providerId, target)
-    keyAuth.authorizeDirect(target.providerId, activePresetKey, target.baseUrl)
-    lastTestAuthFailed = false
-    applyRelaySwitchValues({
-      ui,
-      providerId: target.providerId,
-      baseUrl: target.baseUrl,
-      preservedKey,
-      setPreserving,
-    })
-    finalizeRelaySwitch({
-      target,
-      preservedKey,
-      ui,
-      suggestLabel,
-      renderKeyHint,
-      updateButtons,
-      say,
-      runAutoTest: () => void test(true),
-      tr,
-    })
-  }
-  const selectProvider = (id: string, preset?: RelayPreset) => {
-    const kept = !selectedAccount() ? preservedDraft : undefined
-    const keptKey = kept?.key ?? ''
-    const presetKey = smart.presetKeyFor(id, preset)
-    if (!keptKey) preferredModelHint = undefined
-    lastTestAuthFailed = false
-    applyProviderSelectionValues({
-      ui,
-      id,
-      preset,
-      keptKey,
-      restoredBaseUrl: kept?.customBaseUrl,
-      isOAuth,
-      suggestLabel,
-      setPreserving,
-    })
-    activePresetKey = presetKey
-    if (!isOAuth()) preservedDraft = undefined
-    accountStep = 'connection'
-    renderKeyHint()
-    updateButtons()
-    finalizeProviderSelection({
-      kept,
-      keptKey,
-      providerId: providerId(),
-      presetKey,
-      baseUrl: ui.baseUrl.value,
-      isOAuth: isOAuth(),
-      isCompatible: isCompatible(),
-      hasPreset: Boolean(preset),
-      endpointValid: compatibleEndpointValid(),
-      setKeyAuthorized: (value) => keyAuth.markCarried(value, Boolean(keptKey && !isOAuth())),
-      ui,
-      say,
-      runAutoTest: () => void test(true),
-      tr,
-    })
-  }
   /** A name the person has not typed follows the choice: the preset, else the endpoint's host. */
   const suggestLabel = (base: string) => {
     if (!accountName || !suggestedAccountLabel || accountName.value !== suggestedAccountLabel) return
     accountName.value = defaultLabel(base)
     suggestedAccountLabel = accountName.value
   }
-  const renderProviderChoices = () => {
-    const host = dlg.optionalElement('config-provider-choices', 'div')
-    if (host) renderRegion(host, providerTiles(providers, tr, selectProvider))
-  }
+  const selection = createAccountSelectionActions({
+    ui,
+    getSelectedAccount: selectedAccount,
+    getPreservedDraft: () => preservedDraft,
+    setPreservedDraft: (next) => {
+      preservedDraft = next
+    },
+    setPreferredModelHint: (next) => {
+      preferredModelHint = next
+    },
+    setActivePresetKey: (next) => {
+      activePresetKey = next
+    },
+    setLastTestAuthFailed: (next) => {
+      lastTestAuthFailed = next
+    },
+    setAccountStep: (next) => {
+      accountStep = next
+    },
+    getProviderId: providerId,
+    isOAuth,
+    isCompatible,
+    endpointValid: compatibleEndpointValid,
+    authorizeDirect: keyAuth.authorizeDirect,
+    markCarried: keyAuth.markCarried,
+    suggestLabel,
+    setPreserving,
+    renderKeyHint,
+    updateButtons,
+    say,
+    runAutoTest: () => void test(true),
+    tr,
+  })
+  const { switchToRelay, selectProvider } = selection
+  const providerChoices = createProviderChoicesRenderer(() =>
+    dlg.optionalElement('config-provider-choices', 'div'),
+  )
+  const renderProviderChoices = () => providerChoices.render(providers, tr, selectProvider)
 
-  const editAccount = (id?: string, keepPreservedDraft = false): void => {
+  const editAccount = (
+    id?: string,
+    keepPreservedDraft = false,
+    initialChoice?: WelcomeProviderChoice,
+  ): void => {
     if (savePending || testPending) return
     if (
       keepPreservedDraft &&
@@ -722,35 +697,40 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       smart.cleanApiKey(ui.apiKey.value)
     )
       captureDraftOnLeave()
+    const kept = initialChoice && !id ? preservedDraft : undefined
+    const presetKey = initialChoice ? smart.presetKeyFor(initialChoice.id, initialChoice.preset) : ''
     modelDrafts.clear()
     modelInputs.reset()
     lastTestAuthFailed = false
     if (!keepPreservedDraft || id) {
       preferredModelHint = undefined
       preservedDraft = undefined
-    }
-    activePresetKey = ''
+    } else if (initialChoice && !kept?.key) preferredModelHint = undefined
+    activePresetKey = presetKey
     keyAuth.reset()
     resetKeyFieldUi()
     editingId = id ?? `acct-${crypto.randomUUID()}`
+    draftExpectedRevision = configuration?.revision
     suggestedAccountLabel = undefined
     removingId = undefined
     if (accountName) accountName.value = selectedAccount()?.label ?? ''
-    renderProviders()
+    renderProviders(initialChoice?.id)
+    const keptKey = initialChoice ? selection.applyInitialWelcomeChoice(initialChoice, kept, presetKey) : ''
     compatible.reset(selectedAccount()?.models ?? [])
     if (accountName && !id) {
-      accountName.value = defaultLabel(providers.find((p) => p.id === providerId())?.label ?? '')
+      accountName.value = defaultLabel(selection.initialLabelBase(initialChoice, providers))
       suggestedAccountLabel = accountName.value
     }
-    accountStep = id || inlineHost ? 'connection' : 'provider'
+    accountStep = id || inlineHost || initialChoice ? 'connection' : 'provider'
     if (advanced) setDisclosureOpen(advanced, false)
-    renderProviderChoices()
+    if (accountStep === 'provider') renderProviderChoices()
     if (!inlineHost) openAccountDialog()
     resetTest()
-    say('')
+    if (!initialChoice) say('')
     syncAccountDialogCopy(accountDialogTitle, accountDialogContext, Boolean(id), tr)
     showAccountDiscard(false)
-    draftBaseline = draftSignature()
+    draftBaseline = keptKey ? '' : draftSignature()
+    if (initialChoice) selection.finishProviderPick(kept, keptKey, presetKey, Boolean(initialChoice.preset))
   }
 
   /** Open an account page when settings provides one; otherwise use its dialog, falling back to open when showModal is unavailable. */
@@ -770,6 +750,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     revision += 1
     testGeneration += 1
     testPending = false
+    draftExpectedRevision = undefined
     updateButtons()
     if (!accountPage.leave() && accountDialog) dlg.setDialogOpen(accountDialog, false)
   }
@@ -800,6 +781,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       },
       onApplied: (saved) => {
         configuration = saved
+        if (!editorVisible()) draftExpectedRevision = saved.revision
         removingId = undefined
         if (!selectedAccount())
           editingId =
@@ -820,6 +802,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     onSaved: async (saved) => {
       await options.onSaved(saved)
       configuration = saved
+      if (!editorVisible()) draftExpectedRevision = saved.revision
       renderAccounts()
     },
   })
@@ -841,8 +824,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       },
       renderAuxiliaryPanels,
       renderAccountList,
-      onBeginFromWelcome: () => editAccount(undefined, true),
-      onSelectProvider: selectProvider,
+      onWelcomePick: (id, preset) => editAccount(undefined, true, id ? { id, preset } : undefined),
       onClose: close,
       onEdit: editAccount,
       onAction: (row, action) => void accountAction(row, action),
@@ -903,6 +885,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       testPending = false
       captureDraftOnLeave()
       accountStep = 'provider'
+      renderProviderChoices()
       updateButtons()
     },
   })
@@ -930,7 +913,6 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     },
     renderKeyHint,
     resetTest,
-    updateButtons,
     tr,
   })
   bindSettingsDialogShellEvents({
@@ -1082,6 +1064,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     openAccount: accountRestore.openRoute,
     close,
     refreshLocale: () => {
+      providerChoices.reset()
+      if (accountStep === 'provider' && editorVisible()) renderProviderChoices()
       renderAccounts(true)
       networkFields.render()
     },

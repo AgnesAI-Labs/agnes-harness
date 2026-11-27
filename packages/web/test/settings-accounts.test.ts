@@ -1457,3 +1457,134 @@ it('preserves an active draft during a warm-open silent background refresh for b
   expect(h.config.test).not.toHaveBeenCalled()
   h.controller.close()
 })
+
+it('pins expectedRevision for an open existing-account draft across warm-open silent refresh to prevent concurrent lost updates', async () => {
+  const compatible = {
+    id: 'openai-compatible',
+    label: 'OpenAI-compatible endpoint',
+    api: 'openai-completions',
+    baseUrl: 'https://endpoint.invalid/v1',
+  }
+  const initialAccount: ConfigAccount = {
+    ...account('audit-compat'),
+    label: 'Audit Initial Label',
+    providerId: 'openai-compatible',
+    baseUrl: 'http://127.0.0.1:4100/v1',
+    model: 'model-x',
+    models: [{ id: 'model-x', name: 'Model X', input: ['text'] }],
+    credentialConfigured: true,
+  }
+  const h = await setup([initialAccount], [OPENAI, compatible])
+  const initialSnapshot = await h.config.get()
+  const rev1Snapshot: ConfigSnapshot = {
+    ...initialSnapshot,
+    revision: 1,
+    defaultAccountId: 'audit-compat',
+    accounts: [initialAccount],
+  }
+  // Hydrate client A at revision=1, then close so the next open is a warm open.
+  h.controller.close()
+  h.config.get.mockResolvedValueOnce(rev1Snapshot)
+  h.config.providers.mockResolvedValueOnce({ providers: [OPENAI, compatible] })
+  await h.controller.open()
+  await settle()
+  h.controller.close()
+
+  // Warm-open Client A with deferred background refresh while Client B concurrently renames to Audit Remote Label (revision=2).
+  let resolveWarmGet!: (value: ConfigSnapshot) => void
+  let resolveWarmProviders!: (value: { providers: (typeof OPENAI)[] }) => void
+  h.config.get.mockImplementationOnce(
+    () =>
+      new Promise<ConfigSnapshot>((resolve) => {
+        resolveWarmGet = resolve
+      }),
+  )
+  h.config.providers.mockImplementationOnce(
+    () =>
+      new Promise<{ providers: (typeof OPENAI)[] }>((resolve) => {
+        resolveWarmProviders = resolve
+      }),
+  )
+  const warmOpen = h.controller.open()
+  await h.click('button[aria-label="编辑 Audit Initial Label"]')
+  const imageBox = () =>
+    h.doc.querySelector('#config-model-inputs input[value="image"]') as unknown as HTMLInputElement | null
+  await vi.waitFor(() => expect(imageBox()?.checked).toBe(false))
+  imageBox()?.click()
+  await vi.waitFor(() => expect(imageBox()?.checked).toBe(true))
+
+  // Background silent refresh delivers Client B's revision=2 rename while Client A's editor is still open.
+  const rev2Account: ConfigAccount = { ...initialAccount, label: 'Audit Remote Label' }
+  const rev2Snapshot: ConfigSnapshot = {
+    ...rev1Snapshot,
+    revision: 2,
+    accounts: [rev2Account],
+  }
+  resolveWarmGet(rev2Snapshot)
+  resolveWarmProviders({ providers: [OPENAI, compatible] })
+  await warmOpen
+  await settle()
+
+  // Active editor keeps Client A's local edits AND its pinned baseline expectedRevision=1.
+  expect(h.input('config-account-name').value).toBe('Audit Initial Label')
+  expect(imageBox()?.checked).toBe(true)
+
+  // Host rejects stale expectedRevision=1 with CONFIG_REVISION_CONFLICT, protecting Client B's revision=2 rename.
+  h.config.save.mockRejectedValueOnce(
+    Object.assign(new Error('revision conflict'), {
+      data: { reason: 'CONFIG_REVISION_CONFLICT' },
+    }),
+  )
+  await h.click('#config-save')
+  await vi.waitFor(() => expect(h.config.save).toHaveBeenCalledTimes(1))
+  await settle()
+  expect(h.config.save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      accountId: 'audit-compat',
+      expectedRevision: 1,
+    }),
+  )
+  expect(h.doc.getElementById('config-error')?.textContent).toContain(zhT('settings.config.revisionConflict'))
+  // Conflict preserves Client A's unsaved draft instead of wiping or closing it.
+  expect(h.input('config-account-name').value).toBe('Audit Initial Label')
+  expect(imageBox()?.checked).toBe(true)
+
+  // After explicitly cancelling and re-opening the account, the editor refreshes to Client B's revision=2 state.
+  await h.click('#config-account-cancel')
+  const discardConfirm = h.doc.getElementById('config-account-discard-confirm') as
+    | (HTMLButtonElement & { hidden?: boolean })
+    | null
+  if (discardConfirm && !h.doc.getElementById('config-account-discard')?.hasAttribute('hidden'))
+    discardConfirm.click()
+  await settle()
+  await h.click('button[aria-label="编辑 Audit Remote Label"]')
+  expect(h.input('config-account-name').value).toBe('Audit Remote Label')
+  h.controller.close()
+})
+
+it('opens welcome-wall provider tiles in a single pass without mounting hidden provider choices until needed', async () => {
+  const providers = [
+    { id: 'agnes-ai', label: 'Agnes AI', api: 'openai-completions', baseUrl: 'https://api.agnes-ai.cn/v1' },
+    { id: 'deepseek', label: 'DeepSeek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com' },
+    {
+      id: 'openai-compatible',
+      label: 'OpenAI-compatible endpoint',
+      api: 'openai-completions',
+      baseUrl: 'https://endpoint.invalid/v1',
+    },
+  ]
+  const h = await setup([], providers)
+  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  expect(h.input('config-provider').value).toBe('deepseek')
+  expect(h.input('config-base-url').value).toBe('https://api.deepseek.com')
+  expect(h.input('config-account-name').value).toBe('DeepSeek')
+  // Hidden provider wall must NOT be mounted on direct welcome-wall tile entry.
+  expect(h.doc.getElementById('config-provider-choices')?.childElementCount).toBe(0)
+
+  // Clicking "换一个服务商" lazily mounts the provider choices on demand.
+  await h.click('#config-provider-change')
+  await vi.waitFor(() =>
+    expect(h.doc.querySelector('#config-provider-choices [data-provider="agnes-ai"]')).not.toBeNull(),
+  )
+  h.controller.close()
+})

@@ -404,7 +404,6 @@ export function bindProviderAndAuthSelects(params: {
   resetCompatibleAndInputs(): void
   renderKeyHint(): void
   resetTest(): void
-  updateButtons(): void
   tr: Translator
 }): void {
   params.ui.provider.addEventListener('change', () => {
@@ -434,7 +433,6 @@ export function bindProviderAndAuthSelects(params: {
     }
     params.renderKeyHint()
     params.resetTest()
-    params.updateButtons()
   })
   params.ui.authMethod.addEventListener('change', () => {
     params.clearOAuth()
@@ -445,7 +443,6 @@ export function bindProviderAndAuthSelects(params: {
     params.onResetFlags({ activePresetKey: '', keyAuthorized: true })
     params.renderKeyHint()
     params.resetTest()
-    params.updateButtons()
   })
 }
 
@@ -564,8 +561,7 @@ export function syncSettingsAccountList(params: {
     localeKey?: string,
   ): void
   renderAccountList(props: SettingsAccountsProps, cacheKey?: string): void
-  onBeginFromWelcome(): void
-  onSelectProvider(id: string, preset?: RelayPreset): void
+  onWelcomePick(id: string, preset?: RelayPreset): void
   onClose(): void
   onEdit(id: string): void
   onAction(row: ConfigAccount, action: ConfigAccountInput['action']): void
@@ -605,13 +601,7 @@ export function syncSettingsAccountList(params: {
       accounts: params.accounts,
       phase,
       unverifiedAccountIds: unverified,
-      ...accountWelcome(
-        params.providers,
-        params.tr,
-        params.onBeginFromWelcome,
-        params.onSelectProvider,
-        params.onClose,
-      ),
+      ...accountWelcome(params.providers, params.tr, params.onWelcomePick, params.onClose),
       onRetry: () => params.retryButton?.click(),
       defaultAccountId: params.configuration?.defaultAccountId,
       disabled,

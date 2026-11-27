@@ -616,12 +616,15 @@ export function syncProviderFormFields(params: {
   ui: SettingsElements
   providers: readonly ConfigProvider[]
   saved: SavedProviderSummary | undefined
+  preferredProviderId?: string | undefined
   providerId(): string
   tr: Translator
 }): void {
-  renderAccountProviders(params.ui, params.providers, params.saved?.id)
+  const preferredId = params.preferredProviderId?.split(':')[0]
+  const preferredAuth = params.preferredProviderId?.endsWith(':oauth') ? 'oauth' : undefined
+  renderAccountProviders(params.ui, params.providers, params.saved?.id ?? preferredId)
   const selected = params.providers.find((provider) => provider.id === params.providerId())
-  const savedAuth = params.saved && 'authType' in params.saved ? params.saved.authType : undefined
+  const savedAuth = params.saved && 'authType' in params.saved ? params.saved.authType : preferredAuth
   syncAuthMethodSelect(params.ui, selected, savedAuth, params.tr)
   if (selected) params.ui.provider.value = providerValue(selected, params.ui.authMethod.value)
   params.ui.baseUrl.value = params.saved?.baseUrl ?? selected?.baseUrl ?? ''
