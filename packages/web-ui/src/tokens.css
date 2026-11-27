@@ -702,6 +702,7 @@
     }
   }
   .agnes-settings-section-tabs {
+    position: relative;
     display: flex;
     gap: var(--s20);
     flex: 0 0 auto;
@@ -728,6 +729,23 @@
   .agnes-settings-section-tabs button[aria-selected="true"]:not(:disabled):not([aria-disabled="true"]) {
     border-bottom-color: var(--agnes-text-emphasis);
     color: var(--agnes-text-primary);
+  }
+  .agnes-settings-section-tabs[data-tab-indicator]::after {
+    position: absolute;
+    inset: auto auto 0 0;
+    width: var(--tab-indicator-width);
+    height: 2px;
+    background: var(--agnes-text-emphasis);
+    content: "";
+    transform: translateX(var(--tab-indicator-offset));
+    transition:
+      transform var(--motion-base) var(--ease-fluid-spring),
+      width var(--motion-base) var(--ease-fluid-spring);
+    pointer-events: none;
+  }
+  .agnes-settings-section-tabs[data-tab-indicator]
+    button[aria-selected="true"]:not(:disabled):not([aria-disabled="true"]) {
+    border-bottom-color: transparent;
   }
   /* A text tab answers the pointer with its label, never with a filled box. */
   .agnes-settings-section-tabs button:hover:not(:disabled):not([aria-disabled="true"]) {

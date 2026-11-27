@@ -12,6 +12,7 @@ import {
   useState,
 } from 'react'
 import { flushSync } from 'react-dom'
+import { ExpandTrack } from './expand-track.js'
 import { Icon } from './icon.js'
 
 const REQUEST = 'agh:disclosure-request'
@@ -204,17 +205,17 @@ export const Disclosure = forwardRef<HTMLDivElement, DisclosureProps>(function D
           </>
         )}
       </button>
-      <div
-        id={contentId}
-        className={variant ? 'agh-disclosure-content agh-disclosure-body' : 'agh-disclosure-content'}
-        hidden={!open}
-      >
-        {variant ? (
-          <NestedSurfaceContext.Provider value={true}>{children}</NestedSurfaceContext.Provider>
-        ) : (
-          children
-        )}
-      </div>
+      {variant && !dismissible ? (
+        <ExpandTrack id={contentId} open={open}>
+          <div className="agh-disclosure-body">
+            <NestedSurfaceContext.Provider value={true}>{children}</NestedSurfaceContext.Provider>
+          </div>
+        </ExpandTrack>
+      ) : (
+        <div id={contentId} className="agh-disclosure-content" hidden={!open}>
+          {children}
+        </div>
+      )}
     </div>
   )
 })

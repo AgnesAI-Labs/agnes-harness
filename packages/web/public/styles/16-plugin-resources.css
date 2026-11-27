@@ -393,7 +393,6 @@
     /* The hairline is the track's 3:1 boundary; the fill alone is only a tint. */
     box-shadow: inset 0 0 0 var(--hairline) var(--agnes-input-border);
     cursor: pointer;
-    transition: background-color var(--motion-medium) var(--motion-ease-out);
   }
   .switch:hover:not(:disabled) {
     background: var(--agnes-switch-track);
@@ -414,8 +413,6 @@
     background: var(--agnes-switch-knob);
     box-shadow: var(--shadow-knob);
     transform: translateY(-50%);
-    /* The knob settles on a slight spring; the colour simply follows. */
-    transition: transform var(--motion-medium) var(--motion-spring);
   }
   .switch[aria-checked="true"],
   .switch[aria-checked="true"]:hover:not(:disabled) {

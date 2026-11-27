@@ -36,6 +36,7 @@ import {
   syncKeyConsole,
 } from './settings/account-tiles.js'
 import {
+  closeSettingsDialog,
   configurationReason,
   errorText,
   focusable,
@@ -462,9 +463,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     }
   }
 
-  const closeDialog = (): void => setDialogOpen(ui.dialog, false)
-
   const close = (): void => {
+    if (ui.dialog.hasAttribute('data-closing')) return
     const wasOpen = ui.dialog.open
     oauth.clear()
     testPending = false
@@ -479,12 +479,12 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     if (ui.retry) ui.retry.hidden = true
     renderModels()
     ui.apiKey.value = ''
-    closeDialog()
+    closeSettingsDialog(ui.dialog, () => {
+      if (focusReturn?.isConnected) focusReturn.focus({ preventScroll: true })
+      focusReturn = null
+    })
     if (wasOpen) options.onClose?.()
     updateButtons()
-    const target = focusReturn
-    focusReturn = null
-    if (focusable(target) && target.isConnected !== false) target.focus()
   }
 
   const load = async (token: number): Promise<void> => {
@@ -997,11 +997,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     event.preventDefault()
     close()
   })
-  // Close on backdrop clicks: a click on dialog itself, rather than its contents, is a backdrop click;
-  // events in embedded iframes do not bubble here, preventing accidental closure.
   ui.dialog.addEventListener('click', (event) => {
-    // `EventTarget` may come from the embedded browser realm in tests, so do not rely on a
-    // cross-realm `instanceof Element` check for this delegated, replaceable-pane control.
+    // This delegated click can come from a different browser realm.
     const target = event.target as { closest?: (selector: string) => Element | null } | null
     if (target?.closest?.('#config-add-account')) {
       editAccount()
@@ -1106,7 +1103,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         close()
       }
     },
-    isOpen: () => ui.dialog.open,
+    isOpen: () => ui.dialog.open && !ui.dialog.hasAttribute('data-closing'),
     submitInline: verifyAndSave,
     open,
     openAccount: accountRestore.openRoute,

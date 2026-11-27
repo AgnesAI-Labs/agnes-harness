@@ -1,4 +1,41 @@
 @layer app {
+  @media (prefers-reduced-motion: no-preference) {
+    #config[open] {
+      opacity: 1;
+      scale: none;
+      transition:
+        opacity var(--motion-layer-exit) var(--ease-fluid-in),
+        scale var(--motion-layer-exit) var(--ease-fluid-in);
+    }
+    #config[open]:not([data-closing]) {
+      transition:
+        opacity var(--motion-long) var(--ease-fluid-out),
+        scale var(--motion-long) var(--ease-fluid-out);
+    }
+    #config[open][data-closing] {
+      opacity: 0;
+      scale: 0.97;
+      pointer-events: none;
+    }
+    #config[open]::backdrop {
+      opacity: 1;
+      transition: opacity var(--motion-long) var(--ease-fluid-out);
+    }
+    #config[open][data-closing]::backdrop {
+      opacity: 0;
+      transition: opacity var(--motion-layer-exit) var(--ease-fluid-in);
+    }
+    @starting-style {
+      #config[open]:not([data-closing]) {
+        opacity: 0;
+        scale: 0.97;
+      }
+      #config[open]:not([data-closing])::backdrop {
+        opacity: 0;
+      }
+    }
+  }
+
   /* ── One settings page template ─────────────────────────────────────────────
    Every settings page, whichever host renders it, is the same three parts: a header (title, one
    line of description, page actions), optional tabs, and a body that scrolls inside the dialog.
@@ -280,9 +317,14 @@
   .settings-shell #settings-sections-pane > div > .agnes-settings-page[data-layout] {
     max-width: none;
   }
-  /* The advanced pages are listed under their own small label, a step below the everyday three. */
+  .settings-shell .settings-nav-group {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+  }
   .settings-shell #settings-advanced {
-    margin-top: var(--s8);
+    margin-block-start: auto;
+    padding-block-start: var(--s16);
   }
   /* ── Dialog chrome ────────────────────────────────────────────────────────
    Navigation rail: soft filled search, small muted group labels, rounded rows; the current page
@@ -340,29 +382,6 @@
   }
   .settings-shell .settings-nav-item[aria-current="page"]:focus-visible {
     box-shadow: var(--focus-line), var(--shadow-raised);
-  }
-  .settings-shell #settings-advanced {
-    margin-top: var(--s8);
-  }
-  .settings-shell #settings-advanced > .agh-disclosure-summary {
-    min-height: var(--s32);
-    padding: var(--s4) var(--s8);
-    color: var(--agnes-text-tertiary);
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-medium);
-  }
-  .settings-shell #settings-advanced > .agh-disclosure-summary:hover {
-    color: var(--agnes-text-primary);
-    background: var(--agnes-bg-hover);
-  }
-  .settings-shell #settings-advanced > .agh-disclosure-body {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--s4);
-    padding-block: var(--s4) 0;
-  }
-  .settings-shell #settings-advanced > .agh-disclosure-body > .settings-nav-item {
-    margin-top: 0;
   }
   .settings-shell #config-close {
     width: var(--control-height-sm);

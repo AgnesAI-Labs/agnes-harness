@@ -30,8 +30,8 @@ export const resourceAdminLocaleCatalog: LocaleCatalog = {
     'notice.created': 'MCP “{name}” created and currently disabled. Enable it from its details when ready.',
     'notice.updated':
       'MCP “{name}” saved and disabled. Review the new configuration before enabling it again.',
-    'empty.mcp.title': 'No MCP services found',
-    'empty.mcp.description': 'Add an MCP service to review its connection and enabled state here.',
+    'empty.mcp.title': 'No external tools yet',
+    'empty.mcp.description': 'Connect a service to see which tools it makes available.',
     'empty.skills.title': 'No Skills found',
     'empty.skills.description':
       'Add a SKILL.md file at one of these template paths and refresh. Only direct child directories are scanned; nested directories and ordinary skills/ folders are not read.',
@@ -137,8 +137,8 @@ export const resourceAdminLocaleCatalog: LocaleCatalog = {
     'notice.changed': '资源版本已经变化，请确认最新内容后再次启用。',
     'notice.created': 'MCP「{name}」已添加，当前未启用。需要使用时，可在服务详情中启用。',
     'notice.updated': 'MCP「{name}」修改已保存，当前未启用。请检查新配置后重新启用。',
-    'empty.mcp.title': '还没有 MCP 服务',
-    'empty.mcp.description': '添加一个 MCP 服务后，可以在这里查看连接和启用状态。',
+    'empty.mcp.title': '还没有外部工具',
+    'empty.mcp.description': '连接外部服务后，即可在这里查看可用工具。',
     'empty.skills.title': '还没有发现 技能',
     'empty.skills.description':
       '把 SKILL.md 放到下列模板路径后刷新。只扫描这些根的直属子目录，不会递归，也不会读取普通 skills/ 文件夹。',

@@ -202,7 +202,7 @@
     gap: var(--s12);
     border-radius: 12px;
   }
-  .channel-group.agh-disclosure > .agh-disclosure-body {
+  .channel-group.agh-disclosure > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
     padding: 0;
   }
   .channel-group-identity {
@@ -332,7 +332,7 @@
     inset-inline-end: var(--s16);
     padding-inline: var(--s4);
   }
-  .channel-connection-details > .agh-disclosure-body {
+  .channel-connection-details > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
     padding: 0;
   }
   .channel-connection-expanded {

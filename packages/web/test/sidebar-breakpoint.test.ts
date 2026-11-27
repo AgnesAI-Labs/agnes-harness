@@ -75,7 +75,7 @@ describe('sidebar narrow breakpoint', () => {
     expect(rule('body.sidebar-collapsed .sidebar-actions #new')).toContain('box-shadow: none;')
     expect(
       rule(
-        'body.sidebar-collapsed .home-entry :is(.home-entry-label, .home-entry-badge), body.sidebar-collapsed .application-footer-item > span, body.sidebar-collapsed .sidebar-footer button span',
+        'body.sidebar-collapsed .sidebar :is( .brand-wordmark-text, .home-entry-label, .home-entry-badge, .application-footer-item > span, .sidebar-footer button span, #new :is(span, kbd), #session-search :is(span, kbd) )',
       ),
     ).toContain('display: none;')
     expect(rule('body.sidebar-collapsed .sidebar')).toContain('align-items: center;')

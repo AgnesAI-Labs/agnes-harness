@@ -5,6 +5,7 @@ import { Toast } from './overlay-toast.js'
 import { Banner } from './ui/banner.js'
 import { Button } from './ui/button.js'
 import { CompletionCheck } from './ui/completion-check.js'
+import { useReducedMotion } from './ui/overlay.js'
 
 export type FeedbackAction = { label: string; onSelect(): void; busy?: boolean }
 export type OperationFeedback = {
@@ -118,14 +119,15 @@ const settingsSaveScopes = new Set([
 ])
 
 function InlineSettingsFeedback({ onDismiss }: { onDismiss(): void }) {
+  const reduced = useReducedMotion()
   useEffect(() => {
-    const timer = setTimeout(onDismiss, 1600)
+    const timer = setTimeout(onDismiss, reduced ? 1600 : 1840)
     return () => clearTimeout(timer)
-  }, [onDismiss])
+  }, [onDismiss, reduced])
   const label = fallbackT('ui.settingsSaved')
   return (
     <span className="settings-save-feedback" role="status" data-testid="settings-saved-feedback">
-      <CompletionCheck label={label}>
+      <CompletionCheck label={label} animated>
         <span aria-hidden="true">{label}</span>
       </CompletionCheck>
     </span>

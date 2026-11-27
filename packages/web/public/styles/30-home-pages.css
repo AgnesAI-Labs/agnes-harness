@@ -476,6 +476,19 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s12);
   }
+  .schedule-form,
+  .schedule-form ~ .home-push-actions {
+    width: min(100%, 40rem);
+  }
+  .schedule-form .agh-field {
+    max-inline-size: none;
+  }
+  .schedule-form [data-testid="schedules-preview"]:not(:empty) {
+    justify-self: start;
+    padding: var(--s4) var(--s8);
+    border-radius: var(--radius-control);
+    background: var(--agnes-bg-hover);
+  }
   .schedule-form-inline {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 8rem);

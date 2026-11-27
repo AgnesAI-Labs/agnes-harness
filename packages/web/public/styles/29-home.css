@@ -24,7 +24,11 @@
     font-size: 0.84375rem;
     font-weight: 400;
     line-height: 1.25rem;
-    transition: none;
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast),
+      box-shadow var(--transition-fast),
+      transform var(--transition-fast);
   }
   .home-entries .agh-menu-anchor {
     width: 100%;
@@ -33,6 +37,11 @@
     border-color: transparent;
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-hover);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .home-entry:active:not(:disabled) {
+      transform: scale(var(--press-scale));
+    }
   }
   .home-entry[aria-current="page"] {
     color: var(--agnes-text-primary);

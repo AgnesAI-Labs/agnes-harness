@@ -427,6 +427,7 @@
   .workspace-tail > :is(.workspace-count, .workspace-row-actions) {
     grid-area: tail;
     margin: 0;
+    transition: opacity var(--transition-fast);
   }
   .workspace-heading-row.is-nested:is(
       :hover,
@@ -825,15 +826,28 @@
   }
   .home-entry[data-secondary="true"] .icon {
     opacity: 0.78;
+    transition: opacity var(--transition-fast);
   }
   .home-entry[data-secondary="true"]:is(:hover, [aria-current="page"]) .icon {
     opacity: 1;
   }
-  .home-entries:has(.home-entry:not([data-secondary]))
-    .home-entry[data-secondary="true"]:not(
-      .home-entry[data-secondary="true"] ~ .home-entry[data-secondary="true"]
+  @media (prefers-reduced-motion: no-preference) {
+    .home-entry-badge {
+      animation: sidebar-badge-in var(--motion-fast) var(--ease-fluid-out);
+    }
+  }
+  @keyframes sidebar-badge-in {
+    from {
+      opacity: 0;
+      scale: 0.88;
+    }
+  }
+  .home-entries
+    > .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]):not(
+      .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]) ~ .agh-tooltip-anchor
     ) {
-    margin-block-start: 8px;
+    margin-block-start: var(--s8);
+    padding-block-start: var(--s8);
     border-block-start: 1px solid var(--agnes-line-primary);
   }
 }

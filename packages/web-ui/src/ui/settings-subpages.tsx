@@ -1,10 +1,12 @@
 import type { HTMLAttributes, ReactNode } from 'react'
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { ExpandTrack } from './expand-track.js'
 import { Icon } from './icon.js'
 import type { IconName } from './icon-set.js'
 import { IconTile } from './icon-tile.js'
+import { usePushMotion } from './push-motion.js'
 import { PushHeader, searchParamRoute, usePushNavigation } from './push-stack.js'
 import { Tooltip } from './tooltip.js'
 
@@ -61,19 +63,24 @@ export function SettingsSubpageFrame({
       href: (stack: readonly string[]) => address.href([routeId, ...stack]),
     }
   }, [routeId])
-  const nav = usePushNavigation({ historyKey: HISTORY_KEY, route, locationEvent: SETTINGS_ROUTE_EVENT })
+  const { frame: root, exit, beforeChange } = usePushMotion()
+  const nav = usePushNavigation({
+    historyKey: HISTORY_KEY,
+    route,
+    locationEvent: SETTINGS_ROUTE_EVENT,
+    beforeChange,
+  })
   const { stack, reset, finish } = nav
   const [headerHost, setHeaderHost] = useState<HTMLElement | null>(null)
   const [hosts, setHosts] = useState<Readonly<Record<string, HTMLElement>>>({})
   const [titles, setTitles] = useState<Readonly<Record<string, ReactNode>>>({})
-  const root = useRef<HTMLDivElement>(null)
   // Closing the dialog leaves its subpages: it opens again on the page itself.
   useEffect(() => {
     const dialog = root.current?.closest('dialog')
     if (!dialog) return
     dialog.addEventListener('close', reset)
     return () => dialog.removeEventListener('close', reset)
-  }, [reset])
+  }, [reset, root])
   // A subpage that finished by itself (a saved form) closes at once.
   useEffect(() => {
     const node = root.current
@@ -84,7 +91,7 @@ export function SettingsSubpageFrame({
     }
     node.addEventListener(SUBPAGE_CLOSE_EVENT, close)
     return () => node.removeEventListener(SUBPAGE_CLOSE_EVENT, close)
-  }, [finish])
+  }, [finish, root])
   // One stable ref per subpage: a new callback each render would detach and attach it again.
   const hostRefs = useRef(new Map<string, (node: HTMLDivElement | null) => void>())
   const hostRef = (id: string) => {
@@ -131,22 +138,24 @@ export function SettingsSubpageFrame({
         className={['agnes-settings-subpage-frame', props.className].filter(Boolean).join(' ')}
         data-subpage={top}
       >
-        <div className="agnes-settings-subpage-main-header" hidden={!!top}>
+        <div data-push-surface className="agnes-settings-subpage-main-header" hidden={!!top}>
           {header}
         </div>
-        <div ref={setHeaderHost} className="agnes-settings-subpage-header" hidden={!top} />
-        <div className="agnes-settings-subpage-main" hidden={!!top}>
+        <div data-push-surface ref={setHeaderHost} className="agnes-settings-subpage-header" hidden={!top} />
+        <div data-push-surface className="agnes-settings-subpage-main" hidden={!!top}>
           {children}
         </div>
         {stack.map((id) => (
           <div
             key={id}
             ref={hostRef(id)}
+            data-push-surface
             className="agnes-settings-subpage-body agnes-settings-page-body"
             data-testid={`settings-subpage-${id}`}
             hidden={id !== top}
           />
         ))}
+        <div ref={exit} className="agh-push-exit" aria-hidden="true" hidden />
       </div>
     </SubpageContext.Provider>
   )
@@ -400,6 +409,9 @@ export function SettingsExpand({
   }) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen)
   const open = controlledOpen ?? uncontrolledOpen
+  const [visited, setVisited] = useState(open)
+  if (open && !visited) setVisited(true)
+  const contentId = useId()
   const testId = props['data-testid']
   const toggle = () => {
     const next = !open
@@ -412,6 +424,7 @@ export function SettingsExpand({
         type="button"
         className="agnes-settings-item agnes-settings-drill"
         aria-expanded={open}
+        aria-controls={contentId}
         data-testid={testId ? `${testId}-toggle` : undefined}
         onClick={toggle}
       >
@@ -419,9 +432,11 @@ export function SettingsExpand({
         {value !== undefined && value !== null && value !== false && (
           <span className="agnes-settings-value">{value}</span>
         )}
-        <Icon name={open ? 'chevron-down' : 'chevron-right'} className="agnes-settings-chevron" />
+        <Icon name="chevron-right" className="agnes-settings-chevron" />
       </button>
-      {open && <div className="agnes-settings-expand-body">{children}</div>}
+      <ExpandTrack open={open} id={contentId}>
+        {visited && <div className="agnes-settings-expand-body">{children}</div>}
+      </ExpandTrack>
     </div>
   )
 }

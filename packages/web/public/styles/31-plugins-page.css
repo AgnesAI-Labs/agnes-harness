@@ -171,10 +171,11 @@
   .plugins-page-action-slot {
     display: flex;
     justify-content: end;
+    flex: 0 0 10rem;
     inline-size: 10rem;
   }
   .plugins-page-action-slot > *,
-  .plugins-page-action-slot .plugins-page-primary {
+  .plugins-page-action-slot .agnes-ui-button {
     inline-size: 100%;
   }
   .plugins-page-panel[hidden] {

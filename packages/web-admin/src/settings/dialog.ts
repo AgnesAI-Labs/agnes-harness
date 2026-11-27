@@ -151,10 +151,51 @@ export function setDialogOpen(dialog: HTMLDialogElement, open: boolean): void {
   }
 }
 
+const settingsExit = new WeakMap<HTMLDialogElement, () => void>()
+
+/** Keep the top layer in place while it fades, without leaving its controls interactive. */
+export function closeSettingsDialog(dialog: HTMLDialogElement, restore: () => void): void {
+  if (settingsExit.has(dialog)) return
+  const view = dialog.ownerDocument.defaultView
+  const duration = view?.getComputedStyle(dialog).getPropertyValue('--motion-layer-exit').trim()
+  const milliseconds = Number.parseFloat(duration ?? '') * (duration?.endsWith('ms') ? 1 : 1000)
+  if (!dialog.open || !milliseconds || view?.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    setDialogOpen(dialog, false)
+    restore()
+    return
+  }
+  const cancel = () => {
+    clearTimeout(timer)
+    dialog.removeEventListener('transitionend', onEnd)
+    dialog.removeAttribute('data-closing')
+    dialog.inert = false
+    settingsExit.delete(dialog)
+  }
+  const finish = () => {
+    setDialogOpen(dialog, false)
+    cancel()
+    restore()
+  }
+  const onEnd = (event: TransitionEvent) => {
+    if (event.target === dialog && event.propertyName === 'opacity' && !event.pseudoElement) finish()
+  }
+  const timer = setTimeout(finish, milliseconds + 34)
+  settingsExit.set(dialog, cancel)
+  dialog.addEventListener('transitionend', onEnd)
+  dialog.dataset.closing = ''
+  dialog.inert = true
+}
+
 /** Show the settings surface once; its host commits the corresponding address. */
 export function showSettingsDialog(dialog: HTMLDialogElement, onOpen?: () => void): void {
-  if (dialog.open) return
-  setDialogOpen(dialog, true)
+  const resume = settingsExit.get(dialog)
+  if (resume) {
+    resume()
+    dialog.querySelector<HTMLElement>('#config-close')?.focus({ preventScroll: true })
+  } else {
+    if (dialog.open) return
+    setDialogOpen(dialog, true)
+  }
   onOpen?.()
 }
 

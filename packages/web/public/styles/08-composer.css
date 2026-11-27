@@ -360,7 +360,7 @@
     color: var(--agnes-text-secondary);
     font-weight: var(--font-weight-medium);
   }
-  .composer-children > .agh-disclosure-body {
+  .composer-children > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
     padding: 0 var(--s4) var(--s4);
   }
   .composer-children .agh-disclosure-meta {

@@ -1,0 +1,33 @@
+import { useLayoutEffect, useRef } from 'react'
+
+/** Move the underline between tabs whose labels can differ in width and change with the locale. */
+export function useTabIndicator(selected: string) {
+  const ref = useRef<HTMLDivElement>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the selected tab changes which DOM box is measured.
+  useLayoutEffect(() => {
+    const tabs = ref.current
+    if (!tabs) return
+    const active = tabs.querySelector<HTMLElement>('[aria-selected="true"]')
+    if (!active) return
+    const measure = () => {
+      if (!active.offsetWidth) return
+      tabs.style.setProperty('--tab-indicator-offset', `${active.offsetLeft}px`)
+      tabs.style.setProperty('--tab-indicator-width', `${active.offsetWidth}px`)
+      tabs.dataset.tabIndicator = ''
+    }
+    measure()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : undefined
+    observer?.observe(tabs)
+    observer?.observe(active)
+    const panelId = active.getAttribute('aria-controls')
+    const panel = panelId ? tabs.ownerDocument.getElementById(panelId) : null
+    panel?.removeAttribute('data-settings-tab-panel')
+    const nextFrame = requestAnimationFrame(() => panel?.setAttribute('data-settings-tab-panel', ''))
+    return () => {
+      observer?.disconnect()
+      cancelAnimationFrame(nextFrame)
+      panel?.removeAttribute('data-settings-tab-panel')
+    }
+  }, [selected])
+  return ref
+}

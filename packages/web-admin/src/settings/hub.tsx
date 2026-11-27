@@ -16,6 +16,7 @@ import {
   SettingsState,
   scopedResourceKey,
   useResource,
+  useTabIndicator,
   useUiText,
 } from '@agnes/web-ui'
 import {
@@ -194,6 +195,7 @@ export function SettingsHub({
       )
   }
   const groups = hubNavigationGroups(hubEntries())
+  const indicator = useTabIndicator(page)
   const groupEntries = hubEntries().filter(
     (entry) => !entry.nativePane && hubGroup(entry.group) === hubGroup(hubSection(page)?.group ?? ''),
   )
@@ -307,6 +309,7 @@ export function SettingsHub({
             )}
             {groupEntries.length > 1 && (
               <div
+                ref={indicator}
                 className="agnes-settings-section-tabs"
                 role="tablist"
                 aria-label={shellText(hubSection(page)?.groupTitleKey ?? '')}

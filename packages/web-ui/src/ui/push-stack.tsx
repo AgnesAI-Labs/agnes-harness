@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { createPortal } from 'react-dom'
 import { fallbackT } from '../locales/index.js'
 import { Icon } from './icon.js'
+import { usePushMotion } from './push-motion.js'
 
 type DataAttributes = { [name: `data-${string}`]: string | number | boolean | undefined }
 
@@ -129,11 +130,13 @@ export function usePushNavigation({
   historyKey,
   route,
   locationEvent,
+  beforeChange,
 }: {
   historyKey: string
   route?: PushRoute | undefined
   /** A host committed a route without traversing browser history. */
   locationEvent?: string | undefined
+  beforeChange?(from: readonly string[], to: readonly string[]): void
 }): PushNavigation {
   const [stack, setStack] = useState<readonly string[]>(() => route?.read() ?? [])
   const current = useRef(stack)
@@ -141,10 +144,14 @@ export function usePushNavigation({
   const base = useRef(stack.length)
   const routeRef = useRef(route)
   routeRef.current = route
-  const publish = useCallback((next: readonly string[]) => {
-    current.current = next
-    setStack(next)
-  }, [])
+  const publish = useCallback(
+    (next: readonly string[]) => {
+      beforeChange?.(current.current, next)
+      current.current = next
+      setStack(next)
+    },
+    [beforeChange],
+  )
   useEffect(() => {
     const listener = (event: Event) => {
       const known = current.current
@@ -505,7 +512,8 @@ export function PushStack({
     historyKey?: string
     route?: PushRoute
   }) {
-  const nav = usePushNavigation({ historyKey, route })
+  const motion = usePushMotion()
+  const nav = usePushNavigation({ historyKey, route, beforeChange: motion.beforeChange })
   const [titles, setTitles] = useState<Readonly<Record<string, ReactNode>>>({})
   const [headerHost, setHeaderHost] = useState<HTMLElement | null>(null)
   const [hosts, setHosts] = useState<Readonly<Record<string, HTMLElement>>>({})
@@ -547,21 +555,24 @@ export function PushStack({
       <div
         {...props}
         className={['agh-push-stack', props.className].filter(Boolean).join(' ')}
+        ref={motion.frame}
         data-push-page={top}
       >
-        <div className="agh-push-root" hidden={!!top}>
+        <div data-push-surface className="agh-push-root" hidden={!!top}>
           {children}
         </div>
-        <div ref={setHeaderHost} className="agh-push-header-host" hidden={!top} />
+        <div data-push-surface ref={setHeaderHost} className="agh-push-header-host" hidden={!top} />
         {nav.stack.map((id) => (
           <div
             key={id}
             ref={hostRef(id)}
+            data-push-surface
             className="agh-push-body"
             data-testid={`push-page-${id}`}
             hidden={id !== top}
           />
         ))}
+        <div ref={motion.exit} className="agh-push-exit" aria-hidden="true" hidden />
       </div>
     </PushContext.Provider>
   )

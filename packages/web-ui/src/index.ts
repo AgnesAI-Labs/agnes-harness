@@ -277,6 +277,7 @@ export {
 } from './ui/state-lights.js'
 export { StatusDot, type StatusDotProps, type StatusDotTone } from './ui/status-dot.js'
 export { Switch, type SwitchProps } from './ui/switch.js'
+export { useTabIndicator } from './ui/tab-indicator.js'
 export { Table, type TableProps } from './ui/table.js'
 export { Tabs, type TabsProps } from './ui/tabs.js'
 export { Count, MetaText, Tag, type TagProps, type TagTone } from './ui/tag.js'

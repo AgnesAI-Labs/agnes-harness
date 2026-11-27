@@ -1,4 +1,4 @@
-import { Button, Icon, type IconName, icons, PushCrumbs } from '@agnes/web-ui'
+import { Button, Icon, type IconName, icons, PushCrumbs, useTabIndicator } from '@agnes/web-ui'
 import { Fragment, type ReactNode, useSyncExternalStore } from 'react'
 import type { SettingsDshSlotName, SettingsNavigationEntry, SettingsPane } from './settings.js'
 import {
@@ -157,6 +157,7 @@ function SettingsSectionTabs({
   translate?: ((key: string) => string) | undefined
 }) {
   const { entries, selected } = useSyncExternalStore(store.subscribe, store.snapshot)
+  const indicator = useTabIndicator(selected)
   const t = translate ?? ((key: string) => key)
   const selectedEntry = entries.find((entry) => entry.id === selected)
   const groupKey = selectedEntry ? settingsTabGroup(selectedEntry) : ''
@@ -178,6 +179,7 @@ function SettingsSectionTabs({
         {activeGroup?.[0] && groupKey !== 'general' ? t(activeGroup[0].groupTitleKey) : null}
       </h2>
       <div
+        ref={indicator}
         id="settings-section-tabs"
         className="agnes-settings-section-tabs"
         role="tablist"

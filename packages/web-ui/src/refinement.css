@@ -182,11 +182,15 @@
     height: var(--control-height-xs);
     min-height: var(--control-height-xs);
   }
-  /* The press itself is declared with the native button rule; this is only its 160ms ease. */
+  /* Shared colour and press transitions preserve the button geometry. */
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button, .select-picker-trigger) {
     transition:
-      scale var(--motion-short) var(--motion-ease-out),
-      filter var(--motion-short) var(--motion-ease-out);
+      background-color var(--transition-fast),
+      color var(--transition-fast),
+      border-color var(--transition-fast),
+      box-shadow var(--transition-fast),
+      scale var(--transition-fast),
+      filter var(--transition-fast);
   }
 
   /* Switch (Ant-backed): 38×22 track, 18px knob that settles on a spring. */
@@ -215,6 +219,15 @@
     background: var(--agnes-switch-track);
     box-shadow: inset 0 0 0 var(--hairline) var(--agnes-input-border);
   }
+  :is(.agnes-ui-switch.ant-switch, .switch) {
+    transition:
+      background-color var(--motion-base) var(--ease-fluid-out),
+      opacity var(--transition-fast);
+  }
+  :is(.agnes-ui-switch.ant-switch, .switch)[aria-busy="true"] {
+    opacity: 0.62;
+    cursor: progress;
+  }
   .agnes-ui-switch.ant-switch.ant-switch-checked {
     --ant-switch-handle-bg: var(--agnes-button-primary-content);
     background: var(--agnes-brand-primary);
@@ -224,7 +237,10 @@
     background: var(--agnes-switch-track);
   }
   .agnes-ui-switch.ant-switch .ant-switch-handle {
-    transition: inset-inline-start var(--motion-medium) var(--motion-spring);
+    transition: inset-inline-start var(--motion-base) var(--ease-fluid-spring);
+  }
+  .switch .switch-knob {
+    transition: transform var(--motion-base) var(--ease-fluid-spring);
   }
 
   /* Segmented control: a rounded-rectangle track with a raised block on the picked option. */
@@ -254,8 +270,8 @@
     background: var(--agnes-bg-control);
     box-shadow: var(--shadow-control);
     transition:
-      left 380ms cubic-bezier(0.3, 1.35, 0.5, 1),
-      width 380ms cubic-bezier(0.3, 1.35, 0.5, 1);
+      left var(--motion-base) var(--ease-fluid-spring),
+      width var(--motion-base) var(--ease-fluid-spring);
     pointer-events: none;
   }
   .agh-segmented > .agh-segmented-option {
@@ -588,6 +604,28 @@
       transform: scale(0.98);
     }
   }
+  @keyframes agh-dialog-enter {
+    from {
+      opacity: 0;
+      scale: 0.97;
+    }
+  }
+  @keyframes agh-dialog-exit {
+    to {
+      opacity: 0;
+      scale: 0.97;
+    }
+  }
+  @keyframes agh-scrim-enter {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes agh-scrim-exit {
+    to {
+      opacity: 0;
+    }
+  }
   @keyframes agh-slide-in {
     from {
       opacity: 0;
@@ -598,12 +636,6 @@
     from {
       opacity: 0;
       translate: 0 4px;
-    }
-  }
-  @keyframes agh-disclose {
-    from {
-      opacity: 0;
-      translate: 0 -6px;
     }
   }
   @media (prefers-reduced-motion: no-preference) {
@@ -619,47 +651,40 @@
     :root[data-agnes-input="pointer"] :is(.agh-menu-popup, .ant-select-dropdown)[class*="-leave-active"],
     .agnes-ui-popover--pointer[class*="-leave-active"] {
       animation-name: agh-pop-out;
-      animation-duration: calc(var(--motion-long) * var(--motion-exit)) !important;
+      animation-duration: var(--motion-layer-exit) !important;
       animation-timing-function: var(--motion-ease-out);
     }
-    /* Dialogs are occasional: they settle on the same spring however they were opened. */
     .agh-dialog:is(.ant-zoom-enter-active, .ant-zoom-appear-active) {
-      animation-name: agh-pop-in;
-      animation-duration: var(--motion-long);
-      animation-timing-function: var(--motion-spring);
+      animation: agh-dialog-enter var(--motion-long) var(--ease-fluid-out) both !important;
     }
     .agh-dialog.ant-zoom-leave-active {
-      animation-name: agh-pop-out;
-      animation-duration: calc(var(--motion-long) * var(--motion-exit));
-      animation-timing-function: var(--motion-ease-out);
+      animation: agh-dialog-exit var(--motion-layer-exit) var(--ease-fluid-in) both !important;
+      pointer-events: none;
+    }
+    .ant-modal-root:has(.agh-dialog) .ant-modal-mask:is(.ant-fade-enter-active, .ant-fade-appear-active) {
+      animation: agh-scrim-enter var(--motion-long) var(--ease-fluid-out) both !important;
+    }
+    .ant-modal-root:has(.agh-dialog) .ant-modal-mask.ant-fade-leave-active {
+      animation: agh-scrim-exit var(--motion-layer-exit) var(--ease-fluid-in) both !important;
     }
     @media (min-width: 768px) {
-      :where(dialog[open]:not(.agh-drawer):not([data-presentation="page"])) {
-        animation: agh-pop-in var(--motion-long) var(--motion-spring);
+      :where(dialog[open]:not(#config, .agh-drawer, [data-presentation="page"])) {
+        animation: agh-dialog-enter var(--motion-long) var(--ease-fluid-out);
       }
     }
     /* A side panel slides in from the edge it is attached to. */
     .agh-drawer[open] {
       animation: agh-slide-in var(--motion-long) var(--motion-spring);
     }
-    /* Tabs: the indicator slides, and a pane picked with the pointer rises into place. */
     .agnes-ui-tabs .ant-tabs-ink-bar {
       transition:
-        inset-inline-start var(--motion-medium) var(--motion-ease-out),
-        left var(--motion-medium) var(--motion-ease-out),
-        width var(--motion-medium) var(--motion-ease-out);
+        inset-inline-start var(--motion-base) var(--ease-fluid-spring),
+        left var(--motion-base) var(--ease-fluid-spring),
+        transform var(--motion-base) var(--ease-fluid-spring),
+        width var(--motion-base) var(--ease-fluid-spring);
     }
-    :root[data-agnes-input="pointer"] .agnes-ui-tabs .ant-tabs-tabpane-active {
-      animation: agh-rise-in var(--motion-medium) var(--motion-ease-out);
-    }
-    /* Disclosure: the chevron turns and the content drops in from just above. */
-    .agh-disclosure-chevron {
-      transition: transform var(--motion-medium) var(--motion-spring);
-    }
-    :root[data-agnes-input="pointer"]
-      .agh-disclosure:not([data-variant="card"])
-      > .agh-disclosure-body:not([hidden]) {
-      animation: agh-disclose var(--motion-medium) var(--motion-spring);
+    :is(.agnes-ui-tabs .ant-tabs-tabpane-active, [data-settings-tab-panel]) {
+      animation: agh-rise-in var(--motion-short) var(--ease-fluid-out);
     }
   }
 }
