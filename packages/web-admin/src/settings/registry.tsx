@@ -185,21 +185,38 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
     </SettingsDrill>
   )
 }
-function AdvancedIsolation({ api, t }: Pick<RuntimeSettingsContext, 'api'> & { t: UiExtensionContext['t'] }) {
+function DiagnosticIsolation({
+  api,
+  t,
+}: Pick<RuntimeSettingsContext, 'api'> & { t: UiExtensionContext['t'] }) {
+  const { stack } = useSettingsSubpages()
+  const [intended, setIntended] = useState(false)
+  const read = intended || stack.includes('isolation')
+  const prepare = () => setIntended(true)
+  // Warm this drill on pointer or keyboard intent. Other diagnostic actions do not need the catalog.
   const status = useResource(
-    api ? scopedResourceKey(api, 'settings:security-details') : undefined,
+    read && api ? scopedResourceKey(api, 'settings:security-details') : undefined,
     async () => {
       if (!api) throw new Error('Admin unavailable')
       return api.runtime()
     },
+    { page: false },
   )
   return (
-    <SettingsBlock
-      state={status.loading ? 'loading' : status.error ? 'error' : undefined}
-      onReload={status.reload}
+    <SettingsDrill
+      id="isolation"
+      data-testid="sandbox-isolation"
+      label={t('security')}
+      onPointerEnter={prepare}
+      onFocus={prepare}
     >
-      {status.data && <SecurityStatusPanel status={status.data.security} t={t} view="details" />}
-    </SettingsBlock>
+      <SettingsBlock
+        state={!status.data ? (status.error ? 'error' : status.loading ? 'loading' : undefined) : undefined}
+        onReload={status.reload}
+      >
+        {status.data && <SecurityStatusPanel status={status.data.security} t={t} view="details" />}
+      </SettingsBlock>
+    </SettingsDrill>
   )
 }
 function AdvancedComposition({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionContext['t'] }) {
@@ -314,9 +331,7 @@ const definitions: readonly [
                 </Button>
               </SettingsItem>
             )}
-            <SettingsDrill id="isolation" data-testid="sandbox-isolation" label={t('security')}>
-              <AdvancedIsolation api={c.api} t={t} />
-            </SettingsDrill>
+            <DiagnosticIsolation api={c.api} t={t} />
             <AdvancedComposition c={c} t={t} />
             <SettingsDrill
               id="plugin-file-cleanup"

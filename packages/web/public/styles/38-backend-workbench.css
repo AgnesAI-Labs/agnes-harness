@@ -28,11 +28,35 @@
   }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab {
     flex: 1;
+    min-inline-size: 0;
     justify-content: center;
     padding-block: var(--s8);
   }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-ink-bar {
-    height: 2px;
+    display: none;
+  }
+  /* The two segments have equal width, including while locale and connection state settle. */
+  .backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-list::after {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-end: 0;
+    inline-size: 50%;
+    block-size: 2px;
+    background: var(--agnes-brand-primary);
+    pointer-events: none;
+    transform: translateX(0);
+  }
+  .backend-session-tabs[data-backend-selected="cloud"] > .ant-tabs-nav .ant-tabs-nav-list::after {
+    transform: translateX(100%);
+  }
+  .backend-session-tabs[data-backend-selected="cloud"]:dir(rtl) > .ant-tabs-nav .ant-tabs-nav-list::after {
+    transform: translateX(-100%);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-list::after {
+      transition: transform var(--motion-base) var(--ease-fluid-spring);
+    }
   }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab-btn {
     width: 100%;

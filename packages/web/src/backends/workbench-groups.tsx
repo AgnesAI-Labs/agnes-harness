@@ -28,6 +28,7 @@ export function BackendSessionGroups(props: BackendGroupsProps & { language: str
   return (
     <Tabs
       className="backend-session-tabs"
+      data-backend-selected={props.active}
       activeKey={props.active}
       onChange={(backend) => props.select(backend as BackendId)}
       tabBarGutter={0}

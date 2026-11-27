@@ -259,10 +259,15 @@
   .agh-push-body[hidden] {
     display: none;
   }
-  .agh-push-exit {
+  .agh-push-exit-layer {
     position: fixed;
     inset: 0;
     z-index: 2;
+    pointer-events: none;
+  }
+  .agh-push-exit {
+    position: absolute;
+    inset: 0;
     overflow: clip;
     pointer-events: none;
   }

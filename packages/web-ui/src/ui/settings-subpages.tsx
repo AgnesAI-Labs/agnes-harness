@@ -6,6 +6,7 @@ import { ExpandTrack } from './expand-track.js'
 import { Icon } from './icon.js'
 import type { IconName } from './icon-set.js'
 import { IconTile } from './icon-tile.js'
+import { PushExitLayer } from './push-exit-layer.js'
 import { usePushMotion } from './push-motion.js'
 import { PushHeader, searchParamRoute, usePushNavigation } from './push-stack.js'
 import { Tooltip } from './tooltip.js'
@@ -125,11 +126,14 @@ export function SettingsSubpageFrame({
       title: (id) => titles[id] ?? id,
       setTitle,
       header: headerHost,
-      host: (id) => hosts[id] ?? null,
+      host: (id) => (stack.includes(id) ? (hosts[id] ?? null) : null),
     }),
     [stack, nav.open, nav.back, nav.backTo, nav.finish, rootTitle, titles, setTitle, headerHost, hosts],
   )
   const top = stack.at(-1)
+  // Register each empty slot with its navigation row. Known pages then mount their content
+  // with the navigation commit, while closed pages have no live content or subscriptions.
+  const pageIds = new Set([...Object.keys(titles), ...stack])
   return (
     <SubpageContext.Provider value={frame}>
       <div
@@ -138,24 +142,29 @@ export function SettingsSubpageFrame({
         className={['agnes-settings-subpage-frame', props.className].filter(Boolean).join(' ')}
         data-subpage={top}
       >
-        <div data-push-surface className="agnes-settings-subpage-main-header" hidden={!!top}>
+        <div data-push-surface="contents" className="agnes-settings-subpage-main-header" hidden={!!top}>
           {header}
         </div>
-        <div data-push-surface ref={setHeaderHost} className="agnes-settings-subpage-header" hidden={!top} />
-        <div data-push-surface className="agnes-settings-subpage-main" hidden={!!top}>
+        <div
+          data-push-surface="contents"
+          ref={setHeaderHost}
+          className="agnes-settings-subpage-header"
+          hidden={!top}
+        />
+        <div data-push-surface="contents" className="agnes-settings-subpage-main" hidden={!!top}>
           {children}
         </div>
-        {stack.map((id) => (
+        {[...pageIds].map((id) => (
           <div
             key={id}
             ref={hostRef(id)}
-            data-push-surface
+            data-push-surface="box"
             className="agnes-settings-subpage-body agnes-settings-page-body"
-            data-testid={`settings-subpage-${id}`}
+            data-testid={stack.includes(id) ? `settings-subpage-${id}` : undefined}
             hidden={id !== top}
           />
         ))}
-        <div ref={exit} className="agh-push-exit" aria-hidden="true" hidden />
+        <PushExitLayer exit={exit} />
       </div>
     </SubpageContext.Provider>
   )

@@ -285,7 +285,10 @@ export function McpDetailContent({
         onClose={onClose}
       />
       <div className="admin-detail-scroll">
-        <FactList className="resource-facts" items={[[t('mcp.fact.source'), server.source]]} />
+        <FactList
+          className="resource-facts"
+          items={[[t('mcp.fact.source'), t(`mcp.source.${server.source}`)]]}
+        />
         {server.secretBindingKind === 'oauth' && (
           <div className="resource-oauth" data-testid="mcp-oauth" data-status={server.authorizationStatus}>
             <FactList

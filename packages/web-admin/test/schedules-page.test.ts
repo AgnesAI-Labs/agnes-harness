@@ -814,11 +814,14 @@ it('round-trips a task through the form and orders Agnes AI models first', () =>
   // A create-only "after N seconds" reminder edits as a one-time task at its next run.
   const [later] = rowsOf({
     schedules: [
-      { ...standup, selector: { after_seconds: 600 }, nextRunAt: Date.parse('2030-01-01T10:00:00Z') },
+      { ...standup, selector: { after_seconds: 600 }, nextRunAt: Date.parse('2030-01-01T10:00:47.583Z') },
     ],
   })
   if (!later) throw new Error('later')
-  expect(selectorOf(draftOf(later, choices, Date.now()))).toEqual({ at: '2030-01-01T10:00:00.000Z' })
+  const reminder = draftOf(later, choices, Date.now())
+  expect(selectorOf({ ...reminder, title: 'Renamed reminder' })).toEqual({ at: '2030-01-01T10:00:47.583Z' })
+  const changeTime = { ...reminder, at: '2030-01-01T10:02' }
+  expect(selectorOf(changeTime)).toEqual({ at: new Date(changeTime.at).toISOString() })
   // Rows of an unexpected shape are left out instead of breaking the list.
   expect(rowsOf({ schedules: [{ id: 'x' }, standup] })).toHaveLength(1)
   expect(

@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { createPortal } from 'react-dom'
 import { fallbackT } from '../locales/index.js'
 import { Icon } from './icon.js'
+import { PushExitLayer } from './push-exit-layer.js'
 import { usePushMotion } from './push-motion.js'
 
 type DataAttributes = { [name: `data-${string}`]: string | number | boolean | undefined }
@@ -572,7 +573,7 @@ export function PushStack({
             hidden={id !== top}
           />
         ))}
-        <div ref={motion.exit} className="agh-push-exit" aria-hidden="true" hidden />
+        <PushExitLayer exit={motion.exit} />
       </div>
     </PushContext.Provider>
   )

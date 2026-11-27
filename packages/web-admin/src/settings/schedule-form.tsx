@@ -133,14 +133,16 @@ export function draftOf(row: ScheduleRow, choices: ScheduleChoices, now: number)
   }
   // Inputs normalize timestamps and weekday notation for display. A title-only edit does not
   // round away an old timestamp's seconds or rewrite any other unchanged part of the rule.
-  const keepRule = (draft: ScheduleDraft): ScheduleDraft => ({
+  const keepRule = (draft: ScheduleDraft, selector = row.selector): ScheduleDraft => ({
     ...draft,
-    savedRule: { value: row.selector, comparable: JSON.stringify(encodeSelector(draft)) },
+    savedRule: { value: selector, comparable: JSON.stringify(encodeSelector(draft)) },
   })
   if (kind === 'at')
     return keepRule({ ...base, frequency: 'once', at: localInput(Date.parse(String(value))) })
-  if (kind === 'after_seconds')
-    return { ...base, frequency: 'once', at: localInput(row.nextRunAt ?? now + Number(value) * 1000) }
+  if (kind === 'after_seconds') {
+    const due = row.nextRunAt ?? now + Number(value) * 1000
+    return keepRule({ ...base, frequency: 'once', at: localInput(due) }, { at: new Date(due).toISOString() })
+  }
   if (kind === 'every_seconds') {
     const seconds = Number(value)
     // Whole hours or minutes read as such; any other period keeps its exact seconds.
