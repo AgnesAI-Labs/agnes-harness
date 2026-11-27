@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test'
 import { expect } from './fixtures.js'
 import { settled } from './quality.js'
 import type { Runtime } from './runtime.js'
+import { prompt } from './sdk.js'
 
 /** Select the interactive tab, whose localized label may span several lines on a phone. */
 export function pluginTab(page: Page, name: 'permissions' | 'versions' | 'config' | 'details' | 'docs') {
@@ -177,6 +178,18 @@ export async function installPluginFromSource(page: Page) {
 export async function addExternalTool(page: Page, type: 'service' | 'preset' = 'service') {
   await page.getByTestId('mcp-actions').click()
   await page.getByTestId(type === 'preset' ? 'mcp-add-preset-action' : 'mcp-add-service-action').click()
+}
+
+/** Open a recorded Demo conversation without coupling its browser test to onboarding controls. */
+export async function openDemoSession(page: Page, runtime: Runtime, message: string) {
+  await preferences(page)
+  const client = await runtime.connect()
+  const session = await client.session.new({ cwd: runtime.workspace, permission: 'full-access' })
+  await session.attach()
+  await prompt(session, message)
+  await page.goto(`${runtime.url}/?session=${encodeURIComponent(session.id)}`)
+  await expect(page.getByTestId('conversation-turn').last()).toContainText(message)
+  return { client, id: session.id }
 }
 
 export async function scheduledTaskForSession(page: Page) {
@@ -475,7 +488,7 @@ export async function chooseWorkspace(page: Page, runtime: Pick<Runtime, 'worksp
     .poll(async () => (await skip.isVisible()) || (await workspace.isVisible()) || (await chip.isVisible()))
     .toBe(true)
   // The chip opens the workspace switcher; adding a workspace opens the full dialog.
-  if (!(await workspace.isVisible())) {
+  if (!(await workspace.isVisible()) && (await chip.getAttribute('title')) !== workspacePath) {
     await expect(chip).toBeEnabled({ timeout: 30_000 })
     await chip.click()
     choosingFromPicker = true

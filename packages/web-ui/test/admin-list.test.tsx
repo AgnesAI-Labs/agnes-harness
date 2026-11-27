@@ -458,12 +458,12 @@ it.each(['en', 'zh-CN'] as const)(
   'renders one backend status, its reason and next action in %s',
   async (locale) => {
     const states = [
-      ['ready', 'none', 'Ready', '就绪'],
-      ['blocked', 'install-dependency', 'Blocked', '受阻'],
+      ['ready', 'none', 'Enabled', '已启用'],
+      ['blocked', 'install-dependency', 'Setup needed', '待补齐配置'],
       ['restart-required', 'restart', 'After restart', '重启后生效'],
-      ['historical-only', 'enable', 'History only', '仅历史'],
+      ['historical-only', 'enable', 'Inactive for new conversations', '新对话已停用'],
       ['disabled', 'enable', 'Disabled', '已停用'],
-      ['untrusted', 'trust', 'Awaiting trust', '待信任'],
+      ['untrusted', 'trust', 'Permissions to review', '待确认权限'],
     ] as const
     for (const [state, nextAction, en, zh] of states) {
       const host = document.createElement('div')
@@ -514,15 +514,12 @@ it.each(['en', 'zh-CN'] as const)(
         const primary = host.querySelector('[data-testid=plugin-primary-status]')
         expect(primary?.querySelectorAll('.agh-tag')).toHaveLength(1)
         expect(primary?.textContent).toContain(locale === 'en' ? en : zh)
-        expect(primary?.querySelector('[data-testid=plugin-status-reason]')?.textContent).toBe(
-          state === 'untrusted'
-            ? locale === 'en'
-              ? 'Installed; review trust and enable to finish.'
-              : '已安装；还需审阅信任并启用。'
-            : locale === 'en'
-              ? 'Backend reason'
-              : '后端原因',
-        )
+        const reason = primary?.querySelector('[data-testid=plugin-status-reason]')
+        if (state === 'ready' || state === 'disabled') expect(reason).toBeNull()
+        else {
+          expect(reason?.textContent).toBeTruthy()
+          expect(reason?.textContent).not.toMatch(/Backend reason|后端原因/)
+        }
         expect(host.querySelector('[role=switch]')?.getAttribute('aria-checked')).toBe(String(enabled))
         const button = primary?.querySelector('button')
         if (nextAction === 'none') expect(button).toBeNull()

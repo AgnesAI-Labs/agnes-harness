@@ -9,7 +9,7 @@ import {
   resolveHomeEntry,
 } from '@agnes/web-client'
 import type { Translate } from '@agnes/web-conversation/presentation'
-import { Button, Icon, type IconName, icons, Menu, Tooltip } from '@agnes/web-ui'
+import { Button, Icon, type IconName, icons, Menu, Tooltip, useBadgePresence } from '@agnes/web-ui'
 import { type ReactNode, useSyncExternalStore } from 'react'
 import { type PluginUiCard, pluginUiEntries } from '../declarative-ui/entries.js'
 import { PluginUiMenu, pluginUiLabels, pluginUiMenuItems } from '../declarative-ui/presentation.js'
@@ -26,12 +26,23 @@ function EntryBadge({
   spelled?: boolean
 }) {
   const count = useSyncExternalStore(badge.subscribe, badge.getSnapshot)
-  if (!(count > 0)) return null
-  if (spelled) return <span className="home-entry-badge">{label(count)}</span>
+  const { value, leaving } = useBadgePresence(count)
+  if (value <= 0) return null
   return (
-    <span className="home-entry-badge" title={label(count)}>
-      <span aria-hidden="true">{count > 99 ? '99+' : count}</span>
-      <span className="visually-hidden">{label(count)}</span>
+    <span
+      className="home-entry-badge"
+      title={spelled || leaving ? undefined : label(value)}
+      aria-hidden={leaving || undefined}
+      data-badge-motion={leaving ? 'leaving' : 'entering'}
+    >
+      {spelled ? (
+        label(value)
+      ) : (
+        <>
+          <span aria-hidden="true">{value > 99 ? '99+' : value}</span>
+          <span className="visually-hidden">{label(value)}</span>
+        </>
+      )}
     </span>
   )
 }

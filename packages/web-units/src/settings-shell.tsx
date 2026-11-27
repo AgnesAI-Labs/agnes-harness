@@ -244,7 +244,6 @@ export function SettingsShell({
             <div>
               <p className="settings-rail-title">{t('settings-shell.railTitle')}</p>
             </div>
-            <span className="settings-save-feedback-host" data-settings-feedback-host />
             <Button id="config-close" appearance="ghost" aria-label={t('settings-shell.close')}>
               <Icon name="x" />
             </Button>

@@ -467,15 +467,19 @@
     font-weight: var(--font-weight-regular);
     white-space: nowrap;
   }
-  .settings-save-feedback-host {
-    position: absolute;
-    inset-block-start: var(--s16);
-    inset-inline-end: var(--s48);
-    color: var(--agnes-status-success-text);
-    pointer-events: none;
+  #config :has(> .settings-save-feedback) {
+    position: relative;
   }
   .settings-save-feedback {
+    position: absolute;
+    inset-block-start: var(--s4);
+    inset-inline-end: var(--s8);
     display: inline-flex;
     align-items: center;
+    color: var(--agnes-status-success-text);
+    background: var(--agnes-bg-surface);
+    border-radius: var(--radius-control);
+    padding: var(--s2) var(--s4);
+    pointer-events: none;
   }
 }

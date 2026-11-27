@@ -72,10 +72,13 @@ export function enqueueFeedback(snapshot: FeedbackSnapshot, result: OperationFee
       notices: [...snapshot.notices.filter((item) => item.scope !== result.scope), result],
     }
   if (result.outcome !== 'success') return snapshot
+  const inline = inlineSettingsSave(result)
+  const queued = snapshot.queue.filter(
+    (item) => item.scope !== result.scope && !(inline && inlineSettingsSave(item)),
+  )
   return {
-    /* Repeating one control replaces what is still waiting for it instead of queuing behind it:
-       three quick model switches would otherwise show three seconds of stale copy each. */
-    queue: [...snapshot.queue.filter((item) => item.scope !== result.scope), result],
+    // The latest confirmed setting owns the one live announcement. Unrelated operations retain their order.
+    queue: inline ? [result, ...queued] : [...queued, result],
     notices: actionable(result)
       ? [...snapshot.notices.filter((item) => item.scope !== result.scope), result]
       : snapshot.notices,
@@ -108,23 +111,33 @@ export function StatusMessage({
     </Banner>
   )
 }
-const settingsSaveScopes = new Set([
-  'personalization',
-  'memory',
-  'session-defaults',
-  'permission-defaults',
-  'system-prompt',
-  'model-slots',
-  'interface-implementations',
-])
+const settingsSaveAnchors: Readonly<Record<string, string>> = {
+  'settings:appearance': '.appearance-group',
+  personalization: '[data-testid="custom-instructions"]',
+  memory: '[data-testid="personalization-memory"]',
+  'session-defaults': '#settings-subsection-models',
+  'permission-defaults': '[data-testid="security-default-permissions"]',
+  'system-prompt': '[data-testid="system-prompt-editor"]',
+  'model-slots': '#auxiliary-models',
+  'interface-implementations': '[data-testid="application-current"]',
+  'settings:voice': '[data-testid="voice-settings"]',
+  'settings:telemetry': '#telemetry-trace-description',
+  'settings:auto-review': '[data-testid="auto-review-settings"]',
+  'settings:cloud-connection': '#cloud-connection-status',
+  'settings:context': '[data-testid="context-panel"]',
+  'settings:observability': '[data-testid="settings-subpage-otlp"]',
+}
 
-function InlineSettingsFeedback({ onDismiss }: { onDismiss(): void }) {
+function inlineSettingsSave(result: OperationFeedback): boolean {
+  return !result.effect && Object.hasOwn(settingsSaveAnchors, result.scope)
+}
+
+function InlineSettingsFeedback({ label, onDismiss }: { label: string; onDismiss(): void }) {
   const reduced = useReducedMotion()
   useEffect(() => {
     const timer = setTimeout(onDismiss, reduced ? 1600 : 1840)
     return () => clearTimeout(timer)
   }, [onDismiss, reduced])
-  const label = fallbackT('ui.settingsSaved')
   return (
     <span className="settings-save-feedback" role="status" data-testid="settings-saved-feedback">
       <CompletionCheck label={label} animated>
@@ -144,12 +157,10 @@ export function FeedbackHost({
   onDismiss(id: string): void
 }) {
   const current = snapshot.queue[0]
-  const inlineHost =
-    current &&
-    !current.effect &&
-    (current.scope.startsWith('settings:') || settingsSaveScopes.has(current.scope))
-      ? document.querySelector('#config[open] [data-settings-feedback-host]')
-      : null
+  const settings = document.querySelector('#config[open]:not([data-closing])')
+  const scope =
+    current && settings && inlineSettingsSave(current) ? settingsSaveAnchors[current.scope] : undefined
+  const inlineHost = scope ? settings?.querySelector(`${scope}:not([hidden], [hidden] *)`) : undefined
   const notices = snapshot.notices.map((result) => {
     const dismissible = result.outcome === 'unknown' || result.outcome === 'error'
     return (
@@ -174,7 +185,15 @@ export function FeedbackHost({
       {current &&
         (inlineHost ? (
           createPortal(
-            <InlineSettingsFeedback key={current.id} onDismiss={() => onDismiss(current.id)} />,
+            <InlineSettingsFeedback
+              key={current.id}
+              label={
+                current.scope === 'settings:cloud-connection'
+                  ? current.message
+                  : fallbackT('ui.settingsSaved')
+              }
+              onDismiss={() => onDismiss(current.id)}
+            />,
             inlineHost,
           )
         ) : (

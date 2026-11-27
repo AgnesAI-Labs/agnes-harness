@@ -574,6 +574,26 @@
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
   }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-badge-motion="entering"] {
+      animation: agh-count-enter var(--motion-fast) var(--ease-fluid-out);
+    }
+    [data-badge-motion="leaving"] {
+      animation: agh-count-exit var(--motion-fast) var(--ease-fluid-in) both;
+    }
+  }
+  @keyframes agh-count-enter {
+    from {
+      opacity: 0;
+      scale: 0.88;
+    }
+  }
+  @keyframes agh-count-exit {
+    to {
+      opacity: 0;
+      scale: 0.88;
+    }
+  }
   .agh-count {
     display: inline-flex;
     align-items: center;

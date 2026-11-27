@@ -831,17 +831,6 @@
   .home-entry[data-secondary="true"]:is(:hover, [aria-current="page"]) .icon {
     opacity: 1;
   }
-  @media (prefers-reduced-motion: no-preference) {
-    .home-entry-badge {
-      animation: sidebar-badge-in var(--motion-fast) var(--ease-fluid-out);
-    }
-  }
-  @keyframes sidebar-badge-in {
-    from {
-      opacity: 0;
-      scale: 0.88;
-    }
-  }
   .home-entries
     > .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]):not(
       .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]) ~ .agh-tooltip-anchor

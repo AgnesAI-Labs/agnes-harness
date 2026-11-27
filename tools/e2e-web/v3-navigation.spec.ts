@@ -164,7 +164,10 @@ it('v3 home entries, deep links and browser back/forward retain the selected pag
 
   await local.locator('#settings').click()
   await local.getByTestId('settings-nav-general').click()
-  await expect(local.locator('#settings-section-tabs').getByRole('tab')).toHaveText(['General', 'Voice'])
+  await expect(local.locator('#settings-section-tabs').getByRole('tab')).toHaveText([
+    'Appearance & preferences',
+    'Voice',
+  ])
   await expect(local.getByTestId('settings-nav-refinement-tab')).toHaveCount(0)
 })
 
@@ -716,9 +719,9 @@ for (const locale of ['en', 'zh-CN'])
         for (const capability of ['search', 'computer-use', 'subagents']) {
           await homePage(page, 'plugins')
           const label = {
-            search: /^(Web search|网页搜索)/,
-            'computer-use': /^(Computer use|电脑操作)/,
-            subagents: /^(Subagents|子代理)/,
+            search: /^(Web browsing|Web search|网页浏览)/,
+            'computer-use': /^(Computer use|电脑操控)/,
+            subagents: /^(Subagents|子智能体)/,
           }[capability]!
           await page.getByTestId('plugin-capability-settings').getByRole('button', { name: label }).click()
           await expect(page.getByTestId(`home-page-plugins-${capability}`)).toBeVisible()

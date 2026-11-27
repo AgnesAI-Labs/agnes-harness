@@ -702,6 +702,8 @@
     }
   }
   .agnes-settings-section-tabs {
+    --tab-indicator-width: 0px;
+    --tab-indicator-offset: 0px;
     position: relative;
     display: flex;
     gap: var(--s20);

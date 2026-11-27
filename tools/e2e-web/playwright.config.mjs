@@ -29,6 +29,7 @@ export default defineConfig({
     'plugin-config.spec.ts',
     'plugin-ui-entries.spec.ts',
     'plugin-purpose.spec.ts',
+    'plugin-tab-state.spec.ts',
     'community-market-metadata.spec.ts',
     'ui-gate.spec.ts',
     'ui-flows.spec.ts',

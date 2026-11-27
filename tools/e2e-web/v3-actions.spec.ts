@@ -14,6 +14,7 @@ import {
   fresh,
   homePage,
   installPluginFromSource,
+  openDemoSession,
   preferences,
   scheduledTaskForSession,
   section,
@@ -348,10 +349,7 @@ test('v3 automation creates and removes a scheduled task for the selected Demo s
   page,
   runtime,
 }) => {
-  await open(page, runtime)
-  await fresh(page)
-  await turn(page, 'REG5_SCHEDULE_SESSION')
-  const id = new URL(page.url()).searchParams.get('session')
+  const { client, id } = await openDemoSession(page, runtime, 'REG5_SCHEDULE_SESSION')
   await homePage(page, 'automation')
   await scheduledTaskForSession(page)
   await page.getByTestId('schedules-title').fill('REG5 future task')
@@ -364,7 +362,6 @@ test('v3 automation creates and removes a scheduled task for the selected Demo s
   await page.getByTestId('schedules-create').click()
   const row = page.getByTestId('schedules-row').filter({ hasText: 'REG5 future task' })
   await expect(row).toBeVisible()
-  const client = await runtime.connect()
   const schedules = async () =>
     client.call<import('@agnes/protocol').SchedulesListResult>('_agnes/v1/schedules.list', {
       scope: 'session',

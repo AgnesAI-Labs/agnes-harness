@@ -36,7 +36,10 @@ function showExit(overlay: HTMLDivElement, parts: readonly HTMLElement[], scroll
     copy.classList.add('agh-push-exit-part')
     for (const nested of copy.querySelectorAll('iframe, object, embed, dialog, video, audio, script, style'))
       nested.remove()
-    for (const node of [copy, ...copy.querySelectorAll('*')]) {
+    for (const node of [
+      copy,
+      ...copy.querySelectorAll('[id], [data-testid], [name], [form], [data-push-arrive]'),
+    ]) {
       for (const attribute of ['id', 'data-testid', 'name', 'form', 'data-push-arrive'])
         node.removeAttribute(attribute)
     }

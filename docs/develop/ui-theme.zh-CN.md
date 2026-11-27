@@ -57,7 +57,7 @@ Agnes Web 只有一套内置主题，工作台、设置和独立管理页共用�
 | 节奏 | `--space-section`、`--space-page-top`、`--hairline` | 节与节之间 28px，页面标题上方 36px；分隔线和控件描边在高分屏上为一个物理像素（2x 下 0.5px），其余为 1px。 |
 | 图标 | `--icon-stroke`、`--icon-stroke-strong` | 所有 16px 线性图标 1.5；主按钮内、选中的导航项或页签上 1.75。 |
 | 高程 | `--elevation-0`、`--elevation-1`、`--elevation-2`、`--shadow-hairline`、`--shadow-control`、`--shadow-control-primary`、`--shadow-knob`、`--shadow-popover` | 平面；浮层；弹窗与抽屉；安静凸起控件的 1px 抬升；凸起控件的发丝描边与主按钮顶部高光；开关旋钮；菜单与选项列表。 |
-| 动效 | `--motion-short`、`--motion-medium`、`--motion-long`、`--motion-exit`、`--motion-ease-out`、`--motion-spring`、`--press-scale`、`--press-dim`、`--motion-breathe` | 按下 160ms；折叠、切换页签和开关旋钮 260ms；菜单、弹窗和侧栏面板 320ms；退出时长为进入的 60%；一条缓出曲线和一条约 8% 过冲的弹性曲线；按下时缩到 0.97 并略微变暗；运行中圆点 2.4s 的呼吸周期。`--motion-fast`、`--motion-base` 与 `--motion-ease` 仍用于颜色变化。 |
+| 动效 | `--motion-fast`、`--motion-base`、`--motion-long`、`--motion-layer-exit`、`--ease-fluid-out`、`--ease-fluid-spring`、`--ease-fluid-in`、`--press-scale`、`--motion-breathe` | 悬停与按下 120ms，按下缩至 0.985；页签、折叠和开关 200ms；浮层进入 220ms、离开 160ms。减少动态效果时立即切换。既有皮肤仍可读取 `--motion-exit` 比例。 |
 
 设置页与管理页共用一个模板和一套标题尺度，不论页面用的是哪一级标题元素：页面标题 18px，分区 14px，行 13px，均为半粗体，正文 13px。一个页面由页头（标题、一行说明、页面操作）、可选的页签和在弹窗内滚动的正文组成；页头与正文都落在同一列（`--settings-column`，760px）和同一留白（`--settings-gutter`）之内，因此不会碰到弹窗边缘或关闭按钮。一组页面只在页签上方命名一次，其下各页只显示自己的说明和操作。简单设置是一个描边分组里的分隔行；描边卡片只用于账户、插件这类对象。弹窗标题为 16px 半粗体。空状态由 24px 的图形、一行 14px 的状态名称和一行 13px 的下一步说明组成。
 

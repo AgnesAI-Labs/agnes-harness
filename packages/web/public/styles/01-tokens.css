@@ -543,6 +543,7 @@
     --motion-short: 160ms;
     --motion-medium: var(--motion-base);
     --motion-long: 220ms;
+    --motion-exit: 0.6;
     --motion-layer-exit: var(--motion-short);
     --motion-sidebar-label: 100ms;
     --motion-feedback-hold: 1.6s;

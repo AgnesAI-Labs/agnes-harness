@@ -159,6 +159,7 @@ export function PluginDetailBody({
   const grouped = (group: DetailActionSpec['group']) => actions.filter((action) => action.group === group)
   const technical: (readonly [string, ReactNode])[] = [
     [t('fact.integrity'), integrityLabel(item.integrity)],
+    ...(item.presentation?.rows ?? []).map((row) => [t('fact.browser-slots'), row.id] as const),
     ...('license' in item ? [[t('fact.license'), item.license] as const] : []),
     ...(installed
       ? ([
@@ -312,11 +313,6 @@ export function PluginDetailBody({
       {failureReason && (
         <SettingsState tone="error">
           {pluginFailureMessage(failureReason, t, runtime?.error?.code)}
-          {runtime?.error && (
-            <span>{` · ${runtime.error.code} · ${runtime.error.phase ?? runtime.phase}${
-              runtime.error.roles?.length ? ` · ${runtime.error.roles.join(', ')}` : ''
-            }`}</span>
-          )}
           {uiRetry && (
             <Button disabled={uiRetry.disabled} onClick={() => void uiRetry.run()}>
               {uiRetry.label}
@@ -395,6 +391,16 @@ export function PluginDetailBody({
               [t('status.historical'), generation?.historicalSessions ?? t('fact.unavailable')],
               [t('fact.cleanup'), t(installed.cleanupPending ? 'fact.cleanup-pending' : 'fact.cleanup-none')],
               [t('status.reasonCode'), installed.primaryStatus?.reasonCode ?? t('fact.unavailable')],
+              ...(runtime?.error
+                ? ([
+                    [
+                      t('detail.state'),
+                      [runtime.error.code, runtime.error.phase, ...(runtime.error.roles ?? [])]
+                        .filter(Boolean)
+                        .join(' · '),
+                    ],
+                  ] as const)
+                : []),
             ]}
           />
           <PluginDetailCopy

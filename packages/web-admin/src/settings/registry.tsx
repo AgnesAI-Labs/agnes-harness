@@ -73,7 +73,7 @@ for (const [id, group, pane, navigationId, key, order] of [
       nativePane: pane,
       navigationId,
       titleKey: `settings-shell.${key}`,
-      groupTitleKey: `settings-shell.${key}`,
+      groupTitleKey: id === 'general' ? 'settings-shell.group.general' : `settings-shell.${key}`,
       icon: group,
       order,
       component: NativePaneBridge,

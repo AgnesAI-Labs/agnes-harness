@@ -2,7 +2,7 @@ import { resolvePluginMetadata } from '@agnes/protocol'
 import type { ReactNode } from 'react'
 import { PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog } from './locales/plugin-presentation.js'
 import { type PluginPresentation, type PluginPurposeItem, pluginOrigin } from './plugin-presentation.js'
-import { SettingsDetails, SettingsTechnicalDetails } from './settings-layout.js'
+import { SettingsTechnicalDetails } from './settings-layout.js'
 import { Badge } from './ui/badge.js'
 import type { IconName } from './ui/icon-set.js'
 import { MetaText } from './ui/tag.js'
@@ -147,21 +147,6 @@ export function PluginPurposeSections({
               {t('docs')}
             </a>
           )}
-          {!!item.presentation?.rows.length && (
-            <SettingsDetails title={t('rowPurpose')} data-testid="plugin-row-purposes">
-              <p>{t('rowPurposeHelp')}</p>
-              {item.presentation.rows.map((row) => {
-                const text = resolvePluginMetadata(row.metadata ?? item.metadata, locale)
-                return (
-                  <div className="agnes-settings-row" key={row.id}>
-                    <strong>{text?.displayName ?? row.id}</strong>
-                    <p>{text?.summary ?? t('noDescription')}</p>
-                    <code>{row.id}</code>
-                  </div>
-                )
-              })}
-            </SettingsDetails>
-          )}
         </section>
       )}
       {(!section || (section === 'overview' && !!value?.provides.length)) && (
@@ -207,15 +192,6 @@ export function PluginPurposeSections({
                 ? t('settingsSlots')
                 : t('noSettings')}
           </p>
-          {!!settings.length && (
-            <ul>
-              {settings.map((row) => (
-                <li key={row.id}>
-                  <code>{row.id}</code>
-                </li>
-              ))}
-            </ul>
-          )}
         </section>
       )}
       {(!section || section === 'permissions') && (

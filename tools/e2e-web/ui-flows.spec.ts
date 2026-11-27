@@ -565,7 +565,7 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
     )
     expect(retained?.primaryStatus?.state).toBe('historical-only')
     await expect(row.getByTestId('plugin-primary-status')).toHaveAttribute('data-state', 'historical-only')
-    await expect(row.getByTestId('plugin-status-reason')).toHaveText(retained!.primaryStatus!.reason[locale])
+    await expect(row.getByTestId('plugin-status-reason')).toHaveText(/current version|原来的版本/)
     await page.mouse.move(0, 0)
     await quality(page, info, `plugin-old-version-${locale}-${theme}`)
     await screen(page, info, `plugin-old-version-${locale}-${theme}`)

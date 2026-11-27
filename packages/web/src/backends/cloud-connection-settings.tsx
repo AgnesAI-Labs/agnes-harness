@@ -2,13 +2,14 @@ import type { Client } from '@agnes/sdk/browser'
 import { type LocaleService, settingsSections } from '@agnes/web-client'
 import {
   Button,
+  reportSuccess,
   SettingsGroup,
   SettingsItem,
   SettingsSelect,
   SettingsToolbar,
   useDocumentLanguage,
 } from '@agnes/web-ui'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { CloudConnectionIndicator } from './cloud-connection-status.js'
 import { cloudFailureText } from './cloud-errors.js'
 import {
@@ -35,6 +36,15 @@ export function CloudConnectionSettings({
   const [credentialRef, setCredentialRef] = useState(state.credentialRef ?? '')
   const [selecting, setSelecting] = useState(false)
   const [error, setError] = useState('')
+  const attempted = useRef<string>()
+  useEffect(() => {
+    if (!attempted.current) return
+    if (state.error) attempted.current = undefined
+    if (state.status === 'ready' && state.credentialRef === attempted.current) {
+      attempted.current = undefined
+      reportSuccess('settings:cloud-connection', catalog.statusReady)
+    }
+  }, [state.status, state.credentialRef, state.error, catalog.statusReady])
   useEffect(() => {
     setSelecting(false)
     setCredentialRef(state.credentialRef ?? '')
@@ -49,12 +59,13 @@ export function CloudConnectionSettings({
       return
     }
     setSelecting(false)
+    attempted.current = credentialRef
     onAction({ action: 'connect', credentialRef })
     setError('')
   }
   return (
     <>
-      <SettingsGroup>
+      <SettingsGroup id="cloud-connection-status">
         <SettingsItem label={t('cloudStatus')} description={t('cloudHelp')}>
           <CloudConnectionIndicator status={state.status} t={t} />
         </SettingsItem>
@@ -99,8 +110,8 @@ export function CloudConnectionSettings({
         </p>
       )}
       <SettingsToolbar>
-        <Button appearance="primary" disabled={state.status === 'connecting'} onClick={connect}>
-          {t('saveConnect')}
+        <Button appearance="primary" loading={state.status === 'connecting'} onClick={connect}>
+          {t(state.status === 'connecting' ? 'statusConnecting' : 'saveConnect')}
         </Button>
         {state.origin && (
           <>

@@ -323,7 +323,7 @@ export function SchedulesPage({
   // A filtered-out list is not an empty schedule list: it offers a way back to all rows instead of
   // the button that creates one, and the missed-run note stays with a list that has rows.
   const filtered = search !== '' || status !== 'all' || workspaceFilter !== '' || filter !== 'all'
-  const pristine = list.data !== undefined && rows.length === 0 && !filtered
+  const toolsVisible = rows.length > 0 || filtered
   const save = async () => {
     if (!api || saving || pendingRow) return
     const request = captureRequest(lifetime)
@@ -443,18 +443,18 @@ export function SchedulesPage({
     <section data-testid="schedules-page" className="automation-panel">
       {actionsHost === undefined ? (
         <>
-          {!pristine && <SettingsPageActions>{create}</SettingsPageActions>}
+          {(list.data === undefined || toolsVisible) && <SettingsPageActions>{create}</SettingsPageActions>}
           <SettingsPageDescription>{ux('schedulesIntro')}</SettingsPageDescription>
         </>
       ) : (
-        actionsHost && !pristine && createPortal(create, actionsHost)
+        actionsHost && (list.data === undefined || toolsVisible) && createPortal(create, actionsHost)
       )}
       {!api && (
         <SettingsState tone="error" data-testid="schedules-error">
           {t('schedulesUnavailable')}
         </SettingsState>
       )}
-      {api?.history && !pristine && (
+      {api?.history && toolsVisible && (
         <Segmented
           label={ux('automationView')}
           value={view}
@@ -466,7 +466,7 @@ export function SchedulesPage({
         />
       )}
       {view === 'results' && api && <ScheduleRecords api={api} refreshKey={rows} />}
-      {view === 'tasks' && !pristine && (
+      {view === 'tasks' && toolsVisible && (
         <ScheduleFilters
           search={search}
           status={status}
@@ -628,16 +628,21 @@ export function SchedulesPage({
                           <StateSwitch
                             testId="schedules-enabled"
                             label={ux('enabledLabel', { title: row.title })}
-                            disabled={pendingRow === row.id || !api?.control}
+                            busy={pendingRow === row.id}
+                            disabled={!api?.control}
                             checked={row.status === 'active'}
                             onToggle={(checked) => void control(row, checked ? 'resume' : 'pause')}
                           />
-                          {api?.control && row.status === 'active' && (
+                          {api?.control && (
                             <Button
                               size="small"
                               appearance="ghost"
                               data-testid="schedules-run-now"
-                              disabled={pendingRow === row.id || last?.outcome === 'running'}
+                              disabled={
+                                row.status !== 'active' ||
+                                pendingRow === row.id ||
+                                last?.outcome === 'running'
+                              }
                               onClick={() => void control(row, 'run')}
                             >
                               {ux('runNow')}

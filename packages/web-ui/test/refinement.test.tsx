@@ -46,13 +46,13 @@ describe('refinement tokens', () => {
     expect(token('--icon-stroke-strong')).toBe('1.75')
   })
 
-  it('keeps motion between 160ms and 320ms and exits shorter than entrances', () => {
-    const durations = ['short', 'medium', 'long'].map((step) =>
+  it('keeps the shared motion timings and the legacy exit token', () => {
+    const durations = ['fast', 'short', 'base', 'long'].map((step) =>
       Number.parseInt(token(`--motion-${step}`)!, 10),
     )
-    expect(durations).toEqual([160, 260, 320])
+    expect(durations).toEqual([120, 160, 200, 220])
     expect(Number(token('--motion-exit'))).toBeLessThan(1)
-    expect(token('--press-scale')).toBe('0.97')
+    expect(token('--press-scale')).toBe('0.985')
   })
 
   it('draws hairlines on dense screens and continuous corners only where the engine supports them', () => {
@@ -101,16 +101,17 @@ describe('refinement stylesheet', () => {
     expect(before).not.toMatch(/transition:[^;]*box-shadow[^;]*var\(--motion-(medium|long)\)/)
   })
 
-  it('animates keyboard-opened menus and disclosures only for the pointer', () => {
+  it('animates menus only for the pointer and tab panels for both input modes', () => {
     expect(refinement).not.toMatch(/:root\[data-agnes-input="pointer"\]\s*:is\([^)]*\.agnes-ui-popover/)
     expect(refinement).toContain('.agnes-ui-popover--pointer:is(')
 
-    for (const surface of ['.agh-menu-popup', '.agh-disclosure', '.ant-tabs-tabpane-active']) {
+    for (const surface of ['.agh-menu-popup']) {
       const rule = new RegExp(
         `:root\\[data-agnes-input="pointer"\\][^{]*${surface.replace('.', '\\.')}[^{]*\\{[^}]*animation`,
       )
       expect(refinement, surface).toMatch(rule)
     }
+    expect(refinement).toMatch(/\.ant-tabs-tabpane-active[^}]*animation: agh-rise-in/)
   })
 })
 

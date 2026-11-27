@@ -1,5 +1,5 @@
 import { Modal as AntModal, type ModalProps as AntModalProps } from 'antd'
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useEscapeCompositionLock, useOverlayFocus, useReducedMotion } from './overlay.js'
 import { SheetHandle } from './sheet-handle.js'
 
@@ -9,6 +9,16 @@ export function Dialog({ className, size = 'md', ...props }: DialogProps) {
   const restore = useOverlayFocus(props.open === true, false)
   const returnFocus = useRef<(() => void) | undefined>()
   if (props.open) returnFocus.current = restore
+  const restoreFocus = useCallback(() => {
+    returnFocus.current?.()
+    returnFocus.current = undefined
+  }, [])
+  useEffect(() => {
+    if (props.open || !returnFocus.current) return
+    // Some hosts suppress the motion completion event, including when styles are absent.
+    const fallback = setTimeout(restoreFocus, 260)
+    return () => clearTimeout(fallback)
+  }, [props.open, restoreFocus])
   useEffect(
     () => () => {
       const pending = returnFocus.current
@@ -30,10 +40,7 @@ export function Dialog({ className, size = 'md', ...props }: DialogProps) {
       focusable={{ trap: true, focusTriggerAfterClose: false }}
       {...props}
       afterOpenChange={(open) => {
-        if (!open) {
-          returnFocus.current?.()
-          returnFocus.current = undefined
-        }
+        if (!open) restoreFocus()
         props.afterOpenChange?.(open)
       }}
       wrapProps={{

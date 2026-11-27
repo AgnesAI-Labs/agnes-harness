@@ -3,8 +3,8 @@ import { PluginRowConfiguration } from '@agnes/web-admin/admin/plugins/admin'
 import { sessionStartUrl } from '@agnes/web-admin/settings/runtime-panels'
 import type { UiExtensionContext } from '@agnes/web-client'
 import { createComputerUsePaneController } from '@agnes/web-conversation/computer-use-pane'
-import { Banner, Button, Count, Icon, Menu, Tabs, useUiText } from '@agnes/web-ui'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Banner, Button, Count, Icon, Menu, Tabs, useBadgePresence, useUiText } from '@agnes/web-ui'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { skillsWorkspaceId } from '../backends/local-route.js'
 import { matchesUiConfiguration, pluginUiConfiguration } from '../declarative-ui/configuration.js'
 import { pluginUiLabels } from '../declarative-ui/presentation.js'
@@ -28,6 +28,7 @@ import { ReviewTab } from './plugins/review-tab.js'
 import { openPlugins, PLUGIN_TABS, type PluginTab, pluginsRoute } from './plugins/route.js'
 import { SkillInstallDialog } from './plugins/skill-import.js'
 import { useCapabilitySummaries } from './plugins/summaries.js'
+import { usePluginTabScroll } from './plugins/tab-scroll.js'
 
 const noSkillsWorkspace = { subscribe: () => () => undefined, getSnapshot: () => undefined }
 
@@ -104,17 +105,11 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const { t: actionText } = useUiText(PLUGIN_ACTIONS_NAMESPACE, pluginActionsCatalog)
   const route = pluginsRoute(context.selection)
   const [actionsHost, setActionsHost] = useState<HTMLDivElement | null>(null)
-  const activePanel = useRef<HTMLDivElement | null>(null)
-  const scrollByTab = useRef(new Map<PluginTab, number>())
+  const { capture: captureScroll, panelMounted } = usePluginTabScroll(route.tab, actionsHost)
   const changeTab = (tab: PluginTab) => {
-    const scroll = activePanel.current?.closest<HTMLElement>('#home-page')
-    if (scroll) scrollByTab.current.set(route.tab, scroll.scrollTop)
+    captureScroll.current()
     openPlugins(tab)
   }
-  useLayoutEffect(() => {
-    const scroll = activePanel.current?.closest<HTMLElement>('#home-page')
-    if (scroll) scroll.scrollTop = scrollByTab.current.get(route.tab) ?? 0
-  }, [route.tab])
   const workspace = data.plugins?.skillsWorkspace ?? noSkillsWorkspace
   const sessionWorkspace = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
   const skillsWorkspace = skillsWorkspaceId(new URLSearchParams(location.search)) ?? sessionWorkspace
@@ -168,6 +163,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     return () => clearTimeout(timer)
   }, [moved, data])
   const pending = usePendingReviews(view?.api)
+  const pendingBadge = useBadgePresence(pending)
   const computerUse = useMemo(() => createComputerUsePaneController({ call: data.call }), [data])
   useEffect(() => () => computerUse.dispose(), [computerUse])
   // The controller keeps one list: the installed inventory, or the catalog behind the marketplace.
@@ -334,7 +330,12 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
                 id === 'review' ? (
                   <span data-testid="plugins-tab-review">
                     {t('tab.review')}
-                    <Count value={pending} label={t('tab.reviewCount', { count: pending })} />
+                    <Count
+                      value={pendingBadge.value}
+                      label={t('tab.reviewCount', { count: pendingBadge.value })}
+                      aria-hidden={pendingBadge.leaving || undefined}
+                      data-badge-motion={pendingBadge.leaving ? 'leaving' : 'entering'}
+                    />
                   </span>
                 ) : (
                   <span data-testid={`plugins-tab-${id}`}>{t(`tab.${id}`)}</span>
@@ -342,10 +343,11 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
               children: (
                 <div
                   className="plugins-page-panel"
+                  data-plugin-tab={id}
                   ref={(node) => {
                     if (!node) return
                     node.inert = id !== route.tab
-                    if (id === route.tab) activePanel.current = node
+                    if (id === route.tab) panelMounted.current()
                   }}
                   hidden={id !== route.tab}
                 >

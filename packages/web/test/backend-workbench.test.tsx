@@ -460,7 +460,7 @@ it('connects by credential without exposing sandbox addresses and rejects unsafe
     expect(host.textContent).not.toContain('云端服务地址')
     expect(host.querySelector('#cloud-service-origin')).toBeNull()
     expect(host.querySelector<HTMLSelectElement>('#cloud-service-credential')?.disabled).toBe(true)
-    expect(find('保存并连接')?.disabled).toBe(true)
+    expect(find('连接中')?.classList.contains('ant-btn-loading')).toBe(true)
   } finally {
     document.documentElement.lang = previousLanguage
   }
