@@ -104,8 +104,8 @@ export function ChannelsPanel({ data, headerActions }: { data: HomePageData; hea
           ))}
         </fieldset>
         <SettingsInput
-          aria-label={zh ? '搜索会话或连接' : 'Search sessions or connections'}
-          placeholder={zh ? '搜索会话、聊天对象…' : 'Search sessions, chats…'}
+          aria-label={zh ? '搜索消息渠道或连接' : 'Search messaging channels or connections'}
+          placeholder={zh ? '搜索消息渠道或连接…' : 'Search messaging channels or connections…'}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />

@@ -129,7 +129,7 @@ function client(
 describe('settings controller', () => {
   it('renders translated account labels and hints without static locale markers', () => {
     installDom()
-    expect(node('config-account-name').getAttribute('placeholder')).toBe('例如：工作账户、本地模型')
+    expect(node('config-account-name').getAttribute('placeholder')).toBe('例如：工作账号、本地模型')
     expect(node('config-provider').previousElementSibling?.textContent).toBe('Provider')
     expect(node('config-thinking').previousElementSibling?.textContent).toBe('思考强度')
     expect(node('config-context-window').getAttribute('placeholder')).toBe('自动')

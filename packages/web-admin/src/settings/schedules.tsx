@@ -329,6 +329,7 @@ export function SchedulesPage({
   // the button that creates one, and the missed-run note stays with a list that has rows.
   const filtered = search !== '' || status !== 'all' || workspaceFilter !== '' || filter !== 'all'
   const toolsVisible = rows.length > 0 || filtered
+  const filtersVisible = rows.length >= 2 || filtered || includeArchived
   const save = async () => {
     if (!api || saving || pendingRow) return
     const request = captureRequest(lifetime)
@@ -470,7 +471,7 @@ export function SchedulesPage({
         />
       )}
       {view === 'results' && api && <ScheduleRecords api={api} refreshKey={rows} />}
-      {view === 'tasks' && toolsVisible && (
+      {view === 'tasks' && filtersVisible && (
         <ScheduleFilters
           search={search}
           status={status}
@@ -561,6 +562,10 @@ export function SchedulesPage({
                 const resultSession = statusRun?.sessionKey ?? last?.sessionKey
                 const target = row.target
                 const link = target.kind === 'session' ? target.sessionKey : undefined
+                const displayTitle =
+                  row.status === 'paused'
+                    ? row.title.replace(/\s*[（(](?:已暂停|paused)[）)]\s*$/i, '').trim() || row.title
+                    : row.title
                 return (
                   <ListRow
                     key={row.id}
@@ -569,7 +574,7 @@ export function SchedulesPage({
                     data-status={row.status}
                     data-target={target.kind}
                     icon={<Icon name="clock" size={16} />}
-                    title={row.title}
+                    title={displayTitle}
                     {...(resultSession ? { onOpen: () => location.assign(sessionHref(resultSession)) } : {})}
                     description={
                       <>
@@ -600,7 +605,9 @@ export function SchedulesPage({
                           </span>
                         )
                       ) : (
-                        <MetaText data-testid="schedules-status">{ux(`status.${row.status}`)}</MetaText>
+                        <Tag tone="info" data-testid="schedules-status">
+                          {ux(`status.${row.status}`)}
+                        </Tag>
                       )
                     }
                     actions={

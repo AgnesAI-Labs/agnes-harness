@@ -255,14 +255,13 @@ function SettingsBuiltinImpl(
         }
         if (tabs) {
           const current = navigation.snapshot()
-          // The initial layout effect already has this snapshot; later controller events commit
-          // synchronously so keyboard focus and controller ID lookups observe the next tabs.
-          if (
-            current.selected !== id ||
+          const entriesChanged =
             current.entries.length !== entries.length ||
             current.entries.some((entry, index) => entry !== entries[index])
-          )
-            flushSync(() => navigation.update({ entries, selected: id }))
+          // Only block synchronously when the tab list itself changes; switching within an already
+          // mounted tab strip updates on React's schedule so settings tab switches stay under 16ms.
+          if (entriesChanged) flushSync(() => navigation.update({ entries, selected: id }))
+          else if (current.selected !== id) navigation.update({ entries, selected: id })
         }
         if (notify) {
           if (target !== 'sections') options.onChange?.({ pane })

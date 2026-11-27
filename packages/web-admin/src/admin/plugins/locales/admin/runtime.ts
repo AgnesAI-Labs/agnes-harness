@@ -99,7 +99,7 @@ export const runtimeCatalog: LocaleCatalog = {
     'defaults.loop-from': '来源插件 {name}',
     'defaults.loop-can': '能力：{list}',
     'defaults.loop-source': '来源：{source}。安装新的运行方式插件后会出现在这里。',
-    'defaults.model-follow': '跟随默认账户',
+    'defaults.model-follow': '跟随默认账号',
     'defaults.more-slots-value': '另 {count} 项',
     'defaults.more-slots-help': '新会话使用的其他服务商。',
     'bundles.scope': '对所有新会话生效',

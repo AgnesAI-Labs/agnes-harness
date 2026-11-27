@@ -18,8 +18,9 @@ export function usePluginTabScroll(tab: PluginTab, actionsHost: HTMLElement | nu
     const scroller = actionsHost?.closest<HTMLElement>('#home-page')
     if (!scroller) return
     const activePanel = () => scroller.querySelector<HTMLElement>(`[data-plugin-tab="${tab}"]:not([hidden])`)
-    const desired = positions.current.get(tab) ?? 0
-    let restoring = true
+    const saved = positions.current.get(tab)
+    const desired = saved ?? 0
+    let restoring = desired > 0
     let observed: HTMLElement | null = null
     let frame = 0
     const restore = () => {
@@ -32,7 +33,7 @@ export function usePluginTabScroll(tab: PluginTab, actionsHost: HTMLElement | nu
         observed = active
       }
       scroller.scrollTop = desired
-      if (scroller.scrollTop === desired) restoring = false
+      if (Math.abs(scroller.scrollTop - desired) <= 2) restoring = false
     }
     const schedule = () => {
       if (!restoring) return
@@ -43,26 +44,26 @@ export function usePluginTabScroll(tab: PluginTab, actionsHost: HTMLElement | nu
       if (!restoring && activePanel()) positions.current.set(tab, scroller.scrollTop)
     }
     const interrupt = () => {
-      if (!restoring || !activePanel()) return
+      if (!restoring) return
       restoring = false
+      cancelAnimationFrame(frame)
     }
+    if (!restoring) scroller.scrollTop = 0
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(schedule)
     panelMounted.current = schedule
-    // When supported, navigation fires before the browser changes the history entry.
+    // Always track live scroll and pre-switch captures regardless of Navigation API support so
+    // tab switches and history traversal preserve each tab's position in every browser.
     const navigation = (window as Window & { navigation?: EventTarget }).navigation
     const historyEvents = navigation ?? window
     const historyEvent = navigation ? 'navigate' : 'popstate'
     historyEvents.addEventListener(historyEvent, remember, true)
-    // A pre-navigation event can capture the final offset directly. Older browsers need the
-    // continuous snapshot because popstate arrives after the history entry has already moved.
-    if (!navigation) {
-      capture.current = remember
-      scroller.addEventListener('scroll', remember, { passive: true })
-    }
+    capture.current = remember
+    scroller.addEventListener('scroll', remember, { passive: true })
     scroller.addEventListener('wheel', interrupt, { passive: true })
     scroller.addEventListener('touchstart', interrupt, { passive: true })
+    scroller.addEventListener('pointerdown', interrupt, { passive: true })
     scroller.addEventListener('keydown', interrupt)
-    schedule()
+    if (restoring) schedule()
     return () => {
       observer?.disconnect()
       cancelAnimationFrame(frame)
@@ -70,6 +71,7 @@ export function usePluginTabScroll(tab: PluginTab, actionsHost: HTMLElement | nu
       scroller.removeEventListener('scroll', remember)
       scroller.removeEventListener('wheel', interrupt)
       scroller.removeEventListener('touchstart', interrupt)
+      scroller.removeEventListener('pointerdown', interrupt)
       scroller.removeEventListener('keydown', interrupt)
       capture.current = () => {}
       panelMounted.current = () => {}

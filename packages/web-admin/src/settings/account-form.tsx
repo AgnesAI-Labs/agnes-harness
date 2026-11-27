@@ -72,6 +72,10 @@ export type AccountFormState = {
   tested: ConfigTestResult | undefined
   /** The endpoint listed models for this draft, so a locked model group is waiting for a choice. */
   catalogue: boolean
+  /** Whether a compatible endpoint is currently valid (always true for direct providers). */
+  endpointValid?: boolean
+  /** Whether the inline relay-gateway switch card is currently shown beneath the key field. */
+  relayGuideActive?: boolean
   /** The timeouts the advanced options hold, in milliseconds; an absent key is the default. */
   timeouts: Readonly<Record<string, number>>
 }
@@ -175,7 +179,10 @@ export function accountForm(ui: SettingsElements) {
       const title = byId('config-provider-name')
       if (title) title.textContent = provider?.label ?? ''
       const host = byId('config-provider-host')
-      if (host) host.textContent = endpoint(ui.baseUrl.value || defaultUrl)
+      if (host) {
+        const endpointValid = state.endpointValid ?? true
+        host.textContent = compatible && !endpointValid ? '' : endpoint(ui.baseUrl.value || defaultUrl)
+      }
       const change = byId('config-provider-change')
       if (change) change.hidden = state.editing
       const auth = byId('config-auth-choice')
@@ -208,15 +215,17 @@ export function accountForm(ui: SettingsElements) {
       const group = byId('config-model-fields')
       if (group) group.dataset.locked = String(locked)
       const lock = byId('config-model-lock')
-      if (lock) lock.hidden = !locked
+      if (lock) lock.hidden = !locked || !!state.relayGuideActive
       const lockText = byId('config-model-lock-text')
       if (lockText)
         lockText.textContent = tr(
           state.oauth
             ? 'accounts.modelLockedOAuth'
-            : state.catalogue
-              ? 'accounts.modelLockedChoose'
-              : 'accounts.modelLocked',
+            : compatible && state.endpointValid === false
+              ? 'accounts.saveNeedsEndpoint'
+              : state.catalogue || compatible
+                ? 'accounts.modelLockedChoose'
+                : 'accounts.modelLocked',
         )
       const lockTest = byId('config-model-lock-test')
       if (lockTest) lockTest.hidden = !state.editing || state.oauth

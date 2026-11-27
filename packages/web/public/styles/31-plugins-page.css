@@ -95,8 +95,12 @@
     min-height: 0;
     padding-block: var(--s16);
   }
-  /* The plugins page: tabs under the header, grouped rows, the catalog as a gallery. */
+  /* The plugins page: sticky tabs stay reachable while browsing long lists and preserve scroll per tab. */
   .plugins-page-tabs > .agh-scroll-tabs-viewport {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--agnes-bg-app-content);
     margin-bottom: var(--s20, 1.25rem);
   }
   .plugins-page-panel {
@@ -457,6 +461,31 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--s8);
+  }
+  .plugin-overview-capabilities {
+    display: grid;
+    gap: var(--s8);
+    padding: var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  .plugin-overview-capabilities > h3 {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
+  }
+  .plugin-overview-capability-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s8);
+  }
+  .plugin-overview-capability-empty {
+    margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
   }
   .admin-detail-actions[hidden] {
     display: none;

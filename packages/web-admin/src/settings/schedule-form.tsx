@@ -336,7 +336,7 @@ export function ScheduleEditor({
         : ''
       : draft.model
   return (
-    <PushPage id={pageId} title={editing ? t('schedulesSave') : ux('newSchedule')}>
+    <PushPage id={pageId} title={editing ? ux('editSchedule') : ux('newSchedule')}>
       <form
         id="schedules-editor"
         className="schedule-form"

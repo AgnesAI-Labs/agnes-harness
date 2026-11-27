@@ -221,14 +221,17 @@ export function ApplicationPanel({ api, canSave }: { api?: PluginAdminApi | unde
             </div>
           </SettingsSubpage>
         )}
-        <SettingsTechnicalDetails title={tr('Recovery tools', '恢复工具')}>
+        <SettingsTechnicalDetails icon="shield" title={tr('Recovery tools', '恢复工具')}>
           <p>
             <a href="/?admin">{tr('Host recovery', '宿主恢复')}</a> · <code>{clearCommand}</code>
           </p>
         </SettingsTechnicalDetails>
       </div>
       {state && (
-        <SettingsTechnicalDetails title={tr('Advanced interface bindings', '高级界面绑定详情')}>
+        <SettingsTechnicalDetails
+          icon="sliders-horizontal"
+          title={tr('Advanced interface bindings', '高级界面绑定详情')}
+        >
           <InterfaceImplementations
             api={api}
             state={state}

@@ -27,7 +27,7 @@ function SettingsFixture() {
         <Button
           id="account-dialog-close"
           className="account-dialog-close"
-          aria-label={text('settings-shell.close', '关闭账户详情')}
+          aria-label={text('settings-shell.close', '关闭账号详情')}
           htmlType="button"
           appearance="ghost"
         >
@@ -38,7 +38,7 @@ function SettingsFixture() {
         <section className="account-dialog-body" aria-labelledby="config-detail-title">
           <div className="config-detail-heading">
             <div>
-              <h3 id="config-detail-title">{text('settings-shell.accountTitle', '账户详情')}</h3>
+              <h3 id="config-detail-title">{text('settings-shell.accountTitle', '账号详情')}</h3>
             </div>
             <p id="config-account-context">{text('settings-shell.accountContext', '编辑连接与默认模型')}</p>
           </div>
@@ -120,7 +120,10 @@ function SettingsFixture() {
                     </Button>
                   </div>
                   <p id="config-key-help" className="account-help" hidden>
-                    {text('accounts.keyHelpText', '在服务商的账户控制台创建 API Key，复制后粘贴到这里。')}
+                    {text(
+                      'accounts.keyHelpText',
+                      '在服务商控制台创建 API Key，复制后粘贴到这里，系统会自动测试连接。',
+                    )}
                   </p>
                   <span className="account-input">
                     <SettingsInput
@@ -206,14 +209,14 @@ function SettingsFixture() {
                 <div className="account-advanced">
                   <div className="account-field">
                     <label className="form-field" htmlFor="config-account-name">
-                      <span>{text('settings-shell.accountNameLabel', '账户名称')}</span>
+                      <span>{text('settings-shell.accountNameLabel', '账号名称')}</span>
                       <SettingsInput
                         id="config-account-name"
                         maxLength={128}
                         autoComplete="off"
                         placeholder={text(
                           'settings-shell.accountNamePlaceholder',
-                          '例如：工作账户、本地模型',
+                          '例如：工作账号、本地模型',
                         )}
                         aria-describedby="config-account-name-hint"
                       />
@@ -230,7 +233,7 @@ function SettingsFixture() {
               <p id="config-account-guard">
                 {text(
                   'settings-shell.accountGuard',
-                  '默认账户不可停用或删除；如需调整，请先将其他已启用账户设为默认。',
+                  '默认账号不可停用或删除；如需调整，请先将其他已启用账号设为默认。',
                 )}
               </p>
             </div>
@@ -260,7 +263,7 @@ function SettingsFixture() {
                 appearance="primary"
                 disabledReason={accountSaveDisabledReason}
               >
-                <span>{text('settings-shell.saveAccount', '保存账户')}</span>
+                <span>{text('settings-shell.saveAccount', '保存账号')}</span>
               </Button>
             </div>
           </div>

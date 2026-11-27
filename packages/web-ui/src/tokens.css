@@ -50,7 +50,7 @@
     --agnes-line-primary: rgb(15 23 42 / 9%);
     --agnes-line-emphasis: rgb(15 23 42 / 15%);
     --agnes-line-hairline: rgb(15 23 42 / 9%);
-    --agnes-input-surface: #ffffff;
+    --agnes-input-surface: #fbfcfe;
     --agnes-input-content-strong: #111827;
     --agnes-input-placeholder: var(--agnes-text-tertiary);
     --agnes-input-border: rgb(15 23 42 / 17%);
@@ -98,90 +98,90 @@
   .dark {
     /* Brand & focus */
     --agnes-brand-primary: #818cf8;
-    --agnes-brand-mark: #8fa0ff;
+    --agnes-brand-mark: #96a4ff;
     --agnes-brand-focus-ring: #818cf8;
-    --agnes-brand-emphasis-soft: #23274a;
-    --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-brand-focus-ring) 34%, transparent);
+    --agnes-brand-emphasis-soft: #22274a;
+    --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-brand-focus-ring) 36%, transparent);
 
-    /* Typography */
-    --agnes-text-primary: #eef0f6;
-    --agnes-text-secondary: #b4bccb;
-    --agnes-text-tertiary: #9ca4b5;
+    /* Typography — crisp high-contrast obsidian palette (all pairs >= 5:1) */
+    --agnes-text-primary: #f4f6fb;
+    --agnes-text-secondary: #c0c8d8;
+    --agnes-text-tertiary: #a2acc0;
     --agnes-text-disabled: var(--agnes-text-tertiary);
-    --agnes-text-inverse: #0f1224;
-    --agnes-text-emphasis: #a5b4fc;
+    --agnes-text-inverse: #0b0e1c;
+    --agnes-text-emphasis: #b0befe;
     --agnes-icon-secondary: var(--agnes-text-secondary);
 
-    /* Three-tier obsidian surface hierarchy */
-    --agnes-bg-page: #14171e;
+    /* Three-tier obsidian surface hierarchy: deep canvas lifts brighter elevated cards */
+    --agnes-bg-page: #0e1117;
     --agnes-bg-app-content: var(--agnes-bg-page);
-    --agnes-bg-app-sidebar: #0e1015;
-    --agnes-bg-surface: #1b1f27;
-    --agnes-bg-surface-elevated: #212631;
-    --agnes-bg-surface-tinted: #1c2036;
-    --agnes-bg-group: #1b1f27;
-    --agnes-bg-popover: #1e222b;
-    --agnes-bg-control: #272c38;
-    --agnes-bg-subtle: #20242e;
-    --agnes-bg-card: #20242e;
-    --agnes-bg-code: #20242e;
-    --agnes-bg-fill: #20242e;
-    --agnes-bg-user-bubble: #232834;
-    --agnes-bg-hover: rgb(255 255 255 / 6%);
-    --agnes-bg-selected: rgb(255 255 255 / 10%);
-    --agnes-bg-fill-hover: rgb(255 255 255 / 10%);
-    --agnes-bg-scrim: rgb(5 7 12 / 68%);
+    --agnes-bg-app-sidebar: #090b10;
+    --agnes-bg-surface: #181d27;
+    --agnes-bg-surface-elevated: #202736;
+    --agnes-bg-surface-tinted: #1b2038;
+    --agnes-bg-group: #181d27;
+    --agnes-bg-popover: #1b202c;
+    --agnes-bg-control: #2a3242;
+    --agnes-bg-subtle: #1c222e;
+    --agnes-bg-card: #1d2330;
+    --agnes-bg-code: #151923;
+    --agnes-bg-fill: #1d2330;
+    --agnes-bg-user-bubble: #222838;
+    --agnes-bg-hover: rgb(255 255 255 / 7%);
+    --agnes-bg-selected: rgb(255 255 255 / 11%);
+    --agnes-bg-fill-hover: rgb(255 255 255 / 11%);
+    --agnes-bg-scrim: rgb(4 6 11 / 72%);
     --agnes-segment-track: rgb(255 255 255 / 7%);
 
     /* Hairlines & recessed dark inputs */
-    --agnes-line-subtle: rgb(255 255 255 / 6%);
-    --agnes-line-primary: rgb(255 255 255 / 9%);
-    --agnes-line-emphasis: rgb(255 255 255 / 16%);
-    --agnes-line-hairline: rgb(255 255 255 / 10%);
-    --agnes-input-surface: #151820;
-    --agnes-input-content-strong: #eef0f6;
+    --agnes-line-subtle: rgb(255 255 255 / 7%);
+    --agnes-line-primary: rgb(255 255 255 / 11%);
+    --agnes-line-emphasis: rgb(255 255 255 / 19%);
+    --agnes-line-hairline: rgb(255 255 255 / 11%);
+    --agnes-input-surface: #0c0f15;
+    --agnes-input-content-strong: #f4f6fb;
     --agnes-input-placeholder: var(--agnes-text-tertiary);
-    --agnes-input-border: rgb(255 255 255 / 15%);
-    --agnes-input-border-emphasis: rgb(255 255 255 / 26%);
+    --agnes-input-border: rgb(255 255 255 / 17%);
+    --agnes-input-border-emphasis: rgb(255 255 255 / 29%);
     --agnes-input-border-focus: #818cf8;
 
     /* Buttons & menus */
     --agnes-button-primary-bg: #818cf8;
     --agnes-button-primary-bg-hover: #98a2ff;
-    --agnes-button-primary-content: #0f1224;
-    --agnes-button-outline-content: #e5e8f0;
+    --agnes-button-primary-content: #0b0e1c;
+    --agnes-button-outline-content: #eef1f8;
     --agnes-menu-active-bg: #818cf8;
-    --agnes-menu-active-text: #0f1224;
+    --agnes-menu-active-text: #0b0e1c;
 
     /* Soft status capsules */
     --agnes-status-success-text: #6ee7a8;
-    --agnes-status-success-bg: #142a20;
+    --agnes-status-success-bg: #12291f;
     --agnes-status-success-solid: #34d399;
-    --agnes-status-warning-text: #fbbf58;
+    --agnes-status-warning-text: #fcc866;
     --agnes-status-warning-bg: #322411;
     --agnes-status-warning-solid: #f59e0b;
     --agnes-status-danger-text: #fca5a5;
     --agnes-status-danger-bg: #381b1d;
     --agnes-status-danger-solid: #f87171;
-    --agnes-status-info-text: #7cc0ff;
-    --agnes-status-info-bg: #17273d;
+    --agnes-status-info-text: #85c7ff;
+    --agnes-status-info-bg: #162740;
     --agnes-status-info-solid: #60a5fa;
 
     /* Top specular highlight + deep obsidian shadows */
-    --agnes-card-highlight: inset 0 1px 0 rgb(255 255 255 / 6%);
-    --agnes-empty-glow: radial-gradient(ellipse 68% 58% at 50% 0%, rgb(129 140 248 / 14%), transparent 72%);
+    --agnes-card-highlight: inset 0 1px 0 rgb(255 255 255 / 8%);
+    --agnes-empty-glow: radial-gradient(ellipse 68% 58% at 50% 0%, rgb(129 140 248 / 16%), transparent 72%);
     --shadow-card:
-      inset 0 1px 0 rgb(255 255 255 / 6%), 0 1px 3px rgb(0 0 0 / 28%), 0 8px 20px rgb(0 0 0 / 22%);
+      inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 3px rgb(0 0 0 / 34%), 0 8px 20px rgb(0 0 0 / 28%);
     --shadow-card-hover:
-      inset 0 1px 0 rgb(255 255 255 / 10%), 0 4px 12px rgb(0 0 0 / 34%), 0 12px 26px rgb(0 0 0 / 30%);
-    --shadow-raised: inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 3px rgb(0 0 0 / 36%);
-    --shadow-hairline: 0 1px 2px rgb(0 0 0 / 28%);
-    --shadow-control: 0 0 0 var(--hairline) rgb(255 255 255 / 12%), 0 1px 2px rgb(0 0 0 / 38%);
-    --shadow-control-primary: inset 0 1px 0 rgb(255 255 255 / 30%), 0 1px 3px rgb(0 0 0 / 42%);
-    --shadow-elevation-soft: 0 2px 6px rgb(0 0 0 / 30%), 0 10px 28px rgb(0 0 0 / 36%);
+      inset 0 1px 0 rgb(255 255 255 / 12%), 0 4px 12px rgb(0 0 0 / 40%), 0 12px 26px rgb(0 0 0 / 34%);
+    --shadow-raised: inset 0 1px 0 rgb(255 255 255 / 10%), 0 1px 3px rgb(0 0 0 / 40%);
+    --shadow-hairline: 0 1px 2px rgb(0 0 0 / 32%);
+    --shadow-control: 0 0 0 var(--hairline) rgb(255 255 255 / 14%), 0 1px 2px rgb(0 0 0 / 42%);
+    --shadow-control-primary: inset 0 1px 0 rgb(255 255 255 / 32%), 0 1px 3px rgb(0 0 0 / 46%);
+    --shadow-elevation-soft: 0 2px 6px rgb(0 0 0 / 34%), 0 10px 28px rgb(0 0 0 / 40%);
     --shadow-dialog:
-      0 0 0 1px rgb(255 255 255 / 9%), 0 10px 28px rgb(0 0 0 / 42%), 0 28px 64px rgb(0 0 0 / 54%);
-    --shadow-popover: 0 0 0 var(--hairline) rgb(255 255 255 / 12%), 0 14px 44px rgb(0 0 0 / 55%);
+      0 0 0 1px rgb(255 255 255 / 11%), 0 10px 28px rgb(0 0 0 / 48%), 0 28px 64px rgb(0 0 0 / 60%);
+    --shadow-popover: 0 0 0 var(--hairline) rgb(255 255 255 / 14%), 0 14px 44px rgb(0 0 0 / 60%);
   }
 }
 

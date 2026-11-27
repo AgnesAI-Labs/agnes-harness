@@ -1060,6 +1060,10 @@
     border-color: var(--agnes-status-danger-border);
     background: var(--agnes-status-danger-bg);
   }
+  .config-accounts-summary[data-state="unverified"] {
+    border-color: var(--agnes-status-warning-border);
+    background: var(--agnes-bg-surface-elevated);
+  }
   .config-accounts-summary-icon {
     flex: 0 0 auto;
     width: 2.25rem;
@@ -1200,15 +1204,14 @@
     padding: var(--s16) var(--s20);
   }
   .config-accounts-welcome .agh-empty-state {
-    padding: var(--s12) var(--s8) var(--s16);
+    padding: var(--s8) var(--s8) var(--s16);
     gap: var(--s8);
   }
   .config-accounts-welcome .account-provider-choices {
-    grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
   }
-  .config-accounts-welcome [data-provider="agnes-ai"] {
-    border-color: var(--agnes-brand-primary);
-    background: var(--agnes-bg-surface-tinted);
+  .config-accounts-welcome .account-provider-choices--featured {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
   }
   .config-accounts-demo {
     margin: 16px 0 0;
@@ -1236,11 +1239,11 @@
   }
   .account-provider-choices {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
     gap: var(--s10);
   }
   .account-provider-choices--featured {
-    grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
   }
   .account-provider-relays {
     display: grid;
@@ -1353,10 +1356,23 @@
     line-height: 1.3;
   }
   .account-provider-choices > button small {
+    display: grid;
+    gap: 0.125rem;
+    min-width: 0;
+    width: 100%;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
     font-weight: var(--font-weight-regular);
     line-height: 1.45;
+  }
+  .account-provider-tagline {
+    text-wrap: pretty;
+  }
+  .account-provider-domain {
+    color: var(--agnes-text-tertiary);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    overflow-wrap: break-word;
   }
   /* Two steps, named once above the form; the step on screen is the emphasised one. */
   .account-steps {
@@ -1565,18 +1581,23 @@
   /* The provider being connected: its logo, name and address, and 换一个服务商. */
   .account-provider-card {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--s12);
+    gap: var(--s8) var(--s12);
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     padding: var(--s12) var(--s16);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-md);
+    background: var(--agnes-bg-surface);
   }
   .account-dialog-body[data-inline="true"] .account-provider-card {
     display: none;
   }
   .account-provider-card-copy {
     display: grid;
-    flex: 1;
+    flex: 1 1 10rem;
     min-width: 0;
     gap: var(--s2);
   }
@@ -1588,7 +1609,8 @@
     font-family: var(--font-mono);
   }
   #config-provider-host {
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
   }
@@ -1597,6 +1619,7 @@
     display: grid;
     gap: 0.375rem;
     min-width: 0;
+    max-width: 100%;
   }
   .account-field[hidden] {
     display: none;
@@ -1611,13 +1634,18 @@
   }
   .account-field-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
-    gap: var(--s8);
+    gap: var(--s4) var(--s8);
+    min-width: 0;
+    max-width: 100%;
   }
   .account-field-head > .agh-btn {
     height: auto;
     padding: 0;
+    flex: 0 0 auto;
+    max-width: 100%;
   }
   .account-field-aside {
     margin-inline-start: var(--s8);
@@ -1701,7 +1729,17 @@
   }
   :where(#account-dialog, .account-page-host) .account-connection-step {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--s16);
+    min-width: 0;
+    max-width: 100%;
+  }
+  :is(#account-dialog, .account-page-host) .account-dialog-body,
+  :is(#account-dialog, .account-page-host) .config-detail-grid {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    scroll-padding-top: var(--s20);
   }
   @media (max-width: 767px) {
     .account-network,

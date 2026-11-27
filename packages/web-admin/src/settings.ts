@@ -12,16 +12,22 @@ import { tr } from '@agnes/web-foundation/locale-bridge'
 import { renderRegion, setDisclosureOpen, setSettingsSelectOptions } from '@agnes/web-ui'
 import { oauthControls } from './oauth-controls.js'
 import { createAccountPickers } from './provider-picker.js'
-import { catalogueErrorText, compatibleModelsPanel } from './settings/account-compatible.js'
+import { compatibleModelsPanel } from './settings/account-compatible.js'
+import { runAccountConnectionTest, runAccountSaveFlow } from './settings/account-controller-actions.js'
 import {
+  applyProviderSelectionValues,
+  applyRelaySwitchValues,
   bindAccountDialogControls,
-  bindApiKeyInput,
+  bindSettingsDialogShellEvents,
+  buildAccountListCacheKey,
   buildAccountRequest,
   buildDraftSignature,
-  buildSavePayload,
+  buildModelDraftKey,
+  buildOAuthStartInput,
   createAccountListRenderer,
   createAuxiliaryPanelsRenderer,
-  normalizeProviders,
+  loadConfigurationBundle,
+  syncAccountControlState,
   syncAuthMethodSelect,
 } from './settings/account-controller-helpers.js'
 import { accountForm, endpointHost, fieldError } from './settings/account-form.js'
@@ -30,17 +36,19 @@ import { accountNetworkFields } from './settings/account-network.js'
 import { bindAccountPage, linkedAccountRestorer, showAccountDiscard } from './settings/account-page.js'
 import { providerValue, renderAccountProviders } from './settings/account-provider-options.js'
 import { accountRelayGuide } from './settings/account-relay-guide.js'
-import { applySaveState, modelChoiceLabel } from './settings/account-save.js'
+import { modelChoiceLabel } from './settings/account-save.js'
 import {
   canUseSavedModelsOf,
   cleanApiKey,
   detectGatewayKeyMismatch,
   hasUnverifiedSavedChangesOf,
-  isAuthFailureError,
+  isValidCompatibleEndpoint,
+  modelHintForProvider,
   pickDefaultModel,
   type RelayKeyDetection,
   type RelaySwitchTarget,
   savedProviderOf,
+  unverifiedAccountIds,
 } from './settings/account-smart-defaults.js'
 import {
   accountWelcome,
@@ -137,9 +145,30 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   const advanced = optionalElement('config-account-advanced', 'div')
   let inlineHost: HTMLElement | undefined
   let accountStep: 'provider' | 'connection' = 'connection'
+  const compatibleEndpointValid = (): boolean =>
+    !isCompatible() || isValidCompatibleEndpoint(ui.baseUrl.value)
+  const editorVisible = (): boolean =>
+    !accountDialog ||
+    !!inlineHost?.isConnected ||
+    accountDialog.open ||
+    Boolean(accountBody?.hasAttribute('data-page'))
+  const resetKeyFieldUi = (): void => {
+    window.dispatchEvent(new CustomEvent('agnes:account-draft-reset'))
+  }
   const autoTest = settledTest(() => {
-    if (connected && !testPending && !savePending && (ui.dialog.open || inlineHost?.isConnected))
-      void test(true)
+    if (
+      !connected ||
+      testPending ||
+      savePending ||
+      accountStep !== 'connection' ||
+      (!ui.dialog.open && !inlineHost?.isConnected)
+    )
+      return
+    if (isCompatible() && ui.baseUrl.value.trim() && !isValidCompatibleEndpoint(ui.baseUrl.value)) {
+      setError(fieldError('baseUrl', tr('settings.config.invalidBaseUrl')), false)
+      return
+    }
+    if (compatibleEndpointValid()) void test(true)
   })
   let draftBaseline = ''
   let accountFocusReturn: HTMLElement | null = null
@@ -160,7 +189,9 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   let providers: ConfigProvider[] = []
   let lastTestAuthFailed = false
   let preferredModelHint: string | undefined
+  let preservedDraftKey = ''
   let preservingKey = false
+  let relayGuideActive = false
   const relayGuide = accountRelayGuide(() => optionalElement('config-relay-guide', 'div'))
   const modelInputs = accountModelInputs(optionalElement('config-model-inputs', 'div'), () => {
     revision += 1
@@ -168,6 +199,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     updateButtons()
   })
   const modelDrafts = new Map<string, ModelSettings>()
+  const modelDraftKey = (modelId: string): string =>
+    buildModelDraftKey(providerId(), ui.authMethod.value, ui.baseUrl.value, modelId)
   let tested: ConfigTestResult | undefined
   let testPending = false
   let savePending = false
@@ -212,21 +245,17 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     })
 
   const oauth = oauthControls(ui.oauthMount, options.client.config, {
-    input: () => {
-      const provider = providers.find((row) => row.id === providerId())
-      if (!configuration || !editingId || !accountName || !provider)
-        throw new Error(tr('settings.account.notLoaded'))
-      const label = accountName.value.trim() || provider.label
-      if (!accountName.value.trim()) suggestedAccountLabel = label
-      accountName.value = label
-      return {
-        action: 'start',
-        providerId: provider.id,
-        accountId: editingId,
-        label,
-        expectedRevision: configuration.revision,
-      }
-    },
+    input: () =>
+      buildOAuthStartInput({
+        configuration,
+        editingId,
+        accountName,
+        provider: providers.find((row) => row.id === providerId()),
+        onSuggestLabel: (label) => {
+          suggestedAccountLabel = label
+        },
+        tr,
+      }),
     provider: () => providers.find((provider) => provider.id === providerId()),
     pending: (value) => {
       testGeneration += 1
@@ -265,18 +294,16 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
   const setError = (error: unknown, notify = true): void => {
     const secret = ui.apiKey.value
+    const cleaned = cleanApiKey(secret)
     const translated = configurationReason(error, tr)
-    const message = translated ?? errorText(error, secret, tr)
-    // A field's own error is told under it; the connection's result above stays as it was.
+    const message = errorText(error, secret, tr)
+    // A field's own error is told under it; leave a verified connection status intact.
     if (!form.error(error, message)) return
     say('')
     // A test nobody asked for by hand reports on its own line only.
     if (!notify) return
     try {
-      // Provider failures can echo request details. Do not pass a raw credential to the app-level
-      // notice sink; preserving the original error is safe only when no redaction or translation
-      // was required.
-      options.onError(secret || translated ? new Error(message) : error)
+      options.onError(secret || cleaned || translated ? new Error(message) : error)
     } catch {
       // An app-level error sink cannot break the dialog's own cleanup path.
     }
@@ -295,36 +322,51 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   const updateButtons = (): void => {
     const busy = loadPhase === 'loading' || testPending || savePending
     const oauthSelected = isOAuth()
+    const endpointValid = compatibleEndpointValid()
+    const syncEditor = editorVisible()
+    renderAccounts()
     oauth.visible(oauthSelected)
     oauth.disabled(!connected || busy)
     networkFields.disabled(!connected || busy)
-    compatible.show(isCompatible() && !oauthSelected && accountStep === 'connection', !connected || busy)
-    ui.apiKey.closest<HTMLElement>('.account-key-field')?.toggleAttribute('hidden', oauthSelected)
-    ui.provider.disabled =
-      !connected || busy || oauth.operation() !== undefined || selectedAccount() !== undefined
-    ui.authMethod.disabled = !connected || busy || oauth.operation() !== undefined
-    if (accountName) accountName.disabled = !connected || busy || oauth.operation() !== undefined
-    renderAccounts()
-    ui.baseUrl.disabled = !connected || busy || oauthSelected
-    ui.apiKey.disabled = !connected || busy || oauthSelected
-    ui.test.disabled =
-      !connected ||
-      busy ||
-      (oauthSelected && (oauth.operation() ? !tested?.models.length || !ui.models.value : !selectedAccount()))
-    ui.models.disabled = !connected || busy || !tested?.models.length || (!oauthSelected && !tested.verified)
-    if (ui.thinking) ui.thinking.disabled = ui.models.disabled
-    if (ui.contextWindow) ui.contextWindow.disabled = ui.models.disabled
-    modelInputs.render(chosenModel(), !connected || busy || !!oauth.operation())
-    applySaveState(ui.save, {
-      unavailable: !connected || busy || !providerId() || loadPhase === 'error',
-      step: accountStep,
-      oauth: oauthSelected,
-      oauthReady: modelReadyForSave(),
+    if (syncEditor)
+      compatible.show(
+        isCompatible() && !oauthSelected && accountStep === 'connection',
+        !connected || busy,
+        endpointValid,
+      )
+    syncAccountControlState({
+      ui,
+      accountName,
+      accountBody,
+      connected,
+      busy,
+      oauthSelected,
+      oauthActive: oauth.operation() !== undefined,
+      endpointValid,
+      providerId: providerId(),
+      loadPhase,
+      accountStep,
+      hasSelectedAccount: selectedAccount() !== undefined,
+      modelReady: modelReadyForSave(),
       tested,
-      model: ui.models.value,
+      tr,
     })
-    ui.save.textContent = tr(accountStep === 'provider' ? 'accounts.continue' : 'accounts.save')
+    if (!syncEditor) return
+    modelInputs.render(chosenModel(), !connected || busy || !!oauth.operation())
     const currentProvider = providers.find((row) => row.id === providerId())
+    relayGuideActive = Boolean(
+      relayGuide.sync({
+        provider: currentProvider,
+        providers,
+        apiKey: ui.apiKey.value,
+        authFailed: lastTestAuthFailed,
+        oauth: oauthSelected,
+        disabled: !connected || busy || !!selectedAccount(),
+        step: accountStep,
+        onSwitch: switchToRelay,
+      }),
+    )
+    renderAccountKeyHint(ui, savedProvider(), providerId(), connected, oauthSelected, relayGuideActive)
     form.sync({
       step: accountStep,
       editing: !!selectedAccount(),
@@ -333,26 +375,10 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       oauth: oauthSelected,
       tested,
       catalogue: catalogueKnown(),
+      endpointValid,
+      relayGuideActive,
       timeouts: networkFields.values(),
     })
-    relayGuide.sync({
-      provider: currentProvider,
-      providers,
-      apiKey: ui.apiKey.value,
-      authFailed: lastTestAuthFailed,
-      oauth: oauthSelected,
-      disabled: !connected || busy || !!selectedAccount(),
-      step: accountStep,
-      onSwitch: switchToRelay,
-    })
-    ui.save.setAttribute('aria-busy', String(busy))
-    if (accountBody) accountBody.dataset.accountStep = accountStep
-    const back = optionalElement('config-account-back', 'button')
-    if (back) {
-      back.hidden = accountStep !== 'connection' || !!selectedAccount()
-      back.disabled = busy
-    }
-
     providerPicker.sync()
   }
 
@@ -374,10 +400,11 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   const chosenModel = () => tested?.models.find((entry) => entry.id === ui.models.value)
   const readModelSettings = (): ModelSettings => form.readModelSettings(chosenModel())
   const renderModelSettings = (): void => {
-    modelInputs.render(chosenModel(), !connected || testPending || savePending || !!oauth.operation())
+    if (editorVisible())
+      modelInputs.render(chosenModel(), !connected || testPending || savePending || !!oauth.operation())
     form.renderModelSettings(
       chosenModel(),
-      modelDrafts.get(ui.models.value) ??
+      modelDrafts.get(modelDraftKey(ui.models.value)) ??
         selectedAccount()?.models.find((entry) => entry.id === ui.models.value)?.defaultSettings ??
         chosenModel()?.defaultSettings ??
         {},
@@ -385,7 +412,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
 
   const renderKeyHint = (): void => {
-    renderAccountKeyHint(ui, savedProvider(), providerId(), connected, isOAuth())
+    renderAccountKeyHint(ui, savedProvider(), providerId(), connected, isOAuth(), relayGuideActive)
     syncKeyConsole(providerId(), ui.baseUrl.value)
   }
 
@@ -432,10 +459,10 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   const connectionChanged = (delay: number): void => {
     resetTest()
     renderKeyHint()
-    // A compatible endpoint may need no key: its address alone is worth listing.
     const key = cleanApiKey(ui.apiKey.value)
     const relayMismatch = !isOAuth() && detectGatewayKeyMismatch(providerId(), key)
-    const ready = key || (isCompatible() && ui.baseUrl.value.trim())
+    const compatibleHasUrl = isCompatible() && ui.baseUrl.value.trim().length > 0
+    const ready = isCompatible() ? compatibleHasUrl : Boolean(key)
     if (!isOAuth() && ready && accountStep === 'connection' && !relayMismatch) autoTest.schedule(delay)
   }
 
@@ -459,6 +486,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     testPending = false
     lastTestAuthFailed = false
     preferredModelHint = undefined
+    preservedDraftKey = ''
+    resetKeyFieldUi()
     closeAccountDialog()
     lifecycle += 1
     revision += 1
@@ -468,7 +497,6 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     const currentAccountList = accountList()
     if (currentAccountList) currentAccountList.dataset.state = 'idle'
     if (ui.retry) ui.retry.hidden = true
-    renderModels()
     ui.apiKey.value = ''
     closeSettingsDialog(ui.dialog, () => {
       if (focusReturn?.isConnected) focusReturn.focus({ preventScroll: true })
@@ -479,26 +507,25 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
 
   const load = async (token: number): Promise<void> => {
-    if (current(token)) setLoadPhase('loading')
+    if (current(token) && loadPhase !== 'loading') setLoadPhase('loading')
     try {
-      const [snapshot, result] = await Promise.all([
-        options.client.config.get(),
-        options.client.config.providers(),
-      ])
+      const { snapshot, providers: nextProviders } = await loadConfigurationBundle(options.client.config, tr)
       if (!current(token)) return
       configuration = snapshot
       editingId = snapshot.defaultAccountId ?? chatAccounts()?.[0]?.accountId
       if (snapshot.accounts && !editingId) editingId = `acct-${crypto.randomUUID()}`
       if (accountName) accountName.value = selectedAccount()?.label ?? ''
       removingId = undefined
-      renderAccounts()
-      providers = normalizeProviders(result.providers, tr)
+      providers = nextProviders
       tested = undefined
       form.clearErrors()
       say('')
       renderProviders()
+      loadPhase = chatAccounts()?.length ? 'ready' : 'empty'
+      const currentAccountList = accountList()
+      if (currentAccountList) currentAccountList.dataset.state = loadPhase
+      if (ui.retry) ui.retry.hidden = true
       renderModels()
-      setLoadPhase(chatAccounts()?.length ? 'ready' : 'empty')
     } catch (error) {
       if (current(token)) {
         setError(error)
@@ -512,94 +539,39 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     const token = lifecycle
     const inputRevision = revision
     const generation = ++testGeneration
-    const ownsTest = () => current(token, inputRevision) && generation === testGeneration
-    const oauthId = isOAuth() ? oauth.operation() : undefined
-    if (oauthId) {
-      const model = ui.models.value
-      if (!model) return
-      testPending = true
-      form.clearErrors()
-      say(tr('settings.step.testingModel'), 'progress')
-      updateButtons()
-      try {
-        await options.client.config.oauth({ action: 'test', operationId: oauthId, model })
-        if (ownsTest()) {
-          if (tested) tested = { ...tested, verified: true }
-          say(tr('settings.step.modelVerified'), 'ok')
-        }
-      } catch (error) {
-        if (ownsTest()) setError(error)
-      } finally {
-        if (ownsTest()) {
-          testPending = false
-          updateButtons()
-        }
-      }
-      return
-    }
-    let request: ReturnType<typeof input>
-    try {
-      request = input()
-    } catch (error) {
-      setError(error)
-      return
-    }
-    testPending = true
-    form.clearErrors()
-    say(tr('settings.step.second', { host: endpointHost(ui.baseUrl.value) }), 'progress')
-    updateButtons()
-    try {
-      const result = await options.client.config.test({
-        ...request,
-        ...(isOAuth() && ui.models.value ? { model: ui.models.value } : {}),
-      })
-      if (!ownsTest()) return
-      if (isOAuth()) tested = result
-      if (isCompatible()) {
+    await runAccountConnectionTest({
+      automatic,
+      client: options.client.config,
+      isOAuth: isOAuth(),
+      isCompatible: isCompatible(),
+      oauthOperationId: isOAuth() ? oauth.operation() : undefined,
+      selectedModel: ui.models.value,
+      baseUrl: ui.baseUrl.value,
+      credentialConfigured: Boolean(savedProvider()?.credentialConfigured),
+      readRequest: input,
+      ownsTest: () => current(token, inputRevision) && generation === testGeneration,
+      getTested: () => tested,
+      setTested: (next) => {
+        tested = next
+      },
+      setTestPending: (value) => {
+        testPending = value
+      },
+      setLastAuthFailed: (value) => {
+        lastTestAuthFailed = value
+      },
+      onCompatibleListed: (result) => {
         compatible.listed(result)
-        tested = compatible.tested()
-        if (result.verified) say(tr('settings.step.third', { count: result.models.length }), 'ok')
-        else say('')
-        renderModels()
-        return
-      }
-      if (result.catalogueError) {
-        if (
-          result.catalogueError.reason === 'http' &&
-          (result.catalogueError.status === 401 || result.catalogueError.status === 403)
-        )
-          lastTestAuthFailed = true
-        throw new Error(catalogueErrorText(result.catalogueError))
-      }
-      if (!result.verified) {
-        if (!request.apiKey && !savedProvider()?.credentialConfigured) {
-          say(tr('settings.state.notConfigured'))
-          return
-        }
-        throw new Error(tr('settings.config.verificationUnknown'))
-      }
-      if (result.models.length === 0) throw new Error(tr('settings.provider.noCatalog'))
-      lastTestAuthFailed = false
-      tested = result
-      say(tr('settings.step.third', { count: result.models.length }), 'ok')
-      form.clearErrors()
-      renderModels(result.models)
-    } catch (error) {
-      if (!ownsTest()) return
-      if (isAuthFailureError(error)) lastTestAuthFailed = true
-      tested = isCompatible()
-        ? compatible.tested()
-        : isOAuth() && tested
-          ? { ...tested, verified: false }
-          : undefined
-      renderModels()
-      setError(error, !automatic)
-    } finally {
-      if (ownsTest()) {
-        testPending = false
-        updateButtons()
-      }
-    }
+        return compatible.tested()
+      },
+      getCompatibleTested: () => compatible.tested(),
+      clearErrors: () => form.clearErrors(),
+      say,
+      setError,
+      renderModels,
+      updateButtons,
+      tr,
+    })
   }
 
   const save = async (): Promise<void> => {
@@ -607,6 +579,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       !connected ||
       testPending ||
       savePending ||
+      !compatibleEndpointValid() ||
       !tested?.models.length ||
       !modelReadyForSave() ||
       !ui.models.value
@@ -614,98 +587,76 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       return
     const token = lifecycle
     const inputRevision = revision
-    const modelId = ui.models.value
-    let request: ReturnType<typeof input>
-    let defaultSettings: ModelSettings | undefined
-    let networkTimeouts: NonNullable<ReturnType<typeof networkFields.read>>
-    try {
-      request = input()
-      networkTimeouts = networkFields.read()
-      defaultSettings = ui.thinking || ui.contextWindow ? readModelSettings() : undefined
-      if (accountName && editingId && !accountName.value.trim())
-        throw fieldError('name', tr('settings.account.nameRequired'))
-    } catch (error) {
-      setError(error)
-      return
-    }
-    savePending = true
-    form.clearErrors()
-    say(tr('settings.step.saving'))
-    updateButtons()
-    try {
-      const oauthId = oauth.operation()
-      const oauthResult = oauthId
-        ? await options.client.config.oauth({
-            action: 'commit',
-            operationId: oauthId,
-            model: modelId,
-            networkTimeouts,
-            ...(defaultSettings === undefined ? {} : { defaultSettings }),
-          })
-        : undefined
-      if (oauthId && !oauthResult?.snapshot) throw new Error(tr('settings.oauth.saveIncomplete'))
-      const saved =
-        oauthResult?.snapshot ??
-        (await options.client.config.save(
-          buildSavePayload({
-            request,
-            label: accountName && editingId ? accountName.value.trim() : undefined,
-            modelId,
-            networkTimeouts,
-            isCompatible: isCompatible(),
-            compatibleModels: isCompatible() ? modelInputs.models(compatible.models(modelDrafts)) : [],
-            declaredModels: isCompatible() ? [] : modelInputs.declarations(tested?.models ?? []),
-            defaultSettings,
-            expectedRevision: configuration?.revision,
-          }),
-        ))
-      if (!current(token, inputRevision)) {
-        // The write still succeeded after the dialog was closed or edited. Let the app refresh its
-        // session/model projection, while keeping the stale response away from this controller's UI.
-        try {
-          await options.onSaved(saved)
-        } catch (error) {
-          try {
-            options.onError(error)
-          } catch {
-            // Error reporting is best effort after the dialog has gone stale.
-          }
-        }
-        return
-      }
-      oauth.clear()
-      configuration = saved
-      tested = undefined
-      ui.state.textContent = ''
-      reportAccountSaved(saved.effect)
-      try {
-        await options.onSaved(saved)
-      } catch {
-        ui.error.textContent = tr('settings.saved.refreshFailed')
-        return
-      }
-      if (current(token)) {
-        // After saving, close only the account dialog, stay in settings and refresh the list with that account still selected.
+    await runAccountSaveFlow({
+      client: options.client.config,
+      oauthOperationId: oauth.operation(),
+      modelId: ui.models.value,
+      verifiedByProbe: isCompatible() ? compatible.hasVerifiedProbe() : true,
+      isCompatible: isCompatible(),
+      editingId,
+      expectedRevision: configuration?.revision,
+      accountName,
+      hasModelSettingsControls: Boolean(ui.thinking || ui.contextWindow),
+      readRequest: input,
+      readTimeouts: () => networkFields.read(),
+      readModelSettings,
+      readCompatibleModels: () =>
+        modelInputs.models(compatible.models((id) => modelDrafts.get(modelDraftKey(id)))),
+      readDeclaredModels: () => modelInputs.declarations(tested?.models ?? []),
+      isCurrent: (strict = false) => current(token, strict ? inputRevision : undefined),
+      hasFormError: () => form.hasError(),
+      clearErrors: () => form.clearErrors(),
+      setSavePending: (value) => {
+        savePending = value
+      },
+      say,
+      setError,
+      setRefreshError: (message) => {
+        ui.error.textContent = message
+      },
+      clearApiKey: () => {
+        ui.apiKey.value = ''
+      },
+      onCommitted: (saved) => {
+        configuration = saved
+        tested = undefined
+        preservedDraftKey = ''
+        oauth.clear()
+        resetKeyFieldUi()
+        ui.state.textContent = ''
+      },
+      onSaved: options.onSaved,
+      onError: options.onError,
+      onFinishSuccess: () => {
         closeAccountDialog()
         renderAccounts()
-      }
-    } catch (error) {
-      if (current(token, inputRevision)) setError(error)
-    } finally {
-      // Keep the private draft on failure so users can retry; clear after success or a stale result.
-      if (!current(token, inputRevision) || !form.hasError()) ui.apiKey.value = ''
-      savePending = false
-      if (current(token)) updateButtons()
-    }
+      },
+      updateButtons,
+      tr,
+    })
   }
 
   const verifyAndSave = async (): Promise<boolean> => {
     if (!connected || testPending || savePending || loadPhase === 'loading' || loadPhase === 'error')
       return false
+    if (!compatibleEndpointValid()) {
+      try {
+        input()
+      } catch (error) {
+        setError(error)
+      }
+      return false
+    }
     const token = lifecycle
     const inputRevision = revision
     if (!modelReadyForSave() || !tested?.models.length || !ui.models.value) await test()
-    if (!current(token, inputRevision) || !modelReadyForSave() || !ui.models.value) return false
+    if (
+      !current(token, inputRevision) ||
+      !compatibleEndpointValid() ||
+      !modelReadyForSave() ||
+      !ui.models.value
+    )
+      return false
     const previous = configuration?.revision
     await save()
     return configuration?.revision !== previous && !form.hasError()
@@ -713,13 +664,17 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   const switchToRelay = (target: RelaySwitchTarget, detection: RelayKeyDetection) => {
     const preservedKey = cleanApiKey(ui.apiKey.value)
     preferredModelHint = detection.preferredModelHint
+    preservedDraftKey = ''
     lastTestAuthFailed = false
-    preservingKey = true
-    ui.provider.value = target.providerId
-    ui.provider.dispatchEvent(new Event('change', { bubbles: true }))
-    preservingKey = false
-    ui.baseUrl.value = target.baseUrl
-    ui.apiKey.value = preservedKey
+    applyRelaySwitchValues({
+      ui,
+      providerId: target.providerId,
+      baseUrl: target.baseUrl,
+      preservedKey,
+      setPreserving: (value) => {
+        preservingKey = value
+      },
+    })
     suggestLabel(tr(target.accountLabelKey))
     renderKeyHint()
     updateButtons()
@@ -732,16 +687,27 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     }
   }
   const selectProvider = (id: string, preset?: RelayPreset) => {
-    preferredModelHint = undefined
+    const keptKey = !selectedAccount() ? preservedDraftKey : ''
+    preservedDraftKey = ''
+    if (!keptKey) preferredModelHint = undefined
     lastTestAuthFailed = false
-    ui.provider.value = id
-    ui.provider.dispatchEvent(new Event('change', { bubbles: true }))
+    applyProviderSelectionValues({
+      ui,
+      id,
+      preset,
+      keptKey,
+      isOAuth,
+      suggestLabel,
+      setPreserving: (value) => {
+        preservingKey = value
+      },
+    })
     accountStep = 'connection'
+    renderKeyHint()
     updateButtons()
-    if (preset) {
-      ui.baseUrl.value = preset.baseUrl
-      ui.baseUrl.dispatchEvent(new Event('input', { bubbles: true }))
-      suggestLabel(preset.label)
+    if (keptKey && !isOAuth() && compatibleEndpointValid()) {
+      const relayMismatch = detectGatewayKeyMismatch(providerId(), keptKey)
+      if (!relayMismatch) void test(true)
     }
     if (isCompatible() && !preset) ui.baseUrl.focus()
     else if (!isOAuth()) ui.apiKey.focus()
@@ -763,6 +729,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     modelInputs.reset()
     lastTestAuthFailed = false
     preferredModelHint = undefined
+    preservedDraftKey = ''
+    resetKeyFieldUi()
     editingId = id ?? `acct-${crypto.randomUUID()}`
     suggestedAccountLabel = undefined
     removingId = undefined
@@ -776,8 +744,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     accountStep = id || inlineHost ? 'connection' : 'provider'
     if (advanced) setDisclosureOpen(advanced, false)
     renderProviderChoices()
+    if (!inlineHost) openAccountDialog()
     resetTest()
-    renderAccounts()
     say('')
     if (accountDialogTitle)
       accountDialogTitle.textContent = id
@@ -786,7 +754,6 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     if (accountDialogContext) accountDialogContext.textContent = id ? tr('settings.account.editContext') : ''
     showAccountDiscard(false)
     draftBaseline = draftSignature()
-    if (!inlineHost) openAccountDialog()
   }
 
   /** Open an account page when settings provides one; otherwise use its dialog, falling back to open when showModal is unavailable. */
@@ -858,33 +825,54 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       renderAccounts()
     },
   })
-  const renderAccounts = (): void => {
-    renderAuxiliaryPanels(configuration, connected && !savePending && !testPending, editingId)
+  const renderAccounts = (force = false): void => {
+    const lang = document.documentElement.lang || 'en'
+    renderAuxiliaryPanels(configuration, connected && !savePending && !testPending, editingId, lang)
     const accounts = chatAccounts() ?? []
     if (loadPhase === 'ready' || loadPhase === 'empty') loadPhase = accounts.length ? 'ready' : 'empty'
-    renderAccountList({
-      accounts,
-      phase: loadPhase,
-      ...accountWelcome(providers, tr, () => editAccount(), selectProvider, close),
-      onRetry: () => ui.retry?.click(),
-      defaultAccountId: configuration?.defaultAccountId,
-      disabled: !connected || loadPhase === 'loading' || testPending || savePending,
-      editingId,
-      removingId,
-      t: tr,
-      onEdit: editAccount,
-      onAction: (row, action) => void accountAction(row, action),
-      onCancelRemove: () => {
-        removingId = undefined
-        renderAccounts()
+    const unverified = unverifiedAccountIds(accounts.map((row) => row.accountId))
+    const disabled = !connected || loadPhase === 'loading' || testPending || savePending
+    const cacheKey = force
+      ? undefined
+      : buildAccountListCacheKey({
+          configuration,
+          loadPhase,
+          disabled,
+          editingId,
+          removingId,
+          providers,
+          accounts,
+          unverified,
+          lang,
+        })
+    renderAccountList(
+      {
+        accounts,
+        phase: loadPhase,
+        unverifiedAccountIds: unverified,
+        ...accountWelcome(providers, tr, () => editAccount(), selectProvider, close),
+        onRetry: () => ui.retry?.click(),
+        defaultAccountId: configuration?.defaultAccountId,
+        disabled,
+        editingId,
+        removingId,
+        t: tr,
+        onEdit: editAccount,
+        onAction: (row, action) => void accountAction(row, action),
+        onCancelRemove: () => {
+          removingId = undefined
+          renderAccounts()
+        },
       },
-    })
+      cacheKey,
+    )
   }
   const discardAccount = () => {
+    preservedDraftKey = ''
+    resetKeyFieldUi()
     showAccountDiscard(false)
-    closeAccountDialog()
     ui.apiKey.value = ''
-    renderAccounts()
+    closeAccountDialog()
     if (accountFocusReturn?.isConnected) accountFocusReturn.focus()
   }
   const requestCloseAccount = () => {
@@ -904,6 +892,12 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     onRequestClose: requestCloseAccount,
     onBack: () => {
       if (testPending || savePending) return
+      autoTest.cancel()
+      revision += 1
+      testGeneration += 1
+      testPending = false
+      preservedDraftKey = !selectedAccount() ? cleanApiKey(ui.apiKey.value) : ''
+      if (preservedDraftKey && !preferredModelHint) preferredModelHint = modelHintForProvider(providerId())
       accountStep = 'provider'
       updateButtons()
     },
@@ -935,72 +929,65 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     resetTest()
     updateButtons()
   })
-  accountName?.addEventListener('input', updateButtons)
-  ui.baseUrl.addEventListener('input', () => {
-    lastTestAuthFailed = false
-    if (isCompatible()) suggestLabel(endpointHost(ui.baseUrl.value) || tr('accounts.compatibleName'))
-    connectionChanged(1000)
-  })
-  bindApiKeyInput({
-    input: ui.apiKey,
-    onChanged: (delay) => {
+  bindSettingsDialogShellEvents({
+    ui,
+    accountName,
+    onAccountNameInput: updateButtons,
+    onBaseUrlInput: () => {
       lastTestAuthFailed = false
+      if (isCompatible()) {
+        compatible.clearListed()
+        const rawUrl = ui.baseUrl.value.trim()
+        if (!rawUrl || isValidCompatibleEndpoint(rawUrl))
+          suggestLabel(endpointHost(rawUrl) || tr('accounts.compatibleName'))
+      }
+      connectionChanged(1000)
+    },
+    onApiKeyChanged: (delay) => {
+      lastTestAuthFailed = false
+      if (isCompatible()) compatible.clearProbeVerification()
       connectionChanged(delay)
     },
-    onCleaned: updateButtons,
-    onSubmit: () => {
+    onApiKeyCleaned: updateButtons,
+    onApiKeySubmit: () => {
       if (inlineHost) document.querySelector<HTMLButtonElement>('[data-testid="first-run-next"]')?.click()
       else void verifyAndSave()
     },
-  })
-  for (const control of [ui.thinking, ui.contextWindow])
-    control?.addEventListener('change', () => {
+    onModelSettingChange: () => {
       try {
-        modelDrafts.set(ui.models.value, readModelSettings())
+        modelDrafts.set(modelDraftKey(ui.models.value), readModelSettings())
         form.clearErrors()
       } catch (error) {
         setError(error)
       }
-    })
-  ui.models.addEventListener('change', () => {
-    renderModelSettings()
-    if (isOAuth() && !oauth.operation() && tested) tested = { ...tested, verified: false }
-    updateButtons()
-  })
-  ui.test.addEventListener('click', () => void test())
-  ui.form.addEventListener('submit', (event) => {
-    event.preventDefault()
-    if (accountStep === 'provider') {
-      accountStep = 'connection'
+    },
+    onModelChange: () => {
+      renderModelSettings()
+      if (isOAuth() && !oauth.operation() && tested) tested = { ...tested, verified: false }
       updateButtons()
-      ui.apiKey.focus()
-    } else void verifyAndSave()
-  })
-  ui.close.addEventListener('click', () => close())
-  ui.dialog.addEventListener('cancel', (event) => {
-    event.preventDefault()
-    close()
-  })
-  ui.dialog.addEventListener('click', (event) => {
-    // This delegated click can come from a different browser realm.
-    const target = event.target as { closest?: (selector: string) => Element | null } | null
-    if (target?.closest?.('#config-add-account')) {
-      editAccount()
-      return
-    }
-    if (event.target === ui.dialog) close()
-  })
-  ui.retry?.addEventListener('click', () => {
-    if ((!ui.dialog.open && !inlineHost) || opening || !connected) return
-    const token = ++lifecycle
-    const pending = load(token)
-      .then(() => {
-        if (inlineHost && current(token) && loadPhase !== 'error') editAccount()
-      })
-      .finally(() => {
-        if (opening === pending) opening = undefined
-      })
-    opening = pending
+    },
+    onTestClick: () => void test(),
+    onFormSubmit: () => {
+      if (accountStep === 'provider') {
+        accountStep = 'connection'
+        updateButtons()
+        ui.apiKey.focus()
+      } else void verifyAndSave()
+    },
+    onClose: () => close(),
+    onAddAccount: () => editAccount(),
+    onRetry: () => {
+      if ((!ui.dialog.open && !inlineHost) || opening || !connected) return
+      const token = ++lifecycle
+      const pending = load(token)
+        .then(() => {
+          if (inlineHost && current(token) && loadPhase !== 'error') editAccount()
+        })
+        .finally(() => {
+          if (opening === pending) opening = undefined
+        })
+      opening = pending
+    },
   })
   updateButtons()
 
@@ -1018,7 +1005,6 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     }
     const token = ++lifecycle
     tested = undefined
-    renderModels()
     showSettingsDialog(ui.dialog, options.onOpen)
     setLoadPhase('loading')
     const work = connected
@@ -1093,7 +1079,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     openAccount: accountRestore.openRoute,
     close,
     refreshLocale: () => {
-      renderAccounts()
+      renderAccounts(true)
       networkFields.render()
     },
     setConnected,

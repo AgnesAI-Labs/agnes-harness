@@ -14,6 +14,7 @@ import { Tag } from './ui/tag.js'
 export type SettingsAccountsProps = {
   accounts: readonly ConfigAccount[]
   defaultAccountId?: string | null | undefined
+  unverifiedAccountIds?: ReadonlySet<string> | undefined
   disabled: boolean
   phase?: 'idle' | 'loading' | 'ready' | 'empty' | 'error'
   onRetry?(): void
@@ -30,10 +31,23 @@ export type SettingsAccountsProps = {
   t?: Translate
 }
 
-/** Indicators check enabled state before credentials; red means enabled with missing credentials, excluding the account from available models. */
-function accountStatus(account: ConfigAccount): 'inactive' | 'ready' | 'missing' {
+/** Indicators distinguish live-verified connections from manually declared endpoints pending first chat. */
+function accountStatus(
+  account: ConfigAccount,
+  unverified?: ReadonlySet<string>,
+): 'inactive' | 'ready' | 'unverified' | 'missing' {
   if (!account.enabled) return 'inactive'
-  return account.credentialConfigured ? 'ready' : 'missing'
+  if (!account.credentialConfigured) return 'missing'
+  return unverified?.has(account.accountId) ? 'unverified' : 'ready'
+}
+
+/** Crisp monogram badge: IP addresses and custom host:port labels show GW instead of a bare digit like "1". */
+function accountMonogram(account: Pick<ConfigAccount, 'label' | 'providerId'>): string {
+  const label = account.label.trim()
+  if (!label) return '?'
+  if (/^\d/.test(label) || (account.providerId === 'openai-compatible' && /^[\d.:[\]]+$/.test(label)))
+    return 'GW'
+  return (label[0] ?? '?').toUpperCase()
 }
 
 /** A stable colour for a provider's logo tile, from its id. */
@@ -46,6 +60,7 @@ export function providerHue(providerId: string): number {
 export function SettingsAccounts({
   accounts,
   defaultAccountId,
+  unverifiedAccountIds,
   disabled,
   phase,
   onRetry,
@@ -66,7 +81,7 @@ export function SettingsAccounts({
     const canTransferDefault = accounts.some(
       (other) => other.enabled && other.accountId !== account.accountId,
     )
-    const status = accountStatus(account)
+    const status = accountStatus(account, unverifiedAccountIds)
     const model = account.models.find((entry) => entry.id === account.model)?.name ?? account.model
     // The default account is guarded: it is neither disabled nor removed until another is default.
     const guarded = isDefault && canTransferDefault
@@ -95,7 +110,7 @@ export function SettingsAccounts({
         data-enabled={account.enabled}
       >
         <span className="agnes-settings-logo" data-hue={providerHue(account.providerId)} aria-hidden="true">
-          {(account.label.trim()[0] ?? '?').toUpperCase()}
+          {accountMonogram(account)}
         </span>
         <span className="agnes-settings-item-copy">
           <Button
@@ -116,6 +131,8 @@ export function SettingsAccounts({
         <span className="agnes-settings-value">
           {status === 'missing' ? (
             <Tag tone="bad">{t('accounts.missing')}</Tag>
+          ) : status === 'unverified' ? (
+            <Tag tone="warn">{t('accounts.unverifiedBadge')}</Tag>
           ) : isDefault ? (
             <Badge className="config-account-status">{t('accounts.defaultBadge')}</Badge>
           ) : !account.enabled ? (
@@ -174,7 +191,7 @@ export function SettingsAccounts({
     accounts.find((account) => account.accountId === defaultAccountId) ??
     accounts.find((account) => account.enabled) ??
     accounts[0]
-  const primaryStatus = primaryAccount ? accountStatus(primaryAccount) : undefined
+  const primaryStatus = primaryAccount ? accountStatus(primaryAccount, unverifiedAccountIds) : undefined
   const primaryModelName = primaryAccount
     ? (primaryAccount.models.find((entry) => entry.id === primaryAccount.model)?.name ?? primaryAccount.model)
     : undefined
@@ -231,7 +248,7 @@ export function SettingsAccounts({
                 data-hue={providerHue(primaryAccount.providerId)}
                 aria-hidden="true"
               >
-                {(primaryAccount.label.trim()[0] ?? '?').toUpperCase()}
+                {accountMonogram(primaryAccount)}
               </span>
               <div className="config-accounts-summary-copy">
                 <span className="config-accounts-summary-eyebrow">
@@ -239,9 +256,11 @@ export function SettingsAccounts({
                     tone={
                       primaryStatus === 'ready'
                         ? 'success'
-                        : primaryStatus === 'missing'
-                          ? 'danger'
-                          : 'neutral'
+                        : primaryStatus === 'unverified'
+                          ? 'warning'
+                          : primaryStatus === 'missing'
+                            ? 'danger'
+                            : 'neutral'
                     }
                   />
                   {t('accounts.summaryLabel')}
@@ -250,12 +269,28 @@ export function SettingsAccounts({
                   <strong>{primaryModelName || primaryAccount.label}</strong>
                   <Tag
                     className="config-accounts-summary-status"
-                    tone={primaryStatus === 'missing' ? 'bad' : primaryStatus === 'ready' ? 'info' : 'warn'}
+                    tone={
+                      primaryStatus === 'missing'
+                        ? 'bad'
+                        : primaryStatus === 'unverified'
+                          ? 'warn'
+                          : primaryStatus === 'ready'
+                            ? 'info'
+                            : 'warn'
+                    }
                   >
                     {primaryAccount.label}
                   </Tag>
                 </div>
-                <p>{t(primaryStatus === 'missing' ? 'accounts.summaryNeedsKey' : 'accounts.summaryReady')}</p>
+                <p>
+                  {t(
+                    primaryStatus === 'missing'
+                      ? 'accounts.summaryNeedsKey'
+                      : primaryStatus === 'unverified'
+                        ? 'accounts.summaryUnverified'
+                        : 'accounts.summaryReady',
+                  )}
+                </p>
               </div>
               <Button
                 size="small"

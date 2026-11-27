@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fallbackT, type Translate } from './locales/index.js'
 import { createRegionHost } from './region-host.js'
@@ -18,6 +18,14 @@ import { IconButton } from './ui/icon-button.js'
 function AccountKeyField({ t }: { t: Translate }) {
   const [help, setHelp] = useState(false)
   const [shown, setShown] = useState(false)
+  useEffect(() => {
+    const reset = () => {
+      setShown(false)
+      setHelp(false)
+    }
+    window.addEventListener('agnes:account-draft-reset', reset)
+    return () => window.removeEventListener('agnes:account-draft-reset', reset)
+  }, [])
   return (
     <div className="account-field account-key-field">
       <div className="account-field-head">

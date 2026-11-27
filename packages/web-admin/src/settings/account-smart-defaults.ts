@@ -6,6 +6,75 @@ const ZERO_WIDTH_OR_EDGE_SPACE =
 const DIRECT_DEEPSEEK_KEY = /^sk-[0-9a-f]{32}$/
 const GATEWAY_PROVIDERS = new Set(['agnes-ai', COMPATIBLE_PROVIDER, 'openrouter'])
 const NON_CHAT_MODEL = /(?:embed|rerank|whisper|tts|audio|speech|dall-e|image-gen|moderation|transcribe)/i
+const UNVERIFIED_ACCOUNTS_STORAGE_KEY = 'agnes:unverified-accounts'
+const IPV4_HOST = /^(?:\d{1,3}\.){3}\d{1,3}$/
+
+/**
+ * Strict client-side validation for OpenAI-compatible endpoints so blank, malformed, templated,
+ * credential-bearing, or placeholder (`endpoint.invalid`) URLs can never unlock Save or trigger
+ * misleading offline-declaration hints.
+ */
+export function isValidCompatibleEndpoint(raw: string): boolean {
+  const value = raw.trim()
+  if (!value || /[\s{}]/.test(value)) return false
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  if (parsed.username || parsed.password) return false
+  const host = parsed.hostname.toLowerCase()
+  if (!host || host === 'endpoint.invalid' || host.endsWith('.invalid')) return false
+  if (host === 'localhost' || host.startsWith('[') || IPV4_HOST.test(host) || host.includes('.')) return true
+  return false
+}
+
+const memoryUnverifiedAccounts = new Set<string>()
+
+function readUnverifiedStorage(): Set<string> {
+  const result = new Set<string>(memoryUnverifiedAccounts)
+  try {
+    const raw =
+      typeof localStorage !== 'undefined' ? localStorage.getItem(UNVERIFIED_ACCOUNTS_STORAGE_KEY) : null
+    if (!raw) return result
+    const parsed: unknown = JSON.parse(raw)
+    if (Array.isArray(parsed))
+      for (const item of parsed) if (typeof item === 'string' && item) result.add(item)
+  } catch {
+    // Storage may be unavailable in restricted contexts; fall back to in-memory set.
+  }
+  return result
+}
+
+function writeUnverifiedStorage(ids: ReadonlySet<string>): void {
+  memoryUnverifiedAccounts.clear()
+  for (const id of ids) memoryUnverifiedAccounts.add(id)
+  try {
+    if (typeof localStorage !== 'undefined')
+      localStorage.setItem(UNVERIFIED_ACCOUNTS_STORAGE_KEY, JSON.stringify([...ids]))
+  } catch {
+    // Best effort persistence.
+  }
+}
+
+/** Record whether a saved account passed a live connection probe or was saved manually without verification. */
+export function recordAccountVerification(accountId: string | undefined, verifiedByProbe: boolean): void {
+  if (!accountId) return
+  const current = readUnverifiedStorage()
+  if (verifiedByProbe) current.delete(accountId)
+  else current.add(accountId)
+  writeUnverifiedStorage(current)
+}
+
+/** Return the set of account IDs saved through manual model declarations without a live probe. */
+export function unverifiedAccountIds(validIds?: readonly string[]): ReadonlySet<string> {
+  const current = readUnverifiedStorage()
+  if (!validIds) return current
+  const valid = new Set(validIds)
+  return new Set([...current].filter((id) => valid.has(id)))
+}
 
 /** Common chat models offered as one-click pills when a compatible gateway does not expose /models. */
 export const QUICK_COMPATIBLE_MODELS = [
@@ -167,8 +236,8 @@ function preferredMatchScore(model: ConfigModel, hint: string): number {
   const id = model.id.toLowerCase()
   const name = model.name.toLowerCase()
   const haystack = `${id} ${name}`
+  if (NON_CHAT_MODEL.test(haystack)) return 0
   if (!haystack.includes(hint)) return 0
-  if (NON_CHAT_MODEL.test(haystack)) return 1
   if (hint === 'deepseek') {
     if (/(?:^|[/:])deepseek-chat$/.test(id)) return 100
     if (id.includes('deepseek-chat') || id.includes('deepseek-v3')) return 90

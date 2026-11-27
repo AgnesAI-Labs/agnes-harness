@@ -252,9 +252,10 @@
     width: 100%;
     max-width: none;
     margin: 0;
-    padding: var(--s20) var(--settings-gutter) var(--s32);
+    padding: var(--s20) var(--settings-gutter) var(--s48);
     overflow: hidden auto;
     overscroll-behavior: contain;
+    scroll-padding-top: var(--s24);
     scrollbar-gutter: stable;
   }
   /* The page inside the plugin list brings its own sticky header, so the scroller starts flush. */
@@ -472,6 +473,7 @@
   }
   .settings-save-feedback {
     position: absolute;
+    z-index: 2;
     inset-block-start: var(--s4);
     inset-inline-end: var(--s8);
     display: inline-flex;

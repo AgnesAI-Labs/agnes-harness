@@ -34,6 +34,28 @@ export function ScrollTabs<Key extends string>({
     if (next) next.tabIndex = 0
   }
   useEffect(() => {
+    const scroller = viewport.current
+    if (!scroller) return
+    const sync = () => {
+      const max = Math.max(0, scroller.scrollWidth - scroller.clientWidth)
+      const start = scroller.scrollLeft > 4
+      const end = max - scroller.scrollLeft > 4
+      if (start) scroller.dataset.overflowStart = 'true'
+      else delete scroller.dataset.overflowStart
+      if (end) scroller.dataset.overflowEnd = 'true'
+      else delete scroller.dataset.overflowEnd
+    }
+    sync()
+    scroller.addEventListener('scroll', sync, { passive: true })
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(sync)
+    observer?.observe(scroller)
+    if (scroller.firstElementChild) observer?.observe(scroller.firstElementChild)
+    return () => {
+      scroller.removeEventListener('scroll', sync)
+      observer?.disconnect()
+    }
+  }, [])
+  useEffect(() => {
     if (!window.matchMedia?.('(max-width: 767px)').matches) return
     const frame = requestAnimationFrame(() => {
       const scroller = viewport.current

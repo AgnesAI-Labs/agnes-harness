@@ -103,13 +103,14 @@ export function providerTiles(
   tr: (key: string) => string,
   select: (id: string, preset?: RelayPreset) => void,
   quick = false,
+  includeMore = false,
 ): ReactElement {
   const tile = (
     key: string,
     name: string,
     hint: string,
     onClick: () => void,
-    options?: { featured?: boolean; badgeId?: string; badgeText?: string },
+    options?: { featured?: boolean; badgeId?: string; badgeText?: string; domain?: string },
   ) =>
     createElement(
       Button,
@@ -134,7 +135,10 @@ export function providerTiles(
         ),
         createElement('strong', {}, name),
       ),
-      createElement('small', {}, hint),
+      createElement('small', { className: 'account-provider-tagline' }, hint),
+      options?.domain
+        ? createElement('span', { className: 'account-provider-domain' }, options.domain)
+        : null,
     )
   const directProviderTile = (provider: Provider) =>
     tile(
@@ -148,12 +152,17 @@ export function providerTiles(
             : 'accounts.directKeyHint',
       ),
       () => select(provider.id),
-      { featured: provider.id === 'agnes-ai', badgeId: provider.id },
+      {
+        featured: provider.id === 'agnes-ai',
+        badgeId: provider.id,
+        ...(provider.id === 'agnes-ai' ? { domain: 'api.agnes-ai.cn' } : {}),
+      },
     )
   const agnesChina = (provider: Provider) =>
     tile(provider.id, tr('accounts.agnesCn'), tr('accounts.agnesCnHint'), () => select(provider.id), {
       featured: true,
       badgeId: 'agnes-ai',
+      domain: 'api.agnes-ai.cn',
     })
   const agnesInternational = () => {
     const preset = { label: tr('accounts.agnesInternational'), baseUrl: AGNES_INTERNATIONAL_BASE_URL }
@@ -162,7 +171,7 @@ export function providerTiles(
       preset.label,
       tr('accounts.agnesInternationalHint'),
       () => select('agnes-ai', preset),
-      { featured: true, badgeId: 'agnes-ai-intl' },
+      { featured: true, badgeId: 'agnes-ai-intl', domain: 'apihub.agnes-ai.com' },
     )
   }
   const { popular, relay, more } = groupProviders(providers)
@@ -175,7 +184,7 @@ export function providerTiles(
       preset.label,
       tr('accounts.llmSgHint'),
       () => select(COMPATIBLE_PROVIDER, preset),
-      { featured: true, badgeId: 'llm-sg' },
+      { featured: true, badgeId: 'llm-sg', domain: 'api.llm.sg' },
     )
   }
   if (quick) {
@@ -230,6 +239,9 @@ export function providerTiles(
       }),
     ),
     ...presets,
+    ...(includeMore
+      ? [tile('more', tr('accounts.moreProviders'), '…', () => select(''), { badgeText: '+' })]
+      : []),
   ]
   return createElement(
     'div',
@@ -295,22 +307,23 @@ export function providerTiles(
   )
 }
 
-/** Welcome shortcuts reuse the same catalog, ordering and selection as the account form. */
+/** Welcome shortcuts show the full 3-tier stratified provider wall directly without extra hops. */
 export function accountWelcome(
   providers: readonly Provider[],
   tr: (key: string) => string,
   begin: () => void,
-  select: (id: string) => void,
+  select: (id: string, preset?: RelayPreset) => void,
   close: () => void,
 ) {
   return {
     providerChoices: providerTiles(
       providers,
       tr,
-      (id) => {
+      (id, preset) => {
         begin()
-        if (id) select(id)
+        if (id) select(id, preset)
       },
+      false,
       true,
     ),
     onDemo: () => {

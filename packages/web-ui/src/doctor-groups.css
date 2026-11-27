@@ -142,6 +142,9 @@
   .agnes-doctor-group [data-state="pending"] .agnes-doctor-dot {
     background: var(--agnes-line-hairline);
   }
+  .agnes-doctor-group [data-state="idle"] .agnes-doctor-dot {
+    background: var(--agnes-text-tertiary);
+  }
   .agnes-doctor-group [data-state="unavailable"] .agnes-doctor-dot {
     background: transparent;
     border: 1px solid var(--agnes-text-tertiary);

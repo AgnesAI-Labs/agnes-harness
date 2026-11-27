@@ -365,7 +365,7 @@ it('selects an exact account, clears transient keys and sends account-scoped tes
   await vi.waitFor(() =>
     expect(h.doc.querySelector('[data-testid="account-page-edit"] #config-api-key')).not.toBeNull(),
   )
-  expect(h.doc.getElementById('config-detail-title')?.textContent).toBe('账户详情')
+  expect(h.doc.getElementById('config-detail-title')?.textContent).toBe('账号详情')
   expect(h.doc.getElementById('config-account-context')?.textContent).toBe('编辑连接与默认模型')
   expect(h.input('config-api-key').value).toBe('')
   expect(h.input('config-base-url').value).toBe('https://personal.example/v1')
@@ -908,7 +908,7 @@ it('detects a relay key on DeepSeek, switches gateway preserving the key, auto-p
     model: 'deepseek-chat',
   })
 
-  // Switching to custom compatible endpoint preserves key and quick-add pills unlock Save directly.
+  // Switching to custom compatible endpoint preserves key; empty or invalid URL keeps Save locked until valid.
   await h.click('#config-add-account')
   await h.click('[data-provider="deepseek"]')
   h.input('config-api-key').value = syntheticRelay
@@ -925,6 +925,122 @@ it('detects a relay key on DeepSeek, switches gateway preserving the key, auto-p
   )
   await h.click('[data-testid="compatible-quick-model-deepseek-chat"]')
   await vi.waitFor(() => expect(h.input('config-model').value).toBe('deepseek-chat'))
-  expect(h.input('config-save').disabled).toBe(false)
+  expect(h.input('config-save').disabled).toBe(true)
+
+  // Invalid URL also keeps Save locked and never leaks into the provider card host text.
+  h.input('config-base-url').value = 'not-a-url'
+  h.input('config-base-url').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  expect(h.input('config-save').disabled).toBe(true)
+  expect(h.doc.getElementById('config-provider-host')?.textContent).not.toContain('not-a-url')
+
+  // Valid compatible URL unlocks Save and manual-only save stays unverified (never green "已连接").
+  h.input('config-base-url').value = 'https://relay.example.com/v1'
+  h.input('config-base-url').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  await vi.waitFor(() => expect(h.input('config-save').disabled).toBe(false))
   h.controller.close()
+})
+
+it('preserves draft key across back-to-provider, resets password visibility, skips non-chat models, and tracks unverified saves', async () => {
+  const providers = [
+    { id: 'agnes-ai', label: 'Agnes AI', api: 'openai-completions', baseUrl: 'https://api.agnes-ai.cn/v1' },
+    { id: 'deepseek', label: 'DeepSeek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com' },
+    {
+      id: 'openai-compatible',
+      label: 'OpenAI-compatible endpoint',
+      api: 'openai-completions',
+      baseUrl: 'https://endpoint.invalid/v1',
+    },
+  ]
+  const h = await setup([], providers)
+  // 0-account welcome wall shows the full 3-tier provider grid including custom compatible endpoint.
+  expect(h.doc.querySelector('[data-provider="agnes-ai"]')).not.toBeNull()
+  expect(h.doc.querySelector('[data-provider="deepseek"]')).not.toBeNull()
+  expect(h.doc.querySelector('[data-provider="openai-compatible"]')).not.toBeNull()
+
+  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  const syntheticRelay = ['sk-', 'TestRelayKey0123456789abcdefghijklmnopqrstuvwxyzABCD'].join('')
+  h.input('config-api-key').value = syntheticRelay
+  h.input('config-api-key').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  // Clicking "换一个服务商" preserves the unsaved key into the next chosen provider.
+  await h.click('#config-account-back')
+  await h.click('#config-provider-choices [data-provider="agnes-ai"]')
+  expect(h.input('config-api-key').value).toBe(syntheticRelay)
+
+  // pickDefaultModel skips vendor-prefixed non-chat models like deepseek-embed.
+  h.config.test.mockResolvedValueOnce({
+    verified: true,
+    models: [
+      { id: 'deepseek-embed', name: 'DeepSeek Embed' },
+      { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+    ],
+  })
+  await h.click('#config-test')
+  await settle()
+  expect(h.input('config-model').value).toBe('deepseek-chat')
+
+  // Switching to custom compatible, entering a valid URL and saving without a probe marks it unverified.
+  await h.click('#config-account-back')
+  await h.click('#config-provider-choices [data-provider="openai-compatible"]')
+  h.input('config-base-url').value = 'http://127.0.0.1:9/v1'
+  h.input('config-base-url').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  await vi.waitFor(() =>
+    expect(h.doc.querySelector('[data-testid="compatible-quick-model-deepseek-chat"]')).not.toBeNull(),
+  )
+  await h.click('[data-testid="compatible-quick-model-deepseek-chat"]')
+  await vi.waitFor(() => expect(h.input('config-save').disabled).toBe(false))
+  const savedUnverified = {
+    accountId: 'unverified-gw',
+    label: '127.0.0.1:9',
+    providerId: 'openai-compatible',
+    providerLabel: '自定义兼容服务',
+    route: 'openai-compatible:unverified-gw',
+    api: 'openai-completions' as const,
+    baseUrl: 'http://127.0.0.1:9/v1',
+    model: 'deepseek-chat',
+    models: [{ id: 'deepseek-chat', name: 'deepseek-chat' }],
+    authType: 'api-key' as const,
+    enabled: true,
+    credentialConfigured: true,
+  }
+  h.config.save.mockResolvedValueOnce({
+    profile: 'default',
+    revision: 2,
+    configured: true,
+    effect: 'new-sessions',
+    defaultAccountId: 'unverified-gw',
+    accounts: [savedUnverified],
+    provider: {
+      id: 'openai-compatible',
+      baseUrl: 'http://127.0.0.1:9/v1',
+      model: 'deepseek-chat',
+      credentialConfigured: true,
+    },
+  })
+  let resetEvents = 0
+  const onReset = () => {
+    resetEvents += 1
+  }
+  const win = window as Window
+  win.addEventListener('agnes:account-draft-reset', onReset)
+  try {
+    await h.click('#config-save')
+    await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+    await settle()
+    expect(resetEvents).toBeGreaterThanOrEqual(1)
+    expect(h.doc.querySelector('[data-testid="accounts-primary-summary"]')?.getAttribute('data-state')).toBe(
+      'unverified',
+    )
+    expect(h.doc.querySelector('.agnes-settings-logo')?.textContent).toBe('GW')
+  } finally {
+    win.removeEventListener('agnes:account-draft-reset', onReset)
+    h.controller.close()
+  }
 })

@@ -53,6 +53,7 @@ export const automationCatalog: LocaleCatalog = {
     'reason.approval_pending_previous_run':
       'An earlier run is awaiting approval. No additional parked run was started.',
     newSchedule: 'New scheduled task',
+    editSchedule: 'Edit scheduled task',
     schedulesIntro: 'Run a task at a set time.',
     pageDescription: 'Run tasks at a set time, or start a session when an event arrives.',
     schedulesDescription: 'Run tasks at a set time.',
@@ -223,6 +224,7 @@ export const automationCatalog: LocaleCatalog = {
     'reason.approval_unavailable': '审批已停止或撤回，本次运行需要处理。',
     'reason.approval_pending_previous_run': '上次运行仍在等待审批，本次未新建停等运行。',
     newSchedule: '新建定时任务',
+    editSchedule: '编辑定时任务',
     schedulesIntro: '到点自动运行一项任务。',
     pageDescription: '到点自动运行任务，或由外部事件自动开始会话。',
     schedulesDescription: '到点自动运行任务。',

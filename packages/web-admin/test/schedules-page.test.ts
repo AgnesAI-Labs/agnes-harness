@@ -299,7 +299,7 @@ it('updates an expanded history with its parent list while preserving loaded old
 it('collects results, pages history, preserves saved instructions and persists handled status through the API', async () => {
   const newest = receiptFixture(2)
   const { snapshot: _snapshot, ...older } = receiptFixture(1)
-  const daemon = api([standup], {
+  const daemon = api([standup, { ...standup, id: 'sched_2222222222222222', name: 'Evening check' }], {
     history: vi.fn(async (query) => ({
       runs: query.before ? [older] : query.unreadOnly && newest.read ? [] : [newest],
       ...(!query.before ? { nextCursor: newest.id } : {}),

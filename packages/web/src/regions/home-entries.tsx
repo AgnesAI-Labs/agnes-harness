@@ -10,7 +10,7 @@ import {
 } from '@agnes/web-client'
 import type { Translate } from '@agnes/web-conversation/presentation'
 import { Button, Icon, type IconName, icons, Menu, Tooltip, useBadgePresence } from '@agnes/web-ui'
-import { type ReactNode, useSyncExternalStore } from 'react'
+import { type ReactElement, type ReactNode, useSyncExternalStore } from 'react'
 import { type PluginUiCard, pluginUiEntries } from '../declarative-ui/entries.js'
 import { PluginUiMenu, pluginUiLabels, pluginUiMenuItems } from '../declarative-ui/presentation.js'
 import { useWorkLaunchQuiet } from '../pages/work-launch.js'
@@ -52,6 +52,10 @@ const entryIcon = (entry: HomeEntry): IconName =>
 
 const entryLabel = (entry: HomeEntry, t: Translate): string =>
   entry.subtitleKey ? `${t(entry.titleKey)} · ${t(entry.subtitleKey)}` : t(entry.titleKey)
+
+/** Sidebar nav items only show hover/focus tooltips when the rail is collapsed to icon-only width. */
+const collapsedTooltipTitle = (label: string) => () =>
+  typeof document !== 'undefined' && document.body.classList.contains('sidebar-collapsed') ? label : ''
 
 /** The home entries above the session list: the three built-in pages, then the ones plugins add. */
 export function HomeEntriesNav({
@@ -119,12 +123,23 @@ export function HomeEntriesNav({
     onSelect?.()
   }
   if (!entries.length && !children && !sidebarExtensions.length) return null
+  const wrapCollapsedTooltip = (
+    title: string,
+    node: ReactElement<{ 'aria-describedby'?: string | undefined }>,
+    key?: string,
+  ) => (
+    <Tooltip key={key} title={collapsedTooltipTitle(title)}>
+      {node}
+    </Tooltip>
+  )
   const navigation =
     entries.length > 0 || children ? (
       <nav className="home-entries" aria-label={t('home.entries.nav')} data-testid="home-entries">
-        {inline.map((entry) => (
-          <Tooltip key={entry.id} title={entryLabel(entry, t)}>
+        {inline.map((entry) =>
+          wrapCollapsedTooltip(
+            entryLabel(entry, t),
             <Button
+              key={entry.id}
               appearance="ghost"
               className="home-entry"
               data-secondary={grouped && !daily.has(entry.id) ? 'true' : undefined}
@@ -147,11 +162,13 @@ export function HomeEntriesNav({
                   }
                 />
               )}
-            </Button>
-          </Tooltip>
-        ))}
-        {more.length > 0 && (
-          <Tooltip title={t('home.entry.more')}>
+            </Button>,
+            entry.id,
+          ),
+        )}
+        {more.length > 0 &&
+          wrapCollapsedTooltip(
+            t('home.entry.more'),
             <Menu
               label={t('home.entry.more')}
               trigger={
@@ -175,9 +192,8 @@ export function HomeEntriesNav({
                 })),
                 ...pluginUiMenuItems(sidebarExtensions, openExtension, extensionLabel),
               ]}
-            />
-          </Tooltip>
-        )}
+            />,
+          )}
         {children}
       </nav>
     ) : null

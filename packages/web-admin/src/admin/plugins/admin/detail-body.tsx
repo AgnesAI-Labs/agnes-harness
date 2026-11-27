@@ -21,7 +21,7 @@ import {
 import { StaticPluginMarkdown } from '@agnes/web-ui/conversation'
 import { type ReactNode, useLayoutEffect, useState } from 'react'
 import type { PluginAdminApi } from '../api.js'
-import { CapabilityReview, FailureHelp, ProvenanceReview } from '../capability-review.js'
+import { CapabilityReview, capabilityRequests, FailureHelp, ProvenanceReview } from '../capability-review.js'
 import { PluginConfigTab } from '../config-tab.js'
 import { GenerationDrainSummary, pluginFailureMessage } from '../control-panel.js'
 import { PluginDetailCopy } from '../detail-copy.js'
@@ -156,6 +156,7 @@ export function PluginDetailBody({
   const presentation = view.presentationOf(item)
   const generation = view.state.generations?.plugins.find((plugin) => plugin.id === item.id)
   const slots = installed ? (view.actualSlots?.(item.id) ?? []) : []
+  const capabilitySummary = installed ? capabilityRequests(installed.declaredCapabilities, t) : []
   const grouped = (group: DetailActionSpec['group']) => actions.filter((action) => action.group === group)
   const technical: (readonly [string, ReactNode])[] = [
     [t('fact.integrity'), integrityLabel(item.integrity)],
@@ -345,6 +346,8 @@ export function PluginDetailBody({
                   />,
                 ],
                 [t('detail.trust'), t(installed.trusted ? 'detail.trusted' : 'detail.untrusted')],
+                [t('detail.version'), item.version],
+                [t('fact.source'), sourceLabel(item.source as PackageSource, adminT)],
               ] as const)
             : ([
                 [
@@ -358,6 +361,22 @@ export function PluginDetailBody({
               ] as const)),
         ]}
       />
+      {installed && (
+        <section className="plugin-overview-capabilities" aria-label={t('fact.provides')}>
+          <h3>{t('fact.provides')}</h3>
+          {capabilitySummary.length ? (
+            <div className="plugin-overview-capability-tags">
+              {capabilitySummary.map((entry) => (
+                <Tag key={entry} tone="info">
+                  {entry}
+                </Tag>
+              ))}
+            </div>
+          ) : (
+            <p className="plugin-overview-capability-empty">{t('capability.none')}</p>
+          )}
+        </section>
+      )}
       {installed && (
         <SettingsTechnicalDetails data-testid="plugin-runtime-technical">
           <p>{t('status.dimensions')}</p>

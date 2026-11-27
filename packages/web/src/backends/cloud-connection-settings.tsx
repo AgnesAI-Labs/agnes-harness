@@ -53,8 +53,9 @@ export function CloudConnectionSettings({
     if (!selecting && (state.status !== 'connecting' || Boolean(state.error)))
       setCredentialRef(state.credentialRef ?? '')
   }, [selecting, state.credentialRef, state.status, state.error])
+  const hasValidCredential = Boolean(state.credentialOptions?.some((item) => item.id === credentialRef))
   const connect = () => {
-    if (!state.credentialOptions?.some((item) => item.id === credentialRef)) {
+    if (!hasValidCredential) {
       setError(t('keyRequired'))
       return
     }
@@ -110,7 +111,13 @@ export function CloudConnectionSettings({
         </p>
       )}
       <SettingsToolbar>
-        <Button appearance="primary" loading={state.status === 'connecting'} onClick={connect}>
+        <Button
+          appearance="primary"
+          loading={state.status === 'connecting'}
+          disabled={!state.credentialOptions?.length || state.status === 'connecting'}
+          disabledReason={t('credentialsEmpty')}
+          onClick={connect}
+        >
           {t(state.status === 'connecting' ? 'statusConnecting' : 'saveConnect')}
         </Button>
         {state.origin && (

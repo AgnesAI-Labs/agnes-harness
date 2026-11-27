@@ -444,6 +444,23 @@
     .automation-control-feedback {
       block-size: 3rem;
     }
+    .schedule-form .agh-disclosure[data-testid="schedules-advanced"] > .agh-disclosure-summary {
+      flex-wrap: wrap;
+      row-gap: var(--s4);
+    }
+    .schedule-form
+      .agh-disclosure[data-testid="schedules-advanced"]
+      > .agh-disclosure-summary
+      > .agh-disclosure-meta {
+      flex: 1 1 100%;
+      max-width: none;
+      text-align: start;
+      white-space: normal;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+      line-clamp: 3;
+    }
   }
   .automation-panel .agh-list-row-copy > p a {
     text-decoration: underline;

@@ -112,8 +112,8 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const changeTab = (tab: PluginTab, pointer: boolean) => {
     pendingTab.current?.()
     if (tab === route.tab) return
+    captureScroll.current()
     if (!pointer || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      captureScroll.current()
       openPlugins(tab)
       return
     }
@@ -124,7 +124,6 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
       task = window.setTimeout(() => {
         pendingTab.current = undefined
         if (homeNavigation.getSnapshot() !== from) return
-        captureScroll.current()
         openPlugins(tab)
       }, 0)
     })

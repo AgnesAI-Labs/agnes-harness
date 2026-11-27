@@ -1,5 +1,6 @@
 import { tr } from '@agnes/web-foundation/locale-bridge'
 import { appServerErrorMessage } from '@agnes/web-ui'
+import { cleanApiKey } from './account-smart-defaults.js'
 import { COMPATIBLE_PROVIDER } from './account-tiles.js'
 
 export const CONFIGURATION_REASON_KEYS: Readonly<Record<string, string>> = {
@@ -38,34 +39,50 @@ export function configurationField(error: unknown): 'baseUrl' | 'apiKey' | 'cred
   return field === 'baseUrl' || field === 'apiKey' || field === 'credentialRef' ? field : undefined
 }
 
+const INLINE_DIAGNOSTIC_SUFFIX = /\s*(?:诊断\s*ID[：:]|Diagnostic\s+ID[：:]?)\s*[0-9a-f-]{8,}\.?\s*$/i
+
 export function configurationReason(error: unknown, t: (key: string) => string = tr): string | undefined {
   const field = configurationField(error)
-  if (field === 'baseUrl') return t('settings.config.invalidBaseUrl')
+  if (field === 'baseUrl') {
+    if (error instanceof Error && error.message && error.message === t('accounts.saveNeedsEndpoint'))
+      return error.message
+    return t('settings.config.invalidBaseUrl')
+  }
   if (field === 'apiKey') return t('settings.key.endpointChanged')
   const localized = appServerErrorMessage(error, document.documentElement.lang)
-  if (localized) return localized
-  if (error === null || typeof error !== 'object') return undefined
-  const data =
-    'data' in error && error.data !== null && typeof error.data === 'object' ? error.data : undefined
-  const reason = data && 'reason' in data && typeof data.reason === 'string' ? data.reason : undefined
-  const key = reason === undefined ? undefined : CONFIGURATION_REASON_KEYS[reason]
-  if (key === undefined) return undefined
-  const message = t(key)
-  if (!reason?.startsWith('CONFIG_CREDENTIAL_') || !data) return message
-  const metadata = data as { part?: unknown; check?: unknown; mode?: unknown; expectedMode?: unknown }
-  const parts = ['home', 'secrets', 'auth', 'locks', 'store']
-  if (typeof metadata.part !== 'string' || !parts.includes(metadata.part) || metadata.check !== 'mode')
-    return message
-  const mode =
-    typeof metadata.mode === 'string' && /^[0-7]{4}$/.test(metadata.mode) ? metadata.mode : undefined
-  const expected =
-    metadata.expectedMode === '0600' || metadata.expectedMode === '0700' ? metadata.expectedMode : undefined
-  return [
-    message,
-    t(`settings.config.part.${metadata.part}`),
-    ...(mode ? [`${t('settings.config.currentMode')}: ${mode}`] : []),
-    ...(expected ? [`${t('settings.config.expectedMode')}: ${expected}`] : []),
-  ].join(' · ')
+  if (localized) return localized.replace(INLINE_DIAGNOSTIC_SUFFIX, '').trim()
+  if (error !== null && typeof error === 'object') {
+    const data =
+      'data' in error && error.data !== null && typeof error.data === 'object' ? error.data : undefined
+    const reason =
+      data && 'reason' in data && typeof data.reason === 'string'
+        ? data.reason
+        : data && 'code' in data && typeof data.code === 'string'
+          ? data.code
+          : undefined
+    const key = reason === undefined ? undefined : CONFIGURATION_REASON_KEYS[reason]
+    if (key !== undefined) {
+      const message = t(key)
+      if (!reason?.startsWith('CONFIG_CREDENTIAL_') || !data) return message
+      const metadata = data as { part?: unknown; check?: unknown; mode?: unknown; expectedMode?: unknown }
+      const parts = ['home', 'secrets', 'auth', 'locks', 'store']
+      if (typeof metadata.part !== 'string' || !parts.includes(metadata.part) || metadata.check !== 'mode')
+        return message
+      const mode =
+        typeof metadata.mode === 'string' && /^[0-7]{4}$/.test(metadata.mode) ? metadata.mode : undefined
+      const expected =
+        metadata.expectedMode === '0600' || metadata.expectedMode === '0700'
+          ? metadata.expectedMode
+          : undefined
+      return [
+        message,
+        t(`settings.config.part.${metadata.part}`),
+        ...(mode ? [`${t('settings.config.currentMode')}: ${mode}`] : []),
+        ...(expected ? [`${t('settings.config.expectedMode')}: ${expected}`] : []),
+      ].join(' · ')
+    }
+  }
+  return undefined
 }
 
 export type SettingsElements = {
@@ -129,10 +146,13 @@ export function readElements(): SettingsElements {
 export const option = (label: string, value: string) => ({ label, value })
 
 export function errorText(error: unknown, secret: string, t: (key: string) => string): string {
-  const message =
+  const rawMessage =
     configurationReason(error, t) ??
     (error instanceof Error ? error.message : t('settings.config.requestFailed'))
-  return secret ? message.split(secret).join('[redacted]') : message
+  let message = rawMessage.replace(INLINE_DIAGNOSTIC_SUFFIX, '').trim()
+  const candidates = [...new Set([secret, secret.trim(), cleanApiKey(secret)].filter(Boolean))]
+  for (const token of candidates) message = message.split(token).join('[redacted]')
+  return message
 }
 
 export function focusable(value: Element | null): value is HTMLElement {
@@ -206,16 +226,16 @@ export function renderAccountKeyHint(
   providerId: string,
   connected: boolean,
   oauth: boolean,
+  suppressHint = false,
 ): void {
   if (!ui.keyHint) return
   const endpointChanged =
     saved &&
     ui.baseUrl.value.trim() &&
     saved.baseUrl.replace(/\/$/, '') !== ui.baseUrl.value.trim().replace(/\/$/, '')
-  // A compatible endpoint's key is optional, and the field's placeholder already says so; a second
-  // line repeating it is noise.
+  // A compatible endpoint's key is optional, and when the relay guide is visible avoid competing helper lines.
   ui.keyHint.textContent =
-    !oauth && providerId === COMPATIBLE_PROVIDER
+    suppressHint || (!oauth && providerId === COMPATIBLE_PROVIDER)
       ? ''
       : tr(
           oauth

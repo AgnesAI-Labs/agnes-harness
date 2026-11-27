@@ -115,7 +115,21 @@ export function ResourcesTab({
           },
         })
         void mounted.current.ready.finally(() => {
-          if (alive) setLoadedScope(current)
+          if (!alive) return
+          const latest = scope.current
+          if (latest === current) {
+            setLoadedScope(current)
+            return
+          }
+          const controller = mounted.current
+          if (!controller) return
+          void controller
+            .sync(
+              latest.workspaceId ? { tab: latest.tab, workspaceId: latest.workspaceId } : { tab: latest.tab },
+            )
+            .finally(() => {
+              if (alive) setLoadedScope(latest)
+            })
         })
       },
       () => {

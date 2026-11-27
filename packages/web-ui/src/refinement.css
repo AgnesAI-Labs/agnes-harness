@@ -295,6 +295,7 @@
   .agh-segmented > .agh-segmented-option[data-selected="true"] {
     border-color: currentColor;
     color: var(--agnes-text-primary);
+    font-weight: var(--font-weight-semibold);
     background: transparent;
     box-shadow: none;
   }
@@ -639,6 +640,24 @@
   .agh-scroll-tabs-viewport {
     overflow-x: auto;
     scrollbar-width: thin;
+    padding: var(--s4);
+    margin-inline: calc(-1 * var(--s4));
+    margin-block-start: calc(-1 * var(--s4));
+  }
+  .agh-scroll-tabs-viewport[data-overflow-end="true"]:not([data-overflow-start="true"]) {
+    mask-image: linear-gradient(to right, currentColor calc(100% - 2.25rem), transparent);
+  }
+  .agh-scroll-tabs-viewport[data-overflow-start="true"]:not([data-overflow-end="true"]) {
+    mask-image: linear-gradient(to left, currentColor calc(100% - 2.25rem), transparent);
+  }
+  .agh-scroll-tabs-viewport[data-overflow-start="true"][data-overflow-end="true"] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      currentColor 1.75rem,
+      currentColor calc(100% - 1.75rem),
+      transparent
+    );
   }
   .agh-scroll-tabs-list {
     display: grid;
@@ -720,21 +739,21 @@
       animation-timing-function: var(--motion-ease-out);
     }
     .agh-dialog:is(.ant-zoom-enter-active, .ant-zoom-appear-active) {
-      animation: agh-dialog-enter var(--motion-long) var(--ease-fluid-out) both !important;
+      animation: agh-dialog-enter var(--motion-fast) var(--ease-fluid-out) both !important;
     }
     .agh-dialog.ant-zoom-leave-active {
       animation: agh-dialog-exit var(--motion-layer-exit) var(--ease-fluid-in) both !important;
       pointer-events: none;
     }
     .ant-modal-root:has(.agh-dialog) .ant-modal-mask:is(.ant-fade-enter-active, .ant-fade-appear-active) {
-      animation: agh-scrim-enter var(--motion-long) var(--ease-fluid-out) both !important;
+      animation: agh-scrim-enter var(--motion-fast) var(--ease-fluid-out) both !important;
     }
     .ant-modal-root:has(.agh-dialog) .ant-modal-mask.ant-fade-leave-active {
       animation: agh-scrim-exit var(--motion-layer-exit) var(--ease-fluid-in) both !important;
     }
     @media (min-width: 768px) {
       :where(dialog[open]:not(#config, .agh-drawer, [data-presentation="page"])) {
-        animation: agh-dialog-enter var(--motion-long) var(--ease-fluid-out);
+        animation: agh-dialog-enter var(--motion-fast) var(--ease-fluid-out);
       }
     }
     /* A side panel slides in from the edge it is attached to. */

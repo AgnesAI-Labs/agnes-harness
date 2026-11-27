@@ -122,7 +122,7 @@ const settingsSaveAnchors: Readonly<Record<string, string>> = {
   'model-slots': '#auxiliary-models',
   'interface-implementations': '[data-testid="application-current"]',
   'settings:voice': '[data-testid="voice-settings"]',
-  'settings:telemetry': '#telemetry-trace-description',
+  'settings:telemetry': '[data-testid="telemetry-settings"]',
   'settings:auto-review': '[data-testid="auto-review-settings"]',
   'settings:cloud-connection': '#cloud-connection-status',
   'settings:context': '[data-testid="context-panel"]',
@@ -136,7 +136,7 @@ function inlineSettingsSave(result: OperationFeedback): boolean {
 function InlineSettingsFeedback({ label, onDismiss }: { label: string; onDismiss(): void }) {
   const reduced = useReducedMotion()
   useEffect(() => {
-    const timer = setTimeout(onDismiss, reduced ? 1600 : 1840)
+    const timer = setTimeout(onDismiss, reduced ? 2000 : 2400)
     return () => clearTimeout(timer)
   }, [onDismiss, reduced])
   return (

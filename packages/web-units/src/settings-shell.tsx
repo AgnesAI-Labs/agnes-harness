@@ -344,7 +344,7 @@ export function SettingsLegacyRail({
             <path d="M7 8h10M7 12h10M7 16h6" />
             <rect x="3.5" y="4" width="17" height="16" rx="3" />
           </svg>
-          <span>{text('settings-shell.modelNav', '模型与账户')}</span>
+          <span>{text('settings-shell.modelNav', '模型与账号')}</span>
         </Button>
         <Button id="appearance-settings" className="settings-nav-item" htmlType="button" appearance="ghost">
           <svg className="icon" data-agnes-region="icon" viewBox="0 0 24 24" aria-hidden="true">

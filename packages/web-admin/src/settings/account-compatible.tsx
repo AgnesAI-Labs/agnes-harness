@@ -26,11 +26,17 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
   const known = new Map<string, ConfigModel>()
   let listed: string[] = []
   let chosen: string[] = []
+  let manualIds = new Set<string>()
   let error: CatalogueError | undefined
+  let probeVerified = false
+  let endpointValid = true
   let shown = false
   let disabled = false
-  const choose = (next: readonly string[]) => {
-    chosen = [...new Set(next.filter((id) => MODEL_ID.test(id)))]
+  const choose = (next: readonly string[], nextManual?: readonly string[]) => {
+    const clean = [...new Set(next.filter((id) => MODEL_ID.test(id)))]
+    chosen = clean
+    if (nextManual) manualIds = new Set(nextManual.filter((id) => MODEL_ID.test(id)))
+    else manualIds = new Set(clean.filter((id) => !listed.includes(id) || manualIds.has(id)))
     render()
     changed()
   }
@@ -40,6 +46,7 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     if (!shown) return
     const manual = chosen.filter((id) => !listed.includes(id))
     const quickChoices = QUICK_COMPATIBLE_MODELS.filter((id) => !chosen.includes(id))
+    const showFetchError = Boolean(error && endpointValid)
     renderRegion(
       host,
       <div className="account-field account-compatible-models">
@@ -51,16 +58,22 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
               size="small"
               htmlType="button"
               disabled={disabled}
-              onClick={() => choose([...listed, ...manual])}
+              onClick={() => choose([...listed, ...manual], manual)}
             >
               {tr('accounts.compatible.selectAll')}
             </Button>
           )}
-          <Button appearance="link" size="small" htmlType="button" disabled={disabled} onClick={fetch}>
+          <Button
+            appearance="link"
+            size="small"
+            htmlType="button"
+            disabled={disabled || !endpointValid}
+            onClick={fetch}
+          >
             {tr('accounts.compatible.fetch')}
           </Button>
         </div>
-        {error && (
+        {showFetchError && error && (
           <p className="field-hint" data-tone="warn" role="status">
             {`${catalogueErrorText(error)} ${tr('accounts.compatible.manualStill')}`}
           </p>
@@ -71,7 +84,7 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
             options={listed.map((id) => ({ value: id, label: id }))}
             values={chosen.filter((id) => listed.includes(id))}
             disabled={disabled}
-            onChange={(next) => choose([...next, ...manual])}
+            onChange={(next) => choose([...next, ...manual], manual)}
           />
         )}
         <SettingsChips
@@ -80,7 +93,7 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
           placeholder={tr('accounts.compatible.manualPlaceholder')}
           values={manual}
           disabled={disabled}
-          onChange={(next) => choose([...chosen.filter((id) => listed.includes(id)), ...next])}
+          onChange={(next) => choose([...chosen.filter((id) => listed.includes(id)), ...next], next)}
         />
         {quickChoices.length > 0 && (
           <div className="account-quick-models" data-testid="compatible-quick-models">
@@ -94,14 +107,20 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
                   htmlType="button"
                   disabled={disabled}
                   data-testid={`compatible-quick-model-${id}`}
-                  onClick={() => choose([...chosen, id])}
+                  onClick={() => choose([...chosen, id], [...manual, id])}
                 >
                   {tr('accounts.compatible.addChip', { model: id })}
                 </Button>
               ))}
             </div>
-            {listed.length === 0 && !error && (
-              <p className="field-hint">{tr('accounts.compatible.quickAddHint')}</p>
+            {listed.length === 0 && !showFetchError && (
+              <p className="field-hint">
+                {tr(
+                  endpointValid
+                    ? 'accounts.compatible.quickAddHint'
+                    : 'accounts.compatible.needEndpointFirst',
+                )}
+              </p>
             )}
           </div>
         )}
@@ -109,10 +128,11 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     )
   }
   return {
-    show(on: boolean, off: boolean): void {
-      if (shown === on && disabled === off) return
+    show(on: boolean, off: boolean, valid = true): void {
+      if (shown === on && disabled === off && endpointValid === valid) return
       shown = on
       disabled = off
+      endpointValid = valid
       render()
     },
     /** A new draft: the saved account's models are chosen, nothing is listed yet. */
@@ -120,9 +140,26 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
       known.clear()
       for (const model of saved) known.set(model.id, model)
       chosen = saved.map((model) => model.id)
+      manualIds = new Set(chosen)
       listed = []
       error = undefined
+      probeVerified = false
       render()
+    },
+    /** When the compatible endpoint changes, drop stale auto-discovered models while keeping manual chips. */
+    clearListed(): void {
+      const kept = chosen.filter((id) => manualIds.has(id))
+      const changedSelection =
+        listed.length > 0 || error !== undefined || probeVerified || kept.length !== chosen.length
+      listed = []
+      error = undefined
+      probeVerified = false
+      chosen = kept
+      if (changedSelection) render()
+    },
+    /** Mark the live probe as unverified when credentials change without changing the URL. */
+    clearProbeVerification(): void {
+      probeVerified = false
     },
     /** What a listing returned: its ids to pick from, or why there were none. */
     listed(result: ConfigTestResult): void {
@@ -132,6 +169,7 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
       }
       listed = result.models.map((model) => model.id)
       error = result.catalogueError
+      probeVerified = Boolean(result.verified && result.models.length > 0)
       // A draft with nothing chosen offers everything the endpoint listed: the account is ready to
       // save, and each model can be picked in a conversation without a trip back here. Models the
       // person already chose, on a saved account or earlier in this draft, are left as they are;
@@ -143,11 +181,23 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     hasListed(): boolean {
       return listed.length > 0
     },
+    /** Whether the current endpoint and credential passed a live /models verification probe. */
+    hasVerifiedProbe(): boolean {
+      return probeVerified
+    },
     /** The declared models: chosen ids, carrying what the listing or the saved account knew. */
-    models(settings?: ReadonlyMap<string, ModelSettings>): ConfigModel[] {
+    models(
+      readSettings?: ((modelId: string) => ModelSettings | undefined) | ReadonlyMap<string, ModelSettings>,
+    ): ConfigModel[] {
+      const lookup =
+        typeof readSettings === 'function'
+          ? readSettings
+          : readSettings
+            ? (id: string) => readSettings.get(id)
+            : undefined
       return chosen.map((id) => {
         const model = structuredClone(known.get(id)) ?? { id, name: id }
-        const defaultSettings = settings?.get(id)
+        const defaultSettings = lookup?.(id)
         return defaultSettings === undefined
           ? model
           : { ...model, defaultSettings: structuredClone(defaultSettings) }
@@ -155,7 +205,7 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     },
     tested(): ConfigTestResult {
       const models = this.models()
-      return { models, verified: models.length > 0 }
+      return { models, verified: models.length > 0 && endpointValid }
     },
   }
 }

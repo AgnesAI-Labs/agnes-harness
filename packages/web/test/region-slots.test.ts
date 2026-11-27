@@ -505,7 +505,7 @@ describe('migrated settings panes', () => {
 
     await vi.waitFor(() => expect(intro()).toContain('界面外观和语言'), committed)
     expect(config.querySelector('#appearance-settings-pane')?.textContent).toContain('通用')
-    expect(config.querySelector('#model-settings-pane')?.textContent).toContain('模型与账户')
+    expect(config.querySelector('#model-settings-pane')?.textContent).toContain('模型与账号')
     const hosts = [
       ...config.querySelectorAll<HTMLElement>('[data-agnes-settings-pane-slot], [data-agnes-dsh-slot]'),
     ]
@@ -522,7 +522,7 @@ describe('migrated settings panes', () => {
     expect(config.querySelector('#appearance-settings-pane')?.textContent).toContain('Font size')
     // 模型面板的标题与说明也要跟着切换，而不是停在挂载时的语言。
     expect(config.querySelector('#model-settings-pane')?.textContent).toContain('Models & accounts')
-    expect(config.querySelector('#model-settings-pane')?.textContent).not.toContain('模型与账户')
+    expect(config.querySelector('#model-settings-pane')?.textContent).not.toContain('模型与账号')
     for (const host of hosts) expect(config.querySelector(`#${host.id}`)).toBe(host)
     expect(config.querySelector('#config-accounts')).toBe(accounts)
     expect(config.querySelector('#model-settings-pane .agnes-settings-header button')).toBeNull()
