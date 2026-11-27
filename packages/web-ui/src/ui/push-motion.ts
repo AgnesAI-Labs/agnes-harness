@@ -17,7 +17,7 @@ function scrollerFor(element: HTMLElement): HTMLElement | undefined {
 }
 
 /** Snapshot only the old view's presentation. Its real controls and subscriptions leave with React. */
-function showExit(overlay: HTMLDivElement, parts: readonly HTMLElement[], scroller?: HTMLElement) {
+function prepareExit(overlay: HTMLDivElement, parts: readonly HTMLElement[], scroller?: HTMLElement) {
   const origin = overlay.parentElement?.getBoundingClientRect()
   if (!origin) return
   const bounds = scroller?.getBoundingClientRect()
@@ -45,27 +45,30 @@ function showExit(overlay: HTMLDivElement, parts: readonly HTMLElement[], scroll
     fragment.append(copy)
     if (scroll) scrolled.push({ copy, top: scroll })
   }
-  if (bounds && origin.width && origin.height) {
-    const top = Math.max(0, bounds.top - origin.top)
-    const bottom = Math.max(0, origin.bottom - bounds.bottom)
-    overlay.style.clipPath = `inset(${top}px 0 ${bottom}px)`
-  } else overlay.style.removeProperty('clip-path')
-  overlay.inert = true
-  overlay.replaceChildren(fragment)
-  overlay.hidden = false
-  for (const { copy, top } of scrolled) copy.scrollTop = top
-  const clear = () => {
-    clearTimeout(timer)
-    overlay.removeEventListener('animationend', onEnd)
-    overlay.hidden = true
-    overlay.replaceChildren()
+  const clip =
+    bounds && origin.width && origin.height
+      ? `inset(${Math.max(0, bounds.top - origin.top)}px 0 ${Math.max(0, origin.bottom - bounds.bottom)}px)`
+      : ''
+  return () => {
+    if (clip) overlay.style.clipPath = clip
+    else overlay.style.removeProperty('clip-path')
+    overlay.inert = true
+    overlay.replaceChildren(fragment)
+    overlay.hidden = false
+    for (const { copy, top } of scrolled) copy.scrollTop = top
+    const clear = () => {
+      clearTimeout(timer)
+      overlay.removeEventListener('animationend', onEnd)
+      overlay.hidden = true
+      overlay.replaceChildren()
+    }
+    const onEnd = (event: AnimationEvent) => {
+      if (event.target === overlay) clear()
+    }
+    const timer = setTimeout(clear, 220)
+    overlay.addEventListener('animationend', onEnd)
+    return clear
   }
-  const onEnd = (event: AnimationEvent) => {
-    if (event.target === overlay) clear()
-  }
-  const timer = setTimeout(clear, 220)
-  overlay.addEventListener('animationend', onEnd)
-  return clear
 }
 
 export function usePushMotion() {
@@ -79,6 +82,7 @@ export function usePushMotion() {
     scroll: number
     departing: HTMLElement | undefined
     animate: boolean
+    showExit: (() => () => void) | undefined
   }>()
   const beforeChange = useCallback((from: readonly string[], to: readonly string[]) => {
     const host = frame.current
@@ -95,9 +99,11 @@ export function usePushMotion() {
       scroll: saved.current.get(JSON.stringify(to)) ?? 0,
       departing: scroller,
       animate,
+      showExit:
+        animate && exit.current && direction === 'back' && parts.length
+          ? prepareExit(exit.current, parts, scroller)
+          : undefined,
     }
-    if (animate && exit.current && direction === 'back' && parts.length)
-      clearExit.current = showExit(exit.current, parts, scroller)
     for (const part of arriving.current) part.removeAttribute('data-push-arrive')
   }, [])
   useLayoutEffect(() => {
@@ -114,6 +120,9 @@ export function usePushMotion() {
     if (!next.animate) return
     arriving.current = parts
     for (const part of parts) part.dataset.pushArrive = next.direction
+    // Mount the presentation copy after the new view's scroll restoration so it is not
+    // included in that synchronous layout. Both views still start in the same paint.
+    clearExit.current = next.showExit?.()
   })
   useLayoutEffect(() => () => clearExit.current?.(), [])
   return { frame, exit, beforeChange }

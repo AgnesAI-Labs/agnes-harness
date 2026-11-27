@@ -23,7 +23,16 @@ export function ScrollTabs<Key extends string>({
   const id = useId()
   const viewport = useRef<HTMLDivElement>(null)
   const tabs = useRef(new Map<Key, HTMLButtonElement>())
+  const focused = useRef<Key>()
   const selected = items.findIndex((item) => item.key === activeKey)
+  const setTabStop = (key: Key | undefined) => {
+    const previous = tabs.current.get(focused.current ?? activeKey)
+    const next = tabs.current.get(key ?? activeKey)
+    focused.current = key
+    if (previous === next) return
+    if (previous) previous.tabIndex = -1
+    if (next) next.tabIndex = 0
+  }
   useEffect(() => {
     if (!window.matchMedia?.('(max-width: 767px)').matches) return
     const frame = requestAnimationFrame(() => {
@@ -59,7 +68,14 @@ export function ScrollTabs<Key extends string>({
   return (
     <div className={['agh-scroll-tabs', className].filter(Boolean).join(' ')}>
       <div ref={viewport} className="agh-scroll-tabs-viewport">
-        <div className="agh-scroll-tabs-list" role="tablist" aria-label={label}>
+        <div
+          className="agh-scroll-tabs-list"
+          role="tablist"
+          aria-label={label}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setTabStop(undefined)
+          }}
+        >
           <span
             aria-hidden="true"
             className="agh-scroll-tabs-ink"
@@ -73,12 +89,13 @@ export function ScrollTabs<Key extends string>({
               role="tab"
               aria-controls={`${id}-panel-${index}`}
               aria-selected={index === selected}
-              tabIndex={index === selected ? 0 : -1}
+              tabIndex={key === (focused.current ?? activeKey) ? 0 : -1}
               ref={(node) => {
                 if (node) tabs.current.set(key, node)
                 else tabs.current.delete(key)
               }}
               onClick={(event) => onChange(key, event.detail > 0)}
+              onFocus={() => setTabStop(key)}
               onKeyDown={(event) => move(event, index)}
             >
               {label}

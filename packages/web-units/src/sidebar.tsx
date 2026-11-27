@@ -373,7 +373,7 @@ const SidebarBuiltin = forwardRef<
       {sectionLabel !== null && (
         <div className="sidebar-section-heading">
           <p className="section-label">{sectionLabel}</p>
-          {listTools}
+          <div className="sidebar-section-heading-tools">{listTools}</div>
         </div>
       )}
       <span className="visually-hidden" role="status" aria-live="polite">

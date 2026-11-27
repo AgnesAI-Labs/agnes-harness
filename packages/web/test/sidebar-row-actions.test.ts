@@ -144,9 +144,9 @@ describe('sidebar row actions', () => {
     expect(shown?.body).toMatch(/opacity: 1;/)
     expect(shown?.selectors).toEqual(
       expect.arrayContaining([
-        '.sidebar-section > .workspace-heading-row:has(:focus-visible) > :not(.workspace-heading)',
+        '.sidebar-section > .workspace-heading-row:has(:focus-visible) > :is(.workspace-row-actions, .sidebar-section-tools)',
         '.sidebar-section-heading:hover > :not(.section-label)',
-        '.sidebar-section-heading:has(:focus-visible) > :not(.section-label)',
+        '.sidebar-section-heading:has(:focus-visible) > .sidebar-section-heading-tools',
         '.sidebar-section > .workspace-heading-row > :not(.workspace-heading):has([aria-expanded="true"])',
       ]),
     )

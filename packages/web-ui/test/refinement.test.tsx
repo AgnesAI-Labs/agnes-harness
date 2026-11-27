@@ -186,6 +186,7 @@ describe('refined primitives', () => {
     installed?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     expect(document.activeElement).toBe(market)
     expect(installed?.getAttribute('aria-selected')).toBe('true')
+    expect([installed?.tabIndex, market?.tabIndex]).toEqual([-1, 0])
     market?.click()
     await vi.waitFor(() => expect(market?.getAttribute('aria-selected')).toBe('true'))
     expect(installedPanel?.hidden).toBe(true)

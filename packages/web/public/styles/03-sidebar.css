@@ -382,10 +382,12 @@
     pointer-events: none;
   }
   .sidebar-section > .workspace-heading-row:hover > :not(.workspace-heading),
-  .sidebar-section > .workspace-heading-row:has(:focus-visible) > :not(.workspace-heading),
+  .sidebar-section
+    > .workspace-heading-row:has(:focus-visible)
+    > :is(.workspace-row-actions, .sidebar-section-tools),
   .sidebar-section > .workspace-heading-row > :not(.workspace-heading):has([aria-expanded="true"]),
   .sidebar-section-heading:hover > :not(.section-label),
-  .sidebar-section-heading:has(:focus-visible) > :not(.section-label),
+  .sidebar-section-heading:has(:focus-visible) > .sidebar-section-heading-tools,
   .sidebar-section-heading > :not(.section-label):has([aria-expanded="true"]) {
     opacity: 1;
     pointer-events: auto;
@@ -684,6 +686,7 @@
     margin: 0.625rem 0 0;
   }
   /* The heading's tools sit together at the end of the row instead of spreading out. */
+  .sidebar-section-heading-tools,
   .sidebar-section-tools,
   :is(.sidebar-section-heading, .sidebar-section-tools) .sidebar-session-tools {
     display: flex;

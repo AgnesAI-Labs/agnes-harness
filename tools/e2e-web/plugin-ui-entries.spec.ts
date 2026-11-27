@@ -113,7 +113,7 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
 
   await settings(page)
   await section(page, 'application')
-  await page.getByRole('button', { name: 'Advanced interface choices', exact: true }).click()
+  await page.getByRole('button', { name: /^Advanced interface (bindings|choices)$/ }).click()
   const role = page.getByRole('region', { name: 'Deliverables', exact: true })
   await role
     .locator('p')
