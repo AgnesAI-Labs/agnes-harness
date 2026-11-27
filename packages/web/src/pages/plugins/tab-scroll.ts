@@ -43,7 +43,7 @@ export function usePluginTabScroll(tab: PluginTab, actionsHost: HTMLElement | nu
       if (!restoring && activePanel()) positions.current.set(tab, scroller.scrollTop)
     }
     const interrupt = () => {
-      if (!activePanel()) return
+      if (!restoring || !activePanel()) return
       restoring = false
     }
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(schedule)
@@ -54,7 +54,9 @@ export function usePluginTabScroll(tab: PluginTab, actionsHost: HTMLElement | nu
     const historyEvents = navigation ?? window
     const historyEvent = navigation ? 'navigate' : 'popstate'
     historyEvents.addEventListener(historyEvent, remember, true)
-    scroller.addEventListener('scroll', remember, { passive: true })
+    // A pre-navigation event can capture the final offset directly. Older browsers need the
+    // continuous snapshot because popstate arrives after the history entry has already moved.
+    if (!navigation) scroller.addEventListener('scroll', remember, { passive: true })
     scroller.addEventListener('wheel', interrupt, { passive: true })
     scroller.addEventListener('touchstart', interrupt, { passive: true })
     scroller.addEventListener('keydown', interrupt)

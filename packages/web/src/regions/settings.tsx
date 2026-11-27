@@ -1,4 +1,4 @@
-import { SettingsPages } from '@agnes/web-admin/settings/pages'
+import { SettingsPages, SettingsPrimaryModel } from '@agnes/web-admin/settings/pages'
 import { SettingsGeneralExtras } from '@agnes/web-admin/settings/system-prompt'
 import {
   dshSlotSpec,
@@ -122,7 +122,7 @@ export function mountSettingsPaneRegion(
           pane={pane}
           {...(locale ? { translate: (key: string) => locale.t(key) } : {})}
           // The General page also carries the custom instructions, which the admin package owns.
-          {...(pane === 'appearance' ? { extras: <SettingsGeneralExtras /> } : {})}
+          extras={pane === 'appearance' ? <SettingsGeneralExtras /> : <SettingsPrimaryModel />}
         />
       ),
     )

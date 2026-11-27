@@ -482,7 +482,7 @@ export function SettingsPaneBuiltin({
 }: {
   translate?: (key: string) => string
   pane: SettingsPane
-  /** More groups for the General page, owned by the host: they sit above the advanced switch. */
+  /** Host-owned everyday groups for the General and Model panes. */
   extras?: ReactNode
 }) {
   return (
@@ -491,6 +491,7 @@ export function SettingsPaneBuiltin({
         <SettingsModelPane
           {...(translate ? { t: translate } : {})}
           beforeAccounts={<SettingsDshHost name="settings.models.provider-card" />}
+          primaryModel={extras}
           afterAccounts={<SettingsDshHost name="settings.models.footer" />}
         />
       ) : (

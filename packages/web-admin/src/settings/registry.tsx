@@ -59,6 +59,16 @@ export type RuntimeSettingsContext = {
   schedules?: SchedulesApi | undefined
   snapshot: RuntimeAdminSnapshot | undefined
 }
+
+/** The everyday model setting uses the same defaults as the registered Run configuration page. */
+export function PrimarySessionModel({
+  api,
+  canSave,
+  pluginText,
+}: Pick<RuntimeSettingsContext, 'api' | 'canSave' | 'pluginText'>) {
+  return <SessionDefaultsPanel api={api} canSave={canSave} t={pluginText} modelOnly />
+}
+
 // Native account/resource panes keep their stable IDs and controller lifetime.
 const NativePaneBridge = () => null
 for (const [id, group, pane, navigationId, key, order] of [

@@ -416,6 +416,25 @@
   .automation-panel .agh-list-row.automation-row > .agh-list-row-icon {
     margin-block-start: var(--s4);
   }
+  .automation-control-feedback {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    block-size: 2rem;
+    font-size: var(--font-size-xs);
+    color: var(--agnes-text-secondary);
+  }
+  .automation-control-feedback[data-failed] {
+    color: var(--agnes-status-danger-text);
+  }
+  .automation-control-feedback > .ant-btn {
+    flex: none;
+  }
+  @media (max-width: 600px) {
+    .automation-control-feedback {
+      block-size: 3rem;
+    }
+  }
   .automation-panel .agh-list-row-copy > p a {
     text-decoration: underline;
     text-underline-offset: 2px;

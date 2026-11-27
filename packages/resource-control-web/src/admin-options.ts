@@ -9,9 +9,24 @@ export type ResourceAdminOptions = {
   tab?: Tab
   locale?: UiLocaleSource
   surface?: ResourceAdminSurface
+  /** A retained tab can load its own list even while another tab owns the shared dialogs. */
+  active?: boolean
   onSkillScanReport?(report: SkillScanReport | undefined): void
   renderActions?: (actions: ReactNode) => ReactNode
   initialSkillQuery?: string
   onSkillQuery?(query: string): void
 }
 export type ResourceScope = Readonly<{ tab: Tab; workspaceId?: string }>
+
+export type ResourceAdminMount = Readonly<{
+  ready: Promise<void>
+  reload(): Promise<void>
+  scanSkills(): Promise<SkillScanReport | undefined>
+  setActive(active: boolean): void
+  openMcpPreset(): void
+  dispose(): void
+  setWorkspace(workspaceId?: string): Promise<void>
+  setTab(tab: Tab): void
+  select(resourceId: string): void
+  sync(scope: ResourceScope, options?: { refresh?: boolean }): Promise<void>
+}>

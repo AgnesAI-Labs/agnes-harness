@@ -656,18 +656,14 @@ export class PluginAdminPage {
     if (this.#tab === tab) return
     this.#tabFilters.set(this.#tab, { query: this.#query, raw: this.#queryRaw, kind: this.#kind })
     this.#tab = tab
-    this.#catalogReads.invalidate()
+    const loading = !this.#catalogReads.invalidate(!!this.#surface) && this.#state.loading
     const filters = this.#tabFilters.get(tab)
     ;[this.#query, this.#queryRaw, this.#kind] = filters
       ? [filters.query, filters.raw, filters.kind]
       : ['', '', '']
-    this.#state = {
-      ...this.#state,
-      selectedCatalog: undefined,
-      preview: undefined,
-    }
+    this.#state = { ...this.#state, loading, selectedCatalog: undefined, preview: undefined }
     this.render()
-    if (tab === 'discover') await this.loadCatalog()
+    if (tab === 'discover' && this.#catalogReads.stale(this.#api, this.#query)) await this.loadCatalog()
   }
 
   loadCatalog(cursor?: string): Promise<void> {

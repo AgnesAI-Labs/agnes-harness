@@ -50,6 +50,9 @@ export function ResourcesTab({
   const { t: actionText } = useUiText(PLUGIN_ACTIONS_NAMESPACE, pluginActionsCatalog)
   const skillQuery = useRef<string>()
   const addControl = useRef<HTMLButtonElement>(null)
+  const skillActions = useRef<HTMLDivElement>(null)
+  const visible = useRef(active)
+  visible.current = active
 
   const names = useRef(packageName)
   names.current = packageName
@@ -58,14 +61,14 @@ export function ResourcesTab({
   const openPage = useRef(pages.open)
   openPage.current = pages.open
   useEffect(() => {
-    if (!active) return
+    if (!active || tab !== 'skills') return
     setResourcePackageNames((id) => names.current(id))
     setResourceSkillRunner((name) => openPage.current(pluginPageId({ kind: 'run', id: name })))
     return () => {
       setResourcePackageNames(undefined)
       setResourceSkillRunner(undefined)
     }
-  }, [active])
+  }, [active, tab])
   const list = useRef<HTMLElement>(null)
   const notice = useRef<HTMLParagraphElement>(null)
   const refresh = useRef<HTMLButtonElement>(null)
@@ -85,15 +88,16 @@ export function ResourcesTab({
   const loaded = loadedScope === scope.current
   usePageProgress(active && !loaded && !failed)
   useEffect(() => {
-    if (!active) return
     let alive = true
     void import('@agnes/resource-control-web/admin').then(
       ({ mountResourceAdmin }) => {
         if (!alive || !list.current || !notice.current || !refresh.current || !create.current) return
         const current = scope.current
+        const actionSlot = actionsHost && skillActions.current
         mounted.current = mountResourceAdmin({
           tab: current.tab,
-          ...(actionsHost ? { renderActions: (actions) => createPortal(actions, actionsHost) } : {}),
+          active: visible.current,
+          ...(actionSlot ? { renderActions: (actions) => createPortal(actions, actionSlot) } : {}),
           ...(skillQuery.current !== undefined ? { initialSkillQuery: skillQuery.current } : {}),
           onSkillQuery: (query) => {
             skillQuery.current = query
@@ -125,7 +129,12 @@ export function ResourcesTab({
       // The controller unmounts its regions synchronously; let this commit finish first.
       queueMicrotask(() => leaving?.dispose())
     }
-  }, [active, actionsHost])
+  }, [actionsHost])
+  useEffect(() => {
+    queueMicrotask(() => {
+      if (visible.current === active) mounted.current?.setActive(active)
+    })
+  }, [active])
   useEffect(() => {
     let current = true
     const requestedScope = scope.current
@@ -178,6 +187,12 @@ export function ResourcesTab({
       : (detail?.getAttribute('aria-label') ?? '')
   return (
     <div className="plugins-page-resources" data-resource-tab={tab}>
+      {tab === 'skills' &&
+        actionsHost &&
+        createPortal(
+          <div ref={skillActions} className="plugins-page-skill-action-slot" hidden={!active} />,
+          actionsHost,
+        )}
       {pages.stack
         .filter((segment) => (tab === 'mcp' && segment === 'add-mcp') || pluginPage(segment)?.kind === kind)
         .map((segment) => (
@@ -236,8 +251,7 @@ export function ResourcesTab({
                 id: 'preset',
                 label: actionText('preset'),
                 testId: 'mcp-add-preset-action',
-                onSelect: () =>
-                  create.current?.parentElement?.querySelector<HTMLButtonElement>('#mcp-add-preset')?.click(),
+                onSelect: () => mounted.current?.openMcpPreset(),
               },
             ]}
           />,

@@ -19,8 +19,7 @@ import { PluginAdminApi } from '../admin/plugins/api.js'
 import { PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog } from '../admin/plugins/locales/admin.js'
 import type { AdminContext } from '../admin/plugins/types.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from './locales.js'
-import type { RuntimeSettingsContext } from './registry.js'
-import './registry.js'
+import { PrimarySessionModel, type RuntimeSettingsContext } from './registry.js'
 
 export type SettingsAdmin = Readonly<{ api: PluginAdminApi; context: AdminContext }>
 type Admin = SettingsAdmin
@@ -41,6 +40,57 @@ function requestedPage(): string | undefined {
 }
 
 let documentLocale: UiLocaleSource | undefined
+
+/** The everyday default-model choice shares the legacy run configuration and its save contract. */
+export function SettingsPrimaryModel() {
+  documentLocale ??= createDocumentLocaleSource({}).source
+  return (
+    <UiLocaleProvider source={documentLocale}>
+      <PrimaryModelHost />
+    </UiLocaleProvider>
+  )
+}
+
+function PrimaryModelHost() {
+  const host = useRef<HTMLDivElement>(null)
+  const [active, setActive] = useState(false)
+  const { t } = useUiText(SETTINGS_NAMESPACE, settingsCatalog)
+  const { t: pluginText } = useUiText(PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog)
+  useEffect(() => {
+    const pane = host.current?.closest<HTMLElement>('#model-settings-pane')
+    const dialog = pane?.closest('dialog')
+    if (!pane || !dialog) return
+    const update = () => setActive(dialog.open && !pane.hidden)
+    const observer = new MutationObserver(update)
+    observer.observe(pane, { attributes: true, attributeFilter: ['hidden'] })
+    observer.observe(dialog, { attributes: true, attributeFilter: ['open'] })
+    update()
+    return () => observer.disconnect()
+  }, [])
+  const read = useResource(active ? scopedResourceKey(readAdmin, 'settings:admin') : undefined, readAdmin)
+  const admin = read.data
+  return (
+    <div ref={host} hidden={!active}>
+      {active &&
+        (admin ? (
+          <PrimarySessionModel
+            api={admin.api}
+            canSave={!admin.context.readOnly && hasPermission(admin.context.permissions, 'packages.activate')}
+            pluginText={pluginText}
+          />
+        ) : (
+          <Loadable
+            loading={read.loading}
+            hasData={false}
+            error={read.error}
+            errorText={t('readFailed')}
+            onRetry={read.reload}
+            shape="rows"
+          />
+        ))}
+    </div>
+  )
+}
 
 /**
  * The settings dialog's own pages: every section without a native pane, one at a time, in the

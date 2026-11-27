@@ -20,7 +20,6 @@ import {
   SettingsState,
   StateSwitch,
   StatusDot,
-  StatusMessage,
   setResource,
   Tag,
   usePushStack,
@@ -33,6 +32,11 @@ import { captureRequest, useRequestScope } from './async-request.js'
 import { AUTOMATION_NAMESPACE, automationCatalog } from './automation-locale.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from './locales.js'
 import { useSettingsOverlay } from './overlay.js'
+import {
+  type ScheduleAction,
+  ScheduleControlFeedback,
+  type ScheduleControlResult,
+} from './schedule-control-feedback.js'
 import { matchesSchedule, ScheduleFilters, type TaskStatus, type TaskTarget } from './schedule-filters.js'
 import {
   draftOf,
@@ -75,7 +79,7 @@ export type SchedulesApi = ScheduleRecordsApi & {
   upsert(params: unknown): Promise<unknown>
   archive(params: { id: string }): Promise<unknown>
   /** Run now, pause or resume; absent on a daemon without `schedules.control`. */
-  control?(params: { id: string; action: 'run' | 'pause' | 'resume' }): Promise<unknown>
+  control?(params: { id: string; action: ScheduleAction }): Promise<unknown>
   /** The session the user came from: the default for a session target and for the workspace. */
   sessionKey(): string | undefined
   selectedWorkspace?(): string | undefined
@@ -231,7 +235,7 @@ export function SchedulesPage({
   const setNotice = (message: string | undefined) => {
     if (message) reportSuccess('schedules', message)
   }
-  const [runRequested, setRunRequested] = useState(false)
+  const [controlResult, setControlResult] = useState<ScheduleControlResult>()
   const [pending, setPending] = useState<string>()
   // Two busy states: the form/dialog write, and the row whose control request is running. A row
   // action must not grey out unrelated buttons (the header's new-task button in particular).
@@ -256,6 +260,7 @@ export function SchedulesPage({
     setSaving(false)
     setPendingRow(undefined)
     setError(undefined)
+    setControlResult(undefined)
     setFormError(undefined)
   }, [api, top])
   // Names for targets: workspace and session titles, and what a new session may be started with.
@@ -357,25 +362,24 @@ export function SchedulesPage({
     // The list reloads on its own; the page stays usable meanwhile.
     void refresh()
   }
-  const control = async (row: ScheduleRow, action: 'run' | 'pause' | 'resume') => {
+  const control = async (row: ScheduleRow, action: ScheduleAction) => {
     if (!api?.control || saving || pendingRow) return
     const request = captureRequest(lifetime)
-    setError(undefined)
+    setControlResult(undefined)
     setPendingRow(row.id)
     try {
       const result = (await api.control({ id: row.id, action })) as { updated?: boolean; code?: string }
       if (!request.isCurrent()) return
       if (result.updated === false) {
-        setNotice(undefined)
-        setError({ code: result.code })
+        setControlResult({ id: row.id, action, error: { code: result.code } })
         return
       }
       if (action === 'run') {
         live.expectRun()
-        setRunRequested(true)
+        setControlResult({ id: row.id, action, requested: true })
       } else setNotice(ux(action === 'pause' ? 'noticePaused' : 'noticeResumed'))
     } catch (reason) {
-      if (request.isCurrent()) setError(reason)
+      if (request.isCurrent()) setControlResult({ id: row.id, action, error: reason })
       return
     } finally {
       if (request.isCurrent()) setPendingRow(undefined)
@@ -495,11 +499,6 @@ export function SchedulesPage({
           </label>
         </ScheduleFilters>
       )}
-      {runRequested && (
-        <StatusMessage kind="pending" data-testid="schedules-run-requested">
-          {ux('runStarted')}
-        </StatusMessage>
-      )}
       <ScheduleEditor
         pageId={formOpen && top ? top : schedulePageId(undefined)}
         editing={!!editing}
@@ -515,20 +514,6 @@ export function SchedulesPage({
         onCancel={nav.back}
         onSubmit={() => void save()}
       />
-      {error !== undefined && api && !pending && (
-        <StatusMessage
-          kind="error"
-          data-testid="schedules-error"
-          action={{
-            label: t('retry'),
-            onSelect: () => {
-              void refresh()
-            },
-          }}
-        >
-          {failureText(error, ux, t)}
-        </StatusMessage>
-      )}
       {api && view === 'tasks' && (
         <Loadable
           loading={loading}
@@ -567,6 +552,7 @@ export function SchedulesPage({
             <SettingsList>
               {visible.map((row) => {
                 const live = row.status === 'active' || row.status === 'paused'
+                const result = controlResult?.id === row.id ? controlResult : undefined
                 const last = row.runs.at(-1)
                 const outstanding = row.runs.findLast((run) =>
                   ['running', 'waiting_approval', 'needs_attention'].includes(run.outcome),
@@ -683,6 +669,27 @@ export function SchedulesPage({
                       )
                     }
                   >
+                    {api?.control && live && (
+                      <ScheduleControlFeedback
+                        result={result}
+                        message={
+                          !result
+                            ? ''
+                            : 'requested' in result
+                              ? ux('runStarted')
+                              : result.action === 'run' && !codeOf(result.error)
+                                ? ux('runUnconfirmed')
+                                : failureText(result.error, ux, t)
+                        }
+                        actionLabel={result?.action === 'run' ? ux('checkRun') : t('retry')}
+                        busy={saving || !!pendingRow}
+                        onAction={() => {
+                          if (!result || !('error' in result)) return
+                          if (result.action === 'run') void refresh(true)
+                          else void control(row, result.action)
+                        }}
+                      />
+                    )}
                     {api?.history ? (
                       <ScheduleHistory api={api} id={row.id} refreshKey={rows} />
                     ) : (

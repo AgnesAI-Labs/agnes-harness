@@ -4,7 +4,7 @@ import { sessionStartUrl } from '@agnes/web-admin/settings/runtime-panels'
 import type { UiExtensionContext } from '@agnes/web-client'
 import { createComputerUsePaneController } from '@agnes/web-conversation/computer-use-pane'
 import { Banner, Button, Count, Icon, Menu, Tabs, useBadgePresence, useUiText } from '@agnes/web-ui'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { skillsWorkspaceId } from '../backends/local-route.js'
 import { matchesUiConfiguration, pluginUiConfiguration } from '../declarative-ui/configuration.js'
 import { pluginUiLabels } from '../declarative-ui/presentation.js'
@@ -104,6 +104,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const { t } = useUiText(PLUGINS_PAGE_NAMESPACE, pluginsPageCatalog)
   const { t: actionText } = useUiText(PLUGIN_ACTIONS_NAMESPACE, pluginActionsCatalog)
   const route = pluginsRoute(context.selection)
+  const panels = useRef(new Map<PluginTab, ReactNode>())
   const [actionsHost, setActionsHost] = useState<HTMLDivElement | null>(null)
   const { capture: captureScroll, panelMounted } = usePluginTabScroll(route.tab, actionsHost)
   const changeTab = (tab: PluginTab) => {
@@ -265,6 +266,13 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     ) : (
       <MarketTab view={view} t={t} />
     )
+  const retainedBody = (tab: PluginTab) => {
+    // Resource tabs handle foreground dialog ownership independently of their retained lists.
+    if (tab === 'skills' || tab === 'mcp') return body(tab)
+    const ready = tab === 'market' ? listed === 'discover' : tab === 'plugins' ? listed === 'installed' : true
+    if (tab === route.tab && ready) panels.current.set(tab, body(tab))
+    return panels.current.get(tab)
+  }
   if (configure && exactRow && route.tab === 'plugins' && !rejected) {
     return (
       <>
@@ -351,7 +359,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
                   }}
                   hidden={id !== route.tab}
                 >
-                  {body(id)}
+                  {retainedBody(id)}
                 </div>
               ),
             }))}

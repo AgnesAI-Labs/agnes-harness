@@ -5,6 +5,27 @@ import type { ResourceAdminApi } from './api.js'
 import { parseMcpCommand } from './mcp-command.js'
 import { type McpFormFieldId, type McpFormFieldSnapshot, mcpFormIssues } from './mcp-form-validation.js'
 
+/** Sync the native input affordances before validating the selected transport. */
+export function syncMcpTransport(
+  mcpTransport: HTMLSelectElement,
+  mcpSecretKind: HTMLSelectElement,
+  t: LocaleTranslator,
+): void {
+  const stdio = mcpTransport.value === 'stdio'
+  $('mcp-workspace-row', 'label').hidden = !stdio
+  $('mcp-sandbox-row', 'label').hidden = !stdio
+  $('mcp-executable-row', 'label').hidden = !stdio
+  $('mcp-args-row', 'label').hidden = !stdio
+  $('mcp-url-row', 'label').hidden = stdio
+  const allowed = stdio ? ['none', 'stdio-env'] : ['none', 'http-bearer', 'http-header', 'oauth']
+  for (const option of mcpSecretKind.options) option.hidden = !allowed.includes(option.value)
+  if (!allowed.includes(mcpSecretKind.value)) mcpSecretKind.value = 'none'
+  $('mcp-secret-row', 'label').hidden = ['none', 'oauth'].includes(mcpSecretKind.value)
+  $('mcp-header-row', 'label').hidden = mcpSecretKind.value !== 'http-header'
+  $('mcp-secret', 'textarea').placeholder =
+    mcpSecretKind.value === 'stdio-env' ? t('placeholder.env') : 'secret://namespace/name'
+}
+
 export class McpFormValidationError extends Error {}
 
 /** OAuth sign-in, with the client ID, client secret reference and callback port when the user gave them. */

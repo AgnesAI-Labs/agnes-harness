@@ -649,6 +649,32 @@ it('greys out only the task being switched, never the header action', async () =
   )
 })
 
+it('retries the refused switch on its own row and checks a run with an unknown outcome', async () => {
+  const control = vi
+    .fn()
+    .mockResolvedValueOnce({ updated: false, code: 'schedule_running' })
+    .mockRejectedValueOnce(new Error('connection reset'))
+    .mockResolvedValue({ updated: true })
+  const daemon = api([standup, report], { control })
+  const host = await mount(createElement(SchedulesPage, { api: daemon, t }))
+  const row = () => host.querySelectorAll('[data-testid="schedules-row"]')[1]!
+  await vi.waitFor(() => expect(row()).toBeDefined())
+  await click('schedules-enabled', row())
+  const feedback = () => row().querySelector('.automation-control-feedback')!
+  expect(feedback().querySelector('[data-testid="schedules-error"]')).not.toBeNull()
+  expect(row().querySelector('[data-testid="schedules-enabled"]')?.getAttribute('aria-checked')).toBe('true')
+  const recover = () => act(async () => feedback().querySelector('button')?.click())
+  await recover()
+  expect(control.mock.calls).toEqual([
+    [{ id: report.id, action: 'pause' }],
+    [{ id: report.id, action: 'pause' }],
+  ])
+  await click('schedules-run-now', row())
+  await recover()
+  expect(control.mock.calls[2]).toEqual([{ id: report.id, action: 'run' }])
+  expect(control).toHaveBeenCalledTimes(3)
+})
+
 it('opens a saved task with its values and archives it after confirmation', async () => {
   let rows: unknown[] = [standup]
   const daemon = api([], {
@@ -763,14 +789,28 @@ it('round-trips a task through the form and orders Agnes AI models first', () =>
   expect(draft).toMatchObject({ frequency: 'cron', cron: '*/5 * * * *', zone: 'UTC', preset: 'review' })
   expect(targetOf(draft, choices)).toEqual(target)
   expect(selectorOf(draft)).toEqual({ cron: { expr: '*/5 * * * *', timeZone: 'UTC' } })
+  expect(selectorOf({ ...draft, zone: 'Asia/Tokyo' })).toEqual({
+    cron: { expr: '*/5 * * * *', timeZone: 'Asia/Tokyo' },
+  })
   for (const unattendedApproval of ['notify', 'refuse'] as const) {
     const target = { kind: 'session' as const, sessionKey: 's1', unattendedApproval }
-    const [saved] = rowsOf({ schedules: [{ ...standup, target }] })
+    const selector = { cron: { expr: '15 4 * * 1-5' } }
+    const [saved] = rowsOf({ schedules: [{ ...standup, target, selector }] })
     if (!saved) throw new Error('saved schedule')
     const edited = { ...draftOf(saved, choices, Date.now()), title: 'Renamed only' }
     expect(edited.unattendedApproval).toBe(unattendedApproval)
     expect(targetOf(edited, choices)).toEqual(target)
+    expect(edited.zone).toBe('UTC')
+    expect(selectorOf(edited)).toEqual(selector)
+    expect(selectorOf({ ...edited, zone: 'America/Los_Angeles' })).toEqual({
+      cron: { ...selector.cron, timeZone: 'America/Los_Angeles' },
+    })
   }
+  const precise = { at: '2030-01-01T10:00:37.275Z' }
+  const [oneTime] = rowsOf({ schedules: [{ ...standup, selector: precise }] })
+  if (!oneTime) throw new Error('one-time task')
+  expect(selectorOf({ ...draftOf(oneTime, choices, Date.now()), title: 'Renamed only' })).toEqual(precise)
+
   // A create-only "after N seconds" reminder edits as a one-time task at its next run.
   const [later] = rowsOf({
     schedules: [

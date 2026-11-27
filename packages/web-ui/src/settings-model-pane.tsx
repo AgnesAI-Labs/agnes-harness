@@ -82,10 +82,12 @@ function SideModelPageHost({ mode }: { mode: 'add' | 'edit' }) {
 export function SettingsModelPane({
   beforeAccounts,
   afterAccounts,
+  primaryModel,
   t = fallbackT,
 }: {
   beforeAccounts: ReactNode
   afterAccounts: ReactNode
+  primaryModel?: ReactNode
   t?: Translate
 }) {
   return (
@@ -116,6 +118,7 @@ export function SettingsModelPane({
           data-loading-text={t('accounts.loading')}
         />
       </SettingsBlock>
+      {primaryModel}
       <SettingsTechnicalDetails
         title={
           t('settings-shell.advancedModels') === 'settings-shell.advancedModels'

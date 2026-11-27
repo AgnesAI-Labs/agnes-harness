@@ -10,7 +10,7 @@ import {
   Tag,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 
 type Snapshot = NonNullable<PackageCatalogPage['communityIndex']>
@@ -55,7 +55,7 @@ export function useCommunityDiscovery(view: PluginView) {
   return { snapshot: view.state.community, failed: view.state.communityReadFailed ?? false }
 }
 
-export function CommunityCard({
+export const CommunityCard = memo(function CommunityCard({
   row,
   t,
   onView,
@@ -99,7 +99,7 @@ export function CommunityCard({
       </footer>
     </article>
   )
-}
+})
 
 /** Read-only marketplace detail is the deliberately scoped drawer exception. */
 export function CommunityDetails({

@@ -175,8 +175,12 @@
     inline-size: 10rem;
   }
   .plugins-page-action-slot > *,
+  .plugins-page-action-slot .agh-menu-anchor,
   .plugins-page-action-slot .agnes-ui-button {
     inline-size: 100%;
+  }
+  .plugins-page-skill-action-slot:not([hidden]) {
+    display: contents;
   }
   .plugins-page-panel[hidden] {
     display: none;
@@ -240,6 +244,11 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 16.875rem), 1fr));
     gap: var(--s12);
+    contain: layout style;
+  }
+  /* Keep native wheel scrolling smooth as cards pass beneath a stationary pointer. */
+  [data-plugin-tab="market"][data-wheel-scrolling] * {
+    transition-duration: 0s !important;
   }
   .plugins-page-gallery-tail {
     height: 1px;
@@ -253,6 +262,8 @@
   }
   .plugins-page-card.community-market-card {
     height: 16.5rem;
+    content-visibility: auto;
+    contain-intrinsic-block-size: 16.5rem;
     grid-template-rows: auto minmax(0, 1fr) auto auto;
     overflow: hidden;
   }

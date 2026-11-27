@@ -116,6 +116,7 @@ const settingsSaveAnchors: Readonly<Record<string, string>> = {
   personalization: '[data-testid="custom-instructions"]',
   memory: '[data-testid="personalization-memory"]',
   'session-defaults': '#settings-subsection-models',
+  'primary-default-model': '#settings-primary-default-model',
   'permission-defaults': '[data-testid="security-default-permissions"]',
   'system-prompt': '[data-testid="system-prompt-editor"]',
   'model-slots': '#auxiliary-models',

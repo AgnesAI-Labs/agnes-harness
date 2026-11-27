@@ -19,7 +19,7 @@ import {
   Tag,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 import {
   CommunityCard,
@@ -28,11 +28,13 @@ import {
   communityText,
   useCommunityDiscovery,
 } from './community-market.js'
+import { useMarketScrollMotion } from './market-scroll-motion.js'
 import { matchesPluginFilters, type PluginSource, PluginSourceFilter, PluginToolbar } from './plugins-tab.js'
 import { SkillInstallDialog } from './skill-import.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 const BATCH_SIZE = 12
+const SCROLL_BATCH_SIZE = 6
 
 function MarketCard({
   group,
@@ -160,43 +162,64 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   const { snapshot, failed } = useCommunityDiscovery(view)
   const [selectedId, setSelectedId] = useState<CommunityRepository['id'] | null>(null)
   const selected = snapshot?.items.find((row) => row.id === selectedId) ?? null
+  const showRepository = useCallback((row: CommunityRepository, trigger: HTMLElement) => {
+    detailTrigger.current = trigger
+    setSelectedId(row.id)
+  }, [])
   const canFilterUnknown = view.state.communityVersion === 3
   const [filterUnknown, setFilterUnknown] = useState(false)
   const unknown = canFilterUnknown && filterUnknown
   if (!canFilterUnknown && filterUnknown) setFilterUnknown(false)
   const detailTrigger = useRef<HTMLElement | null>(null)
   const tail = useRef<HTMLDivElement>(null)
-  const listKey = JSON.stringify([source, view.query, view.kind, unknown])
+  const marketSurface = useRef<HTMLDivElement>(null)
+  useMarketScrollMotion(marketSurface)
+  const latestView = useRef(view)
+  latestView.current = view
+  const filters = useRef({ query: '', kind: '' } as Pick<PluginView, 'query' | 'kind'>)
+  if (view.tab === 'discover') filters.current = { query: view.query, kind: view.kind }
+  const { query, kind } = filters.current
+  const listKey = JSON.stringify([source, query, kind, unknown])
   const [display, setDisplay] = useState({ key: listKey, count: BATCH_SIZE })
   const count = display.key === listKey ? display.count : BATCH_SIZE
   if (display.key !== listKey) setDisplay({ key: listKey, count })
-  const rows = unknown
-    ? []
-    : view.state.catalog.filter(
-        (item) =>
-          !item.metadata?.exampleOf &&
-          discoverableAgent(item, view.state.installed) &&
-          matchesPluginFilters(item, source, view.kind),
-      )
-  const grouped = new Map<string, PackageCatalogDescriptor[]>()
-  for (const row of rows) grouped.set(row.id, [...(grouped.get(row.id) ?? []), row])
-  const groups = [...grouped.values()]
-  const keyword = view.query.toLowerCase()
-  const community =
-    !source || source === 'community'
+  const { catalog, installed } = view.state
+  const groups = useMemo(() => {
+    const grouped = new Map<string, PackageCatalogDescriptor[]>()
+    if (!unknown)
+      for (const row of catalog) {
+        if (
+          row.metadata?.exampleOf ||
+          !discoverableAgent(row, installed) ||
+          !matchesPluginFilters(row, source, kind)
+        )
+          continue
+        const versions = grouped.get(row.id)
+        if (versions) versions.push(row)
+        else grouped.set(row.id, [row])
+      }
+    return [...grouped.values()]
+  }, [catalog, installed, source, kind, unknown])
+  const community = useMemo(() => {
+    const keyword = query.toLowerCase()
+    return !source || source === 'community'
       ? (snapshot?.items ?? []).filter((row) => {
           const version = row.versions?.[0]
           const provides = version && 'compatibility' in version ? version.provides : undefined
-          if (unknown ? provides !== undefined : view.kind && !provides?.includes(view.kind)) return false
+          if (unknown ? provides !== undefined : kind && !provides?.includes(kind)) return false
           return `${row.name ?? ''} ${communityText(row.title, locale)} ${communityText(row.summary, locale)} ${row.fullName} ${row.description} ${row.author ?? ''}`
             .toLowerCase()
             .includes(keyword)
         })
       : []
-  const entries = [
-    ...groups.map((group) => ({ kind: 'package' as const, group })),
-    ...community.map((row) => ({ kind: 'community' as const, row })),
-  ]
+  }, [snapshot?.items, source, query, kind, unknown, locale])
+  const entries = useMemo(
+    () => [
+      ...groups.map((group) => ({ kind: 'package' as const, group })),
+      ...community.map((row) => ({ kind: 'community' as const, row })),
+    ],
+    [groups, community],
+  )
   const closeDetail = () => {
     setSelectedId(null)
     requestAnimationFrame(() => {
@@ -204,33 +227,43 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
     })
   }
   // The controller keeps one list; until it has switched to the catalog there is nothing to show.
-  const ready = view.tab === 'discover'
   const moreEntries = count < entries.length
   const { loading, error, nextCursor } = view.state
   const cursor = nextCursor && !loading && !error && view.can('packages.read') ? nextCursor : null
-  const hasMore = ready && (moreEntries || !!cursor)
+  const hasMore = moreEntries || !!cursor
   useEffect(() => {
     const target = tail.current
     if (!hasMore || !target || typeof IntersectionObserver !== 'function') return
     let active = true
     // Rearm after each batch or cursor change so a short page can fill the pane.
-    const observer = new IntersectionObserver((entries) => {
-      if (!active || view.tab !== 'discover' || !entries.some((entry) => entry.isIntersecting)) return
+    const onApproach: IntersectionObserverCallback = (entries) => {
+      const view = latestView.current
+      if (
+        !active ||
+        target.closest('[hidden]') ||
+        view.tab !== 'discover' ||
+        !entries.some((entry) => entry.isIntersecting)
+      )
+        return
       if (!moreEntries) {
         // The live controller can start a read before its new state reaches this effect.
         const { loading, error, nextCursor } = view.state
         if (!cursor || loading || error || nextCursor !== cursor) return
       }
       active = false
-      setDisplay({ key: listKey, count: count + BATCH_SIZE })
+      startTransition(() => setDisplay({ key: listKey, count: count + SCROLL_BATCH_SIZE }))
       if (!moreEntries && cursor) void view.loadCatalog(cursor)
+    }
+    const observer = new IntersectionObserver(onApproach, {
+      root: target.closest('#home-page'),
+      rootMargin: '0px 0px 240px',
     })
     observer.observe(target)
     return () => {
       active = false
       observer.disconnect()
     }
-  }, [count, cursor, hasMore, listKey, moreEntries, view])
+  }, [count, cursor, hasMore, listKey, moreEntries])
   return (
     <>
       <PluginToolbar
@@ -257,7 +290,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
           }}
         />
       )}
-      <div className="plugins-page-callout">
+      <div ref={marketSurface} className="plugins-page-callout">
         <IconTile name="bot" />
         <div>
           <strong>{t('market.agents.title')}</strong>
@@ -267,8 +300,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
           {t('market.agents.open')}
         </Button>
       </div>
-      {!ready ||
-      (view.state.loading && !entries.length) ||
+      {(view.state.loading && !entries.length) ||
       (source === 'community' &&
         !entries.length &&
         !snapshot?.lastSuccessAt &&
@@ -278,7 +310,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
         <EmptyState
           className="plugin-empty"
           icon={<Icon name="puzzle" size={48} />}
-          title={view.query || view.kind || unknown || source ? t('market.none') : t('market.empty')}
+          title={query || kind || unknown || source ? t('market.none') : t('market.empty')}
           description={t(
             source === 'community' && (failed || snapshot?.error)
               ? 'community.loadFailed'
@@ -287,21 +319,20 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
         />
       ) : (
         <div className="plugins-page-gallery" data-testid="market-list">
-          {entries.slice(0, count).map((entry) =>
-            entry.kind === 'package' ? (
-              <MarketCard key={`package:${entry.group[0]!.id}`} group={entry.group} view={view} t={t} />
-            ) : (
-              <CommunityCard
-                key={`community:${entry.row.id}`}
-                row={entry.row}
-                t={t}
-                onView={(row, trigger) => {
-                  detailTrigger.current = trigger
-                  setSelectedId(row.id)
-                }}
-              />
-            ),
-          )}
+          {entries
+            .slice(0, count)
+            .map((entry) =>
+              entry.kind === 'package' ? (
+                <MarketCard key={`package:${entry.group[0]!.id}`} group={entry.group} view={view} t={t} />
+              ) : (
+                <CommunityCard
+                  key={`community:${entry.row.id}`}
+                  row={entry.row}
+                  t={t}
+                  onView={showRepository}
+                />
+              ),
+            )}
         </div>
       )}
       {hasMore && <div ref={tail} className="plugins-page-gallery-tail" aria-hidden="true" />}

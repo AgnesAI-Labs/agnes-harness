@@ -57,6 +57,9 @@ export type ScheduleDraft = {
   weekdays: number[]
   cron: string
   zone: string
+  /** A legacy Cron rule without a time zone already runs in UTC. Keep that wire representation. */
+  implicitCronZone?: true
+  savedRule?: { value: Record<string, unknown>; comparable: string }
   /**
    * The target as saved, with the form values it was shown as. Saving keeps each part the person did
    * not change exactly as it was (loop, ordered bundles, model), even when the current catalog no
@@ -128,33 +131,43 @@ export function draftOf(row: ScheduleRow, choices: ScheduleChoices, now: number)
     weekdays?: number[]
     expr?: string
   }
-  if (kind === 'at') return { ...base, frequency: 'once', at: localInput(Date.parse(String(value))) }
+  // Inputs normalize timestamps and weekday notation for display. A title-only edit does not
+  // round away an old timestamp's seconds or rewrite any other unchanged part of the rule.
+  const keepRule = (draft: ScheduleDraft): ScheduleDraft => ({
+    ...draft,
+    savedRule: { value: row.selector, comparable: JSON.stringify(encodeSelector(draft)) },
+  })
+  if (kind === 'at')
+    return keepRule({ ...base, frequency: 'once', at: localInput(Date.parse(String(value))) })
   if (kind === 'after_seconds')
     return { ...base, frequency: 'once', at: localInput(row.nextRunAt ?? now + Number(value) * 1000) }
   if (kind === 'every_seconds') {
     const seconds = Number(value)
     // Whole hours or minutes read as such; any other period keeps its exact seconds.
-    return seconds % 3600 === 0
-      ? { ...base, frequency: 'every', every: String(seconds / 3600), unit: 'hours' }
-      : seconds % 60 === 0
-        ? { ...base, frequency: 'every', every: String(seconds / 60), unit: 'minutes' }
-        : { ...base, frequency: 'every', every: String(seconds), unit: 'seconds' }
+    return keepRule(
+      seconds % 3600 === 0
+        ? { ...base, frequency: 'every', every: String(seconds / 3600), unit: 'hours' }
+        : seconds % 60 === 0
+          ? { ...base, frequency: 'every', every: String(seconds / 60), unit: 'minutes' }
+          : { ...base, frequency: 'every', every: String(seconds), unit: 'seconds' },
+    )
   }
   if (kind === 'daily' || kind === 'weekly')
-    return {
+    return keepRule({
       ...base,
       frequency: kind,
       time: fields.time ?? '09:00',
       weekdays: (fields.weekdays ?? [1]).map((day) => (day === 7 ? 0 : day)),
       zone: fields.timeZone ?? draft.zone,
-    }
+    })
   if (kind === 'cron')
-    return {
+    return keepRule({
       ...base,
       frequency: 'cron',
       cron: fields.expr ?? draft.cron,
-      zone: fields.timeZone ?? draft.zone,
-    }
+      zone: fields.timeZone ?? 'UTC',
+      ...(fields.timeZone === undefined ? { implicitCronZone: true } : {}),
+    })
   return base
 }
 
@@ -165,12 +178,17 @@ export const everySeconds = (draft: Pick<ScheduleDraft, 'every' | 'unit'>): numb
   Math.round(Number(draft.every) * UNIT_SECONDS[draft.unit])
 
 export function selectorOf(draft: ScheduleDraft): Record<string, unknown> {
+  const selector = encodeSelector(draft)
+  return draft.savedRule?.comparable === JSON.stringify(selector) ? draft.savedRule.value : selector
+}
+
+function encodeSelector(draft: ScheduleDraft): Record<string, unknown> {
   if (draft.frequency === 'once') return { at: isoFromLocal(draft.at) }
   if (draft.frequency === 'every') return { every_seconds: everySeconds(draft) }
   if (draft.frequency === 'daily') return { daily: { time: draft.time, timeZone: draft.zone } }
   if (draft.frequency === 'weekly')
     return { weekly: { time: draft.time, timeZone: draft.zone, weekdays: [...draft.weekdays].sort() } }
-  return draft.zone
+  return draft.zone && !(draft.implicitCronZone && draft.zone === 'UTC')
     ? { cron: { expr: draft.cron.trim(), timeZone: draft.zone } }
     : { cron: { expr: draft.cron.trim() } }
 }
@@ -192,7 +210,7 @@ export function targetOf(draft: ScheduleDraft, choices: ScheduleChoices): Schedu
   const execution = keepMode
     ? {
         ...(before.loop ? { loop: before.loop } : {}),
-        ...(before.bundles?.length ? { bundles: [...before.bundles] } : {}),
+        ...(before.bundles ? { bundles: [...before.bundles] } : {}),
       }
     : mode
       ? { loop: mode.loop, ...(mode.bundles.length ? { bundles: mode.bundles } : {}) }
