@@ -628,14 +628,58 @@ export function syncProviderFormFields(params: {
   params.ui.apiKey.value = ''
 }
 
+/** Builds a compact signature for a fetched configuration bundle to skip no-op silent refreshes. */
+export function buildConfigSnapshotSignature(
+  snapshot: ConfigSnapshot | undefined,
+  providers: readonly ConfigProvider[],
+): string {
+  if (!snapshot) return ''
+  return [
+    snapshot.revision,
+    snapshot.defaultAccountId ?? '',
+    snapshot.configured ? 1 : 0,
+    providers.map((p) => `${p.id}:${p.baseUrl}`).join(','),
+    (snapshot.accounts ?? [])
+      .map((a) => `${a.accountId}:${a.enabled}:${a.model}:${a.label}:${a.baseUrl}:${a.credentialConfigured}`)
+      .join(','),
+  ].join('|')
+}
+
+/** Waits one browser paint frame before hydrating a cold settings dialog, without stalling fake-timer tests. */
+export function waitForColdSettingsPaint(): Promise<void> {
+  if (
+    typeof requestAnimationFrame !== 'function' ||
+    typeof document === 'undefined' ||
+    document.visibilityState === 'hidden'
+  )
+    return Promise.resolve()
+  if (!/\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame)))
+    return Promise.resolve()
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => resolve())
+  })
+}
+
 /** Resolves the status text shown after resetting a connection draft. */
 export function resetTestNotice(params: {
   retest: boolean
   hasSaved: boolean
   apiKey: string
   isOAuth: boolean
+  keyNeedsAuth?: boolean | undefined
+  isCompatible?: boolean | undefined
+  hasBaseUrl?: boolean | undefined
   tr: Translator
 }): { text: string; tone: '' | 'warn' } {
+  if (params.keyNeedsAuth && !params.isOAuth)
+    return {
+      text: params.tr(
+        params.isCompatible && !params.hasBaseUrl
+          ? 'accounts.preservedKeyCustom'
+          : 'accounts.preservedKeyReady',
+      ),
+      tone: '',
+    }
   if (params.retest) return { text: params.tr('settings.state.connectionChanged'), tone: 'warn' }
   if (!params.hasSaved && !params.apiKey.trim() && !params.isOAuth)
     return { text: params.tr('settings.state.notConfigured'), tone: '' }
@@ -658,18 +702,22 @@ export function finalizeProviderSelection(params: {
   kept: PreservedAccountDraft | undefined
   keptKey: string
   providerId: string
+  presetKey: string
   baseUrl: string
   isOAuth: boolean
   isCompatible: boolean
   hasPreset: boolean
   endpointValid: boolean
+  setKeyAuthorized(value: boolean): void
   ui: Pick<SettingsElements, 'baseUrl' | 'apiKey'>
   say(text: string, tone?: '' | 'progress' | 'ok' | 'warn'): void
   runAutoTest(): void
   tr: Translator
 }): void {
   if (params.keptKey && !params.isOAuth) {
-    if (isSameDraftOrigin(params.kept, params.providerId, params.baseUrl) && params.endpointValid) {
+    const sameOrigin = isSameDraftOrigin(params.kept, params.providerId, params.baseUrl, params.presetKey)
+    params.setKeyAuthorized(sameOrigin)
+    if (sameOrigin && params.endpointValid) {
       if (!detectGatewayKeyMismatch(params.providerId, params.keptKey)) params.runAutoTest()
     } else {
       params.say(
@@ -680,6 +728,8 @@ export function finalizeProviderSelection(params: {
         ),
       )
     }
+  } else {
+    params.setKeyAuthorized(true)
   }
   if (params.isCompatible && !params.hasPreset) params.ui.baseUrl.focus()
   else if (!params.isOAuth) params.ui.apiKey.focus()

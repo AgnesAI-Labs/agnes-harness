@@ -1838,6 +1838,9 @@
     opacity: 0;
     pointer-events: none;
   }
+  .agh-expand-track[data-expanded="false"] > .agh-expand-clip {
+    content-visibility: hidden;
+  }
   .agh-expand-clip {
     overflow: clip;
     min-block-size: 0;

@@ -4,6 +4,7 @@ import type { Client } from '@agnes/sdk/browser'
 import { homeNavigation } from '@agnes/web-client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createFirstRunController, needsFirstRun } from '../src/first-run.js'
+import { isValidCompatibleEndpoint } from '../src/settings/account-smart-defaults.js'
 
 const snapshot: ConfigSnapshot = {
   profile: 'local-dev',
@@ -280,13 +281,15 @@ it('disables first-run-next when the inline compatible endpoint is invalid and r
   const nextBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="first-run-next"]')!
   expect(nextBtn().disabled).toBe(false)
 
-  // Empty or invalid compatible endpoint locks first-run-next and blocks submission.
-  notifyState?.({ endpointValid: false })
+  // Empty or invalid compatible endpoint (including trailing-dot .invalid. hosts) locks first-run-next and blocks submission.
+  expect(isValidCompatibleEndpoint('https://endpoint.invalid./v1')).toBe(false)
+  expect(isValidCompatibleEndpoint('https://local.endpoint.invalid./v1')).toBe(false)
+  notifyState?.({ endpointValid: isValidCompatibleEndpoint('https://local.endpoint.invalid./v1') })
   await vi.waitFor(() => expect(nextBtn().disabled).toBe(true))
   nextBtn().click()
   expect(connect).not.toHaveBeenCalled()
 
   // Valid URL re-enables first-run-next cleanly.
-  notifyState?.({ endpointValid: true })
+  notifyState?.({ endpointValid: isValidCompatibleEndpoint('https://api.example.com/v1') })
   await vi.waitFor(() => expect(nextBtn().disabled).toBe(false))
 })

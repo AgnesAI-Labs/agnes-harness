@@ -1,23 +1,45 @@
 import type {
+  ConfigAccount,
   ConfigAccountInput,
   ConfigModel,
+  ConfigProvider,
   ConfigSnapshot,
   ConfigTestResult,
   ModelSettings,
 } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk/browser'
+import type { SettingsAccountsProps } from '@agnes/web-ui'
 import { catalogueErrorText } from './account-compatible.js'
 import {
   type AccountRequestInput,
+  buildAccountListCacheKey,
+  buildConfigSnapshotSignature,
   buildSavePayload,
   collectAccountSaveInputs,
   executeAccountSave,
+  loadConfigurationBundle,
   resolveSavedAccountId,
   runOAuthModelCheck,
+  syncAccountControlState,
+  syncAuthMethodSelect,
   validateStandardTestResult,
+  waitForColdSettingsPaint,
 } from './account-controller-helpers.js'
-import { endpointHost, fieldError } from './account-form.js'
-import { isAuthFailureError, recordAccountVerification } from './account-smart-defaults.js'
+import { type accountForm, endpointHost, fieldError } from './account-form.js'
+import { providerValue } from './account-provider-options.js'
+import type { accountRelayGuide } from './account-relay-guide.js'
+import {
+  cleanApiKey,
+  isAuthFailureError,
+  normalizeBaseUrl,
+  type RelayKeyDetection,
+  type RelaySwitchTarget,
+  recordAccountVerification,
+  type SavedProviderSummary,
+  unverifiedAccountIds,
+} from './account-smart-defaults.js'
+import { accountWelcome, type RelayPreset } from './account-tiles.js'
+import { configurationReason, errorText, renderAccountKeyHint, type SettingsElements } from './dialog.js'
 import { reportAccountSaved } from './feedback.js'
 
 type Translator = (key: string, vars?: Record<string, string | number>) => string
@@ -30,6 +52,7 @@ export async function runAccountConnectionTest(params: {
   oauthOperationId: string | undefined
   selectedModel: string
   baseUrl: string
+  savedBaseUrl: string | undefined
   credentialConfigured: boolean
   readRequest(): AccountRequestInput
   ownsTest(): boolean
@@ -82,8 +105,18 @@ export async function runAccountConnectionTest(params: {
   params.say(params.tr('settings.step.second', { host: endpointHost(params.baseUrl) }), 'progress')
   params.updateButtons()
   try {
+    const movedCompatibleEndpoint =
+      params.isCompatible &&
+      Boolean(params.savedBaseUrl) &&
+      normalizeBaseUrl(params.baseUrl) !== normalizeBaseUrl(params.savedBaseUrl)
+    const testRequest =
+      movedCompatibleEndpoint &&
+      (Boolean(request.apiKey) || !params.credentialConfigured) &&
+      request.accountId
+        ? { ...request, accountId: `reprobe-${request.accountId.replace(/^acct-/, '').slice(0, 39)}` }
+        : request
     const result = await params.client.test({
-      ...request,
+      ...testRequest,
       ...(params.isOAuth && params.selectedModel ? { model: params.selectedModel } : {}),
     })
     if (!params.ownsTest()) return
@@ -307,4 +340,317 @@ export async function runVerifyAndSave(params: {
   const previous = params.getRevision()
   await params.runSave()
   return params.getRevision() !== previous && !params.hasFormError()
+}
+
+/** Fetches settings configuration and applies it, skipping redundant DOM work on unchanged warm opens. */
+export async function runConfigurationLoad(params: {
+  client: Client['config']
+  silent: boolean
+  isCurrent(): boolean
+  getLoadPhase(): string
+  setLoadPhase(phase: 'loading' | 'error'): void
+  getCurrent(): { configuration: ConfigSnapshot | undefined; providers: readonly ConfigProvider[] }
+  isEditorVisible(): boolean
+  onSilentUnchanged(snapshot: ConfigSnapshot, providers: ConfigProvider[]): void
+  onLoaded(snapshot: ConfigSnapshot, providers: ConfigProvider[]): void
+  setError(error: unknown): void
+  tr: Translator
+}): Promise<void> {
+  if (!params.silent && params.isCurrent() && params.getLoadPhase() !== 'loading')
+    params.setLoadPhase('loading')
+  const currentState = params.getCurrent()
+  const previousSig = params.silent
+    ? buildConfigSnapshotSignature(currentState.configuration, currentState.providers)
+    : ''
+  try {
+    const [{ snapshot, providers: nextProviders }] = await Promise.all([
+      loadConfigurationBundle(params.client, params.tr),
+      params.silent ? Promise.resolve() : waitForColdSettingsPaint(),
+    ])
+    if (!params.isCurrent()) return
+    const nextSig = params.silent ? buildConfigSnapshotSignature(snapshot, nextProviders) : ''
+    if (params.silent && previousSig && previousSig === nextSig && !params.isEditorVisible()) {
+      params.onSilentUnchanged(snapshot, nextProviders)
+      return
+    }
+    params.onLoaded(snapshot, nextProviders)
+  } catch (error) {
+    if (params.isCurrent() && !params.silent) {
+      params.setError(error)
+      params.setLoadPhase('error')
+    }
+  }
+}
+
+/** Wires provider and auth-method selects, keeping unsaved keys across new-account provider switches without auto-probing. */
+export function bindProviderAndAuthSelects(params: {
+  ui: Pick<SettingsElements, 'provider' | 'authMethod' | 'authMethodField' | 'baseUrl' | 'apiKey'>
+  getProviders(): readonly ConfigProvider[]
+  getProviderId(): string
+  isPreservingKey(): boolean
+  hasSelectedAccount(): boolean
+  isCompatible(): boolean
+  isOAuth(): boolean
+  clearOAuth(): void
+  clearPreferredModelHint(): void
+  onResetFlags(next: { activePresetKey: string; keyAuthorized?: boolean }): void
+  suggestLabel(label: string): void
+  resetCompatibleAndInputs(): void
+  renderKeyHint(): void
+  resetTest(): void
+  updateButtons(): void
+  tr: Translator
+}): void {
+  params.ui.provider.addEventListener('change', () => {
+    params.clearOAuth()
+    const preserving = params.isPreservingKey()
+    const manualKeptKey =
+      !preserving && !params.hasSelectedAccount() ? cleanApiKey(params.ui.apiKey.value) : ''
+    if (!preserving && !manualKeptKey) params.clearPreferredModelHint()
+    const selected = params.getProviders().find((provider) => provider.id === params.getProviderId())
+    params.suggestLabel(selected?.label ?? '')
+    params.ui.baseUrl.value = params.isCompatible() ? '' : (selected?.baseUrl ?? '')
+    params.resetCompatibleAndInputs()
+    syncAuthMethodSelect(
+      params.ui,
+      selected,
+      params.ui.provider.value.endsWith(':oauth') ? 'oauth' : undefined,
+      params.tr,
+    )
+    if (manualKeptKey && !params.isOAuth()) {
+      params.ui.apiKey.value = manualKeptKey
+      params.onResetFlags({ activePresetKey: '', keyAuthorized: false })
+    } else if (!preserving) {
+      params.ui.apiKey.value = ''
+      params.onResetFlags({ activePresetKey: '', keyAuthorized: true })
+    } else {
+      params.onResetFlags({ activePresetKey: '' })
+    }
+    params.renderKeyHint()
+    params.resetTest()
+    params.updateButtons()
+  })
+  params.ui.authMethod.addEventListener('change', () => {
+    params.clearOAuth()
+    const selected = params.getProviders().find((provider) => provider.id === params.getProviderId())
+    if (selected) params.ui.provider.value = providerValue(selected, params.ui.authMethod.value)
+    if (selected && params.isOAuth()) params.ui.baseUrl.value = selected.baseUrl
+    params.ui.apiKey.value = ''
+    params.onResetFlags({ activePresetKey: '', keyAuthorized: true })
+    params.renderKeyHint()
+    params.resetTest()
+    params.updateButtons()
+  })
+}
+
+/** Synchronizes account controls and (when visible) the editor subpanels, returning whether the relay guide is active. */
+export function syncSettingsControlsAndEditor(params: {
+  ui: SettingsElements
+  accountName: HTMLInputElement | undefined
+  accountBody: HTMLElement | null | undefined
+  connected: boolean
+  busy: boolean
+  oauthSelected: boolean
+  oauthActive: boolean
+  endpointValid: boolean
+  isCompatible: boolean
+  syncEditor: boolean
+  providerId: string
+  providers: readonly ConfigProvider[]
+  loadPhase: string
+  accountStep: 'provider' | 'connection'
+  hasSelectedAccount: boolean
+  inline: boolean
+  modelReady: boolean
+  tested: ConfigTestResult | undefined
+  chosenModel: ConfigModel | undefined
+  lastTestAuthFailed: boolean
+  savedProvider: SavedProviderSummary | undefined
+  catalogueKnown: boolean
+  timeouts: { connectTimeoutMs?: number; requestTimeoutMs?: number }
+  compatibleShow(visible: boolean, disabled: boolean, endpointValid: boolean): void
+  renderModelInputs(model: ConfigModel | undefined, disabled: boolean): void
+  relayGuide: ReturnType<typeof accountRelayGuide>
+  onSwitchRelay(target: RelaySwitchTarget, detection: RelayKeyDetection): void
+  form: ReturnType<typeof accountForm>
+  syncProviderPicker(): void
+  tr: Translator
+}): boolean {
+  if (params.syncEditor)
+    params.compatibleShow(
+      params.isCompatible && !params.oauthSelected && params.accountStep === 'connection',
+      !params.connected || params.busy,
+      params.endpointValid,
+    )
+  syncAccountControlState({
+    ui: params.ui,
+    accountName: params.accountName,
+    accountBody: params.accountBody,
+    connected: params.connected,
+    busy: params.busy,
+    oauthSelected: params.oauthSelected,
+    oauthActive: params.oauthActive,
+    endpointValid: params.endpointValid,
+    providerId: params.providerId,
+    loadPhase: params.loadPhase,
+    accountStep: params.accountStep,
+    hasSelectedAccount: params.hasSelectedAccount,
+    modelReady: params.modelReady,
+    tested: params.tested,
+    tr: params.tr,
+  })
+  if (!params.syncEditor) return false
+  params.renderModelInputs(params.chosenModel, !params.connected || params.busy || params.oauthActive)
+  const currentProvider = params.providers.find((row) => row.id === params.providerId)
+  const relayGuideActive = Boolean(
+    params.relayGuide.sync({
+      provider: currentProvider,
+      providers: params.providers,
+      apiKey: params.ui.apiKey.value,
+      authFailed: params.lastTestAuthFailed,
+      oauth: params.oauthSelected,
+      disabled: !params.connected || params.busy || params.hasSelectedAccount,
+      step: params.accountStep,
+      onSwitch: params.onSwitchRelay,
+    }),
+  )
+  renderAccountKeyHint(
+    params.ui,
+    params.savedProvider,
+    params.providerId,
+    params.connected,
+    params.oauthSelected,
+    relayGuideActive,
+  )
+  params.form.sync({
+    step: params.accountStep,
+    editing: params.hasSelectedAccount,
+    inline: params.inline,
+    provider: currentProvider,
+    oauth: params.oauthSelected,
+    tested: params.tested,
+    catalogue: params.catalogueKnown,
+    endpointValid: params.endpointValid,
+    relayGuideActive,
+    timeouts: params.timeouts,
+  })
+  params.syncProviderPicker()
+  return relayGuideActive
+}
+
+/** Renders the chat accounts list and auxiliary model panels with cache-key deduplication. */
+export function syncSettingsAccountList(params: {
+  configuration: ConfigSnapshot | undefined
+  accounts: readonly ConfigAccount[]
+  providers: readonly ConfigProvider[]
+  loadPhase: 'idle' | 'loading' | 'ready' | 'empty' | 'error'
+  connected: boolean
+  busy: boolean
+  editingId: string | undefined
+  removingId: string | undefined
+  force: boolean
+  retryButton: HTMLButtonElement | undefined
+  setLoadPhase(next: 'ready' | 'empty'): void
+  renderAuxiliaryPanels(
+    configuration: ConfigSnapshot | undefined,
+    canSave: boolean,
+    editingId: string | undefined,
+    localeKey?: string,
+  ): void
+  renderAccountList(props: SettingsAccountsProps, cacheKey?: string): void
+  onBeginFromWelcome(): void
+  onSelectProvider(id: string, preset?: RelayPreset): void
+  onClose(): void
+  onEdit(id: string): void
+  onAction(row: ConfigAccount, action: ConfigAccountInput['action']): void
+  onCancelRemove(): void
+  tr: Translator
+}): void {
+  const lang = document.documentElement.lang || 'en'
+  if (params.configuration !== undefined)
+    params.renderAuxiliaryPanels(
+      params.configuration,
+      params.connected && !params.busy,
+      params.editingId,
+      lang,
+    )
+  let phase = params.loadPhase
+  if (phase === 'ready' || phase === 'empty') {
+    phase = params.accounts.length ? 'ready' : 'empty'
+    params.setLoadPhase(phase)
+  }
+  const unverified = unverifiedAccountIds(params.accounts)
+  const disabled = !params.connected || phase === 'loading' || params.busy
+  const cacheKey = params.force
+    ? undefined
+    : buildAccountListCacheKey({
+        configuration: params.configuration,
+        loadPhase: phase,
+        disabled,
+        editingId: params.editingId,
+        removingId: params.removingId,
+        providers: params.providers,
+        accounts: params.accounts,
+        unverified,
+        lang,
+      })
+  params.renderAccountList(
+    {
+      accounts: params.accounts,
+      phase,
+      unverifiedAccountIds: unverified,
+      ...accountWelcome(
+        params.providers,
+        params.tr,
+        params.onBeginFromWelcome,
+        params.onSelectProvider,
+        params.onClose,
+      ),
+      onRetry: () => params.retryButton?.click(),
+      defaultAccountId: params.configuration?.defaultAccountId,
+      disabled,
+      editingId: params.editingId,
+      removingId: params.removingId,
+      t: params.tr,
+      onEdit: params.onEdit,
+      onAction: params.onAction,
+      onCancelRemove: params.onCancelRemove,
+    },
+    cacheKey,
+  )
+}
+
+/** Formats and routes a settings error to its field or the app-level error sink without leaking secrets. */
+export function reportSettingsError(params: {
+  error: unknown
+  notify: boolean
+  secret: string
+  formError(error: unknown, message: string): boolean
+  say(text: string): void
+  onError(error: unknown): void
+  tr: Translator
+}): void {
+  const cleaned = cleanApiKey(params.secret)
+  const translated = configurationReason(params.error, params.tr)
+  const message = errorText(params.error, params.secret, params.tr)
+  if (!params.formError(params.error, message)) return
+  params.say('')
+  if (!params.notify) return
+  try {
+    params.onError(params.secret || cleaned || translated ? new Error(message) : params.error)
+  } catch {
+    // An app-level error sink cannot break the dialog's own cleanup path.
+  }
+}
+
+/** Resolves status line copy and tone for an OAuth authorization state update. */
+export function oauthReadyNotice(
+  modelCount: number,
+  testPending: boolean,
+  tr: Translator,
+): { text: string; tone: '' | 'progress' | 'ok' } {
+  if (modelCount) return { text: tr('settings.oauth.authorizedVerify'), tone: 'ok' }
+  return testPending
+    ? { text: tr('settings.oauth.awaitingAuth'), tone: 'progress' }
+    : { text: tr('settings.oauth.cancelled'), tone: '' }
 }

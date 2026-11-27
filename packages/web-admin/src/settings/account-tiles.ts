@@ -324,7 +324,7 @@ export function accountWelcome(
         if (id) select(id, preset)
       },
       false,
-      true,
+      false,
     ),
     onDemo: () => {
       close()

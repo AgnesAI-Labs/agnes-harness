@@ -70,7 +70,7 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.preservedKeyReady':
       'Kept the API key you entered. Confirm this provider, then click Test connection or Save.',
     'accounts.preservedKeyCustom':
-      'Kept the API key you entered. Enter the endpoint URL to fetch models, or quick-add models below.',
+      'Kept the API key you entered. Enter the endpoint URL, then click Test connection, Fetch models, or quick-add models below.',
     'accounts.compatible.quickAdd': 'Quick-add common models',
     'accounts.compatible.quickAddHint':
       'If this gateway does not expose /models, click common models below or enter a model ID to save right away.',
@@ -349,7 +349,7 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.preservedKeyReady':
       '已保留刚才填入的密钥。确认是当前服务商后，点击「测试连接」或「保存」即可继续。',
     'accounts.preservedKeyCustom':
-      '已保留刚才填入的密钥。填好服务地址后可点击获取模型，也可直接在下方点选常用模型保存。',
+      '已保留刚才填入的密钥。填好服务地址后点击「测试连接」「获取模型」，或在下方点选常用模型保存。',
     'accounts.compatible.quickAdd': '一键填入常用模型',
     'accounts.compatible.quickAddHint':
       '若网关未开放 /models 列表，直接点选下方常用模型胶囊或手动输入模型 ID，即可立即保存。',

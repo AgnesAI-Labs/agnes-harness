@@ -53,25 +53,29 @@ export function SettingsPrimaryModel() {
 
 function PrimaryModelHost() {
   const host = useRef<HTMLDivElement>(null)
-  const [active, setActive] = useState(false)
+  const [mounted, setMounted] = useState(false)
   const { t } = useUiText(SETTINGS_NAMESPACE, settingsCatalog)
   const { t: pluginText } = useUiText(PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog)
   useEffect(() => {
     const pane = host.current?.closest<HTMLElement>('#model-settings-pane')
     const dialog = pane?.closest('dialog')
     if (!pane || !dialog) return
-    const update = () => setActive(dialog.open && !pane.hidden)
+    const update = () => {
+      const visible = dialog.open && !pane.hidden
+      if (host.current) host.current.hidden = !visible
+      if (visible) setMounted(true)
+    }
     const observer = new MutationObserver(update)
     observer.observe(pane, { attributes: true, attributeFilter: ['hidden'] })
     observer.observe(dialog, { attributes: true, attributeFilter: ['open'] })
     update()
     return () => observer.disconnect()
   }, [])
-  const read = useResource(active ? scopedResourceKey(readAdmin, 'settings:admin') : undefined, readAdmin)
+  const read = useResource(mounted ? scopedResourceKey(readAdmin, 'settings:admin') : undefined, readAdmin)
   const admin = read.data
   return (
-    <div ref={host} hidden={!active}>
-      {active &&
+    <div ref={host} hidden={!mounted}>
+      {mounted &&
         (admin ? (
           <PrimarySessionModel
             api={admin.api}

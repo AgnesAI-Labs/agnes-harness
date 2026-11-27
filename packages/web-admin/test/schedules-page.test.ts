@@ -163,6 +163,21 @@ it('searches and combines task status and workspace filters without mistaking no
   await vi.waitFor(() => expect(host.querySelectorAll('[data-testid="schedules-row"]')).toHaveLength(3))
 })
 
+it('hides the top search and status filter bar when only archived tasks exist, and offers a quiet link to view archived tasks', async () => {
+  const archivedA = { ...standup, id: 'sched_aaaaaaaaaaaaaaaa', title: 'Archived A', status: 'archived' }
+  const archivedB = { ...report, id: 'sched_bbbbbbbbbbbbbbbb', title: 'Archived B', status: 'archived' }
+  const daemon = api([archivedA, archivedB])
+  const host = await mount(createElement(SchedulesPage, { api: daemon, t }))
+  await vi.waitFor(() => expect(host.querySelector('[data-testid="schedules-empty"]')).not.toBeNull())
+  expect(host.querySelector('[data-testid="schedules-search"]')).toBeNull()
+  expect(host.querySelector('[data-testid="schedules-status-filter"]')).toBeNull()
+  expect(host.querySelector('[data-testid="schedules-show-archived"]')).not.toBeNull()
+  await click('schedules-show-archived', host)
+  await vi.waitFor(() => expect(host.querySelectorAll('[data-testid="schedules-row"]')).toHaveLength(2))
+  expect(host.querySelector('[data-testid="schedules-search"]')).not.toBeNull()
+  expect(host.querySelector('[data-testid="schedules-status-filter"]')).not.toBeNull()
+})
+
 const receiptFixture = (n: number): ScheduleHistoryEntry => ({
   id: 'run_' + n.toString(16).padStart(32, '0'),
   scheduleId: standup.id,

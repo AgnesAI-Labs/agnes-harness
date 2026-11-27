@@ -327,9 +327,11 @@ export function SchedulesPage({
   )
   // A filtered-out list is not an empty schedule list: it offers a way back to all rows instead of
   // the button that creates one, and the missed-run note stays with a list that has rows.
+  const nonArchivedCount = rows.filter((row) => row.status !== 'archived').length
+  const hasArchived = rows.length > nonArchivedCount
   const filtered = search !== '' || status !== 'all' || workspaceFilter !== '' || filter !== 'all'
-  const toolsVisible = rows.length > 0 || filtered
-  const filtersVisible = rows.length >= 2 || filtered || includeArchived
+  const toolsVisible = nonArchivedCount > 0 || filtered || includeArchived
+  const filtersVisible = nonArchivedCount >= 2 || filtered || includeArchived
   const save = async () => {
     if (!api || saving || pendingRow) return
     const request = captureRequest(lifetime)
@@ -536,15 +538,26 @@ export function SchedulesPage({
               description={filtered ? ux('changeFilters') : ux('firstTask')}
               actions={
                 filtered ? undefined : (
-                  <Button
-                    appearance="primary"
-                    icon={<Icon name="plus" size={16} />}
-                    data-testid="schedules-new"
-                    disabled={!api}
-                    onClick={openNew}
-                  >
-                    {ux('newSchedule')}
-                  </Button>
+                  <>
+                    <Button
+                      appearance="primary"
+                      icon={<Icon name="plus" size={16} />}
+                      data-testid="schedules-new"
+                      disabled={!api}
+                      onClick={openNew}
+                    >
+                      {ux('newSchedule')}
+                    </Button>
+                    {hasArchived && !includeArchived && (
+                      <Button
+                        appearance="ghost"
+                        data-testid="schedules-show-archived"
+                        onClick={() => setIncludeArchived(true)}
+                      >
+                        {ux('viewArchived')}
+                      </Button>
+                    )}
+                  </>
                 )
               }
             />

@@ -16,18 +16,29 @@ export function normalizeBaseUrl(raw: string | undefined): string {
 export type PreservedAccountDraft = Readonly<{
   key: string
   originProviderId: string
+  originPresetKey: string
   originBaseUrl: string
   customBaseUrl: string
 }>
 
-/** Whether returning to `(providerId, baseUrl)` targets the exact same origin where the draft key was entered. */
+/** Stable key identifying a gateway preset tile so presets never bleed into plain custom endpoints. */
+export function presetKeyFor(providerId: string, preset?: { baseUrl: string } | undefined): string {
+  return preset ? `${providerId}:${normalizeBaseUrl(preset.baseUrl)}` : ''
+}
+
+/** Whether returning to `(providerId, presetKey, baseUrl)` targets the exact same origin where the draft key was entered. */
 export function isSameDraftOrigin(
   draft: PreservedAccountDraft | undefined,
   providerId: string,
   baseUrl: string,
+  presetKey = '',
 ): boolean {
-  if (!draft) return false
-  return draft.originProviderId === providerId && draft.originBaseUrl === normalizeBaseUrl(baseUrl)
+  if (!draft?.originProviderId) return false
+  return (
+    draft.originProviderId === providerId &&
+    draft.originPresetKey === presetKey &&
+    draft.originBaseUrl === normalizeBaseUrl(baseUrl)
+  )
 }
 
 /** Capture an unsaved draft key and origin when returning to the provider picker without losing an earlier key. */
@@ -35,18 +46,28 @@ export function capturePreservedDraft(params: {
   hasSelectedAccount: boolean
   rawKey: string
   providerId: string
+  presetKey?: string | undefined
   baseUrl: string
   isCompatible: boolean
+  keyAuthorized?: boolean | undefined
   previous: PreservedAccountDraft | undefined
 }): PreservedAccountDraft | undefined {
   if (params.hasSelectedAccount) return undefined
   const key = cleanApiKey(params.rawKey)
   if (!key) return params.previous
+  const authorized = params.keyAuthorized !== false
+  const presetKey = params.presetKey ?? ''
+  const plainCustom = authorized && params.isCompatible && !presetKey
   return {
     key,
-    originProviderId: params.providerId,
-    originBaseUrl: normalizeBaseUrl(params.baseUrl),
-    customBaseUrl: params.isCompatible ? params.baseUrl.trim() : (params.previous?.customBaseUrl ?? ''),
+    originProviderId: authorized ? params.providerId : '',
+    originPresetKey: authorized ? presetKey : '',
+    originBaseUrl: authorized ? normalizeBaseUrl(params.baseUrl) : '',
+    customBaseUrl: plainCustom
+      ? params.baseUrl.trim()
+      : authorized
+        ? (params.previous?.customBaseUrl ?? '')
+        : '',
   }
 }
 
@@ -68,7 +89,7 @@ export function isValidCompatibleEndpoint(raw: string): boolean {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
   if (parsed.username !== '' || parsed.password !== '') return false
   if (parsed.search !== '' || parsed.hash !== '') return false
-  const host = parsed.hostname.toLowerCase()
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '')
   if (!host || host.includes('{') || host === 'endpoint.invalid' || host.endsWith('.invalid')) return false
   return true
 }

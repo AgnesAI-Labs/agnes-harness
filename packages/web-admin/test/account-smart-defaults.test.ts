@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  capturePreservedDraft,
   cleanApiKey,
   detectGatewayKeyMismatch,
   isAuthFailureError,
   isSameDraftOrigin,
   isValidCompatibleEndpoint,
   pickDefaultModel,
+  presetKeyFor,
   recordAccountVerification,
   unverifiedAccountIds,
 } from '../src/settings/account-smart-defaults.js'
@@ -99,7 +101,10 @@ describe('isValidCompatibleEndpoint', () => {
     ['', false],
     ['not-a-url', false],
     ['https://endpoint.invalid/v1', false],
+    ['https://endpoint.invalid./v1', false],
+    ['https://local.endpoint.invalid./v1', false],
     ['https://foo.invalid/v1', false],
+    ['https://foo.invalid../v1', false],
     ['https://api.example.com/v1?x=1', false],
     ['https://api.example.com/v1#frag', false],
     ['https://user:pass@api.example.com/v1', false],
@@ -140,15 +145,59 @@ describe('positive verification stamps and draft origin checks', () => {
     ]).toEqual(['compat-1'])
   })
 
-  it('only treats exact same provider and baseUrl as same-origin for draft re-entry', () => {
+  it('only treats exact same provider, preset and baseUrl as same-origin and isolates preset URLs from plain custom endpoints', () => {
     const draft = {
       key: sampleRelayValue,
       originProviderId: 'deepseek',
+      originPresetKey: '',
       originBaseUrl: 'https://api.deepseek.com',
       customBaseUrl: '',
     }
     expect(isSameDraftOrigin(draft, 'deepseek', 'https://api.deepseek.com/')).toBe(true)
     expect(isSameDraftOrigin(draft, 'agnes-ai', 'https://api.agnes-ai.cn/v1')).toBe(false)
     expect(isSameDraftOrigin(draft, 'openai-compatible', 'https://api.llm.sg/v1')).toBe(false)
+
+    // Preset compatible cards (such as llm.sg) must never leak their preset URL into customBaseUrl.
+    const llmSgKey = presetKeyFor('openai-compatible', { baseUrl: 'https://api.llm.sg/v1' })
+    const llmSgDraft = capturePreservedDraft({
+      hasSelectedAccount: false,
+      rawKey: sampleRelayValue,
+      providerId: 'openai-compatible',
+      presetKey: llmSgKey,
+      baseUrl: 'https://api.llm.sg/v1',
+      isCompatible: true,
+      keyAuthorized: true,
+      previous: undefined,
+    })
+    expect(llmSgDraft?.customBaseUrl).toBe('')
+    expect(isSameDraftOrigin(llmSgDraft, 'openai-compatible', 'https://api.llm.sg/v1', llmSgKey)).toBe(true)
+    expect(isSameDraftOrigin(llmSgDraft, 'openai-compatible', 'https://api.llm.sg/v1', '')).toBe(false)
+    expect(isSameDraftOrigin(llmSgDraft, 'openai-compatible', '', '')).toBe(false)
+
+    // Plain custom endpoint URLs DO restore when returning to plain custom, while unauthorized bounces clear origin.
+    const customDraft = capturePreservedDraft({
+      hasSelectedAccount: false,
+      rawKey: sampleRelayValue,
+      providerId: 'openai-compatible',
+      presetKey: '',
+      baseUrl: 'https://my-gw.example/v1',
+      isCompatible: true,
+      keyAuthorized: true,
+      previous: undefined,
+    })
+    expect(customDraft?.customBaseUrl).toBe('https://my-gw.example/v1')
+    expect(isSameDraftOrigin(customDraft, 'openai-compatible', 'https://my-gw.example/v1', '')).toBe(true)
+    const bounced = capturePreservedDraft({
+      hasSelectedAccount: false,
+      rawKey: sampleRelayValue,
+      providerId: 'agnes-ai',
+      presetKey: '',
+      baseUrl: 'https://api.agnes-ai.cn/v1',
+      isCompatible: false,
+      keyAuthorized: false,
+      previous: customDraft,
+    })
+    expect(bounced?.customBaseUrl).toBe('')
+    expect(isSameDraftOrigin(bounced, 'agnes-ai', 'https://api.agnes-ai.cn/v1', '')).toBe(false)
   })
 })

@@ -135,7 +135,9 @@ for (const locale of ['zh-CN', 'en'])
         const welcome = page.locator('.config-accounts-welcome')
         await expect(welcome).toBeVisible()
         await screen('settings-model')
-        await welcome.locator('[data-provider="more"]').click()
+        await expect(welcome.locator('[data-provider="more"]')).toHaveCount(0)
+        await welcome.locator('[data-provider="openai"]').click()
+        await page.locator('#config-provider-change').click()
         await expect(page.locator('.account-dialog-body[data-page="add"]')).toHaveAttribute(
           'data-account-step',
           'provider',

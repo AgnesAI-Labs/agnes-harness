@@ -300,14 +300,17 @@ it('uses the visible Provider picker to update connection fields and locks exist
   await h.controller.open()
   await h.click('#config-add-account')
   h.input('config-api-key').value = 'transient-key'
+  const testsBeforeSwitch = h.config.test.mock.calls.length
   await h.click('#config-provider-trigger')
   await h.click('#config-provider-listbox-1')
   expect(h.input('config-provider').value).toBe('deepseek')
   expect(h.input('config-base-url').value).toBe('https://api.deepseek.com')
-  expect(h.input('config-api-key').value).toBe('')
+  expect(h.input('config-api-key').value).toBe('transient-key')
+  expect(h.config.test.mock.calls.length).toBe(testsBeforeSwitch)
   expect(h.doc.querySelector('#config-provider-trigger')?.textContent).toBe('DeepSeek')
   expect(h.doc.querySelector('[role="listbox"]')).toBeNull()
   await h.click('#account-dialog-close')
+  expect(h.input('config-api-key').value).toBe('')
   await h.click('button[aria-label="编辑 personal"]')
   expect(h.input('config-provider-trigger').disabled).toBe(true)
   expect(h.doc.querySelector('#config-provider-trigger')?.textContent).toBe('OpenAI')
@@ -755,8 +758,8 @@ it('updates the empty state after saving the first account and removing the last
   await h.click('.config-accounts-welcome [data-provider="openai"]')
   expect(h.input('config-provider').value).toBe('openai')
   expect(h.doc.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe('connection')
-  await h.click('#account-dialog-close')
-  await h.click('.config-accounts-welcome [data-provider="more"]')
+  expect(h.doc.querySelector('.config-accounts-welcome [data-provider="more"]')).toBeNull()
+  await h.click('#config-provider-change')
   expect(h.doc.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe('provider')
   await h.click('#config-save')
   h.input('config-account-name').value = 'work'
@@ -1113,5 +1116,189 @@ it('resets compatible model metadata and input-type overrides when baseUrl switc
     | { models?: Array<{ id: string; input?: string[] }> }
     | undefined
   expect(savedPayload?.models?.find((m) => m.id === 'model-x')?.input).toEqual(['text'])
+  h.controller.close()
+})
+
+it('preserves draft key across breadcrumb leave without auto-probing new baseUrl, isolates llm.sg preset URL, and wipes on cancel', async () => {
+  const providers = [
+    { id: 'agnes-ai', label: 'Agnes AI', api: 'openai-completions', baseUrl: 'https://api.agnes-ai.cn/v1' },
+    { id: 'deepseek', label: 'DeepSeek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com' },
+    {
+      id: 'openai-compatible',
+      label: 'OpenAI-compatible endpoint',
+      api: 'openai-completions',
+      baseUrl: 'https://endpoint.invalid/v1',
+    },
+  ]
+  const h = await setup([], providers)
+  const syntheticRelay = ['sk-', 'TestRelayKey0123456789abcdefghijklmnopqrstuvwxyzABCD'].join('')
+
+  // 1. Breadcrumb "返回到 模型与账号" from DeepSeek -> welcome wall custom compatible keeps key & never auto-probes on Base URL input.
+  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  await vi.waitFor(() => expect(h.doc.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
+  h.input('config-api-key').value = syntheticRelay
+  h.input('config-api-key').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  await h.click('[data-testid="settings-subpage-back"]')
+  // happy-dom uses a separate Window instance from globalThis.history; emit popstate so PushStack commits the unmount and invokes onLeave().
+  history.replaceState(null, '', '/')
+  ;(window as Window).dispatchEvent(new (window as Window).Event('popstate'))
+  await vi.waitFor(() => expect(h.doc.querySelector('[data-testid="account-page-add"]')).toBeNull())
+  await settle()
+  expect(h.input('config-api-key').value).toBe('')
+  await vi.waitFor(() =>
+    expect(
+      h.doc.querySelector('.config-accounts-welcome [data-provider="openai-compatible"]'),
+    ).not.toBeNull(),
+  )
+  const callsBeforeBreadcrumbSwitch = h.config.test.mock.calls.length
+  await h.click('.config-accounts-welcome [data-provider="openai-compatible"]')
+  expect(h.input('config-api-key').value).toBe(syntheticRelay)
+  expect(h.doc.getElementById('config-state')?.textContent).toContain('已保留')
+
+  // Filling a valid new Base URL after cross-origin switch must NOT auto-probe (even past the 1000ms debounce).
+  vi.useFakeTimers()
+  try {
+    h.input('config-base-url').value = 'https://third-party-gateway.example/v1'
+    h.input('config-base-url').dispatchEvent(
+      new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+    )
+    h.input('config-base-url').dispatchEvent(
+      new (window as Window).Event('blur', { bubbles: true }) as unknown as Event,
+    )
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(h.config.test.mock.calls.length).toBe(callsBeforeBreadcrumbSwitch)
+    expect(h.doc.getElementById('config-state')?.textContent).toContain('已保留')
+  } finally {
+    vi.useRealTimers()
+  }
+
+  // Explicit click on Test authorizes the target and executes the probe.
+  h.config.test.mockResolvedValueOnce({
+    verified: true,
+    models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+  })
+  await h.click('#config-test')
+  await settle()
+  expect(h.config.test.mock.calls.length).toBe(callsBeforeBreadcrumbSwitch + 1)
+
+  // 2. Switching from llm.sg preset -> "换一个服务商" -> custom compatible must NOT restore llm.sg baseUrl and must NOT auto-probe.
+  await h.click('#config-provider-change')
+  await h.click('#config-provider-choices [data-provider="preset:llm-sg"]')
+  expect(h.input('config-base-url').value).toBe('https://api.llm.sg/v1')
+  h.input('config-api-key').value = syntheticRelay
+  h.input('config-api-key').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  const callsBeforeLlmSgSwitch = h.config.test.mock.calls.length
+  await h.click('#config-provider-change')
+  await h.click('#config-provider-choices [data-provider="openai-compatible"]')
+  expect(h.input('config-base-url').value).toBe('')
+  expect(h.input('config-api-key').value).toBe(syntheticRelay)
+  expect(h.doc.getElementById('config-state')?.textContent).toContain('已保留')
+  expect(h.config.test.mock.calls.length).toBe(callsBeforeLlmSgSwitch)
+
+  // 3. Explicit Cancel -> Discard must wipe the preserved draft so re-entering starts blank.
+  await h.click('#config-account-cancel')
+  const discardConfirm = h.doc.getElementById('config-account-discard-confirm') as
+    | (HTMLButtonElement & { hidden?: boolean })
+    | null
+  if (discardConfirm && !h.doc.getElementById('config-account-discard')?.hasAttribute('hidden'))
+    discardConfirm.click()
+  await settle()
+  await h.click('.config-accounts-welcome [data-provider="openai-compatible"]')
+  expect(h.input('config-api-key').value).toBe('')
+  h.controller.close()
+})
+
+it('isolates reprobe accountId when an existing compatible account moves endpoints with a new key and saves clean capabilities', async () => {
+  const compatible = {
+    id: 'openai-compatible',
+    label: 'OpenAI-compatible endpoint',
+    api: 'openai-completions',
+    baseUrl: 'https://endpoint.invalid/v1',
+  }
+  const relayAccountId = 'acct-01234567-89ab-cdef-0123-456789abcdef'
+  const existingRelay: ConfigAccount = {
+    ...account(relayAccountId),
+    label: 'relay-a',
+    providerId: 'openai-compatible',
+    baseUrl: 'https://endpoint-a.example/v1',
+    model: 'model-x',
+    models: [{ id: 'model-x', name: 'Model X', input: ['text', 'image'] }],
+    credentialConfigured: true,
+  }
+  const h = await setup([existingRelay], [OPENAI, compatible])
+  await h.click('button[aria-label="编辑 relay-a"]')
+  const imageBox = () =>
+    h.doc.querySelector('#config-model-inputs input[value="image"]') as unknown as HTMLInputElement | null
+  await vi.waitFor(() => expect(imageBox()?.checked).toBe(true))
+
+  // Moving endpoint WITHOUT a new key keeps the real accountId so Host can enforce credential refusal.
+  h.input('config-base-url').value = 'https://endpoint-b.example/v1'
+  h.input('config-base-url').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  h.config.test.mockResolvedValueOnce({ verified: false, models: [] })
+  await h.click('#config-test')
+  await settle()
+  expect(h.config.test).toHaveBeenLastCalledWith(
+    expect.objectContaining({ accountId: relayAccountId, baseUrl: 'https://endpoint-b.example/v1' }),
+  )
+
+  // Supplying a new key for Endpoint B isolates the reprobe accountId (within protocol's 48-char limit) so Host returns Endpoint B's pure ['text'].
+  const syntheticEndpointB = 'synthetic-endpoint-b-key'
+  h.input('config-api-key').value = syntheticEndpointB
+  h.input('config-api-key').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  h.config.test.mockResolvedValueOnce({
+    verified: true,
+    models: [{ id: 'model-x', name: 'Model X', input: ['text'] }],
+  })
+  await h.click('#config-test')
+  await settle()
+  const reprobeCall = (h.config.test.mock.calls.at(-1) as unknown[] | undefined)?.[0] as
+    | { accountId?: string; baseUrl?: string; apiKey?: string }
+    | undefined
+  expect(reprobeCall).toMatchObject({
+    baseUrl: 'https://endpoint-b.example/v1',
+    apiKey: syntheticEndpointB,
+  })
+  expect(reprobeCall?.accountId).toBe('reprobe-01234567-89ab-cdef-0123-456789abcdef')
+  expect(reprobeCall?.accountId?.length).toBeLessThanOrEqual(48)
+  expect(reprobeCall?.accountId).toMatch(/^[a-z0-9][a-z0-9-]{0,47}$/)
+  expect(imageBox()?.checked).toBe(false)
+
+  h.config.save.mockResolvedValueOnce({
+    profile: 'default',
+    revision: 5,
+    configured: true,
+    effect: 'new-sessions',
+    defaultAccountId: relayAccountId,
+    accounts: [
+      {
+        ...existingRelay,
+        baseUrl: 'https://endpoint-b.example/v1',
+        models: [{ id: 'model-x', name: 'Model X', input: ['text'] }],
+      },
+    ],
+    provider: {
+      id: 'openai-compatible',
+      baseUrl: 'https://endpoint-b.example/v1',
+      model: 'model-x',
+      credentialConfigured: true,
+    },
+  })
+  await h.click('#config-save')
+  await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+  expect(h.config.save).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      accountId: relayAccountId,
+      baseUrl: 'https://endpoint-b.example/v1',
+      models: [expect.objectContaining({ id: 'model-x', input: ['text'] })],
+    }),
+  )
   h.controller.close()
 })

@@ -1,4 +1,7 @@
 @layer app {
+  #config {
+    contain: layout style;
+  }
   @media (prefers-reduced-motion: no-preference) {
     #config[open] {
       opacity: 1;

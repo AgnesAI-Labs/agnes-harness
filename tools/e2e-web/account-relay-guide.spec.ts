@@ -2,9 +2,11 @@ import { createServer, type Server } from 'node:http'
 import { expect, test } from './fixtures.js'
 import { chooseWorkspace, preferences, settings } from './ui.js'
 
-async function startMockGateway(): Promise<{ url: string; close(): Promise<void> }> {
+async function startMockGateway(): Promise<{ url: string; hits(): number; close(): Promise<void> }> {
+  let modelHits = 0
   const server: Server = createServer((req, res) => {
     if (req.url === '/v1/models') {
+      modelHits += 1
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(
         JSON.stringify({
@@ -26,6 +28,7 @@ async function startMockGateway(): Promise<{ url: string; close(): Promise<void>
   if (!address || typeof address === 'string') throw new Error('Mock gateway did not bind')
   return {
     url: `http://127.0.0.1:${address.port}/v1`,
+    hits: () => modelHits,
     close: () =>
       new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
   }
@@ -46,11 +49,12 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await settings(page, 'zh-CN')
     await page.locator('#model-settings').click()
 
-    // 0-account welcome wall renders all 3 tiers including Agnes AI, DeepSeek, and custom compatible endpoint.
+    // 0-account welcome wall renders all 3 tiers including Agnes AI, DeepSeek, and custom compatible endpoint without duplicate "more" tile.
     const accountsHost = page.locator('#config-accounts')
     await expect(accountsHost.locator('[data-provider="agnes-ai"]')).toBeVisible()
     await expect(accountsHost.locator('[data-provider="deepseek"]')).toBeVisible()
     await expect(accountsHost.locator('[data-provider="openai-compatible"]')).toBeVisible()
+    await expect(accountsHost.locator('[data-provider="more"]')).toHaveCount(0)
 
     // Pick DeepSeek, paste a whitespace-wrapped relay key -> trims key and displays relay guide card.
     await accountsHost.locator('[data-provider="deepseek"]').click()
@@ -64,33 +68,47 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await expect(page.getByTestId('relay-switch-agnes-cn')).toBeVisible()
     await expect(page.getByTestId('relay-switch-custom')).toBeVisible()
 
-    // Switch to custom compatible gateway: key is preserved and base URL is focused.
-    await page.getByTestId('relay-switch-custom').click()
+    // Leaving via the top breadcrumb ("返回到 模型与账号") back to the welcome wall and picking custom compatible preserves the 55-char key with 0 cross-origin auto-probes.
+    await page.getByTestId('settings-subpage-back').click()
+    await expect(accountsHost.locator('[data-provider="openai-compatible"]')).toBeVisible()
+    await accountsHost.locator('[data-provider="openai-compatible"]').click()
     await expect(keyInput).toHaveValue(syntheticRelay)
+    await expect(page.locator('#config-state')).toContainText('已保留')
     const baseUrl = page.locator('#config-base-url')
     await expect(baseUrl).toBeVisible()
 
-    // Going back via "换一个服务商" (#config-provider-change) through Agnes AI and into custom compatible preserves the 55-char key and keeps state honest without cross-origin auto-probing.
+    // Filling a trailing-dot reserved .invalid. URL keeps Save disabled; filling a valid new URL must NOT auto-probe.
+    const saveButton = page.locator('#config-save')
+    await page.getByTestId('compatible-quick-model-deepseek-chat').click()
+    await expect(saveButton).toBeDisabled()
+    await baseUrl.fill('https://local.endpoint.invalid./v1')
+    await expect(saveButton).toBeDisabled()
+    await baseUrl.fill('not-a-url')
+    await expect(saveButton).toBeDisabled()
+
+    // Going back via "换一个服务商" (#config-provider-change) through Agnes AI and llm.sg into custom compatible preserves the 55-char key without leaking llm.sg baseUrl.
     await page.locator('#config-provider-change').click()
     await page.locator('#config-provider-choices [data-provider="agnes-ai"]').click()
     await expect(keyInput).toHaveValue(syntheticRelay)
     await expect(page.locator('#config-state')).toContainText('已保留')
     await page.locator('#config-provider-change').click()
+    await page.locator('#config-provider-choices [data-provider="preset:llm-sg"]').click()
+    await expect(keyInput).toHaveValue(syntheticRelay)
+    await expect(baseUrl).toHaveValue('https://api.llm.sg/v1')
+    await page.locator('#config-provider-change').click()
     await page.locator('#config-provider-choices [data-provider="openai-compatible"]').click()
     await expect(keyInput).toHaveValue(syntheticRelay)
+    await expect(baseUrl).toHaveValue('')
     await expect(page.locator('#config-state')).toContainText('已保留')
 
-    // Empty and malformed compatible URLs keep Save locked even after picking a quick-add model pill.
-    const saveButton = page.locator('#config-save')
-    await page.getByTestId('compatible-quick-model-deepseek-chat').click()
-    await expect(saveButton).toBeDisabled()
-    await baseUrl.fill('not-a-url')
-    await expect(saveButton).toBeDisabled()
-
-    // Valid reachable mock gateway probes models, skips deepseek-embed, auto-picks deepseek-chat, and unlocks Save.
+    // Valid reachable mock gateway probes models only on explicit Test, skips deepseek-embed, auto-picks deepseek-chat, and unlocks Save.
     await baseUrl.fill(gateway.url)
+    await page.waitForTimeout(1150)
+    expect(gateway.hits()).toBe(0)
+    await expect(page.locator('#config-state')).toContainText('已保留')
     await page.locator('#config-test').click()
     await expect(page.locator('#config-model')).toHaveValue('deepseek-chat')
+    expect(gateway.hits()).toBeGreaterThanOrEqual(1)
     await expect(saveButton).toBeEnabled()
     await saveButton.click()
     await expect(page.getByTestId('accounts-primary-summary')).toHaveAttribute('data-state', 'ready')
