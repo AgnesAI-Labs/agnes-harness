@@ -135,6 +135,11 @@
       transform: translate(-48%, -58%) scale(1.06);
     }
   }
+  /* Settings owns the foreground. Keep the hero readable without animating it behind the scrim. */
+  body:has(#config[open]) #empty-state :is(.empty-state-copy, .empty-state-copy > span),
+  body:has(#config[open]) #empty-state .empty-state-welcome::before {
+    animation: none;
+  }
   .empty-state-lockup .empty-brand-mark {
     transition: transform 600ms cubic-bezier(0.3, 1.4, 0.5, 1);
   }
