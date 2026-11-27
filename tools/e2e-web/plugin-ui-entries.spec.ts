@@ -311,11 +311,30 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   await expect(page.getByRole('img', { name: 'Route diagram' })).toHaveCount(0)
   await dispatchSettings.click()
   await expect(page.getByText('Set the name of the secondary dispatch queue.', { exact: true })).toBeVisible()
+  // Make the modal exit overlap a fast configuration read, even on a lightly loaded machine.
+  const settingsDialog = page.locator('#config')
+  await settingsDialog.evaluate((dialog) => dialog.style.setProperty('--motion-layer-exit', '800ms'))
   await page.getByRole('button', { name: 'Configure', exact: true }).click()
   await expect(configName).toHaveValue('Secondary dispatch')
+  expect(await settingsDialog.evaluate((dialog: HTMLDialogElement) => dialog.open)).toBe(false)
+  await settingsDialog.evaluate((dialog) => dialog.style.removeProperty('--motion-layer-exit'))
   await expect(configPanel.getByTestId('plugin-config-entry')).toHaveCount(0)
+  await expect(configPanel.getByTestId('plugin-config-exact-row')).toHaveText('ext:e2e/dispatch-secondary')
+  const save = configPanel.getByTestId('plugin-config-save')
+  await expect(save).toBeEnabled()
+  const nextRequest = (action: 'validate' | 'save') =>
+    page.waitForRequest((request) => {
+      if (new URL(request.url()).pathname !== `/admin/plugins/api/config/${action}`) return false
+      const body = request.postDataJSON()
+      return body.id === dispatch.id && body.rowId === 'ext:e2e/dispatch-secondary'
+    })
+  const validated = nextRequest('validate')
   await configName.fill('Prepared dispatch')
-  await configPanel.getByTestId('plugin-config-save').click()
+  await expect(configName).toHaveValue('Prepared dispatch')
+  expect((await validated).postDataJSON().value).toEqual({ name: 'Prepared dispatch' })
+  const saved = nextRequest('save')
+  await save.click()
+  expect((await saved).postDataJSON().value).toEqual({ name: 'Prepared dispatch' })
   await expect
     .poll(async () => {
       const { entries } = await client.packages.config.get({ profile, id: dispatch.id })
