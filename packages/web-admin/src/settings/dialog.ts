@@ -49,6 +49,21 @@ export function configurationReason(error: unknown, t: (key: string) => string =
     return t('settings.config.invalidBaseUrl')
   }
   if (field === 'apiKey') return t('settings.key.endpointChanged')
+  const rawData =
+    error !== null &&
+    typeof error === 'object' &&
+    'data' in error &&
+    error.data &&
+    typeof error.data === 'object'
+      ? (error.data as Record<string, unknown>)
+      : undefined
+  const rawReason =
+    typeof rawData?.reason === 'string'
+      ? rawData.reason
+      : typeof rawData?.code === 'string'
+        ? rawData.code
+        : undefined
+  if (rawReason === 'CONFIG_CREDENTIAL_REJECTED') return t('settings.config.credentialRejected')
   const localized = appServerErrorMessage(error, document.documentElement.lang)
   if (localized) return localized.replace(INLINE_DIAGNOSTIC_SUFFIX, '').trim()
   if (error !== null && typeof error === 'object') {

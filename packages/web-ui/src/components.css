@@ -1734,26 +1734,24 @@
     min-height: var(--s32);
   }
 
-  /* Phone navigation shares the available strip; long labels wrap inside full touch targets. */
+  /* Phone navigation keeps single-line tab labels inside full touch targets and scrolls cleanly. */
   @media (max-width: 767px) {
     .ant-tabs-dropdown .ant-tabs-dropdown-menu-item {
       min-height: var(--control-height-touch);
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-list {
-      flex: 1 1 auto;
-      width: 100%;
-      min-width: 0;
+      flex: 0 0 auto;
+      min-width: 100%;
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-tab {
-      flex: 1 1 0;
+      flex: 0 0 auto;
       min-width: var(--control-height-touch);
       min-height: var(--control-height-touch);
-      padding: var(--s8) var(--s4);
+      padding: var(--s8) var(--s12);
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-tab-btn {
-      width: 100%;
-      white-space: normal;
-      overflow-wrap: anywhere;
+      white-space: nowrap;
+      overflow-wrap: normal;
       text-align: center;
     }
   }

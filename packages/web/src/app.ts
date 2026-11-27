@@ -1313,7 +1313,7 @@ const firstRun = createFirstRunController({
   banner: hosts.doctorNotice,
   client,
   storage: safeThemeStorage(),
-  attachAccount: (host) => settings.attachInline(host),
+  attachAccount: (host, onState) => settings.attachInline(host, onState),
   connectAccount: () => settings.submitInline(),
   selectDemo: async () => {
     await modelRefresh.request()

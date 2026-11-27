@@ -67,6 +67,10 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.relayGuide.switched': 'Switched to {target} with your key kept. Testing connection…',
     'accounts.relayGuide.switchedCustom':
       'Switched to custom OpenAI-compatible endpoint with your key kept. Enter the base URL, then test or add models below.',
+    'accounts.preservedKeyReady':
+      'Kept the API key you entered. Confirm this provider, then click Test connection or Save.',
+    'accounts.preservedKeyCustom':
+      'Kept the API key you entered. Enter the endpoint URL to fetch models, or quick-add models below.',
     'accounts.compatible.quickAdd': 'Quick-add common models',
     'accounts.compatible.quickAddHint':
       'If this gateway does not expose /models, click common models below or enter a model ID to save right away.',
@@ -131,7 +135,7 @@ export const settingsLocaleCatalog: LocaleCatalog = {
       'Endpoint changed. Enter the API key again to authorize sending it to this endpoint.',
     'settings.config.credentialRequired': 'An API key is required. Enter the key and retry.',
     'settings.config.credentialRejected':
-      'This API key was rejected by the service. Check that you chose the right gateway or provider, or try another valid key.',
+      'This API key was rejected by the gateway. Check that it was issued by this provider, or try another key.',
     'settings.config.credentialPermissions':
       'Credential storage permissions are invalid. Ensure AGH_HOME and its secrets/auth directories belong to the current user, with directories 0700 and files 0600. Check data/audit/configuration.jsonl for the affected path.',
     'settings.config.credentialNoSpace':
@@ -342,6 +346,10 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.relayGuide.switched': '已保留密钥并切换到 {target}，正在测试连接…',
     'accounts.relayGuide.switchedCustom':
       '已保留密钥并切换到自定义兼容地址。填好服务地址后可自动测连，也可直接在下方点选常用模型保存。',
+    'accounts.preservedKeyReady':
+      '已保留刚才填入的密钥。确认是当前服务商后，点击「测试连接」或「保存」即可继续。',
+    'accounts.preservedKeyCustom':
+      '已保留刚才填入的密钥。填好服务地址后可点击获取模型，也可直接在下方点选常用模型保存。',
     'accounts.compatible.quickAdd': '一键填入常用模型',
     'accounts.compatible.quickAddHint':
       '若网关未开放 /models 列表，直接点选下方常用模型胶囊或手动输入模型 ID，即可立即保存。',
@@ -401,7 +409,7 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'settings.key.endpointChanged': '服务地址已更改。请重新输入 API Key，确认将其发送到这个地址。',
     'settings.config.credentialRequired': '需要填写 API Key，请输入密钥后重试。',
     'settings.config.credentialRejected':
-      '这把密钥被当前服务商拒绝了，请核对是否选对了网关/服务商，或换一把有效密钥再试。',
+      '这把密钥被网关拒绝了。请核对是不是这个服务商签发的，或换一把再试。',
     'settings.config.credentialPermissions':
       '凭据存储权限不符合要求。请确认 AGH_HOME 及 secrets/auth 目录属于当前用户，目录权限为 0700、文件权限为 0600；具体路径见 data/audit/configuration.jsonl。',
     'settings.config.credentialNoSpace': '凭据存储所在磁盘空间不足。请释放 AGH_HOME 所在磁盘的空间后重试。',

@@ -15,8 +15,17 @@ import {
   unmountRegion,
 } from '@agnes/web-ui'
 import { createElement } from 'react'
+import { providerValue, renderAccountProviders } from './account-provider-options.js'
 import { applySaveState } from './account-save.js'
-import { cleanApiKey, isValidCompatibleEndpoint } from './account-smart-defaults.js'
+import {
+  cleanApiKey,
+  detectGatewayKeyMismatch,
+  isSameDraftOrigin,
+  isValidCompatibleEndpoint,
+  type PreservedAccountDraft,
+  type RelaySwitchTarget,
+  type SavedProviderSummary,
+} from './account-smart-defaults.js'
 import { COMPATIBLE_PROVIDER } from './account-tiles.js'
 import { option, optionalElement, type SettingsElements } from './dialog.js'
 import { modelSlotsPanel } from './model-slots.js'
@@ -70,6 +79,7 @@ export function bindAccountDialogControls(params: {
   optionalElement('config-account-discard-confirm', 'button')?.addEventListener('click', params.onDiscard)
   optionalElement('config-account-cancel', 'button')?.addEventListener('click', params.onRequestClose)
   optionalElement('config-account-back', 'button')?.addEventListener('click', params.onBack)
+  optionalElement('config-provider-change', 'button')?.addEventListener('click', params.onBack)
   optionalElement('account-dialog-close', 'button')?.addEventListener('click', params.onRequestClose)
   params.accountDialog?.addEventListener('click', (event) => {
     if (event.target === params.accountDialog) params.onRequestClose()
@@ -529,6 +539,7 @@ export function applyProviderSelectionValues(params: {
   id: string
   preset: { baseUrl: string; label: string } | undefined
   keptKey: string
+  restoredBaseUrl?: string | undefined
   isOAuth(): boolean
   suggestLabel(label: string): void
   setPreserving(value: boolean): void
@@ -540,6 +551,8 @@ export function applyProviderSelectionValues(params: {
   if (params.preset) {
     params.ui.baseUrl.value = params.preset.baseUrl
     params.suggestLabel(params.preset.label)
+  } else if (params.id === COMPATIBLE_PROVIDER && params.restoredBaseUrl) {
+    params.ui.baseUrl.value = params.restoredBaseUrl
   }
   if (params.keptKey && !params.isOAuth()) params.ui.apiKey.value = params.keptKey
 }
@@ -595,5 +608,106 @@ export async function runOAuthModelCheck(params: {
     if (params.ownsTest()) params.onError(error)
   } finally {
     if (params.ownsTest()) params.onDone()
+  }
+}
+
+/** Projects provider/auth/baseUrl fields for the active draft without reading stored secrets back. */
+export function syncProviderFormFields(params: {
+  ui: SettingsElements
+  providers: readonly ConfigProvider[]
+  saved: SavedProviderSummary | undefined
+  providerId(): string
+  tr: Translator
+}): void {
+  renderAccountProviders(params.ui, params.providers, params.saved?.id)
+  const selected = params.providers.find((provider) => provider.id === params.providerId())
+  const savedAuth = params.saved && 'authType' in params.saved ? params.saved.authType : undefined
+  syncAuthMethodSelect(params.ui, selected, savedAuth, params.tr)
+  if (selected) params.ui.provider.value = providerValue(selected, params.ui.authMethod.value)
+  params.ui.baseUrl.value = params.saved?.baseUrl ?? selected?.baseUrl ?? ''
+  params.ui.apiKey.value = ''
+}
+
+/** Resolves the status text shown after resetting a connection draft. */
+export function resetTestNotice(params: {
+  retest: boolean
+  hasSaved: boolean
+  apiKey: string
+  isOAuth: boolean
+  tr: Translator
+}): { text: string; tone: '' | 'warn' } {
+  if (params.retest) return { text: params.tr('settings.state.connectionChanged'), tone: 'warn' }
+  if (!params.hasSaved && !params.apiKey.trim() && !params.isOAuth)
+    return { text: params.tr('settings.state.notConfigured'), tone: '' }
+  return { text: '', tone: '' }
+}
+
+/** Updates account dialog heading and subtitle for add vs edit modes. */
+export function syncAccountDialogCopy(
+  title: HTMLElement | undefined,
+  context: HTMLElement | undefined,
+  editing: boolean,
+  tr: Translator,
+): void {
+  if (title) title.textContent = tr(editing ? 'settings.account.detailsTitle' : 'settings.account.addTitle')
+  if (context) context.textContent = editing ? tr('settings.account.editContext') : ''
+}
+
+/** Completes post-selection status/probe behavior after switching via the provider wall. */
+export function finalizeProviderSelection(params: {
+  kept: PreservedAccountDraft | undefined
+  keptKey: string
+  providerId: string
+  baseUrl: string
+  isOAuth: boolean
+  isCompatible: boolean
+  hasPreset: boolean
+  endpointValid: boolean
+  ui: Pick<SettingsElements, 'baseUrl' | 'apiKey'>
+  say(text: string, tone?: '' | 'progress' | 'ok' | 'warn'): void
+  runAutoTest(): void
+  tr: Translator
+}): void {
+  if (params.keptKey && !params.isOAuth) {
+    if (isSameDraftOrigin(params.kept, params.providerId, params.baseUrl) && params.endpointValid) {
+      if (!detectGatewayKeyMismatch(params.providerId, params.keptKey)) params.runAutoTest()
+    } else {
+      params.say(
+        params.tr(
+          params.isCompatible && !params.baseUrl.trim()
+            ? 'accounts.preservedKeyCustom'
+            : 'accounts.preservedKeyReady',
+        ),
+      )
+    }
+  }
+  if (params.isCompatible && !params.hasPreset) params.ui.baseUrl.focus()
+  else if (!params.isOAuth) params.ui.apiKey.focus()
+}
+
+/** Completes one-click relay switching after form values are applied. */
+export function finalizeRelaySwitch(params: {
+  target: RelaySwitchTarget
+  preservedKey: string
+  ui: Pick<SettingsElements, 'baseUrl'>
+  suggestLabel(label: string): void
+  renderKeyHint(): void
+  updateButtons(): void
+  say(text: string, tone?: '' | 'progress' | 'ok' | 'warn'): void
+  runAutoTest(): void
+  tr: Translator
+}): void {
+  params.suggestLabel(params.tr(params.target.accountLabelKey))
+  params.renderKeyHint()
+  params.updateButtons()
+  if (params.target.autoTest && params.preservedKey) {
+    params.say(
+      params.tr('accounts.relayGuide.switched', { target: params.tr(params.target.accountLabelKey) }),
+      'progress',
+    )
+    params.runAutoTest()
+  } else {
+    params.say(params.tr('accounts.relayGuide.switchedCustom'), '')
+    params.ui.baseUrl.focus()
   }
 }

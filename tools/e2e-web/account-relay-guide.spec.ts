@@ -33,6 +33,7 @@ async function startMockGateway(): Promise<{ url: string; close(): Promise<void>
 
 test('models and accounts relay guidance, draft preservation, endpoint validation and honest unverified state', async ({
   page,
+  browser,
   runtime,
 }) => {
   const gateway = await startMockGateway()
@@ -69,10 +70,15 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     const baseUrl = page.locator('#config-base-url')
     await expect(baseUrl).toBeVisible()
 
-    // Going back via "换一个服务商" and returning preserves the unsaved key.
-    await page.locator('#config-account-back').click()
+    // Going back via "换一个服务商" (#config-provider-change) through Agnes AI and into custom compatible preserves the 55-char key and keeps state honest without cross-origin auto-probing.
+    await page.locator('#config-provider-change').click()
+    await page.locator('#config-provider-choices [data-provider="agnes-ai"]').click()
+    await expect(keyInput).toHaveValue(syntheticRelay)
+    await expect(page.locator('#config-state')).toContainText('已保留')
+    await page.locator('#config-provider-change').click()
     await page.locator('#config-provider-choices [data-provider="openai-compatible"]').click()
     await expect(keyInput).toHaveValue(syntheticRelay)
+    await expect(page.locator('#config-state')).toContainText('已保留')
 
     // Empty and malformed compatible URLs keep Save locked even after picking a quick-add model pill.
     const saveButton = page.locator('#config-save')
@@ -109,6 +115,22 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await page.locator('#config-add-account').click()
     await page.locator('#config-provider-choices [data-provider="deepseek"]').click()
     await expect(keyInput).toHaveAttribute('type', 'password')
+
+    // A brand-new incognito browser context must still render the unverified compatible account honestly (never claiming "已连接").
+    const incognito = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    try {
+      const freshPage = await incognito.newPage()
+      await preferences(freshPage, 'zh-CN', 'dark')
+      await freshPage.goto(runtime.url)
+      await settings(freshPage, 'zh-CN')
+      await freshPage.locator('#model-settings').click()
+      const freshRow = freshPage.locator('.config-account', { hasText: '127.0.0.1:9' })
+      await expect(freshRow).toBeVisible()
+      await expect(freshRow).toHaveAttribute('data-status', 'unverified')
+      await expect(freshRow.locator('.agh-tag[data-tone="warn"]')).toContainText('待验证')
+    } finally {
+      await incognito.close()
+    }
   } finally {
     await gateway.close()
   }

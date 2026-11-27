@@ -145,22 +145,37 @@ export function ResourcesTab({
     }
   }, [actionsHost])
   useEffect(() => {
-    queueMicrotask(() => {
-      if (visible.current === active) mounted.current?.setActive(active)
+    if (!active || typeof requestAnimationFrame === 'undefined') {
+      queueMicrotask(() => {
+        if (visible.current === active) mounted.current?.setActive?.(active)
+      })
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      if (visible.current === active) mounted.current?.setActive?.(active)
     })
+    return () => cancelAnimationFrame(frame)
   }, [active])
   useEffect(() => {
     let current = true
     const requestedScope = scope.current
     if (requestedScope.packageRevision !== packageRevision) return
-    // Resource sync renders its regions synchronously; begin after this React commit.
-    queueMicrotask(() => {
+    const run = () => {
       const controller = mounted.current
       if (current && controller)
         void controller.sync(workspaceId ? { tab, workspaceId } : { tab }).then(() => {
           if (current) setLoadedScope(requestedScope)
         })
-    })
+    }
+    // Defer resource-region reconciliation past the tab switch paint frame so tab motion stays smooth.
+    if (typeof requestAnimationFrame !== 'undefined') {
+      const frame = requestAnimationFrame(run)
+      return () => {
+        current = false
+        cancelAnimationFrame(frame)
+      }
+    }
+    queueMicrotask(run)
     return () => {
       current = false
     }

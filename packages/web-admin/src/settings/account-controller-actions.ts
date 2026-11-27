@@ -1,4 +1,10 @@
-import type { ConfigModel, ConfigSnapshot, ConfigTestResult, ModelSettings } from '@agnes/protocol'
+import type {
+  ConfigAccountInput,
+  ConfigModel,
+  ConfigSnapshot,
+  ConfigTestResult,
+  ModelSettings,
+} from '@agnes/protocol'
 import type { Client } from '@agnes/sdk/browser'
 import { catalogueErrorText } from './account-compatible.js'
 import {
@@ -200,7 +206,12 @@ export async function runAccountSaveFlow(params: {
       }),
       tr: params.tr,
     })
-    recordAccountVerification(resolveSavedAccountId(saved, params.editingId), params.verifiedByProbe)
+    recordAccountVerification({
+      accountId: resolveSavedAccountId(saved, params.editingId),
+      providerId: request.providerId,
+      baseUrl: request.baseUrl,
+      verifiedByProbe: params.verifiedByProbe,
+    })
     if (!params.isCurrent(true)) {
       try {
         await params.onSaved(saved)
@@ -229,4 +240,71 @@ export async function runAccountSaveFlow(params: {
     params.setSavePending(false)
     if (params.isCurrent(false)) params.updateButtons()
   }
+}
+
+export async function runAccountRowAction(params: {
+  client: Client['config']
+  accountId: string
+  action: ConfigAccountInput['action']
+  expectedRevision: number
+  isCurrent(): boolean
+  setSavePending(value: boolean): void
+  clearApiKey(): void
+  updateButtons(): void
+  onSaved(saved: ConfigSnapshot): Promise<void>
+  setRefreshError(message: string): void
+  onApplied(saved: ConfigSnapshot): void
+  setError(error: unknown): void
+  tr: Translator
+}): Promise<void> {
+  params.setSavePending(true)
+  params.clearApiKey()
+  params.updateButtons()
+  try {
+    const saved = await params.client.account({
+      accountId: params.accountId,
+      action: params.action,
+      expectedRevision: params.expectedRevision,
+    })
+    reportAccountSaved(saved.effect)
+    try {
+      await params.onSaved(saved)
+    } catch {
+      if (params.isCurrent()) params.setRefreshError(params.tr('settings.saved.refreshFailed'))
+    }
+    if (params.isCurrent()) params.onApplied(saved)
+  } catch (error) {
+    if (params.isCurrent()) params.setError(error)
+  } finally {
+    params.setSavePending(false)
+    if (params.isCurrent()) params.updateButtons()
+  }
+}
+
+export async function runVerifyAndSave(params: {
+  canRun: boolean
+  endpointValid(): boolean
+  readInput(): unknown
+  setError(error: unknown): void
+  needsTest(): boolean
+  runTest(): Promise<void>
+  canProceedAfterTest(): boolean
+  getRevision(): number | undefined
+  runSave(): Promise<void>
+  hasFormError(): boolean
+}): Promise<boolean> {
+  if (!params.canRun) return false
+  if (!params.endpointValid()) {
+    try {
+      params.readInput()
+    } catch (error) {
+      params.setError(error)
+    }
+    return false
+  }
+  if (params.needsTest()) await params.runTest()
+  if (!params.canProceedAfterTest()) return false
+  const previous = params.getRevision()
+  await params.runSave()
+  return params.getRevision() !== previous && !params.hasFormError()
 }

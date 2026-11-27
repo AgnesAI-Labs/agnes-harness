@@ -3,7 +3,11 @@ import {
   cleanApiKey,
   detectGatewayKeyMismatch,
   isAuthFailureError,
+  isSameDraftOrigin,
+  isValidCompatibleEndpoint,
   pickDefaultModel,
+  recordAccountVerification,
+  unverifiedAccountIds,
 } from '../src/settings/account-smart-defaults.js'
 
 const sampleRelayValue = ['sk-', 'TestRelayKey0123456789abcdefghijklmnopqrstuvwxyzABCD'].join('')
@@ -81,5 +85,70 @@ describe('isAuthFailureError', () => {
     expect(isAuthFailureError(new Error('HTTP 401 Unauthorized'))).toBe(true)
     expect(isAuthFailureError({ code: 'INVALID_API_KEY' })).toBe(true)
     expect(isAuthFailureError(new Error('ECONNREFUSED'))).toBe(false)
+  })
+})
+
+describe('isValidCompatibleEndpoint', () => {
+  it.each([
+    ['https://api.example.com/v1', true],
+    ['http://localhost:8000/v1', true],
+    ['http://127.0.0.1:9/v1', true],
+    ['http://[::1]:8000/v1', true],
+    ['http://litellm:4000/v1', true],
+    ['http://ollama:11434/v1', true],
+    ['', false],
+    ['not-a-url', false],
+    ['https://endpoint.invalid/v1', false],
+    ['https://foo.invalid/v1', false],
+    ['https://api.example.com/v1?x=1', false],
+    ['https://api.example.com/v1#frag', false],
+    ['https://user:pass@api.example.com/v1', false],
+    ['https://{host}/v1', false],
+    ['ftp://example.com/v1', false],
+  ])('validates %s -> %s in lockstep with Host parseBaseUrl', (url, expected) => {
+    expect(isValidCompatibleEndpoint(url)).toBe(expected)
+  })
+})
+
+describe('positive verification stamps and draft origin checks', () => {
+  it('defaults compatible accounts to unverified without a matching live-probe stamp', () => {
+    const accounts = [
+      { accountId: 'compat-1', providerId: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1' },
+      { accountId: 'direct-1', providerId: 'deepseek', baseUrl: 'https://api.deepseek.com' },
+    ]
+    recordAccountVerification({
+      accountId: 'compat-1',
+      providerId: 'openai-compatible',
+      baseUrl: 'http://127.0.0.1:9/v1',
+      verifiedByProbe: false,
+    })
+    expect([...unverifiedAccountIds(accounts)]).toEqual(['compat-1'])
+
+    recordAccountVerification({
+      accountId: 'compat-1',
+      providerId: 'openai-compatible',
+      baseUrl: 'http://127.0.0.1:9/v1/',
+      verifiedByProbe: true,
+    })
+    expect([...unverifiedAccountIds(accounts)]).toEqual([])
+
+    // Changing the endpoint invalidates the earlier stamp until the new URL passes a probe.
+    expect([
+      ...unverifiedAccountIds([
+        { accountId: 'compat-1', providerId: 'openai-compatible', baseUrl: 'http://127.0.0.1:10/v1' },
+      ]),
+    ]).toEqual(['compat-1'])
+  })
+
+  it('only treats exact same provider and baseUrl as same-origin for draft re-entry', () => {
+    const draft = {
+      key: sampleRelayValue,
+      originProviderId: 'deepseek',
+      originBaseUrl: 'https://api.deepseek.com',
+      customBaseUrl: '',
+    }
+    expect(isSameDraftOrigin(draft, 'deepseek', 'https://api.deepseek.com/')).toBe(true)
+    expect(isSameDraftOrigin(draft, 'agnes-ai', 'https://api.agnes-ai.cn/v1')).toBe(false)
+    expect(isSameDraftOrigin(draft, 'openai-compatible', 'https://api.llm.sg/v1')).toBe(false)
   })
 })

@@ -1687,7 +1687,7 @@
   }
   .account-input > .agh-tooltip-anchor {
     position: absolute;
-    inset-inline-end: var(--s4);
+    inset-inline-end: var(--s8);
   }
   .account-input-suffix {
     position: absolute;

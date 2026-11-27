@@ -6,13 +6,55 @@ const ZERO_WIDTH_OR_EDGE_SPACE =
 const DIRECT_DEEPSEEK_KEY = /^sk-[0-9a-f]{32}$/
 const GATEWAY_PROVIDERS = new Set(['agnes-ai', COMPATIBLE_PROVIDER, 'openrouter'])
 const NON_CHAT_MODEL = /(?:embed|rerank|whisper|tts|audio|speech|dall-e|image-gen|moderation|transcribe)/i
-const UNVERIFIED_ACCOUNTS_STORAGE_KEY = 'agnes:unverified-accounts'
-const IPV4_HOST = /^(?:\d{1,3}\.){3}\d{1,3}$/
+const VERIFIED_COMPATIBLE_STORAGE_KEY = 'agnes:verified-compatible-accounts'
+
+/** Normalize an endpoint URL for origin and verification stamp comparisons. */
+export function normalizeBaseUrl(raw: string | undefined): string {
+  return (raw ?? '').trim().replace(/\/+$/, '')
+}
+
+export type PreservedAccountDraft = Readonly<{
+  key: string
+  originProviderId: string
+  originBaseUrl: string
+  customBaseUrl: string
+}>
+
+/** Whether returning to `(providerId, baseUrl)` targets the exact same origin where the draft key was entered. */
+export function isSameDraftOrigin(
+  draft: PreservedAccountDraft | undefined,
+  providerId: string,
+  baseUrl: string,
+): boolean {
+  if (!draft) return false
+  return draft.originProviderId === providerId && draft.originBaseUrl === normalizeBaseUrl(baseUrl)
+}
+
+/** Capture an unsaved draft key and origin when returning to the provider picker without losing an earlier key. */
+export function capturePreservedDraft(params: {
+  hasSelectedAccount: boolean
+  rawKey: string
+  providerId: string
+  baseUrl: string
+  isCompatible: boolean
+  previous: PreservedAccountDraft | undefined
+}): PreservedAccountDraft | undefined {
+  if (params.hasSelectedAccount) return undefined
+  const key = cleanApiKey(params.rawKey)
+  if (!key) return params.previous
+  return {
+    key,
+    originProviderId: params.providerId,
+    originBaseUrl: normalizeBaseUrl(params.baseUrl),
+    customBaseUrl: params.isCompatible ? params.baseUrl.trim() : (params.previous?.customBaseUrl ?? ''),
+  }
+}
 
 /**
- * Strict client-side validation for OpenAI-compatible endpoints so blank, malformed, templated,
- * credential-bearing, or placeholder (`endpoint.invalid`) URLs can never unlock Save or trigger
- * misleading offline-declaration hints.
+ * Client-side validation for OpenAI-compatible endpoints aligned 1:1 with Host `parseBaseUrl` and
+ * `requireAddress`: allows http/https including single-label intranet hostnames (`http://litellm:4000/v1`),
+ * and rejects blank, malformed, whitespace, query (`?`), fragment (`#`), templated (`{}`),
+ * credential-bearing (`user:pass@`), or placeholder (`endpoint.invalid` / `*.invalid`) URLs.
  */
 export function isValidCompatibleEndpoint(raw: string): boolean {
   const value = raw.trim()
@@ -24,56 +66,82 @@ export function isValidCompatibleEndpoint(raw: string): boolean {
     return false
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
-  if (parsed.username || parsed.password) return false
+  if (parsed.username !== '' || parsed.password !== '') return false
+  if (parsed.search !== '' || parsed.hash !== '') return false
   const host = parsed.hostname.toLowerCase()
-  if (!host || host === 'endpoint.invalid' || host.endsWith('.invalid')) return false
-  if (host === 'localhost' || host.startsWith('[') || IPV4_HOST.test(host) || host.includes('.')) return true
-  return false
+  if (!host || host.includes('{') || host === 'endpoint.invalid' || host.endsWith('.invalid')) return false
+  return true
 }
 
-const memoryUnverifiedAccounts = new Set<string>()
+const memoryVerifiedCompatible = new Set<string>()
 
-function readUnverifiedStorage(): Set<string> {
-  const result = new Set<string>(memoryUnverifiedAccounts)
+function compatibleVerificationStamp(accountId: string, baseUrl: string | undefined): string {
+  return `${accountId}|${normalizeBaseUrl(baseUrl)}`
+}
+
+function readVerifiedCompatibleStorage(): Set<string> {
   try {
-    const raw =
-      typeof localStorage !== 'undefined' ? localStorage.getItem(UNVERIFIED_ACCOUNTS_STORAGE_KEY) : null
-    if (!raw) return result
-    const parsed: unknown = JSON.parse(raw)
-    if (Array.isArray(parsed))
-      for (const item of parsed) if (typeof item === 'string' && item) result.add(item)
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(VERIFIED_COMPATIBLE_STORAGE_KEY)
+      const result = new Set<string>()
+      if (!raw) return result
+      const parsed: unknown = JSON.parse(raw)
+      if (Array.isArray(parsed))
+        for (const item of parsed) if (typeof item === 'string' && item) result.add(item)
+      return result
+    }
   } catch {
     // Storage may be unavailable in restricted contexts; fall back to in-memory set.
   }
-  return result
+  return new Set<string>(memoryVerifiedCompatible)
 }
 
-function writeUnverifiedStorage(ids: ReadonlySet<string>): void {
-  memoryUnverifiedAccounts.clear()
-  for (const id of ids) memoryUnverifiedAccounts.add(id)
+function writeVerifiedCompatibleStorage(stamps: ReadonlySet<string>): void {
+  memoryVerifiedCompatible.clear()
+  for (const stamp of stamps) memoryVerifiedCompatible.add(stamp)
   try {
     if (typeof localStorage !== 'undefined')
-      localStorage.setItem(UNVERIFIED_ACCOUNTS_STORAGE_KEY, JSON.stringify([...ids]))
+      localStorage.setItem(VERIFIED_COMPATIBLE_STORAGE_KEY, JSON.stringify([...stamps]))
   } catch {
     // Best effort persistence.
   }
 }
 
-/** Record whether a saved account passed a live connection probe or was saved manually without verification. */
-export function recordAccountVerification(accountId: string | undefined, verifiedByProbe: boolean): void {
-  if (!accountId) return
-  const current = readUnverifiedStorage()
-  if (verifiedByProbe) current.delete(accountId)
-  else current.add(accountId)
-  writeUnverifiedStorage(current)
+/**
+ * Record a positive verification stamp for OpenAI-compatible accounts that passed a live `/models`
+ * probe. Direct vendor accounts require a live probe on Host before saving, whereas compatible
+ * accounts may be saved via manual declarations and must remain honestly marked unverified until
+ * positively verified for their current endpoint.
+ */
+export function recordAccountVerification(params: {
+  accountId: string | undefined
+  providerId: string
+  baseUrl?: string | undefined
+  verifiedByProbe: boolean
+}): void {
+  if (!params.accountId || params.providerId !== COMPATIBLE_PROVIDER) return
+  const current = readVerifiedCompatibleStorage()
+  const prefix = `${params.accountId}|`
+  for (const entry of [...current]) if (entry.startsWith(prefix)) current.delete(entry)
+  if (params.verifiedByProbe) current.add(compatibleVerificationStamp(params.accountId, params.baseUrl))
+  writeVerifiedCompatibleStorage(current)
 }
 
-/** Return the set of account IDs saved through manual model declarations without a live probe. */
-export function unverifiedAccountIds(validIds?: readonly string[]): ReadonlySet<string> {
-  const current = readUnverifiedStorage()
-  if (!validIds) return current
-  const valid = new Set(validIds)
-  return new Set([...current].filter((id) => valid.has(id)))
+/**
+ * Return the set of account IDs that lack a positive live-probe verification stamp for their
+ * current compatible endpoint (defaulting honestly to unverified in fresh browser contexts).
+ */
+export function unverifiedAccountIds(
+  accounts: readonly Pick<ConfigAccount, 'accountId' | 'providerId' | 'baseUrl'>[],
+): ReadonlySet<string> {
+  const verified = readVerifiedCompatibleStorage()
+  const unverified = new Set<string>()
+  for (const account of accounts) {
+    if (account.providerId !== COMPATIBLE_PROVIDER) continue
+    if (!verified.has(compatibleVerificationStamp(account.accountId, account.baseUrl)))
+      unverified.add(account.accountId)
+  }
+  return unverified
 }
 
 /** Common chat models offered as one-click pills when a compatible gateway does not expose /models. */

@@ -450,7 +450,7 @@ describe('settings controller', () => {
     ['CONFIG_CREDENTIAL_INVALID', '无法保存凭据。 请检查存储权限。'],
     ['CONFIG_CREDENTIAL_NO_SPACE', '无法保存凭据。 请检查存储权限。'],
     ['CONFIG_REVISION_CONFLICT', '资源已变更。 请重新载入最新状态后重试。'],
-    ['CONFIG_CREDENTIAL_REJECTED', '凭据被拒绝。 请检查后重试。'],
+    ['CONFIG_CREDENTIAL_REJECTED', '这把密钥被网关拒绝了。请核对是不是这个服务商签发的，或换一把再试。'],
     ['CONFIG_CREDENTIAL_REQUIRED', '缺少提供方凭据。 请为此提供方添加凭据。'],
   ])(
     'translates %s into an actionable settings error',

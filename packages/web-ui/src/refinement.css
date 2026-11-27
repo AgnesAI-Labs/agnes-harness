@@ -605,8 +605,16 @@
       opacity: 0;
       scale: 0.97;
     }
+    to {
+      opacity: 1;
+      scale: 1;
+    }
   }
   @keyframes agh-dialog-exit {
+    from {
+      opacity: 1;
+      scale: 1;
+    }
     to {
       opacity: 0;
       scale: 0.97;
@@ -616,8 +624,14 @@
     from {
       opacity: 0;
     }
+    to {
+      opacity: 1;
+    }
   }
   @keyframes agh-scrim-exit {
+    from {
+      opacity: 1;
+    }
     to {
       opacity: 0;
     }
@@ -635,9 +649,11 @@
     }
   }
   .agh-scroll-tabs {
+    position: relative;
     min-inline-size: 0;
   }
   .agh-scroll-tabs-viewport {
+    position: relative;
     overflow-x: auto;
     scrollbar-width: thin;
     padding: var(--s4);
@@ -645,19 +661,34 @@
     margin-block-start: calc(-1 * var(--s4));
   }
   .agh-scroll-tabs-viewport[data-overflow-end="true"]:not([data-overflow-start="true"]) {
-    mask-image: linear-gradient(to right, currentColor calc(100% - 2.25rem), transparent);
+    mask-image: var(--agh-scroll-fade-end);
+    -webkit-mask-image: var(--agh-scroll-fade-end);
   }
   .agh-scroll-tabs-viewport[data-overflow-start="true"]:not([data-overflow-end="true"]) {
-    mask-image: linear-gradient(to left, currentColor calc(100% - 2.25rem), transparent);
+    mask-image: var(--agh-scroll-fade-start);
+    -webkit-mask-image: var(--agh-scroll-fade-start);
   }
   .agh-scroll-tabs-viewport[data-overflow-start="true"][data-overflow-end="true"] {
-    mask-image: linear-gradient(
-      to right,
-      transparent,
-      currentColor 1.75rem,
-      currentColor calc(100% - 1.75rem),
-      transparent
-    );
+    mask-image: var(--agh-scroll-fade-both);
+    -webkit-mask-image: var(--agh-scroll-fade-both);
+  }
+  .agh-scroll-tabs[data-overflow-start="true"]::before,
+  .agh-scroll-tabs[data-overflow-end="true"]::after {
+    content: "";
+    position: absolute;
+    inset-block-start: 0;
+    block-size: calc(var(--control-height-touch) + var(--s4));
+    inline-size: var(--s48);
+    pointer-events: none;
+    z-index: 3;
+  }
+  .agh-scroll-tabs[data-overflow-start="true"]::before {
+    inset-inline-start: calc(-1 * var(--s4));
+    background: linear-gradient(to left, transparent, var(--agnes-bg-app-content) 82%);
+  }
+  .agh-scroll-tabs[data-overflow-end="true"]::after {
+    inset-inline-end: calc(-1 * var(--s4));
+    background: linear-gradient(to right, transparent, var(--agnes-bg-app-content) 82%);
   }
   .agh-scroll-tabs-list {
     display: grid;

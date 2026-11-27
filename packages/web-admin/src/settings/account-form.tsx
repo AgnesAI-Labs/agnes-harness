@@ -89,7 +89,6 @@ export function accountForm(ui: SettingsElements) {
   const advanced = byId('config-account-advanced')
   const name = optionalElement('config-account-name', 'input')
   let provider: ConfigProvider | undefined
-  byId('config-provider-change')?.addEventListener('click', () => byId('config-account-back')?.click())
   byId('config-model-lock-test')?.addEventListener('click', () => ui.test.click())
   byId('config-base-url-reset')?.addEventListener('click', () => {
     if (!provider) return
@@ -216,12 +215,14 @@ export function accountForm(ui: SettingsElements) {
       if (group) group.dataset.locked = String(locked)
       const lock = byId('config-model-lock')
       if (lock) lock.hidden = !locked || !!state.relayGuideActive
+      const baseUrlHasError = Boolean(byId('config-base-url-error')?.textContent)
+      const hasTypedBaseUrl = ui.baseUrl.value.trim().length > 0
       const lockText = byId('config-model-lock-text')
       if (lockText)
         lockText.textContent = tr(
           state.oauth
             ? 'accounts.modelLockedOAuth'
-            : compatible && state.endpointValid === false
+            : compatible && state.endpointValid === false && !baseUrlHasError && !hasTypedBaseUrl
               ? 'accounts.saveNeedsEndpoint'
               : state.catalogue || compatible
                 ? 'accounts.modelLockedChoose'

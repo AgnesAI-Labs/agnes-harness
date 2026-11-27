@@ -241,3 +241,52 @@ it.each([false, true])(
     expect(h.selectDemo).not.toHaveBeenCalled()
   },
 )
+
+it('disables first-run-next when the inline compatible endpoint is invalid and re-enables once valid', async () => {
+  const host = document.createElement('div')
+  const banner = document.createElement('div')
+  document.body.append(host, banner)
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json({ homeId: '22222222-2222-4222-8222-222222222222', status: 'ok', checks: [] }),
+    ),
+  )
+  let notifyState: ((state: { endpointValid: boolean }) => void) | undefined
+  const connect = vi.fn(async () => true)
+  const controller = createFirstRunController({
+    host,
+    banner,
+    client: {} as Client,
+    attachAccount: (_node, onState) => {
+      notifyState = onState
+      return () => {
+        notifyState = undefined
+      }
+    },
+    connectAccount: connect,
+    selectDemo: async () => {},
+    chooseWorkspace: async () => 'project',
+    examples: async () => {},
+    details: async () => {},
+    closeSettings: () => {},
+    saved: async () => {},
+    start: async () => {},
+  })
+  controllers.push(controller)
+  await controller.initialize(snapshot, false)
+  host.querySelector<HTMLButtonElement>('[data-testid="first-run-add"]')?.click()
+  await vi.waitFor(() => expect(notifyState).toBeTypeOf('function'))
+  const nextBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="first-run-next"]')!
+  expect(nextBtn().disabled).toBe(false)
+
+  // Empty or invalid compatible endpoint locks first-run-next and blocks submission.
+  notifyState?.({ endpointValid: false })
+  await vi.waitFor(() => expect(nextBtn().disabled).toBe(true))
+  nextBtn().click()
+  expect(connect).not.toHaveBeenCalled()
+
+  // Valid URL re-enables first-run-next cleanly.
+  notifyState?.({ endpointValid: true })
+  await vi.waitFor(() => expect(nextBtn().disabled).toBe(false))
+})

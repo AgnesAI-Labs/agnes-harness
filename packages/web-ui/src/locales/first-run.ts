@@ -20,6 +20,7 @@ export const firstRunCatalog: LocaleCatalog = {
     'firstRun.account': 'Connect a model account',
     'firstRun.accountHelp':
       'Add an account and test the connection before saving. Your API key is stored privately and never displayed again.',
+    'firstRun.invalidEndpoint': 'Enter a full endpoint URL starting with http:// or https:// first.',
     'firstRun.model': 'Choose your default model',
     'firstRun.modelHelp':
       'This account and model will be used for new sessions. Existing sessions keep their choices.',
@@ -124,6 +125,7 @@ export const firstRunCatalog: LocaleCatalog = {
       '连接模型、选择默认值，然后开始第一个任务。你可以跳过引导，随时回到设置完成配置。',
     'firstRun.account': '连接模型账号',
     'firstRun.accountHelp': '添加账号并测试连接后再保存。密钥保存在私有目录中，写入后不再显示。',
+    'firstRun.invalidEndpoint': '请先填写以 http:// 或 https:// 开头的完整服务地址。',
     'firstRun.model': '选择默认模型',
     'firstRun.modelHelp': '新会话将使用此账号和模型；已有会话保留原来的选择。',
     'firstRun.examples': '按需添加能力',

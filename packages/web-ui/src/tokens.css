@@ -93,6 +93,16 @@
       0 0 0 1px rgb(15 23 42 / 6%), 0 8px 24px rgb(15 23 42 / 10%), 0 28px 64px rgb(15 23 42 / 16%);
     --shadow-popover:
       0 0 0 var(--hairline) rgb(15 23 42 / 9%), 0 4px 12px rgb(15 23 42 / 7%), 0 16px 40px rgb(15 23 42 / 14%);
+    /* Scrollable tab-strip edge masks (opacity channel only, theme-invariant). */
+    --agh-scroll-fade-end: linear-gradient(to right, #000 calc(100% - 3.25rem), transparent);
+    --agh-scroll-fade-start: linear-gradient(to left, #000 calc(100% - 3.25rem), transparent);
+    --agh-scroll-fade-both: linear-gradient(
+      to right,
+      transparent,
+      #000 2.5rem,
+      #000 calc(100% - 2.5rem),
+      transparent
+    );
   }
 
   .dark {

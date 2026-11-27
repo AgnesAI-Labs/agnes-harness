@@ -24,6 +24,7 @@ export function catalogueErrorText(error: CatalogueError): string {
  */
 export function compatibleModelsPanel(host: HTMLElement | undefined, changed: () => void, fetch: () => void) {
   const known = new Map<string, ConfigModel>()
+  const savedKnown = new Map<string, ConfigModel>()
   let listed: string[] = []
   let chosen: string[] = []
   let manualIds = new Set<string>()
@@ -113,14 +114,8 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
                 </Button>
               ))}
             </div>
-            {listed.length === 0 && !showFetchError && (
-              <p className="field-hint">
-                {tr(
-                  endpointValid
-                    ? 'accounts.compatible.quickAddHint'
-                    : 'accounts.compatible.needEndpointFirst',
-                )}
-              </p>
+            {listed.length === 0 && !showFetchError && endpointValid && (
+              <p className="field-hint">{tr('accounts.compatible.quickAddHint')}</p>
             )}
           </div>
         )}
@@ -138,7 +133,11 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     /** A new draft: the saved account's models are chosen, nothing is listed yet. */
     reset(saved: readonly ConfigModel[]): void {
       known.clear()
-      for (const model of saved) known.set(model.id, model)
+      savedKnown.clear()
+      for (const model of saved) {
+        known.set(model.id, model)
+        savedKnown.set(model.id, model)
+      }
       chosen = saved.map((model) => model.id)
       manualIds = new Set(chosen)
       listed = []
@@ -146,11 +145,19 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
       probeVerified = false
       render()
     },
-    /** When the compatible endpoint changes, drop stale auto-discovered models while keeping manual chips. */
+    /** When the compatible endpoint changes, drop stale endpoint models and metadata while keeping manual IDs. */
     clearListed(): void {
       const kept = chosen.filter((id) => manualIds.has(id))
       const changedSelection =
-        listed.length > 0 || error !== undefined || probeVerified || kept.length !== chosen.length
+        listed.length > 0 ||
+        error !== undefined ||
+        probeVerified ||
+        known.size > 0 ||
+        savedKnown.size > 0 ||
+        kept.length !== chosen.length
+      known.clear()
+      savedKnown.clear()
+      for (const id of kept) known.set(id, { id, name: id })
       listed = []
       error = undefined
       probeVerified = false
@@ -164,8 +171,8 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     /** What a listing returned: its ids to pick from, or why there were none. */
     listed(result: ConfigTestResult): void {
       for (const model of result.models) {
-        const input = known.get(model.id)?.input
-        known.set(model.id, { ...model, ...(input === undefined ? {} : { input }) })
+        const savedInput = model.input === undefined ? savedKnown.get(model.id)?.input : undefined
+        known.set(model.id, { ...model, ...(savedInput === undefined ? {} : { input: [...savedInput] }) })
       }
       listed = result.models.map((model) => model.id)
       error = result.catalogueError

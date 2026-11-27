@@ -1,4 +1,12 @@
-import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useId, useRef } from 'react'
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+} from 'react'
 
 type ScrollTab<Key extends string> = {
   key: Key
@@ -21,10 +29,44 @@ export function ScrollTabs<Key extends string>({
   onChange(key: Key, pointer: boolean): void
 }) {
   const id = useId()
+  const root = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const tabs = useRef(new Map<Key, HTMLButtonElement>())
   const focused = useRef<Key>()
   const selected = items.findIndex((item) => item.key === activeKey)
+  const syncOverflow = useCallback(() => {
+    const scroller = viewport.current
+    if (!scroller) return
+    const max = Math.max(0, scroller.scrollWidth - scroller.clientWidth)
+    const start = scroller.scrollLeft > 4
+    const end = max - scroller.scrollLeft > 4
+    for (const host of [root.current, scroller]) {
+      if (!host) continue
+      if (start) host.dataset.overflowStart = 'true'
+      else delete host.dataset.overflowStart
+      if (end) host.dataset.overflowEnd = 'true'
+      else delete host.dataset.overflowEnd
+    }
+  }, [])
+  const revealTab = useCallback(
+    (key: Key) => {
+      const scroller = viewport.current
+      const picked = tabs.current.get(key)
+      if (!picked || !scroller) return
+      const max = Math.max(0, scroller.scrollWidth - scroller.clientWidth)
+      if (max <= 4) return
+      const bounds = scroller.getBoundingClientRect()
+      const target = picked.getBoundingClientRect()
+      const safePad = 56
+      if (target.left < bounds.left + safePad) {
+        scroller.scrollLeft = Math.max(0, scroller.scrollLeft + (target.left - bounds.left) - safePad)
+      } else if (target.right > bounds.right - safePad) {
+        scroller.scrollLeft = Math.min(max, scroller.scrollLeft + (target.right - bounds.right) + safePad)
+      }
+      syncOverflow()
+    },
+    [syncOverflow],
+  )
   const setTabStop = (key: Key | undefined) => {
     const previous = tabs.current.get(focused.current ?? activeKey)
     const next = tabs.current.get(key ?? activeKey)
@@ -36,39 +78,27 @@ export function ScrollTabs<Key extends string>({
   useEffect(() => {
     const scroller = viewport.current
     if (!scroller) return
-    const sync = () => {
-      const max = Math.max(0, scroller.scrollWidth - scroller.clientWidth)
-      const start = scroller.scrollLeft > 4
-      const end = max - scroller.scrollLeft > 4
-      if (start) scroller.dataset.overflowStart = 'true'
-      else delete scroller.dataset.overflowStart
-      if (end) scroller.dataset.overflowEnd = 'true'
-      else delete scroller.dataset.overflowEnd
-    }
-    sync()
-    scroller.addEventListener('scroll', sync, { passive: true })
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(sync)
+    syncOverflow()
+    const frame = requestAnimationFrame(syncOverflow)
+    let alive = true
+    void document.fonts?.ready.then(() => {
+      if (alive) syncOverflow()
+    })
+    scroller.addEventListener('scroll', syncOverflow, { passive: true })
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(syncOverflow)
     observer?.observe(scroller)
     if (scroller.firstElementChild) observer?.observe(scroller.firstElementChild)
     return () => {
-      scroller.removeEventListener('scroll', sync)
+      alive = false
+      cancelAnimationFrame(frame)
+      scroller.removeEventListener('scroll', syncOverflow)
       observer?.disconnect()
     }
-  }, [])
+  }, [syncOverflow])
   useEffect(() => {
-    if (!window.matchMedia?.('(max-width: 767px)').matches) return
-    const frame = requestAnimationFrame(() => {
-      const scroller = viewport.current
-      const picked = tabs.current.get(activeKey)
-      if (!picked || !scroller) return
-      const bounds = scroller.getBoundingClientRect()
-      const target = picked.getBoundingClientRect()
-      // A direct link or history traversal can pick a tab outside the visible strip.
-      if (target.left < bounds.left) scroller.scrollLeft += target.left - bounds.left
-      else if (target.right > bounds.right) scroller.scrollLeft += target.right - bounds.right
-    })
+    const frame = requestAnimationFrame(() => revealTab(activeKey))
     return () => cancelAnimationFrame(frame)
-  }, [activeKey])
+  }, [activeKey, revealTab])
   const move = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const first = items[0]
     const last = items.at(-1)
@@ -85,10 +115,11 @@ export function ScrollTabs<Key extends string>({
               : undefined
     if (!next) return
     event.preventDefault()
-    tabs.current.get(next.key)?.focus()
+    tabs.current.get(next.key)?.focus({ preventScroll: true })
+    revealTab(next.key)
   }
   return (
-    <div className={['agh-scroll-tabs', className].filter(Boolean).join(' ')}>
+    <div ref={root} className={['agh-scroll-tabs', className].filter(Boolean).join(' ')}>
       <div ref={viewport} className="agh-scroll-tabs-viewport">
         <div
           className="agh-scroll-tabs-list"
@@ -117,7 +148,10 @@ export function ScrollTabs<Key extends string>({
                 else tabs.current.delete(key)
               }}
               onClick={(event) => onChange(key, event.detail > 0)}
-              onFocus={() => setTabStop(key)}
+              onFocus={() => {
+                setTabStop(key)
+                revealTab(key)
+              }}
               onKeyDown={(event) => move(event, index)}
             >
               {label}

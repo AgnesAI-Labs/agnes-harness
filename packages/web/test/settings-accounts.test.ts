@@ -967,10 +967,12 @@ it('preserves draft key across back-to-provider, resets password visibility, ski
   h.input('config-api-key').dispatchEvent(
     new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
   )
-  // Clicking "换一个服务商" preserves the unsaved key into the next chosen provider.
-  await h.click('#config-account-back')
+  // Clicking "换一个服务商" preserves the unsaved key into the next chosen provider without auto-probing cross-origin.
+  const callsBeforeSwitch = h.config.test.mock.calls.length
+  await h.click('#config-provider-change')
   await h.click('#config-provider-choices [data-provider="agnes-ai"]')
   expect(h.input('config-api-key').value).toBe(syntheticRelay)
+  expect(h.config.test.mock.calls.length).toBe(callsBeforeSwitch)
 
   // pickDefaultModel skips vendor-prefixed non-chat models like deepseek-embed.
   h.config.test.mockResolvedValueOnce({
@@ -984,9 +986,12 @@ it('preserves draft key across back-to-provider, resets password visibility, ski
   await settle()
   expect(h.input('config-model').value).toBe('deepseek-chat')
 
-  // Switching to custom compatible, entering a valid URL and saving without a probe marks it unverified.
-  await h.click('#config-account-back')
+  // Switching via "换一个服务商" to custom compatible preserves the key, makes 0 cross-origin probes, and marks manual save unverified.
+  const callsBeforeCompat = h.config.test.mock.calls.length
+  await h.click('#config-provider-change')
   await h.click('#config-provider-choices [data-provider="openai-compatible"]')
+  expect(h.input('config-api-key').value).toBe(syntheticRelay)
+  expect(h.config.test.mock.calls.length).toBe(callsBeforeCompat)
   h.input('config-base-url').value = 'http://127.0.0.1:9/v1'
   h.input('config-base-url').dispatchEvent(
     new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
@@ -1043,4 +1048,70 @@ it('preserves draft key across back-to-provider, resets password visibility, ski
     win.removeEventListener('agnes:account-draft-reset', onReset)
     h.controller.close()
   }
+})
+
+it('resets compatible model metadata and input-type overrides when baseUrl switches endpoints', async () => {
+  const providers = [
+    {
+      id: 'openai-compatible',
+      label: 'OpenAI-compatible endpoint',
+      api: 'openai-completions',
+      baseUrl: 'https://endpoint.invalid/v1',
+    },
+  ]
+  const h = await setup([], providers)
+  await h.click('.config-accounts-welcome [data-provider="openai-compatible"]')
+  const baseUrl = h.input('config-base-url')
+  const emitInput = () =>
+    baseUrl.dispatchEvent(new (window as Window).Event('input', { bubbles: true }) as unknown as Event)
+
+  // Endpoint A lists model-x with text+image support.
+  baseUrl.value = 'https://endpoint-a.example/v1'
+  emitInput()
+  h.config.test.mockResolvedValueOnce({
+    verified: true,
+    models: [{ id: 'model-x', name: 'Model X', input: ['text', 'image'] }],
+  })
+  await h.click('#config-test')
+  await settle()
+  const imageBoxA = h.doc.querySelector(
+    '#config-model-inputs input[value="image"]',
+  ) as unknown as HTMLInputElement | null
+  expect(imageBoxA?.checked).toBe(true)
+
+  // Switching to Endpoint B where model-x is text-only must clear Endpoint A's image capability and overrides.
+  baseUrl.value = 'https://endpoint-b.example/v1'
+  emitInput()
+  h.config.test.mockResolvedValueOnce({
+    verified: true,
+    models: [{ id: 'model-x', name: 'Model X', input: ['text'] }],
+  })
+  await h.click('#config-test')
+  await settle()
+  const imageBoxB = h.doc.querySelector(
+    '#config-model-inputs input[value="image"]',
+  ) as unknown as HTMLInputElement | null
+  expect(imageBoxB?.checked).toBe(false)
+
+  h.config.save.mockResolvedValueOnce({
+    profile: 'default',
+    revision: 2,
+    configured: true,
+    effect: 'new-sessions',
+    defaultAccountId: 'acct-b',
+    accounts: [],
+    provider: {
+      id: 'openai-compatible',
+      baseUrl: 'https://endpoint-b.example/v1',
+      model: 'model-x',
+      credentialConfigured: true,
+    },
+  })
+  await h.click('#config-save')
+  await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+  const savedPayload = (h.config.save.mock.calls.at(-1) as unknown[] | undefined)?.[0] as
+    | { models?: Array<{ id: string; input?: string[] }> }
+    | undefined
+  expect(savedPayload?.models?.find((m) => m.id === 'model-x')?.input).toEqual(['text'])
+  h.controller.close()
 })
