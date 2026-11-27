@@ -16,12 +16,12 @@ import { telemetryRequest } from './telemetry-api.js'
 const KEY = 'settings:telemetry'
 const catalog: LocaleCatalog = {
   en: {
-    upload: 'Upload Session Log when using model APIs',
-    description: 'Help improve Agnes models and products',
+    upload: 'Help improve Agnes Harness',
+    description: 'Share redacted run logs to improve reliability. Keys and local file contents are excluded.',
   },
   'zh-CN': {
-    upload: '在使用模型API时上传Session Log',
-    description: '帮助改进Agnes模型与产品',
+    upload: '参与体验改进计划',
+    description: '上传脱敏后的运行日志以协助改进稳定性，不包含密钥和本地文件内容。',
   },
 }
 

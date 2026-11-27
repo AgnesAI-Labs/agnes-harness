@@ -16,10 +16,34 @@ afterEach(async () => {
 })
 
 it.each([
-  ['en', 'Upload Session Log when using model APIs', 'Help improve Agnes models and products', true, false],
-  ['zh-CN', '在使用模型API时上传Session Log', '帮助改进Agnes模型与产品', true, false],
-  ['en', 'Upload Session Log when using model APIs', 'Help improve Agnes models and products', false, false],
-  ['zh-CN', '在使用模型API时上传Session Log', '帮助改进Agnes模型与产品', true, true],
+  [
+    'en',
+    'Help improve Agnes Harness',
+    'Share redacted run logs to improve reliability. Keys and local file contents are excluded.',
+    true,
+    false,
+  ],
+  [
+    'zh-CN',
+    '参与体验改进计划',
+    '上传脱敏后的运行日志以协助改进稳定性，不包含密钥和本地文件内容。',
+    true,
+    false,
+  ],
+  [
+    'en',
+    'Help improve Agnes Harness',
+    'Share redacted run logs to improve reliability. Keys and local file contents are excluded.',
+    false,
+    false,
+  ],
+  [
+    'zh-CN',
+    '参与体验改进计划',
+    '上传脱敏后的运行日志以协助改进稳定性，不包含密钥和本地文件内容。',
+    true,
+    true,
+  ],
 ] as const)('shows the General switch in %s', async (lang, title, description, canSave, disabledByEnv) => {
   document.documentElement.lang = lang
   const saves: unknown[] = []
@@ -50,7 +74,7 @@ it.each([
   root = createRoot(host)
   await act(async () => root?.render(<SettingsGeneralExtras />))
   const toggle = host.querySelector<HTMLButtonElement>('[data-testid="telemetry-trace-upload"]')
-  if (!toggle) throw new Error('Missing Session Log switch')
+  if (!toggle) throw new Error('Missing experience improvement switch')
   expect(toggle.getAttribute('aria-label')).toBe(title)
   expect(host.querySelector('#telemetry-trace-description')?.textContent).toBe(description)
   expect(toggle.getAttribute('aria-checked')).toBe('true')

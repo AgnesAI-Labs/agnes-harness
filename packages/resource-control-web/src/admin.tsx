@@ -35,6 +35,7 @@ import {
   unmountRegion,
 } from '@agnes/web-ui'
 import { $, type ResourceNotice, renderNotice } from './admin-dom.js'
+import type { ResourceAdminOptions, ResourceScope, Tab } from './admin-options.js'
 import { resourceAdminError as errorOf, ResourceAdminApi, ResourceAdminApiError } from './api.js'
 import { RESOURCE_ADMIN_LOCALE_NAMESPACE, resourceAdminLocaleCatalog } from './locales/admin.js'
 import { authorizeFromDetail } from './mcp-authorize.js'
@@ -79,17 +80,10 @@ let createButton!: HTMLButtonElement
 let activePage: ResourceAdminPage | undefined
 let stopMcpRefresh: (() => void) | undefined
 
-type Tab = 'skills' | 'mcp'
+export type { ResourceAdminOptions, ResourceScope } from './admin-options.js'
+
 type Item = SkillDescriptor | McpServerDescriptor
 type ResourceLoadState = 'idle' | 'loading' | 'ready' | 'empty' | 'error'
-export type ResourceAdminOptions = {
-  workspaceId?: string
-  tab?: Tab
-  locale?: UiLocaleSource
-  surface?: ResourceAdminSurface
-  onSkillScanReport?(report: SkillScanReport | undefined): void
-}
-export type ResourceScope = Readonly<{ tab: Tab; workspaceId?: string }>
 
 const resourceAdminCatalogs = {
   [RESOURCE_ADMIN_LOCALE_NAMESPACE]: resourceAdminLocaleCatalog,
@@ -143,11 +137,12 @@ class ResourceAdminPage {
   #loadedWorkspace: string | undefined
   #notice: ResourceNotice = { raw: '', kind: '' }
 
-  constructor(options: ResourceAdminOptions) {
+  constructor(private readonly options: ResourceAdminOptions) {
     this.#scan = new SkillScanController(options.onSkillScanReport)
     this.#workspaceId = normalizeWorkspaceId(options.workspaceId)
     this.#tab = options.tab ?? 'skills'
-    this.#skillQuery = new URLSearchParams(location.search).get('skill')?.slice(0, 128) ?? ''
+    this.#skillQuery =
+      options.initialSkillQuery ?? new URLSearchParams(location.search).get('skill')?.slice(0, 128) ?? ''
     if (options.locale) this.#locale = options.locale
     else {
       const documentLocale = createDocumentLocaleSource(resourceAdminCatalogs)
@@ -514,9 +509,11 @@ class ResourceAdminPage {
           {this.#tab === 'skills' ? (
             <SkillsPage
               embedded={!!surface}
+              renderActions={this.options.renderActions}
               query={this.#skillQuery}
               onQuery={(query) => {
                 this.#skillQuery = query
+                this.options.onSkillQuery?.(query)
                 this.render()
               }}
               onRefresh={() => refreshButton.click()}

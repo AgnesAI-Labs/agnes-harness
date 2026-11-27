@@ -102,6 +102,7 @@ export function PluginToolbar({
   t,
   onQuery,
   leading,
+  searchId = 'plugin-search',
   unknownKind,
 }: {
   view: PluginView
@@ -109,6 +110,7 @@ export function PluginToolbar({
   onQuery(): void
   /** A filter the tab owns, shown before the shared one. */
   leading?: ReactNode
+  searchId?: string
   unknownKind?: { label: string; selected: boolean; setSelected(selected: boolean): void } | undefined
 }) {
   return (
@@ -122,7 +124,7 @@ export function PluginToolbar({
         view.query = value.trim()
         onQuery()
       }}
-      inputProps={{ id: 'plugin-search', disabled: !view.state.context || !view.can('packages.read') }}
+      inputProps={{ id: searchId, disabled: !view.state.context || !view.can('packages.read') }}
       filters={
         <>
           {leading}

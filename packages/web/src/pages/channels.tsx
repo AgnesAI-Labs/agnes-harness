@@ -9,7 +9,7 @@ import type { ManagedInstance } from './channel-types.js'
 import type { HomePageData } from './host.js'
 
 const PREVIEW_COUNT = 3
-export function ChannelsPanel({ data }: { data: HomePageData }) {
+export function ChannelsPanel({ data, headerActions }: { data: HomePageData; headerActions?: boolean }) {
   const zh = useDocumentLanguage() === 'zh-CN'
   const { overview, error, refresh } = useChannelOverview(data)
   const [filter, setFilter] = useState('all')
@@ -55,14 +55,16 @@ export function ChannelsPanel({ data }: { data: HomePageData }) {
               : 'See where each bot connects and what is being shared.'}
           </p>
         </div>
-        <div className="channel-page-actions">
-          <Button appearance="ghost" onClick={() => openChannelDialog({ dedicated: true })}>
-            {zh ? '新建专用连接' : 'Add dedicated connection'}
-          </Button>
-          <Button appearance="primary" onClick={() => openChannelDialog({ sessionId: data.sessionId() })}>
-            {zh ? '新增连接' : 'Add connection'}
-          </Button>
-        </div>
+        {!headerActions && (
+          <div className="channel-page-actions">
+            <Button appearance="ghost" onClick={() => openChannelDialog({ dedicated: true })}>
+              {zh ? '新建专用连接' : 'Add dedicated connection'}
+            </Button>
+            <Button appearance="primary" onClick={() => openChannelDialog({ sessionId: data.sessionId() })}>
+              {zh ? '新增连接' : 'Add connection'}
+            </Button>
+          </div>
+        )}
       </header>
       <div className="channel-metrics">
         <span>
@@ -107,9 +109,6 @@ export function ChannelsPanel({ data }: { data: HomePageData }) {
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <Button appearance="ghost" size="small" onClick={() => void refresh()}>
-          {zh ? '刷新' : 'Refresh'}
-        </Button>
       </div>
       {!!groups.length && (
         <div className="channel-list-tools">
@@ -139,7 +138,12 @@ export function ChannelsPanel({ data }: { data: HomePageData }) {
         </div>
       )}
       {error && (
-        <p role="alert">{zh ? '渠道读取失败，请刷新重试。' : 'Unable to load channels. Refresh to retry.'}</p>
+        <p role="alert">
+          {zh ? '未能读取消息渠道。' : 'Unable to load messaging channels.'}{' '}
+          <Button size="small" onClick={() => void refresh()}>
+            {zh ? '重试' : 'Try again'}
+          </Button>
+        </p>
       )}
       {!overview && !error && <p role="status">{zh ? '正在读取连接…' : 'Loading connections…'}</p>}
       {overview && !groups.length && (
@@ -201,7 +205,10 @@ export function ChannelsPanel({ data }: { data: HomePageData }) {
             >
               {group.error ? (
                 <p className="channel-group-error" role="alert">
-                  {zh ? '此渠道状态不可用，请刷新。' : 'Channel status unavailable. Refresh to retry.'}
+                  {zh ? '暂时无法查看此渠道的状态。' : 'This channel’s status is unavailable.'}{' '}
+                  <Button size="small" onClick={() => void refresh()}>
+                    {zh ? '重试' : 'Try again'}
+                  </Button>
                 </p>
               ) : !group.instances.length ? (
                 <div className="channel-empty channel-empty--compact">

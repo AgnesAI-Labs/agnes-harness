@@ -8,11 +8,14 @@ import { accessible, screen, settled, translated } from './quality.js'
 import type { Runtime } from './runtime.js'
 import { install, toolResult } from './sdk.js'
 import {
+  addExternalTool,
+  backgroundJobs,
   chooseWorkspace,
   closeSettings,
   expand,
   expandActivityGroups,
   fresh,
+  installPluginFromSource,
   openGoal,
   openWorkspace,
   pluginTab,
@@ -453,7 +456,7 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
   await openWorkspace(page, runtime)
   await settings(page)
   await section(page, 'plugins')
-  await page.getByTestId('plugin-install-source').click()
+  await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
   await info.attach('source-dialog.txt', { body: await source.ariaSnapshot(), contentType: 'text/plain' })
   await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
@@ -727,14 +730,14 @@ for (const locale of ['en', 'zh-CN'] as const) {
     await fresh(page, locale)
     await settings(page, locale)
     await section(page, 'mcp')
-    await page.getByTestId('mcp-create').click()
+    await addExternalTool(page)
     await expect(page.locator('#mcp-methods')).toBeVisible()
     await page.locator('#mcp-method-local').click()
     await expect(page.locator('#mcp-command')).toBeVisible()
     await expect(page.locator('#mcp-command')).toBeFocused()
     await page.locator('#mcp-cancel').click()
-    await expect(page.getByTestId('mcp-create')).toBeFocused()
-    await page.getByTestId('mcp-add-preset').click()
+    await expect(page.getByTestId('mcp-actions')).toBeFocused()
+    await addExternalTool(page, 'preset')
     await expect(page.locator('#mcp-dialog')).toBeVisible()
     await expect(page.locator('#mcp-id')).toHaveValue('playwright')
     await expect(page.locator('#mcp-executable')).toHaveValue('npx')
@@ -777,7 +780,7 @@ test('Checking a source with no plugin manifest explains that it is not a plugin
   await fresh(page, 'en')
   await settings(page, 'en')
   await section(page, 'plugins')
-  await page.getByTestId('plugin-install-source').click()
+  await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
   await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
   await source.getByRole('textbox', { name: 'Source reference', exact: true }).fill(`file:${folder}`)
@@ -806,7 +809,7 @@ test('Settings jobs session picker lists the same sessions as the sidebar', asyn
   await sidebar(page)
   const rows = await page.locator('.session-row .session-title').allTextContents()
   await settings(page)
-  await page.getByTestId('settings-nav-background-jobs').click()
+  await backgroundJobs(page)
   await page.getByRole('button', { name: /^Session:/ }).click()
   const picker = page.getByTestId('jobs-session')
   await picker.click()

@@ -416,7 +416,6 @@ test('agent candidate inbox rejects a skill, reviews an update diff and publishe
     'call skill_helper_install ' + JSON.stringify({ action: 'commit', proposalId: skill.candidateId }),
   )
   await reviewType('skill')
-  await page.getByTestId('home-page-plugins').getByTestId('candidate-refresh').click()
   const skillRow = page
     .getByTestId('home-page-plugins')
     .getByTestId('candidate-list')
@@ -644,7 +643,6 @@ test('agent candidate inbox rejects a skill, reviews an update diff and publishe
     'call skill_helper_install ' + JSON.stringify({ action: 'commit', proposalId: publishSkill.candidateId }),
   )
   await reviewType('skill')
-  await page.getByTestId('home-page-plugins').getByTestId('candidate-refresh').click()
   const publishSkillRow = page
     .getByTestId('home-page-plugins')
     .getByTestId('candidate-list')

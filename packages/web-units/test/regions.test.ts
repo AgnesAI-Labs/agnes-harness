@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 
-import { ADVANCED_SETTINGS_STORAGE_KEY, advancedSettingsShown, setAdvancedSettingsShown } from '@agnes/web-ui'
+import { ADVANCED_SETTINGS_STORAGE_KEY, setAdvancedSettingsShown } from '@agnes/web-ui'
 import { act, createElement, createRef } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
@@ -236,7 +236,7 @@ describe('independent core web-unit implementations', () => {
     expect(host.querySelector('#config-form')?.getAttribute('data-settings-section')).toBe('model')
   })
 
-  it('lists advanced pages only while the switch is on, routes merged links and the terminal', async () => {
+  it('keeps one advanced entry and routes merged links and the terminal', async () => {
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
@@ -298,8 +298,8 @@ describe('independent core web-unit implementations', () => {
     const form = host.querySelector<HTMLFormElement>('#config-form')
     if (!form) throw new Error('Missing settings navigation controls')
     form.dataset.settingsView = 'detail'
-    // Off by default: no advanced group, and a plugin's own section is listed by name.
-    expect(host.querySelector('#settings-advanced')).toBeNull()
+    // A saved visibility preference does not hide the consolidated diagnostics entry.
+    expect(host.querySelector('#settings-advanced')).not.toBeNull()
     expect(host.querySelector('[data-testid="settings-nav-models"]')).toBeNull()
     expect(host.querySelector('[data-testid="settings-nav-custom"]')?.textContent).toContain('Preferences')
     // A page that left settings is not opened here: its new home goes to the host.
@@ -317,20 +317,12 @@ describe('independent core web-unit implementations', () => {
     expect(new URL(location.href).searchParams.get('settings')).toBe('models')
     expect(new URL(location.href).hash).toBe('')
     expect(host.querySelector<HTMLElement>('#settings-sections-pane')?.hidden).toBe(false)
-    expect(host.querySelector('#settings-advanced')).toBeNull()
-    const toggle = host.querySelector<HTMLElement>('[data-testid="settings-advanced-switch"]')
-    if (!toggle) throw new Error('Missing the advanced settings switch')
-    await act(async () => toggle.click())
-    expect(advancedSettingsShown()).toBe(true)
-    expect(localStorage.getItem(ADVANCED_SETTINGS_STORAGE_KEY)).toBe('1')
+    expect(host.querySelector('#settings-advanced')).not.toBeNull()
+    expect(host.querySelector('[data-testid="settings-advanced-switch"]')).toBeNull()
     const advanced = host.querySelector<HTMLElement>('#settings-advanced')
-    expect(advanced?.querySelectorAll('button[data-settings-section]')).toHaveLength(2)
-    // The page already on screen is the current entry of the group that just appeared.
-    expect(host.querySelector('[data-testid="settings-nav-models"]')?.getAttribute('aria-current')).toBe(
+    expect(advanced?.querySelectorAll('button[data-settings-section]')).toHaveLength(1)
+    expect(host.querySelector('[data-testid="settings-nav-diagnostics"]')?.getAttribute('aria-current')).toBe(
       'page',
-    )
-    expect(host.querySelector('[data-testid="settings-nav-diagnostics"]')?.hasAttribute('aria-current')).toBe(
-      false,
     )
     // The hub's echo of its canonical page keeps the subsection that was asked for.
     const revealed: FrameRequestCallback[] = []
@@ -357,10 +349,8 @@ describe('independent core web-unit implementations', () => {
     expect(new URL(location.href).searchParams.get('settings')).toBe('models')
     host.querySelector<HTMLButtonElement>('#settings-back')?.click()
     expect(form.dataset.settingsView).toBe('list')
-    expect(document.activeElement?.getAttribute('data-settings-section')).toBe('models')
-    await act(async () => toggle.click())
-    expect(host.querySelector('#settings-advanced')).toBeNull()
-    // Turning it off is an explicit choice, so it is stored rather than forgotten.
+    expect(document.activeElement?.getAttribute('data-settings-section')).toBe('diagnostics')
+    // The new navigation does not overwrite the old browser preference.
     expect(localStorage.getItem(ADVANCED_SETTINGS_STORAGE_KEY)).toBe('0')
     // The background tasks page is gone: its links open the workbench terminal, like the terminal's.
     for (const [index, id] of ['terminal', 'jobs'].entries()) {
@@ -394,13 +384,13 @@ describe('independent core web-unit implementations', () => {
     expect(languageRow?.querySelector('.agnes-settings-item-label')?.textContent).toBe('Language')
     expect(host.querySelector('select#skin-select + #skin-option-items')).toBeTruthy()
     expect(host.querySelector('input[name="agnes-locale"], input[name="agnes-skin"]')).toBeNull()
-    // Appearance is one labelled group of rows; the advanced switch is the page's last row.
+    // Appearance is one labelled group of rows; diagnostics has its own rail entry.
     expect(host.querySelector('.appearance-group h3')?.textContent).toContain('Appearance')
     expect(
       [...host.querySelectorAll('#appearance-settings-pane .agnes-settings-block')]
         .at(-1)
         ?.querySelector('[data-testid="settings-advanced-switch"]'),
-    ).toBeTruthy()
+    ).toBeNull()
   })
 
   it('keeps the conversation child contract in the web-units package', () => {

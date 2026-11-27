@@ -228,7 +228,7 @@ export function ApplicationPanel({ api, canSave }: { api?: PluginAdminApi | unde
         </SettingsTechnicalDetails>
       </div>
       {state && (
-        <SettingsTechnicalDetails title={tr('Advanced interface choices', '高级界面选择')}>
+        <SettingsTechnicalDetails title={tr('Advanced interface bindings', '高级界面绑定详情')}>
           <InterfaceImplementations
             api={api}
             state={state}

@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { fallbackT } from './locales/index.js'
 import { Toast } from './overlay-toast.js'
 import { Banner } from './ui/banner.js'
 import { Button } from './ui/button.js'
+import { CompletionCheck } from './ui/completion-check.js'
 
 export type FeedbackAction = { label: string; onSelect(): void; busy?: boolean }
 export type OperationFeedback = {
@@ -106,6 +107,31 @@ export function StatusMessage({
     </Banner>
   )
 }
+const settingsSaveScopes = new Set([
+  'personalization',
+  'memory',
+  'session-defaults',
+  'permission-defaults',
+  'system-prompt',
+  'model-slots',
+  'interface-implementations',
+])
+
+function InlineSettingsFeedback({ onDismiss }: { onDismiss(): void }) {
+  useEffect(() => {
+    const timer = setTimeout(onDismiss, 1600)
+    return () => clearTimeout(timer)
+  }, [onDismiss])
+  const label = fallbackT('ui.settingsSaved')
+  return (
+    <span className="settings-save-feedback" role="status" data-testid="settings-saved-feedback">
+      <CompletionCheck label={label}>
+        <span aria-hidden="true">{label}</span>
+      </CompletionCheck>
+    </span>
+  )
+}
+
 export function FeedbackHost({
   snapshot,
   onDismiss,
@@ -116,6 +142,12 @@ export function FeedbackHost({
   onDismiss(id: string): void
 }) {
   const current = snapshot.queue[0]
+  const inlineHost =
+    current &&
+    !current.effect &&
+    (current.scope.startsWith('settings:') || settingsSaveScopes.has(current.scope))
+      ? document.querySelector('#config[open] [data-settings-feedback-host]')
+      : null
   const notices = snapshot.notices.map((result) => {
     const dismissible = result.outcome === 'unknown' || result.outcome === 'error'
     return (
@@ -137,18 +169,24 @@ export function FeedbackHost({
   })
   return (
     <>
-      {current && (
-        <Toast
-          key={current.id}
-          open
-          duration={3000}
-          onDismiss={() => onDismiss(current.id)}
-          data-testid="operation-toast"
-        >
-          {current.message}
-          {current.effect && !actionable(current) ? ` ${current.effect.message}` : ''}
-        </Toast>
-      )}
+      {current &&
+        (inlineHost ? (
+          createPortal(
+            <InlineSettingsFeedback key={current.id} onDismiss={() => onDismiss(current.id)} />,
+            inlineHost,
+          )
+        ) : (
+          <Toast
+            key={current.id}
+            open
+            duration={3000}
+            onDismiss={() => onDismiss(current.id)}
+            data-testid="operation-toast"
+          >
+            {current.message}
+            {current.effect && !actionable(current) ? ` ${current.effect.message}` : ''}
+          </Toast>
+        ))}
       {notices.length > 0 &&
         (noticeContainer ? (
           createPortal(<div className="agh-feedback-notices">{notices}</div>, noticeContainer)

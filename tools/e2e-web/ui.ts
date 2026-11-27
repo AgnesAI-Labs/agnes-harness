@@ -169,16 +169,33 @@ export async function homePage(page: Page, id: string, tab?: string) {
   }
 }
 
+export async function installPluginFromSource(page: Page) {
+  await page.getByTestId('plugin-add-more').click()
+  await page.getByTestId('plugin-install-source').click()
+}
+
+export async function addExternalTool(page: Page, type: 'service' | 'preset' = 'service') {
+  await page.getByTestId('mcp-actions').click()
+  await page.getByTestId(type === 'preset' ? 'mcp-add-preset-action' : 'mcp-add-service-action').click()
+}
+
+export async function scheduledTaskForSession(page: Page) {
+  await page.getByTestId('schedules-new').click()
+  await expand(page.getByTestId('schedules-advanced'))
+  await page.getByTestId('schedules-target-session').click()
+}
+
+export async function backgroundJobs(page: Page) {
+  await page.getByTestId('settings-nav-diagnostics').click()
+  await page.getByTestId('diagnostics-open-jobs').click()
+}
+
 export async function advanced(page: Page) {
   if (!(await page.locator('#config-form').isVisible()))
     await settings(page, (await page.locator('html').getAttribute('lang')) ?? 'en')
   const back = page.getByTestId('settings-back')
   if (await back.isVisible()) await back.click()
-  await page.getByTestId('settings-nav-general').click()
-  const toggle = page.getByTestId('settings-advanced-switch')
-  if ((await toggle.getAttribute('aria-checked')) !== 'true') await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-checked', 'true')
-  if (await back.isVisible()) await back.click()
+  await expect(page.getByTestId('settings-nav-diagnostics')).toBeVisible()
 }
 
 /** The visible owner after information architecture moves a settings destination. */
@@ -202,9 +219,9 @@ export function sectionSurface(page: Page, id: string) {
   if (id === 'history') return page.getByTestId('session-search')
   if (id === 'archived') return page.locator('#sessions')
   if (id === 'jobs') return page.getByTestId('terminal-panel')
-  const canonical = ['bundles', 'system-prompt', 'context'].includes(id)
+  const canonical = ['system-prompt', 'context'].includes(id)
     ? 'models'
-    : id === 'providers'
+    : id === 'providers' || id === 'bundles' || id === 'background-jobs'
       ? 'diagnostics'
       : id === 'credentials'
         ? 'security'
@@ -289,9 +306,9 @@ export async function section(page: Page, id: string) {
     await settings(page, (await page.locator('html').getAttribute('lang')) ?? 'en')
   const back = page.getByTestId('settings-back')
   if (await back.isVisible()) await back.click()
-  const canonical = ['bundles', 'system-prompt', 'context'].includes(id)
+  const canonical = ['system-prompt', 'context'].includes(id)
     ? 'models'
-    : id === 'providers'
+    : id === 'providers' || id === 'bundles' || id === 'background-jobs'
       ? 'diagnostics'
       : id === 'credentials'
         ? 'security'
@@ -299,6 +316,7 @@ export async function section(page: Page, id: string) {
   if (['models', 'diagnostics'].includes(canonical)) await advanced(page)
   await page.getByTestId(`settings-nav-${canonical === 'models' ? 'model' : canonical}`).click()
   if (canonical === 'models') await page.getByTestId('settings-nav-models-tab').click()
+  if (id === 'background-jobs') await page.getByTestId('diagnostics-open-jobs').click()
   if (id === 'models') await expect(page.locator('#settings-subsection-models')).toBeVisible()
   else if (id === 'bundles') {
     await expand(page.getByTestId('run-config-technical'))

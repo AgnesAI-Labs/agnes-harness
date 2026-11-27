@@ -255,9 +255,16 @@ export function SidebarSectionHeading({
         {icon}
         <span className="workspace-name">{name}</span>
         {!icon && <Icon name="chevron-right" className="workspace-chevron" />}
-        {count !== undefined && <span className="workspace-count">{count}</span>}
+        {!nested && !!count && <span className="workspace-count">{count}</span>}
       </Button>
-      {actions}
+      {nested ? (
+        <div className="workspace-tail" data-has-actions={actions ? 'true' : undefined}>
+          {!!count && <span className="workspace-count">{count}</span>}
+          {actions}
+        </div>
+      ) : (
+        actions
+      )}
     </div>
   )
 }

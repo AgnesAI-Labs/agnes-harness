@@ -41,6 +41,7 @@ export function AutomationPage({ context }: { context: UiExtensionContext }) {
       archive: (params) => data.call('_agnes/v1/schedules.archive', params),
       control: (params) => data.call('_agnes/v1/schedules.control', params),
       sessionKey: () => data.sessionId(),
+      selectedWorkspace: () => data.selectedWorkspace?.(),
       workspaces: () => data.call('_agnes/v1/workspace.list', {}),
       sessions: () => data.call('_agnes/v1/session.list', { limit: 200 }),
       // The same catalog a new chat chooses from; a reader without admin access sees the defaults only.

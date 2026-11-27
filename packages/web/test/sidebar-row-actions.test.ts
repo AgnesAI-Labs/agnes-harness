@@ -29,7 +29,7 @@ const bodies = (selector: string) =>
     .map((rule) => rule.body)
     .join('\n')
 
-const PROJECT_ACTIONS = '.workspace-heading-row.is-nested .workspace-row-actions'
+const PROJECT_TAIL = '.workspace-tail'
 const SECTION_TOOLS = '.sidebar-section > .workspace-heading-row > :not(.workspace-heading)'
 const LIST_TOOLS = '.sidebar-section-heading > :not(.section-label)'
 
@@ -86,14 +86,14 @@ describe('sidebar row actions', () => {
     })
     const row = document.querySelector<HTMLElement>('.workspace-group.is-nested .workspace-heading-row')
     if (!row) throw new Error('missing project row')
-    const [heading, actions] = [...row.children]
-    // The name and the count live in the heading button; the actions are the row's next child.
+    const [heading, tail] = [...row.children]
+    // The heading and the fixed tail are siblings so the name keeps its available width.
     expect(heading?.classList.contains('workspace-heading')).toBe(true)
     expect(heading?.querySelector('.workspace-name')?.textContent).toBe('agnes-harness-runtime-pluginization')
-    expect(heading?.querySelector('.workspace-count')).not.toBeNull()
-    expect(actions?.classList.contains('workspace-row-actions')).toBe(true)
-    expect(actions?.querySelector('.workspace-new-session')).not.toBeNull()
-    expect(actions?.querySelector('.workspace-menu-trigger')).not.toBeNull()
+    expect(tail?.querySelector('.workspace-count')?.textContent).toBe('1')
+    expect(tail?.classList.contains('workspace-tail')).toBe(true)
+    expect(tail?.querySelector('.workspace-new-session')).not.toBeNull()
+    expect(tail?.querySelector('.workspace-menu-trigger')).not.toBeNull()
     // Every id in the sidebar is unique: a section body and its rows used to share one.
     const ids = [...document.querySelectorAll('aside.sidebar [id]')].map((node) => node.id)
     expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([])
@@ -114,15 +114,16 @@ describe('sidebar row actions', () => {
       if (rule.selectors.some((selector) => /workspace-row-actions|session-menu/.test(selector)))
         expect(rule.body).not.toMatch(/position: absolute/)
     }
-    // At rest the project's actions take no width; hover or focus gives them their room and
-    // takes the count away.
-    expect(bodies(PROJECT_ACTIONS)).toMatch(/flex: none;[\s\S]*width: 0;/)
-    expect(bodies('.workspace-heading-row.is-nested:has(:focus-visible) .workspace-row-actions')).toMatch(
-      /width: auto;/,
+    expect(bodies(PROJECT_TAIL)).toContain('flex: 0 0 28px')
+    expect(bodies('.workspace-tail > :is(.workspace-count, .workspace-row-actions)')).toContain(
+      'grid-area: tail',
     )
-    expect(bodies('.workspace-heading-row.is-nested:has(:focus-visible) .workspace-count')).toMatch(
-      /display: none;/,
+    const countStates = rules().filter((rule) =>
+      rule.selectors.some((selector) =>
+        selector.endsWith('.workspace-tail[data-has-actions="true"] .workspace-count'),
+      ),
     )
+    expect(countStates.some((rule) => rule.body.includes('opacity: 0'))).toBe(true)
     // Session rows follow the same pattern: the menu has no width at rest, the time gives way.
     expect(bodies('.session-menu')).toMatch(/width: 0;/)
     expect(bodies('.session-row:is(:hover, :focus-within, [data-menu-open="true"]) .session-time')).toMatch(

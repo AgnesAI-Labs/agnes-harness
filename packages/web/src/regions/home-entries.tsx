@@ -90,6 +90,8 @@ export function HomeEntriesNav({
     })
     .map((entry, order) => ({ ...entry, order }))
   const { inline, more } = homeEntryGroups(entries)
+  const daily = new Set(['plugins', 'agents', 'automation'])
+  const grouped = !order.length && inline.some((entry) => daily.has(entry.id))
   const isCurrent = (entry: HomeEntry) =>
     !quiet &&
     !ui.sidebar &&
@@ -111,6 +113,7 @@ export function HomeEntriesNav({
             <Button
               appearance="ghost"
               className="home-entry"
+              data-secondary={grouped && !daily.has(entry.id) ? 'true' : undefined}
               data-testid={`home-entry-${entry.id}`}
               aria-label={entryLabel(entry, t)}
               aria-current={isCurrent(entry) ? 'page' : undefined}
@@ -141,6 +144,7 @@ export function HomeEntriesNav({
                 <Button
                   appearance="ghost"
                   className="home-entry"
+                  data-secondary={grouped ? 'true' : undefined}
                   data-testid="home-entry-more"
                   aria-label={t('home.entry.more')}
                   aria-current={ui.sidebar || more.some(isCurrent) ? 'page' : undefined}

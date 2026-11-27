@@ -1,5 +1,6 @@
 import {
   Button,
+  Disclosure,
   Field,
   MetaText,
   PushPage,
@@ -33,7 +34,8 @@ import {
 } from './schedule-text.js'
 
 export type Frequency = 'once' | 'every' | 'daily' | 'weekly' | 'cron'
-const FREQUENCIES: readonly Frequency[] = ['once', 'every', 'daily', 'weekly', 'cron']
+const FREQUENCIES = ['daily', 'weekly', 'every', 'once'] as const
+type SimpleFrequency = (typeof FREQUENCIES)[number]
 type TargetKind = ScheduleTarget['kind']
 
 /** Everything the dialog edits, as plain form values. */
@@ -334,165 +336,10 @@ export function ScheduleEditor({
             onChange={(event) => set('title', event.target.value)}
           />
         </Field>
-        <Field label={ux('targetLabel')}>
-          <SettingsGroup
-            id="schedules-target"
-            data-testid="schedules-target"
-            role="radiogroup"
-            aria-label={ux('targetLabel')}
-            className="agnes-settings-choices"
-          >
-            <SettingsChoice
-              type="radio"
-              name="schedules-target"
-              value="new-session"
-              label={ux('targetNew')}
-              hint={ux('targetNewHint')}
-              data-testid="schedules-target-new-session"
-              checked={draft.target === 'new-session'}
-              disabled={busy}
-              onChange={() => set('target', 'new-session')}
-            />
-            <SettingsChoice
-              type="radio"
-              name="schedules-target"
-              value="session"
-              label={ux('targetSession')}
-              hint={ux('targetSessionHint')}
-              data-testid="schedules-target-session"
-              checked={draft.target === 'session'}
-              disabled={busy}
-              onChange={() => set('target', 'session')}
-            />
-          </SettingsGroup>
-        </Field>
-        {draft.target === 'new-session' ? (
-          <>
-            <Field label={ux('workspace')} error={usable.length === 0 ? ux('workspaceNone') : undefined}>
-              <SettingsPickerSelect
-                data-testid="schedules-workspace"
-                label={ux('workspace')}
-                disabled={busy || usable.length === 0}
-                value={draft.cwd}
-                onChange={(event) => set('cwd', event.target.value)}
-              >
-                {draft.cwd === '' && <option value="">—</option>}
-                {usable.map((item) => (
-                  <option key={item.path} value={item.path}>
-                    {item.managedRole === 'legacy'
-                      ? ux('legacyChats')
-                      : item.kind === 'chats'
-                        ? ux('currentChats')
-                        : item.name || folderName(item.path)}
-                  </option>
-                ))}
-              </SettingsPickerSelect>
-            </Field>
-            {(choices.modes.length > 0 || savedOnly(draft.mode, choices.modes)) && (
-              <Field label={ux('mode')}>
-                <SettingsPickerSelect
-                  data-testid="schedules-mode"
-                  label={ux('mode')}
-                  disabled={busy}
-                  value={draft.mode}
-                  onChange={(event) => set('mode', event.target.value)}
-                >
-                  <option value="">{ux('modeDefault')}</option>
-                  {savedOnly(draft.mode, choices.modes) ? (
-                    <option value={draft.mode} data-testid="schedules-mode-saved">
-                      {ux('savedUnavailable', { name: draft.mode })}
-                    </option>
-                  ) : null}
-                  {agents.length > 0 && (
-                    <optgroup label={ux('modeAgents')}>
-                      {agents.map((item) => (
-                        <option key={item.key} value={item.key}>
-                          {item.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {loops.length > 0 && (
-                    <optgroup label={ux('modeLoops')}>
-                      {loops.map((item) => (
-                        <option key={item.key} value={item.key}>
-                          {item.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </SettingsPickerSelect>
-              </Field>
-            )}
-            {(choices.presets.length > 0 || preset !== '') && (
-              <Field label={ux('preset')} hint={agent ? ux('agentSelection') : undefined}>
-                <SettingsPickerSelect
-                  data-testid="schedules-preset"
-                  label={ux('preset')}
-                  disabled={busy || agent}
-                  value={preset}
-                  onChange={(event) => set('preset', event.target.value)}
-                >
-                  <option value="">{ux('presetDefault')}</option>
-                  {preset && !choices.presets.includes(preset) && (
-                    <option value={preset}>{presetName(preset, t)}</option>
-                  )}
-                  {choices.presets.map((preset) => (
-                    <option key={preset} value={preset}>
-                      {presetName(preset, t)}
-                    </option>
-                  ))}
-                </SettingsPickerSelect>
-              </Field>
-            )}
-            {(choices.models.length > 0 || model !== '') && (
-              <Field label={ux('model')} hint={agent ? ux('agentSelection') : undefined}>
-                <SettingsPickerSelect
-                  data-testid="schedules-model"
-                  label={ux('model')}
-                  disabled={busy || agent}
-                  value={model}
-                  onChange={(event) => set('model', event.target.value)}
-                >
-                  <option value="">{ux('modelDefault')}</option>
-                  {savedOnly(model, choices.models) ? (
-                    <option value={model} data-testid="schedules-model-saved">
-                      {agent
-                        ? model.replace('\u0000', ' · ')
-                        : ux('savedUnavailable', { name: model.replace('\u0000', ' · ') })}
-                    </option>
-                  ) : null}
-                  {choices.models.map((item) => (
-                    <option key={item.key} value={item.key}>
-                      {item.label}
-                    </option>
-                  ))}
-                </SettingsPickerSelect>
-              </Field>
-            )}
-          </>
-        ) : (
-          <Field label={ux('session')} error={sessions.length === 0 ? ux('sessionNone') : undefined}>
-            <SessionPicker
-              testId="schedules-session-picker"
-              label={ux('session')}
-              disabled={busy}
-              locale={document.documentElement.lang || 'en'}
-              value={draft.sessionKey}
-              onChange={(value) => set('sessionKey', value)}
-              sessions={sessions.map((session) => ({
-                id: session.id,
-                title: session.title || ux('sessionUntitled'),
-                workspace: folderName(session.cwd),
-                createdAt: session.createdAt,
-              }))}
-            />
-          </Field>
-        )}
         <Field label={ux('task')}>
           <SettingsTextArea
             required
-            rows={3}
+            rows={4}
             disabled={busy}
             data-testid="schedules-prompt"
             placeholder={ux('taskExample')}
@@ -500,33 +347,25 @@ export function ScheduleEditor({
             onChange={(event) => set('prompt', event.target.value)}
           />
         </Field>
-        <Field label={ux('approvalBehavior')}>
-          <SettingsPickerSelect
-            data-testid="schedules-approval-behavior"
-            label={ux('approvalBehavior')}
-            disabled={busy}
-            value={draft.unattendedApproval ?? 'notify'}
-            onChange={(event) => set('unattendedApproval', event.target.value as 'notify' | 'refuse')}
-          >
-            <option value="notify">{ux('approvalNotify')}</option>
-            <option value="refuse">{ux('approvalRefuse')}</option>
-          </SettingsPickerSelect>
-        </Field>
-        <Field label={ux('frequency')}>
-          <Segmented<Frequency>
-            id="schedules-frequency"
-            label={ux('frequency')}
-            testId="schedules-kind"
-            value={draft.frequency}
-            disabled={busy}
-            onChange={(value) => set('frequency', value)}
-            options={FREQUENCIES.map((value) => ({
-              value,
-              label: ux(`freq.${value}`),
-              testId: `schedules-kind-${value}`,
-            }))}
-          />
-        </Field>
+        {draft.frequency === 'cron' ? (
+          <MetaText>{ux('cronActive')}</MetaText>
+        ) : (
+          <Field label={ux('frequency')}>
+            <Segmented<SimpleFrequency>
+              id="schedules-frequency"
+              label={ux('frequency')}
+              testId="schedules-kind"
+              value={draft.frequency}
+              disabled={busy}
+              onChange={(value) => set('frequency', value)}
+              options={FREQUENCIES.map((value) => ({
+                value,
+                label: ux(`freq.${value}`),
+                testId: `schedules-kind-${value}`,
+              }))}
+            />
+          </Field>
+        )}
         {draft.frequency === 'once' && (
           <Field label={ux('onceAt')}>
             <SettingsInput
@@ -606,26 +445,6 @@ export function ScheduleEditor({
             />
           </Field>
         )}
-        {draft.frequency === 'cron' && (
-          <Field label={ux('cron')} hint={ux('cronHint')}>
-            <SettingsInput
-              data-testid="schedules-cron"
-              disabled={busy}
-              value={draft.cron}
-              onChange={(event) => set('cron', event.target.value)}
-            />
-          </Field>
-        )}
-        {zoned && (
-          <Field label={ux('zone')} hint={ux('zoneHelp')}>
-            <SettingsInput
-              data-testid="schedules-zone"
-              disabled={busy}
-              value={draft.zone}
-              onChange={(event) => set('zone', event.target.value)}
-            />
-          </Field>
-        )}
         <MetaText data-testid="schedules-preview">
           {next !== undefined
             ? ux('preview', { when: when(next, ux, now) })
@@ -633,6 +452,216 @@ export function ScheduleEditor({
               ? ux('previewZone', { zone: draft.zone })
               : ''}
         </MetaText>
+        {draft.target === 'new-session' ? (
+          <Field label={ux('workspace')} error={usable.length === 0 ? ux('workspaceNone') : undefined}>
+            <SettingsPickerSelect
+              data-testid="schedules-workspace"
+              label={ux('workspace')}
+              disabled={busy || usable.length === 0}
+              value={draft.cwd}
+              onChange={(event) => set('cwd', event.target.value)}
+            >
+              {draft.cwd === '' && <option value="">—</option>}
+              {usable.map((item) => (
+                <option key={item.path} value={item.path}>
+                  {item.managedRole === 'legacy'
+                    ? ux('legacyChats')
+                    : item.kind === 'chats'
+                      ? ux('currentChats')
+                      : item.name || folderName(item.path)}
+                </option>
+              ))}
+            </SettingsPickerSelect>
+          </Field>
+        ) : (
+          <Field label={ux('session')} error={sessions.length === 0 ? ux('sessionNone') : undefined}>
+            <SessionPicker
+              testId="schedules-session-picker"
+              label={ux('session')}
+              disabled={busy}
+              locale={document.documentElement.lang || 'en'}
+              value={draft.sessionKey}
+              onChange={(value) => set('sessionKey', value)}
+              sessions={sessions.map((session) => ({
+                id: session.id,
+                title: session.title || ux('sessionUntitled'),
+                workspace: folderName(session.cwd),
+                createdAt: session.createdAt,
+              }))}
+            />
+          </Field>
+        )}
+        <Disclosure
+          key={pageId}
+          data-testid="schedules-advanced"
+          variant="card"
+          summary={ux('advanced')}
+          meta={ux('advancedSummary', {
+            target: ux(draft.target === 'new-session' ? 'targetNew' : 'targetSession'),
+            model:
+              choices.models.find((item) => item.key === model)?.label ??
+              (model ? model.replace('\u0000', ' · ') : ux('modelDefault')),
+            approval: ux(draft.unattendedApproval === 'refuse' ? 'approvalRefuse' : 'approvalNotify'),
+          })}
+        >
+          <Field label={ux('targetLabel')}>
+            <SettingsGroup
+              id="schedules-target"
+              data-testid="schedules-target"
+              role="radiogroup"
+              aria-label={ux('targetLabel')}
+              className="agnes-settings-choices"
+            >
+              <SettingsChoice
+                type="radio"
+                name="schedules-target"
+                value="new-session"
+                label={ux('targetNew')}
+                hint={ux('targetNewHint')}
+                data-testid="schedules-target-new-session"
+                checked={draft.target === 'new-session'}
+                disabled={busy}
+                onChange={() => set('target', 'new-session')}
+              />
+              <SettingsChoice
+                type="radio"
+                name="schedules-target"
+                value="session"
+                label={ux('targetSession')}
+                hint={ux('targetSessionHint')}
+                data-testid="schedules-target-session"
+                checked={draft.target === 'session'}
+                disabled={busy}
+                onChange={() => set('target', 'session')}
+              />
+            </SettingsGroup>
+          </Field>
+          {draft.target === 'new-session' && (
+            <>
+              {(choices.modes.length > 0 || savedOnly(draft.mode, choices.modes)) && (
+                <Field label={ux('mode')}>
+                  <SettingsPickerSelect
+                    data-testid="schedules-mode"
+                    label={ux('mode')}
+                    disabled={busy}
+                    value={draft.mode}
+                    onChange={(event) => set('mode', event.target.value)}
+                  >
+                    <option value="">{ux('modeDefault')}</option>
+                    {savedOnly(draft.mode, choices.modes) ? (
+                      <option value={draft.mode} data-testid="schedules-mode-saved">
+                        {ux('savedUnavailable', { name: draft.mode })}
+                      </option>
+                    ) : null}
+                    {agents.length > 0 && (
+                      <optgroup label={ux('modeAgents')}>
+                        {agents.map((item) => (
+                          <option key={item.key} value={item.key}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {loops.length > 0 && (
+                      <optgroup label={ux('modeLoops')}>
+                        {loops.map((item) => (
+                          <option key={item.key} value={item.key}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </SettingsPickerSelect>
+                </Field>
+              )}
+              {(choices.presets.length > 0 || preset !== '') && (
+                <Field label={ux('preset')} hint={agent ? ux('agentSelection') : undefined}>
+                  <SettingsPickerSelect
+                    data-testid="schedules-preset"
+                    label={ux('preset')}
+                    disabled={busy || agent}
+                    value={preset}
+                    onChange={(event) => set('preset', event.target.value)}
+                  >
+                    <option value="">{ux('presetDefault')}</option>
+                    {preset && !choices.presets.includes(preset) && (
+                      <option value={preset}>{presetName(preset, t)}</option>
+                    )}
+                    {choices.presets.map((preset) => (
+                      <option key={preset} value={preset}>
+                        {presetName(preset, t)}
+                      </option>
+                    ))}
+                  </SettingsPickerSelect>
+                </Field>
+              )}
+              {(choices.models.length > 0 || model !== '') && (
+                <Field label={ux('model')} hint={agent ? ux('agentSelection') : undefined}>
+                  <SettingsPickerSelect
+                    data-testid="schedules-model"
+                    label={ux('model')}
+                    disabled={busy || agent}
+                    value={model}
+                    onChange={(event) => set('model', event.target.value)}
+                  >
+                    <option value="">{ux('modelDefault')}</option>
+                    {savedOnly(model, choices.models) ? (
+                      <option value={model} data-testid="schedules-model-saved">
+                        {agent
+                          ? model.replace('\u0000', ' · ')
+                          : ux('savedUnavailable', { name: model.replace('\u0000', ' · ') })}
+                      </option>
+                    ) : null}
+                    {choices.models.map((item) => (
+                      <option key={item.key} value={item.key}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </SettingsPickerSelect>
+                </Field>
+              )}
+            </>
+          )}
+          <Field label={ux('approvalBehavior')}>
+            <SettingsPickerSelect
+              data-testid="schedules-approval-behavior"
+              label={ux('approvalBehavior')}
+              disabled={busy}
+              value={draft.unattendedApproval ?? 'notify'}
+              onChange={(event) => set('unattendedApproval', event.target.value as 'notify' | 'refuse')}
+            >
+              <option value="notify">{ux('approvalNotify')}</option>
+              <option value="refuse">{ux('approvalRefuse')}</option>
+            </SettingsPickerSelect>
+          </Field>
+          <StateSwitch
+            testId="schedules-kind-cron"
+            label={ux('freq.cron')}
+            checked={draft.frequency === 'cron'}
+            disabled={busy}
+            onToggle={(checked) => set('frequency', checked ? 'cron' : 'daily')}
+          />
+          {draft.frequency === 'cron' && (
+            <Field label={ux('cron')} hint={ux('cronHint')}>
+              <SettingsInput
+                data-testid="schedules-cron"
+                disabled={busy}
+                value={draft.cron}
+                onChange={(event) => set('cron', event.target.value)}
+              />
+            </Field>
+          )}
+          {zoned && (
+            <Field label={ux('zone')} hint={ux('zoneHelp')}>
+              <SettingsInput
+                data-testid="schedules-zone"
+                disabled={busy}
+                value={draft.zone}
+                onChange={(event) => set('zone', event.target.value)}
+              />
+            </Field>
+          )}
+        </Disclosure>
       </form>
       {error && (
         <StatusMessage

@@ -99,7 +99,10 @@ export function BackendSessionGroups(props: BackendGroupsProps & { language: str
                   onOpenChange={(value) => setOpen((current) => ({ ...current, [backend]: value }))}
                   summary={
                     <span className="backend-group-summary">
-                      {t('projects')} <span className="backend-session-count">{state?.rows.length ?? 0}</span>
+                      {t('projects')}{' '}
+                      {!!state?.rows.length && (
+                        <span className="backend-session-count">{state.rows.length}</span>
+                      )}
                     </span>
                   }
                   summaryProps={{ 'data-testid': `backend-group-${backend}`, 'aria-label': t(backend) }}

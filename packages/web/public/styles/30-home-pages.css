@@ -377,6 +377,17 @@
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
   }
+  .automation-toolbar > :first-child {
+    flex: 1 1 14rem;
+  }
+  .automation-toolbar > :nth-child(2) {
+    flex: 0 1 13rem;
+  }
+  .automation-toolbar > .automation-toolbar-switch {
+    align-self: end;
+    margin-inline-start: auto;
+    min-block-size: var(--control-height);
+  }
   .automation-toolbar-switch {
     display: inline-flex;
     align-items: center;

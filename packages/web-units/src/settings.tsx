@@ -275,8 +275,8 @@ function SettingsBuiltinImpl(
           const reveal = () => {
             // Once its subsection is on screen the link is spent: a later route to this page (a
             // back step, the hub's echo) is the page itself and must not open the subsection again.
-            if (document.getElementById(anchor) && requestedPage.current === requested)
-              requestedPage.current = id
+            if (requestedPage.current !== requested || !document.getElementById(anchor)) return
+            requestedPage.current = id
             revealSettingsAnchor(anchor)
           }
           requestAnimationFrame(() => {

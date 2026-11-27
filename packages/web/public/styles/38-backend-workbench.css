@@ -31,6 +31,10 @@
     justify-content: center;
     padding-block: var(--s8);
   }
+  .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab-active {
+    background: var(--agnes-bg-selected);
+    border-radius: var(--radius-control);
+  }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab-btn {
     width: 100%;
   }

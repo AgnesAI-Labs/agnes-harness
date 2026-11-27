@@ -32,7 +32,6 @@ import {
   type UiLocaleSource,
   unmountRegion,
 } from '@agnes/web-ui'
-import type { ReactNode } from 'react'
 import type { SettingsPage } from '../../../settings/hub.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from '../../../settings/locales.js'
 import type { SchedulesApi } from '../../../settings/schedules.js'
@@ -54,7 +53,7 @@ import {
 import { type CatalogPublish, CatalogReads, resetCommunityCatalog } from './catalog-read.js'
 import { confirmEnable, confirmSimple, offeredActions, PreviewFacts, RollbackFacts } from './confirms.js'
 import { blockedDependents, startDependentReview } from './dependent-update.js'
-import { adminErrorKey, element, markSettingsPage, setDialog } from './dom.js'
+import { adminErrorKey, element, markSettingsPage, type PendingConfirm, setDialog } from './dom.js'
 import { manageExample } from './example-parent.js'
 import { InstallFlow, operationFailure, resolvedPreviewMode } from './install-flow.js'
 import {
@@ -99,18 +98,6 @@ const ACTIVE_REFRESH_MAX_MS = 3_000
 const PIN_RELEASE_BATCH_SIZE = 64
 
 type SourceInlineError = AdminError
-type PendingConfirm = {
-  title: string | (() => string)
-  description: string | (() => string)
-  label: string | (() => string)
-  run: () => Promise<void>
-  facts?: ReactNode
-  /** The main action destroys or revokes something. */
-  danger?: boolean
-  /** A second path beside the main action, e.g. install without enabling. */
-  secondary?: { label: () => string; run: () => Promise<void> }
-}
-
 export type PluginAdminOptions = Readonly<{
   actualSlots?: (packageId: string) => readonly string[]
   locale?: UiLocaleSource
@@ -395,6 +382,10 @@ export class PluginAdminPage {
   #tab: 'installed' | 'discover' = 'installed'
   #query = ''
   #queryRaw = ''
+  readonly #tabFilters = new Map<
+    'installed' | 'discover',
+    { query: string; raw: string; kind: PluginKind | '' }
+  >()
   #generation = 0
   readonly #catalogReads = new CatalogReads()
   readonly #publishCatalog: CatalogPublish = (update) => {
@@ -663,10 +654,13 @@ export class PluginAdminPage {
 
   async selectTab(tab: 'installed' | 'discover'): Promise<void> {
     if (this.#tab === tab) return
+    this.#tabFilters.set(this.#tab, { query: this.#query, raw: this.#queryRaw, kind: this.#kind })
     this.#tab = tab
     this.#catalogReads.invalidate()
-    this.#query = ''
-    this.#queryRaw = ''
+    const filters = this.#tabFilters.get(tab)
+    ;[this.#query, this.#queryRaw, this.#kind] = filters
+      ? [filters.query, filters.raw, filters.kind]
+      : ['', '', '']
     this.#state = {
       ...this.#state,
       selectedCatalog: undefined,

@@ -6,13 +6,16 @@ import { installAgentSource } from './developer-example.js'
 import { expect, root as it, test } from './fixtures.js'
 import { describingFirst, prompt, toolResult } from './sdk.js'
 import {
+  addExternalTool,
   chooseWorkspace,
   closeSettings,
   expand,
   expandActivityGroups,
   fresh,
   homePage,
+  installPluginFromSource,
   preferences,
+  scheduledTaskForSession,
   section,
   selectValue,
   send,
@@ -136,7 +139,7 @@ test('v3 local package install and enable requires consent and disable/uninstall
   test.setTimeout(120_000)
   await open(page, runtime)
   await homePage(page, 'plugins')
-  await page.getByTestId('plugin-install-source').click()
+  await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
   await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
   await source
@@ -178,7 +181,7 @@ test('v3 MCP method cards choose their method from every part of the card', asyn
   test.setTimeout(120_000)
   await open(page, runtime)
   await homePage(page, 'plugins', 'mcp')
-  await page.getByTestId('mcp-create').click()
+  await addExternalTool(page)
   const dialog = page.locator('#mcp-dialog')
   await expect(dialog).toBeVisible()
   await expect(dialog.locator('#mcp-step')).toContainText(/1/)
@@ -224,7 +227,7 @@ test('v3 MCP method cards choose their method from every part of the card', asyn
     await expect(page.getByRole('textbox', { name: 'Task content', exact: true })).toHaveValue(agentPrompt)
     await page.goBack()
     await homePage(page, 'plugins', 'mcp')
-    await page.getByTestId('mcp-create').click()
+    await addExternalTool(page)
   }
 })
 
@@ -233,7 +236,7 @@ test('v3 MCP two-step local wizard saves a stdio fixture only after consent', as
   await fresh(page)
   await turn(page, 'Prepare the Demo MCP wizard session')
   await homePage(page, 'plugins', 'mcp')
-  await page.getByTestId('mcp-create').click()
+  await addExternalTool(page)
   const dialog = page.locator('#mcp-dialog')
   await expect(dialog).toBeVisible()
   await expect(dialog.locator('#mcp-step')).toContainText(/1/)
@@ -350,8 +353,7 @@ test('v3 automation creates and removes a scheduled task for the selected Demo s
   await turn(page, 'REG5_SCHEDULE_SESSION')
   const id = new URL(page.url()).searchParams.get('session')
   await homePage(page, 'automation')
-  await page.getByTestId('schedules-new').click()
-  await page.getByTestId('schedules-target-session').click()
+  await scheduledTaskForSession(page)
   await page.getByTestId('schedules-title').fill('REG5 future task')
   await page.getByTestId('schedules-prompt').fill('REG5 synthetic scheduled prompt')
   await page.getByTestId('schedules-kind-once').click()

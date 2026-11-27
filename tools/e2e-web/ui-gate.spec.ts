@@ -284,7 +284,8 @@ for (const locale of ['en', 'zh-CN'])
             await quality('mcp-form', true)
             await page.locator('#mcp-cancel').click()
             await page.keyboard.press('Escape')
-            await page.getByTestId('mcp-create').click()
+            await page.getByTestId('mcp-actions').click()
+            await page.getByTestId('mcp-add-service-action').click()
             await expect(page.locator('#mcp-methods')).toBeVisible()
             await quality('mcp-choose-method')
             await info.attach('mcp-choose-method.png', {
@@ -296,7 +297,7 @@ for (const locale of ['en', 'zh-CN'])
             await expect(page.locator('#mcp-command')).toBeFocused()
             await quality('mcp-local-connection')
             await page.locator('#mcp-cancel').click()
-            await expect(page.getByTestId('mcp-create')).toBeFocused()
+            await expect(page.getByTestId('mcp-actions')).toBeFocused()
             await expect(page.getByRole('dialog', { name: 'Synthetic MCP', exact: true })).toBeHidden()
           }
           if (id === 'providers') {

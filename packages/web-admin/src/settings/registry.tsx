@@ -17,6 +17,7 @@ import {
   SettingsTechnicalDetails,
   scopedResourceKey,
   useResource,
+  useSettingsSubpages,
 } from '@agnes/web-ui'
 import { type ReactNode, useState } from 'react'
 import type { PluginAdminApi } from '../admin/plugins/api.js'
@@ -174,6 +175,55 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
     </SettingsDrill>
   )
 }
+function AdvancedIsolation({ api, t }: Pick<RuntimeSettingsContext, 'api'> & { t: UiExtensionContext['t'] }) {
+  const status = useResource(
+    api ? scopedResourceKey(api, 'settings:security-details') : undefined,
+    async () => {
+      if (!api) throw new Error('Admin unavailable')
+      return api.runtime()
+    },
+  )
+  return (
+    <SettingsBlock
+      state={status.loading ? 'loading' : status.error ? 'error' : undefined}
+      onReload={status.reload}
+    >
+      {status.data && <SecurityStatusPanel status={status.data.security} t={t} view="details" />}
+    </SettingsBlock>
+  )
+}
+function AdvancedComposition({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionContext['t'] }) {
+  const [visited, setVisited] = useState(false)
+  const { stack } = useSettingsSubpages()
+  const load = visited || stack.includes('bundles')
+  const capability = useResource(
+    load && c.api ? scopedResourceKey(c.api, 'settings:bundle-presets') : undefined,
+    async () => {
+      if (!c.api) throw new Error('Admin unavailable')
+      return c.api.runtime()
+    },
+  )
+  return (
+    <SettingsTechnicalDetails
+      title={t('technicalDetails')}
+      id="settings-subsection-composition"
+      data-testid="run-config-technical"
+      onOpenChange={(open) => {
+        if (open) setVisited(true)
+      }}
+    >
+      <p>{t('compositionDetailsHelp')}</p>
+      {load && (
+        <BundlesPanel
+          api={c.api}
+          canSave={c.canSave}
+          t={c.pluginText}
+          presets={capability.data?.presets ?? []}
+        />
+      )}
+    </SettingsTechnicalDetails>
+  )
+}
 const definitions: readonly [
   string,
   string,
@@ -185,7 +235,7 @@ const definitions: readonly [
     'security',
     'security',
     20,
-    (c, t) => (
+    (c) => (
       <>
         {c.snapshot && (
           <>
@@ -197,7 +247,6 @@ const definitions: readonly [
               security={c.snapshot.security}
             />
             <AutoReviewPanel canSave={c.canSave} />
-            <SecurityStatusPanel status={c.snapshot.security} t={t} />
           </>
         )}
         {/* Keys are part of what the agent may use; they need no runtime catalog to list. */}
@@ -229,15 +278,6 @@ const definitions: readonly [
             providers={c.snapshot?.providers}
           />
         </div>
-        <SettingsTechnicalDetails title={t('technicalDetails')} data-testid="run-config-technical">
-          <p>{t('compositionDetailsHelp')}</p>
-          <BundlesPanel
-            api={c.api}
-            canSave={c.canSave}
-            t={c.pluginText}
-            presets={c.snapshot?.presets ?? []}
-          />
-        </SettingsTechnicalDetails>
         <div id="settings-subsection-context" tabIndex={-1} className="agnes-settings-anchor">
           <ContextPanel canSave={c.canSave} />
         </div>
@@ -252,14 +292,31 @@ const definitions: readonly [
     (c, t) => (
       <DiagnosticsPanel
         maintenance={
-          <SettingsDrill
-            id="plugin-file-cleanup"
-            data-testid="runtime-pins"
-            label={t('pinsTitle')}
-            description={t('pinsHelp')}
-          >
-            <PinsPanel api={c.api} canRelease={!!c.canRelease} t={t} />
-          </SettingsDrill>
+          <>
+            {settingsSections.get('background-jobs') && (
+              <SettingsItem label={t('settings-shell.jobs')}>
+                <Button
+                  appearance="link"
+                  data-testid="diagnostics-open-jobs"
+                  onClick={() => c.navigate('background-jobs')}
+                >
+                  {t('open')} <Icon name="chevron-right" />
+                </Button>
+              </SettingsItem>
+            )}
+            <SettingsDrill id="isolation" data-testid="sandbox-isolation" label={t('security')}>
+              <AdvancedIsolation api={c.api} t={t} />
+            </SettingsDrill>
+            <AdvancedComposition c={c} t={t} />
+            <SettingsDrill
+              id="plugin-file-cleanup"
+              data-testid="runtime-pins"
+              label={t('pinsTitle')}
+              description={t('pinsHelp')}
+            >
+              <PinsPanel api={c.api} canRelease={!!c.canRelease} t={t} />
+            </SettingsDrill>
+          </>
         }
         integrations={<RuntimeDetails c={c} t={t} />}
       />
@@ -336,7 +393,7 @@ export function registerJobsSettingsContribution(): () => void {
   return settingsSections.register({
     id: 'background-jobs',
     group: 'advanced',
-    order: 80,
+    order: 82,
     icon: 'terminal',
     runtimeCatalog: false,
     titleKey: 'settings-shell.jobs',

@@ -330,12 +330,6 @@
     font-weight: 400;
     font-variant-numeric: tabular-nums;
   }
-  /* The count gives way to the project's actions while they show. */
-  .workspace-heading-row.is-nested:hover .workspace-count,
-  .workspace-heading-row.is-nested:has(:focus-visible) .workspace-count,
-  .workspace-heading-row.is-nested:has(.workspace-row-actions [aria-expanded="true"]) .workspace-count {
-    display: none;
-  }
   /* 三个分区标题没有前置图标，折叠状态由标题后的小箭头表达：收起指右，展开转 90° 指下。 */
   .workspace-chevron {
     width: 0.75rem;
@@ -422,21 +416,34 @@
   .sidebar-section > .workspace-heading-row .workspace-row-actions {
     margin-right: 0;
   }
-  /* A project's actions sit in the row after the heading, never over it: at rest they take no
-     width and the count holds the row end; while they show they take their room and the name
-     ellipsizes before them. Width 0 (not display:none) keeps them in the tab order. */
-  .workspace-heading-row.is-nested .workspace-row-actions {
-    flex: none;
-    width: 0;
-    margin-right: 0;
-    overflow: hidden;
+  .workspace-tail {
+    display: grid;
+    flex: 0 0 28px;
+    grid-template-areas: "tail";
+    align-items: center;
+    justify-items: center;
+    margin-inline-end: var(--s4);
   }
-  .workspace-heading-row.is-nested:hover .workspace-row-actions,
-  .workspace-heading-row.is-nested:has(:focus-visible) .workspace-row-actions,
-  .workspace-heading-row.is-nested .workspace-row-actions:has([aria-expanded="true"]) {
-    width: auto;
-    margin-right: var(--s4);
-    overflow: visible;
+  .workspace-tail > :is(.workspace-count, .workspace-row-actions) {
+    grid-area: tail;
+    margin: 0;
+  }
+  .workspace-heading-row.is-nested:is(
+      :hover,
+      :has(:focus-visible),
+      :has(.workspace-menu-trigger[aria-expanded="true"])
+    )
+    .workspace-tail[data-has-actions="true"]
+    .workspace-count {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .workspace-tail .workspace-menu-trigger {
+    inline-size: 28px;
+    min-inline-size: 28px;
+  }
+  .workspace-tail [data-menu="true"] .workspace-new-session {
+    display: none;
   }
   .workspace-row-actions .agh-btn {
     width: 1.5rem;
@@ -470,14 +477,9 @@
       opacity: 1;
       pointer-events: auto;
     }
-    .workspace-heading-row.is-nested .workspace-row-actions {
-      width: auto;
-      margin-right: var(--s4);
-      overflow: visible;
-    }
-    /* Touch keeps the project's actions showing, so they hold the row end instead of the count. */
-    .workspace-heading-row.is-nested .workspace-count {
-      display: none;
+    .workspace-tail[data-has-actions="true"] .workspace-count {
+      opacity: 0;
+      pointer-events: none;
     }
   }
   /* The name takes the room before the count; its text still starts at the left edge. */
@@ -820,5 +822,18 @@
   }
   .workspace-action-error {
     color: var(--agnes-status-danger-text);
+  }
+  .home-entry[data-secondary="true"] .icon {
+    opacity: 0.78;
+  }
+  .home-entry[data-secondary="true"]:is(:hover, [aria-current="page"]) .icon {
+    opacity: 1;
+  }
+  .home-entries:has(.home-entry:not([data-secondary]))
+    .home-entry[data-secondary="true"]:not(
+      .home-entry[data-secondary="true"] ~ .home-entry[data-secondary="true"]
+    ) {
+    margin-block-start: 8px;
+    border-block-start: 1px solid var(--agnes-line-primary);
   }
 }

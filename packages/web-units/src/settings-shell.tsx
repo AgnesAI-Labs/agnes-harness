@@ -1,4 +1,4 @@
-import { Button, Icon, type IconName, icons, PushCrumbs, useAdvancedSettings } from '@agnes/web-ui'
+import { Button, Icon, type IconName, icons, PushCrumbs } from '@agnes/web-ui'
 import { Fragment, type ReactNode, useSyncExternalStore } from 'react'
 import type { SettingsDshSlotName, SettingsNavigationEntry, SettingsPane } from './settings.js'
 import {
@@ -12,7 +12,6 @@ import {
   advancedSettings,
   listedSettingsGroup,
   settingsGroup,
-  settingsListedEntries,
   settingsNavigationGroups,
   settingsTabGroup,
 } from './settings-navigation.js'
@@ -66,10 +65,9 @@ function SettingsRegistryNavigation({
   extensionNavigation?: ReactNode
 }) {
   const { entries, selected } = useSyncExternalStore(store.subscribe, store.snapshot)
-  const advanced = useAdvancedSettings()
   const current = entries.find((entry) => entry.id === selected)
   const t = translate ?? ((key: string) => key)
-  const groups = settingsNavigationGroups(settingsListedEntries(entries, advanced))
+  const groups = settingsNavigationGroups(entries)
   const renderGroup = (group: readonly SettingsNavigationEntry[]) => {
     const first = group[0]
     if (!first) return null
@@ -77,12 +75,11 @@ function SettingsRegistryNavigation({
     const listed = listedSettingsGroup(first.group)
     return (
       <Fragment key={key}>
-        {listed && (
-          <p className="settings-nav-label">
-            {t(key === 'advanced' ? 'settings-shell.advanced' : 'settings-shell.extensions')}
-          </p>
-        )}
-        {(listed ? group : [first]).map((entry) => {
+        {listed && <p className="settings-nav-label">{t('settings-shell.extensions')}</p>}
+        {(listed
+          ? group
+          : [key === 'advanced' ? (group.find((entry) => entry.id === 'diagnostics') ?? first) : first]
+        ).map((entry) => {
           const id =
             group.length > 1 && entry.nativePane && !listed
               ? `settings-group-${key}`
@@ -119,11 +116,9 @@ function SettingsRegistryNavigation({
         {groups.filter((group) => !advancedSettings(group[0]?.group ?? '')).map(renderGroup)}
         {extensionNavigation}
       </div>
-      {advanced && (
-        <div id="settings-advanced" data-testid="settings-advanced">
-          {groups.filter((group) => advancedSettings(group[0]?.group ?? '')).map(renderGroup)}
-        </div>
-      )}
+      <div id="settings-advanced" data-testid="settings-advanced">
+        {groups.filter((group) => advancedSettings(group[0]?.group ?? '')).map(renderGroup)}
+      </div>
     </nav>
   )
 }
@@ -174,16 +169,21 @@ function SettingsSectionTabs({
   return (
     <>
       {/* A group of pages is named once, above its tabs; the pages do not repeat a title. */}
-      <h2 id="settings-group-title" className="agnes-settings-group-title" hidden={!activeGroup}>
+      <h2
+        id="settings-group-title"
+        className="agnes-settings-group-title"
+        hidden={!activeGroup || groupKey === 'general'}
+      >
         {/* The group is named as the navigation names it: by its first page. */}
-        {activeGroup?.[0] ? t(activeGroup[0].groupTitleKey) : null}
+        {activeGroup?.[0] && groupKey !== 'general' ? t(activeGroup[0].groupTitleKey) : null}
       </h2>
       <div
         id="settings-section-tabs"
         className="agnes-settings-section-tabs"
         role="tablist"
         hidden={!activeGroup}
-        aria-labelledby="settings-group-title"
+        aria-labelledby={groupKey === 'general' ? undefined : 'settings-group-title'}
+        aria-label={groupKey === 'general' ? t('settings-shell.group.general') : undefined}
       >
         {tabbed.flat().map((entry) => {
           const visible = settingsTabGroup(entry) === groupKey
@@ -242,6 +242,7 @@ export function SettingsShell({
             <div>
               <p className="settings-rail-title">{t('settings-shell.railTitle')}</p>
             </div>
+            <span className="settings-save-feedback-host" data-settings-feedback-host />
             <Button id="config-close" appearance="ghost" aria-label={t('settings-shell.close')}>
               <Icon name="x" />
             </Button>

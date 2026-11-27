@@ -276,8 +276,8 @@ it.each(['local', 'cloud'] as const)(
     )
     expect(commands).toEqual([['cloud', { kind: 'new' }]])
     const status = host.querySelector('[data-testid="cloud-connection-status"]')
-    expect(status?.getAttribute('aria-label')).toBe('Ready')
-    expect(status?.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Ready')
+    expect(status?.getAttribute('aria-label')).toBe('Connected')
+    expect(status?.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Connected')
     await act(async () =>
       host.querySelector<HTMLButtonElement>('[data-testid="backend-group-cloud"]')?.click(),
     )
@@ -298,7 +298,7 @@ it.each(['local', 'cloud'] as const)(
 )
 
 it.each([
-  [undefined, undefined, 'Not configured'],
+  [undefined, undefined, 'Not connected'],
   ['http://cloud.test:8443', undefined, 'Connecting'],
   [
     'http://cloud.test:8443',

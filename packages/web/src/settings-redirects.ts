@@ -16,8 +16,18 @@ export function redirectFrameSettingsLink(
   return true
 }
 
+/** Keep old bookmarks pointing at the panels that moved into Advanced & diagnostics. */
+function relocatedSettings(levels: readonly string[]): readonly string[] {
+  const [page, panel, ...rest] = levels
+  if (page && ['bundles', 'agent-fde', 'additional-combinations'].includes(page))
+    return ['diagnostics', 'bundles', ...rest]
+  return (page === 'security' && panel === 'isolation') || (page === 'models' && panel === 'bundles')
+    ? ['diagnostics', panel, ...rest]
+    : levels
+}
+
 export function applySettingsSectionRoute(section: string): string {
-  const [head = section, ...subpages] = section.split('/').filter(Boolean)
+  const [head = section, ...subpages] = relocatedSettings(section.split('/').filter(Boolean))
   if (subpages.length) {
     history.replaceState(
       history.state,
@@ -141,9 +151,9 @@ export function consumeSettingsLink(): { id: string; anchor: string } {
   const deferred = isDeferredCloudSettings()
   const address = searchParamRoute('settings')
   const url = localLocationUrl()
-  const levels = deferred
-    ? (url.searchParams.get('settings')?.split('/').filter(Boolean) ?? [])
-    : address.read()
+  const levels = relocatedSettings(
+    deferred ? (url.searchParams.get('settings')?.split('/').filter(Boolean) ?? []) : address.read(),
+  )
   const requested = levels[0] ?? ''
   const route = settingsRoute(requested)
   const subsection = url.hash.startsWith('#settings-subsection-')

@@ -158,8 +158,7 @@ it('searches and combines task status and workspace filters without mistaking no
   await vi.waitFor(() => expect(host.textContent).toContain(ux('noMatchingTasks')))
   await act(async () => {
     fill('schedules-search', '')
-    fill('schedules-status-filter', 'all')
-    fill('schedules-workspace-filter', '/work/app')
+    fill('schedules-status-filter', 'workspace:/work/app')
   })
   await vi.waitFor(() => expect(host.querySelectorAll('[data-testid="schedules-row"]')).toHaveLength(3))
 })
@@ -486,16 +485,16 @@ it('lists where each task runs, filters by target, and links a session target', 
   expect(host.querySelector('[data-testid="schedules-view-results"]')?.getAttribute('href')).toBe(
     '/?session=s1',
   )
-  expect(host.querySelectorAll('[data-testid="schedules-edit"]')).toHaveLength(2)
+  expect(host.querySelectorAll('[data-testid="schedules-actions"]')).toHaveLength(2)
   expect(host.querySelector('[data-testid="schedules-row"]')?.textContent).toContain('Weekly Tue, Thu 14:30')
-  await click('schedules-scope-new-session', host)
+  await act(async () => fill('schedules-status-filter', 'target:new-session'))
   await vi.waitFor(() =>
     expect(daemon.list).toHaveBeenLastCalledWith(expect.objectContaining({ targetKind: 'new-session' })),
   )
   expect(
     [...host.querySelectorAll('[data-testid="schedules-row"]')].map((row) => row.getAttribute('data-target')),
   ).toEqual(['new-session'])
-  await click('schedules-scope-session', host)
+  await act(async () => fill('schedules-status-filter', 'target:session'))
   expect(
     [...host.querySelectorAll('[data-testid="schedules-row"]')].map((row) => row.getAttribute('data-target')),
   ).toEqual(['session'])
@@ -661,7 +660,8 @@ it('opens a saved task with its values and archives it after confirmation', asyn
   })
   const host = await mount(createElement(SchedulesPage, { api: daemon, t }))
   await vi.waitFor(() => expect(host.querySelector('[data-testid="schedules-row"]')).not.toBeNull())
-  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="schedules-edit"]')?.click())
+  await click('schedules-actions', host)
+  await click('schedules-edit')
   expect(document.querySelector<HTMLInputElement>('[data-testid="schedules-kind-weekly"]')?.checked).toBe(
     true,
   )
@@ -873,7 +873,8 @@ it('keeps the saved loop, ordered bundles and model when only the title changes 
     }),
   )
   await vi.waitFor(() => expect(host.querySelector('[data-testid="schedules-row"]')).not.toBeNull())
-  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="schedules-edit"]')?.click())
+  await click('schedules-actions', host)
+  await click('schedules-edit')
   expect(document.querySelector('[data-testid="schedules-mode-saved"]')?.textContent).toContain(
     'saved, not available now',
   )
@@ -966,7 +967,6 @@ it('keeps run and approval states current while the page is open, and rests whil
     })
     expect(list).toHaveBeenCalledTimes(settled + 1)
     // «Run now» polls quickly until the run shows, even before the list says it is running.
-    await click('schedules-actions')
     await click('schedules-run-now')
     expect(document.querySelector('[data-testid="schedules-run-requested"] button')).toBeNull()
     const afterRun = list.mock.calls.length
@@ -1279,8 +1279,9 @@ it('excludes legacy chats on creation and retains only the unchanged legacy edit
     }),
   })
   const host = await mount(createElement(SchedulesPage, { api: daemon, t }))
-  await vi.waitFor(() => expect(host.querySelector('[data-testid="schedules-edit"]')).not.toBeNull())
-  await click('schedules-edit', host)
+  await vi.waitFor(() => expect(host.querySelector('[data-testid="schedules-actions"]')).not.toBeNull())
+  await click('schedules-actions', host)
+  await click('schedules-edit')
   const choices = () =>
     [...document.querySelectorAll<HTMLOptionElement>('[data-testid="schedules-workspace"] option')].map(
       (option) => option.value,

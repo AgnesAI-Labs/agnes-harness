@@ -448,4 +448,15 @@
     font-weight: var(--font-weight-regular);
     white-space: nowrap;
   }
+  .settings-save-feedback-host {
+    position: absolute;
+    inset-block-start: var(--s16);
+    inset-inline-end: var(--s48);
+    color: var(--agnes-status-success-text);
+    pointer-events: none;
+  }
+  .settings-save-feedback {
+    display: inline-flex;
+    align-items: center;
+  }
 }

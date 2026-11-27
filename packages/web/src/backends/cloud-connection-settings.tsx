@@ -132,11 +132,11 @@ export function installCloudConnectionSettings(
   })
   const sectionOff = settingsSections.register({
     id: CLOUD_SETTINGS_SECTION,
-    group: 'advanced',
+    group: 'cloud-connection',
     order: 35,
     icon: 'globe',
     titleKey: 'settings-shell.page.cloud-connection',
-    groupTitleKey: 'settings-shell.advanced',
+    groupTitleKey: 'settings-shell.page.cloud-connection',
     runtimeCatalog: false,
     component: CloudConnectionSection,
   })

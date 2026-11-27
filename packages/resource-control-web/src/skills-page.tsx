@@ -46,9 +46,11 @@ export function SkillsPage({
   writable,
   locations,
   embedded = false,
+  renderActions,
 }: {
   /** Inside the plugins page: no heading or inner tabs; drafts and feedback live under "To review". */
   embedded?: boolean
+  renderActions?: ((actions: ReactNode) => ReactNode) | undefined
   children(onImport: () => void): ReactNode
   query: string
   onQuery(query: string): void
@@ -99,7 +101,7 @@ export function SkillsPage({
               disabledReason={!writable ? t('skills.readOnly') : t('loading')}
               onClick={onRefresh}
             />
-            {embedded && create}
+            {embedded && !renderActions && create}
           </>
         }
       />
@@ -135,6 +137,7 @@ export function SkillsPage({
   if (embedded)
     return (
       <>
+        {renderActions?.(create)}
         <p className="agnes-settings-page-description">{t('skills.description')}</p>
         {mine}
         {importHelp}

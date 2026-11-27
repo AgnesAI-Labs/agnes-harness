@@ -11,7 +11,6 @@ import {
   Button,
   type DetailActionSpec,
   integrityLabel,
-  isBuiltinPlugin,
   PluginPrimaryStatus,
   PluginPurposeSections,
   SettingsState,
@@ -205,10 +204,6 @@ export function PluginDetailBody({
                     </Tag>
                   ),
                 ],
-                // A built-in's path is not a source anyone chose; it stays in the technical details.
-                ...(isBuiltinPlugin(item)
-                  ? []
-                  : [[t('fact.source'), sourceLabel(item.source as PackageSource, adminT)] as const]),
               ]}
             />
           )}
@@ -267,6 +262,7 @@ export function PluginDetailBody({
           <Actions actions={grouped('versions')} />
           <SettingsTechnicalDetails data-testid="plugin-technical">
             <code translate="no">{item.id}</code>
+            <Facts rows={[[t('fact.source'), sourceLabel(item.source as PackageSource, adminT)]]} />
             <PluginDetailCopy
               value={JSON.stringify(
                 { id: item.id, version: item.version, source: item.source, integrity: item.integrity },
@@ -364,7 +360,6 @@ export function PluginDetailBody({
                   ),
                 ],
               ] as const)),
-          [t('fact.source'), sourceLabel(item.source as PackageSource, adminT)],
         ]}
       />
       {installed && (

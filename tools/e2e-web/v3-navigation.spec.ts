@@ -613,7 +613,7 @@ test('v3 archive filter restores the same session and its conversation', async (
   await expect(page.getByTestId('conversation-turn')).toContainText('REG5_ARCHIVE_CONTENT')
 })
 
-it('v3 settings exposes four everyday pages, persistent advanced settings and legacy plugin redirects', async ({
+it('v3 settings exposes five daily entries, consolidated diagnostics and legacy plugin redirects', async ({
   page,
   runtime,
 }) => {
@@ -630,34 +630,20 @@ it('v3 settings exposes four everyday pages, persistent advanced settings and le
   const setSection = (id: string) => local.getByTestId(`settings-nav-${id}`).click()
   const route = () => new URL(page.url()).searchParams.get('settings')
   const advancedGroup = local.getByTestId('settings-advanced')
-  const advancedSwitch = local.getByTestId('settings-advanced-switch')
   await page.goto(`${runtime.url}/?session=${session.id}&settings=model`)
-  // A browser that never chose shows the advanced group; turning it off is remembered.
-  expect(await page.evaluate(() => localStorage.getItem('agnes.settings.advanced'))).toBeNull()
-  await expect(advancedGroup).toBeVisible()
-  await setSection('general')
-  await advancedSwitch.click()
-  await expect(advancedSwitch).toHaveAttribute('aria-checked', 'false')
-  expect(await page.evaluate(() => localStorage.getItem('agnes.settings.advanced'))).toBe('0')
-  await page.reload()
-  // A persisted settings URL restores its dialog after the session binding finishes.
   await expect(local.locator('#config[open]')).toBeVisible()
-  await expect(local.getByTestId('settings-navigation').locator('[data-settings-section]')).toHaveCount(4)
-  await expect(advancedGroup).toHaveCount(0)
-  for (const id of ['general', 'model', 'security', 'application']) {
+  await expect(local.getByTestId('settings-navigation').locator('[data-settings-section]')).toHaveCount(6)
+  await expect(local.getByTestId('settings-advanced-switch')).toHaveCount(0)
+  await expect(advancedGroup).toBeVisible()
+  for (const id of ['general', 'model', 'security', 'cloud-connection', 'application', 'diagnostics']) {
     await setSection(id)
     await expect.poll(route).toBe(id)
   }
-  await expect(local.getByTestId('auto-review-customize')).toHaveCount(0)
-  await setSection('general')
-  await advancedSwitch.click()
-  await expect(advancedGroup).toBeVisible()
   await setSection('security')
   await expand(local.getByTestId('auto-review-customize'))
   const reviewTools = local.getByTestId('auto-review-tools')
   await expect(reviewTools).toBeVisible()
   await expect.poll(route).toBe('security/auto-review')
-  expect(await page.evaluate(() => localStorage.getItem('agnes.settings.advanced'))).toBe('1')
   const subpage = page.url()
   await page.goBack()
   await expect(reviewTools).toBeHidden()

@@ -4,13 +4,17 @@ import {
   Banner,
   Button,
   Icon,
+  Menu,
   setResourcePackageNames,
   setResourceSkillRunner,
   usePushStack,
+  useUiText,
 } from '@agnes/web-ui'
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { usePageProgress } from './admin-view.js'
 import { type HostedOpen, HostedPage, useHostedDialog } from './hosted-pages.js'
+import { PLUGIN_ACTIONS_NAMESPACE, pluginActionsCatalog } from './polish-locale.js'
 import { pluginPage, pluginPageId } from './route.js'
 import { SkillFolders } from './skill-folders.js'
 import { SkillRunPage } from './skill-run.js'
@@ -28,8 +32,12 @@ export function ResourcesTab({
   canSave,
   packageName,
   packageRevision,
+  active = true,
+  actionsHost,
 }: {
   tab: 'skills' | 'mcp'
+  active?: boolean
+  actionsHost?: HTMLElement | null
   t: Text
   workspaceId: string | undefined
   canSave: boolean
@@ -39,6 +47,10 @@ export function ResourcesTab({
 }) {
   // MCP resources belong to the profile; only Skills follow the session workspace.
   const workspaceId = tab === 'skills' ? sessionWorkspaceId : undefined
+  const { t: actionText } = useUiText(PLUGIN_ACTIONS_NAMESPACE, pluginActionsCatalog)
+  const skillQuery = useRef<string>()
+  const addControl = useRef<HTMLButtonElement>(null)
+
   const names = useRef(packageName)
   names.current = packageName
   // A skill that is on can be run in a new session from its row's menu (this replaces Run skill in settings).
@@ -46,13 +58,14 @@ export function ResourcesTab({
   const openPage = useRef(pages.open)
   openPage.current = pages.open
   useEffect(() => {
+    if (!active) return
     setResourcePackageNames((id) => names.current(id))
     setResourceSkillRunner((name) => openPage.current(pluginPageId({ kind: 'run', id: name })))
     return () => {
       setResourcePackageNames(undefined)
       setResourceSkillRunner(undefined)
     }
-  }, [])
+  }, [active])
   const list = useRef<HTMLElement>(null)
   const notice = useRef<HTMLParagraphElement>(null)
   const refresh = useRef<HTMLButtonElement>(null)
@@ -70,8 +83,9 @@ export function ResourcesTab({
   // The controller's first read has finished: a link to one resource can be followed from here.
   const [loadedScope, setLoadedScope] = useState<typeof scope.current>()
   const loaded = loadedScope === scope.current
-  usePageProgress(!loaded && !failed)
+  usePageProgress(active && !loaded && !failed)
   useEffect(() => {
+    if (!active) return
     let alive = true
     void import('@agnes/resource-control-web/admin').then(
       ({ mountResourceAdmin }) => {
@@ -79,6 +93,12 @@ export function ResourcesTab({
         const current = scope.current
         mounted.current = mountResourceAdmin({
           tab: current.tab,
+          ...(actionsHost ? { renderActions: (actions) => createPortal(actions, actionsHost) } : {}),
+          ...(skillQuery.current !== undefined ? { initialSkillQuery: skillQuery.current } : {}),
+          onSkillQuery: (query) => {
+            skillQuery.current = query
+          },
+
           onSkillScanReport: (report) => {
             if (alive) setScanReport(report)
           },
@@ -105,7 +125,7 @@ export function ResourcesTab({
       // The controller unmounts its regions synchronously; let this commit finish first.
       queueMicrotask(() => leaving?.dispose())
     }
-  }, [])
+  }, [active, actionsHost])
   useEffect(() => {
     let current = true
     const requestedScope = scope.current
@@ -125,6 +145,7 @@ export function ResourcesTab({
   const kind = tab === 'skills' ? 'skill' : 'mcp'
   const detail = useHostedDialog({
     id: 'resource-detail',
+    enabled: active,
     ready: loaded,
     owns: (segment) => pluginPage(segment)?.kind === kind,
     pageOf: (host) => pluginPageId({ kind, id: host.dataset.resourceId ?? '' }),
@@ -139,7 +160,8 @@ export function ResourcesTab({
   })
   const form = useHostedDialog({
     id: 'mcp-dialog',
-    returnFocus: () => create.current,
+    returnFocus: () => addControl.current ?? create.current,
+    enabled: active,
     ready: loaded,
     owns: (segment) => tab === 'mcp' && segment === 'add-mcp',
     pageOf: () => 'add-mcp',
@@ -167,7 +189,7 @@ export function ResourcesTab({
           />
         ))}
       {failed && <Banner tone="error">{t('resource.failed')}</Banner>}
-      <div className="plugins-page-toolbar" data-kind="mcp" hidden={tab !== 'mcp'}>
+      <div className="plugins-page-toolbar" data-kind="mcp" hidden={tab !== 'mcp' || !!actionsHost}>
         <p className="agnes-settings-page-description">{t('mcp.description')}</p>
         <div className="resource-toolbar-actions">
           <Button ref={refresh} htmlType="button" size="small" hidden>
@@ -185,6 +207,42 @@ export function ResourcesTab({
           </Button>
         </div>
       </div>
+      {active &&
+        tab === 'mcp' &&
+        actionsHost &&
+        createPortal(
+          <Menu
+            label={actionText('tools')}
+            trigger={
+              <Button
+                ref={addControl}
+                data-testid="mcp-actions"
+                appearance="primary"
+                icon={<Icon name="plus" />}
+                disabled={!loaded || !canSave}
+                className="plugins-page-primary"
+              >
+                {actionText('tools')}
+              </Button>
+            }
+            items={[
+              {
+                id: 'tool',
+                label: actionText('addTool'),
+                testId: 'mcp-add-service-action',
+                onSelect: () => create.current?.click(),
+              },
+              {
+                id: 'preset',
+                label: actionText('preset'),
+                testId: 'mcp-add-preset-action',
+                onSelect: () =>
+                  create.current?.parentElement?.querySelector<HTMLButtonElement>('#mcp-add-preset')?.click(),
+              },
+            ]}
+          />,
+          actionsHost,
+        )}
       <p ref={notice} className="admin-notice" role="status" aria-live="polite" hidden />
       <section ref={list} className="plugin-list" aria-live="polite" />
       {tab === 'skills' && (
@@ -201,7 +259,9 @@ export function ResourcesTab({
       )}
       {pages.stack.map((segment) => {
         const page = pluginPage(segment)
-        return page?.kind === 'run' ? <SkillRunPage key={segment} name={page.id} t={t} /> : null
+        return active && tab === 'skills' && page?.kind === 'run' ? (
+          <SkillRunPage key={segment} name={page.id} t={t} />
+        ) : null
       })}
     </div>
   )

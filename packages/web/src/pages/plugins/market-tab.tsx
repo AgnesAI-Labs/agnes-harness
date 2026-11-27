@@ -236,6 +236,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
       <PluginToolbar
         view={view}
         t={t}
+        searchId="market-plugin-search"
         onQuery={() => void view.loadCatalog()}
         leading={<PluginSourceFilter value={source} onChange={setSource} t={t} />}
         unknownKind={

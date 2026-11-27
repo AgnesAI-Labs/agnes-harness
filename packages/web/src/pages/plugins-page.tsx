@@ -3,11 +3,12 @@ import { PluginRowConfiguration } from '@agnes/web-admin/admin/plugins/admin'
 import { sessionStartUrl } from '@agnes/web-admin/settings/runtime-panels'
 import type { UiExtensionContext } from '@agnes/web-client'
 import { createComputerUsePaneController } from '@agnes/web-conversation/computer-use-pane'
-import { Banner, Button, Count, Icon, IconButton, Menu, Tabs, useUiText } from '@agnes/web-ui'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Banner, Button, Count, Icon, Menu, Tabs, useUiText } from '@agnes/web-ui'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { skillsWorkspaceId } from '../backends/local-route.js'
 import { matchesUiConfiguration, pluginUiConfiguration } from '../declarative-ui/configuration.js'
 import { pluginUiLabels } from '../declarative-ui/presentation.js'
+import { openChannelDialog } from './channel-dialog-state.js'
 import { ChannelsPanel } from './channels.js'
 import type { HomePageData } from './host.js'
 import { HomePageFrame } from './page-frame.js'
@@ -20,6 +21,7 @@ import {
 import { MarketTab } from './plugins/market-tab.js'
 import { PLUGINS_PAGE_NAMESPACE, pluginsPageCatalog } from './plugins/page-locale.js'
 import { PluginStatus, PluginsTab } from './plugins/plugins-tab.js'
+import { PLUGIN_ACTIONS_NAMESPACE, pluginActionsCatalog } from './plugins/polish-locale.js'
 import { PluginsPushPages } from './plugins/push-pages.js'
 import { ResourcesTab } from './plugins/resources-tab.js'
 import { ReviewTab } from './plugins/review-tab.js'
@@ -99,7 +101,20 @@ function usePendingReviews(api: PluginView['api']) {
 export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const data = context.data as HomePageData
   const { t } = useUiText(PLUGINS_PAGE_NAMESPACE, pluginsPageCatalog)
+  const { t: actionText } = useUiText(PLUGIN_ACTIONS_NAMESPACE, pluginActionsCatalog)
   const route = pluginsRoute(context.selection)
+  const [actionsHost, setActionsHost] = useState<HTMLDivElement | null>(null)
+  const activePanel = useRef<HTMLDivElement | null>(null)
+  const scrollByTab = useRef(new Map<PluginTab, number>())
+  const changeTab = (tab: PluginTab) => {
+    const scroll = activePanel.current?.closest<HTMLElement>('#home-page')
+    if (scroll) scrollByTab.current.set(route.tab, scroll.scrollTop)
+    openPlugins(tab)
+  }
+  useLayoutEffect(() => {
+    const scroll = activePanel.current?.closest<HTMLElement>('#home-page')
+    if (scroll) scroll.scrollTop = scrollByTab.current.get(route.tab) ?? 0
+  }, [route.tab])
   const workspace = data.plugins?.skillsWorkspace ?? noSkillsWorkspace
   const sessionWorkspace = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
   const skillsWorkspace = skillsWorkspaceId(new URLSearchParams(location.search)) ?? sessionWorkspace
@@ -172,58 +187,65 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   }, [selectTab, listed, wanted])
   const canInstall = view?.canEffect('packages.install') ?? false
   const creatorPrompt = view?.settingsText('creatorPrompt')
-  const add = (
-    <span className="plugins-page-split">
-      <Button
-        id="install-source"
-        appearance="primary"
-        icon={<Icon name="plus" />}
-        data-testid="plugin-install-source"
-        disabled={!canInstall}
-        disabledReason={t('add.forbidden')}
-        onClick={() => view?.openSourceDialog('install')}
-      >
-        {t('add.label')}
-      </Button>
-      <Menu
-        label={t('add.more')}
-        trigger={
-          <Button
-            appearance="primary"
-            aria-label={t('add.more')}
-            data-testid="plugin-add-more"
-            icon={<Icon name="chevron-down" />}
-          />
-        }
-        items={[
-          {
-            id: 'source',
-            label: t('add.source'),
-            title: t('add.sourceHelp'),
-            disabled: !canInstall,
-            disabledReason: t('add.forbidden'),
-            onSelect: () => view?.openSourceDialog('install'),
-          },
-          {
-            id: 'creator',
-            testId: 'plugin-creator',
-            label: t('add.agent'),
-            title: t('add.agentHelp'),
-            onSelect: () => location.assign(sessionStartUrl(undefined, creatorPrompt)),
-          },
-        ]}
-      />
-    </span>
+  const channel = route.tab === 'channels'
+  const actionLabel = actionText(channel ? 'channel' : 'install')
+  const action = (
+    <Menu
+      label={actionLabel}
+      trigger={
+        <Button
+          appearance="primary"
+          id={channel ? undefined : 'install-source'}
+          className="plugins-page-primary"
+          icon={<Icon name="plus" />}
+          data-testid="plugin-add-more"
+        >
+          {actionLabel}
+        </Button>
+      }
+      items={
+        channel
+          ? [
+              {
+                id: 'session',
+                label: actionText('sessionChannel'),
+                onSelect: () => openChannelDialog({ sessionId: data.sessionId() }),
+              },
+              {
+                id: 'dedicated',
+                label: actionText('dedicatedChannel'),
+                onSelect: () => openChannelDialog({ dedicated: true }),
+              },
+            ]
+          : [
+              {
+                id: 'source',
+                testId: 'plugin-install-source',
+                label: actionText('fromSource'),
+                disabled: !canInstall,
+                disabledReason: t('add.forbidden'),
+                onSelect: () => view?.openSourceDialog('install'),
+              },
+              {
+                id: 'creator',
+                testId: 'plugin-creator',
+                label: actionText('withAgent'),
+                onSelect: () => location.assign(sessionStartUrl(undefined, creatorPrompt)),
+              },
+            ]
+      }
+    />
   )
   const body = (tab: PluginTab) =>
-    tab !== route.tab || (tab === 'skills' && skillsWorkspace === null) ? null : tab === 'skills' &&
-      skillsWorkspace === false ? (
+    tab === 'skills' && skillsWorkspace === null ? null : tab === 'skills' && skillsWorkspace === false ? (
       <Banner tone="error">{t('resource.failed')}</Banner>
     ) : tab === 'channels' ? (
-      <ChannelsPanel data={data} />
+      <ChannelsPanel data={data} headerActions />
     ) : tab === 'skills' || tab === 'mcp' ? (
       <ResourcesTab
         tab={tab}
+        active={route.tab === tab}
+        actionsHost={actionsHost}
         t={t}
         workspaceId={tab === 'skills' && typeof skillsWorkspace === 'string' ? skillsWorkspace : undefined}
         canSave={view?.canEffect('packages.activate') ?? false}
@@ -288,22 +310,9 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
           title={context.t('home.entry.plugins')}
           description={context.t('home.plugins.description')}
           actions={
-            <>
-              {/* Skills and MCP refresh from their own toolbars. */}
-              {route.tab === 'skills' || route.tab === 'mcp' ? null : (
-                <IconButton
-                  name="refresh-cw"
-                  label={t('refresh')}
-                  data-testid="plugins-refresh"
-                  disabled={!view || view.state.loading}
-                  onClick={() => {
-                    void view?.refresh()
-                    window.dispatchEvent(new Event('agnes:candidates-changed'))
-                  }}
-                />
-              )}
-              {route.tab === 'plugins' || route.tab === 'market' ? add : null}
-            </>
+            <div ref={setActionsHost} className="plugins-page-action-slot">
+              {route.tab !== 'skills' && route.tab !== 'mcp' ? action : null}
+            </div>
           }
         >
           <PluginsPushPages
@@ -318,8 +327,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
             className="plugins-page-tabs"
             aria-label={t('tabs.aria')}
             activeKey={route.tab}
-            destroyOnHidden
-            onChange={(key) => openPlugins(PLUGIN_TABS.find((id) => id === key) ?? 'plugins')}
+            onChange={(key) => changeTab(PLUGIN_TABS.find((id) => id === key) ?? 'plugins')}
             items={PLUGIN_TABS.map((id) => ({
               key: id,
               label:
@@ -331,7 +339,19 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
                 ) : (
                   <span data-testid={`plugins-tab-${id}`}>{t(`tab.${id}`)}</span>
                 ),
-              children: <div className="plugins-page-panel">{body(id)}</div>,
+              children: (
+                <div
+                  className="plugins-page-panel"
+                  ref={(node) => {
+                    if (!node) return
+                    node.inert = id !== route.tab
+                    if (id === route.tab) activePanel.current = node
+                  }}
+                  hidden={id !== route.tab}
+                >
+                  {body(id)}
+                </div>
+              ),
             }))}
           />
         </HomePageFrame>
