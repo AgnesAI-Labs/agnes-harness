@@ -193,24 +193,32 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   const reloadLegacy = page
     .getByTestId('presentation-reload-required')
     .getByRole('button', { name: 'Reload', exact: true })
-  const compareNativeLayout = async (expected: Awaited<ReturnType<typeof nativeLayout>>) => {
-    let measured = expected
+  const verifyLegacyPresentation = async (verify: () => Promise<void>) => {
     let reloaded = false
     await expect(async () => {
       // The existing native UI gate can require a clean document while a package generation changes.
       if (!reloaded && (await reloadLegacy.isVisible())) {
+        await expect(gallery).toHaveCount(0)
+        await expect(page.getByTestId('turn-deliverables')).toContainText('Legacy handoff evidence')
         await Promise.all([page.waitForEvent('domcontentloaded'), reloadLegacy.click()])
         reloaded = true
         info.annotations.push({
           type: 'legacy-presentation-reload',
           description: 'Used the existing workbench recovery without changing the saved approval.',
         })
-        await expect(gallery).toBeVisible()
-        await oldSelection()
       }
+      expect(await reloadLegacy.isVisible()).toBe(false)
+      expect(await gallery.isVisible()).toBe(true)
+      expect(await selectedLegacyTab.getAttribute('aria-selected', { timeout: 500 })).toBe('true')
+      await verify()
+    }).toPass({ timeout: 12_000 })
+  }
+  const compareNativeLayout = async (expected: Awaited<ReturnType<typeof nativeLayout>>) => {
+    let measured = expected
+    await verifyLegacyPresentation(async () => {
       measured = await nativeLayout(page)
       expect(measured).toEqual(expected)
-    }).toPass({ timeout: 12_000 })
+    })
     return measured
   }
   await rightToggle.click()
@@ -386,6 +394,8 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   if (!(await right.isVisible())) await rightToggle.click()
   await oldSelection()
   await fitCompactDock(page)
+  // Observe the settled legacy presentation before starting the next package mutation.
+  await compareNativeLayout(beforeCompact)
   await openChoice(page, rightMore, 'Dispatch reference')
   await expect(right.getByText('Look up the receiving team first.', { exact: true })).toBeVisible()
   await complete(client, await client.packages.disable({ ...(await command(client)), id: dispatch.id }))
@@ -397,8 +407,9 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   const { packages } = await client.packages.list({ profile })
   expect(packages).not.toContainEqual(expect.objectContaining({ id: dispatch.id }))
 
-  await expect(gallery).toBeVisible()
-  expect((await galleryRow())?.documentAdmission).toEqual(approved.documentAdmission)
+  await verifyLegacyPresentation(async () => {
+    expect((await galleryRow())?.documentAdmission).toEqual(approved.documentAdmission)
+  })
   expect(await legacyGrants()).toEqual(beforeGrants)
   expect((await config()).entries).toEqual(savedLegacy.entries)
   expect((await client.session.runtime(session.id)).generation.id).toBe(pinnedGeneration)
