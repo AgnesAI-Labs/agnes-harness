@@ -342,7 +342,7 @@ export async function runVerifyAndSave(params: {
   return params.getRevision() !== previous && !params.hasFormError()
 }
 
-/** Fetches settings configuration and applies it, skipping redundant DOM work on unchanged warm opens. */
+/** Fetches settings configuration and applies it without clobbering warm opens or an active account draft. */
 export async function runConfigurationLoad(params: {
   client: Client['config']
   silent: boolean
@@ -351,7 +351,7 @@ export async function runConfigurationLoad(params: {
   setLoadPhase(phase: 'loading' | 'error'): void
   getCurrent(): { configuration: ConfigSnapshot | undefined; providers: readonly ConfigProvider[] }
   isEditorVisible(): boolean
-  onSilentUnchanged(snapshot: ConfigSnapshot, providers: ConfigProvider[]): void
+  onSilentSync(snapshot: ConfigSnapshot, providers: ConfigProvider[], changed: boolean): void
   onLoaded(snapshot: ConfigSnapshot, providers: ConfigProvider[]): void
   setError(error: unknown): void
   tr: Translator
@@ -369,9 +369,15 @@ export async function runConfigurationLoad(params: {
     ])
     if (!params.isCurrent()) return
     const nextSig = params.silent ? buildConfigSnapshotSignature(snapshot, nextProviders) : ''
-    if (params.silent && previousSig && previousSig === nextSig && !params.isEditorVisible()) {
-      params.onSilentUnchanged(snapshot, nextProviders)
-      return
+    if (params.silent) {
+      if (previousSig && previousSig === nextSig) {
+        params.onSilentSync(snapshot, nextProviders, false)
+        return
+      }
+      if (params.isEditorVisible()) {
+        params.onSilentSync(snapshot, nextProviders, true)
+        return
+      }
     }
     params.onLoaded(snapshot, nextProviders)
   } catch (error) {

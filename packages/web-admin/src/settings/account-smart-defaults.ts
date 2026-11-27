@@ -41,6 +41,145 @@ export function isSameDraftOrigin(
   )
 }
 
+export type KeyTargetAuthState = Readonly<{
+  carriedCrossOrigin: boolean
+  keyOriginTarget: string
+  explicitlyAuthorizedTarget: string
+}>
+
+/** Canonical `(providerId, presetKey, normalizedBaseUrl)` tuple binding credential auto-probe authorization. */
+export function targetKeyFor(providerId: string, presetKey: string, baseUrl: string): string {
+  return `${providerId}|${presetKey}|${normalizeBaseUrl(baseUrl)}`
+}
+
+/** Clean initial key-authorization state when no key has been entered or carried yet. */
+export function initialKeyAuthState(): KeyTargetAuthState {
+  return { carriedCrossOrigin: false, keyOriginTarget: '', explicitlyAuthorizedTarget: '' }
+}
+
+/** Record direct user key entry (or explicit one-click relay switch) bound to its current target tuple. */
+export function authorizeDirectKeyEntry(
+  providerId: string,
+  presetKey: string,
+  baseUrl: string,
+): KeyTargetAuthState {
+  const target = targetKeyFor(providerId, presetKey, baseUrl)
+  return { carriedCrossOrigin: false, keyOriginTarget: target, explicitlyAuthorizedTarget: target }
+}
+
+/** Record a draft key carried across provider switches; only an exact same-origin return stays auto-probe authorized. */
+export function markKeyCarriedCrossOrigin(
+  sameOrigin: boolean,
+  providerId: string,
+  presetKey: string,
+  baseUrl: string,
+): KeyTargetAuthState {
+  if (sameOrigin) return authorizeDirectKeyEntry(providerId, presetKey, baseUrl)
+  return { carriedCrossOrigin: true, keyOriginTarget: '', explicitlyAuthorizedTarget: '' }
+}
+
+/** Authorize ONLY the exact current `(providerId, presetKey, normalizedBaseUrl)` after an explicit Test/Fetch/Save click. */
+export function authorizeExplicitTarget(
+  current: KeyTargetAuthState,
+  providerId: string,
+  presetKey: string,
+  baseUrl: string,
+): KeyTargetAuthState {
+  const target = targetKeyFor(providerId, presetKey, baseUrl)
+  return {
+    ...current,
+    keyOriginTarget:
+      !current.carriedCrossOrigin &&
+      current.keyOriginTarget === targetKeyFor(providerId, '', '') &&
+      normalizeBaseUrl(baseUrl)
+        ? target
+        : current.keyOriginTarget,
+    explicitlyAuthorizedTarget: target,
+  }
+}
+
+/** Lock an initially URL-less direct custom-compatible key to the first valid endpoint that gets probed. */
+export function bindTestedTarget(
+  current: KeyTargetAuthState,
+  providerId: string,
+  presetKey: string,
+  baseUrl: string,
+): KeyTargetAuthState {
+  const normalized = normalizeBaseUrl(baseUrl)
+  if (!normalized || current.carriedCrossOrigin) return current
+  if (current.keyOriginTarget !== targetKeyFor(providerId, '', '')) return current
+  const target = targetKeyFor(providerId, presetKey, normalized)
+  return { ...current, keyOriginTarget: target, explicitlyAuthorizedTarget: target }
+}
+
+/** Whether automatic probing is authorized to send the current key to `(providerId, presetKey, normalizedBaseUrl)`. */
+export function isKeyAuthorizedForTarget(
+  state: KeyTargetAuthState,
+  providerId: string,
+  presetKey: string,
+  baseUrl: string,
+  isCompatible: boolean,
+  rawKey: string,
+): boolean {
+  if (!cleanApiKey(rawKey)) return true
+  const current = targetKeyFor(providerId, presetKey, baseUrl)
+  if (state.explicitlyAuthorizedTarget === current) return true
+  if (state.carriedCrossOrigin) return false
+  if (!state.keyOriginTarget) return true
+  if (state.keyOriginTarget === current) return true
+  if (isCompatible && !presetKey && state.keyOriginTarget === targetKeyFor(providerId, '', '')) return true
+  return false
+}
+
+/** Stateful wrapper over `KeyTargetAuthState` bound to the active settings draft target tuple. */
+export function createKeyTargetAuth(
+  providerId: () => string,
+  presetKey: () => string,
+  fields: { baseUrl: { value: string }; apiKey: { value: string } },
+  isCompatible: () => boolean,
+) {
+  let state = initialKeyAuthState()
+  return {
+    reset: () => {
+      state = initialKeyAuthState()
+    },
+    allowed: () =>
+      isKeyAuthorizedForTarget(
+        state,
+        providerId(),
+        presetKey(),
+        fields.baseUrl.value,
+        isCompatible(),
+        fields.apiKey.value,
+      ),
+    authorizeDirect: (id?: string, preset?: string, url?: string) => {
+      state = authorizeDirectKeyEntry(id ?? providerId(), preset ?? presetKey(), url ?? fields.baseUrl.value)
+    },
+    authorizeExplicit: () => {
+      state = authorizeExplicitTarget(state, providerId(), presetKey(), fields.baseUrl.value)
+    },
+    bindTested: () => {
+      state = bindTestedTarget(state, providerId(), presetKey(), fields.baseUrl.value)
+    },
+    markCarried: (sameOrigin: boolean, hasKey: boolean) => {
+      state = hasKey
+        ? markKeyCarriedCrossOrigin(sameOrigin, providerId(), presetKey(), fields.baseUrl.value)
+        : initialKeyAuthState()
+    },
+    onDirectKeyEdit: () => {
+      state = cleanApiKey(fields.apiKey.value)
+        ? authorizeDirectKeyEntry(providerId(), presetKey(), fields.baseUrl.value)
+        : initialKeyAuthState()
+    },
+    onSelectReset: (authorized: boolean | undefined) => {
+      if (authorized === undefined) return
+      state = authorized
+        ? initialKeyAuthState()
+        : markKeyCarriedCrossOrigin(false, providerId(), presetKey(), fields.baseUrl.value)
+    },
+  }
+}
+
 /** Capture an unsaved draft key and origin when returning to the provider picker without losing an earlier key. */
 export function capturePreservedDraft(params: {
   hasSelectedAccount: boolean

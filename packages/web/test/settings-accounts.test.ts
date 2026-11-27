@@ -1302,3 +1302,158 @@ it('isolates reprobe accountId when an existing compatible account moves endpoin
   )
   h.controller.close()
 })
+
+it('binds cross-origin key authorization to the exact endpoint tuple so editing baseUrl to another origin never auto-probes', async () => {
+  const providers = [
+    { id: 'agnes-ai', label: 'Agnes AI', api: 'openai-completions', baseUrl: 'https://api.agnes-ai.cn/v1' },
+    { id: 'deepseek', label: 'DeepSeek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com' },
+    {
+      id: 'openai-compatible',
+      label: 'OpenAI-compatible endpoint',
+      api: 'openai-completions',
+      baseUrl: 'https://endpoint.invalid/v1',
+    },
+  ]
+  const h = await setup([], providers)
+  const syntheticRelay = ['sk-', 'TestRelayKey0123456789abcdefghijklmnopqrstuvwxyzABCD'].join('')
+  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  h.input('config-api-key').value = syntheticRelay
+  h.input('config-api-key').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+
+  // Carry the key cross-origin into Custom OpenAI-compatible and explicitly test Endpoint X.
+  await h.click('#config-provider-change')
+  await h.click('#config-provider-choices [data-provider="openai-compatible"]')
+  expect(h.input('config-api-key').value).toBe(syntheticRelay)
+  const endpointX = 'http://127.0.0.1:4100/b/v1'
+  const endpointY = 'http://localhost:4100/a/v1'
+  h.input('config-base-url').value = endpointX
+  h.input('config-base-url').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  h.config.test.mockResolvedValueOnce({
+    verified: true,
+    models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+  })
+  await h.click('#config-test')
+  await settle()
+  expect(h.config.test).toHaveBeenCalledTimes(1)
+  expect(h.config.test).toHaveBeenLastCalledWith(
+    expect.objectContaining({ baseUrl: endpointX, apiKey: syntheticRelay }),
+  )
+
+  // Editing Base URL from Endpoint X to a different origin Endpoint Y must NOT auto-probe even after 1500ms.
+  vi.useFakeTimers()
+  try {
+    h.input('config-base-url').value = endpointY
+    h.input('config-base-url').dispatchEvent(
+      new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+    )
+    h.input('config-base-url').dispatchEvent(
+      new (window as Window).Event('blur', { bubbles: true }) as unknown as Event,
+    )
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(h.config.test).toHaveBeenCalledTimes(1)
+    expect(h.doc.getElementById('config-state')?.textContent).toContain('已保留')
+  } finally {
+    vi.useRealTimers()
+  }
+
+  // Only an explicit Test click on Endpoint Y authorizes probing Endpoint Y.
+  h.config.test.mockResolvedValueOnce({
+    verified: true,
+    models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+  })
+  await h.click('#config-test')
+  await settle()
+  expect(h.config.test).toHaveBeenCalledTimes(2)
+  expect(h.config.test).toHaveBeenLastCalledWith(
+    expect.objectContaining({ baseUrl: endpointY, apiKey: syntheticRelay }),
+  )
+  h.controller.close()
+})
+
+it('preserves an active draft during a warm-open silent background refresh for both unchanged and updated snapshots', async () => {
+  const providers = [
+    { id: 'agnes-ai', label: 'Agnes AI', api: 'openai-completions', baseUrl: 'https://api.agnes-ai.cn/v1' },
+    { id: 'deepseek', label: 'DeepSeek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com' },
+    {
+      id: 'openai-compatible',
+      label: 'OpenAI-compatible endpoint',
+      api: 'openai-completions',
+      baseUrl: 'https://endpoint.invalid/v1',
+    },
+  ]
+  const h = await setup([], providers)
+  const syntheticRelay = ['sk-', 'TestRelayKey0123456789abcdefghijklmnopqrstuvwxyzABCD'].join('')
+  const baseSnapshot = await h.config.get()
+
+  // 1. Warm open with delayed UNCHANGED background snapshot while user clicks DeepSeek and types a 55-char key.
+  h.controller.close()
+  let resolveUnchangedGet!: (value: ConfigSnapshot) => void
+  let resolveUnchangedProviders!: (value: { providers: typeof providers }) => void
+  h.config.get.mockImplementationOnce(
+    () =>
+      new Promise<ConfigSnapshot>((resolve) => {
+        resolveUnchangedGet = resolve
+      }),
+  )
+  h.config.providers.mockImplementationOnce(
+    () =>
+      new Promise<{ providers: typeof providers }>((resolve) => {
+        resolveUnchangedProviders = resolve
+      }),
+  )
+  const warmOpenUnchanged = h.controller.open()
+  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  h.input('config-api-key').value = syntheticRelay
+  h.input('config-api-key').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  resolveUnchangedGet(baseSnapshot)
+  resolveUnchangedProviders({ providers })
+  await warmOpenUnchanged
+  await settle()
+  expect(h.input('config-provider').value).toBe('deepseek')
+  expect(h.input('config-base-url').value).toBe('https://api.deepseek.com')
+  expect(h.input('config-api-key').value).toBe(syntheticRelay)
+  expect(h.config.test).not.toHaveBeenCalled()
+
+  // 2. Warm open with delayed CHANGED background snapshot (revision bumped externally) must ALSO keep active draft intact.
+  h.controller.close()
+  let resolveChangedGet!: (value: ConfigSnapshot) => void
+  let resolveChangedProviders!: (value: { providers: typeof providers }) => void
+  h.config.get.mockImplementationOnce(
+    () =>
+      new Promise<ConfigSnapshot>((resolve) => {
+        resolveChangedGet = resolve
+      }),
+  )
+  h.config.providers.mockImplementationOnce(
+    () =>
+      new Promise<{ providers: typeof providers }>((resolve) => {
+        resolveChangedProviders = resolve
+      }),
+  )
+  const warmOpenChanged = h.controller.open()
+  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  h.input('config-api-key').value = syntheticRelay
+  h.input('config-api-key').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  resolveChangedGet({
+    ...baseSnapshot,
+    revision: 99,
+    defaultAccountId: 'remote',
+    accounts: [account('remote')],
+  })
+  resolveChangedProviders({ providers })
+  await warmOpenChanged
+  await settle()
+  expect(h.input('config-provider').value).toBe('deepseek')
+  expect(h.input('config-base-url').value).toBe('https://api.deepseek.com')
+  expect(h.input('config-api-key').value).toBe(syntheticRelay)
+  expect(h.config.test).not.toHaveBeenCalled()
+  h.controller.close()
+})

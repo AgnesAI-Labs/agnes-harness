@@ -2,11 +2,19 @@ import { createServer, type Server } from 'node:http'
 import { expect, test } from './fixtures.js'
 import { chooseWorkspace, preferences, settings } from './ui.js'
 
-async function startMockGateway(): Promise<{ url: string; hits(): number; close(): Promise<void> }> {
+async function startMockGateway(): Promise<{
+  url: string
+  altUrl: string
+  hits(): number
+  altHits(): number
+  close(): Promise<void>
+}> {
   let modelHits = 0
+  let altModelHits = 0
   const server: Server = createServer((req, res) => {
-    if (req.url === '/v1/models') {
-      modelHits += 1
+    if (req.url === '/v1/models' || req.url === '/a/v1/models') {
+      if (req.url === '/v1/models') modelHits += 1
+      else altModelHits += 1
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(
         JSON.stringify({
@@ -28,7 +36,9 @@ async function startMockGateway(): Promise<{ url: string; hits(): number; close(
   if (!address || typeof address === 'string') throw new Error('Mock gateway did not bind')
   return {
     url: `http://127.0.0.1:${address.port}/v1`,
+    altUrl: `http://localhost:${address.port}/a/v1`,
     hits: () => modelHits,
+    altHits: () => altModelHits,
     close: () =>
       new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
   }
@@ -101,7 +111,7 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await expect(baseUrl).toHaveValue('')
     await expect(page.locator('#config-state')).toContainText('已保留')
 
-    // Valid reachable mock gateway probes models only on explicit Test, skips deepseek-embed, auto-picks deepseek-chat, and unlocks Save.
+    // Valid reachable mock gateway probes models only on explicit Test, skips deepseek-embed, auto-picks deepseek-chat.
     await baseUrl.fill(gateway.url)
     await page.waitForTimeout(1150)
     expect(gateway.hits()).toBe(0)
@@ -109,6 +119,18 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await page.locator('#config-test').click()
     await expect(page.locator('#config-model')).toHaveValue('deepseek-chat')
     expect(gateway.hits()).toBeGreaterThanOrEqual(1)
+
+    // After explicit Test on Endpoint X, editing Base URL to a DIFFERENT origin Endpoint Y must NOT auto-probe.
+    await baseUrl.fill(gateway.altUrl)
+    await baseUrl.blur()
+    await page.waitForTimeout(1250)
+    expect(gateway.altHits()).toBe(0)
+    await expect(page.locator('#config-state')).toContainText('已保留')
+
+    // Explicit Test on Endpoint Y authorizes Endpoint Y and unlocks Save.
+    await page.locator('#config-test').click()
+    await expect(page.locator('#config-model')).toHaveValue('deepseek-chat')
+    expect(gateway.altHits()).toBeGreaterThanOrEqual(1)
     await expect(saveButton).toBeEnabled()
     await saveButton.click()
     await expect(page.getByTestId('accounts-primary-summary')).toHaveAttribute('data-state', 'ready')
@@ -133,6 +155,19 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await page.locator('#config-add-account').click()
     await page.locator('#config-provider-choices [data-provider="deepseek"]').click()
     await expect(keyInput).toHaveAttribute('type', 'password')
+
+    // Warm-reopening Settings and immediately entering a DeepSeek draft preserves the 55-char key across background refresh.
+    await page.locator('#config-account-cancel').click()
+    await page.locator('#config-close').click()
+    await expect(page.locator('#config[open]')).toBeHidden()
+    await page.locator('#settings').click()
+    await page.locator('#model-settings').click()
+    await page.locator('#config-add-account').click()
+    await page.locator('#config-provider-choices [data-provider="deepseek"]').click()
+    await keyInput.fill(syntheticRelay)
+    await page.waitForTimeout(450)
+    await expect(page.locator('#config-provider')).toHaveValue('deepseek')
+    await expect(keyInput).toHaveValue(syntheticRelay)
 
     // A brand-new incognito browser context must still render the unverified compatible account honestly (never claiming "已连接").
     const incognito = await browser.newContext({ viewport: { width: 1440, height: 900 } })

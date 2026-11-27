@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
+  authorizeDirectKeyEntry,
+  authorizeExplicitTarget,
+  bindTestedTarget,
   capturePreservedDraft,
   cleanApiKey,
   detectGatewayKeyMismatch,
+  initialKeyAuthState,
   isAuthFailureError,
+  isKeyAuthorizedForTarget,
   isSameDraftOrigin,
   isValidCompatibleEndpoint,
+  markKeyCarriedCrossOrigin,
   pickDefaultModel,
   presetKeyFor,
   recordAccountVerification,
@@ -199,5 +205,56 @@ describe('positive verification stamps and draft origin checks', () => {
     })
     expect(bounced?.customBaseUrl).toBe('')
     expect(isSameDraftOrigin(bounced, 'agnes-ai', 'https://api.agnes-ai.cn/v1', '')).toBe(false)
+  })
+})
+
+describe('target-bound key authorization', () => {
+  it('binds explicit authorization of a cross-origin carried key strictly to its exact target tuple', () => {
+    const endpointX = 'http://127.0.0.1:4100/b/v1'
+    const endpointY = 'http://localhost:4100/a/v1'
+    const carried = markKeyCarriedCrossOrigin(false, 'openai-compatible', '', '')
+    expect(
+      isKeyAuthorizedForTarget(carried, 'openai-compatible', '', endpointX, true, sampleRelayValue),
+    ).toBe(false)
+
+    // Explicitly testing Endpoint X authorizes X (including trailing slash variants), never Endpoint Y.
+    const authorizedX = authorizeExplicitTarget(carried, 'openai-compatible', '', endpointX)
+    expect(
+      isKeyAuthorizedForTarget(authorizedX, 'openai-compatible', '', endpointX, true, sampleRelayValue),
+    ).toBe(true)
+    expect(
+      isKeyAuthorizedForTarget(authorizedX, 'openai-compatible', '', `${endpointX}/`, true, sampleRelayValue),
+    ).toBe(true)
+    expect(
+      isKeyAuthorizedForTarget(authorizedX, 'openai-compatible', '', endpointY, true, sampleRelayValue),
+    ).toBe(false)
+
+    // Direct entry on Endpoint X also blocks unapproved auto-probe if the user edits baseUrl to Endpoint Y.
+    const directX = authorizeDirectKeyEntry('openai-compatible', '', endpointX)
+    expect(
+      isKeyAuthorizedForTarget(directX, 'openai-compatible', '', endpointX, true, sampleRelayValue),
+    ).toBe(true)
+    expect(
+      isKeyAuthorizedForTarget(directX, 'openai-compatible', '', endpointY, true, sampleRelayValue),
+    ).toBe(false)
+
+    // Direct entry on an initially blank custom endpoint allows the first URL, then locks to it once probed.
+    const directBlank = authorizeDirectKeyEntry('openai-compatible', '', '')
+    expect(
+      isKeyAuthorizedForTarget(directBlank, 'openai-compatible', '', endpointX, true, sampleRelayValue),
+    ).toBe(true)
+    const lockedX = bindTestedTarget(directBlank, 'openai-compatible', '', endpointX)
+    expect(
+      isKeyAuthorizedForTarget(lockedX, 'openai-compatible', '', endpointX, true, sampleRelayValue),
+    ).toBe(true)
+    expect(
+      isKeyAuthorizedForTarget(lockedX, 'openai-compatible', '', endpointY, true, sampleRelayValue),
+    ).toBe(false)
+
+    // Empty API keys never block non-secret endpoint probes.
+    expect(
+      isKeyAuthorizedForTarget(initialKeyAuthState(), 'openai-compatible', '', endpointY, true, ''),
+    ).toBe(true)
+    expect(isKeyAuthorizedForTarget(carried, 'openai-compatible', '', endpointY, true, '   ')).toBe(true)
   })
 })

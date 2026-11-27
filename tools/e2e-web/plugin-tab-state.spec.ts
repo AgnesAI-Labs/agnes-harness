@@ -21,6 +21,7 @@ test('plugin tabs preserve search and the reading position across pointer and hi
       node.scrollTop = value
     }, position)
   const available = () => home.evaluate((node) => node.scrollHeight - node.clientHeight)
+  await expect(marketSearch).toBeVisible()
   await expect.poll(available).toBeGreaterThan(220)
   // The tab strip remains in the viewport at this offset. A coordinate click avoids any test
   // framework scrolling the strip into view before measuring what a pointer click preserves.
@@ -31,6 +32,7 @@ test('plugin tabs preserve search and the reading position across pointer and hi
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
   await expect(installedSearch).toBeVisible()
   await market.click()
+  await expect(marketSearch).toBeVisible()
   await expect.poll(top).toBe(60)
   await scroll(220)
   await expect.poll(top).toBe(220)
@@ -38,6 +40,7 @@ test('plugin tabs preserve search and the reading position across pointer and hi
   await installed.click()
   await expect(installedSearch).toBeVisible()
   await page.getByTestId('plugins-tab-skills').click()
+  await expect(page.locator('.plugins-page-panel[data-plugin-tab="skills"]')).toBeVisible()
   await market.click()
   await expect(marketSearch).toBeVisible()
   await expect.poll(top).toBeGreaterThanOrEqual(216)

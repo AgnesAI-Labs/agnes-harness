@@ -159,12 +159,12 @@ export async function homePage(page: Page, id: string, tab?: string) {
   }
   await expect(back).toBeHidden()
   if (tab) {
-    if (id === 'plugins')
-      await page
-        .getByRole('tab')
-        .filter({ has: page.getByTestId(`plugins-tab-${tab}`) })
-        .click()
-    else if (id === 'automation' && tab === 'schedules')
+    if (id === 'plugins') {
+      const button = page.getByRole('tab').filter({ has: page.getByTestId(`plugins-tab-${tab}`) })
+      await button.click()
+      await expect(button).toHaveAttribute('aria-selected', 'true')
+      await expect(page.locator(`.plugins-page-panel[data-plugin-tab="${tab}"]`)).toBeVisible()
+    } else if (id === 'automation' && tab === 'schedules')
       await expect(page.getByTestId('schedules-page')).toBeVisible()
     else throw new Error(`Unsupported home tab: ${id}/${tab}`)
   }

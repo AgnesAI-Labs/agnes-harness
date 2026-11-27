@@ -156,7 +156,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       setError(fieldError('baseUrl', tr('settings.config.invalidBaseUrl')), false)
       return
     }
-    if (!keyAuthorizedForTarget && smart.cleanApiKey(ui.apiKey.value)) return
+    if (!keyAuth.allowed()) return
     if (compatibleEndpointValid()) void test(true)
   })
   let draftBaseline = ''
@@ -181,7 +181,6 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   let preservedDraft: smart.PreservedAccountDraft | undefined
   let preservingKey = false
   let activePresetKey = ''
-  let keyAuthorizedForTarget = true
   let relayGuideActive = false
   const relayGuide = accountRelayGuide(() => dlg.optionalElement('config-relay-guide', 'div'))
   const modelInputs = accountModelInputs(dlg.optionalElement('config-model-inputs', 'div'), () => {
@@ -204,6 +203,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   let suggestedAccountLabel: string | undefined
   const providerId = () => ui.provider.value.split(':')[0] ?? ''
   const isCompatible = () => providerId() === COMPATIBLE_PROVIDER
+  const keyAuth = smart.createKeyTargetAuth(providerId, () => activePresetKey, ui, isCompatible)
   // An OpenAI-compatible account declares its models: listed ones picked, others typed by hand.
   const compatible = compatibleModelsPanel(
     dlg.optionalElement('config-compatible-models', 'div'),
@@ -212,7 +212,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       renderModels()
     },
     () => {
-      keyAuthorizedForTarget = true
+      keyAuth.authorizeExplicit()
       void test()
     },
   )
@@ -291,11 +291,14 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       tr,
     })
 
-  const setLoadPhase = (phase: AsyncPhase): void => {
+  const writeLoadPhase = (phase: AsyncPhase): void => {
     loadPhase = phase
-    const currentAccountList = accountList()
-    if (currentAccountList) currentAccountList.dataset.state = phase
+    const list = accountList()
+    if (list) list.dataset.state = phase
     if (ui.retry) ui.retry.hidden = phase !== 'error'
+  }
+  const setLoadPhase = (phase: AsyncPhase): void => {
+    writeLoadPhase(phase)
     if (phase === 'loading') say(tr('settings.state.reading'))
     if (phase === 'error') say(tr('settings.state.readFailed'))
     updateButtons()
@@ -404,13 +407,12 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     ui.models.value = ''
     renderModels()
     if (clearError) form.clearErrors()
-    const keyNeedsAuth = !keyAuthorizedForTarget && Boolean(smart.cleanApiKey(ui.apiKey.value))
     const notice = resetTestNotice({
       retest,
       hasSaved: !!saved,
       apiKey: ui.apiKey.value,
       isOAuth: isOAuth(),
-      keyNeedsAuth,
+      keyNeedsAuth: !keyAuth.allowed(),
       isCompatible: isCompatible(),
       hasBaseUrl: Boolean(ui.baseUrl.value.trim()),
       tr,
@@ -421,8 +423,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   const connectionChanged = (delay: number): void => {
     resetTest()
     renderKeyHint()
+    if (!keyAuth.allowed()) return
     const key = smart.cleanApiKey(ui.apiKey.value)
-    if (!keyAuthorizedForTarget && key) return
     const relayMismatch = !isOAuth() && smart.detectGatewayKeyMismatch(providerId(), key)
     const compatibleHasUrl = isCompatible() && ui.baseUrl.value.trim().length > 0
     const ready = isCompatible() ? compatibleHasUrl : Boolean(key)
@@ -452,18 +454,14 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     preferredModelHint = undefined
     preservedDraft = undefined
     activePresetKey = ''
-    keyAuthorizedForTarget = true
+    keyAuth.reset()
     resetKeyFieldUi()
     closeAccountDialog()
     lifecycle += 1
     revision += 1
     opening = undefined
     tested = undefined
-    if (!hasWarmCache) {
-      loadPhase = 'idle'
-      const currentAccountList = accountList()
-      if (currentAccountList) currentAccountList.dataset.state = 'idle'
-    }
+    if (!hasWarmCache) writeLoadPhase('idle')
     if (ui.retry) ui.retry.hidden = true
     ui.apiKey.value = ''
     dlg.closeSettingsDialog(ui.dialog, () => {
@@ -482,11 +480,14 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       getLoadPhase: () => loadPhase,
       setLoadPhase,
       getCurrent: () => ({ configuration, providers }),
-      isEditorVisible: editorVisible,
-      onSilentUnchanged: (snapshot, nextProviders) => {
+      isEditorVisible: () => Boolean(accountDialog ? editorVisible() : smart.cleanApiKey(ui.apiKey.value)),
+      onSilentSync: (snapshot, nextProviders, changed) => {
         configuration = snapshot
         providers = nextProviders
         removingId = undefined
+        if (!changed) return
+        writeLoadPhase(chatAccounts()?.length ? 'ready' : 'empty')
+        renderAccounts()
       },
       onLoaded: (snapshot, nextProviders) => {
         configuration = snapshot
@@ -499,10 +500,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         form.clearErrors()
         say('')
         renderProviders()
-        loadPhase = chatAccounts()?.length ? 'ready' : 'empty'
-        const currentAccountList = accountList()
-        if (currentAccountList) currentAccountList.dataset.state = loadPhase
-        if (ui.retry) ui.retry.hidden = true
+        writeLoadPhase(chatAccounts()?.length ? 'ready' : 'empty')
         renderModels()
       },
       setError,
@@ -511,6 +509,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
 
   const test = async (automatic = false): Promise<void> => {
     if (!connected || testPending || savePending) return
+    if (!isCompatible() || compatibleEndpointValid()) keyAuth.bindTested()
     const token = lifecycle
     const inputRevision = revision
     const generation = ++testGeneration
@@ -598,7 +597,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         tested = undefined
         preservedDraft = undefined
         activePresetKey = ''
-        keyAuthorizedForTarget = true
+        keyAuth.reset()
         oauth.clear()
         resetKeyFieldUi()
         ui.state.textContent = ''
@@ -618,7 +617,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     preservingKey = value
   }
   const verifyAndSave = () => {
-    keyAuthorizedForTarget = true
+    keyAuth.authorizeExplicit()
     const token = lifecycle
     const inputRevision = revision
     return runVerifyAndSave({
@@ -643,7 +642,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     preferredModelHint = detection.preferredModelHint
     preservedDraft = undefined
     activePresetKey = target.id === 'custom' ? '' : smart.presetKeyFor(target.providerId, target)
-    keyAuthorizedForTarget = true
+    keyAuth.authorizeDirect(target.providerId, activePresetKey, target.baseUrl)
     lastTestAuthFailed = false
     applyRelaySwitchValues({
       ui,
@@ -695,9 +694,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       isCompatible: isCompatible(),
       hasPreset: Boolean(preset),
       endpointValid: compatibleEndpointValid(),
-      setKeyAuthorized: (value) => {
-        keyAuthorizedForTarget = value
-      },
+      setKeyAuthorized: (value) => keyAuth.markCarried(value, Boolean(keptKey && !isOAuth())),
       ui,
       say,
       runAutoTest: () => void test(true),
@@ -733,7 +730,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       preservedDraft = undefined
     }
     activePresetKey = ''
-    keyAuthorizedForTarget = true
+    keyAuth.reset()
     resetKeyFieldUi()
     editingId = id ?? `acct-${crypto.randomUUID()}`
     suggestedAccountLabel = undefined
@@ -864,7 +861,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       presetKey: activePresetKey,
       baseUrl: ui.baseUrl.value,
       isCompatible: isCompatible(),
-      keyAuthorized: keyAuthorizedForTarget,
+      keyAuthorized: keyAuth.allowed(),
       previous: preservedDraft,
     })
     if (preservedDraft?.key && !preferredModelHint)
@@ -874,7 +871,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     if (keepDraft) captureDraftOnLeave()
     else preservedDraft = undefined
     activePresetKey = ''
-    keyAuthorizedForTarget = true
+    keyAuth.reset()
     resetKeyFieldUi()
     showAccountDiscard(false)
     ui.apiKey.value = ''
@@ -924,7 +921,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     onResetFlags: (next) => {
       lastTestAuthFailed = false
       activePresetKey = next.activePresetKey
-      if (next.keyAuthorized !== undefined) keyAuthorizedForTarget = next.keyAuthorized
+      keyAuth.onSelectReset(next.keyAuthorized)
     },
     suggestLabel,
     resetCompatibleAndInputs: () => {
@@ -953,7 +950,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     },
     onApiKeyChanged: (delay) => {
       lastTestAuthFailed = false
-      keyAuthorizedForTarget = true
+      keyAuth.onDirectKeyEdit()
       if (!smart.cleanApiKey(ui.apiKey.value)) preservedDraft = undefined
       if (isCompatible()) compatible.clearProbeVerification()
       connectionChanged(delay)
@@ -977,7 +974,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       updateButtons()
     },
     onTestClick: () => {
-      keyAuthorizedForTarget = true
+      keyAuth.authorizeExplicit()
       void test()
     },
     onFormSubmit: () => {
