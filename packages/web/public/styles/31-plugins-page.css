@@ -182,11 +182,73 @@
     flex: 1;
     margin: 0;
   }
-  /* The capability shortcuts read as one row and wrap instead of overflowing a narrow page. */
+  /* The capability shortcuts form a clean 3-card interactive deck above installed plugins. */
   .plugins-page-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s8);
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    gap: var(--s12);
+  }
+  .plugins-capability-card.agnes-ui-button {
+    width: 100%;
+    height: auto;
+    min-height: 4.125rem;
+    justify-content: flex-start;
+    gap: var(--s12);
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+    text-align: start;
+    white-space: normal;
+    transition:
+      border-color var(--transition-fast),
+      background-color var(--transition-fast),
+      box-shadow var(--transition-fast);
+  }
+  .plugins-capability-card.agnes-ui-button:hover:not(:disabled) {
+    border-color: var(--agnes-line-emphasis);
+    background: var(--agnes-bg-surface-elevated);
+    box-shadow: var(--shadow-card-hover);
+  }
+  .plugins-capability-icon {
+    flex: 0 0 auto;
+    width: 2rem;
+    height: 2rem;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-control);
+    color: var(--agnes-brand-primary);
+    background: var(--agnes-brand-emphasis-soft);
+  }
+  .plugins-capability-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    gap: var(--s2);
+  }
+  .plugins-capability-copy strong {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-semibold);
+    line-height: 1.3;
+  }
+  .plugins-capability-meta {
+    overflow: hidden;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .plugins-capability-meta[data-attention="true"] {
+    color: var(--agnes-status-warning-text);
+    font-weight: var(--font-weight-medium);
+  }
+  .plugins-capability-arrow {
+    flex: 0 0 auto;
+    color: var(--agnes-text-tertiary);
   }
   .plugins-page-resources {
     min-width: 0;
@@ -203,9 +265,10 @@
     align-items: center;
     gap: var(--s12);
     padding: var(--s12) var(--s16);
-    border: 1px solid color-mix(in srgb, var(--agnes-brand-primary) 25%, var(--agnes-line-primary));
+    border: 1px solid color-mix(in srgb, var(--agnes-brand-primary) 26%, var(--agnes-line-primary));
     border-radius: var(--radius-card);
-    background: color-mix(in srgb, var(--agnes-brand-primary) 8%, var(--agnes-bg-surface));
+    background: var(--agnes-bg-surface-tinted);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
   .plugins-page-callout > div {
     min-width: 0;
@@ -313,6 +376,14 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+    transition:
+      border-color var(--transition-fast),
+      box-shadow var(--transition-fast);
+  }
+  .plugins-page-card:hover {
+    border-color: var(--agnes-line-emphasis);
+    box-shadow: var(--shadow-card-hover);
   }
   .plugins-page-card > header {
     min-width: 0;

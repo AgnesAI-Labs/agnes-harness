@@ -170,6 +170,7 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
                     <div id="config-auth-choice" />
                   </div>
                   <AccountKeyField t={t} />
+                  <div id="config-relay-guide" className="form-field-wide" hidden />
                   <p id="config-key-hint" className="field-hint form-field-wide" />
                   <div id="config-oauth-controls" className="form-field-wide" />
                   {/* An OpenAI-compatible account's models: listed ones to pick, others typed by hand. */}

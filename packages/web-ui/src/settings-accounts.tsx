@@ -8,6 +8,7 @@ import { EmptyState } from './ui/empty-state.js'
 import { Icon } from './ui/icon.js'
 import { Loadable } from './ui/loadable.js'
 import { Menu } from './ui/menu.js'
+import { StatusDot } from './ui/status-dot.js'
 import { Tag } from './ui/tag.js'
 
 export type SettingsAccountsProps = {
@@ -169,24 +170,47 @@ export function SettingsAccounts({
       </div>
     )
   })
+  const primaryAccount =
+    accounts.find((account) => account.accountId === defaultAccountId) ??
+    accounts.find((account) => account.enabled) ??
+    accounts[0]
+  const primaryStatus = primaryAccount ? accountStatus(primaryAccount) : undefined
+  const primaryModelName = primaryAccount
+    ? (primaryAccount.models.find((entry) => entry.id === primaryAccount.model)?.name ?? primaryAccount.model)
+    : undefined
   return (
     <>
       {phase === 'loading' && <Loadable loading hasData={false} shape="rows" />}
       {phase === 'empty' && (
-        <SettingsGroup className="config-accounts-welcome">
-          <EmptyState
-            icon={<Icon name="sparkles" size={48} />}
-            title={t('accounts.empty')}
-            description={t('accounts.emptyHelp')}
-          />
-          {providerChoices}
-          <p className="config-accounts-demo">
-            {t('accounts.or')}{' '}
-            <Button type="text" title={t('accounts.demoHelp')} onClick={onDemo}>
-              {t('accounts.demo')}
-            </Button>
-          </p>
-        </SettingsGroup>
+        <>
+          <div className="config-accounts-summary" data-state="empty" data-testid="accounts-primary-summary">
+            <span className="config-accounts-summary-icon" aria-hidden="true">
+              <Icon name="sparkles" size={18} />
+            </span>
+            <div className="config-accounts-summary-copy">
+              <span className="config-accounts-summary-eyebrow">
+                <StatusDot tone="neutral" />
+                {t('accounts.summaryLabel')}
+              </span>
+              <strong>{t('accounts.summaryEmpty')}</strong>
+              <p>{t('accounts.summaryEmptyHint')}</p>
+            </div>
+          </div>
+          <SettingsGroup className="config-accounts-welcome">
+            <EmptyState
+              icon={<Icon name="sparkles" size={48} />}
+              title={t('accounts.empty')}
+              description={t('accounts.emptyHelp')}
+            />
+            {providerChoices}
+            <p className="config-accounts-demo">
+              {t('accounts.or')}{' '}
+              <Button type="text" title={t('accounts.demoHelp')} onClick={onDemo}>
+                {t('accounts.demo')}
+              </Button>
+            </p>
+          </SettingsGroup>
+        </>
       )}
       {phase === 'error' && (
         <SettingsState tone="error">
@@ -195,19 +219,68 @@ export function SettingsAccounts({
         </SettingsState>
       )}
       {(rows.length > 0 || phase === 'ready') && (
-        <SettingsGroup className="config-account-list">
-          {rows}
-          <Button
-            id="config-add-account"
-            className="config-account-add"
-            type="text"
-            disabled={disabled}
-            onClick={onAdd}
-          >
-            <Icon name="plus" />
-            {t('settings-shell.addAccount')}
-          </Button>
-        </SettingsGroup>
+        <>
+          {primaryAccount && primaryStatus && (
+            <div
+              className="config-accounts-summary"
+              data-state={primaryStatus}
+              data-testid="accounts-primary-summary"
+            >
+              <span
+                className="agnes-settings-logo"
+                data-hue={providerHue(primaryAccount.providerId)}
+                aria-hidden="true"
+              >
+                {(primaryAccount.label.trim()[0] ?? '?').toUpperCase()}
+              </span>
+              <div className="config-accounts-summary-copy">
+                <span className="config-accounts-summary-eyebrow">
+                  <StatusDot
+                    tone={
+                      primaryStatus === 'ready'
+                        ? 'success'
+                        : primaryStatus === 'missing'
+                          ? 'danger'
+                          : 'neutral'
+                    }
+                  />
+                  {t('accounts.summaryLabel')}
+                </span>
+                <div className="config-accounts-summary-headline">
+                  <strong>{primaryModelName || primaryAccount.label}</strong>
+                  <Tag
+                    className="config-accounts-summary-status"
+                    tone={primaryStatus === 'missing' ? 'bad' : primaryStatus === 'ready' ? 'info' : 'warn'}
+                  >
+                    {primaryAccount.label}
+                  </Tag>
+                </div>
+                <p>{t(primaryStatus === 'missing' ? 'accounts.summaryNeedsKey' : 'accounts.summaryReady')}</p>
+              </div>
+              <Button
+                size="small"
+                htmlType="button"
+                disabled={disabled}
+                onClick={() => onEdit(primaryAccount.accountId)}
+              >
+                {t(primaryStatus === 'missing' ? 'accounts.repair' : 'accounts.summaryEdit')}
+              </Button>
+            </div>
+          )}
+          <SettingsGroup className="config-account-list">
+            {rows}
+            <Button
+              id="config-add-account"
+              className="config-account-add"
+              type="text"
+              disabled={disabled}
+              onClick={onAdd}
+            >
+              <Icon name="plus" />
+              {t('settings-shell.addAccount')}
+            </Button>
+          </SettingsGroup>
+        </>
       )}
     </>
   )

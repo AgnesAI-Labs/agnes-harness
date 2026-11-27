@@ -72,6 +72,14 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+    transition:
+      border-color var(--transition-fast),
+      box-shadow var(--transition-fast);
+  }
+  .agent-card:hover {
+    border-color: var(--agnes-line-emphasis);
+    box-shadow: var(--shadow-card-hover);
   }
   /* The card another surface pointed at. */
   .agent-card[data-focused] {
@@ -364,7 +372,7 @@
     gap: var(--s8) var(--s12);
     min-width: 0;
   }
-  /* The list's own filters sit in a card, so they read as one control rather than as loose page copy. */
+  /* The list's own filters sit in an elevated card, so they read as one control rather than as loose page copy. */
   .automation-toolbar {
     display: flex;
     align-items: center;
@@ -376,6 +384,7 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
   .automation-toolbar > :first-child {
     flex: 1 1 14rem;
@@ -396,14 +405,15 @@
     font-size: var(--font-size-sm);
     white-space: nowrap;
   }
-  /* This page is not a settings page, so the placeholder draws the card its list would fill. */
+  /* Studio-grade empty state card: subtle radial ambient glow on an elevated card surface. */
   .automation-panel .agh-empty-state {
     box-sizing: border-box;
     max-width: none;
-    padding: var(--s32) var(--s24);
+    padding: 3.5rem var(--s24);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
-    background: var(--agnes-bg-group);
+    background: var(--agnes-empty-glow), var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
   /* A row's run history grows inside its copy column, so centering the row would drag the icon and
    actions down with every added run; pin them to the row start instead. Scoped to this page only. */
@@ -489,11 +499,21 @@
     margin-inline-start: auto;
     font-size: var(--font-size-xs);
   }
-  /* The task dialog: one column of fields; the interval number and its unit share a row. */
+  /* The task dialog: grouped inset cards for identity and cadence; interval number and unit share a row. */
   .schedule-form {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--s12);
+    gap: var(--s16);
+  }
+  .schedule-form-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s16);
+    padding: var(--s20);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
   .schedule-form,
   .schedule-form ~ .home-push-actions {
@@ -503,10 +523,18 @@
     max-inline-size: none;
   }
   .schedule-form [data-testid="schedules-preview"]:not(:empty) {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s8);
     justify-self: start;
-    padding: var(--s4) var(--s8);
+    padding: 0.375rem var(--s12);
+    border: 1px solid var(--agnes-status-info-border);
     border-radius: var(--radius-control);
-    background: var(--agnes-bg-hover);
+    color: var(--agnes-status-info-text);
+    background: var(--agnes-status-info-bg);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    font-variant-numeric: tabular-nums;
   }
   .schedule-form-inline {
     display: grid;

@@ -26,8 +26,14 @@ import { isBusinessAgent as sharedBusinessAgent } from '../business-agents.js'
 import type { HomePageData } from '../host.js'
 import type { PluginView } from './admin-view.js'
 import { ExternalPackageRows, filteredExternalPackages } from './external-packages.js'
-import { CAPABILITIES, openPlugins, pluginPageId } from './route.js'
+import { CAPABILITIES, type Capability, openPlugins, pluginPageId } from './route.js'
 import type { CapabilitySummaries } from './summaries.js'
+
+const CAPABILITY_ICON: Readonly<Record<Capability, 'globe' | 'monitor' | 'bot'>> = {
+  search: 'globe',
+  'computer-use': 'monitor',
+  subagents: 'bot',
+}
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 type Row = PackageInstalledDescriptor | PackageCatalogDescriptor
@@ -245,12 +251,31 @@ export function PluginsTab({
         leading={<PluginSourceFilter value={source} onChange={setSource} t={t} />}
       />
       <div className="plugins-page-actions" data-testid="plugin-capability-settings">
-        {CAPABILITIES.map((id) => (
-          <Button key={id} onClick={() => pages.open(id)}>
-            {t(`cap.${id}.name`)}
-            {summaries[id] ? ` · ${summaries[id]?.text}` : ''}
-          </Button>
-        ))}
+        {CAPABILITIES.map((id) => {
+          const summary = summaries[id]
+          return (
+            <Button
+              key={id}
+              appearance="ghost"
+              className="plugins-capability-card"
+              onClick={() => pages.open(id)}
+            >
+              <span className="plugins-capability-icon" aria-hidden="true">
+                <Icon name={CAPABILITY_ICON[id]} size={16} />
+              </span>
+              <span className="plugins-capability-copy">
+                <strong>{t(`cap.${id}.name`)}</strong>
+                <span
+                  className="plugins-capability-meta"
+                  data-attention={summary?.attention ? 'true' : undefined}
+                >
+                  {summary?.text ?? t(`cap.${id}.desc`)}
+                </span>
+              </span>
+              <Icon name="chevron-right" size={16} className="plugins-capability-arrow" />
+            </Button>
+          )
+        })}
       </div>
       <div data-testid="plugin-browser">
         <PluginList

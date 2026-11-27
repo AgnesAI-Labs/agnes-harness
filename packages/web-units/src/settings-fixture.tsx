@@ -132,6 +132,7 @@ function SettingsFixture() {
                     />
                   </span>
                 </div>
+                <div id="config-relay-guide" className="form-field-wide" hidden />
                 <p id="config-key-hint" className="field-hint form-field-wide" />
                 <div id="config-oauth-controls" className="form-field-wide" />
                 <div id="config-compatible-models" className="form-field-wide" hidden />

@@ -118,8 +118,7 @@
         .agnes-ui-select.ant-select,
         .select-picker-trigger,
         .agh-menu-item,
-        .agh-segmented-option,
-        .agh-tag
+        .agh-segmented-option
       ) {
       corner-shape: var(--corner-shape);
       border-radius: calc(var(--radius-control) * var(--corner-scale));
@@ -655,16 +654,26 @@
   }
   .agh-scroll-tabs-list > button[role="tab"] {
     min-block-size: var(--control-height-touch);
-    padding-inline: var(--s4);
+    padding-inline: var(--s8);
     border: 0;
-    border-radius: 0;
+    border-radius: var(--radius-control) var(--radius-control) 0 0;
     background: transparent;
     color: var(--agnes-text-secondary);
     font: inherit;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
     white-space: nowrap;
+    transition:
+      color var(--transition-fast),
+      background-color var(--transition-fast);
   }
-  .agh-scroll-tabs-list > button[role="tab"]:is(:hover, [aria-selected="true"]) {
+  .agh-scroll-tabs-list > button[role="tab"]:hover:not([aria-selected="true"]) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
+  }
+  .agh-scroll-tabs-list > button[role="tab"][aria-selected="true"] {
     color: var(--agnes-brand-primary);
+    font-weight: var(--font-weight-semibold);
   }
   .agh-scroll-tabs-list > button[role="tab"]:focus-visible {
     outline-offset: calc(-1 * var(--s2));
@@ -674,7 +683,8 @@
     inset-block-end: 0;
     inset-inline-start: 0;
     inline-size: var(--agh-scroll-tab-width);
-    block-size: var(--s2);
+    block-size: 2.5px;
+    border-radius: var(--radius-pill);
     background: var(--agnes-brand-primary);
     translate: calc(var(--agh-scroll-tab-index) * 100%) 0;
     pointer-events: none;

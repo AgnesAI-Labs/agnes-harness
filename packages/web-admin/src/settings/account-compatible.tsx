@@ -1,6 +1,7 @@
 import type { ConfigModel, ConfigTestResult, ModelSettings } from '@agnes/protocol'
 import { tr } from '@agnes/web-foundation/locale-bridge'
 import { Button, Field, renderRegion, SettingsChips, SettingsChipToggle } from '@agnes/web-ui'
+import { QUICK_COMPATIBLE_MODELS } from './account-smart-defaults.js'
 
 const MODEL_ID = /^[^\p{Cc}\p{Z}\s]{1,256}$/u
 
@@ -38,6 +39,7 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     host.hidden = !shown
     if (!shown) return
     const manual = chosen.filter((id) => !listed.includes(id))
+    const quickChoices = QUICK_COMPATIBLE_MODELS.filter((id) => !chosen.includes(id))
     renderRegion(
       host,
       <div className="account-field account-compatible-models">
@@ -80,6 +82,29 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
           disabled={disabled}
           onChange={(next) => choose([...chosen.filter((id) => listed.includes(id)), ...next])}
         />
+        {quickChoices.length > 0 && (
+          <div className="account-quick-models" data-testid="compatible-quick-models">
+            <span className="account-quick-models-label">{tr('accounts.compatible.quickAdd')}</span>
+            <div className="account-quick-models-list">
+              {quickChoices.map((id) => (
+                <Button
+                  key={id}
+                  size="small"
+                  appearance="secondary"
+                  htmlType="button"
+                  disabled={disabled}
+                  data-testid={`compatible-quick-model-${id}`}
+                  onClick={() => choose([...chosen, id])}
+                >
+                  {tr('accounts.compatible.addChip', { model: id })}
+                </Button>
+              ))}
+            </div>
+            {listed.length === 0 && !error && (
+              <p className="field-hint">{tr('accounts.compatible.quickAddHint')}</p>
+            )}
+          </div>
+        )}
       </div>,
     )
   }

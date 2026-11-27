@@ -253,10 +253,30 @@ const DYNAMIC_CUSTOM_PROPERTIES = new Set([
   '--model-picker-room', // packages/web/src/model-picker.tsx 写入触发器上方的可用高度，var() 自带 100dvh 回退
 ])
 
+/** Extract only `@layer tokens { ... }` from web-ui/src/tokens.css so antd bridge rules stay separate. */
+function readUiTokenLayer(path: string): string {
+  const source = stripComments(readFileSync(path, 'utf8'))
+  const marker = '@layer tokens'
+  const start = source.indexOf(marker)
+  if (start === -1) return ''
+  const open = source.indexOf('{', start)
+  if (open === -1) return ''
+  let depth = 0
+  for (let i = open; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1
+    else if (source[i] === '}') {
+      depth -= 1
+      if (depth === 0) return source.slice(start, i + 1)
+    }
+  }
+  return ''
+}
+
 beforeAll(async () => {
   rules = parseRules(
     stripComments(
       readWebStyleSource(stylePath) +
+        readUiTokenLayer(resolve(packageDirectory, '../web-ui/src/tokens.css')) +
         readUiCss(resolve(packageDirectory, '../web-ui/src/components.css')) +
         readUiCss(resolve(packageDirectory, '../web-ui/src/native.css')) +
         readUiCss(resolve(packageDirectory, '../web-ui/src/doctor-groups.css')) +

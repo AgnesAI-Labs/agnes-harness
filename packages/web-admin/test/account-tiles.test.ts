@@ -53,16 +53,14 @@ it('offers Agnes AI first, then the popular providers, the relays, and folds a l
   )
   const tiles = (selector: string) =>
     [...(host.querySelector(selector)?.querySelectorAll('button') ?? [])].map((tile) => tile.dataset.provider)
-  expect(tiles('.account-provider-groups > .account-provider-choices')).toEqual([
+  expect(tiles('[data-testid="account-gateways"]')).toEqual([
     'agnes-ai',
     'agnes-ai:international',
     'preset:llm-sg',
-    'deepseek',
-    'openai',
-    'zai',
-    'openai-compatible',
   ])
+  expect(tiles('[data-testid="account-direct-providers"]')).toEqual(['deepseek', 'openai', 'zai'])
   expect(tiles('[data-testid="account-relays"]')).toEqual([
+    'openai-compatible',
     'openrouter',
     'preset:siliconflow',
     'preset:302ai',
@@ -70,18 +68,26 @@ it('offers Agnes AI first, then the popular providers, the relays, and folds a l
     'preset:volcengine-ark',
     'preset:dashscope',
   ])
-  const top = host.querySelector('.account-provider-groups > .account-provider-choices')
-  expect(top?.querySelector('[data-provider="agnes-ai"] small')?.textContent).toBe('accounts.recommended')
-  expect(top?.querySelector('[data-provider="openai"] small')?.textContent).toBe('accounts.keyOrLoginHint')
+  const gateways = host.querySelector('[data-testid="account-gateways"]')
+  const direct = host.querySelector('[data-testid="account-direct-providers"]')
+  expect(gateways?.querySelector('[data-provider="agnes-ai"] small')?.textContent).toBe(
+    'accounts.agnesCnHint',
+  )
+  expect(gateways?.querySelector('[data-provider="agnes-ai"] .account-provider-badge')).not.toBeNull()
+  expect(direct?.querySelector('[data-provider="openai"] small')?.textContent).toBe(
+    'accounts.directKeyOrLoginHint',
+  )
   const more = host.querySelector<HTMLElement>('[data-testid="account-more-providers"]')
   expect(more?.dataset.open).toBe('false')
   expect(more?.querySelector('.agh-disclosure-meta')?.textContent).toBe('4')
   more?.querySelector<HTMLButtonElement>('[data-provider="xai"]')?.click()
-  top?.querySelector<HTMLButtonElement>('[data-provider="openai-compatible"]')?.click()
+  host.querySelector<HTMLButtonElement>('[data-provider="openai-compatible"]')?.click()
   host.querySelector<HTMLButtonElement>('[data-provider="preset:siliconflow"]')?.click()
-  top?.querySelector<HTMLButtonElement>('[data-provider="agnes-ai:international"]')?.click()
-  top?.querySelector<HTMLButtonElement>('[data-provider="preset:llm-sg"]')?.click()
-  expect(top?.querySelector('[data-provider="preset:llm-sg"] small')?.textContent).toBe('accounts.llmSgHint')
+  gateways?.querySelector<HTMLButtonElement>('[data-provider="agnes-ai:international"]')?.click()
+  gateways?.querySelector<HTMLButtonElement>('[data-provider="preset:llm-sg"]')?.click()
+  expect(gateways?.querySelector('[data-provider="preset:llm-sg"] small')?.textContent).toBe(
+    'accounts.llmSgHint',
+  )
   expect(select.mock.calls).toEqual([
     ['xai'],
     ['openai-compatible'],

@@ -45,11 +45,15 @@
   }
   .home-entry[aria-current="page"] {
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-selected);
+    background: var(--agnes-bg-surface-elevated);
+    box-shadow: var(--shadow-raised);
     font-weight: var(--font-weight-medium, 500);
   }
   .home-entry > .icon {
     color: var(--agnes-icon-secondary);
+  }
+  .home-entry[aria-current="page"] > .icon {
+    color: var(--agnes-brand-primary);
   }
   .home-entry-label {
     min-width: 0;
@@ -254,6 +258,7 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
   .home-page-row {
     min-height: 2.875rem;

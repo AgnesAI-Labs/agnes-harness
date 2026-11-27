@@ -17,7 +17,7 @@ let window: Window | undefined
 let disposeMarkup: (() => void) | undefined
 afterEach(() => {
   for (const host of (window?.document.querySelectorAll(
-    '#config-accounts, .agnes-ui-button-host, .agnes-ui-field-host',
+    '#config-accounts, #config-relay-guide, .agnes-ui-button-host, .agnes-ui-field-host',
   ) ?? []) as unknown as HTMLElement[])
     unmountRegion(host)
   disposeMarkup?.()
@@ -259,10 +259,10 @@ it('offers llm.sg after the Agnes gateways and links each gateway to the page th
     )
   }
   await h.click('#config-add-account')
-  const tiles = [
-    ...h.doc.querySelectorAll('.account-provider-groups > .account-provider-choices > button'),
-  ].map((tile) => (tile as unknown as HTMLElement).dataset.provider)
-  expect(tiles.slice(0, 3)).toEqual(['agnes-ai', 'agnes-ai:international', 'preset:llm-sg'])
+  const tiles = [...h.doc.querySelectorAll('[data-testid="account-gateways"] button')].map(
+    (tile) => (tile as unknown as HTMLElement).dataset.provider,
+  )
+  expect(tiles).toEqual(['agnes-ai', 'agnes-ai:international', 'preset:llm-sg'])
 
   // llm.sg is an OpenAI-compatible gateway: the preset fills its address and name.
   await h.click('[data-provider="preset:llm-sg"]')
@@ -851,5 +851,80 @@ it('shows discovered image input, keeps an edited choice when relisting, and sav
   expect((h.config.save.mock.calls.at(-1) as unknown as [Record<string, unknown>])[0]).toMatchObject({
     models: [{ id: 'a', input: ['text'] }, { id: 'b' }],
   })
+  h.controller.close()
+})
+
+it('detects a relay key on DeepSeek, switches gateway preserving the key, auto-picks default model and unlocks Save', async () => {
+  const providers = [
+    { id: 'agnes-ai', label: 'Agnes AI', api: 'openai-completions', baseUrl: 'https://api.agnes-ai.cn/v1' },
+    { id: 'deepseek', label: 'DeepSeek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com' },
+    {
+      id: 'openai-compatible',
+      label: 'OpenAI-compatible endpoint',
+      api: 'openai-completions',
+      baseUrl: 'https://endpoint.invalid/v1',
+    },
+  ]
+  const h = await setup(undefined, providers)
+  expect(h.doc.querySelector('[data-testid="accounts-primary-summary"]')?.textContent).toContain('Model')
+  await h.click('#config-add-account')
+  await h.click('[data-provider="deepseek"]')
+  const syntheticRelay = ['sk-', 'TestRelayKey0123456789abcdefghijklmnopqrstuvwxyzABCD'].join('')
+  h.input('config-api-key').dispatchEvent(
+    new (window as Window).Event('paste', { bubbles: true }) as unknown as Event,
+  )
+  h.input('config-api-key').value = `  ${syntheticRelay}\n  `
+  h.input('config-api-key').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  expect(h.input('config-api-key').value).toBe(syntheticRelay)
+  await vi.waitFor(() => expect(h.doc.querySelector('[data-testid="account-relay-guide"]')).not.toBeNull())
+  const guide = h.doc.querySelector('[data-testid="account-relay-guide"]')
+  expect(guide?.querySelector('[data-testid="relay-switch-agnes-cn"]')).not.toBeNull()
+  expect(guide?.querySelector('[data-testid="relay-switch-agnes-intl"]')).not.toBeNull()
+  expect(guide?.querySelector('[data-testid="relay-switch-llm-sg"]')).not.toBeNull()
+  expect(guide?.querySelector('[data-testid="relay-switch-custom"]')).not.toBeNull()
+
+  h.config.test.mockResolvedValueOnce({
+    verified: true,
+    models: [
+      { id: 'gpt-4o', name: 'GPT-4o' },
+      { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+    ],
+  })
+  await h.click('[data-testid="relay-switch-agnes-cn"]')
+  await vi.waitFor(() => expect(h.config.test).toHaveBeenCalled())
+  await settle()
+  expect(h.input('config-provider').value).toBe('agnes-ai')
+  expect(h.input('config-base-url').value).toBe('https://api.agnes-ai.cn/v1')
+  expect(h.input('config-api-key').value).toBe(syntheticRelay)
+  expect(h.input('config-model').value).toBe('deepseek-chat')
+  expect(h.input('config-save').disabled).toBe(false)
+  await h.click('#config-save')
+  await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+  expect((h.config.save.mock.calls.at(-1) as unknown as [Record<string, unknown>])[0]).toMatchObject({
+    providerId: 'agnes-ai',
+    baseUrl: 'https://api.agnes-ai.cn/v1',
+    model: 'deepseek-chat',
+  })
+
+  // Switching to custom compatible endpoint preserves key and quick-add pills unlock Save directly.
+  await h.click('#config-add-account')
+  await h.click('[data-provider="deepseek"]')
+  h.input('config-api-key').value = syntheticRelay
+  h.input('config-api-key').dispatchEvent(
+    new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
+  )
+  await vi.waitFor(() => expect(h.doc.querySelector('[data-testid="relay-switch-custom"]')).not.toBeNull())
+  await h.click('[data-testid="relay-switch-custom"]')
+  expect(h.input('config-provider').value).toBe('openai-compatible')
+  expect(h.input('config-api-key').value).toBe(syntheticRelay)
+  expect(h.doc.activeElement?.id).toBe('config-base-url')
+  await vi.waitFor(() =>
+    expect(h.doc.querySelector('[data-testid="compatible-quick-model-deepseek-chat"]')).not.toBeNull(),
+  )
+  await h.click('[data-testid="compatible-quick-model-deepseek-chat"]')
+  await vi.waitFor(() => expect(h.input('config-model').value).toBe('deepseek-chat'))
+  expect(h.input('config-save').disabled).toBe(false)
   h.controller.close()
 })

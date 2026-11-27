@@ -105,8 +105,8 @@
     /* The dialog's close button sits at the end of this line. */
     padding: 0 var(--settings-header-end) 0 var(--settings-gutter);
     border: 0;
-    border-bottom: 1px solid var(--agnes-line-primary);
-    background: var(--agnes-bg-surface);
+    border-bottom: 1px solid var(--agnes-line-subtle);
+    background: var(--agnes-bg-app-content);
   }
   /* The header line stays put: the body scrolls beneath it (also where a narrow pane scrolls as a
    whole), opaque so nothing shows through. */
@@ -333,7 +333,7 @@
   .runtime-settings > .settings-rail {
     gap: var(--s12);
     padding: var(--s20) var(--s12) var(--s16);
-    border-inline-end: 1px solid var(--agnes-line-primary);
+    border-inline-end: 1px solid var(--agnes-line-subtle);
   }
   .settings-shell .settings-rail-heading {
     padding-inline: var(--s8) 0;
@@ -369,7 +369,7 @@
   .settings-shell .settings-nav-item[aria-current="page"],
   .settings-shell .settings-nav-item[aria-current="page"]:hover:not(:disabled) {
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-surface);
+    background: var(--agnes-bg-surface-elevated);
     box-shadow: var(--shadow-raised);
     font-weight: var(--font-weight-medium);
   }
@@ -476,10 +476,15 @@
     inset-inline-end: var(--s8);
     display: inline-flex;
     align-items: center;
+    gap: var(--s4);
     color: var(--agnes-status-success-text);
-    background: var(--agnes-bg-surface);
-    border-radius: var(--radius-control);
-    padding: var(--s2) var(--s4);
+    background: var(--agnes-status-success-bg);
+    border: 1px solid var(--agnes-status-success-border);
+    border-radius: var(--radius-pill);
+    padding: var(--s2) var(--s10);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    box-shadow: var(--shadow-hairline);
     pointer-events: none;
   }
 }

@@ -346,171 +346,175 @@ export function ScheduleEditor({
           if (!busy && ready) onSubmit()
         }}
       >
-        <Field label={ux('name')}>
-          <SettingsInput
-            required
-            disabled={busy}
-            data-testid="schedules-title"
-            placeholder={ux('nameExample')}
-            value={draft.title}
-            onChange={(event) => set('title', event.target.value)}
-          />
-        </Field>
-        <Field label={ux('task')}>
-          <SettingsTextArea
-            required
-            rows={4}
-            disabled={busy}
-            data-testid="schedules-prompt"
-            placeholder={ux('taskExample')}
-            value={draft.prompt}
-            onChange={(event) => set('prompt', event.target.value)}
-          />
-        </Field>
-        {draft.frequency === 'cron' ? (
-          <MetaText>{ux('cronActive')}</MetaText>
-        ) : (
-          <Field label={ux('frequency')}>
-            <Segmented<SimpleFrequency>
-              id="schedules-frequency"
-              label={ux('frequency')}
-              testId="schedules-kind"
-              value={draft.frequency}
-              disabled={busy}
-              onChange={(value) => set('frequency', value)}
-              options={FREQUENCIES.map((value) => ({
-                value,
-                label: ux(`freq.${value}`),
-                testId: `schedules-kind-${value}`,
-              }))}
-            />
-          </Field>
-        )}
-        {draft.frequency === 'once' && (
-          <Field label={ux('onceAt')}>
+        <div className="schedule-form-card">
+          <Field label={ux('name')}>
             <SettingsInput
-              type="datetime-local"
-              data-testid="schedules-when"
+              required
               disabled={busy}
-              value={draft.at}
-              onChange={(event) => set('at', event.target.value)}
+              data-testid="schedules-title"
+              placeholder={ux('nameExample')}
+              value={draft.title}
+              onChange={(event) => set('title', event.target.value)}
             />
           </Field>
-        )}
-        {draft.frequency === 'every' && (
-          <Field
-            label={ux('interval')}
-            error={
-              draft.every !== '' && everySeconds(draft) < MIN_EVERY_SECONDS
-                ? ux('intervalMin', { n: MIN_EVERY_SECONDS })
-                : undefined
-            }
-          >
-            <span className="schedule-form-inline">
+          <Field label={ux('task')}>
+            <SettingsTextArea
+              required
+              rows={4}
+              disabled={busy}
+              data-testid="schedules-prompt"
+              placeholder={ux('taskExample')}
+              value={draft.prompt}
+              onChange={(event) => set('prompt', event.target.value)}
+            />
+          </Field>
+        </div>
+        <div className="schedule-form-card">
+          {draft.frequency === 'cron' ? (
+            <MetaText>{ux('cronActive')}</MetaText>
+          ) : (
+            <Field label={ux('frequency')}>
+              <Segmented<SimpleFrequency>
+                id="schedules-frequency"
+                label={ux('frequency')}
+                testId="schedules-kind"
+                value={draft.frequency}
+                disabled={busy}
+                onChange={(value) => set('frequency', value)}
+                options={FREQUENCIES.map((value) => ({
+                  value,
+                  label: ux(`freq.${value}`),
+                  testId: `schedules-kind-${value}`,
+                }))}
+              />
+            </Field>
+          )}
+          {draft.frequency === 'once' && (
+            <Field label={ux('onceAt')}>
               <SettingsInput
-                type="number"
-                min={1}
-                inputMode="numeric"
+                type="datetime-local"
                 data-testid="schedules-when"
                 disabled={busy}
-                value={draft.every}
-                onChange={(event) => set('every', event.target.value)}
+                value={draft.at}
+                onChange={(event) => set('at', event.target.value)}
               />
-              <SettingsPickerSelect
-                data-testid="schedules-unit"
-                label={ux('interval')}
-                aria-label={ux('interval')}
-                disabled={busy}
-                value={draft.unit}
-                onChange={(event) => set('unit', event.target.value as ScheduleDraft['unit'])}
-              >
-                <option value="seconds">{ux('unit.seconds')}</option>
-                <option value="minutes">{ux('unit.minutes')}</option>
-                <option value="hours">{ux('unit.hours')}</option>
-              </SettingsPickerSelect>
-            </span>
-          </Field>
-        )}
-        {draft.frequency === 'weekly' && (
-          <fieldset data-testid="schedules-weekdays" className="automation-weekdays">
-            <legend>{ux('weekdays')}</legend>
-            {[1, 2, 3, 4, 5, 6, 0].map((day) => (
-              <label key={day} htmlFor={`schedule-weekday-${day}`}>
-                <StateSwitch
-                  id={`schedule-weekday-${day}`}
-                  testId={`schedule-weekday-${day}`}
-                  label={t(`schedulesDay.${day}`)}
-                  disabled={busy}
-                  checked={draft.weekdays.includes(day)}
-                  onToggle={(checked) =>
-                    set(
-                      'weekdays',
-                      checked ? [...draft.weekdays, day] : draft.weekdays.filter((item) => item !== day),
-                    )
-                  }
-                />
-                {t(`schedulesDay.${day}`)}
-              </label>
-            ))}
-          </fieldset>
-        )}
-        {(draft.frequency === 'daily' || draft.frequency === 'weekly') && (
-          <Field label={ux('time')}>
-            <SettingsInput
-              type="time"
-              data-testid="schedules-when"
-              disabled={busy}
-              value={draft.time}
-              onChange={(event) => set('time', event.target.value)}
-            />
-          </Field>
-        )}
-        <MetaText data-testid="schedules-preview">
-          {next !== undefined
-            ? ux('preview', { when: when(next, ux, now) })
-            : zoned
-              ? ux('previewZone', { zone: draft.zone })
-              : ''}
-        </MetaText>
-        {draft.target === 'new-session' ? (
-          <Field label={ux('workspace')} error={usable.length === 0 ? ux('workspaceNone') : undefined}>
-            <SettingsPickerSelect
-              data-testid="schedules-workspace"
-              label={ux('workspace')}
-              disabled={busy || usable.length === 0}
-              value={draft.cwd}
-              onChange={(event) => set('cwd', event.target.value)}
+            </Field>
+          )}
+          {draft.frequency === 'every' && (
+            <Field
+              label={ux('interval')}
+              error={
+                draft.every !== '' && everySeconds(draft) < MIN_EVERY_SECONDS
+                  ? ux('intervalMin', { n: MIN_EVERY_SECONDS })
+                  : undefined
+              }
             >
-              {draft.cwd === '' && <option value="">—</option>}
-              {usable.map((item) => (
-                <option key={item.path} value={item.path}>
-                  {item.managedRole === 'legacy'
-                    ? ux('legacyChats')
-                    : item.kind === 'chats'
-                      ? ux('currentChats')
-                      : item.name || folderName(item.path)}
-                </option>
+              <span className="schedule-form-inline">
+                <SettingsInput
+                  type="number"
+                  min={1}
+                  inputMode="numeric"
+                  data-testid="schedules-when"
+                  disabled={busy}
+                  value={draft.every}
+                  onChange={(event) => set('every', event.target.value)}
+                />
+                <SettingsPickerSelect
+                  data-testid="schedules-unit"
+                  label={ux('interval')}
+                  aria-label={ux('interval')}
+                  disabled={busy}
+                  value={draft.unit}
+                  onChange={(event) => set('unit', event.target.value as ScheduleDraft['unit'])}
+                >
+                  <option value="seconds">{ux('unit.seconds')}</option>
+                  <option value="minutes">{ux('unit.minutes')}</option>
+                  <option value="hours">{ux('unit.hours')}</option>
+                </SettingsPickerSelect>
+              </span>
+            </Field>
+          )}
+          {draft.frequency === 'weekly' && (
+            <fieldset data-testid="schedules-weekdays" className="automation-weekdays">
+              <legend>{ux('weekdays')}</legend>
+              {[1, 2, 3, 4, 5, 6, 0].map((day) => (
+                <label key={day} htmlFor={`schedule-weekday-${day}`}>
+                  <StateSwitch
+                    id={`schedule-weekday-${day}`}
+                    testId={`schedule-weekday-${day}`}
+                    label={t(`schedulesDay.${day}`)}
+                    disabled={busy}
+                    checked={draft.weekdays.includes(day)}
+                    onToggle={(checked) =>
+                      set(
+                        'weekdays',
+                        checked ? [...draft.weekdays, day] : draft.weekdays.filter((item) => item !== day),
+                      )
+                    }
+                  />
+                  {t(`schedulesDay.${day}`)}
+                </label>
               ))}
-            </SettingsPickerSelect>
-          </Field>
-        ) : (
-          <Field label={ux('session')} error={sessions.length === 0 ? ux('sessionNone') : undefined}>
-            <SessionPicker
-              testId="schedules-session-picker"
-              label={ux('session')}
-              disabled={busy}
-              locale={document.documentElement.lang || 'en'}
-              value={draft.sessionKey}
-              onChange={(value) => set('sessionKey', value)}
-              sessions={sessions.map((session) => ({
-                id: session.id,
-                title: session.title || ux('sessionUntitled'),
-                workspace: folderName(session.cwd),
-                createdAt: session.createdAt,
-              }))}
-            />
-          </Field>
-        )}
+            </fieldset>
+          )}
+          {(draft.frequency === 'daily' || draft.frequency === 'weekly') && (
+            <Field label={ux('time')}>
+              <SettingsInput
+                type="time"
+                data-testid="schedules-when"
+                disabled={busy}
+                value={draft.time}
+                onChange={(event) => set('time', event.target.value)}
+              />
+            </Field>
+          )}
+          <MetaText data-testid="schedules-preview">
+            {next !== undefined
+              ? ux('preview', { when: when(next, ux, now) })
+              : zoned
+                ? ux('previewZone', { zone: draft.zone })
+                : ''}
+          </MetaText>
+          {draft.target === 'new-session' ? (
+            <Field label={ux('workspace')} error={usable.length === 0 ? ux('workspaceNone') : undefined}>
+              <SettingsPickerSelect
+                data-testid="schedules-workspace"
+                label={ux('workspace')}
+                disabled={busy || usable.length === 0}
+                value={draft.cwd}
+                onChange={(event) => set('cwd', event.target.value)}
+              >
+                {draft.cwd === '' && <option value="">—</option>}
+                {usable.map((item) => (
+                  <option key={item.path} value={item.path}>
+                    {item.managedRole === 'legacy'
+                      ? ux('legacyChats')
+                      : item.kind === 'chats'
+                        ? ux('currentChats')
+                        : item.name || folderName(item.path)}
+                  </option>
+                ))}
+              </SettingsPickerSelect>
+            </Field>
+          ) : (
+            <Field label={ux('session')} error={sessions.length === 0 ? ux('sessionNone') : undefined}>
+              <SessionPicker
+                testId="schedules-session-picker"
+                label={ux('session')}
+                disabled={busy}
+                locale={document.documentElement.lang || 'en'}
+                value={draft.sessionKey}
+                onChange={(value) => set('sessionKey', value)}
+                sessions={sessions.map((session) => ({
+                  id: session.id,
+                  title: session.title || ux('sessionUntitled'),
+                  workspace: folderName(session.cwd),
+                  createdAt: session.createdAt,
+                }))}
+              />
+            </Field>
+          )}
+        </div>
         <Disclosure
           key={pageId}
           data-testid="schedules-advanced"
