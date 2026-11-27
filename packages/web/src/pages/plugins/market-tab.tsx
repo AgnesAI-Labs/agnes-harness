@@ -33,7 +33,7 @@ import { matchesPluginFilters, type PluginSource, PluginSourceFilter, PluginTool
 import { SkillInstallDialog } from './skill-import.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
-const BATCH_SIZE = 12
+const BATCH_SIZE = 6
 const SCROLL_BATCH_SIZE = 6
 
 function MarketCard({
@@ -258,9 +258,11 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
       root: target.closest('#home-page'),
       rootMargin: '0px 0px 240px',
     })
-    observer.observe(target)
+    // Let the first visible rows paint before filling below the viewport.
+    const frame = requestAnimationFrame(() => observer.observe(target))
     return () => {
       active = false
+      cancelAnimationFrame(frame)
       observer.disconnect()
     }
   }, [count, cursor, hasMore, listKey, moreEntries])

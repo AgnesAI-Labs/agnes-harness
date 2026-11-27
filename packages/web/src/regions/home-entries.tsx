@@ -64,7 +64,10 @@ export function HomeEntriesNav({
   children?: ReactNode
 }) {
   useSyncExternalStore(homeEntries.subscribe, homeEntries.getSnapshot)
-  const requested = useSyncExternalStore(homeNavigation.subscribe, homeNavigation.getSnapshot)
+  const requested = useSyncExternalStore(homeNavigation.subscribe, () => {
+    const page = homeNavigation.getSnapshot()
+    return page?.pageRef ?? page?.id
+  })
   const ui = useSyncExternalStore(pluginUiEntries.subscribe, pluginUiEntries.getSnapshot)
   const sidebarExtensions = ui.entries.filter((entry) => entry.placement === 'sidebar')
   const extensionLabel = pluginUiLabels().extensions
@@ -106,8 +109,8 @@ export function HomeEntriesNav({
   const isCurrent = (entry: HomeEntry) =>
     !quiet &&
     !ui.sidebar &&
-    requested?.id === entry.id &&
-    (!requested.pageRef || resolveHomeEntry(requested.pageRef) === homeEntries.get(entry.id))
+    (requested === entry.id ||
+      (requested !== undefined && resolveHomeEntry(requested) === homeEntries.get(entry.id)))
   const open = (entry: HomeEntry) => {
     pluginUiEntries.close('sidebar')
     const ref = references.get(entry.id)

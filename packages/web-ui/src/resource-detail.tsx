@@ -281,7 +281,7 @@ export function McpDetailContent({
       <DetailHead
         kindLabel={t('mcp.kind')}
         title={server.displayName}
-        subtitle={`${server.serverId} · ${server.transportKind.toUpperCase()} · ${t('mcp.credentials', { kind: server.secretBindingKind })}`}
+        subtitle={`${server.serverId} · ${server.transportKind.toUpperCase()} · ${t(`mcp.credentials.${server.secretBindingKind}`)}`}
         onClose={onClose}
       />
       <div className="admin-detail-scroll">

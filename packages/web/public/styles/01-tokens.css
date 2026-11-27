@@ -549,6 +549,8 @@
     --motion-feedback-hold: 1.6s;
     --motion-feedback-exit: 240ms;
     --motion-breathe: 2.4s;
+    --agh-scroll-tab-width: 9rem;
+    --agh-scroll-tab-width-zh: 6.5rem;
     --ease-fluid-out: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-fluid-spring: cubic-bezier(0.32, 0.72, 0, 1);
     --ease-fluid-in: cubic-bezier(0.4, 0, 1, 1);
@@ -593,9 +595,8 @@
     --tracking-title: 0;
   }
 
-  /* The ring belongs to keyboard navigation. After a pointer action nothing draws it, including on
-   a control that script focused in response to the click; text fields keep their own focus style. */
-  :root[data-agnes-input="pointer"] {
+  /* Pointer-triggered focus scopes the ring override to the focused control and its wrapper. */
+  [data-agnes-pointer-focus] {
     --focus-outline: 0 solid transparent;
     --focus-line: 0 0 0 0 transparent;
     --focus-line-inset: inset 0 0 0 0 transparent;

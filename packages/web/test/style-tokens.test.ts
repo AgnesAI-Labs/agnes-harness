@@ -240,6 +240,7 @@ const MASK_PROPERTIES = new Set(['mask', '-webkit-mask'])
 const DYNAMIC_CUSTOM_PROPERTIES = new Set([
   // Measured native-sidebar width, set by backends/workbench.tsx on the iframe stage.
   '--backend-sidebar-right',
+  '--agh-scroll-tab-index', // scroll-tabs.tsx positions the indicator by the selected tab's index.
   '--agh-segment-thumb-left', // web-ui/ui/segmented.tsx measures selection; .agh-segmented supplies initial geometry.
   '--agh-segment-thumb-width', // web-ui/ui/segmented.tsx updates the measured selection width.
   '--session-view-thumb-left', // session-views.tsx measures the selected tab; .session-tabs defines the initial geometry.

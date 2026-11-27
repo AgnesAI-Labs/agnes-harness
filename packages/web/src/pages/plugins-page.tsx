@@ -1,9 +1,9 @@
 import { resolvePluginMetadata } from '@agnes/protocol'
 import { PluginRowConfiguration } from '@agnes/web-admin/admin/plugins/admin'
 import { sessionStartUrl } from '@agnes/web-admin/settings/runtime-panels'
-import type { UiExtensionContext } from '@agnes/web-client'
+import { homeNavigation, type UiExtensionContext } from '@agnes/web-client'
 import { createComputerUsePaneController } from '@agnes/web-conversation/computer-use-pane'
-import { Banner, Button, Count, Icon, Menu, Tabs, useBadgePresence, useUiText } from '@agnes/web-ui'
+import { Banner, Button, Count, Icon, Menu, ScrollTabs, useBadgePresence, useUiText } from '@agnes/web-ui'
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { skillsWorkspaceId } from '../backends/local-route.js'
 import { matchesUiConfiguration, pluginUiConfiguration } from '../declarative-ui/configuration.js'
@@ -107,9 +107,31 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const panels = useRef(new Map<PluginTab, ReactNode>())
   const [actionsHost, setActionsHost] = useState<HTMLDivElement | null>(null)
   const { capture: captureScroll, panelMounted } = usePluginTabScroll(route.tab, actionsHost)
-  const changeTab = (tab: PluginTab) => {
-    captureScroll.current()
-    openPlugins(tab)
+  const pendingTab = useRef<() => void>()
+  useEffect(() => () => pendingTab.current?.(), [])
+  const changeTab = (tab: PluginTab, pointer: boolean) => {
+    pendingTab.current?.()
+    if (tab === route.tab) return
+    if (!pointer || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      captureScroll.current()
+      openPlugins(tab)
+      return
+    }
+    const from = homeNavigation.getSnapshot()
+    let task: number | undefined
+    // Paint the press before the new tab mounts its contents.
+    const frame = requestAnimationFrame(() => {
+      task = window.setTimeout(() => {
+        pendingTab.current = undefined
+        if (homeNavigation.getSnapshot() !== from) return
+        captureScroll.current()
+        openPlugins(tab)
+      }, 0)
+    })
+    pendingTab.current = () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(task)
+    }
   }
   const workspace = data.plugins?.skillsWorkspace ?? noSkillsWorkspace
   const sessionWorkspace = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
@@ -167,12 +189,12 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const pendingBadge = useBadgePresence(pending)
   const computerUse = useMemo(() => createComputerUsePaneController({ call: data.call }), [data])
   useEffect(() => () => computerUse.dispose(), [computerUse])
-  // The controller keeps one list: the installed inventory, or the catalog behind the marketplace.
+  // Only the two package tabs change which filters and operations the controller exposes.
   const listed = view?.tab
-  const wanted = route.tab === 'market' ? 'discover' : 'installed'
+  const wanted = route.tab === 'market' ? 'discover' : route.tab === 'plugins' ? 'installed' : undefined
   const selectTab = view?.selectTab
   useEffect(() => {
-    if (!selectTab || !listed || listed === wanted) return
+    if (!selectTab || !wanted || !listed || listed === wanted) return
     let current = true
     // Switching lists makes the controller commit; let this commit finish first.
     queueMicrotask(() => {
@@ -327,11 +349,11 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
             computerUse={() => computerUse.renderCapability()}
           />
           {view && <PluginStatus view={view} t={t} data={data} />}
-          <Tabs
+          <ScrollTabs
             className="plugins-page-tabs"
-            aria-label={t('tabs.aria')}
+            label={t('tabs.aria')}
             activeKey={route.tab}
-            onChange={(key) => changeTab(PLUGIN_TABS.find((id) => id === key) ?? 'plugins')}
+            onChange={changeTab}
             items={PLUGIN_TABS.map((id) => ({
               key: id,
               label:
@@ -354,8 +376,9 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
                   data-plugin-tab={id}
                   ref={(node) => {
                     if (!node) return
-                    node.inert = id !== route.tab
-                    if (id === route.tab) panelMounted.current()
+                    const inactive = id !== route.tab
+                    if (node.inert !== inactive) node.inert = inactive
+                    if (!inactive) panelMounted.current()
                   }}
                   hidden={id !== route.tab}
                 >

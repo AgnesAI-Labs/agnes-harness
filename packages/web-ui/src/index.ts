@@ -246,6 +246,7 @@ export {
   usePushNavigation,
   usePushStack,
 } from './ui/push-stack.js'
+export { ScrollTabs } from './ui/scroll-tabs.js'
 export { SearchBar, type SearchBarProps } from './ui/search-bar.js'
 export { Segmented, type SegmentedOption, type SegmentedProps } from './ui/segmented.js'
 export { Select, type SelectProps } from './ui/select.js'

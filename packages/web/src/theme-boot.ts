@@ -59,7 +59,11 @@ const paintAppearance = () => {
 paintAppearance()
 
 // The focus ring is for keyboard navigation: remember how the user last acted, on all three pages.
-trackInputModality(document)
+// These controls draw their ring on a wrapper. Mark it directly to keep style updates local.
+trackInputModality(
+  document,
+  '.topbar-title-editor, #status, .appearance-option, .agh-segmented-option, .agnes-question-option, .agnes-settings-modes > div',
+)
 
 // Subscribe unconditionally so switching from light to system takes effect without resubscribing.
 watchSystemTheme(window, paintAppearance)

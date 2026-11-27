@@ -1226,6 +1226,19 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
   const renderMarket = () => root.render(createElement(MarketTab, { view, t: (key) => key }))
   const communityCards = () => host.querySelectorAll('[data-testid="community-card"]')
   let notifyTail: ((isIntersecting: boolean) => void) | undefined
+  const tailReady = () => vi.waitFor(() => expect(notifyTail).toBeDefined())
+  const notify = async (visible: boolean) => {
+    await tailReady()
+    await act(async () => notifyTail?.(visible))
+  }
+  const fill = async (count: number) => {
+    while (communityCards().length < count) {
+      const before = communityCards().length
+      await notify(true)
+      expect(communityCards().length).toBeGreaterThan(before)
+    }
+    expect(communityCards()).toHaveLength(count)
+  }
   try {
     vi.stubGlobal(
       'IntersectionObserver',
@@ -1247,16 +1260,16 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     flushSync(renderMarket)
     expect(host.querySelectorAll('[data-testid="market-list"]')).toHaveLength(1)
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(1)
-    expect(communityCards()).toHaveLength(11)
+    const firstBatch = 6
+    expect(communityCards()).toHaveLength(firstBatch - 1)
     expect(host.querySelector('.plugin-more')).toBeNull()
-    await act(async () => notifyTail!(false))
-    expect(communityCards()).toHaveLength(11)
+    await notify(false)
+    expect(communityCards()).toHaveLength(firstBatch - 1)
     expect(loadCatalog).not.toHaveBeenCalled()
-    await act(async () => notifyTail!(true))
-    expect(communityCards().length).toBeGreaterThan(11)
+    await notify(true)
+    expect(communityCards().length).toBeGreaterThan(firstBatch - 1)
     expect(communityCards().length).toBeLessThan(23)
-    await act(async () => notifyTail!(true))
-    expect(communityCards()).toHaveLength(23)
+    await fill(23)
     expect(loadCatalog).not.toHaveBeenCalled()
     expect(host.querySelectorAll('.community-market-topics a')).toHaveLength(0)
     expect(host.textContent).not.toContain('community.coverage')
@@ -1266,7 +1279,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
       source.value = 'community'
       source.dispatchEvent(new Event('change', { bubbles: true }))
     })
-    expect(communityCards()).toHaveLength(12)
+    expect(communityCards()).toHaveLength(firstBatch)
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(0)
     expect(host.querySelector('.community-market-card p')?.textContent).toBe('<script>not markup</script>')
     expect(host.querySelector('script')).toBeNull()
@@ -1350,21 +1363,21 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     view.state.community = community
     view.state.communityVersion = 3
     flushSync(renderMarket)
-    await act(async () => notifyTail!(true))
+    await notify(true)
     const rendered = communityCards().length
-    expect(rendered).toBeGreaterThan(12)
+    expect(rendered).toBeGreaterThan(firstBatch)
     expect(rendered).toBeLessThan(25)
-    await act(async () => notifyTail!(false))
+    await notify(false)
     expect(communityCards()).toHaveLength(rendered)
-    for (let batch = 0; notifyTail && batch < 3; batch++) await act(async () => notifyTail?.(true))
-    expect(communityCards()).toHaveLength(25)
+    await fill(25)
     expect(notifyTail).toBeUndefined()
     expect(loadCatalog).not.toHaveBeenCalled()
 
     view.state.nextCursor = 'page-2'
     flushSync(renderMarket)
-    await act(async () => notifyTail!(false))
+    await notify(false)
     expect(loadCatalog).not.toHaveBeenCalled()
+    await tailReady()
     const notifyPage = notifyTail!
     await act(async () => {
       notifyPage(true)
@@ -1376,7 +1389,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     view.state.loading = false
     view.state.nextCursor = 'page-3'
     flushSync(renderMarket)
-    await act(async () => notifyTail!(true))
+    await notify(true)
     expect(loadCatalog).toHaveBeenCalledTimes(2)
     expect(loadCatalog).toHaveBeenLastCalledWith('page-3')
     view.state.loading = false
@@ -1407,7 +1420,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
       await act(async () => option?.click())
     }
     await selectCapability('community.typeUnknown')
-    expect(communityCards()).toHaveLength(12)
+    expect(communityCards()).toHaveLength(firstBatch)
     expect(communityCards()[0]?.textContent).toContain('author/repo-1')
     view.query = 'repo-0'
     flushSync(renderMarket)
@@ -1415,11 +1428,11 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     view.query = ''
     await selectCapability('kind.all')
     flushSync(renderMarket)
-    expect(communityCards()).toHaveLength(12)
-    await act(async () => notifyTail!(true))
+    expect(communityCards()).toHaveLength(firstBatch)
+    await notify(true)
     view.query = 'author/repo-'
     flushSync(renderMarket)
-    expect(communityCards()).toHaveLength(12)
+    expect(communityCards()).toHaveLength(firstBatch)
     view.query = 'repo-5'
     flushSync(renderMarket)
     expect(communityCards()).toHaveLength(1)

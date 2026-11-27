@@ -473,8 +473,7 @@
   }
   .agh-menu-popup:not(.agh-menu-popup--neutral) .agh-menu-item:hover:not([aria-disabled="true"]),
   .agh-menu-popup:not(.agh-menu-popup--neutral) .agh-menu-item:focus-visible:not([aria-disabled="true"]),
-  :root:not([data-agnes-input="pointer"])
-    .agh-menu-popup:not(.agh-menu-popup--neutral)
+  .agh-menu-popup:not(.agh-menu-popup--neutral, .agh-menu-popup--pointer)
     .agh-menu-item.ant-dropdown-menu-item-active:not([aria-disabled="true"]) {
     color: var(--agnes-menu-active-text);
     background: var(--agnes-menu-active-bg);
@@ -484,8 +483,7 @@
   .agh-menu-popup:not(.agh-menu-popup--neutral) .agh-menu-item[data-danger]:hover:not([aria-disabled="true"]),
   .agh-menu-popup:not(.agh-menu-popup--neutral)
     .agh-menu-item[data-danger]:focus-visible:not([aria-disabled="true"]),
-  :root:not([data-agnes-input="pointer"])
-    .agh-menu-popup:not(.agh-menu-popup--neutral)
+  .agh-menu-popup:not(.agh-menu-popup--neutral, .agh-menu-popup--pointer)
     .agh-menu-item[data-danger].ant-dropdown-menu-item-active:not([aria-disabled="true"]) {
     color: var(--agnes-text-inverse);
     background: var(--agnes-status-danger-text);
@@ -497,8 +495,7 @@
   }
   .agh-menu-popup--neutral .agh-menu-item:hover:not([aria-disabled="true"]),
   .agh-menu-popup--neutral .agh-menu-item:focus:not([aria-disabled="true"]),
-  :root:not([data-agnes-input="pointer"])
-    .agh-menu-popup--neutral
+  .agh-menu-popup--neutral:not(.agh-menu-popup--pointer)
     .agh-menu-item.ant-dropdown-menu-item-active:not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-hover);
@@ -513,8 +510,7 @@
   }
   .agh-menu-popup--neutral .agh-menu-item[data-danger]:hover:not([aria-disabled="true"]),
   .agh-menu-popup--neutral .agh-menu-item[data-danger]:focus:not([aria-disabled="true"]),
-  :root:not([data-agnes-input="pointer"])
-    .agh-menu-popup--neutral
+  .agh-menu-popup--neutral:not(.agh-menu-popup--pointer)
     .agh-menu-item[data-danger].ant-dropdown-menu-item-active:not([aria-disabled="true"]) {
     color: var(--agnes-status-danger-text);
     background: var(--agnes-bg-hover);
@@ -638,18 +634,77 @@
       translate: 0 4px;
     }
   }
+  .agh-scroll-tabs {
+    min-inline-size: 0;
+  }
+  .agh-scroll-tabs-viewport {
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .agh-scroll-tabs-list {
+    display: grid;
+    position: relative;
+    inline-size: max-content;
+    min-inline-size: 100%;
+    grid-auto-flow: column;
+    grid-auto-columns: var(--agh-scroll-tab-width);
+    border-block-end: var(--hairline) solid var(--agnes-line-primary);
+  }
+  .agh-scroll-tabs-list:lang(zh) {
+    --agh-scroll-tab-width: var(--agh-scroll-tab-width-zh);
+  }
+  .agh-scroll-tabs-list > button[role="tab"] {
+    min-block-size: var(--control-height-touch);
+    padding-inline: var(--s4);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--agnes-text-secondary);
+    font: inherit;
+    white-space: nowrap;
+  }
+  .agh-scroll-tabs-list > button[role="tab"]:is(:hover, [aria-selected="true"]) {
+    color: var(--agnes-brand-primary);
+  }
+  .agh-scroll-tabs-list > button[role="tab"]:focus-visible {
+    outline-offset: calc(-1 * var(--s2));
+  }
+  .agh-scroll-tabs-ink {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-start: 0;
+    inline-size: var(--agh-scroll-tab-width);
+    block-size: var(--s2);
+    background: var(--agnes-brand-primary);
+    translate: calc(var(--agh-scroll-tab-index) * 100%) 0;
+    pointer-events: none;
+  }
+  .agh-scroll-tabs-ink:dir(rtl) {
+    translate: calc(var(--agh-scroll-tab-index) * -100%) 0;
+  }
   @media (prefers-reduced-motion: no-preference) {
+    .agh-scroll-tabs-ink {
+      transition: translate var(--motion-medium) var(--ease-fluid-spring);
+    }
+    .agh-scroll-tabs-panel:not([hidden]) {
+      animation: agh-rise-in var(--motion-layer-exit) var(--ease-fluid-out) both;
+    }
     /* Menus, pickers and popovers grow out of their trigger when the pointer opens them; a
      keyboard-opened surface is simply there. Exits are shorter and do not bounce. */
-    :root[data-agnes-input="pointer"]
-      :is(.agh-menu-popup, .ant-select-dropdown):is([class*="-enter-active"], [class*="-appear-active"]),
-    .agnes-ui-popover--pointer:is([class*="-enter-active"], [class*="-appear-active"]) {
+    :is(
+        .agh-menu-popup--pointer,
+        .ant-select-dropdown.agnes-ui-select--pointer,
+        .agnes-ui-popover--pointer
+      ):is([class*="-enter-active"], [class*="-appear-active"]) {
       animation-name: agh-pop-in;
       animation-duration: var(--motion-long) !important;
       animation-timing-function: var(--motion-spring);
     }
-    :root[data-agnes-input="pointer"] :is(.agh-menu-popup, .ant-select-dropdown)[class*="-leave-active"],
-    .agnes-ui-popover--pointer[class*="-leave-active"] {
+    :is(
+        .agh-menu-popup--pointer,
+        .ant-select-dropdown.agnes-ui-select--pointer,
+        .agnes-ui-popover--pointer
+      )[class*="-leave-active"] {
       animation-name: agh-pop-out;
       animation-duration: var(--motion-layer-exit) !important;
       animation-timing-function: var(--motion-ease-out);
