@@ -103,6 +103,17 @@
       #000 calc(100% - 2.5rem),
       transparent
     );
+
+    /* Agent letter tiles: fixed AA-contrast tints shared across light and dark themes. */
+    --agnes-agent-tile-fg: oklch(0.99 0 0);
+    --agnes-agent-tile-tint-0: oklch(0.5 0.13 262);
+    --agnes-agent-tile-tint-1: oklch(0.5 0.13 215);
+    --agnes-agent-tile-tint-2: oklch(0.5 0.13 300);
+    --agnes-agent-tile-tint-3: oklch(0.5 0.13 180);
+    --agnes-agent-tile-tint-4: oklch(0.5 0.13 60);
+    --agnes-agent-tile-tint-5: oklch(0.5 0.13 350);
+    --agnes-agent-tile-tint-6: oklch(0.5 0.13 150);
+    --agnes-agent-tile-tint-7: oklch(0.5 0.13 30);
   }
 
   .dark {

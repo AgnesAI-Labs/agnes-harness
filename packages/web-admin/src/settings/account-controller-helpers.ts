@@ -607,7 +607,7 @@ export function waitForColdSettingsPaint(): Promise<void> {
   if (!/\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame)))
     return Promise.resolve()
   return new Promise((resolve) => {
-    requestAnimationFrame(() => setTimeout(resolve, 0))
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
   })
 }
 

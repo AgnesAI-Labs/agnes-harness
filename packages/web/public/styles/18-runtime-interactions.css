@@ -327,6 +327,8 @@
     }
     #config-form.settings-shell[data-settings-view="list"] .settings-rail {
       max-height: none;
+      z-index: 1;
+      background: var(--agnes-bg-app-content);
     }
     #config-form.settings-shell #settings-content-slots {
       grid-column: 1;
@@ -334,7 +336,8 @@
     }
     #config-form.settings-shell[data-settings-view="list"] #settings-content-slots,
     #config-form.settings-shell[data-settings-view="detail"] .settings-rail {
-      display: none;
+      visibility: hidden;
+      pointer-events: none;
     }
     .settings-shell #settings-back,
     .runtime-settings .settings-back {

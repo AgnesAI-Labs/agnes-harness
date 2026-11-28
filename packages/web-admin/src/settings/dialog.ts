@@ -187,9 +187,30 @@ export function setDialogOpen(dialog: HTMLDialogElement, open: boolean): void {
 }
 
 const settingsExit = new WeakMap<HTMLDialogElement, () => void>()
+const settingsOpenFrame = new WeakMap<HTMLDialogElement, () => void>()
+
+function isRealBrowserFrame(): boolean {
+  return (
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    typeof navigator === 'object' &&
+    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+    document.visibilityState !== 'hidden' &&
+    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+  )
+}
+
+function setEmptyStatePaused(doc: Document, paused: boolean): void {
+  const empty = doc.getElementById('empty-state')
+  if (!empty) return
+  if (paused) empty.dataset.settingsPaused = ''
+  else delete empty.dataset.settingsPaused
+}
 
 /** Keep the top layer in place while it fades, without leaving its controls interactive. */
 export function closeSettingsDialog(dialog: HTMLDialogElement, restore: () => void): void {
+  settingsOpenFrame.get(dialog)?.()
+  setEmptyStatePaused(dialog.ownerDocument, false)
   if (settingsExit.has(dialog)) return
   const view = dialog.ownerDocument.defaultView
   const duration = view?.getComputedStyle(dialog).getPropertyValue('--motion-layer-exit').trim()
@@ -229,8 +250,24 @@ export function showSettingsDialog(dialog: HTMLDialogElement, onOpen?: () => voi
     dialog.querySelector<HTMLElement>('#config-close')?.focus({ preventScroll: true })
   } else {
     if (dialog.open) return
-    setDialogOpen(dialog, true)
+    if (isRealBrowserFrame()) {
+      settingsOpenFrame.get(dialog)?.()
+      dialog.dataset.opening = ''
+      setDialogOpen(dialog, true)
+      const frame = requestAnimationFrame(() => {
+        delete dialog.dataset.opening
+        settingsOpenFrame.delete(dialog)
+      })
+      settingsOpenFrame.set(dialog, () => {
+        cancelAnimationFrame(frame)
+        delete dialog.dataset.opening
+        settingsOpenFrame.delete(dialog)
+      })
+    } else {
+      setDialogOpen(dialog, true)
+    }
   }
+  setEmptyStatePaused(dialog.ownerDocument, true)
   onOpen?.()
 }
 

@@ -86,7 +86,7 @@ function PrimaryModelHost() {
         form?.dataset.settingsView === 'list' &&
         typeof window !== 'undefined' &&
         window.matchMedia?.('(max-width: 767px)').matches
-      const visible = dialog.open && !pane.hidden && !mobileList
+      const visible = dialog.open && !dialog.hasAttribute('data-opening') && !pane.hidden && !mobileList
       if (host.current) host.current.hidden = !visible
       if (visible) {
         observer.disconnect()
@@ -101,7 +101,7 @@ function PrimaryModelHost() {
     }
     const observer = new MutationObserver(update)
     observer.observe(pane, { attributes: true, attributeFilter: ['hidden'] })
-    observer.observe(dialog, { attributes: true, attributeFilter: ['open'] })
+    observer.observe(dialog, { attributes: true, attributeFilter: ['open', 'data-opening'] })
     if (form) observer.observe(form, { attributes: true, attributeFilter: ['data-settings-view'] })
     update()
     return () => {

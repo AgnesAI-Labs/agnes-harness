@@ -1236,6 +1236,7 @@
   }
   .config-accounts-welcome {
     padding: var(--s16) var(--s20);
+    contain: layout style;
   }
   .config-accounts-welcome .agh-empty-state {
     padding: var(--s8) var(--s8) var(--s16);

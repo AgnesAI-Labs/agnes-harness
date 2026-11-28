@@ -19,6 +19,7 @@ export function createAuxiliaryPanelsRenderer(params: {
   let lastSideKey = ''
   let observedDisclosure: HTMLElement | undefined
   let observer: MutationObserver | undefined
+  let sideFrame: number | undefined
   let latest:
     | {
         configuration: ConfigSnapshot | undefined
@@ -27,6 +28,14 @@ export function createAuxiliaryPanelsRenderer(params: {
         localeKey: string
       }
     | undefined
+
+  const realBrowser = () =>
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    typeof navigator === 'object' &&
+    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+    document.visibilityState !== 'hidden' &&
+    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
 
   const isOpen = (disclosure: HTMLElement | null | undefined): boolean =>
     !disclosure || disclosure.dataset.open === 'true' || disclosure.hasAttribute('open')
@@ -55,7 +64,12 @@ export function createAuxiliaryPanelsRenderer(params: {
             observer?.disconnect()
             observer = undefined
             observedDisclosure = undefined
-            renderNow(latest.configuration, latest.canSave, latest.editingId, latest.localeKey)
+            const run = () => {
+              if (latest && isOpen(disclosure))
+                renderNow(latest.configuration, latest.canSave, latest.editingId, latest.localeKey)
+            }
+            if (realBrowser()) requestAnimationFrame(run)
+            else run()
           }
         })
         observer.observe(disclosure, { attributes: true, attributeFilter: ['data-open', 'open'] })
@@ -70,7 +84,8 @@ export function createAuxiliaryPanelsRenderer(params: {
     }
     renderedSlots = slotsHost
     const slotsKey = `${rev}|${acctSig}|${localeKey}`
-    if (slotsHost && slotsKey !== lastSlotsKey) {
+    const slotsUpdated = Boolean(slotsHost && slotsKey !== lastSlotsKey)
+    if (slotsHost && slotsUpdated) {
       lastSlotsKey = slotsKey
       renderRegion(slotsHost, modelSlotsPanel(configuration, params.tr))
     }
@@ -81,16 +96,31 @@ export function createAuxiliaryPanelsRenderer(params: {
     renderedSideModels = sideHost
     const sideKey = `${rev}|${acctSig}|${canSave}|${localeKey}`
     if (sideHost && sideKey !== lastSideKey) {
-      lastSideKey = sideKey
-      renderRegion(
-        sideHost,
-        sideModelsPanel({
-          client: params.client,
-          configuration,
-          canSave,
-          onSaved: params.onSaved,
-        }),
-      )
+      const mountSide = () => {
+        if (sideHost !== renderedSideModels || sideKey === lastSideKey) return
+        lastSideKey = sideKey
+        renderRegion(
+          sideHost,
+          sideModelsPanel({
+            client: params.client,
+            configuration,
+            canSave,
+            onSaved: params.onSaved,
+          }),
+        )
+      }
+      if (sideFrame !== undefined) {
+        cancelAnimationFrame(sideFrame)
+        sideFrame = undefined
+      }
+      if (slotsUpdated && realBrowser()) {
+        sideFrame = requestAnimationFrame(() => {
+          sideFrame = undefined
+          mountSide()
+        })
+      } else {
+        mountSide()
+      }
     }
   }
   return renderNow

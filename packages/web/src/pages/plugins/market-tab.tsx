@@ -200,7 +200,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   if (view.tab === 'discover') filters.current = { query: view.query, kind: view.kind }
   const { query, kind } = filters.current
   const listKey = JSON.stringify([source, query, kind, unknown])
-  const initialCount = hasNativeRaf() ? INITIAL_RAMP_STEP : BATCH_SIZE
+  const initialCount = hasNativeRaf() ? 0 : BATCH_SIZE
   const [display, setDisplay] = useState({ key: listKey, count: initialCount, target: BATCH_SIZE })
   const count = display.key === listKey ? display.count : initialCount
   const target = display.key === listKey ? display.target : BATCH_SIZE
@@ -262,9 +262,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
       return
     }
     const frame = requestAnimationFrame(() => {
-      startTransition(() =>
-        setDisplay((current) => (current.key === listKey ? { ...current, count: nextCount } : current)),
-      )
+      setDisplay((current) => (current.key === listKey ? { ...current, count: nextCount } : current))
     })
     return () => cancelAnimationFrame(frame)
   }, [count, listKey, rampPending, target])

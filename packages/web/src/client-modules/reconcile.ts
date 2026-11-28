@@ -31,6 +31,59 @@ const isRealBrowser = () =>
 const isSidebarModule = (mod: ReadyClientModule) =>
   mod.presentationRoles?.includes('navigation') || mod.slots.includes('ui:sidebar')
 
+const isChatModule = (mod: ReadyClientModule) =>
+  mod.presentationRoles?.includes('conversation') ||
+  mod.presentationRoles?.includes('composer') ||
+  mod.slots.includes('ui:conversation') ||
+  mod.slots.includes('ui:composer')
+
+let recentInputUntil = 0
+let inputWatcherInstalled = false
+const interactionWakeups = new Set<() => void>()
+
+function ensureInputWatcher(): void {
+  if (inputWatcherInstalled || !isRealBrowser() || typeof window === 'undefined') return
+  inputWatcherInstalled = true
+  const onInput = (event: Event) => {
+    const target = event.target instanceof Element ? event.target : null
+    if (target?.closest('#sidebar-toggle, .sidebar')) {
+      recentInputUntil = 0
+      for (const wake of interactionWakeups) wake()
+      return
+    }
+    recentInputUntil = performance.now() + 650
+  }
+  window.addEventListener('pointerdown', onInput, { capture: true, passive: true })
+  window.addEventListener('keydown', onInput, { capture: true, passive: true })
+}
+
+function waitForInteractionQuiet(signal: AbortSignal): Promise<void> {
+  if (signal.aborted || !isRealBrowser() || document.visibilityState === 'hidden') return Promise.resolve()
+  ensureInputWatcher()
+  const remaining = recentInputUntil - performance.now()
+  if (remaining <= 0) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = () => {
+      if (timer !== undefined) clearTimeout(timer)
+      interactionWakeups.delete(finish)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    const schedule = () => {
+      const left = recentInputUntil - performance.now()
+      if (left <= 0 || signal.aborted) {
+        finish()
+        return
+      }
+      timer = setTimeout(schedule, Math.ceil(left) + 8)
+    }
+    interactionWakeups.add(finish)
+    signal.addEventListener('abort', finish, { once: true })
+    schedule()
+  })
+}
+
 function nextFrame(signal: AbortSignal): Promise<void> {
   if (signal.aborted || !isRealBrowser() || document.visibilityState === 'hidden') return Promise.resolve()
   return new Promise<void>((resolve) => {
@@ -530,15 +583,26 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       }
       // Exact same-authority HMR can keep the mounted release until replacement is ready.
       state.retainsMountedDuringAttempt = unchanged
-      const deferOffscreen =
-        prioritizeNav && !mod.homeEntries?.length && !isSidebarModule(mod) && !!homeNavigation.getSnapshot()
-      const gates =
-        prioritizeNav && !mod.homeEntries?.length
-          ? isSidebarModule(mod)
-            ? homeEntryWaits.length
+      const activeHome = homeNavigation.getSnapshot()
+      const onHomePage = !!activeHome
+      if (prioritizeNav) ensureInputWatcher()
+      const isSelectedHomeEntry = Boolean(
+        activeHome && mod.homeEntries?.some((entry) => entry.id === activeHome.id),
+      )
+      const deferOffscreen = prioritizeNav && !mod.homeEntries?.length && !isSidebarModule(mod) && onHomePage
+      const gates = !prioritizeNav
+        ? undefined
+        : mod.homeEntries?.length
+          ? onHomePage && !isSelectedHomeEntry
+            ? { beforeActivate: (signal: AbortSignal) => waitForInteractionQuiet(signal) }
+            : undefined
+          : isSidebarModule(mod)
+            ? homeEntryWaits.length || onHomePage
               ? {
                   beforeActivate: (signal: AbortSignal) =>
-                    Promise.allSettled([...homeEntryWaits]).then(() => nextFrame(signal)),
+                    (homeEntryWaits.length ? Promise.allSettled([...homeEntryWaits]) : Promise.resolve())
+                      .then(() => (onHomePage ? waitForInteractionQuiet(signal) : Promise.resolve()))
+                      .then(() => nextFrame(signal)),
                 }
               : undefined
             : deferOffscreen
@@ -546,13 +610,12 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
                   beforeStart: (signal: AbortSignal) =>
                     Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() => waitForChatView(signal)),
                 }
-              : homeEntryWaits.length || navWaits.length
+              : !isChatModule(mod) && (homeEntryWaits.length || navWaits.length)
                 ? {
                     beforeStart: () =>
                       Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() => undefined),
                   }
                 : undefined
-          : undefined
       const wait = applyTarget(rowId, state, mod, gates)
       if (prioritizeNav) {
         if (mod.homeEntries?.length) homeEntryWaits.push(wait)

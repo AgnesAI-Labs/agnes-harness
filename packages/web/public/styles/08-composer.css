@@ -46,6 +46,13 @@
     border-color: var(--agnes-brand-focus-ring);
   }
 
+  /* Hold initial paint of the unmounted chat shell on cold `/` until conversation-ui hydrates, so
+     `.workbench-split` paints directly in its final centered (or transcript) geometry with zero CLS.
+     Scoped to `main:has(> #home-page[hidden])` so standalone conversation fixtures stay unaffected. */
+  main:has(> #home-page[hidden]):has(> .workbench-split > #conversation-shell:empty) .workbench-split {
+    display: none;
+  }
+
   /* 空态判据取 `#empty-state` 的 hidden，与 app 的 shouldShowEmptyState 同一个信号。
    （`#transcript:empty` 永远不成立：React 树恒定渲染一个 `#transcript-content` 子节点。）
    输入框的高度由 Sender 按行数自适应，这里不再给空态单独定最小高度。 */

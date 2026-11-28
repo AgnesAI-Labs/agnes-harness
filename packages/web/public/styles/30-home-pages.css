@@ -184,32 +184,32 @@
     display: grid;
     place-items: center;
     border-radius: var(--radius-md);
-    color: oklch(0.99 0 0);
-    background: oklch(0.5 0.13 262);
+    color: var(--agnes-agent-tile-fg);
+    background: var(--agnes-agent-tile-tint-0);
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-semibold);
     line-height: 1;
   }
   .agent-tile[data-tint="1"] {
-    background: oklch(0.5 0.13 215);
+    background: var(--agnes-agent-tile-tint-1);
   }
   .agent-tile[data-tint="2"] {
-    background: oklch(0.5 0.13 300);
+    background: var(--agnes-agent-tile-tint-2);
   }
   .agent-tile[data-tint="3"] {
-    background: oklch(0.5 0.13 180);
+    background: var(--agnes-agent-tile-tint-3);
   }
   .agent-tile[data-tint="4"] {
-    background: oklch(0.5 0.13 60);
+    background: var(--agnes-agent-tile-tint-4);
   }
   .agent-tile[data-tint="5"] {
-    background: oklch(0.5 0.13 350);
+    background: var(--agnes-agent-tile-tint-5);
   }
   .agent-tile[data-tint="6"] {
-    background: oklch(0.5 0.13 150);
+    background: var(--agnes-agent-tile-tint-6);
   }
   .agent-tile[data-tint="7"] {
-    background: oklch(0.5 0.13 30);
+    background: var(--agnes-agent-tile-tint-7);
   }
 
   /* ── One-click start dialog ─────────────────────────────────────────────── */

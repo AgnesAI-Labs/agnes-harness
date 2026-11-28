@@ -1,6 +1,14 @@
 @layer app {
   #config {
-    contain: layout style;
+    contain: layout size style;
+  }
+  /* Let #config enter the top layer before styling/laying out heavy pane subtrees; removed on the next
+     frame while opacity fades in, keeping open-settings well under 16ms with zero sibling layout shift. */
+  #config[data-opening] #settings-pane-slots,
+  #config[data-opening] #settings-sections-pane,
+  #config[data-opening] #settings-section-tabs,
+  #config[data-opening] #settings-dsh-shell-slots {
+    display: none;
   }
   @media (prefers-reduced-motion: no-preference) {
     #config[open] {

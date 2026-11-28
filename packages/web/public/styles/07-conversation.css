@@ -136,8 +136,8 @@
     }
   }
   /* Settings owns the foreground. Keep the hero readable without animating it behind the scrim. */
-  body:has(#config[open]) #empty-state :is(.empty-state-copy, .empty-state-copy > span),
-  body:has(#config[open]) #empty-state .empty-state-welcome::before {
+  #empty-state[data-settings-paused] :is(.empty-state-copy, .empty-state-copy > span),
+  #empty-state[data-settings-paused] .empty-state-welcome::before {
     animation: none;
   }
   .empty-state-lockup .empty-brand-mark {

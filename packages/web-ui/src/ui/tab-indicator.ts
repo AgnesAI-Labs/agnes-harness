@@ -16,10 +16,20 @@ export function useTabIndicator(selected: string) {
       tabs.dataset.tabIndicator = ''
     }
     let settled = false
+    let resizeFrame: number | undefined
     const observer =
       typeof ResizeObserver === 'function'
         ? new ResizeObserver(() => {
-            if (settled) measure()
+            if (!settled) return
+            if (typeof requestAnimationFrame === 'function') {
+              if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
+              resizeFrame = requestAnimationFrame(() => {
+                resizeFrame = undefined
+                measure()
+              })
+            } else {
+              measure()
+            }
           })
         : undefined
     observer?.observe(tabs)
@@ -43,6 +53,7 @@ export function useTabIndicator(selected: string) {
     return () => {
       observer?.disconnect()
       if (nextFrame !== undefined) cancelAnimationFrame(nextFrame)
+      if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
       panel?.removeAttribute('data-settings-tab-panel')
     }
   }, [selected])
