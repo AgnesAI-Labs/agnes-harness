@@ -10,9 +10,10 @@ import {
   Button,
   Loadable,
   reportSuccess,
-  SettingsAdvanced,
+  SettingsBlock,
   SettingsState,
   type Translate,
+  useAdvancedSettings,
 } from '@agnes/web-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PluginAdminApi } from '../admin/plugins/api.js'
@@ -120,6 +121,7 @@ export function ModelSlotsPanel({
   t: Translate
   accounts?: readonly ModelSlotAccount[]
 }) {
+  const showAdvanced = useAdvancedSettings()
   const [state, setState] = useState<ModelSlotsState>()
   const [busy, setBusy] = useState(true)
   const [catalog, setCatalog] = useState<ModelSlotCatalog>()
@@ -195,19 +197,17 @@ export function ModelSlotsPanel({
   const fastUnset = automatic
     ? t('modelSettings.slots.auto', { model: automatic })
     : t('modelSettings.slots.unset')
+  if (!showAdvanced) return null
   return (
-    <SettingsAdvanced
+    <SettingsBlock
+      bare
       id="auxiliary-models"
       tabIndex={-1}
-      title={t('modelSettings.slots.title')}
+      className="auxiliary-models-block"
       data-testid="auxiliary-models"
-      summary={
-        state
-          ? `${t('modelSettings.slots.fast')} ${named(state.slots.fast) ?? fastUnset} · ${t('modelSettings.slots.verifier')} ${named(state.slots.verifier) ?? t('modelSettings.slots.unset')}`
-          : undefined
-      }
+      label={t('modelSettings.slots.title')}
     >
-      <p>{t('modelSettings.slots.help')}</p>
+      <p className="auxiliary-models-note">{t('modelSettings.slots.help')}</p>
       {optionsState === 'loading' && (
         <SettingsState tone="loading" data-testid="model-slots-options-loading">
           {t('modelSettings.slots.optionsLoading')}
@@ -265,7 +265,7 @@ export function ModelSlotsPanel({
           {t(`modelSettings.slots.${message}`)}
         </Banner>
       )}
-    </SettingsAdvanced>
+    </SettingsBlock>
   )
 }
 /** The panel for one saved configuration: a new revision remounts it, and its accounts name the models. */

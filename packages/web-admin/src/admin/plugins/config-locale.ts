@@ -23,6 +23,7 @@ export const pluginConfigAdminCatalog: LocaleCatalog = {
     pending:
       'Configuration outcome is pending or unknown. Saving has not been confirmed. Reload to inspect the current configuration.',
     validating: 'Validating…',
+    modified: 'Unsaved changes',
     live: 'Live: applies at a safe runtime boundary to sessions using this code version.',
     next: 'Next session: existing sessions keep their configuration.',
     defaults: 'Use schema defaults',
@@ -51,6 +52,7 @@ export const pluginConfigAdminCatalog: LocaleCatalog = {
     refused: '插件拒绝了这份配置；先前配置保持生效。',
     pending: '配置应用结果待确认或未知，尚未确认保存。请重新读取以查看当前配置。',
     validating: '正在校验…',
+    modified: '有未保存的更改',
     live: '实时：在安全运行边界应用于使用此代码版本的会话。',
     next: '下次会话：已有会话继续使用原配置。',
     defaults: '使用 schema 默认值',

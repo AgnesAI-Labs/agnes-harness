@@ -162,11 +162,11 @@ it('lists only payload-only accounts as account-style cards with a counted headi
   expect(host.querySelector('[data-testid="side-models-title"]')?.textContent).toBe('Decision models')
   expect(host.querySelector('[data-testid="side-models-count"]')?.textContent).toBe('· 1')
   expect(host.querySelector('[data-testid="side-models-note"]')?.textContent).toContain(
-    'A payload request is structured data',
+    'Dedicated model invoked independently by workflow decision nodes.',
   )
   const row = host.querySelector('[data-testid="side-model-jev"]')
   expect(row?.textContent).toContain('Jev')
-  expect(row?.textContent).toContain('TypeSafe System One')
+  expect(row?.textContent).toContain('TypeSafe Decision')
   expect(row?.querySelector('[data-testid="side-model-route-jev"]')?.textContent).toBe('account-jev')
   // One model shows its version; the endpoint shows as its host.
   expect(row?.textContent).toContain('Jev 1.13')
@@ -180,7 +180,7 @@ it('lists only payload-only accounts as account-style cards with a counted headi
   await click(host, 'side-model-add')
   const adapter = host.querySelector<HTMLSelectElement>('[data-testid="side-adapter"]')
   expect(adapter?.value).toBe('agnes-sys1')
-  expect(adapter?.textContent).toContain('TypeSafe System One')
+  expect(adapter?.textContent).toContain('TypeSafe Decision')
   // Voice models live on the voice page, not among the decision models.
   expect(adapter?.textContent).not.toContain('Voice')
 })
@@ -236,21 +236,20 @@ it('tags a missing credential and a disabled entry, and summarizes several model
   )
 })
 
-it('shows an empty state with the shared dashed add row and no route hint', async () => {
+it('shows a calm single-row empty state with a compact header add action and no route hint', async () => {
   const { host } = await mount(client([chatAccount]), { accounts: [chatAccount] })
   const empty = host.querySelector('[data-testid="side-models-empty"]')
-  expect(empty?.textContent).toContain('No decision models yet')
-  expect(empty?.textContent).toContain('loop plugin, which controls each step of a task')
-  // The add action is the same dashed row the account list uses, not a primary button.
-  const add = host
-    .querySelector('[data-testid="side-models-empty"]')
-    ?.closest('.side-models-empty')
-    ?.querySelector('[data-testid="side-model-add"]')
-  expect(add?.classList.contains('config-account-add')).toBe(true)
-  expect(add?.classList.contains('agh-btn--ghost')).toBe(true)
+  expect(empty?.textContent).toContain('Not configured')
+  expect(empty?.textContent).toContain('Everyday chats use your primary model above')
+  expect(empty?.textContent).not.toContain('payload')
+  expect(empty?.textContent).not.toContain('Jev loop')
+  // The add action sits cleanly in the block header actions without a dashed full-width box.
+  const add = host.querySelector('[data-testid="side-model-add"]')
+  expect(add?.classList.contains('side-models-add-btn')).toBe(true)
+  expect(add?.classList.contains('config-account-add')).toBe(false)
   expect(add?.classList.contains('agh-btn--primary')).toBe(false)
   expect(add?.querySelector('svg')).not.toBeNull()
-  // The empty state's description replaces the group note instead of repeating it.
+  // The empty state replaces the group note instead of repeating it.
   expect(host.querySelector('[data-testid="side-models-note"]')).toBeNull()
   expect(host.querySelector('[data-testid="side-models-count"]')).toBeNull()
   expect(host.querySelector('[data-testid="side-model-route-hint"]')).toBeNull()
@@ -270,7 +269,7 @@ it('prefills the Jev template for a new entry and keeps every prefilled field a 
   expect(input(host, 'side-model-context-0')?.value).toBe('65536')
   expect(input(host, 'side-model-tokens-0')?.value).toBe('32768')
   // The label is prefilled too; the credential remains the user's to pick.
-  expect(input(host, 'side-label')?.value).toBe('Jev')
+  expect(input(host, 'side-label')?.value).toBe('TypeSafe Decision')
   // Prefill is a draft: an edited id is what gets saved.
   await type(host, 'side-model-id-0', 'typesafe/jev-1.14-20261020')
   await choose(host, 'side-credential', 'secret://generic/11111111-1111-4111-8111-111111111111')
@@ -339,14 +338,14 @@ it('shows the group copy in zh-CN when the document is zh-CN', async () => {
   const { host } = await mount(client())
   expect(host.querySelector('[data-testid="side-models-title"]')?.textContent).toBe('决策模型')
   expect(host.querySelector('[data-testid="side-models-note"]')?.textContent).toBe(
-    '决策模型处理独立于聊天的专门请求。载荷请求是插件提交的结构化数据；循环插件控制智能体每一步的执行，例如 Jev 循环。',
+    '供工作流判断节点独立调用的专用模型。',
   )
   expect(host.querySelector('[data-testid="side-model-route-hint"]')?.textContent).toBe(
     '功能通过路由名找到决策模型。',
   )
   await menuItem(host, 'jev', 'side-model-remove-jev')
   expect(host.querySelector('[data-testid="side-model-remove-strip-jev"]')?.textContent).toContain(
-    '删除「Jev」？引用 account-jev 的循环插件会调用失败。凭据不会被删除。',
+    '删除「Jev」？引用 account-jev 的扩展插件将无法继续调用它。凭据不会被删除。',
   )
   await click(host, 'side-model-remove-cancel-jev')
   await click(host, 'side-model-edit-jev')
@@ -544,7 +543,7 @@ it('disables, enables and removes an account through the account action, confirm
   const strip = host.querySelector('[data-testid="side-model-remove-strip-jev"]')
   expect(strip?.getAttribute('role')).toBe('alert')
   expect(strip?.textContent).toContain(
-    'Remove “Jev”? Loop plugins that reference account-jev will fail to call it. The credential is not deleted.',
+    'Remove “Jev”? Plugins that reference account-jev will no longer be able to call it. The credential is not deleted.',
   )
   await click(host, 'side-model-remove-cancel-jev')
   expect(host.querySelector('[data-testid="side-model-remove-strip-jev"]')).toBeNull()
@@ -586,8 +585,12 @@ it('derives the route from the label live and disambiguates collisions with exis
   const { host } = await mount(api)
   await click(host, 'side-model-add')
   await choose(host, 'side-adapter', 'typesafe-systemone')
-  expect(input(host, 'side-label')?.value).toBe('Jev')
-  // The label is prefilled, and account-jev is taken: the preview disambiguates with a suffix.
+  expect(input(host, 'side-label')?.value).toBe('TypeSafe Decision')
+  expect(host.querySelector('[data-testid="side-route-preview"]')?.textContent).toContain(
+    'account-typesafe-decision',
+  )
+  // Colliding with an existing account name disambiguates with a suffix.
+  await type(host, 'side-label', 'Jev')
   expect(host.querySelector('[data-testid="side-route-preview"]')?.textContent).toContain('account-jev-2')
   await type(host, 'side-label', 'My Side Model')
   expect(host.querySelector('[data-testid="side-route-preview"]')?.textContent).toContain(
@@ -632,8 +635,8 @@ it('keeps pricing collapsed by default and only saves it when expanded with valu
   })
 })
 
-it('pushes the editor as a settings subpage and leaves it by cancel, back or save', async () => {
-  // The real pane: the panel mounts into its side-model host and borrows its two hidden pages.
+it('expands the editor inline inside the model pane and closes it on cancel or save', async () => {
+  // The real pane: adding or editing expands smoothly inline instead of pushing the whole settings page away.
   const paneHost = document.createElement('div')
   document.body.append(paneHost)
   let release = () => {}
@@ -665,35 +668,31 @@ it('pushes the editor as a settings subpage and leaves it by cancel, back or sav
   const body = document.body
 
   await click(body, 'side-model-add')
-  expect(page('add-side-model')?.querySelector('[data-testid="side-editor"]')).not.toBeNull()
-  expect(input(page('add-side-model') ?? body, 'side-label')?.value).toBe('Agnes Sys1 (Domestic)')
-  // The list is not where the editor is.
-  expect(sideHost.querySelector('[data-testid="side-editor"]')).toBeNull()
-  await click(body, 'side-cancel')
   expect(page('add-side-model')).toBeNull()
-  expect(body.querySelector('[data-testid="side-editor"]')).toBeNull()
+  expect(sideHost.querySelector('[data-testid="side-editor"]')).not.toBeNull()
+  expect(input(sideHost, 'side-label')?.value).toBe('Agnes Decision (Domestic)')
+  await click(body, 'side-cancel')
+  expect(sideHost.querySelector('[data-testid="side-editor"]')).toBeNull()
 
   await click(body, 'side-model-edit-jev')
-  expect(input(page('side-model') ?? body, 'side-label')?.value).toBe('Jev')
-  await type(body, 'side-label', 'Jev renamed')
-  // The page's back control drops the draft.
-  await click(body, 'settings-subpage-back')
   expect(page('side-model')).toBeNull()
-  expect(body.querySelector('[data-testid="side-editor"]')).toBeNull()
+  expect(input(sideHost, 'side-label')?.value).toBe('Jev')
+  await type(body, 'side-label', 'Jev renamed')
+  // Canceling drops the draft.
+  await click(body, 'side-cancel')
+  expect(sideHost.querySelector('[data-testid="side-editor"]')).toBeNull()
   await click(body, 'side-model-edit-jev')
-  expect(input(body, 'side-label')?.value).toBe('Jev')
+  expect(input(sideHost, 'side-label')?.value).toBe('Jev')
 
-  // Saving closes the page even though the saved revision remounts the panel under it.
+  // Saving collapses the inline editor cleanly after committing.
   await click(body, 'side-save')
   expect(api.save).toHaveBeenCalledWith(expect.objectContaining({ accountId: 'jev', label: 'Jev' }))
-  expect(page('side-model')).toBeNull()
-  expect(body.querySelector('[data-testid="side-editor"]')).toBeNull()
+  expect(sideHost.querySelector('[data-testid="side-editor"]')).toBeNull()
   await click(body, 'side-model-add')
   await choose(body, 'side-credential', 'secret://generic/11111111-1111-4111-8111-111111111111')
   await click(body, 'side-save')
   expect(api.save).toHaveBeenCalledTimes(2)
-  expect(page('add-side-model')).toBeNull()
-  expect(body.querySelector('[data-testid="side-editor"]')).toBeNull()
+  expect(sideHost.querySelector('[data-testid="side-editor"]')).toBeNull()
   await act(async () => release())
 })
 
@@ -743,7 +742,7 @@ it.each(['saved', 'failed'] as const)(
       await click(document.body, 'side-model-edit-jev')
       await click(document.body, 'side-save')
       expect(resolve).toBeTypeOf('function')
-      await click(document.body, 'settings-subpage-back')
+      await click(document.body, 'side-cancel')
       await click(document.body, 'side-model-edit-jev')
       await type(document.body, 'side-label', 'New draft')
       await act(async () =>
@@ -791,7 +790,7 @@ it('offers Sys1 and Jev among the decision models, and switching fills the Jev t
   expect(adapter?.disabled).toBe(false)
   await choose(host, 'side-adapter', 'typesafe-systemone')
   expect(query(host, 'side-preset')).toBeNull()
-  expect(input(host, 'side-label')?.value).toBe('Jev')
+  expect(input(host, 'side-label')?.value).toBe('TypeSafe Decision')
   expect(input(host, 'side-model-id-0')?.value).toBe('typesafe/jev-1.13-20260917')
   expect(query(host, 'side-voice-model-transcribe')).toBeNull()
 })
@@ -827,10 +826,10 @@ it('opens the voice editor below its list even where the model page lends its pa
 it('says what a name is for on each page', async () => {
   const voice = await openVoiceEditor(client([chatAccount]))
   expect(voice.host.textContent).toContain('The name is what the Voice account choice below shows.')
-  expect(voice.host.textContent).not.toContain('loop plugins find this model by it')
+  expect(voice.host.textContent).not.toContain('plugins reference this model by its route name')
   const decision = await mount(client([chatAccount]), { accounts: [chatAccount] })
   await click(decision.host, 'side-model-add')
-  expect(decision.host.textContent).toContain('loop plugins find this model by it')
+  expect(decision.host.textContent).toContain('Once saved, plugins reference this model by its route name.')
 })
 
 it('names the voice list in zh-CN', async () => {

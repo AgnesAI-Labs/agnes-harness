@@ -33,6 +33,7 @@ export function ScrollTabs<Key extends string>({
   const viewport = useRef<HTMLDivElement>(null)
   const tabs = useRef(new Map<Key, HTMLButtonElement>())
   const focused = useRef<Key>()
+  const pointerPress = useRef(false)
   const selected = items.findIndex((item) => item.key === activeKey)
   const syncOverflow = useCallback(() => {
     const scroller = viewport.current
@@ -147,10 +148,17 @@ export function ScrollTabs<Key extends string>({
                 if (node) tabs.current.set(key, node)
                 else tabs.current.delete(key)
               }}
-              onClick={(event) => onChange(key, event.detail > 0)}
+              onPointerDown={() => {
+                pointerPress.current = true
+              }}
+              onClick={(event) => {
+                pointerPress.current = false
+                onChange(key, event.detail > 0)
+              }}
               onFocus={() => {
                 setTabStop(key)
-                revealTab(key)
+                if (!pointerPress.current) revealTab(key)
+                pointerPress.current = false
               }}
               onKeyDown={(event) => move(event, index)}
             >

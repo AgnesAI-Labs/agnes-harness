@@ -1886,11 +1886,11 @@
   .agh-disclosure-title {
     min-width: 0;
   }
-  /* An advanced fold is a card with a dashed outline: present only while advanced settings show. */
+  /* An advanced fold keeps the same refined Apple card surface as sibling cards (no dashed wireframe). */
   .agh-disclosure[data-variant="card"].agnes-settings-advanced {
-    border-style: dashed;
-    border-color: var(--agnes-line-emphasis);
-    background: transparent;
+    border-style: solid;
+    border-color: var(--agnes-line-primary);
+    background: var(--agnes-bg-group);
   }
   .agh-advanced-mark {
     display: inline-flex;
@@ -1898,11 +1898,12 @@
     height: 1.25rem;
     margin-inline-start: var(--s8);
     padding-inline: var(--s8);
-    border: 1px dashed var(--agnes-line-emphasis);
+    border: 1px solid var(--agnes-line-primary);
     border-radius: 999px;
     color: var(--agnes-text-secondary);
+    background: var(--agnes-bg-subtle);
     font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-regular);
+    font-weight: var(--font-weight-medium);
     line-height: 1;
     vertical-align: middle;
     white-space: nowrap;
@@ -1995,6 +1996,9 @@
   }
   /* Search bar: one field, then filters, then the action. */
   .agh-search-bar {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -2003,7 +2007,7 @@
   }
   .agh-search-bar-field {
     position: relative;
-    flex: 1 1 14rem;
+    flex: 1 1 12rem;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -2042,8 +2046,10 @@
   .agh-search-bar-actions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--s8);
     min-width: 0;
+    max-width: 100%;
   }
   .agh-search-bar-filters > select {
     width: auto;
@@ -3205,6 +3211,231 @@
   }
   .agnes-settings-drill[hidden] {
     display: none;
+  }
+
+  /* Plugin schema forms: Apple Grouped Inset Card rows, clean nested cards, and native-checkbox switches. */
+  .plugin-schema-node {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+  }
+  .plugin-schema-node[data-schema-kind="boolean"] {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: var(--s16);
+  }
+  .plugin-schema-node[data-schema-kind="boolean"] > .plugin-schema-help {
+    grid-column: 1 / -1;
+  }
+  .plugin-schema-node > label {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
+  }
+  .plugin-schema-help:empty {
+    display: none;
+  }
+  .plugin-schema-help > p {
+    margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .plugin-schema-help > p[role="alert"] {
+    color: var(--agnes-status-danger-text);
+  }
+  .plugin-schema-group {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+    overflow: hidden;
+  }
+  .plugin-schema-group .plugin-schema-group {
+    background: var(--agnes-bg-subtle);
+    box-shadow: none;
+    border-radius: var(--radius-md);
+  }
+  .plugin-schema-fieldset {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+    margin: 0;
+    padding: var(--s12) var(--s16);
+    border: 0;
+  }
+  .plugin-schema-fieldset + .plugin-schema-fieldset::before {
+    content: "";
+    position: absolute;
+    inset: 0 var(--s16) auto;
+    border-top: var(--hairline) solid var(--agnes-line-hairline);
+    pointer-events: none;
+  }
+  .plugin-schema-fieldset > legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--s8);
+    width: 100%;
+    padding: 0;
+    margin: 0 0 var(--s4);
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.4;
+  }
+  .plugin-schema-legend-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s4);
+    margin-inline-start: auto;
+  }
+  .plugin-schema-customized {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem var(--s8);
+    border-radius: var(--radius-pill);
+    background: var(--agnes-brand-emphasis-soft);
+    color: var(--agnes-text-emphasis);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.3;
+  }
+  .plugin-schema-secret-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s4) var(--s8);
+  }
+  .plugin-schema-secret-meta > p {
+    margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .plugin-schema-secret-meta > p[role="alert"] {
+    color: var(--agnes-status-danger-text);
+  }
+  .plugin-schema-secret-status {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s4);
+    color: var(--agnes-status-success-text);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+  }
+  .plugin-schema-fieldset-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--s8);
+  }
+  .plugin-schema-subcard {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s10);
+    min-width: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-md);
+    background: var(--agnes-bg-subtle);
+  }
+  .plugin-schema-subcard > legend {
+    padding: 0;
+    margin: 0 0 var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
+  }
+  .plugin-schema-add-key {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    padding: var(--s12) var(--s16);
+    border-top: var(--hairline) solid var(--agnes-line-hairline);
+  }
+  .plugin-schema-add-key > .agnes-settings-input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .plugin-schema-variant {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s10);
+    min-width: 0;
+  }
+  .plugin-schema-variant-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--s8);
+  }
+  .plugin-schema-variant-bar > .agnes-settings-input {
+    flex: 1 1 12rem;
+    min-width: 0;
+  }
+  .plugin-schema-variant > p {
+    margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  /* Apple-style toggle switch built directly on the native checkbox input so contracts stay intact. */
+  input[type="checkbox"].plugin-schema-switch {
+    position: relative;
+    appearance: none;
+    -webkit-appearance: none;
+    flex: 0 0 auto;
+    width: var(--switch-width);
+    height: var(--switch-height);
+    min-height: var(--switch-height);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--agnes-switch-track);
+    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-input-border);
+    cursor: pointer;
+    transition: background-color var(--motion-base) var(--ease-fluid-out);
+  }
+  input[type="checkbox"].plugin-schema-switch::after {
+    content: "";
+    position: absolute;
+    top: calc((var(--switch-height) - var(--switch-knob)) / 2);
+    inset-inline-start: calc((var(--switch-height) - var(--switch-knob)) / 2);
+    width: var(--switch-knob);
+    height: var(--switch-knob);
+    border-radius: var(--radius-full);
+    background: var(--agnes-switch-knob);
+    box-shadow: var(--shadow-knob);
+    transition: transform var(--motion-base) var(--ease-fluid-spring);
+  }
+  input[type="checkbox"].plugin-schema-switch:checked {
+    background: var(--agnes-brand-primary);
+    box-shadow: none;
+  }
+  input[type="checkbox"].plugin-schema-switch:checked::after {
+    background: var(--agnes-button-primary-content);
+    transform: translateX(
+      calc(var(--switch-width) - var(--switch-knob) - (var(--switch-height) - var(--switch-knob)))
+    );
+  }
+  input[type="checkbox"].plugin-schema-switch:focus-visible {
+    outline: var(--focus-outline);
+    outline-offset: 2px;
+    box-shadow: var(--focus-line);
+  }
+  input[type="checkbox"].plugin-schema-switch:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 }
 

@@ -2,7 +2,7 @@ import type { ConfigAccount, ConfigAccountInput, ConfigModel, ConfigSnapshot } f
 import { CredentialsApi } from '@agnes/resource-control-web/credentials-api'
 import {
   createDocumentLocaleSource,
-  SIDE_MODEL_PAGE_IDS,
+  ExpandTrack,
   SUBPAGE_CLOSE_EVENT,
   setSettingsSideModelPage,
   UiLocaleProvider,
@@ -172,19 +172,14 @@ function SideModels({
       ...presetFields(preset),
     }
   }
-  /** Open the editor on its settings page when the pane has one, else below the list. */
+  /** Expand the editor inline inside the card so adding or editing never pushes away the model page. */
   const show = (next: EditorDraft) => {
     editorEpoch.current++
     setBusy(false)
     resetMessages()
     setRemoving(undefined)
+    setPaged(false)
     setDraft(next)
-    // Only the model page lends its pages; the voice page opens the editor below its list.
-    const id = next.isNew ? SIDE_MODEL_PAGE_IDS.add : SIDE_MODEL_PAGE_IDS.edit
-    const row =
-      kind === 'decision' ? document.querySelector<HTMLButtonElement>(`[data-settings-drill="${id}"]`) : null
-    setPaged(!!row)
-    if (row && row.getAttribute('aria-expanded') !== 'true') row.click()
   }
   const openEdit = (account: ConfigAccount) => {
     const saved = savedDraft(account)
@@ -489,7 +484,9 @@ function SideModels({
         onRemove={(account) => setRemoving(account?.accountId)}
         onConfirmRemove={(account) => void act(account.accountId, 'remove')}
       >
-        {!paged && editor}
+        <ExpandTrack open={!paged && !!editor} id={`${kind}-editor-expand`}>
+          {!paged && editor}
+        </ExpandTrack>
       </SideModelList>
       {paged && page && editor && createPortal(editor, page)}
     </>

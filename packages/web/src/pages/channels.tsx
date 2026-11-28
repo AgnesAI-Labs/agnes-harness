@@ -83,7 +83,8 @@ export function ChannelsPanel({ data, headerActions }: { data: HomePageData; hea
       <div className="channel-toolbar">
         <fieldset className="channel-filters" aria-label={zh ? '筛选渠道' : 'Filter channels'}>
           <Button
-            appearance={filter === 'all' ? 'primary' : 'ghost'}
+            appearance="ghost"
+            className="channel-filter-pill"
             size="small"
             aria-pressed={filter === 'all'}
             onClick={() => setFilter('all')}
@@ -94,7 +95,8 @@ export function ChannelsPanel({ data, headerActions }: { data: HomePageData; hea
             <Button
               key={group.provider.extension}
               size="small"
-              appearance={filter === group.provider.extension ? 'primary' : 'ghost'}
+              appearance="ghost"
+              className="channel-filter-pill"
               aria-pressed={filter === group.provider.extension}
               onClick={() => setFilter(group.provider.extension)}
             >

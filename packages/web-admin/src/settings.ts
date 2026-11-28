@@ -18,6 +18,7 @@ import {
   oauthReadyNotice,
   reportSettingsError,
   runAccountConnectionTest,
+  runAccountModelSwitch,
   runAccountRowAction,
   runAccountSaveFlow,
   runConfigurationLoad,
@@ -754,6 +755,34 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     updateButtons()
     if (!accountPage.leave() && accountDialog) dlg.setDialogOpen(accountDialog, false)
   }
+  const applyAccountMutation = (saved: ConfigSnapshot): void => {
+    configuration = saved
+    if (!editorVisible()) draftExpectedRevision = saved.revision
+    removingId = undefined
+    if (!selectedAccount())
+      editingId = saved.defaultAccountId ?? chatAccounts()?.[0]?.accountId ?? `acct-${crypto.randomUUID()}`
+    if (accountName) accountName.value = selectedAccount()?.label ?? ''
+    renderProviders()
+    resetTest()
+    renderAccounts()
+    ui.state.textContent = ''
+  }
+  const mutationContext = (token: number, expectedRevision: number) => ({
+    client: options.client.config,
+    expectedRevision,
+    isCurrent: () => current(token),
+    setSavePending: (value: boolean) => {
+      savePending = value
+    },
+    updateButtons,
+    onSaved: options.onSaved,
+    setRefreshError: (message: string) => {
+      ui.error.textContent = message
+    },
+    onApplied: applyAccountMutation,
+    setError,
+    tr,
+  })
   const accountAction = async (row: ConfigAccount, action: ConfigAccountInput['action']): Promise<void> => {
     if (!connected || savePending || testPending || !configuration) return
     if (action === 'remove' && removingId !== row.accountId) {
@@ -761,39 +790,21 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       renderAccounts()
       return
     }
-    const token = lifecycle
     await runAccountRowAction({
-      client: options.client.config,
+      ...mutationContext(lifecycle, configuration.revision),
       accountId: row.accountId,
       action,
-      expectedRevision: configuration.revision,
-      isCurrent: () => current(token),
-      setSavePending: (value) => {
-        savePending = value
-      },
       clearApiKey: () => {
         ui.apiKey.value = ''
       },
-      updateButtons,
-      onSaved: options.onSaved,
-      setRefreshError: (message) => {
-        ui.error.textContent = message
-      },
-      onApplied: (saved) => {
-        configuration = saved
-        if (!editorVisible()) draftExpectedRevision = saved.revision
-        removingId = undefined
-        if (!selectedAccount())
-          editingId =
-            saved.defaultAccountId ?? chatAccounts()?.[0]?.accountId ?? `acct-${crypto.randomUUID()}`
-        if (accountName) accountName.value = selectedAccount()?.label ?? ''
-        renderProviders()
-        resetTest()
-        renderAccounts()
-        ui.state.textContent = ''
-      },
-      setError,
-      tr,
+    })
+  }
+  const selectPrimaryModel = async (row: ConfigAccount, model: string): Promise<void> => {
+    if (!connected || savePending || testPending || !configuration) return
+    await runAccountModelSwitch({
+      ...mutationContext(lifecycle, configuration.revision),
+      account: row,
+      model,
     })
   }
   const renderAuxiliaryPanels = createAuxiliaryPanelsRenderer({
@@ -827,6 +838,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       onWelcomePick: (id, preset) => editAccount(undefined, true, id ? { id, preset } : undefined),
       onClose: close,
       onEdit: editAccount,
+      onSelectPrimaryModel: (row, model) => void selectPrimaryModel(row, model),
       onAction: (row, action) => void accountAction(row, action),
       onCancelRemove: () => {
         removingId = undefined

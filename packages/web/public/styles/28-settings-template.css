@@ -170,10 +170,12 @@
     height: var(--s16);
   }
 
-  /* Tabs: a group of pages carries the title; its tabs sit under it and the page adds no second
-   heading, only its description and actions. */
+  /* Tabs: a group of pages carries the title; its frosted segmented bar sits cleanly above the scroller
+   with a full-width hairline so scrolled cards never bleed behind the tabs. */
   .agnes-settings-group-title {
     flex: 0 0 auto;
+    position: relative;
+    z-index: 2;
     display: flex;
     align-items: center;
     box-sizing: border-box;
@@ -181,6 +183,14 @@
     max-width: none;
     min-height: var(--settings-header-height);
     padding: 0 var(--settings-header-end) 0 var(--settings-gutter);
+    background: var(--agnes-bg-app-content);
+  }
+  @supports (backdrop-filter: blur(20px)) {
+    .agnes-settings-group-title {
+      background: var(--agnes-bg-header-material);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      backdrop-filter: blur(20px) saturate(180%);
+    }
   }
   .runtime-settings .agnes-settings-group-title {
     padding-inline: 0;
@@ -190,21 +200,32 @@
   }
   .settings-shell .agnes-settings-section-tabs,
   .runtime-settings .agnes-settings-section-tabs {
+    position: relative;
+    z-index: 2;
     box-sizing: border-box;
-    width: calc(100% - 2 * var(--settings-gutter));
-    max-width: var(--settings-column);
-    margin: var(--s8) var(--settings-gutter) 0;
-    padding: 0;
-    gap: var(--s20);
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    padding: 0 var(--settings-gutter) var(--s12);
+    border-bottom: 1px solid var(--agnes-line-subtle);
+    background: var(--agnes-bg-app-content);
+  }
+  .settings-shell #settings-group-title[hidden] + #settings-section-tabs {
+    min-height: var(--settings-header-height);
+    padding-block: var(--s10);
+    padding-inline-end: var(--settings-header-end);
   }
   .runtime-settings .agnes-settings-section-tabs {
+    position: sticky;
+    top: 0;
     width: 100%;
     margin-inline: 0;
+    padding-inline: 0;
   }
   .settings-shell .agnes-settings-section-tabs button,
   .runtime-settings .agnes-settings-section-tabs button {
-    min-height: 2.25rem;
-    padding: var(--s8) 0;
+    min-height: 1.75rem;
+    padding: 0.25rem var(--s12);
     font-size: var(--font-size-sm);
   }
   /* The tab strip names a tabbed page, so its own heading line folds away. A subpage keeps its
@@ -425,15 +446,16 @@
     background: var(--agnes-bg-surface);
   }
 
-  /* Tabs under a group title: one hairline, the current tab marked in the accent. */
-  .settings-shell .agnes-settings-section-tabs,
-  .runtime-settings .agnes-settings-section-tabs {
-    margin-top: var(--s12);
-  }
-  .settings-shell .agnes-settings-section-tabs button,
-  .runtime-settings .agnes-settings-section-tabs button {
-    margin-bottom: -1px;
-    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  /* Frosted header material when supported; opaque fallback above stays active everywhere else. */
+  @supports (backdrop-filter: blur(20px)) {
+    .settings-shell .agnes-settings-section-tabs,
+    .runtime-settings .agnes-settings-section-tabs,
+    .settings-shell .settings-content .agnes-settings-page-top,
+    #settings-sections-pane .agnes-settings-page-top {
+      background: var(--agnes-bg-header-material);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      backdrop-filter: blur(20px) saturate(180%);
+    }
   }
 
   @media (max-width: 767px) {

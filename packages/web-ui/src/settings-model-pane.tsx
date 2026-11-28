@@ -127,8 +127,10 @@ export function SettingsModelPane({
         }
         data-testid="advanced-models"
       >
-        <div id="config-side-models" />
-        <div id="config-auxiliary-models" />
+        <div className="advanced-models-stack">
+          <div id="config-auxiliary-models" />
+          <div id="config-side-models" />
+        </div>
       </SettingsTechnicalDetails>
       {afterAccounts}
       {/* The two account pages open from the add row and from an account row; their rows stay hidden. */}

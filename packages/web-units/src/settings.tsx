@@ -255,12 +255,15 @@ function SettingsBuiltinImpl(
         }
         if (tabs) {
           const current = navigation.snapshot()
+          const previous = entries.find((entry) => entry.id === current.selected)
+          const groupChanged = !previous || settingsTabGroup(previous) !== settingsTabGroup(selected)
           const entriesChanged =
             current.entries.length !== entries.length ||
             current.entries.some((entry, index) => entry !== entries[index])
-          // Only block synchronously when the tab list itself changes; switching within an already
-          // mounted tab strip updates on React's schedule so settings tab switches stay under 16ms.
-          if (entriesChanged) flushSync(() => navigation.update({ entries, selected: id }))
+          // Flush synchronously when the visible tab set changes so newly revealed tabs and keyboard
+          // focus observe current attributes; same-group tab clicks stay async to stay under 16ms.
+          if (entriesChanged || groupChanged || tabFocused)
+            flushSync(() => navigation.update({ entries, selected: id }))
           else if (current.selected !== id) navigation.update({ entries, selected: id })
         }
         if (notify) {
@@ -393,11 +396,12 @@ function SettingsBuiltinImpl(
                   : -1
         if (next < 0) return
         event.preventDefault()
-        const id = choices[next]?.dataset.settingsSection
+        const nextTab = choices[next]
+        const id = nextTab?.dataset.settingsSection
         if (id) {
           if (interceptNavigation(id, event)) return
           navigate(id)
-          tabs.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus()
+          nextTab?.focus()
         }
       }
       root.addEventListener('click', onClick)

@@ -199,6 +199,7 @@ export {
 } from './ui/disclosure.js'
 export { Drawer, type DrawerProps } from './ui/drawer.js'
 export { EmptyState, type EmptyStateProps } from './ui/empty-state.js'
+export { ExpandTrack } from './ui/expand-track.js'
 export { Field, type FieldProps } from './ui/field.js'
 export {
   FILE_MENTION_DIRECTORY_MIME,

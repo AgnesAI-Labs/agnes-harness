@@ -3,6 +3,7 @@ export const PLUGIN_CONFIG_NAMESPACE = '@agnes/web-ui/plugin-config'
 export const pluginConfigCatalog: LocaleCatalog = {
   en: {
     'credential.choose': 'Choose a saved credential',
+    'credential.configured': 'Configured',
     format: 'Expected format: {format}.',
     title: 'Configuration',
     variant: 'Variant',
@@ -18,6 +19,8 @@ export const pluginConfigCatalog: LocaleCatalog = {
     invalid: 'Invalid field ({code}).',
     syntax: 'Enter valid JSON.',
     required: 'Required',
+    customized: 'Customized',
+    resetDefault: 'Reset',
     create: 'Set value',
     clear: 'Clear value',
     defaults: 'Use defaults',
@@ -26,6 +29,7 @@ export const pluginConfigCatalog: LocaleCatalog = {
   },
   'zh-CN': {
     'credential.choose': '选择已保存的凭据',
+    'credential.configured': '已配置',
     format: '字段格式：{format}。',
     title: '配置',
     variant: '方案',
@@ -40,6 +44,8 @@ export const pluginConfigCatalog: LocaleCatalog = {
     invalid: '字段不合法（{code}）。',
     syntax: '请输入合法 JSON。',
     required: '必填',
+    customized: '已自定义',
+    resetDefault: '恢复默认',
     create: '设置值',
     clear: '清除值',
     defaults: '使用默认值',

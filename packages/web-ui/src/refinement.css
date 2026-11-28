@@ -651,13 +651,19 @@
   .agh-scroll-tabs {
     position: relative;
     min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+  .agh-scroll-tabs-panel {
+    min-inline-size: 0;
+    max-inline-size: 100%;
   }
   .agh-scroll-tabs-viewport {
     position: relative;
+    max-inline-size: 100%;
     overflow-x: auto;
     scrollbar-width: thin;
-    padding: var(--s4);
-    margin-inline: calc(-1 * var(--s4));
+    padding: var(--s4) 0 0;
+    margin-inline: 0;
     margin-block-start: calc(-1 * var(--s4));
   }
   .agh-scroll-tabs-viewport[data-overflow-end="true"]:not([data-overflow-start="true"]) {
@@ -683,11 +689,11 @@
     z-index: 3;
   }
   .agh-scroll-tabs[data-overflow-start="true"]::before {
-    inset-inline-start: calc(-1 * var(--s4));
+    inset-inline-start: 0;
     background: linear-gradient(to left, transparent, var(--agnes-bg-app-content) 82%);
   }
   .agh-scroll-tabs[data-overflow-end="true"]::after {
-    inset-inline-end: calc(-1 * var(--s4));
+    inset-inline-end: 0;
     background: linear-gradient(to right, transparent, var(--agnes-bg-app-content) 82%);
   }
   .agh-scroll-tabs-list {
@@ -722,7 +728,7 @@
     background: var(--agnes-bg-hover);
   }
   .agh-scroll-tabs-list > button[role="tab"][aria-selected="true"] {
-    color: var(--agnes-brand-primary);
+    color: var(--agnes-text-primary);
     font-weight: var(--font-weight-semibold);
   }
   .agh-scroll-tabs-list > button[role="tab"]:focus-visible {
@@ -733,7 +739,7 @@
     inset-block-end: 0;
     inset-inline-start: 0;
     inline-size: var(--agh-scroll-tab-width);
-    block-size: 2.5px;
+    block-size: 2px;
     border-radius: var(--radius-pill);
     background: var(--agnes-brand-primary);
     translate: calc(var(--agh-scroll-tab-index) * 100%) 0;

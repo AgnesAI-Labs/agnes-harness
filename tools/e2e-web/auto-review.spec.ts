@@ -151,7 +151,6 @@ test('reviewer defaults and session overrides are configurable from Web in both 
   await settings(page, 'zh-CN')
   await section(page, 'model')
   await expand(page.getByTestId('advanced-models'))
-  await expand(page.getByTestId('auxiliary-models'))
   await expect(page.getByTestId('auxiliary-models')).toBeVisible()
   await expect(page.getByTestId('auxiliary-models')).toContainText('辅助模型')
   await expect(page.getByTestId('model-slot-fast')).toHaveValue(selected!)

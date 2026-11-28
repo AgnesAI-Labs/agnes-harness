@@ -166,6 +166,13 @@ function SettingsSectionTabs({
     groups.set(settingsTabGroup(entry), [...(groups.get(settingsTabGroup(entry)) ?? []), entry])
   const tabbed = [...groups.values()].filter((group) => group.length > 1)
   const activeGroup = tabbed.find((group) => group[0] && settingsTabGroup(group[0]) === groupKey)
+  const tabLabel = (entry: SettingsNavigationEntry) => {
+    if (entry.id === 'model') {
+      const dedicated = t('settings-shell.tab.model')
+      if (dedicated !== 'settings-shell.tab.model') return dedicated
+    }
+    return t(entry.titleKey)
+  }
   // Keep native tab buttons at stable positions: resource controllers bind their IDs once.
   return (
     <>
@@ -179,7 +186,6 @@ function SettingsSectionTabs({
         {activeGroup?.[0] && groupKey !== 'general' ? t(activeGroup[0].groupTitleKey) : null}
       </h2>
       <div
-        ref={indicator}
         id="settings-section-tabs"
         className="agnes-settings-section-tabs"
         role="tablist"
@@ -187,32 +193,34 @@ function SettingsSectionTabs({
         aria-labelledby={groupKey === 'general' ? undefined : 'settings-group-title'}
         aria-label={groupKey === 'general' ? t('settings-shell.group.general') : undefined}
       >
-        {tabbed.flat().map((entry) => {
-          const visible = settingsTabGroup(entry) === groupKey
-          const id = entry.nativePane
-            ? (entry.navigationId ?? `settings-section-tab-${entry.id}`)
-            : `settings-section-tab-${entry.id}`
-          return (
-            <Button
-              key={entry.id}
-              appearance="ghost"
-              id={id}
-              data-settings-section={entry.id}
-              data-testid={`settings-nav-${entry.id}-tab`}
-              role={visible ? 'tab' : undefined}
-              hidden={!visible}
-              aria-controls={
-                settingsEntryPane(entry) === 'sections'
-                  ? SETTINGS_SECTIONS_HOST_ID
-                  : PANE_IDS[settingsEntryPane(entry) as SettingsPane]
-              }
-              aria-selected={visible ? entry.id === selected : undefined}
-              tabIndex={entry.id === selected ? 0 : -1}
-            >
-              <span>{t(entry.titleKey)}</span>
-            </Button>
-          )
-        })}
+        <div ref={indicator} className="agnes-settings-section-tabs-track">
+          {tabbed.flat().map((entry) => {
+            const visible = settingsTabGroup(entry) === groupKey
+            const id = entry.nativePane
+              ? (entry.navigationId ?? `settings-section-tab-${entry.id}`)
+              : `settings-section-tab-${entry.id}`
+            return (
+              <Button
+                key={entry.id}
+                appearance="ghost"
+                id={id}
+                data-settings-section={entry.id}
+                data-testid={`settings-nav-${entry.id}-tab`}
+                role={visible ? 'tab' : undefined}
+                hidden={!visible}
+                aria-controls={
+                  settingsEntryPane(entry) === 'sections'
+                    ? SETTINGS_SECTIONS_HOST_ID
+                    : PANE_IDS[settingsEntryPane(entry) as SettingsPane]
+                }
+                aria-selected={visible ? entry.id === selected : undefined}
+                tabIndex={entry.id === selected ? 0 : -1}
+              >
+                <span>{tabLabel(entry)}</span>
+              </Button>
+            )
+          })}
+        </div>
       </div>
     </>
   )

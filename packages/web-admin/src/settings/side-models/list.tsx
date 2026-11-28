@@ -2,7 +2,6 @@ import type { ConfigAccount } from '@agnes/protocol'
 import {
   Badge,
   Button,
-  EmptyState,
   Icon,
   IconButton,
   Menu,
@@ -35,7 +34,9 @@ const LIST = {
     note: 'side.note',
     emptyTitle: 'side.emptyTitle',
     emptyNote: 'side.emptyNote',
-    addLabel: 'side.add',
+    emptyInline: 'side.emptyInline',
+    addLabel: 'side.addShort',
+    addAria: 'side.add',
     removeAfter: 'side.removeAfter',
   },
   voice: {
@@ -46,7 +47,9 @@ const LIST = {
     note: 'side.voiceList.note',
     emptyTitle: 'side.voiceList.emptyTitle',
     emptyNote: 'side.voiceList.emptyNote',
+    emptyInline: undefined,
     addLabel: 'side.voiceList.add',
+    addAria: 'side.voiceList.add',
     removeAfter: 'side.voiceList.removeAfter',
   },
 } as const
@@ -56,14 +59,14 @@ export type SideModelListProps = {
   accounts: readonly ConfigAccount[]
   canSave: boolean
   busy: boolean
-  /** The inline editor is open below the list (no settings page to push it onto). */
+  /** The inline editor is open below the list. */
   editing: boolean
   removing: string | undefined
   copied: string | undefined
   tested: { accountId: string; key: string } | undefined
   /** The save outcome, shown under the list while no editor is open. */
   status: ReactNode
-  /** The inline editor, when there is no settings page to push it onto. */
+  /** The inline editor expanding directly beneath the grouped card. */
   children?: ReactNode
   onAdd(): void
   onEdit(account: ConfigAccount): void
@@ -74,18 +77,20 @@ export type SideModelListProps = {
   onConfirmRemove(account: ConfigAccount): void
 }
 
-/** The side-model group: the same card rows as the account list above, an empty state, the hint. */
+/** The side-model group: quiet Apple grouped inset card with a compact header action and inline expansion. */
 export function SideModelList(props: SideModelListProps) {
   const { t } = useUiText(SIDE_MODELS_NAMESPACE, sideModelsCatalog)
   const { accounts, canSave, busy, editing } = props
   const words = LIST[props.kind]
   const empty = accounts.length === 0 && !editing
-  const addRow = (
+  const addButton = (
     <Button
-      type="text"
-      className="config-account-add"
+      size="small"
+      appearance="secondary"
+      className="side-models-add-btn"
       data-testid={words.add}
-      disabled={!canSave || busy}
+      aria-label={t(words.addAria)}
+      disabled={!canSave || busy || editing}
       onClick={props.onAdd}
     >
       <Icon name="plus" />
@@ -109,8 +114,8 @@ export function SideModelList(props: SideModelListProps) {
           )}
         </>
       }
+      actions={addButton}
     >
-      {/* The empty state explains the same thing in its own description. */}
       {!empty && (
         <p className="side-models-note" data-testid={`${words.id}-note`}>
           {t(words.note)}
@@ -118,22 +123,24 @@ export function SideModelList(props: SideModelListProps) {
       )}
       {empty ? (
         <SettingsGroup className="side-models-empty">
-          <EmptyState
-            data-testid={`${words.id}-empty`}
-            icon={<Icon name={words.icon} />}
-            title={t(words.emptyTitle)}
-            description={t(words.emptyNote)}
-          />
-          {addRow}
+          <div className="side-models-empty-row" data-testid={`${words.id}-empty`}>
+            {words.emptyInline ? (
+              <span>{t(words.emptyInline)}</span>
+            ) : (
+              <>
+                <strong>{t(words.emptyTitle)}</strong>
+                <span>{t(words.emptyNote)}</span>
+              </>
+            )}
+          </div>
         </SettingsGroup>
-      ) : (
+      ) : accounts.length > 0 ? (
         <SettingsGroup className="config-account-list">
           {accounts.map((account) => (
             <SideModelRow key={account.accountId} account={account} {...props} />
           ))}
-          {addRow}
         </SettingsGroup>
-      )}
+      ) : null}
       {props.children}
       {/* The voice page picks its account by name; only decision models are found by route. */}
       {accounts.length > 0 && props.kind === 'decision' && (

@@ -8,6 +8,8 @@ import { EmptyState } from './ui/empty-state.js'
 import { Icon } from './ui/icon.js'
 import { Loadable } from './ui/loadable.js'
 import { Menu } from './ui/menu.js'
+import { SettingsPickerSelect } from './ui/picker-select.js'
+import { StateSwitch } from './ui/state-lights.js'
 import { StatusDot } from './ui/status-dot.js'
 import { Tag } from './ui/tag.js'
 
@@ -26,6 +28,7 @@ export type SettingsAccountsProps = {
   editingId?: string | undefined
   removingId?: string | undefined
   onEdit(id: string): void
+  onSelectPrimaryModel?(account: ConfigAccount, modelId: string): void
   onAction(account: ConfigAccount, action: ConfigAccountInput['action']): void
   onCancelRemove(): void
   t?: Translate
@@ -72,6 +75,7 @@ export function SettingsAccounts({
   editingId,
   removingId,
   onEdit,
+  onSelectPrimaryModel,
   onAction,
   onCancelRemove,
   t = fallbackT,
@@ -144,6 +148,15 @@ export function SettingsAccounts({
             <Button size="small" onClick={() => onEdit(account.accountId)} disabled={disabled}>
               {t('accounts.repair')}
             </Button>
+          )}
+          {!guarded && (
+            <StateSwitch
+              testId={`account-toggle-${account.accountId}`}
+              label={`${t(account.enabled ? 'accounts.disable' : 'accounts.enable')} ${account.label}`}
+              checked={account.enabled}
+              disabled={disabled}
+              onToggle={(next) => onAction(account, next ? 'enable' : 'disable')}
+            />
           )}
           <Menu
             label={t('accounts.actions', { label: account.label })}
@@ -292,14 +305,37 @@ export function SettingsAccounts({
                   )}
                 </p>
               </div>
-              <Button
-                size="small"
-                htmlType="button"
-                disabled={disabled}
-                onClick={() => onEdit(primaryAccount.accountId)}
-              >
-                {t(primaryStatus === 'missing' ? 'accounts.repair' : 'accounts.summaryEdit')}
-              </Button>
+              <div className="config-accounts-summary-controls">
+                {primaryAccount.models.length > 1 && onSelectPrimaryModel && primaryStatus !== 'missing' && (
+                  <SettingsPickerSelect
+                    id="accounts-primary-model-select"
+                    data-testid="accounts-primary-model-select"
+                    label={t('accounts.primaryModelAria')}
+                    aria-label={t('accounts.primaryModelAria')}
+                    value={primaryAccount.model}
+                    disabled={disabled}
+                    onChange={(event) => {
+                      const nextModel = event.target.value
+                      if (nextModel && nextModel !== primaryAccount.model)
+                        onSelectPrimaryModel(primaryAccount, nextModel)
+                    }}
+                  >
+                    {primaryAccount.models.map((entry) => (
+                      <option key={entry.id} value={entry.id}>
+                        {entry.name || entry.id}
+                      </option>
+                    ))}
+                  </SettingsPickerSelect>
+                )}
+                <Button
+                  size="small"
+                  htmlType="button"
+                  disabled={disabled}
+                  onClick={() => onEdit(primaryAccount.accountId)}
+                >
+                  {t(primaryStatus === 'missing' ? 'accounts.repair' : 'accounts.summaryEdit')}
+                </Button>
+              </div>
             </div>
           )}
           <SettingsGroup className="config-account-list">

@@ -189,7 +189,7 @@ export function FeedbackHost({
             <InlineSettingsFeedback
               key={current.id}
               label={
-                current.scope === 'settings:cloud-connection'
+                current.scope === 'settings:cloud-connection' || current.scope === 'model-slots'
                   ? current.message
                   : fallbackT('ui.settingsSaved')
               }

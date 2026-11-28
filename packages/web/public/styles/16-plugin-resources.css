@@ -563,13 +563,152 @@
   .plugin-detail-stack > .plugin-facts {
     margin-block: 0;
   }
-  /* The config panel's parts — notice, toolbar, row picker, notes, form, technical fold — are
-     separate blocks in plain flow; the stack keeps them from touching. */
+  /* Plugin configuration panel: Apple Grouped Inset Card header, schema card, and right-aligned footer. */
   .plugin-config-panel {
     min-width: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+    gap: var(--s16);
+  }
+  .plugin-config-empty {
+    margin: 0;
+    padding: var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+  }
+  .plugin-config-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--s8) var(--s12);
+    min-width: 0;
+    padding: var(--s10) var(--s12);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-hairline);
+  }
+  .plugin-config-header-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--s8);
+    flex: 1 1 12rem;
+    min-width: 0;
+  }
+  .plugin-config-entry-select {
+    width: auto;
+    max-width: 100%;
+    min-width: 10rem;
+  }
+  .plugin-config-row-badge {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: var(--s2) var(--s8);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-sm);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .plugin-config-reload-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: var(--s2) var(--s10);
+    border-radius: var(--radius-pill);
+    background: var(--agnes-status-info-bg);
+    color: var(--agnes-status-info-text);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.4;
+  }
+  .plugin-config-reload-pill[data-reload="live"] {
+    background: var(--agnes-status-success-bg);
+    color: var(--agnes-status-success-text);
+  }
+  .plugin-config-errors {
+    display: grid;
+    gap: var(--s4);
+    margin: 0;
+    padding: var(--s12) var(--s16) var(--s12) var(--s24);
+    border: 1px solid var(--agnes-status-danger-border);
+    border-radius: var(--radius-card);
+    background: var(--agnes-status-danger-bg);
+    color: var(--agnes-status-danger-text);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .plugin-config-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s16);
+    min-width: 0;
+  }
+  .plugin-config-fields {
+    min-width: 0;
+  }
+  .plugin-config-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
     gap: var(--s12);
+    padding-top: var(--s12);
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .plugin-config-validating {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+  .plugin-config-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    margin-inline-start: auto;
+  }
+  .plugin-config-history {
+    padding-top: var(--s4);
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .plugin-config-revision {
+    margin: 0 0 var(--s8);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .plugin-config-audit-item {
+    display: grid;
+    gap: var(--s8);
+    padding: var(--s10) var(--s12);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-md);
+    background: var(--agnes-bg-surface);
+  }
+  .plugin-config-audit-item + .plugin-config-audit-item {
+    margin-top: var(--s8);
+  }
+  .plugin-config-audit-item > p {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .plugin-config-audit-item > pre {
+    margin: 0;
+    padding: var(--s8);
+    border-radius: var(--radius-sm);
+    background: var(--agnes-bg-code);
+    font-size: var(--font-size-xs);
+    overflow-x: auto;
   }
   .plugin-blockers,
   .plugin-operations {
@@ -642,7 +781,7 @@
   }
   /* Each connection method is one native button or link covering the entire card. */
   #mcp-methods {
-    gap: var(--s8);
+    gap: var(--s10);
   }
   #mcp-methods > .mcp-method-card {
     /* Keep edge clicks inside the native action while it is pressed. */
@@ -656,21 +795,56 @@
     padding: var(--s12) var(--s16);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
-    background: var(--agnes-bg-group);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
     text-align: start;
     white-space: normal;
     transition:
       border-color var(--transition-fast),
-      background-color var(--transition-fast);
+      background-color var(--transition-fast),
+      box-shadow var(--transition-fast);
   }
   #mcp-methods > .mcp-method-card:hover {
     border-color: var(--agnes-line-emphasis);
-    background: var(--agnes-bg-card);
+    background: var(--agnes-bg-surface-elevated);
+    box-shadow: var(--shadow-card-hover);
   }
   #mcp-methods > .mcp-method-card:focus-visible {
     border-color: var(--agnes-brand-focus-ring);
     outline: var(--focus-outline);
     outline-offset: 1px;
+  }
+  #mcp-connection-fields:not([hidden]) {
+    padding: var(--s16) var(--s20);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+    gap: var(--s12);
+  }
+  #mcp-connection-fields .form-field {
+    display: grid;
+    gap: var(--s4);
+    min-width: 0;
+  }
+  #mcp-connection-fields .form-field > span:first-child {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  #mcp-connection-fields .form-hint {
+    margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  #mcp-connection-fields > a {
+    color: var(--agnes-brand-primary);
+    font-size: var(--font-size-xs);
+    justify-self: start;
+  }
+  #mcp-connection-fields > #mcp-advanced {
+    margin-top: var(--s4);
   }
   #mcp-methods .mcp-method-copy {
     flex: 1;

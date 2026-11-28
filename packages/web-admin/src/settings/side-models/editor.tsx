@@ -390,7 +390,7 @@ export function SideModelEditor(props: SideModelEditorProps) {
           <MetaText data-testid="side-test-note">{t('side.testNote')}</MetaText>
         </div>
         <div className="agnes-settings-actions">
-          <Button data-testid="side-cancel" disabled={busy} onClick={props.onCancel}>
+          <Button data-testid="side-cancel" onClick={props.onCancel}>
             {t('side.cancel')}
           </Button>
           <Button

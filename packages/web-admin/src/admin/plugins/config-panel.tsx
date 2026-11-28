@@ -3,6 +3,7 @@ import { useCredentialOptions } from '@agnes/resource-control-web/credentials'
 import {
   Button,
   Disclosure,
+  Icon,
   type PluginFormIssue,
   type PluginSchema,
   PluginSchemaFields,
@@ -10,7 +11,6 @@ import {
   reportSuccess,
   SettingsSelect,
   SettingsState,
-  SettingsToolbar,
   StatusMessage,
   useUiText,
 } from '@agnes/web-ui'
@@ -113,6 +113,7 @@ export function PluginConfigPanel({
     }
   }, [api, id, loadVersion, exactRow])
   const entry = snapshot?.entries.find((entry) => entry.rowId === rowId)
+  const dirty = Boolean(entry && JSON.stringify(draft) !== JSON.stringify(entry.value))
   useEffect(() => {
     if (!entry || invalidJson.size) {
       generation.current++
@@ -204,46 +205,69 @@ export function PluginConfigPanel({
         </StatusMessage>
       )}
       {!snapshot && !notice && <SettingsState tone="loading">{t('loading')}</SettingsState>}
-      {snapshot && !entry && <p>{t('empty')}</p>}
-      <SettingsToolbar>
-        <Button htmlType="button" disabled={saving} onClick={() => setLoadVersion((value) => value + 1)}>
+      {snapshot && !entry && <p className="plugin-config-empty">{t('empty')}</p>}
+      <div className="plugin-config-header">
+        <div className="plugin-config-header-meta">
+          {entry && snapshot && (
+            <>
+              {exactRow ? (
+                <span className="plugin-config-row-badge" data-testid="plugin-config-exact-row">
+                  {entry.rowId}
+                </span>
+              ) : snapshot.entries.length > 1 ? (
+                <SettingsSelect
+                  aria-label={t('row')}
+                  data-testid="plugin-config-entry"
+                  className="plugin-config-entry-select"
+                  value={rowId}
+                  disabled={saving}
+                  onChange={(event) => {
+                    const next = snapshot.entries.find((item) => item.rowId === event.currentTarget.value)
+                    if (next) {
+                      setValidating(true)
+                      setRowId(next.rowId)
+                      setDraft(next.value)
+                      setIssues([])
+                      setInvalidJson(new Set())
+                      setNotice('')
+                      setRefusalReason('')
+                    }
+                  }}
+                >
+                  {snapshot.entries.map((item) => (
+                    <option key={item.rowId} value={item.rowId}>
+                      {item.rowId}
+                    </option>
+                  ))}
+                </SettingsSelect>
+              ) : (
+                <span className="plugin-config-row-badge">{entry.rowId}</span>
+              )}
+              <span
+                className="plugin-config-reload-pill"
+                data-reload={entry.reload}
+                data-testid="plugin-config-reload-mode"
+              >
+                {t(entry.reload === 'live' ? 'live' : 'next')}
+              </span>
+            </>
+          )}
+        </div>
+        <Button
+          size="small"
+          appearance="ghost"
+          htmlType="button"
+          icon={<Icon name="refresh-cw" />}
+          disabled={saving}
+          onClick={() => setLoadVersion((value) => value + 1)}
+        >
           {t('reload')}
         </Button>
-      </SettingsToolbar>
+      </div>
       {entry && snapshot && (
         <>
-          {exactRow ? (
-            <p data-testid="plugin-config-exact-row">{entry.rowId}</p>
-          ) : (
-            <SettingsSelect
-              aria-label={t('row')}
-              data-testid="plugin-config-entry"
-              value={rowId}
-              disabled={saving}
-              onChange={(event) => {
-                const next = snapshot.entries.find((entry) => entry.rowId === event.currentTarget.value)
-                if (next) {
-                  setValidating(true)
-                  setRowId(next.rowId)
-                  setDraft(next.value)
-                  setIssues([])
-                  setInvalidJson(new Set())
-                  setNotice('')
-                  setRefusalReason('')
-                }
-              }}
-            >
-              {snapshot.entries.map((entry) => (
-                <option key={entry.rowId} value={entry.rowId}>
-                  {entry.rowId}
-                </option>
-              ))}
-            </SettingsSelect>
-          )}
-          <p data-testid="plugin-config-reload-mode">{t(entry.reload === 'live' ? 'live' : 'next')}</p>
-          <p>{t('revision', { revision: snapshot.revision })}</p>
           {issues.length > 0 && (
-            <ul data-testid="plugin-config-errors">
+            <ul className="plugin-config-errors" data-testid="plugin-config-errors">
               {issues.map((issue) => (
                 <li role="alert" key={`${issue.path}:${issue.code}`}>
                   {issue.path || '/'}: {t('fieldError', { code: issue.code })}
@@ -252,52 +276,66 @@ export function PluginConfigPanel({
             </ul>
           )}
           <form
+            className="plugin-config-form"
             noValidate
             onSubmit={(event) => {
               event.preventDefault()
               void save()
             }}
           >
-            <PluginSchemaFields
-              secretOptions={credentials}
-              key={`${entry.rowId}:${loadVersion}:${editorVersion}`}
-              root={entry.schema as PluginSchema}
-              schema={entry.schema as PluginSchema}
-              value={draft}
-              path=""
-              issues={issues}
-              disabled={!canSave || saving}
-              onChange={change}
-              onInvalid={onInvalid}
-            />
-            {validating && <p role="status">{t('validating')}</p>}
-            <SettingsToolbar>
-              <Button
-                htmlType="button"
+            <div className="plugin-config-fields">
+              <PluginSchemaFields
+                secretOptions={credentials}
+                key={`${entry.rowId}:${loadVersion}:${editorVersion}`}
+                root={entry.schema as PluginSchema}
+                schema={entry.schema as PluginSchema}
+                value={draft}
+                path=""
+                issues={issues}
                 disabled={!canSave || saving}
-                onClick={() => {
-                  setEditorVersion((version) => version + 1)
-                  setInvalidJson(new Set())
-                  change(pluginSchemaDefault(entry.schema as PluginSchema, entry.schema as PluginSchema))
-                }}
-              >
-                {t('defaults')}
-              </Button>
-              <Button
-                htmlType="submit"
-                data-testid="plugin-config-save"
-                loading={saving}
-                disabled={!canSave || saving || validating || issues.length > 0 || invalidJson.size > 0}
-              >
-                {t('save')}
-              </Button>
-            </SettingsToolbar>
+                onChange={change}
+                onInvalid={onInvalid}
+              />
+            </div>
+            <div className="plugin-config-footer">
+              <span className="plugin-config-validating" role="status">
+                {validating ? t('validating') : dirty ? t('modified') : ''}
+              </span>
+              <div className="plugin-config-footer-actions">
+                <Button
+                  htmlType="button"
+                  disabled={!canSave || saving}
+                  onClick={() => {
+                    setEditorVersion((version) => version + 1)
+                    setInvalidJson(new Set())
+                    change(pluginSchemaDefault(entry.schema as PluginSchema, entry.schema as PluginSchema))
+                  }}
+                >
+                  {t('defaults')}
+                </Button>
+                <Button
+                  appearance="primary"
+                  htmlType="submit"
+                  data-testid="plugin-config-save"
+                  loading={saving}
+                  disabled={!canSave || saving || validating || issues.length > 0 || invalidJson.size > 0}
+                >
+                  {t('save')}
+                </Button>
+              </div>
+            </div>
           </form>
-          <Disclosure variant="plain" data-testid="plugin-config-history" summary={t('audit')}>
+          <Disclosure
+            variant="plain"
+            className="plugin-config-history"
+            data-testid="plugin-config-history"
+            summary={t('audit')}
+          >
+            <p className="plugin-config-revision">{t('revision', { revision: snapshot.revision })}</p>
             {snapshot.audit
               .filter((fact) => fact.rowId === rowId)
               .map((fact) => (
-                <article key={fact.revision}>
+                <article key={fact.revision} className="plugin-config-audit-item">
                   <p>{t('auditFact', { who: fact.who, when: fact.when })}</p>
                   <pre>{JSON.stringify({ before: fact.before, after: fact.after }, null, 2)}</pre>
                 </article>

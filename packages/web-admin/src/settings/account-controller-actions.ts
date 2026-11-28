@@ -314,6 +314,51 @@ export async function runAccountRowAction(params: {
   }
 }
 
+export async function runAccountModelSwitch(params: {
+  client: Client['config']
+  account: ConfigAccount
+  model: string
+  expectedRevision: number
+  isCurrent(): boolean
+  setSavePending(value: boolean): void
+  updateButtons(): void
+  onSaved(saved: ConfigSnapshot): Promise<void>
+  setRefreshError(message: string): void
+  onApplied(saved: ConfigSnapshot): void
+  setError(error: unknown): void
+  tr: Translator
+}): Promise<void> {
+  params.setSavePending(true)
+  params.updateButtons()
+  try {
+    const { account } = params
+    const targetModel = account.models.find((entry) => entry.id === params.model)
+    const saved = await params.client.save({
+      providerId: account.providerId,
+      accountId: account.accountId,
+      label: account.label,
+      ...(account.baseUrl ? { baseUrl: account.baseUrl } : {}),
+      model: params.model,
+      ...(account.models.length ? { models: [...account.models] } : {}),
+      ...(account.networkTimeouts ? { networkTimeouts: account.networkTimeouts } : {}),
+      ...(targetModel?.defaultSettings ? { defaultSettings: targetModel.defaultSettings } : {}),
+      expectedRevision: params.expectedRevision,
+    })
+    reportAccountSaved(saved.effect)
+    try {
+      await params.onSaved(saved)
+    } catch {
+      if (params.isCurrent()) params.setRefreshError(params.tr('settings.saved.refreshFailed'))
+    }
+    if (params.isCurrent()) params.onApplied(saved)
+  } catch (error) {
+    if (params.isCurrent()) params.setError(error)
+  } finally {
+    params.setSavePending(false)
+    if (params.isCurrent()) params.updateButtons()
+  }
+}
+
 export async function runVerifyAndSave(params: {
   canRun: boolean
   endpointValid(): boolean
@@ -564,6 +609,7 @@ export function syncSettingsAccountList(params: {
   onWelcomePick(id: string, preset?: RelayPreset): void
   onClose(): void
   onEdit(id: string): void
+  onSelectPrimaryModel?(row: ConfigAccount, modelId: string): void
   onAction(row: ConfigAccount, action: ConfigAccountInput['action']): void
   onCancelRemove(): void
   tr: Translator
@@ -609,6 +655,7 @@ export function syncSettingsAccountList(params: {
       removingId: params.removingId,
       t: params.tr,
       onEdit: params.onEdit,
+      ...(params.onSelectPrimaryModel ? { onSelectPrimaryModel: params.onSelectPrimaryModel } : {}),
       onAction: params.onAction,
       onCancelRemove: params.onCancelRemove,
     },

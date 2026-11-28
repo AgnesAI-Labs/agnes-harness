@@ -3,7 +3,8 @@ import type { LocaleCatalog } from './index.js'
 /** Settings shell template: host applyLocaleText fills the first frame; boot refills the whole document on locale changes. */
 export const settingsShellLocaleCatalog: LocaleCatalog = {
   en: {
-    'settings-shell.advancedModels': 'Advanced: decision models and task models',
+    'settings-shell.advancedModels': 'Advanced model routing',
+    'settings-shell.tab.model': 'Accounts & models',
     'settings-shell.group.application': 'Interface & apps',
     'settings-shell.page.application': 'Interface & apps',
     'settings-shell.keywords.application': 'application product brand navigation identity',
@@ -37,6 +38,7 @@ export const settingsShellLocaleCatalog: LocaleCatalog = {
     'accounts.summaryEmpty': 'No primary model configured yet',
     'accounts.summaryEmptyHint': 'Choose an aggregator gateway or direct provider below to get started.',
     'accounts.summaryEdit': 'Configure',
+    'accounts.primaryModelAria': 'Default chat model',
     'settings-shell.advanced': 'Advanced & diagnostics',
     'settings-shell.jobs': 'Jobs',
     'settings-shell.voice': 'Voice',
@@ -143,7 +145,8 @@ export const settingsShellLocaleCatalog: LocaleCatalog = {
     'settings-shell.saveAccount': 'Save account',
   },
   'zh-CN': {
-    'settings-shell.advancedModels': '高级：决策模型与任务模型',
+    'settings-shell.advancedModels': '高级模型路由',
+    'settings-shell.tab.model': '账号与模型',
     'settings-shell.group.application': '界面与应用',
     'settings-shell.page.application': '界面与应用',
     'settings-shell.keywords.application': '应用 产品 品牌 导航 身份',
@@ -176,6 +179,7 @@ export const settingsShellLocaleCatalog: LocaleCatalog = {
     'accounts.summaryEmpty': '尚未配置主对话模型',
     'accounts.summaryEmptyHint': '在下方选择聚合网关或模型原厂，填入密钥即可开始对话。',
     'accounts.summaryEdit': '管理',
+    'accounts.primaryModelAria': '默认对话模型',
     'settings-shell.advanced': '高级与诊断',
     'settings-shell.jobs': '作业',
     'settings-shell.voice': '语音',

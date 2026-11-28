@@ -1185,20 +1185,54 @@
     color: var(--agnes-brand-primary);
     background: var(--agnes-brand-emphasis-soft);
   }
-  /* Popular providers, then the rest in a fold. */
+  /* Grouped inset action row at the foot of the account card: hairline separated, zero dashed border. */
   .config-account-add.agnes-ui-button {
     width: 100%;
-    min-height: 3.375rem;
+    min-height: 2.875rem;
     justify-content: flex-start;
-    padding: var(--s12) var(--s16);
-    border: 1px dashed var(--agnes-line-emphasis);
-    border-radius: var(--radius-md);
-    color: var(--agnes-text-secondary);
+    gap: var(--s8);
+    padding: var(--s10) var(--s16);
+    border: 0;
+    border-radius: calc(var(--radius-card) - 2px);
+    color: var(--agnes-brand-primary);
+    background: transparent;
+    font-weight: var(--font-weight-medium);
   }
   .config-account-add.agnes-ui-button:hover:not(:disabled) {
-    border-color: var(--agnes-brand-primary);
-    color: var(--agnes-brand-primary);
-    background: var(--agnes-bg-surface-tinted);
+    color: var(--agnes-text-emphasis);
+    background: var(--agnes-bg-hover);
+  }
+  .config-accounts-summary-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--s8);
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .config-accounts-summary-controls .select-picker-trigger {
+    width: auto;
+    min-width: 9rem;
+    max-width: 15rem;
+  }
+  .advanced-models-stack {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s20);
+    min-width: 0;
+  }
+  .auxiliary-models-block {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+  }
+  .auxiliary-models-note {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
   }
   .config-accounts-welcome {
     padding: var(--s16) var(--s20);
@@ -1809,11 +1843,13 @@
     color: var(--agnes-text-secondary);
     font-weight: 400;
   }
-  .side-models-note {
+  .side-models-note,
+  .auxiliary-models-note {
     margin: 0;
+    padding-inline: var(--s4);
     color: var(--agnes-text-secondary);
-    font-size: var(--font-size-sm);
-    line-height: 1.6;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
   }
   :is(.side-models-note, .side-model-confirm, .side-editor-route) code {
     font-family: var(--font-mono);
@@ -1822,11 +1858,47 @@
   .side-models-note code {
     color: var(--agnes-brand-primary);
   }
-  .side-models-empty .agh-empty-state {
-    max-width: none;
-    justify-items: start;
-    padding: var(--s24);
-    text-align: start;
+  .side-models-empty-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--s4) var(--s8);
+    min-height: 2.75rem;
+    padding: var(--s10) var(--s16);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+  }
+  .side-models-empty-row > strong {
+    color: var(--agnes-text-secondary);
+    font-weight: var(--font-weight-medium);
+  }
+  .side-models-add-btn.agnes-ui-button {
+    gap: var(--s4);
+    padding-inline: var(--s10);
+    font-size: var(--font-size-xs);
+  }
+  /* Inline expanding side-model editor: framed as an Apple Grouped Inset Card right inside the section. */
+  .side-models .side-editor {
+    margin-top: var(--s8);
+    padding: var(--s16) var(--s20);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  .side-models .side-editor > .agnes-settings-section {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s12);
+    padding: var(--s16) 0;
+  }
+  .side-models .side-editor > .agnes-settings-section:first-child {
+    padding-top: 0;
+  }
+  .side-models .side-editor > .side-editor-footer {
+    position: static;
+    padding: var(--s16) 0 0;
+    background: transparent;
   }
   .side-model-name {
     display: flex;
