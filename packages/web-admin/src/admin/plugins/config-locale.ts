@@ -32,6 +32,16 @@ export const pluginConfigAdminCatalog: LocaleCatalog = {
     auditFact: '{who} · {when}',
     close: 'Close',
     revision: 'Revision: {revision}',
+    'schema.stateDir.title': 'State Dir',
+    'schema.stateDir.description':
+      'Absolute directory path for the database, locks, worker shims and ticket directories; defaults to the platform-managed private directory.',
+    'schema.promptMaxChars.title': 'Prompt Max Chars',
+    'schema.promptMaxChars.description': 'Largest saved prompt configuration, in characters.',
+    'schema.admissionContextMaxPages.title': 'Admission Context Max Pages',
+    'schema.admissionContextMaxPages.description': 'Pages of thread context one assessment may read.',
+    'schema.admissionContextTimeoutMs.title': 'Admission Context Timeout Ms',
+    'schema.admissionContextTimeoutMs.description':
+      'Time limit of one context read during an assessment, in milliseconds.',
   },
   'zh-CN': {
     fieldError: '请检查此字段。',
@@ -62,5 +72,14 @@ export const pluginConfigAdminCatalog: LocaleCatalog = {
     auditFact: '{who} · {when}',
     close: '关闭',
     revision: '版本：{revision}',
+    'schema.stateDir.title': '状态存储目录',
+    'schema.stateDir.description':
+      '存放数据库、锁文件、工作区垫片与工单目录的绝对路径；默认使用平台分配的私有目录。',
+    'schema.promptMaxChars.title': '提示词最大字符数',
+    'schema.promptMaxChars.description': '已保存提示词配置允许的最大字符数。',
+    'schema.admissionContextMaxPages.title': '研判上下文最大页数',
+    'schema.admissionContextMaxPages.description': '单次请求研判最多读取的会话上下文页数。',
+    'schema.admissionContextTimeoutMs.title': '研判上下文读取超时（毫秒）',
+    'schema.admissionContextTimeoutMs.description': '单次研判读取上下文的时间上限（毫秒）。',
   },
 }

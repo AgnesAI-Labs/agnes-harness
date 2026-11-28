@@ -123,13 +123,11 @@ export function SideModelEditor(props: SideModelEditorProps) {
           <Field
             label={t('side.label')}
             hint={
-              <span
-                className="side-editor-route"
-                data-draft={draft.isNew ? 'true' : undefined}
-                data-testid="side-route-preview"
-              >
-                {t('side.routeName')} <code translate="no">{props.route}</code>
-              </span>
+              draft.isNew ? undefined : (
+                <span className="side-editor-route" data-testid="side-route-preview">
+                  {t('side.routeName')} <code translate="no">{props.route}</code>
+                </span>
+              )
             }
           >
             <SettingsInput

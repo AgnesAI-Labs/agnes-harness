@@ -21,6 +21,50 @@ import type { AdminContext } from './types.js'
 
 type ExactRow = Readonly<{ rowId: string; isCurrent(): boolean; onMissing(): void }>
 
+/** Bundled schema keys that omit explicit titles; zh-CN copy comes from the admin locale catalog. */
+const BUNDLED_ZH_SCHEMA_KEYS = new Set([
+  'stateDir',
+  'promptMaxChars',
+  'admissionContextMaxPages',
+  'admissionContextTimeoutMs',
+])
+
+function withBundledZhSchemaFallback(schema: PluginSchema): PluginSchema {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema
+  const props = schema.properties
+  if (!props || typeof props !== 'object' || Array.isArray(props)) return schema
+  const zhCatalog = pluginConfigAdminCatalog['zh-CN']
+  let changed = false
+  const nextProps: Record<string, unknown> = {}
+  for (const [key, raw] of Object.entries(props as Record<string, unknown>)) {
+    if (!BUNDLED_ZH_SCHEMA_KEYS.has(key) || !raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      nextProps[key] = raw
+      continue
+    }
+    const prop = raw as Record<string, unknown>
+    const rawLocales = prop['x-locales']
+    const locales =
+      rawLocales && typeof rawLocales === 'object' && !Array.isArray(rawLocales)
+        ? (rawLocales as Record<string, unknown>)
+        : undefined
+    const rawZh = locales?.['zh-CN']
+    const zh =
+      rawZh && typeof rawZh === 'object' && !Array.isArray(rawZh)
+        ? (rawZh as Record<string, unknown>)
+        : undefined
+    const nextZh: Record<string, unknown> = { ...(zh ?? {}) }
+    const fallbackTitle = zhCatalog[`schema.${key}.title`]
+    const fallbackDescription = zhCatalog[`schema.${key}.description`]
+    if (typeof prop.title !== 'string' && typeof nextZh.title !== 'string' && fallbackTitle)
+      nextZh.title = fallbackTitle
+    if (typeof nextZh.description !== 'string' && fallbackDescription)
+      nextZh.description = fallbackDescription
+    changed = true
+    nextProps[key] = { ...prop, 'x-locales': { ...(locales ?? {}), 'zh-CN': nextZh } }
+  }
+  return changed ? { ...schema, properties: nextProps } : schema
+}
+
 /** True when a plugin schema declares editable options or already stores non-empty values. */
 function hasConfigurableOptions(schema: unknown, value: unknown): boolean {
   const hasNonEmptyValue =
@@ -142,6 +186,10 @@ export function PluginConfigPanel({
     }
   }, [api, id, loadVersion, exactRow])
   const entry = snapshot?.entries.find((entry) => entry.rowId === rowId)
+  const displaySchema = useMemo(
+    () => (entry ? withBundledZhSchemaFallback(entry.schema as PluginSchema) : undefined),
+    [entry],
+  )
   const configurable = Boolean(entry && hasConfigurableOptions(entry.schema, draft))
   const dirty = Boolean(entry && JSON.stringify(draft) !== JSON.stringify(entry.value))
   useEffect(() => {
@@ -322,8 +370,8 @@ export function PluginConfigPanel({
               <PluginSchemaFields
                 secretOptions={credentials}
                 key={`${entry.rowId}:${loadVersion}:${editorVersion}`}
-                root={entry.schema as PluginSchema}
-                schema={entry.schema as PluginSchema}
+                root={displaySchema ?? (entry.schema as PluginSchema)}
+                schema={displaySchema ?? (entry.schema as PluginSchema)}
                 value={draft}
                 path=""
                 issues={issues}

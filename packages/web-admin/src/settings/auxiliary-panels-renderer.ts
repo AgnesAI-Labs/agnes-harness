@@ -19,7 +19,10 @@ export function createAuxiliaryPanelsRenderer(params: {
   let lastSideKey = ''
   let observedDisclosure: HTMLElement | undefined
   let observer: MutationObserver | undefined
+  let slotsFrame: number | undefined
+  let slotsTask: ReturnType<typeof setTimeout> | undefined
   let sideFrame: number | undefined
+  let sideTask: ReturnType<typeof setTimeout> | undefined
   let latest:
     | {
         configuration: ConfigSnapshot | undefined
@@ -28,6 +31,25 @@ export function createAuxiliaryPanelsRenderer(params: {
         localeKey: string
       }
     | undefined
+
+  const cancelScheduled = () => {
+    if (slotsFrame !== undefined) {
+      cancelAnimationFrame(slotsFrame)
+      slotsFrame = undefined
+    }
+    if (slotsTask !== undefined) {
+      clearTimeout(slotsTask)
+      slotsTask = undefined
+    }
+    if (sideFrame !== undefined) {
+      cancelAnimationFrame(sideFrame)
+      sideFrame = undefined
+    }
+    if (sideTask !== undefined) {
+      clearTimeout(sideTask)
+      sideTask = undefined
+    }
+  }
 
   const realBrowser = () =>
     typeof requestAnimationFrame === 'function' &&
@@ -83,44 +105,61 @@ export function createAuxiliaryPanelsRenderer(params: {
       lastSlotsKey = ''
     }
     renderedSlots = slotsHost
-    const slotsKey = `${rev}|${acctSig}|${localeKey}`
-    const slotsUpdated = Boolean(slotsHost && slotsKey !== lastSlotsKey)
-    if (slotsHost && slotsUpdated) {
-      lastSlotsKey = slotsKey
-      renderRegion(slotsHost, modelSlotsPanel(configuration, params.tr))
-    }
     if (renderedSideModels && renderedSideModels !== sideHost) {
       unmountRegion(renderedSideModels)
       lastSideKey = ''
     }
     renderedSideModels = sideHost
+    const slotsKey = `${rev}|${acctSig}|${localeKey}`
     const sideKey = `${rev}|${acctSig}|${canSave}|${localeKey}`
-    if (sideHost && sideKey !== lastSideKey) {
-      const mountSide = () => {
-        if (sideHost !== renderedSideModels || sideKey === lastSideKey) return
-        lastSideKey = sideKey
-        renderRegion(
-          sideHost,
-          sideModelsPanel({
-            client: params.client,
-            configuration,
-            canSave,
-            onSaved: params.onSaved,
-          }),
-        )
-      }
-      if (sideFrame !== undefined) {
-        cancelAnimationFrame(sideFrame)
+    const slotsNeedMount = Boolean(slotsHost && slotsKey !== lastSlotsKey)
+    const sideNeedsMount = Boolean(sideHost && sideKey !== lastSideKey)
+    if (!slotsNeedMount && !sideNeedsMount) return
+    const mountSlots = () => {
+      if (!slotsHost || slotsHost !== renderedSlots || slotsKey === lastSlotsKey) return
+      lastSlotsKey = slotsKey
+      renderRegion(slotsHost, modelSlotsPanel(configuration, params.tr))
+    }
+    const mountSide = () => {
+      if (!sideHost || sideHost !== renderedSideModels || sideKey === lastSideKey) return
+      lastSideKey = sideKey
+      renderRegion(
+        sideHost,
+        sideModelsPanel({
+          client: params.client,
+          configuration,
+          canSave,
+          onSaved: params.onSaved,
+        }),
+      )
+    }
+    cancelScheduled()
+    if (!realBrowser()) {
+      if (slotsNeedMount) mountSlots()
+      if (sideNeedsMount) mountSide()
+      return
+    }
+    const scheduleSide = () => {
+      if (!sideNeedsMount) return
+      sideFrame = requestAnimationFrame(() => {
         sideFrame = undefined
-      }
-      if (slotsUpdated && realBrowser()) {
-        sideFrame = requestAnimationFrame(() => {
-          sideFrame = undefined
+        sideTask = setTimeout(() => {
+          sideTask = undefined
           mountSide()
-        })
-      } else {
-        mountSide()
-      }
+        }, 0)
+      })
+    }
+    if (slotsNeedMount) {
+      slotsFrame = requestAnimationFrame(() => {
+        slotsFrame = undefined
+        slotsTask = setTimeout(() => {
+          slotsTask = undefined
+          mountSlots()
+          scheduleSide()
+        }, 0)
+      })
+    } else {
+      scheduleSide()
     }
   }
   return renderNow

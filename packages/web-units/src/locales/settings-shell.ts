@@ -3,7 +3,7 @@ import type { LocaleCatalog } from './index.js'
 /** Settings shell template: host applyLocaleText fills the first frame; boot refills the whole document on locale changes. */
 export const settingsShellLocaleCatalog: LocaleCatalog = {
   en: {
-    'settings-shell.advancedModels': 'Advanced model routing',
+    'settings-shell.advancedModels': 'Advanced: Decision & helper models',
     'settings-shell.tab.model': 'Accounts & models',
     'settings-shell.group.application': 'Interface & apps',
     'settings-shell.page.application': 'Interface & apps',
@@ -145,7 +145,7 @@ export const settingsShellLocaleCatalog: LocaleCatalog = {
     'settings-shell.saveAccount': 'Save account',
   },
   'zh-CN': {
-    'settings-shell.advancedModels': '高级模型路由',
+    'settings-shell.advancedModels': '高级：决策模型与辅助模型',
     'settings-shell.tab.model': '账号与模型',
     'settings-shell.group.application': '界面与应用',
     'settings-shell.page.application': '界面与应用',

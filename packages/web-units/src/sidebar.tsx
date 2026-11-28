@@ -401,7 +401,9 @@ const SidebarBuiltin = forwardRef<
                 nativeBrowser &&
                 !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
               ) {
-                requestAnimationFrame(() => actions.openSettings())
+                requestAnimationFrame(() => {
+                  window.setTimeout(() => actions.openSettings(), 0)
+                })
               } else {
                 actions.openSettings()
               }

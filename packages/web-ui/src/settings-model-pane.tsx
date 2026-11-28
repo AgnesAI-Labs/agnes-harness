@@ -1,6 +1,6 @@
 import { type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { fallbackT, type Translate } from './locales/index.js'
-import { SettingsPage, SettingsTechnicalDetails } from './settings-layout.js'
+import { SettingsPage } from './settings-layout.js'
 import { SettingsBlock } from './ui/settings-controls.js'
 import { SettingsDrill, SettingsInfo } from './ui/settings-subpages.js'
 
@@ -119,19 +119,22 @@ export function SettingsModelPane({
         />
       </SettingsBlock>
       {primaryModel}
-      <SettingsTechnicalDetails
-        title={
+      <SettingsBlock
+        bare
+        className="config-advanced-models-section"
+        data-testid="advanced-models"
+        data-open="true"
+        label={
           t('settings-shell.advancedModels') === 'settings-shell.advancedModels'
             ? fallbackT('ui.advancedModels')
             : t('settings-shell.advancedModels')
         }
-        data-testid="advanced-models"
       >
         <div className="advanced-models-stack">
           <div id="config-auxiliary-models" />
           <div id="config-side-models" />
         </div>
-      </SettingsTechnicalDetails>
+      </SettingsBlock>
       {afterAccounts}
       {/* The two account pages open from the add row and from an account row; their rows stay hidden. */}
       <SettingsDrill

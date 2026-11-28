@@ -150,6 +150,39 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
 
     const installedTab = page.getByRole('tab').filter({ has: page.getByTestId('plugins-tab-plugins') })
     await installedTab.click()
+    if (vp.width === 390) {
+      const strip = await page.evaluate(() => {
+        const tablist = document.querySelector<HTMLElement>('.plugins-page-tabs [role="tablist"]')
+        const host = document.getElementById('home-page')
+        if (!tablist) return null
+        const style = getComputedStyle(tablist)
+        const tabs = [...tablist.querySelectorAll<HTMLElement>('[role="tab"]')].map((el) => ({
+          text: el.textContent?.trim() ?? '',
+          truncated: el.scrollWidth > el.clientWidth + 1,
+        }))
+        return {
+          overflowX: style.overflowX,
+          scrollWidth: tablist.scrollWidth,
+          clientWidth: tablist.clientWidth,
+          docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          hostOverflow: host ? host.scrollWidth - host.clientWidth : 0,
+          tabs,
+        }
+      })
+      expect(strip).not.toBeNull()
+      expect(['auto', 'scroll']).toContain(strip!.overflowX)
+      expect(strip!.scrollWidth).toBeGreaterThan(strip!.clientWidth)
+      expect(strip!.docOverflow).toBeLessThanOrEqual(0)
+      expect(strip!.hostOverflow).toBeLessThanOrEqual(0)
+      expect(strip!.tabs).toHaveLength(6)
+      for (const tabItem of strip!.tabs) {
+        expect(tabItem.text.length).toBeGreaterThan(0)
+        expect(tabItem.truncated, `tab ${tabItem.text} truncated at 390px`).toBe(false)
+      }
+      expect(strip!.tabs.map((item) => item.text)).toEqual(
+        expect.arrayContaining(['已安装', '插件市场', '技能', '外部工具', '消息渠道']),
+      )
+    }
     const installedPanel = page.locator('.plugins-page-panel[data-plugin-tab="plugins"]')
     await expect(installedPanel.getByTestId('plugin-toolbar')).toBeVisible()
     await expect(page.getByTestId('plugin-capability-settings')).toBeVisible()
@@ -266,6 +299,12 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   expect(
     await configPanel.locator('.plugin-config-fields .plugin-schema-fieldset').count(),
   ).toBeGreaterThanOrEqual(1)
+  const superText = (await configPanel.locator('.plugin-config-fields').textContent()) ?? ''
+  expect(superText).toContain('状态存储目录')
+  expect(superText).toContain('提示词最大字符数')
+  expect(superText).toContain('研判上下文最大页数')
+  expect(superText).toContain('研判上下文读取超时（毫秒）')
+  expect(superText).not.toContain('State Dir')
   await expect(configPanel.getByTestId('plugin-config-history')).toHaveAttribute('data-open', 'false')
   await page.getByTestId('push-back').click()
   await expect(page.getByTestId('plugin-browser')).toBeVisible()
@@ -293,6 +332,11 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     await expect(mcpFields).toBeVisible()
     expect(await mcpFields.evaluate((el) => getComputedStyle(el).borderRadius)).not.toBe('0px')
     await expect(page.locator('#mcp-url')).toBeVisible()
+    if (vp.width === 390) {
+      const urlBox = await page.locator('#mcp-url').boundingBox()
+      expect(urlBox).not.toBeNull()
+      expect(urlBox!.width).toBeGreaterThanOrEqual(300)
+    }
     await expect(page.locator('#mcp-cancel')).toBeVisible()
     await page.locator('#mcp-cancel').click()
     await expect(page.locator('#mcp-dialog')).toBeHidden()
@@ -395,7 +439,14 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   expect(modelTabLabel.length).toBeGreaterThan(0)
   expect(modelTabLabel).not.toBe(groupTitle)
 
-  await expand(page.getByTestId('advanced-models'))
+  const advancedModels = page.getByTestId('advanced-models')
+  await expect(advancedModels).toBeVisible()
+  await expect(advancedModels).toHaveAttribute('data-open', 'true')
+  await expect(
+    advancedModels.locator(':scope > button[aria-expanded], :scope > .agh-disclosure-summary'),
+  ).toHaveCount(0)
+  await expect(advancedModels).toContainText('高级：决策模型与辅助模型')
+  await expand(advancedModels)
 
   const aux = page.getByTestId('auxiliary-models')
   await expect(aux).toBeVisible()
@@ -449,6 +500,8 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   expect(editorText).not.toContain('Sys1')
   expect(editorText).not.toContain('路由名')
   expect(editorText).not.toContain('适配器')
+  expect(editorText).not.toContain('account-agnes')
+  await expect(sideEditor.getByTestId('side-route-preview')).toHaveCount(0)
   await page.getByTestId('side-cancel').click()
   await expect(sideEditor).toHaveCount(0)
 

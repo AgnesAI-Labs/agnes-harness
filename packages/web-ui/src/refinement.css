@@ -764,6 +764,45 @@
   .agh-scroll-tabs-ink:dir(rtl) {
     translate: calc(var(--agh-scroll-tab-index) * -100%) 0;
   }
+  @media (max-width: 760px) {
+    .agh-scroll-tabs[data-overflow-start="true"]::before,
+    .agh-scroll-tabs[data-overflow-end="true"]::after {
+      display: none;
+    }
+    .agh-scroll-tabs-viewport {
+      overflow-x: visible;
+      overflow-y: visible;
+      mask-image: none;
+      -webkit-mask-image: none;
+    }
+    .agh-scroll-tabs-list {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      gap: var(--s4);
+      inline-size: 100%;
+      min-inline-size: 0;
+      max-inline-size: 100%;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    .agh-scroll-tabs-list::-webkit-scrollbar {
+      display: none;
+    }
+    .agh-scroll-tabs-list > button[role="tab"] {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      padding-inline: var(--s12);
+    }
+    .agh-scroll-tabs-list > button[role="tab"][aria-selected="true"] {
+      box-shadow: inset 0 -2px 0 0 var(--agnes-brand-primary);
+    }
+    .agh-scroll-tabs-ink {
+      display: none;
+    }
+  }
   @media (prefers-reduced-motion: no-preference) {
     .agh-scroll-tabs-ink {
       transition: translate var(--motion-medium) var(--ease-fluid-spring);

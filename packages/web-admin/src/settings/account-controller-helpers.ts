@@ -595,6 +595,22 @@ export function buildConfigSnapshotSignature(
   ].join('|')
 }
 
+/** Waits for the next browser frame to paint and yields to a fresh macrotask, without stalling fake-timer tests. */
+export function waitForSettingsFrame(): Promise<void> {
+  if (
+    typeof requestAnimationFrame !== 'function' ||
+    typeof document === 'undefined' ||
+    (typeof navigator === 'object' && /jsdom|HappyDOM/i.test(navigator.userAgent)) ||
+    document.visibilityState === 'hidden'
+  )
+    return Promise.resolve()
+  if (!/\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame)))
+    return Promise.resolve()
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => window.setTimeout(resolve, 0))
+  })
+}
+
 /** Waits one browser paint frame before hydrating a cold settings dialog, without stalling fake-timer tests. */
 export function waitForColdSettingsPaint(): Promise<void> {
   if (
@@ -607,7 +623,7 @@ export function waitForColdSettingsPaint(): Promise<void> {
   if (!/\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame)))
     return Promise.resolve()
   return new Promise((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(resolve, 0)))
   })
 }
 

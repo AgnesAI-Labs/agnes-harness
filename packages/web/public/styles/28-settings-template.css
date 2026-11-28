@@ -7,6 +7,8 @@
   #config[data-opening] #settings-pane-slots,
   #config[data-opening] #settings-sections-pane,
   #config[data-opening] #settings-section-tabs,
+  #config[data-opening] #settings-group-title,
+  #config[data-opening] #settings-operation-notices,
   #config[data-opening] #settings-dsh-shell-slots {
     display: none;
   }

@@ -580,32 +580,40 @@ it('keeps everything read-only when saving is not allowed', async () => {
   expect(disabled('side-model-menu-copy-jev')).not.toBe('true')
 })
 
-it('derives the route from the label live and disambiguates collisions with existing accounts', async () => {
+it('derives the route from the label on save, disambiguates collisions, and shows the fixed route only when editing', async () => {
   const api = client()
   const { host } = await mount(api)
-  await click(host, 'side-model-add')
-  await choose(host, 'side-adapter', 'typesafe-systemone')
-  expect(input(host, 'side-label')?.value).toBe('TypeSafe Decision')
-  expect(host.querySelector('[data-testid="side-route-preview"]')?.textContent).toContain(
-    'account-typesafe-decision',
-  )
-  // Colliding with an existing account name disambiguates with a suffix.
-  await type(host, 'side-label', 'Jev')
-  expect(host.querySelector('[data-testid="side-route-preview"]')?.textContent).toContain('account-jev-2')
-  await type(host, 'side-label', 'My Side Model')
-  expect(host.querySelector('[data-testid="side-route-preview"]')?.textContent).toContain(
-    'account-my-side-model',
-  )
-  // A label with no ASCII letters or digits falls back to a generated id.
-  await type(host, 'side-label', '纯中文')
-  expect(host.querySelector('[data-testid="side-route-preview"]')?.textContent).toMatch(
-    /account-side-[0-9a-f]{8}/,
-  )
-  // The derived id is what gets saved.
-  await type(host, 'side-label', 'My Side Model')
-  await choose(host, 'side-credential', 'secret://generic/11111111-1111-4111-8111-111111111111')
-  await click(host, 'side-save')
-  expect(api.save.mock.calls[0]?.[0]).toMatchObject({ accountId: 'my-side-model' })
+  const cred = 'secret://generic/11111111-1111-4111-8111-111111111111'
+
+  // Editing an existing saved entry shows its fixed route reference.
+  await click(host, 'side-model-edit-jev')
+  expect(host.querySelector('[data-testid="side-route-preview"]')?.textContent).toContain('account-jev')
+  await click(host, 'side-cancel')
+
+  // Unsaved new drafts hide the internal route preview while deriving ids on save.
+  const saveNew = async (label?: string, switchTypeSafe = false) => {
+    await click(host, 'side-model-add')
+    expect(host.querySelector('[data-testid="side-route-preview"]')).toBeNull()
+    if (switchTypeSafe) await choose(host, 'side-adapter', 'typesafe-systemone')
+    if (label !== undefined) await type(host, 'side-label', label)
+    expect(host.querySelector('[data-testid="side-route-preview"]')).toBeNull()
+    await choose(host, 'side-credential', cred)
+    await click(host, 'side-save')
+  }
+
+  await saveNew(undefined, true)
+  expect(api.save.mock.calls[0]?.[0]).toMatchObject({ accountId: 'typesafe-decision' })
+
+  await saveNew('Jev', true)
+  expect(api.save.mock.calls[1]?.[0]).toMatchObject({ accountId: 'jev-2' })
+
+  await saveNew('纯中文', true)
+  expect(api.save.mock.calls[2]?.[0]).toMatchObject({
+    accountId: expect.stringMatching(/^side-[0-9a-f]{8}$/),
+  })
+
+  await saveNew('My Side Model', true)
+  expect(api.save.mock.calls[3]?.[0]).toMatchObject({ accountId: 'my-side-model' })
 })
 
 it('keeps pricing collapsed by default and only saves it when expanded with values', async () => {

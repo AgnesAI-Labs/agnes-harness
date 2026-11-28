@@ -31,31 +31,42 @@ export function ScrollTabs<Key extends string>({
   const id = useId()
   const root = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const tabs = useRef(new Map<Key, HTMLButtonElement>())
   const focused = useRef<Key>()
   const pointerPress = useRef(false)
   const selected = items.findIndex((item) => item.key === activeKey)
+  const activeScroller = useCallback((): HTMLDivElement | null => {
+    const list = listRef.current
+    if (list && list.scrollWidth - list.clientWidth > 1) return list
+    return viewport.current
+  }, [])
   const syncOverflow = useCallback(() => {
-    const scroller = viewport.current
+    const scroller = activeScroller()
     if (!scroller) return
     const max = Math.max(0, scroller.scrollWidth - scroller.clientWidth)
     const start = scroller.scrollLeft > 4
     const end = max - scroller.scrollLeft > 4
-    for (const host of [root.current, scroller]) {
+    for (const host of [root.current, viewport.current, listRef.current]) {
       if (!host) continue
       if (start) host.dataset.overflowStart = 'true'
       else delete host.dataset.overflowStart
       if (end) host.dataset.overflowEnd = 'true'
       else delete host.dataset.overflowEnd
     }
-  }, [])
+  }, [activeScroller])
   const revealTab = useCallback(
     (key: Key) => {
-      const scroller = viewport.current
+      const scroller = activeScroller()
       const picked = tabs.current.get(key)
       if (!picked || !scroller) return
       const max = Math.max(0, scroller.scrollWidth - scroller.clientWidth)
       if (max <= 4) return
+      if (scroller === listRef.current) {
+        picked.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+        syncOverflow()
+        return
+      }
       const bounds = scroller.getBoundingClientRect()
       const target = picked.getBoundingClientRect()
       const safePad = 56
@@ -66,7 +77,7 @@ export function ScrollTabs<Key extends string>({
       }
       syncOverflow()
     },
-    [syncOverflow],
+    [activeScroller, syncOverflow],
   )
   const setTabStop = (key: Key | undefined) => {
     const previous = tabs.current.get(focused.current ?? activeKey)
@@ -78,6 +89,7 @@ export function ScrollTabs<Key extends string>({
   }
   useEffect(() => {
     const scroller = viewport.current
+    const list = listRef.current
     if (!scroller) return
     syncOverflow()
     const frame = requestAnimationFrame(syncOverflow)
@@ -86,13 +98,15 @@ export function ScrollTabs<Key extends string>({
       if (alive) syncOverflow()
     })
     scroller.addEventListener('scroll', syncOverflow, { passive: true })
+    list?.addEventListener('scroll', syncOverflow, { passive: true })
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(syncOverflow)
     observer?.observe(scroller)
-    if (scroller.firstElementChild) observer?.observe(scroller.firstElementChild)
+    if (list) observer?.observe(list)
     return () => {
       alive = false
       cancelAnimationFrame(frame)
       scroller.removeEventListener('scroll', syncOverflow)
+      list?.removeEventListener('scroll', syncOverflow)
       observer?.disconnect()
     }
   }, [syncOverflow])
@@ -123,6 +137,7 @@ export function ScrollTabs<Key extends string>({
     <div ref={root} className={['agh-scroll-tabs', className].filter(Boolean).join(' ')}>
       <div ref={viewport} className="agh-scroll-tabs-viewport">
         <div
+          ref={listRef}
           className="agh-scroll-tabs-list"
           role="tablist"
           aria-label={label}

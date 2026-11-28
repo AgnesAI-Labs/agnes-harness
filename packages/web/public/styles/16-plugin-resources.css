@@ -846,6 +846,33 @@
   #mcp-connection-fields > #mcp-advanced {
     margin-top: var(--s4);
   }
+  @media (max-width: 520px) {
+    #mcp-dialog .plugin-dialog-form {
+      padding: var(--s12);
+    }
+    .plugins-page-hosted > #mcp-dialog[data-presentation="page"] .plugin-dialog-form {
+      padding: 0;
+    }
+    #mcp-connection-fields:not([hidden]) {
+      padding: var(--s12);
+    }
+    #mcp-dialog .agnes-settings-row,
+    #mcp-connection-fields .form-field,
+    #mcp-advanced .form-field {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      min-width: 0;
+    }
+    #mcp-dialog
+      :is(#mcp-connection-fields, #mcp-advanced)
+      :is(#mcp-url, #mcp-command, .agnes-settings-input:not([type="checkbox"]):not([type="radio"])) {
+      width: 100%;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+  }
   #mcp-methods .mcp-method-copy {
     flex: 1;
     min-width: 0;

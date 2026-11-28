@@ -87,12 +87,17 @@ for (const locale of ['en', 'zh-CN'])
           exact: true,
         })
         if (!(await workspace.isVisible())) {
-          await expect(page.locator('#composer-workspace')).toBeEnabled({ timeout: 30_000 })
-          await page.locator('#composer-workspace').click()
-          await page
+          const createWorkspace = page
             .getByRole('region', { name: locale === 'en' ? 'Select workspace' : '选择工作区', exact: true })
             .getByRole('button', { name: locale === 'en' ? 'New workspace…' : '新建工作区…', exact: true })
-            .click()
+          await expect(async () => {
+            if (await workspace.isVisible()) return
+            await expect(page.locator('#composer-workspace')).toBeEnabled({ timeout: 10_000 })
+            if (!(await createWorkspace.isVisible())) await page.locator('#composer-workspace').click()
+            await expect(createWorkspace).toBeVisible({ timeout: 2_000 })
+            await createWorkspace.click({ timeout: 2_000 })
+            await expect(workspace).toBeVisible({ timeout: 2_000 })
+          }).toPass({ timeout: 30_000 })
         }
 
         await expect(
@@ -146,7 +151,7 @@ for (const locale of ['en', 'zh-CN'])
           await expect(account).toBeVisible()
           await quality('add-account', true)
           await page.locator('#config-account-cancel').click()
-          await page.locator('#config-account-discard-confirm').click()
+          await expect(page.locator('#config-account-discard')).toBeHidden()
           await expect(account).toBeHidden()
           await expect(add).toBeVisible()
         } else await advanced(page)

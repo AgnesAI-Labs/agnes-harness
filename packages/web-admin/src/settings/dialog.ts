@@ -188,6 +188,7 @@ export function setDialogOpen(dialog: HTMLDialogElement, open: boolean): void {
 
 const settingsExit = new WeakMap<HTMLDialogElement, () => void>()
 const settingsOpenFrame = new WeakMap<HTMLDialogElement, () => void>()
+const emptyStateWaiter = new WeakMap<Document, MutationObserver>()
 
 function isRealBrowserFrame(): boolean {
   return (
@@ -201,10 +202,24 @@ function isRealBrowserFrame(): boolean {
 }
 
 function setEmptyStatePaused(doc: Document, paused: boolean): void {
+  emptyStateWaiter.get(doc)?.disconnect()
+  emptyStateWaiter.delete(doc)
   const empty = doc.getElementById('empty-state')
-  if (!empty) return
-  if (paused) empty.dataset.settingsPaused = ''
-  else delete empty.dataset.settingsPaused
+  if (empty) {
+    if (paused) empty.dataset.settingsPaused = ''
+    else delete empty.dataset.settingsPaused
+    return
+  }
+  if (!paused || typeof MutationObserver !== 'function' || !doc.body) return
+  const observer = new MutationObserver(() => {
+    const mounted = doc.getElementById('empty-state')
+    if (!mounted) return
+    mounted.dataset.settingsPaused = ''
+    observer.disconnect()
+    emptyStateWaiter.delete(doc)
+  })
+  observer.observe(doc.body, { childList: true, subtree: true })
+  emptyStateWaiter.set(doc, observer)
 }
 
 /** Keep the top layer in place while it fades, without leaving its controls interactive. */
@@ -248,26 +263,28 @@ export function showSettingsDialog(dialog: HTMLDialogElement, onOpen?: () => voi
   if (resume) {
     resume()
     dialog.querySelector<HTMLElement>('#config-close')?.focus({ preventScroll: true })
-  } else {
-    if (dialog.open) return
-    if (isRealBrowserFrame()) {
-      settingsOpenFrame.get(dialog)?.()
-      dialog.dataset.opening = ''
-      setDialogOpen(dialog, true)
-      const frame = requestAnimationFrame(() => {
-        delete dialog.dataset.opening
-        settingsOpenFrame.delete(dialog)
-      })
-      settingsOpenFrame.set(dialog, () => {
-        cancelAnimationFrame(frame)
-        delete dialog.dataset.opening
-        settingsOpenFrame.delete(dialog)
-      })
-    } else {
-      setDialogOpen(dialog, true)
-    }
+    setEmptyStatePaused(dialog.ownerDocument, true)
+    onOpen?.()
+    return
   }
+  if (dialog.open) return
   setEmptyStatePaused(dialog.ownerDocument, true)
+  if (isRealBrowserFrame()) {
+    settingsOpenFrame.get(dialog)?.()
+    dialog.dataset.opening = ''
+    setDialogOpen(dialog, true)
+    const frame = requestAnimationFrame(() => {
+      delete dialog.dataset.opening
+      settingsOpenFrame.delete(dialog)
+    })
+    settingsOpenFrame.set(dialog, () => {
+      cancelAnimationFrame(frame)
+      delete dialog.dataset.opening
+      settingsOpenFrame.delete(dialog)
+    })
+  } else {
+    setDialogOpen(dialog, true)
+  }
   onOpen?.()
 }
 

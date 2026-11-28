@@ -23,7 +23,7 @@ import {
   syncAccountControlState,
   syncAuthMethodSelect,
   validateStandardTestResult,
-  waitForColdSettingsPaint,
+  waitForSettingsFrame,
 } from './account-controller-helpers.js'
 import { type accountForm, endpointHost, fieldError } from './account-form.js'
 import { providerValue } from './account-provider-options.js'
@@ -415,6 +415,10 @@ export async function runConfigurationLoad(params: {
     ? buildConfigSnapshotSignature(currentState.configuration, currentState.providers)
     : ''
   try {
+    if (realBrowser) {
+      await waitForSettingsFrame()
+      if (!params.isCurrent()) return
+    }
     const bundlePromise = loadConfigurationBundle(params.client, params.tr)
     let settled = false
     void bundlePromise.then(
@@ -425,7 +429,7 @@ export async function runConfigurationLoad(params: {
         settled = true
       },
     )
-    await waitForColdSettingsPaint()
+    await waitForSettingsFrame()
     if (!params.isCurrent()) return
     if (realBrowser && !settled && !params.silent && params.getLoadPhase() !== 'loading')
       params.setLoadPhase('loading')
@@ -445,7 +449,7 @@ export async function runConfigurationLoad(params: {
     const deferred: Array<() => void> = []
     params.onLoaded(snapshot, nextProviders, (fn) => deferred.push(fn))
     if (deferred.length) {
-      await waitForColdSettingsPaint()
+      await waitForSettingsFrame()
       if (!params.isCurrent()) return
       for (const fn of deferred) fn()
     }
@@ -639,13 +643,6 @@ export function syncSettingsAccountList(params: {
   tr: Translator
 }): void {
   const lang = document.documentElement.lang || 'en'
-  if (params.configuration !== undefined)
-    params.renderAuxiliaryPanels(
-      params.configuration,
-      params.connected && !params.busy,
-      params.editingId,
-      lang,
-    )
   let phase = params.loadPhase
   if (phase === 'ready' || phase === 'empty') {
     phase = params.accounts.length ? 'ready' : 'empty'
@@ -685,6 +682,13 @@ export function syncSettingsAccountList(params: {
     },
     cacheKey,
   )
+  if (params.configuration !== undefined)
+    params.renderAuxiliaryPanels(
+      params.configuration,
+      params.connected && !params.busy,
+      params.editingId,
+      lang,
+    )
 }
 
 /** Formats and routes a settings error to its field or the app-level error sink without leaking secrets. */

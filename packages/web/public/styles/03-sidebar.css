@@ -613,6 +613,9 @@
     color: var(--agnes-text-primary);
     font-weight: var(--font-weight-medium);
   }
+  .session-row[data-active="true"] .session-time {
+    color: var(--agnes-text-secondary);
+  }
   body:has(main[data-home-page]) .session-row[data-active="true"] .session-title {
     font-weight: var(--font-weight-regular);
   }

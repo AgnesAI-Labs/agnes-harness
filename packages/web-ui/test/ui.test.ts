@@ -101,8 +101,11 @@ describe('web-ui public component layer', () => {
         createElement(SettingsModelPane, { beforeAccounts: null, afterAccounts: null }),
       )
       const advanced = host.querySelector('[data-testid=advanced-models]')
-      expect(advanced?.querySelector('button')?.getAttribute('aria-expanded')).toBe('false')
-      expect(advanced?.textContent).toContain(locale === 'en' ? 'Advanced model routing' : '高级模型路由')
+      expect(advanced?.getAttribute('data-open')).toBe('true')
+      expect(advanced?.querySelector('button[aria-expanded]')).toBeNull()
+      expect(advanced?.textContent).toContain(
+        locale === 'en' ? 'Advanced: Decision & helper models' : '高级：决策模型与辅助模型',
+      )
       expect(advanced?.querySelector('#config-side-models')).not.toBeNull()
       expect(host.querySelector('#config-accounts')?.getAttribute('data-empty-text')).toBe(empty)
       expect(host.querySelector('#config-accounts')?.getAttribute('data-loading-text')).toBe(loading)

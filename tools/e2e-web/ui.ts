@@ -97,6 +97,7 @@ export async function expand(root: import('@playwright/test').Locator) {
     )
     .first()
   const native = (await root.evaluate((node) => node.tagName)) === 'DETAILS'
+  if (!native && (await toggle.count()) === 0) return
   const open = native
     ? (await root.getAttribute('open')) !== null
     : (await root.getAttribute('data-open')) === 'true' ||
@@ -296,15 +297,14 @@ export async function section(page: Page, id: string) {
     await homePage(page, entry, tab?.startsWith('plugins.') ? undefined : tab)
     if (tab?.startsWith('plugins.')) {
       const capability = tab.slice(8)
-      const zh = (await page.locator('html').getAttribute('lang')) === 'zh-CN'
-      const labels: Record<string, readonly [string, string]> = {
-        search: ['Web search', '网页搜索'],
-        subagents: ['Subagents', '子代理'],
-        'computer-use': ['Computer use', '电脑操作'],
+      const labels: Record<string, RegExp> = {
+        search: /^(Web browsing|Web search|网页浏览|网页搜索)/,
+        subagents: /^(Subagents|子智能体|子代理)/,
+        'computer-use': /^(Computer use|电脑操控|电脑操作)/,
       }
       await page
         .getByTestId('plugin-capability-settings')
-        .getByRole('button', { name: new RegExp(`^${labels[capability]![zh ? 1 : 0]}(?: ·|$)`) })
+        .getByRole('button', { name: labels[capability]! })
         .click()
       await expect(page.getByTestId(`home-page-plugins-${tab.slice(8)}`)).toBeVisible()
     }
