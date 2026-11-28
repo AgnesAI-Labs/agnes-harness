@@ -55,7 +55,7 @@
   #config:has(.settings-shell) #config-close {
     top: calc((var(--settings-header-height) - var(--control-height-sm)) / 2);
     right: var(--s16);
-    /* Stay above the sticky page header for pointer access and visible keyboard focus. */
+    /* Stay above the opaque sticky page header for pointer access and visible keyboard focus. */
     z-index: 3;
   }
   /* Operation notices are injected above the page header, which is the only place that gives the
@@ -108,11 +108,11 @@
     /* The dialog's close button sits at the end of this line. */
     padding: 0 var(--settings-header-end) 0 var(--settings-gutter);
     border: 0;
-    border-bottom: 1px solid var(--agnes-line-subtle);
+    border-bottom: 1px solid var(--agnes-line-primary);
     background: var(--agnes-bg-app-content);
   }
   /* The header line stays put: the body scrolls beneath it (also where a narrow pane scrolls as a
-   whole), opaque so nothing shows through. */
+   whole), 100% opaque so nothing shows through. */
   .settings-shell .settings-content .agnes-settings-page-top,
   #settings-sections-pane .agnes-settings-page-top {
     position: sticky;
@@ -123,7 +123,7 @@
   .runtime-settings .agnes-settings-page:not([data-nested]) .agnes-settings-page-top {
     position: sticky;
     top: 0;
-    z-index: 1;
+    z-index: 2;
     max-width: none;
     padding-inline: 0;
     margin-bottom: var(--s20);
@@ -170,8 +170,8 @@
     height: var(--s16);
   }
 
-  /* Tabs: a group of pages carries the title; its frosted segmented bar sits cleanly above the scroller
-   with a full-width hairline so scrolled cards never bleed behind the tabs. */
+  /* Tabs: a group of pages carries the title; its opaque segmented bar sits strictly above the scroller
+   with a crisp full-width hairline so scrolled cards never bleed behind the tabs. */
   .agnes-settings-group-title {
     flex: 0 0 auto;
     position: relative;
@@ -184,13 +184,6 @@
     min-height: var(--settings-header-height);
     padding: 0 var(--settings-header-end) 0 var(--settings-gutter);
     background: var(--agnes-bg-app-content);
-  }
-  @supports (backdrop-filter: blur(20px)) {
-    .agnes-settings-group-title {
-      background: var(--agnes-bg-header-material);
-      -webkit-backdrop-filter: blur(20px) saturate(180%);
-      backdrop-filter: blur(20px) saturate(180%);
-    }
   }
   .runtime-settings .agnes-settings-group-title {
     padding-inline: 0;
@@ -207,7 +200,7 @@
     max-width: none;
     margin: 0;
     padding: 0 var(--settings-gutter) var(--s12);
-    border-bottom: 1px solid var(--agnes-line-subtle);
+    border-bottom: 1px solid var(--agnes-line-primary);
     background: var(--agnes-bg-app-content);
   }
   .settings-shell #settings-group-title[hidden] + #settings-section-tabs {
@@ -276,7 +269,7 @@
     width: 100%;
     max-width: none;
     margin: 0;
-    padding: var(--s20) var(--settings-gutter) var(--s48);
+    padding: var(--s20) var(--settings-gutter) calc(var(--s48) + var(--s16));
     overflow: hidden auto;
     overscroll-behavior: contain;
     scroll-padding-top: var(--s24);
@@ -436,26 +429,14 @@
   .settings-shell #resource-list > .agnes-settings-page-heading {
     position: sticky;
     top: 0;
-    z-index: 1;
+    z-index: 2;
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--s16);
     margin: 0;
     padding: var(--s24) 0 var(--s8);
-    background: var(--agnes-bg-surface);
-  }
-
-  /* Frosted header material when supported; opaque fallback above stays active everywhere else. */
-  @supports (backdrop-filter: blur(20px)) {
-    .settings-shell .agnes-settings-section-tabs,
-    .runtime-settings .agnes-settings-section-tabs,
-    .settings-shell .settings-content .agnes-settings-page-top,
-    #settings-sections-pane .agnes-settings-page-top {
-      background: var(--agnes-bg-header-material);
-      -webkit-backdrop-filter: blur(20px) saturate(180%);
-      backdrop-filter: blur(20px) saturate(180%);
-    }
+    background: var(--agnes-bg-app-content);
   }
 
   @media (max-width: 767px) {

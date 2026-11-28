@@ -1,0 +1,97 @@
+import type { ConfigSnapshot } from '@agnes/protocol'
+import type { Client } from '@agnes/sdk/browser'
+import { renderRegion, unmountRegion } from '@agnes/web-ui'
+import { optionalElement } from './dialog.js'
+import { modelSlotsPanel } from './model-slots.js'
+import { sideModelsPanel } from './side-models.js'
+
+type Translator = (key: string, vars?: Record<string, string | number>) => string
+
+/** Keeps auxiliary-slot and side-model panels mounted lazily once the advanced fold opens. */
+export function createAuxiliaryPanelsRenderer(params: {
+  client: Client['config']
+  tr: Translator
+  onSaved(saved: ConfigSnapshot): Promise<void>
+}) {
+  let renderedSlots: HTMLElement | undefined
+  let renderedSideModels: HTMLElement | undefined
+  let lastSlotsKey = ''
+  let lastSideKey = ''
+  let observedDisclosure: HTMLElement | undefined
+  let observer: MutationObserver | undefined
+  let latest:
+    | {
+        configuration: ConfigSnapshot | undefined
+        canSave: boolean
+        editingId: string | undefined
+        localeKey: string
+      }
+    | undefined
+
+  const isOpen = (disclosure: HTMLElement | null | undefined): boolean =>
+    !disclosure || disclosure.dataset.open === 'true' || disclosure.hasAttribute('open')
+
+  const renderNow = (
+    configuration: ConfigSnapshot | undefined,
+    canSave: boolean,
+    editingId: string | undefined,
+    localeKey = '',
+  ): void => {
+    latest = { configuration, canSave, editingId, localeKey }
+    const guard = optionalElement('config-account-guard', 'p')
+    if (guard) guard.hidden = !editingId || editingId !== configuration?.defaultAccountId
+    const slotsHost = optionalElement('config-auxiliary-models', 'div')
+    const sideHost = optionalElement('config-side-models', 'div')
+    const disclosure =
+      slotsHost?.closest<HTMLElement>('[data-testid="advanced-models"]') ??
+      sideHost?.closest<HTMLElement>('[data-testid="advanced-models"]') ??
+      undefined
+    if (!isOpen(disclosure)) {
+      if (disclosure && disclosure !== observedDisclosure && typeof MutationObserver === 'function') {
+        observer?.disconnect()
+        observedDisclosure = disclosure
+        observer = new MutationObserver(() => {
+          if (isOpen(disclosure) && latest) {
+            observer?.disconnect()
+            observer = undefined
+            observedDisclosure = undefined
+            renderNow(latest.configuration, latest.canSave, latest.editingId, latest.localeKey)
+          }
+        })
+        observer.observe(disclosure, { attributes: true, attributeFilter: ['data-open', 'open'] })
+      }
+      return
+    }
+    const rev = configuration?.revision ?? -1
+    const acctSig = configuration?.accounts?.map((a) => `${a.accountId}:${a.enabled}`).join(',') ?? ''
+    if (renderedSlots && renderedSlots !== slotsHost) {
+      unmountRegion(renderedSlots)
+      lastSlotsKey = ''
+    }
+    renderedSlots = slotsHost
+    const slotsKey = `${rev}|${acctSig}|${localeKey}`
+    if (slotsHost && slotsKey !== lastSlotsKey) {
+      lastSlotsKey = slotsKey
+      renderRegion(slotsHost, modelSlotsPanel(configuration, params.tr))
+    }
+    if (renderedSideModels && renderedSideModels !== sideHost) {
+      unmountRegion(renderedSideModels)
+      lastSideKey = ''
+    }
+    renderedSideModels = sideHost
+    const sideKey = `${rev}|${acctSig}|${canSave}|${localeKey}`
+    if (sideHost && sideKey !== lastSideKey) {
+      lastSideKey = sideKey
+      renderRegion(
+        sideHost,
+        sideModelsPanel({
+          client: params.client,
+          configuration,
+          canSave,
+          onSaved: params.onSaved,
+        }),
+      )
+    }
+  }
+  return renderNow
+}

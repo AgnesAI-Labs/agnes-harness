@@ -697,3 +697,58 @@ export function oauthReadyNotice(
     ? { text: tr('settings.oauth.awaitingAuth'), tone: 'progress' }
     : { text: tr('settings.oauth.cancelled'), tone: '' }
 }
+
+/** Coordinates saved-account row actions (default/enable/disable/remove) and primary model switches. */
+export function createAccountRowMutations(ctx: {
+  client: Client['config']
+  canMutate(): boolean
+  getConfiguration(): ConfigSnapshot | undefined
+  getLifecycle(): number
+  isCurrent(token: number): boolean
+  getRemovingId(): string | undefined
+  setRemovingId(id: string | undefined): void
+  setSavePending(value: boolean): void
+  updateButtons(): void
+  renderAccounts(): void
+  onSaved(saved: ConfigSnapshot): Promise<void>
+  setRefreshError(message: string): void
+  onApplied(saved: ConfigSnapshot): void
+  clearApiKey(): void
+  setError(error: unknown): void
+  tr: Translator
+}) {
+  const shared = (token: number, expectedRevision: number) => ({
+    client: ctx.client,
+    expectedRevision,
+    isCurrent: () => ctx.isCurrent(token),
+    setSavePending: ctx.setSavePending,
+    updateButtons: ctx.updateButtons,
+    onSaved: ctx.onSaved,
+    setRefreshError: ctx.setRefreshError,
+    onApplied: ctx.onApplied,
+    setError: ctx.setError,
+    tr: ctx.tr,
+  })
+  return {
+    async accountAction(row: ConfigAccount, action: ConfigAccountInput['action']): Promise<void> {
+      const config = ctx.getConfiguration()
+      if (!ctx.canMutate() || !config) return
+      if (action === 'remove' && ctx.getRemovingId() !== row.accountId) {
+        ctx.setRemovingId(row.accountId)
+        ctx.renderAccounts()
+        return
+      }
+      await runAccountRowAction({
+        ...shared(ctx.getLifecycle(), config.revision),
+        accountId: row.accountId,
+        action,
+        clearApiKey: ctx.clearApiKey,
+      })
+    },
+    async selectPrimaryModel(row: ConfigAccount, model: string): Promise<void> {
+      const config = ctx.getConfiguration()
+      if (!ctx.canMutate() || !config) return
+      await runAccountModelSwitch({ ...shared(ctx.getLifecycle(), config.revision), account: row, model })
+    },
+  }
+}

@@ -105,6 +105,8 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const { t: actionText } = useUiText(PLUGIN_ACTIONS_NAMESPACE, pluginActionsCatalog)
   const route = pluginsRoute(context.selection)
   const panels = useRef(new Map<PluginTab, ReactNode>())
+  const mountedResourceTabs = useRef(new Set<PluginTab>())
+  mountedResourceTabs.current.add(route.tab)
   const [actionsHost, setActionsHost] = useState<HTMLDivElement | null>(null)
   const { capture: captureScroll, panelMounted } = usePluginTabScroll(route.tab, actionsHost)
   const pendingTab = useRef<() => void>()
@@ -288,8 +290,8 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
       <MarketTab view={view} t={t} />
     )
   const retainedBody = (tab: PluginTab) => {
-    // Resource tabs handle foreground dialog ownership independently of their retained lists.
-    if (tab === 'skills' || tab === 'mcp') return body(tab)
+    // Resource tabs mount lazily on first visit and stay mounted afterward so scroll and filter state survive.
+    if (tab === 'skills' || tab === 'mcp') return mountedResourceTabs.current.has(tab) ? body(tab) : null
     const ready = tab === 'market' ? listed === 'discover' : tab === 'plugins' ? listed === 'installed' : true
     if (tab === route.tab && ready) panels.current.set(tab, body(tab))
     return panels.current.get(tab)

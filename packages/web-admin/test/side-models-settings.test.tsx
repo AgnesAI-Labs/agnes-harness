@@ -302,7 +302,7 @@ it('shows the saved route name with a copy button and the route hint', async () 
   const row = host.querySelector('[data-testid="side-model-jev"]')
   expect(row?.textContent).toContain('account-jev')
   expect(host.querySelector('[data-testid="side-model-route-hint"]')?.textContent).toBe(
-    'Features find a decision model by its route name.',
+    'Workflows and plugins find a decision model by its reference ID.',
   )
   await click(host, 'side-model-copy-jev')
   expect(written).toEqual(['account-jev'])
@@ -318,7 +318,7 @@ it('offers edit, copy, test and remove in the row menu and tests the saved entry
   await openMenu(host, 'jev')
   expect(
     [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) => item.textContent),
-  ).toEqual(['Edit', 'Copy route name', 'Test connection', 'Remove…'])
+  ).toEqual(['Edit', 'Copy reference ID', 'Test connection', 'Remove…'])
   await menuItem(host, 'jev', 'side-model-menu-test-jev')
   expect(api.test).toHaveBeenCalledWith({
     providerId: 'typesafe-systemone',
@@ -341,7 +341,7 @@ it('shows the group copy in zh-CN when the document is zh-CN', async () => {
     '供工作流判断节点独立调用的专用模型。',
   )
   expect(host.querySelector('[data-testid="side-model-route-hint"]')?.textContent).toBe(
-    '功能通过路由名找到决策模型。',
+    '工作流和插件通过调用标识定位决策模型。',
   )
   await menuItem(host, 'jev', 'side-model-remove-jev')
   expect(host.querySelector('[data-testid="side-model-remove-strip-jev"]')?.textContent).toContain(
@@ -826,10 +826,12 @@ it('opens the voice editor below its list even where the model page lends its pa
 it('says what a name is for on each page', async () => {
   const voice = await openVoiceEditor(client([chatAccount]))
   expect(voice.host.textContent).toContain('The name is what the Voice account choice below shows.')
-  expect(voice.host.textContent).not.toContain('plugins reference this model by its route name')
+  expect(voice.host.textContent).not.toContain('call this model by its reference ID')
   const decision = await mount(client([chatAccount]), { accounts: [chatAccount] })
   await click(decision.host, 'side-model-add')
-  expect(decision.host.textContent).toContain('Once saved, plugins reference this model by its route name.')
+  expect(decision.host.textContent).toContain(
+    'Once saved, workflows and plugins call this model by its reference ID.',
+  )
 })
 
 it('names the voice list in zh-CN', async () => {

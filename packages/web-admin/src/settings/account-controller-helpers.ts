@@ -28,8 +28,8 @@ import {
 } from './account-smart-defaults.js'
 import { COMPATIBLE_PROVIDER } from './account-tiles.js'
 import { option, optionalElement, type SettingsElements } from './dialog.js'
-import { modelSlotsPanel } from './model-slots.js'
-import { sideModelsPanel } from './side-models.js'
+
+export { createAuxiliaryPanelsRenderer } from './auxiliary-panels-renderer.js'
 
 type Translator = (key: string, vars?: Record<string, string | number>) => string
 
@@ -232,59 +232,6 @@ export function buildSavePayload(params: {
         : {}),
     ...(params.defaultSettings === undefined ? {} : { defaultSettings: params.defaultSettings }),
     ...(params.expectedRevision !== undefined ? { expectedRevision: params.expectedRevision } : {}),
-  }
-}
-
-/** Keeps auxiliary-slot and side-model panels mounted cleanly across pane reconciliations. */
-export function createAuxiliaryPanelsRenderer(params: {
-  client: Client['config']
-  tr: Translator
-  onSaved(saved: ConfigSnapshot): Promise<void>
-}) {
-  let renderedSlots: HTMLElement | undefined
-  let renderedSideModels: HTMLElement | undefined
-  let lastSlotsKey = ''
-  let lastSideKey = ''
-  return (
-    configuration: ConfigSnapshot | undefined,
-    canSave: boolean,
-    editingId: string | undefined,
-    localeKey = '',
-  ): void => {
-    const rev = configuration?.revision ?? -1
-    const acctSig = configuration?.accounts?.map((a) => `${a.accountId}:${a.enabled}`).join(',') ?? ''
-    const slotsHost = optionalElement('config-auxiliary-models', 'div')
-    if (renderedSlots && renderedSlots !== slotsHost) {
-      unmountRegion(renderedSlots)
-      lastSlotsKey = ''
-    }
-    renderedSlots = slotsHost
-    const slotsKey = `${rev}|${acctSig}|${localeKey}`
-    if (slotsHost && slotsKey !== lastSlotsKey) {
-      lastSlotsKey = slotsKey
-      renderRegion(slotsHost, modelSlotsPanel(configuration, params.tr))
-    }
-    const sideHost = optionalElement('config-side-models', 'div')
-    if (renderedSideModels && renderedSideModels !== sideHost) {
-      unmountRegion(renderedSideModels)
-      lastSideKey = ''
-    }
-    renderedSideModels = sideHost
-    const sideKey = `${rev}|${acctSig}|${canSave}|${localeKey}`
-    if (sideHost && sideKey !== lastSideKey) {
-      lastSideKey = sideKey
-      renderRegion(
-        sideHost,
-        sideModelsPanel({
-          client: params.client,
-          configuration,
-          canSave,
-          onSaved: params.onSaved,
-        }),
-      )
-    }
-    const guard = optionalElement('config-account-guard', 'p')
-    if (guard) guard.hidden = !editingId || editingId !== configuration?.defaultAccountId
   }
 }
 

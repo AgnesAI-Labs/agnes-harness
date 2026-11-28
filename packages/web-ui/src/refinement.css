@@ -181,11 +181,19 @@
     height: var(--control-height-xs);
     min-height: var(--control-height-xs);
   }
-  /* Shared colour and press transitions preserve the button geometry. */
+  /* Shared colour and press transitions preserve the button geometry. Filled primary/danger buttons
+   change fill and text polarity instantly so disabled→enabled never interpolates through a low-contrast midpoint. */
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button, .select-picker-trigger) {
     transition:
       background-color var(--transition-fast),
       color var(--transition-fast),
+      border-color var(--transition-fast),
+      box-shadow var(--transition-fast),
+      scale var(--transition-fast),
+      filter var(--transition-fast);
+  }
+  :is(.agh-btn--primary, .primary-button, .agh-btn--danger-filled) {
+    transition:
       border-color var(--transition-fast),
       box-shadow var(--transition-fast),
       scale var(--transition-fast),

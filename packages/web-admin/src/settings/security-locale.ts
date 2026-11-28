@@ -41,7 +41,7 @@ export const securityUxCatalog: LocaleCatalog = {
     platformOnly: 'Each session also checks its own workspace when it runs.',
     unprobed: 'Isolation not checked yet',
     unprobedHelp: 'It is checked the first time a session runs in a workspace.',
-    defaultRecipe: 'Permission recipe (preset)',
+    defaultRecipe: 'Default permission mode',
     conflict:
       'Default permissions were just changed elsewhere to “{actual}”. Your choice “{chosen}” was not saved.',
     defaultRecipeHelp:
@@ -101,7 +101,7 @@ export const securityUxCatalog: LocaleCatalog = {
     platformOnly: '每个会话运行时还会检查它自己的工作区。',
     unprobed: '尚未检测隔离保护',
     unprobedHelp: '会话第一次在工作区里运行时会检测。',
-    defaultRecipe: '权限配方（预设）',
+    defaultRecipe: '默认权限模式',
     conflict: '默认权限刚在别处改成了「{actual}」。你的选择「{chosen}」没有保存。',
     defaultRecipeHelp:
       '配方选择新对话可用的工具与默认配置；权限决定这些工具能否直接执行。「默认」跟随当前配置。',

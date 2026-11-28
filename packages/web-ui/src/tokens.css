@@ -27,7 +27,6 @@
     /* Surface hierarchy: soft cool-alabaster canvas lifts pure-white cards */
     --agnes-bg-page: #f5f6f8;
     --agnes-bg-app-content: var(--agnes-bg-page);
-    --agnes-bg-header-material: color-mix(in srgb, var(--agnes-bg-app-content) 86%, transparent);
     --agnes-bg-app-sidebar: #eceef3;
     --agnes-bg-surface: #ffffff;
     --agnes-bg-surface-elevated: #ffffff;
@@ -126,7 +125,6 @@
     /* Three-tier obsidian surface hierarchy: deep canvas lifts brighter elevated cards */
     --agnes-bg-page: #0e1117;
     --agnes-bg-app-content: var(--agnes-bg-page);
-    --agnes-bg-header-material: color-mix(in srgb, var(--agnes-bg-app-content) 84%, transparent);
     --agnes-bg-app-sidebar: #090b10;
     --agnes-bg-surface: #181d27;
     --agnes-bg-surface-elevated: #202736;
@@ -901,20 +899,14 @@
   }
   .agnes-settings-section-tabs {
     position: relative;
+    z-index: 2;
     display: flex;
     align-items: center;
     flex: 0 0 auto;
     padding: 0 var(--s24) var(--s12);
-    border-bottom: 1px solid var(--agnes-line-subtle);
+    border-bottom: 1px solid var(--agnes-line-primary);
     background: var(--agnes-bg-app-content);
     overflow-x: auto;
-  }
-  @supports (backdrop-filter: blur(20px)) {
-    .agnes-settings-section-tabs {
-      background: var(--agnes-bg-header-material);
-      -webkit-backdrop-filter: blur(20px) saturate(180%);
-      backdrop-filter: blur(20px) saturate(180%);
-    }
   }
   .agnes-settings-section-tabs[hidden] {
     display: none;
@@ -1406,14 +1398,21 @@
     display: flex;
     align-items: center;
     gap: var(--s12);
-    padding: var(--s12) var(--s16);
+    padding: var(--s10) var(--s12) var(--s10) var(--s16);
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-card);
     background: var(--agnes-bg-popover);
+    box-shadow: var(--elevation-2);
   }
   .agnes-doctor-notice p {
     flex: 1;
     margin: 0;
+  }
+  .agnes-doctor-notice > .agh-btn:last-child {
+    flex: 0 0 auto;
+    min-width: var(--control-height);
+    min-height: var(--control-height);
+    padding: 0;
   }
   @media (max-width: 600px) {
     .agnes-first-run .ant-modal-content {
@@ -1427,15 +1426,22 @@
   .agnes-overlay-root {
     display: contents;
   }
-  /* The startup check notice floats where no header is: under the top bar on wide windows, along the
-   bottom on narrow ones (above the composer while a session shows), so the breadcrumb, the top bar's
-   actions and a page's header stay clickable while it is open. */
+  /* The startup check notice sits quietly in the bottom-right on wide windows (never covering
+   top-right primary page actions), along the bottom on narrow windows, and yields whenever a
+   modal dialog or home push subpage is active so footers and buttons stay reachable. */
   .agnes-doctor-notice {
     position: fixed;
-    top: 3.5rem;
-    right: 1rem;
-    max-width: min(42rem, calc(100vw - 2rem));
+    top: auto;
+    right: 1.25rem;
+    bottom: 1.25rem;
+    max-width: min(28rem, calc(100vw - 2.5rem));
     z-index: var(--agh-z-notification);
+  }
+  body:has(dialog[open]) .agnes-doctor-notice,
+  body:has(.home-page-push > .agh-push-body:not([hidden])) .agnes-doctor-notice {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
   }
   @media (max-width: 900px) {
     .agnes-doctor-notice {

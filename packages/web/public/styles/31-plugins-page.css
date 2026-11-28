@@ -89,6 +89,7 @@
   }
   .plugins-page-resources[data-resource-tab="skills"] {
     align-content: start;
+    overflow-x: clip;
   }
   .plugins-page-resources[data-resource-tab="skills"] > .plugin-list {
     flex: none;
@@ -98,7 +99,7 @@
     min-height: 0;
     padding-block: var(--s16);
   }
-  /* The plugins page: sticky frosted tabs stay reachable while browsing long lists and preserve scroll per tab. */
+  /* The plugins page: opaque sticky tabs stay reachable while browsing long lists and preserve scroll per tab. */
   .plugins-page-tabs {
     min-width: 0;
     max-width: 100%;
@@ -106,16 +107,10 @@
   .plugins-page-tabs > .agh-scroll-tabs-viewport {
     position: sticky;
     top: 0;
-    z-index: 2;
+    z-index: 4;
     background: var(--agnes-bg-app-content);
+    border-bottom: 1px solid var(--agnes-line-primary);
     margin-bottom: var(--s20, 1.25rem);
-  }
-  @supports (backdrop-filter: blur(20px)) {
-    .plugins-page-tabs > .agh-scroll-tabs-viewport {
-      background: var(--agnes-bg-header-material);
-      -webkit-backdrop-filter: blur(20px) saturate(180%);
-      backdrop-filter: blur(20px) saturate(180%);
-    }
   }
   .plugins-page-panel {
     box-sizing: border-box;
@@ -125,6 +120,11 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 1.5rem;
+    overflow-x: clip;
+  }
+  .plugins-page-panel .agh-list-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 72px;
   }
   .plugins-page-panel > [data-testid="plugin-browser"] {
     width: 100%;

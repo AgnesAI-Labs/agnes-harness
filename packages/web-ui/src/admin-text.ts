@@ -31,6 +31,10 @@ export function sourceLabel(
   source: { type: string; ref: string },
   t: LocaleTranslator = englishText,
 ): string {
+  if (source.type === 'file' && source.ref.startsWith('file:./bundled-plugins/')) {
+    const bundled = t('source.bundled')
+    return bundled === 'source.bundled' ? 'Built-in plugin' : bundled
+  }
   const sourceTypeKey = `source.${source.type}`
   const translatedType = t(sourceTypeKey)
   const type = translatedType === sourceTypeKey ? source.type : translatedType

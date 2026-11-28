@@ -145,16 +145,9 @@ export function ResourcesTab({
     }
   }, [actionsHost])
   useEffect(() => {
-    if (!active || typeof requestAnimationFrame === 'undefined') {
-      queueMicrotask(() => {
-        if (visible.current === active) mounted.current?.setActive?.(active)
-      })
-      return
-    }
-    const frame = requestAnimationFrame(() => {
+    queueMicrotask(() => {
       if (visible.current === active) mounted.current?.setActive?.(active)
     })
-    return () => cancelAnimationFrame(frame)
   }, [active])
   useEffect(() => {
     let current = true
@@ -244,7 +237,7 @@ export function ResourcesTab({
             htmlType="button"
             appearance="primary"
             data-testid="mcp-create"
-            disabled
+            disabled={!loaded || !canSave}
             icon={<Icon name="plus" />}
           >
             {t('mcp.add')}

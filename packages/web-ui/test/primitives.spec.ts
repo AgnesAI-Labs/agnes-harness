@@ -508,7 +508,7 @@ for (const theme of ['light', 'dark'])
       ).not.toBe('rgba(0, 0, 0, 0)')
       const sidebar = (await page.locator('.sidebar').boundingBox())!
       if (width <= 900) {
-        for (const target of await page.locator('.workspace-heading, .workspace-new-session').all()) {
+        for (const target of await page.locator('.workspace-heading, .workspace-menu-trigger').all()) {
           const bounds = (await target.boundingBox())!
           expect(bounds.height).toBeGreaterThanOrEqual(width <= 767 ? 44 : 32)
         }
@@ -517,17 +517,17 @@ for (const theme of ['light', 'dark'])
         '.sidebar-section > .workspace-heading-row',
         '.workspace-group .workspace-heading-row',
         '.session-row',
-        '.workspace-new-session',
+        '.workspace-menu-trigger',
         '.session-menu-trigger',
       ]) {
-        // Desktop actions have a zero-width clipped container until their owning row is hovered.
-        if (selector === '.workspace-new-session')
+        // Desktop actions fade in when their owning row is hovered.
+        if (selector === '.workspace-menu-trigger')
           await page.locator('.workspace-group .workspace-heading-row').hover()
         if (selector === '.session-menu-trigger') await page.locator('.session-row').hover()
         const box = (await page.locator(selector).boundingBox())!
         expect(box.x, selector).toBeGreaterThanOrEqual(sidebar.x)
         expect(box.x + box.width, selector).toBeLessThanOrEqual(sidebar.x + sidebar.width)
-        if (selector === '.workspace-new-session') {
+        if (selector === '.workspace-menu-trigger') {
           const name = (await page.locator('.workspace-group .workspace-name').boundingBox())!
           const actions = (await page.locator('.workspace-row-actions').boundingBox())!
           expect(name.x + name.width).toBeLessThanOrEqual(actions.x)

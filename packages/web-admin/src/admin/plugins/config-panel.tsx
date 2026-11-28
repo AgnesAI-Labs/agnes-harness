@@ -21,6 +21,33 @@ import type { AdminContext } from './types.js'
 
 type ExactRow = Readonly<{ rowId: string; isCurrent(): boolean; onMissing(): void }>
 
+/** True when a plugin schema declares editable options or already stores non-empty values. */
+function hasConfigurableOptions(schema: unknown, value: unknown): boolean {
+  const hasNonEmptyValue =
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.keys(value).length > 0
+      : value !== undefined && value !== null
+  if (typeof schema === 'boolean') return schema && hasNonEmptyValue
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false
+  const node = schema as Record<string, unknown>
+  const props = node.properties
+  const hasProps = Boolean(
+    props && typeof props === 'object' && !Array.isArray(props) && Object.keys(props).length > 0,
+  )
+  const hasStructure =
+    hasProps ||
+    node.additionalProperties === true ||
+    Boolean(node.additionalProperties && typeof node.additionalProperties === 'object') ||
+    Array.isArray(node.oneOf) ||
+    Array.isArray(node.anyOf) ||
+    Array.isArray(node.enum) ||
+    Object.hasOwn(node, 'const') ||
+    typeof node.$ref === 'string' ||
+    (typeof node.type === 'string' && node.type !== 'object') ||
+    Array.isArray(node.type)
+  return hasStructure || hasNonEmptyValue
+}
+
 /** The workbench's bound Configure action uses the same editor and permissions as plugin details. */
 export function PluginRowConfiguration({
   context,
@@ -48,11 +75,13 @@ export function PluginConfigPanel({
   id,
   canSave,
   exactRow,
+  hasSummary = false,
 }: {
   api: PluginConfigApi
   id: string
   canSave: boolean
   exactRow?: ExactRow
+  hasSummary?: boolean
 }) {
   const { t } = useUiText(PLUGIN_CONFIG_ADMIN_NAMESPACE, pluginConfigAdminCatalog)
   const credentials = useCredentialOptions(id)
@@ -113,9 +142,10 @@ export function PluginConfigPanel({
     }
   }, [api, id, loadVersion, exactRow])
   const entry = snapshot?.entries.find((entry) => entry.rowId === rowId)
+  const configurable = Boolean(entry && hasConfigurableOptions(entry.schema, draft))
   const dirty = Boolean(entry && JSON.stringify(draft) !== JSON.stringify(entry.value))
   useEffect(() => {
-    if (!entry || invalidJson.size) {
+    if (!entry || !configurable || invalidJson.size) {
       generation.current++
       setValidating(false)
       return
@@ -145,7 +175,7 @@ export function PluginConfigPanel({
       clearTimeout(timer)
       abort.abort()
     }
-  }, [api, id, entry, draft, invalidJson, exactRow])
+  }, [api, id, entry, configurable, draft, invalidJson, exactRow])
   const change = (value: unknown) => {
     setDraft(value)
     setValidating(true)
@@ -206,65 +236,70 @@ export function PluginConfigPanel({
       )}
       {!snapshot && !notice && <SettingsState tone="loading">{t('loading')}</SettingsState>}
       {snapshot && !entry && <p className="plugin-config-empty">{t('empty')}</p>}
-      <div className="plugin-config-header">
-        <div className="plugin-config-header-meta">
-          {entry && snapshot && (
-            <>
-              {exactRow ? (
-                <span className="plugin-config-row-badge" data-testid="plugin-config-exact-row">
-                  {entry.rowId}
-                </span>
-              ) : snapshot.entries.length > 1 ? (
-                <SettingsSelect
-                  aria-label={t('row')}
-                  data-testid="plugin-config-entry"
-                  className="plugin-config-entry-select"
-                  value={rowId}
-                  disabled={saving}
-                  onChange={(event) => {
-                    const next = snapshot.entries.find((item) => item.rowId === event.currentTarget.value)
-                    if (next) {
-                      setValidating(true)
-                      setRowId(next.rowId)
-                      setDraft(next.value)
-                      setIssues([])
-                      setInvalidJson(new Set())
-                      setNotice('')
-                      setRefusalReason('')
-                    }
-                  }}
+      {(exactRow || (snapshot && (snapshot.entries.length > 1 || configurable))) && (
+        <div className="plugin-config-header">
+          <div className="plugin-config-header-meta">
+            {entry && snapshot && (
+              <>
+                {exactRow ? (
+                  <span className="plugin-config-row-badge" data-testid="plugin-config-exact-row">
+                    {entry.rowId}
+                  </span>
+                ) : snapshot.entries.length > 1 ? (
+                  <SettingsSelect
+                    aria-label={t('row')}
+                    data-testid="plugin-config-entry"
+                    className="plugin-config-entry-select"
+                    value={rowId}
+                    disabled={saving}
+                    onChange={(event) => {
+                      const next = snapshot.entries.find((item) => item.rowId === event.currentTarget.value)
+                      if (next) {
+                        setValidating(true)
+                        setRowId(next.rowId)
+                        setDraft(next.value)
+                        setIssues([])
+                        setInvalidJson(new Set())
+                        setNotice('')
+                        setRefusalReason('')
+                      }
+                    }}
+                  >
+                    {snapshot.entries.map((item) => (
+                      <option key={item.rowId} value={item.rowId}>
+                        {item.rowId}
+                      </option>
+                    ))}
+                  </SettingsSelect>
+                ) : null}
+                <span
+                  className="plugin-config-reload-pill"
+                  data-reload={entry.reload}
+                  data-testid="plugin-config-reload-mode"
                 >
-                  {snapshot.entries.map((item) => (
-                    <option key={item.rowId} value={item.rowId}>
-                      {item.rowId}
-                    </option>
-                  ))}
-                </SettingsSelect>
-              ) : (
-                <span className="plugin-config-row-badge">{entry.rowId}</span>
-              )}
-              <span
-                className="plugin-config-reload-pill"
-                data-reload={entry.reload}
-                data-testid="plugin-config-reload-mode"
-              >
-                {t(entry.reload === 'live' ? 'live' : 'next')}
-              </span>
-            </>
-          )}
+                  {t(entry.reload === 'live' ? 'live' : 'next')}
+                </span>
+              </>
+            )}
+          </div>
+          <Button
+            size="small"
+            appearance="ghost"
+            htmlType="button"
+            icon={<Icon name="refresh-cw" />}
+            disabled={saving}
+            onClick={() => setLoadVersion((value) => value + 1)}
+          >
+            {t('reload')}
+          </Button>
         </div>
-        <Button
-          size="small"
-          appearance="ghost"
-          htmlType="button"
-          icon={<Icon name="refresh-cw" />}
-          disabled={saving}
-          onClick={() => setLoadVersion((value) => value + 1)}
-        >
-          {t('reload')}
-        </Button>
-      </div>
-      {entry && snapshot && (
+      )}
+      {entry && snapshot && !configurable && !hasSummary && (
+        <p className="plugin-config-empty" data-testid="plugin-config-no-options">
+          {t('noOptions')}
+        </p>
+      )}
+      {entry && snapshot && configurable && (
         <>
           {issues.length > 0 && (
             <ul className="plugin-config-errors" data-testid="plugin-config-errors">
@@ -325,23 +360,25 @@ export function PluginConfigPanel({
               </div>
             </div>
           </form>
-          <Disclosure
-            variant="plain"
-            className="plugin-config-history"
-            data-testid="plugin-config-history"
-            summary={t('audit')}
-          >
-            <p className="plugin-config-revision">{t('revision', { revision: snapshot.revision })}</p>
-            {snapshot.audit
-              .filter((fact) => fact.rowId === rowId)
-              .map((fact) => (
-                <article key={fact.revision} className="plugin-config-audit-item">
-                  <p>{t('auditFact', { who: fact.who, when: fact.when })}</p>
-                  <pre>{JSON.stringify({ before: fact.before, after: fact.after }, null, 2)}</pre>
-                </article>
-              ))}
-          </Disclosure>
         </>
+      )}
+      {entry && snapshot && (configurable || snapshot.audit.some((fact) => fact.rowId === rowId)) && (
+        <Disclosure
+          variant="plain"
+          className="plugin-config-history"
+          data-testid="plugin-config-history"
+          summary={t('audit')}
+        >
+          <p className="plugin-config-revision">{t('revision', { revision: snapshot.revision })}</p>
+          {snapshot.audit
+            .filter((fact) => fact.rowId === rowId)
+            .map((fact) => (
+              <article key={fact.revision} className="plugin-config-audit-item">
+                <p>{t('auditFact', { who: fact.who, when: fact.when })}</p>
+                <pre>{JSON.stringify({ before: fact.before, after: fact.after }, null, 2)}</pre>
+              </article>
+            ))}
+        </Disclosure>
       )}
     </section>
   )

@@ -146,7 +146,13 @@ export function matchesSettings(query: string, text: string): boolean {
 }
 
 export function revealSettingsAnchor(anchor: string): void {
-  const node = document.getElementById(anchor)
+  const node =
+    document.getElementById(anchor) ??
+    (anchor === 'auxiliary-models'
+      ? document.getElementById('config-auxiliary-models')
+      : anchor === 'side-models'
+        ? document.getElementById('config-side-models')
+        : null)
   if (!node) return
   // A row that opens a subpage is revealed by opening that subpage.
   if (node.dataset.settingsDrill !== undefined) {

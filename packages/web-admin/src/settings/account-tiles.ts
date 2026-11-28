@@ -371,6 +371,26 @@ export function settledTest(test: () => void) {
   }
 }
 
+/** Resolves the display label for the account header, preserving known gateway/relay preset names. */
+export function resolveDisplayProviderLabel(
+  provider: Readonly<{ id: string; label: string }> | undefined,
+  baseUrl: string,
+  tr: (key: string) => string,
+): string {
+  if (!provider) return ''
+  const normalized = baseUrl.trim().replace(/\/+$/, '').toLowerCase()
+  if (provider.id === COMPATIBLE_PROVIDER) {
+    if (normalized === LLM_SG_BASE_URL.toLowerCase()) return tr('accounts.llmSg')
+    const relay = RELAY_PRESETS.find(([, url]) => url.toLowerCase() === normalized)
+    if (relay) return tr(`accounts.preset.${relay[0]}`)
+  }
+  if (provider.id === 'agnes-ai') {
+    if (normalized === AGNES_INTERNATIONAL_BASE_URL.toLowerCase()) return tr('accounts.agnesInternational')
+    if (normalized === 'https://api.agnes-ai.cn/v1') return tr('accounts.agnesCn')
+  }
+  return provider.label
+}
+
 /**
  * A new account's dialog names the step on screen ("Add account", then "Connect <provider>") above
  * a two-step indicator; an account being edited keeps its own title and shows no steps.

@@ -114,7 +114,7 @@ export function SideModelList(props: SideModelListProps) {
           )}
         </>
       }
-      actions={addButton}
+      actions={empty && props.kind === 'decision' ? undefined : addButton}
     >
       {!empty && (
         <p className="side-models-note" data-testid={`${words.id}-note`}>
@@ -125,7 +125,10 @@ export function SideModelList(props: SideModelListProps) {
         <SettingsGroup className="side-models-empty">
           <div className="side-models-empty-row" data-testid={`${words.id}-empty`}>
             {words.emptyInline ? (
-              <span>{t(words.emptyInline)}</span>
+              <>
+                <span className="side-models-empty-copy">{t(words.emptyInline)}</span>
+                {addButton}
+              </>
             ) : (
               <>
                 <strong>{t(words.emptyTitle)}</strong>

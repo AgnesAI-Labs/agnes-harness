@@ -344,7 +344,7 @@ describe('loading', () => {
 })
 
 describe('startup check notice', () => {
-  it('floats clear of headers: under the top bar when wide, along the bottom when narrow', async () => {
+  it('floats clear of top-right actions and yields to open dialogs and push pages', async () => {
     const { readFileSync } = await import('node:fs')
     const { resolve } = await import('node:path')
     const css = readFileSync(resolve(__dirname, '../src/tokens.css'), 'utf8')
@@ -352,7 +352,12 @@ describe('startup check notice', () => {
     expect(groups).toMatch(
       /@container \(max-width: 560px\) \{[\s\S]*?\.agnes-doctor-footer-actions \{[^}]*flex-wrap: wrap;[^}]*flex-basis: 100%;/,
     )
-    expect(css).toMatch(/\.agnes-doctor-notice \{\s*position: fixed;\s*top: 3\.5rem;/)
+    expect(css).toMatch(
+      /\.agnes-doctor-notice \{\s*position: fixed;\s*top: auto;\s*right: 1\.25rem;\s*bottom: 1\.25rem;/,
+    )
+    expect(css).toMatch(
+      /body:has\(dialog\[open\]\) \.agnes-doctor-notice,\s*body:has\(\.home-page-push > \.agh-push-body:not\(\[hidden\]\)\) \.agnes-doctor-notice \{/,
+    )
     expect(css).toMatch(
       /@media \(max-width: 900px\) \{\s*\.agnes-doctor-notice \{\s*top: auto;[^}]*bottom: max\(1rem, env\(safe-area-inset-bottom\)\);/,
     )

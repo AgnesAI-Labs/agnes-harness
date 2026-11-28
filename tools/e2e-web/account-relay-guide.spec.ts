@@ -66,19 +66,57 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await expect(accountsHost.locator('[data-provider="openai-compatible"]')).toBeVisible()
     await expect(accountsHost.locator('[data-provider="more"]')).toHaveCount(0)
 
-    // Pick DeepSeek, paste a whitespace-wrapped relay key -> trims key and displays relay guide card.
+    // Pick DeepSeek, test BOTH 51-char and 55-char whitespace-wrapped relay keys -> trim cleanly and show 4 one-click gateway switchers.
+    const syntheticRelay51 = ['sk-', 'TestRelayKey0123456789abcdefghijklmnopqrstuvwxyz'].join('')
+    expect(syntheticRelay51.length).toBe(51)
+    expect(syntheticRelay.length).toBe(55)
     await accountsHost.locator('[data-provider="deepseek"]').click()
     const keyInput = page.locator('#config-api-key')
     await expect(keyInput).toBeVisible()
+    await keyInput.fill(`  ${syntheticRelay51}  `)
+    await keyInput.blur()
+    await expect(keyInput).toHaveValue(syntheticRelay51)
+    const relayGuide = page.getByTestId('account-relay-guide')
+    await expect(relayGuide).toBeVisible()
+
+    // Test all 4 one-click switch CTAs preserving the key AND keeping each gateway preset title in the heading.
+    await page.getByTestId('relay-switch-agnes-cn').click()
+    await expect(keyInput).toHaveValue(syntheticRelay51)
+    await expect(page.locator('#config-detail-title')).toContainText('Agnes AI 国内网关')
+    await expect(page.locator('#config-provider-name')).toHaveText('Agnes AI 国内网关')
+
+    await page.locator('#config-provider-change').click()
+    await page.locator('#config-provider-choices [data-provider="deepseek"]').click()
     await keyInput.fill(`  ${syntheticRelay}  `)
     await keyInput.blur()
     await expect(keyInput).toHaveValue(syntheticRelay)
-    const relayGuide = page.getByTestId('account-relay-guide')
     await expect(relayGuide).toBeVisible()
-    await expect(page.getByTestId('relay-switch-agnes-cn')).toBeVisible()
-    await expect(page.getByTestId('relay-switch-custom')).toBeVisible()
 
-    // Leaving via the top breadcrumb ("返回到 模型与账号") back to the welcome wall and picking custom compatible preserves the 55-char key with 0 cross-origin auto-probes.
+    await page.getByTestId('relay-switch-agnes-intl').click()
+    await expect(keyInput).toHaveValue(syntheticRelay)
+    await expect(page.locator('#config-detail-title')).toContainText('Agnes AI 国际版')
+    await expect(page.locator('#config-provider-name')).toHaveText('Agnes AI 国际版')
+
+    await page.locator('#config-provider-change').click()
+    await page.locator('#config-provider-choices [data-provider="deepseek"]').click()
+    await expect(relayGuide).toBeVisible()
+    await page.getByTestId('relay-switch-llm-sg').click()
+    await expect(keyInput).toHaveValue(syntheticRelay)
+    await expect(page.locator('#config-base-url')).toHaveValue('https://api.llm.sg/v1')
+    await expect(page.locator('#config-detail-title')).toContainText('llm.sg')
+    await expect(page.locator('#config-provider-name')).toHaveText('llm.sg')
+
+    await page.locator('#config-provider-change').click()
+    await page.locator('#config-provider-choices [data-provider="deepseek"]').click()
+    await expect(relayGuide).toBeVisible()
+    await page.getByTestId('relay-switch-custom').click()
+    await expect(keyInput).toHaveValue(syntheticRelay)
+    await expect(page.locator('#config-base-url')).toHaveValue('')
+
+    // Return to DeepSeek and test breadcrumb return to welcome wall -> custom compatible preserves 55-char key with 0 cross-origin auto-probes.
+    await page.locator('#config-provider-change').click()
+    await page.locator('#config-provider-choices [data-provider="deepseek"]').click()
+    await expect(keyInput).toHaveValue(syntheticRelay)
     await page.getByTestId('settings-subpage-back').click()
     await expect(accountsHost.locator('[data-provider="openai-compatible"]')).toBeVisible()
     await accountsHost.locator('[data-provider="openai-compatible"]').click()
@@ -169,7 +207,7 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await expect(page.locator('#config-provider')).toHaveValue('deepseek')
     await expect(keyInput).toHaveValue(syntheticRelay)
 
-    // A brand-new incognito browser context must still render the unverified compatible account honestly (never claiming "已连接").
+    // A brand-new incognito browser context must still render the unverified compatible account honestly (never claiming "已连接") and dual-client revision conflict is surfaced cleanly.
     const incognito = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     try {
       const freshPage = await incognito.newPage()
@@ -181,6 +219,29 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
       await expect(freshRow).toBeVisible()
       await expect(freshRow).toHaveAttribute('data-status', 'unverified')
       await expect(freshRow.locator('.agh-tag[data-tone="warn"]')).toContainText('待验证')
+
+      // Dual-client CONFIG_REVISION_CONFLICT: Client B bumps revision while Client A holds a stale draft.
+      await freshRow.locator('.config-account-select').click()
+      const client = await runtime.connect()
+      const snap = await client.config.get()
+      const targetAcct = snap.accounts?.find((row) => row.baseUrl.includes('127.0.0.1:9'))
+      expect(targetAcct).toBeDefined()
+      await client.config.save({
+        providerId: targetAcct!.providerId,
+        accountId: targetAcct!.accountId,
+        label: 'Updated Elsewhere',
+        baseUrl: targetAcct!.baseUrl,
+        model: targetAcct!.model,
+        models: [...targetAcct!.models],
+        expectedRevision: snap.revision,
+      })
+      const freshName = freshPage.locator('#config-account-name')
+      if (!(await freshName.isVisible())) {
+        await freshPage.locator('#config-account-advanced > .agh-disclosure-summary').click()
+      }
+      await freshName.fill('Stale Draft Name')
+      await freshPage.locator('#config-save').click()
+      await expect(freshPage.locator('#config-error')).toContainText(/别处|冲突|重新/)
     } finally {
       await incognito.close()
     }

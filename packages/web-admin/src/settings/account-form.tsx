@@ -18,7 +18,7 @@ import {
   setDisclosureOpen,
   setSettingsSelectOptions,
 } from '@agnes/web-ui'
-import { COMPATIBLE_PROVIDER, syncAccountHeading } from './account-tiles.js'
+import { COMPATIBLE_PROVIDER, resolveDisplayProviderLabel, syncAccountHeading } from './account-tiles.js'
 import { configurationField, optionalElement, type SettingsElements } from './dialog.js'
 
 /** The account form's fields that can be wrong: each names its control and the line under it. */
@@ -162,21 +162,22 @@ export function accountForm(ui: SettingsElements) {
       // A compatible endpoint has no default address to show, offer back or fall back to.
       const compatible = provider?.id === COMPATIBLE_PROVIDER
       const defaultUrl = compatible ? '' : (provider?.baseUrl ?? '')
+      const displayLabel = resolveDisplayProviderLabel(provider, ui.baseUrl.value || defaultUrl, tr)
       syncAccountHeading(
         optionalElement('config-detail-title', 'h3'),
         state.step,
         state.editing,
         state.inline,
-        provider?.label ?? '',
+        displayLabel,
         tr,
       )
       const logo = byId('config-provider-logo')
       if (logo) {
-        logo.textContent = (provider?.label.trim()[0] ?? '').toUpperCase()
+        logo.textContent = (displayLabel.trim()[0] ?? '').toUpperCase()
         logo.dataset.hue = String(providerHue(provider?.id ?? ''))
       }
       const title = byId('config-provider-name')
-      if (title) title.textContent = provider?.label ?? ''
+      if (title) title.textContent = displayLabel
       const host = byId('config-provider-host')
       if (host) {
         const endpointValid = state.endpointValid ?? true

@@ -15,17 +15,26 @@ export function useTabIndicator(selected: string) {
       tabs.style.setProperty('--tab-indicator-width', `${active.offsetWidth}px`)
       tabs.dataset.tabIndicator = ''
     }
-    measure()
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : undefined
     observer?.observe(tabs)
     observer?.observe(active)
     const panelId = active.getAttribute('aria-controls')
     const panel = panelId ? tabs.ownerDocument.getElementById(panelId) : null
     panel?.removeAttribute('data-settings-tab-panel')
-    const nextFrame = requestAnimationFrame(() => panel?.setAttribute('data-settings-tab-panel', ''))
+    const nextFrame =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(() => {
+            measure()
+            panel?.setAttribute('data-settings-tab-panel', '')
+          })
+        : undefined
+    if (nextFrame === undefined) {
+      measure()
+      panel?.setAttribute('data-settings-tab-panel', '')
+    }
     return () => {
       observer?.disconnect()
-      cancelAnimationFrame(nextFrame)
+      if (nextFrame !== undefined) cancelAnimationFrame(nextFrame)
       panel?.removeAttribute('data-settings-tab-panel')
     }
   }, [selected])

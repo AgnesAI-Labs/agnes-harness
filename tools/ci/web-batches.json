@@ -158,7 +158,12 @@
       },
       {
         "id": "main-23",
-        "args": ["plugin-config.spec.ts"],
+        "args": [
+          "plugin-config.spec.ts",
+          "account-relay-guide.spec.ts",
+          "plugin-tab-state.spec.ts",
+          "v3-apple-polish.spec.ts"
+        ],
         "widths": "",
         "timeoutMinutes": 10
       },
@@ -370,6 +375,9 @@
           "community-market-metadata.spec.ts",
           "memory.spec.ts",
           "plugin-config.spec.ts",
+          "account-relay-guide.spec.ts",
+          "plugin-tab-state.spec.ts",
+          "v3-apple-polish.spec.ts",
           "session-create.spec.ts"
         ],
         "widths": "",

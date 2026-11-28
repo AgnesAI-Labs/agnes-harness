@@ -13,7 +13,7 @@ export const pluginConfigCatalog: LocaleCatalog = {
     key: 'Key',
     rename: 'Rename key',
     json: 'JSON editor',
-    fallback: 'Edit this subtree as JSON. The complete schema is validated by the server.',
+    fallback: 'Edit this section in JSON format; settings are validated on save.',
     secretHelp:
       'Secret reference only (secret://namespace/name). Store the secret in the credential store first.',
     invalid: 'Invalid field ({code}).',
@@ -39,7 +39,7 @@ export const pluginConfigCatalog: LocaleCatalog = {
     key: '键名',
     rename: '修改键名',
     json: 'JSON 编辑器',
-    fallback: '此子树使用 JSON 编辑；服务端会校验完整 schema。',
+    fallback: '以 JSON 格式编辑此部分配置，保存时会自动校验。',
     secretHelp: '仅填写密钥引用（secret://namespace/name），请先在凭据存储中保存密钥。',
     invalid: '字段不合法（{code}）。',
     syntax: '请输入合法 JSON。',

@@ -1734,24 +1734,26 @@
     min-height: var(--s32);
   }
 
-  /* Phone navigation keeps single-line tab labels inside full touch targets and scrolls cleanly. */
+  /* Phone navigation shares the available strip; long labels wrap inside full touch targets. */
   @media (max-width: 767px) {
     .ant-tabs-dropdown .ant-tabs-dropdown-menu-item {
       min-height: var(--control-height-touch);
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-list {
-      flex: 0 0 auto;
-      min-width: 100%;
+      flex: 1 1 auto;
+      width: 100%;
+      min-width: 0;
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-tab {
-      flex: 0 0 auto;
+      flex: 1 1 0;
       min-width: var(--control-height-touch);
       min-height: var(--control-height-touch);
-      padding: var(--s8) var(--s12);
+      padding: var(--s8) var(--s4);
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-tab-btn {
-      white-space: nowrap;
-      overflow-wrap: normal;
+      width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
       text-align: center;
     }
   }
@@ -3347,6 +3349,23 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-md);
     background: var(--agnes-bg-subtle);
+  }
+  .plugin-schema-json-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  .plugin-schema-json-note {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
   }
   .plugin-schema-subcard > legend {
     padding: 0;

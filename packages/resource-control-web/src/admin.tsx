@@ -839,8 +839,13 @@ function openMcpDialog(server?: McpServerDescriptor, t: LocaleTranslator = activ
     : (document.getElementById('mcp-method-local') ?? $('mcp-name', 'input'))
   focus.focus()
 }
-function syncResourcePickers(t: LocaleTranslator = activeResourceText): void {
-  for (const picker of mcpPickers) picker.destroy()
+function syncResourcePickers(t: LocaleTranslator = activeResourceText, recreate = true): void {
+  if (recreate) {
+    for (const picker of mcpPickers) picker.destroy()
+    mcpPickers = []
+  }
+  const fields = document.getElementById('mcp-connection-fields')
+  if (mcpPickers.length || fields?.hidden) return
   mcpPickers = [
     createSelectPicker($('mcp-sandbox', 'select'), { label: t('sandbox.title') }),
     createSelectPicker(mcpTransport, { label: t('select.transport') }),
@@ -848,9 +853,9 @@ function syncResourcePickers(t: LocaleTranslator = activeResourceText): void {
     createSelectPicker($('mcp-header-name', 'select'), { label: t('select.header') }),
   ]
 }
-
 function syncTransport(t: LocaleTranslator = activeResourceText): void {
   syncMcpTransport(mcpTransport, mcpSecretKind, t)
+  syncResourcePickers(t, false)
   for (const picker of mcpPickers) picker.sync()
   syncMcpFieldFeedback()
 }
@@ -1082,6 +1087,7 @@ function bindMcpControls(page: ResourceAdminPage, stop: AbortController): void {
       })
   }
   form.addEventListener('submit', submit, bound)
+  mcpWizard?.localize()
   syncResourcePickers(page.text)
   syncTransport(page.text)
   mcpPresets.setAvailability({ hidden: createButton.hasAttribute('hidden'), disabled: createButton.disabled })
