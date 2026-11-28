@@ -2030,6 +2030,17 @@
     color: var(--agnes-brand-primary);
     background: var(--agnes-brand-emphasis-soft);
   }
+  .side-editor-route[data-draft="true"] {
+    gap: var(--s4);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+  .side-editor-route[data-draft="true"] code {
+    padding: 0;
+    color: var(--agnes-text-secondary);
+    background: transparent;
+    font-size: var(--font-size-xs);
+  }
   .side-editor-mono {
     font-family: var(--font-mono);
     font-size: 0.8125rem;

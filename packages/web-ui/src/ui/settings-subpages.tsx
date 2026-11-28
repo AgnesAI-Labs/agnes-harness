@@ -82,6 +82,12 @@ export function SettingsSubpageFrame({
     dialog.addEventListener('close', reset)
     return () => dialog.removeEventListener('close', reset)
   }, [reset, root])
+  // An open subpage (including direct URL links on narrow viewports) must always show detail view.
+  useEffect(() => {
+    if (!stack.length) return
+    const shell = root.current?.closest<HTMLElement>('#config-form')
+    if (shell) shell.dataset.settingsView = 'detail'
+  }, [stack.length, root])
   // A subpage that finished by itself (a saved form) closes at once.
   useEffect(() => {
     const node = root.current

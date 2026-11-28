@@ -64,7 +64,7 @@ export const resourceAdminLocaleCatalog: LocaleCatalog = {
     'action.refresh-skills':
       'Refresh the Skill catalog\nThe host scans configured folders and updates skills using the existing rules. Newly discovered skills will be enabled.',
     'action.edit-mcp': 'Edit {name}',
-    'action.create-mcp': 'Add MCP service',
+    'action.create-mcp': 'Add external tool',
     'action.update-mcp-summary':
       'Update MCP “{name}”\nVersion: {revision}\nThe service must be enabled again after updating.',
     'action.create-mcp-summary':
@@ -109,7 +109,7 @@ export const resourceAdminLocaleCatalog: LocaleCatalog = {
     'select.transport': 'Transport',
     'select.secret': 'Credential method',
     'select.header': 'HTTP Header',
-    'form.title.create': 'Add MCP service',
+    'form.title.create': 'Add external tool',
     'form.title.edit': 'Edit {name}',
     'form.action.create': 'Create service',
     'form.action.update': 'Save changes',
@@ -167,7 +167,7 @@ export const resourceAdminLocaleCatalog: LocaleCatalog = {
     'action.remove-mcp-summary': '移除 MCP「{name}」\n{revision}\n后台会阻断仍被使用或尚未安全退役的定义。',
     'action.refresh-skills': '刷新技能目录\n后台将扫描已配置目录并按现有规则更新技能；新发现的技能会启用。',
     'action.edit-mcp': '编辑 {name}',
-    'action.create-mcp': '添加 MCP 服务',
+    'action.create-mcp': '添加外部工具',
     'action.update-mcp-summary': '更新 MCP「{name}」\n版本：{revision}\n更新后需要重新启用。',
     'action.create-mcp-summary': '创建 MCP「{name}」\n它将以停用状态保存，可在检查后直接启用。',
     'action.adjust-priority': '调整同名 技能「{name}」的覆盖优先级：{current} → {next}。不会改变启用状态。',
@@ -204,7 +204,7 @@ export const resourceAdminLocaleCatalog: LocaleCatalog = {
     'select.transport': '传输',
     'select.secret': '凭据方式',
     'select.header': 'HTTP Header',
-    'form.title.create': '添加 MCP 服务',
+    'form.title.create': '添加外部工具',
     'form.title.edit': '编辑 {name}',
     'form.action.create': '创建服务',
     'form.action.update': '保存修改',

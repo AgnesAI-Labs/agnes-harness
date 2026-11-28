@@ -10,7 +10,6 @@ import {
   type ConfirmController,
   createConfirmController,
   createDocumentLocaleSource,
-  createSelectPicker,
   createUiTranslator,
   isPageDialog,
   type LocaleTranslator,
@@ -27,7 +26,6 @@ import {
   resourceFailureKey,
   resourceFailureLabel,
   resourceListLocaleCatalog,
-  type SelectPicker,
   SkillDetailContent,
   showDialogHost,
   UiLocaleProvider,
@@ -43,10 +41,13 @@ import { writeMcpDefinition } from './mcp-definition-fields.js'
 import { readMcpStatus, readMcpTools } from './mcp-detail-status.js'
 import {
   createMcpForm,
+  createMcpPickers,
+  focusMcpDialog,
   keepToolDisclosure,
   McpFormValidationError,
   sandboxProfileOf,
   saveToolDisclosure,
+  scheduleMcpWarm,
   syncMcpTransport,
 } from './mcp-form.js'
 import { mountMcpPresets } from './mcp-presets.js'
@@ -70,7 +71,7 @@ let form!: HTMLFormElement
 let mcpTransport!: HTMLSelectElement
 let mcpSecretKind!: HTMLSelectElement
 let mcpForm!: ReturnType<typeof createMcpForm>
-let mcpPickers: SelectPicker[] = []
+let mcpPickers: ReturnType<typeof createMcpPickers> | undefined
 let mcpWizard: ReturnType<typeof mountMcpWizard> | undefined
 let mcpPresets: ReturnType<typeof mountMcpPresets> | undefined
 // The lists have independent lifetimes. Only the foreground list may use the shared dialogs.
@@ -837,26 +838,11 @@ function openMcpDialog(server?: McpServerDescriptor, t: LocaleTranslator = activ
   const focus = server
     ? $('mcp-name', 'input')
     : (document.getElementById('mcp-method-local') ?? $('mcp-name', 'input'))
-  focus.focus()
-}
-function syncResourcePickers(t: LocaleTranslator = activeResourceText, recreate = true): void {
-  if (recreate) {
-    for (const picker of mcpPickers) picker.destroy()
-    mcpPickers = []
-  }
-  const fields = document.getElementById('mcp-connection-fields')
-  if (mcpPickers.length || fields?.hidden) return
-  mcpPickers = [
-    createSelectPicker($('mcp-sandbox', 'select'), { label: t('sandbox.title') }),
-    createSelectPicker(mcpTransport, { label: t('select.transport') }),
-    createSelectPicker(mcpSecretKind, { label: t('select.secret') }),
-    createSelectPicker($('mcp-header-name', 'select'), { label: t('select.header') }),
-  ]
+  focusMcpDialog(dialog, focus, isPageDialog(dialog))
 }
 function syncTransport(t: LocaleTranslator = activeResourceText): void {
   syncMcpTransport(mcpTransport, mcpSecretKind, t)
-  syncResourcePickers(t, false)
-  for (const picker of mcpPickers) picker.sync()
+  mcpPickers?.sync(t)
   syncMcpFieldFeedback()
 }
 
@@ -949,6 +935,7 @@ function bindResourceControls(page: ResourceAdminPage): void {
     }
     page.elements.create.addEventListener('click', () => openMcpDialog(), bound)
     if (!page.embedded) ensureMcpControls()
+    else scheduleMcpWarm(stop.signal, () => ensureMcpControls?.())
   }
   releaseControls = () => {
     stop.abort()
@@ -960,8 +947,8 @@ function bindResourceControls(page: ResourceAdminPage): void {
     if (mcpWizard && dialog.open) dialog.close()
     ensureMcpControls = undefined
     editing = undefined
-    for (const picker of mcpPickers) picker.destroy()
-    mcpPickers = []
+    mcpPickers?.destroy()
+    mcpPickers = undefined
     mcpWizard?.dispose()
     mcpWizard = undefined
     mcpPresets?.dispose()
@@ -988,6 +975,7 @@ function bindMcpControls(page: ResourceAdminPage, stop: AbortController): void {
     secretKind: mcpSecretKind,
     text: () => activeResourceText,
   })
+  mcpPickers = createMcpPickers(mcpTransport, mcpSecretKind)
   mcpWizard = mountMcpWizard(
     () => activeResourceText,
     () => syncTransport(),
@@ -1088,7 +1076,7 @@ function bindMcpControls(page: ResourceAdminPage, stop: AbortController): void {
   }
   form.addEventListener('submit', submit, bound)
   mcpWizard?.localize()
-  syncResourcePickers(page.text)
+  mcpPickers.sync(page.text, true)
   syncTransport(page.text)
   mcpPresets.setAvailability({ hidden: createButton.hasAttribute('hidden'), disabled: createButton.disabled })
 }
@@ -1096,7 +1084,7 @@ function bindMcpControls(page: ResourceAdminPage, stop: AbortController): void {
 function localizeResourceControls(t: LocaleTranslator): void {
   activeResourceText = t
   if (!mcpWizard) return
-  syncResourcePickers(t)
+  mcpPickers?.sync(t, true)
   syncTransport(t)
   mcpPresets?.localize()
   mcpWizard?.localize()

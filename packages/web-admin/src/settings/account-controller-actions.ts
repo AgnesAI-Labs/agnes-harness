@@ -410,7 +410,7 @@ export async function runConfigurationLoad(params: {
   try {
     const [{ snapshot, providers: nextProviders }] = await Promise.all([
       loadConfigurationBundle(params.client, params.tr),
-      params.silent ? Promise.resolve() : waitForColdSettingsPaint(),
+      waitForColdSettingsPaint(),
     ])
     if (!params.isCurrent()) return
     const nextSig = params.silent ? buildConfigSnapshotSignature(snapshot, nextProviders) : ''

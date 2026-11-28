@@ -45,7 +45,7 @@ export const securityUxCatalog: LocaleCatalog = {
     conflict:
       'Default permissions were just changed elsewhere to “{actual}”. Your choice “{chosen}” was not saved.',
     defaultRecipeHelp:
-      'A recipe selects tools and defaults for new conversations; permissions decide which actions can run. Default follows this profile.',
+      'Sets the default tool scope for new conversations by scenario; permissions decide which actions run automatically. Default follows this profile.',
     defaultRecipeFollow: 'Default ({name})',
     commandIsolation: 'Command isolation',
     isolationDetails: 'Isolation details',
@@ -104,7 +104,7 @@ export const securityUxCatalog: LocaleCatalog = {
     defaultRecipe: '默认权限模式',
     conflict: '默认权限刚在别处改成了「{actual}」。你的选择「{chosen}」没有保存。',
     defaultRecipeHelp:
-      '配方选择新对话可用的工具与默认配置；权限决定这些工具能否直接执行。「默认」跟随当前配置。',
+      '按场景设定新对话默认可用的工具范围；权限决定这些工具能否直接执行。「默认」跟随当前配置。',
     defaultRecipeFollow: '默认（{name}）',
     commandIsolation: '命令隔离',
     isolationDetails: '隔离详情',

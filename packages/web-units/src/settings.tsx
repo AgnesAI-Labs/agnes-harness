@@ -260,10 +260,8 @@ function SettingsBuiltinImpl(
           const entriesChanged =
             current.entries.length !== entries.length ||
             current.entries.some((entry, index) => entry !== entries[index])
-          // Flush synchronously when the visible tab set changes so newly revealed tabs and keyboard
-          // focus observe current attributes; same-group tab clicks stay async to stay under 16ms.
-          if (entriesChanged || groupChanged || tabFocused)
-            flushSync(() => navigation.update({ entries, selected: id }))
+          // Flush synchronously only when the visible tab set changes; same-group clicks stay async under 16ms.
+          if (entriesChanged || groupChanged) flushSync(() => navigation.update({ entries, selected: id }))
           else if (current.selected !== id) navigation.update({ entries, selected: id })
         }
         if (notify) {
@@ -305,8 +303,12 @@ function SettingsBuiltinImpl(
         }
         if (notify && !tabFocused && window.matchMedia('(max-width: 767px)').matches)
           root.querySelector<HTMLButtonElement>('#settings-back')?.focus({ preventScroll: true })
-        if (tabFocused)
-          tabs?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus({ preventScroll: true })
+        if (tabFocused) {
+          const nextTab = [...(tabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])].find(
+            (el) => el.dataset.settingsSection === id,
+          )
+          if (nextTab && document.activeElement !== nextTab) nextTab.focus({ preventScroll: true })
+        }
       }
       navigateRef.current = navigate
       const back = root.querySelector<HTMLButtonElement>('#settings-back')
@@ -435,6 +437,10 @@ function SettingsBuiltinImpl(
       }
       listeners.push(options.sections.subscribe(syncEntries))
       navigate('model', false)
+      if (searchParamRoute('settings').read().length > 0) {
+        const shell = form()
+        if (shell) shell.dataset.settingsView = 'detail'
+      }
     } else {
       bind('model-settings', { pane: 'model' })
       bind('appearance-settings', { pane: 'appearance' })

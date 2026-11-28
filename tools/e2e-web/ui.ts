@@ -108,12 +108,21 @@ export async function expand(root: import('@playwright/test').Locator) {
 
 /** Consecutive activity steps have their own disclosure inside the turn process. */
 export async function expandActivityGroups(turn: import('@playwright/test').Locator) {
-  for (const group of await turn.getByTestId('turn-activity-toggle').all()) {
-    if ((await group.isVisible()) && (await group.getAttribute('aria-expanded')) !== 'true') {
-      await group.click()
-      await expect(group).toHaveAttribute('aria-expanded', 'true')
+  await expect(async () => {
+    const process = turn.getByTestId('turn-process-toggle')
+    if (
+      (await process.count()) > 0 &&
+      (await process.isVisible()) &&
+      (await process.evaluate((node) => node.parentElement?.getAttribute('data-open') !== 'true'))
+    )
+      await process.click({ timeout: 2_000 })
+    for (const group of await turn.getByTestId('turn-activity-toggle').all()) {
+      if ((await group.isVisible()) && (await group.getAttribute('aria-expanded')) !== 'true') {
+        await group.click({ timeout: 2_000 })
+        await expect(group).toHaveAttribute('aria-expanded', 'true', { timeout: 2_000 })
+      }
     }
-  }
+  }).toPass({ timeout: 15_000 })
 }
 
 export async function sidebar(page: Page) {
@@ -490,8 +499,8 @@ export async function chooseWorkspace(page: Page, runtime: Pick<Runtime, 'worksp
   // The chip opens the workspace switcher; adding a workspace opens the full dialog.
   if (!(await workspace.isVisible()) && (await chip.getAttribute('title')) !== workspacePath) {
     await expect(chip).toBeEnabled({ timeout: 30_000 })
-    await chip.click()
     choosingFromPicker = true
+    await chip.click()
     await expect(picker).toBeVisible()
     const existing = picker.getByTitle(workspacePath, { exact: true })
     if (await existing.count()) {
@@ -533,20 +542,22 @@ export async function fresh(page: Page, locale = 'en') {
 export async function fullAccess(page: Page, locale = 'en') {
   const permission = page.locator('#composer-permission')
   await expect(permission).toBeEnabled()
-  await permission.click()
   const option = page.getByRole('option', { name: locale === 'en' ? /^Full access\b/ : /^完全访问/ })
-  await expect(option).toBeVisible()
-  // Playwright visibility includes opacity-zero menus. Finish the finite entry motion before
-  // hit-testing an option whose popup is still translating; no sleep or action retry is needed.
-  await option.evaluate(async (element) => {
-    const motions: Animation[] = []
-    for (let node: Element | null = element; node; node = node.parentElement)
-      for (const motion of node.getAnimations())
-        if (motion.playState === 'running' && motion.effect?.getComputedTiming().endTime !== Infinity)
-          motions.push(motion)
-    await Promise.all(motions.map((motion) => motion.finished.catch(() => undefined)))
-  })
-  await option.click()
+  // Session controls can refresh right after opening a new conversation and close a just-opened popover;
+  // ensure the option is open, finish finite entry motion, and click cleanly.
+  await expect(async () => {
+    if (!(await option.isVisible())) await permission.click()
+    await expect(option).toBeVisible({ timeout: 2_000 })
+    await option.evaluate(async (element) => {
+      const motions: Animation[] = []
+      for (let node: Element | null = element; node; node = node.parentElement)
+        for (const motion of node.getAnimations())
+          if (motion.playState === 'running' && motion.effect?.getComputedTiming().endTime !== Infinity)
+            motions.push(motion)
+      await Promise.all(motions.map((motion) => motion.finished.catch(() => undefined)))
+    })
+    await option.click({ timeout: 2_000 })
+  }).toPass({ timeout: 15_000 })
   await expect(permission).toContainText(locale === 'en' ? 'Full access' : '完全访问')
   await expect(page.locator('#permission-picker-popover')).toBeHidden()
   await page

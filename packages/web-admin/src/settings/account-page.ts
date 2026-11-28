@@ -36,6 +36,8 @@ export function bindAccountPage(
       hostMode = mode
       next.append(form)
       form.dataset.page = mode
+      const shell = settings.querySelector<HTMLElement>('#config-form')
+      if (shell) shell.dataset.settingsView = 'detail'
       const fromLink = !requested
       requested = false
       if (fromLink)
@@ -88,6 +90,15 @@ export function bindAccountPage(
   }
 }
 
+const accountRouteKey = (href: string): string => {
+  try {
+    const params = new URL(href).searchParams
+    return `${params.get('settings') ?? ''}\0${params.get('account') ?? ''}`
+  } catch {
+    return href
+  }
+}
+
 /** Restore a linked account only while the same address still owns the surface. */
 export function linkedAccountRestorer(
   dialog: HTMLDialogElement,
@@ -97,9 +108,9 @@ export function linkedAccountRestorer(
 ) {
   const restore = (mode: 'add' | 'edit', accountId?: string | null) => {
     if (!dialog.isConnected) return
-    const address = location.href
+    const route = accountRouteKey(location.href)
     void open().then(() => {
-      if (!dialog.isConnected || !dialog.open || location.href !== address) return
+      if (!dialog.isConnected || !dialog.open || accountRouteKey(location.href) !== route) return
       const id = mode === 'edit' ? accountId : undefined
       if (id && !accounts()?.some((account) => account.accountId === id)) return
       edit(id ?? undefined)

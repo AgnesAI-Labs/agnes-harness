@@ -482,6 +482,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         configuration = snapshot
         providers = nextProviders
         removingId = undefined
+        if (accountStep === 'provider' && editorVisible()) renderProviderChoices()
         if (!changed && draftExpectedRevision === undefined) draftExpectedRevision = snapshot.revision
         if (!changed) return
         writeLoadPhase(chatAccounts()?.length ? 'ready' : 'empty')
@@ -492,8 +493,10 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         providers = nextProviders
         removingId = undefined
         draftExpectedRevision = snapshot.revision
-        editingId = snapshot.defaultAccountId ?? chatAccounts()?.[0]?.accountId
-        if (snapshot.accounts && !editingId) editingId = `acct-${crypto.randomUUID()}`
+        if (accountBody?.dataset.page !== 'add') {
+          editingId = snapshot.defaultAccountId ?? chatAccounts()?.[0]?.accountId
+          if (snapshot.accounts && !editingId) editingId = `acct-${crypto.randomUUID()}`
+        }
         if (accountName) accountName.value = selectedAccount()?.label ?? ''
         tested = undefined
         form.clearErrors()
@@ -501,6 +504,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         renderProviders()
         writeLoadPhase(chatAccounts()?.length ? 'ready' : 'empty')
         renderModels()
+        if (accountStep === 'provider' && editorVisible()) renderProviderChoices()
       },
       setError,
       tr,

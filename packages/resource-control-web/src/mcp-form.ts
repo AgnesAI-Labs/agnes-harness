@@ -1,5 +1,10 @@
 import type { McpServerDefinitionInput, McpServerDescriptor } from '@agnes/protocol'
-import { type LocaleTranslator, setDisclosureOpen } from '@agnes/web-ui'
+import {
+  createSelectPicker,
+  type LocaleTranslator,
+  type SelectPicker,
+  setDisclosureOpen,
+} from '@agnes/web-ui'
 import { $ } from './admin-dom.js'
 import type { ResourceAdminApi } from './api.js'
 import { parseMcpCommand } from './mcp-command.js'
@@ -274,4 +279,45 @@ export async function saveToolDisclosure(
 /** A stdio definition's sandbox profile; one without a profile runs `strict`. */
 export function sandboxProfileOf(definition: McpServerDefinitionInput): string {
   return ('sandboxProfile' in definition ? definition.sandboxProfile : undefined) ?? 'strict'
+}
+
+/** Lazily mounts and syncs the custom select pickers inside the MCP connection fields. */
+export function createMcpPickers(mcpTransport: HTMLSelectElement, mcpSecretKind: HTMLSelectElement) {
+  let pickers: SelectPicker[] = []
+  return {
+    sync(t: LocaleTranslator, recreate = false): void {
+      if (recreate) this.destroy()
+      const fields = document.getElementById('mcp-connection-fields')
+      if (!pickers.length && !fields?.hidden) {
+        pickers = [
+          createSelectPicker($('mcp-sandbox', 'select'), { label: t('sandbox.title') }),
+          createSelectPicker(mcpTransport, { label: t('select.transport') }),
+          createSelectPicker(mcpSecretKind, { label: t('select.secret') }),
+          createSelectPicker($('mcp-header-name', 'select'), { label: t('select.header') }),
+        ]
+      }
+      for (const picker of pickers) picker.sync()
+    },
+    destroy(): void {
+      for (const picker of pickers) picker.destroy()
+      pickers = []
+    },
+  }
+}
+
+/** Focuses an MCP dialog after paint when hosted inline as a page to avoid sync layout on click. */
+export function focusMcpDialog(dialog: HTMLDialogElement, target: HTMLElement, inlinePage: boolean): void {
+  if (inlinePage && typeof requestAnimationFrame === 'function')
+    requestAnimationFrame(() => {
+      if (dialog.open) target.focus()
+    })
+  else target.focus()
+}
+
+/** Pre-warms embedded MCP controls after panel activation so clicking Add avoids sync wizard setup. */
+export function scheduleMcpWarm(signal: AbortSignal, run: () => void): void {
+  const timer = window.setTimeout(() => {
+    if (!signal.aborted && document.getElementById('mcp-dialog')) run()
+  }, 0)
+  signal.addEventListener('abort', () => window.clearTimeout(timer), { once: true })
 }

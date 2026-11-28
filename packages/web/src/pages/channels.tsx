@@ -153,7 +153,7 @@ export function ChannelsPanel({ data, headerActions }: { data: HomePageData; hea
           <h3>{zh ? '还没有渠道插件' : 'No channel plugins yet'}</h3>
           <p>
             {zh
-              ? '安装并启用渠道插件后，它们会自动出现在这里和会话绑定窗口中。'
+              ? '安装并启用渠道插件后，它们会自动出现在这里和对话连接面板中。'
               : 'Installed and enabled channel plugins appear here and in the binding dialog automatically.'}
           </p>
         </div>

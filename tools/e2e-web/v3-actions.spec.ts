@@ -516,6 +516,9 @@ for (const locale of ['en', 'zh-CN']) {
       'Synthetic automatic preference.',
     )
     await page.reload()
+    await expect(
+      page.getByRole('textbox', { name: locale === 'en' ? 'Task content' : '任务内容', exact: true }),
+    ).toBeEnabled()
     await expect(page.getByTestId('approval-card')).toHaveCount(0)
     const restored = page.getByTestId('conversation-turn').last().getByTestId('turn-process-toggle')
     await expect(restored).toBeVisible()

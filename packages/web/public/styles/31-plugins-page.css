@@ -122,10 +122,6 @@
     gap: 1.5rem;
     overflow-x: clip;
   }
-  .plugins-page-panel .agh-list-row {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 72px;
-  }
   .plugins-page-panel > [data-testid="plugin-browser"] {
     width: 100%;
     min-width: 0;

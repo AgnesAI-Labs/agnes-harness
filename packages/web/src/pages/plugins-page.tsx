@@ -106,6 +106,13 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const route = pluginsRoute(context.selection)
   const panels = useRef(new Map<PluginTab, ReactNode>())
   const mountedResourceTabs = useRef(new Set<PluginTab>())
+  const [warmMcp, setWarmMcp] = useState(false)
+  useEffect(() => {
+    if (warmMcp || mountedResourceTabs.current.has('mcp')) return
+    const timer = window.setTimeout(() => setWarmMcp(true), 120)
+    return () => window.clearTimeout(timer)
+  }, [warmMcp])
+  if (warmMcp) mountedResourceTabs.current.add('mcp')
   mountedResourceTabs.current.add(route.tab)
   const [actionsHost, setActionsHost] = useState<HTMLDivElement | null>(null)
   const { capture: captureScroll, panelMounted } = usePluginTabScroll(route.tab, actionsHost)

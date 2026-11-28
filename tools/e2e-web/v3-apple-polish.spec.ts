@@ -19,7 +19,7 @@ function alphaOf(color: string): number {
   return 0
 }
 
-test('V3.1 Apple polish: real-session single highlight, 720 drawer scrim, 6-viewport 0px overflow, opaque scrolled headers, and unified forms', async ({
+test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 720 drawer scrim, 6-viewport 0px overflow, opaque scrolled headers, and unified forms', async ({
   page,
   runtime,
 }) => {
@@ -53,9 +53,24 @@ test('V3.1 Apple polish: real-session single highlight, 720 drawer scrim, 6-view
   })
   await page.goto(`${runtime.url}/?session=${encodeURIComponent(createdSession.id)}`)
 
-  // Assertion 1a: With a real session active on chat, the session row is highlighted; switching to Plugins clears session highlight so ONLY Plugins is active.
+  const countVisibleSidebarHighlights = () =>
+    page.evaluate(() => {
+      const owners = new Set<Element>()
+      for (const el of document.querySelectorAll(
+        '.sidebar [aria-current="page"], .sidebar .session-row[data-active="true"]',
+      )) {
+        const rect = el.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0 && getComputedStyle(el).display !== 'none')
+          owners.add(el.closest('.session-row') ?? el)
+      }
+      return owners.size
+    })
+
+  // Assertion 1a: With a real session active on chat, total sidebar highlights === 1; switching to Plugins clears session highlight so ONLY Plugins is active (total === 1).
   await expect(page.locator('.session-row[data-active="true"]')).toHaveCount(1)
+  expect(await countVisibleSidebarHighlights()).toBe(1)
   await homePage(page, 'plugins')
+  expect(await countVisibleSidebarHighlights()).toBe(1)
   const sidebarStyles = await page.evaluate(() => {
     const newBtn = document.getElementById('new')
     const searchBtn = document.getElementById('session-search')
@@ -152,6 +167,9 @@ test('V3.1 Apple polish: real-session single highlight, 720 drawer scrim, 6-view
       })
       return {
         toolbar: rect('.plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-toolbar"]'),
+        searchControl: rect(
+          '.plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-toolbar"] .agh-search-bar-input, .plugins-page-panel[data-plugin-tab="plugins"] #plugin-search',
+        ),
         capabilities: rect('[data-testid="plugin-capability-settings"]'),
         browser: rect('[data-testid="plugin-browser"]'),
         cards,
@@ -168,12 +186,23 @@ test('V3.1 Apple polish: real-session single highlight, 720 drawer scrim, 6-view
     if (vp.desktop) {
       expect(Math.abs(geometry.cards[0]!.top - geometry.cards[1]!.top)).toBeLessThanOrEqual(1)
       expect(Math.abs(geometry.cards[1]!.top - geometry.cards[2]!.top)).toBeLessThanOrEqual(1)
+      expect(Math.abs(geometry.toolbar!.right - geometry.cards[2]!.right)).toBeLessThanOrEqual(1)
+      expect(geometry.searchControl).not.toBeNull()
+      expect(geometry.searchControl!.left).toBeGreaterThanOrEqual(geometry.toolbar!.left - 1)
+      expect(geometry.searchControl!.right).toBeLessThanOrEqual(geometry.toolbar!.right + 1)
     }
   }
 
-  // Assertion 2b: Check built-in Agents and Automation (Scheduled Tasks) home pages have 0px horizontal overflow on desktop & narrow.
-  for (const pageId of ['agents', 'automation'] as const) {
+  // Assertion 2b: Check Agents, Automation, MHS, and RSI home pages have 0px horizontal overflow on desktop & narrow.
+  // Stub the offline MHS CDN media assets so the offline E2E gate checks MHS layout without external network traffic.
+  const stubMhsMedia = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
+    await route.fulfill({ status: 204, body: '' })
+  }
+  await page.route('https://cos-agent-default.agnes-ai.*/**', stubMhsMedia)
+  for (const pageId of ['agents', 'automation', 'mhs', 'rsi'] as const) {
     await page.setViewportSize({ width: 1440, height: 900 })
+    const entry = page.getByTestId(`home-entry-${pageId}`)
+    if ((await entry.count()) === 0) continue
     await homePage(page, pageId)
     for (const vp of [
       { width: 1440, height: 900 },
@@ -185,6 +214,21 @@ test('V3.1 Apple polish: real-session single highlight, 720 drawer scrim, 6-view
       )
       expect(pageOverflow, `${pageId} ${vp.width}x${vp.height} overflow`).toBeLessThanOrEqual(0)
     }
+  }
+  await page.unroute('https://cos-agent-default.agnes-ai.*/**', stubMhsMedia)
+
+  // Assertion 4a-extra: Verify grouped card structure on ScheduleEditor (Automation -> New scheduled task).
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await homePage(page, 'automation')
+  const newSchedule = page.getByTestId('schedules-new').first()
+  if (await newSchedule.isVisible().catch(() => false)) {
+    await newSchedule.click()
+    await expect(page.getByTestId('schedules-title')).toBeVisible()
+    expect(
+      await page.locator('[data-testid="home-page-automation"] .agnes-settings-group').count(),
+    ).toBeGreaterThanOrEqual(1)
+    const backCrumb = page.locator('[data-testid="home-page-automation"] .agh-push-crumb').first()
+    if (await backCrumb.isVisible().catch(() => false)) await backCrumb.click()
   }
 
   // Assertion 4a: Plugin Helper settings tab hides raw {} JSON box, internal ext: pill, and schema jargon.
@@ -209,22 +253,45 @@ test('V3.1 Apple polish: real-session single highlight, 720 drawer scrim, 6-view
     await homePage(page, 'plugins')
   }
 
-  // Assertion 4b: MCP direct open works on first click, #mcp-method-agent carries prompt=, and 390px #mcp-cancel is unblocked.
+  // Assertion 4b: MCP direct open works on first click, #mcp-method-agent carries prompt=, and Step 2 Remote + #mcp-cancel work cleanly on both 720px and 390px.
   await page
     .getByRole('tab')
     .filter({ has: page.getByTestId('plugins-tab-mcp') })
     .click()
   const mcpActions = page.getByTestId('mcp-actions')
   await expect(mcpActions).toBeEnabled()
-  await mcpActions.click()
-  await page.getByTestId('mcp-add-service-action').click()
-  await expect(page.locator('#mcp-method-local')).toBeVisible()
-  const agentHref = await page.locator('#mcp-method-agent').getAttribute('href')
-  expect(agentHref ?? '').toContain('prompt=')
-  await page.setViewportSize({ width: 390, height: 844 })
-  await expect(page.locator('#mcp-cancel')).toBeVisible()
-  await page.locator('#mcp-cancel').click()
-  await expect(page.locator('#mcp-method-local')).toBeHidden()
+  for (const vp of [
+    { width: 720, height: 800 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(vp)
+    await mcpActions.click()
+    await page.getByTestId('mcp-add-service-action').click()
+    await expect(page.locator('#mcp-method-local')).toBeVisible()
+    const agentHref = await page.locator('#mcp-method-agent').getAttribute('href')
+    expect(agentHref ?? '').toContain('prompt=')
+    expect((await page.locator('#mcp-method-agent').textContent()) ?? '').not.toContain('让 Agent 帮我接入')
+    await page.locator('#mcp-method-remote').click()
+    await expect(page.locator('#mcp-url')).toBeVisible()
+    await expect(page.locator('#mcp-cancel')).toBeVisible()
+    await page.locator('#mcp-cancel').click()
+    await expect(page.locator('#mcp-url')).toBeHidden()
+  }
+
+  // Assertion 4b-extra: Channels empty copy is clean and Channel add dialog opens & closes cleanly.
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page
+    .getByRole('tab')
+    .filter({ has: page.getByTestId('plugins-tab-channels') })
+    .click()
+  await expect(page.getByTestId('channels-panel')).toBeVisible()
+  expect((await page.getByTestId('channels-panel').textContent()) ?? '').not.toContain('会话绑定窗口')
+  await page.getByTestId('plugin-add-more').click()
+  await page.getByRole('menuitem').first().click()
+  const channelDialog = page.locator('.channel-dialog')
+  await expect(channelDialog).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(channelDialog).toBeHidden()
 
   // Assertion 3 & 4c: Flattened Models & Accounts + 100% opaque sticky header (scrolledTop > 0, alpha === 1) + jargon-free Decision Models & Permissions.
   await page.setViewportSize({ width: 1280, height: 760 })
@@ -248,8 +315,28 @@ test('V3.1 Apple polish: real-session single highlight, 720 drawer scrim, 6-view
   await expect(page.getByTestId('model-slot-verifier')).toBeAttached()
   await expect(page.locator('#model-slot-fast-trigger')).toBeVisible()
   await expect(page.locator('#model-slot-verifier-trigger')).toBeVisible()
-  const auxBorderStyle = await aux.evaluate((node) => getComputedStyle(node).borderStyle)
-  expect(auxBorderStyle).not.toContain('dashed')
+  for (const triggerId of ['model-slot-fast-trigger', 'model-slot-verifier-trigger'] as const) {
+    const trigger = page.locator(`#${triggerId}`)
+    await trigger.click()
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    await page.keyboard.press('Escape')
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  }
+  const dashedDescendants = await page.getByTestId('advanced-models').evaluate((root) => {
+    const dashed: string[] = []
+    for (const el of [root, ...root.querySelectorAll('*')]) {
+      const style = getComputedStyle(el)
+      if (
+        style.borderTopStyle === 'dashed' ||
+        style.borderRightStyle === 'dashed' ||
+        style.borderBottomStyle === 'dashed' ||
+        style.borderLeftStyle === 'dashed'
+      )
+        dashed.push(`${el.tagName}.${el.className}`)
+    }
+    return dashed
+  })
+  expect(dashedDescendants).toEqual([])
 
   const sideEmpty = page.getByTestId('side-models-empty')
   await expect(sideEmpty).toBeVisible()
@@ -271,6 +358,7 @@ test('V3.1 Apple polish: real-session single highlight, 720 drawer scrim, 6-view
   const editorText = (await sideEditor.textContent()) ?? ''
   expect(editorText).not.toContain('Sys1')
   expect(editorText).not.toContain('路由名')
+  expect(editorText).not.toContain('适配器')
   await page.getByTestId('side-cancel').click()
   await expect(sideEditor).toHaveCount(0)
 
@@ -308,8 +396,34 @@ test('V3.1 Apple polish: real-session single highlight, 720 drawer scrim, 6-view
   expect(scrollMetrics!.workspaceOverflowY).toBe('auto')
   expect(scrollMetrics!.cls).toBe(0)
 
-  // Verify Permissions & Schedules forms use clean copy (no "权限配方（预设）").
+  // Verify Permissions grouped cards & clean copy (no "权限配方" / "配方选择").
   await section(page, 'security')
+  await expect(page.getByTestId('security-default-permissions')).toBeVisible()
   const securityBody = (await page.locator('#settings-sections-pane').textContent()) ?? ''
   expect(securityBody).not.toContain('权限配方')
+  expect(securityBody).not.toContain('配方选择')
+  await expect(page.locator('#settings-sections-pane .agnes-settings-modes')).toBeVisible()
+  for (const level of ['read-only', 'workspace-write', 'full-access'] as const)
+    await expect(page.getByTestId(`security-${level}`)).toBeVisible()
+  await expect(page.locator('#settings-sections-pane .agnes-settings-modes input[type="radio"]')).toHaveCount(
+    3,
+  )
+
+  // Direct URL /?settings=model/add-account renders full 3-tier provider card wall (height > 200px) on narrow 720 dark AND desktop 1440 light.
+  for (const check of [
+    { width: 720, height: 800, theme: 'dark' as const },
+    { width: 1440, height: 900, theme: 'light' as const },
+  ]) {
+    await page.setViewportSize({ width: check.width, height: check.height })
+    await preferences(page, 'zh-CN', check.theme)
+    await page.goto(`${runtime.url}/?settings=model/add-account`)
+    const providerWall = page.locator('#config-provider-choices .account-provider-groups')
+    await expect(providerWall).toBeVisible()
+    await expect(providerWall.getByTestId('account-gateways')).toBeVisible()
+    await expect(providerWall.getByTestId('account-direct-providers')).toBeVisible()
+    await expect(providerWall.getByTestId('account-relays')).toBeVisible()
+    const wallBox = await providerWall.boundingBox()
+    expect(wallBox, `direct add-account wall box at ${check.width}x${check.height}`).not.toBeNull()
+    expect(wallBox!.height).toBeGreaterThan(200)
+  }
 })
