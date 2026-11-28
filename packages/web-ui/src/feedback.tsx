@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { fallbackT } from './locales/index.js'
 import { Toast } from './overlay-toast.js'
@@ -135,12 +135,18 @@ function inlineSettingsSave(result: OperationFeedback): boolean {
 
 function InlineSettingsFeedback({ label, onDismiss }: { label: string; onDismiss(): void }) {
   const reduced = useReducedMotion()
+  const ref = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const parent = ref.current?.parentElement
+    parent?.setAttribute('data-save-feedback-host', '')
+    return () => parent?.removeAttribute('data-save-feedback-host')
+  }, [])
   useEffect(() => {
     const timer = setTimeout(onDismiss, reduced ? 2000 : 2400)
     return () => clearTimeout(timer)
   }, [onDismiss, reduced])
   return (
-    <span className="settings-save-feedback" role="status" data-testid="settings-saved-feedback">
+    <span ref={ref} className="settings-save-feedback" role="status" data-testid="settings-saved-feedback">
       <CompletionCheck label={label} animated>
         <span aria-hidden="true">{label}</span>
       </CompletionCheck>

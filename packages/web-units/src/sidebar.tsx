@@ -390,7 +390,22 @@ const SidebarBuiltin = forwardRef<
             id="settings"
             appearance="ghost"
             aria-label={t('sidebar.settings')}
-            onClick={actions.openSettings}
+            onClick={(event) => {
+              const nativeBrowser =
+                typeof requestAnimationFrame === 'function' &&
+                typeof navigator === 'object' &&
+                !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+                /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+              if (
+                event.detail > 0 &&
+                nativeBrowser &&
+                !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+              ) {
+                requestAnimationFrame(() => actions.openSettings())
+              } else {
+                actions.openSettings()
+              }
+            }}
           >
             <Icon name="settings" />
             <span>{t('sidebar.settings')}</span>

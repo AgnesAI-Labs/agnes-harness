@@ -217,7 +217,9 @@ export function PluginStatus({ view, t, data }: { view: PluginView; t: Text; dat
         ) : (
           <SettingsState data-testid="plugin-notice">{notice.message}</SettingsState>
         ))}
-      {notice.tree && <SettingsState>{notice.tree}</SettingsState>}
+      {notice.tree && (view.state.tree?.failurePhase || view.state.lastOperation || running > 0) && (
+        <SettingsState>{notice.tree}</SettingsState>
+      )}
     </>
   )
 }

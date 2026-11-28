@@ -488,7 +488,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         writeLoadPhase(chatAccounts()?.length ? 'ready' : 'empty')
         renderAccounts()
       },
-      onLoaded: (snapshot, nextProviders) => {
+      onLoaded: (snapshot, nextProviders, afterPaint) => {
         configuration = snapshot
         providers = nextProviders
         removingId = undefined
@@ -503,8 +503,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         say('')
         renderProviders()
         writeLoadPhase(chatAccounts()?.length ? 'ready' : 'empty')
-        renderModels()
         if (accountStep === 'provider' && editorVisible()) renderProviderChoices()
+        afterPaint(renderModels)
       },
       setError,
       tr,
@@ -990,7 +990,6 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     const warm = connected && configuration !== undefined && providers.length > 0
     tested = undefined
     dlg.showSettingsDialog(ui.dialog, options.onOpen)
-    if (!warm) setLoadPhase('loading')
     const work = connected
       ? load(token, warm)
       : Promise.resolve().then(() => {

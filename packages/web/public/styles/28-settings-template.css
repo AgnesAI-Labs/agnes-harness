@@ -37,6 +37,27 @@
         opacity: 0;
       }
     }
+    @media (max-width: 767px) {
+      #config[open] {
+        transition: opacity var(--motion-layer-exit) var(--ease-fluid-in);
+      }
+      #config[open]:not([data-closing]) {
+        transition: opacity var(--motion-long) var(--ease-fluid-out);
+      }
+      #config[open][data-closing] {
+        scale: none;
+      }
+      #config[open]::backdrop,
+      #config[open][data-closing]::backdrop {
+        transition: none;
+      }
+      @starting-style {
+        #config[open]:not([data-closing]) {
+          opacity: 0;
+          scale: none;
+        }
+      }
+    }
   }
 
   /* ── One settings page template ─────────────────────────────────────────────
@@ -474,7 +495,7 @@
     font-weight: var(--font-weight-regular);
     white-space: nowrap;
   }
-  #config :has(> .settings-save-feedback) {
+  #config [data-save-feedback-host] {
     position: relative;
   }
   .settings-save-feedback {

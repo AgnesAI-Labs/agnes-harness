@@ -193,7 +193,7 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     }
   }
 
-  // Assertion 2b: Check Agents, Automation, MHS, and RSI home pages have 0px horizontal overflow on desktop & narrow.
+  // Assertion 2b: Check Agents, Automation, MHS, and RSI home pages have 0px horizontal overflow (document AND #home-page) across all 6 viewports without skipping any entry.
   // Stub the offline MHS CDN media assets so the offline E2E gate checks MHS layout without external network traffic.
   const stubMhsMedia = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
     await route.fulfill({ status: 204, body: '' })
@@ -201,59 +201,76 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   await page.route('https://cos-agent-default.agnes-ai.*/**', stubMhsMedia)
   for (const pageId of ['agents', 'automation', 'mhs', 'rsi'] as const) {
     await page.setViewportSize({ width: 1440, height: 900 })
-    const entry = page.getByTestId(`home-entry-${pageId}`)
-    if ((await entry.count()) === 0) continue
+    await expect(page.getByTestId(`home-entry-${pageId}`)).toBeVisible()
     await homePage(page, pageId)
-    for (const vp of [
-      { width: 1440, height: 900 },
-      { width: 390, height: 844 },
-    ]) {
-      await page.setViewportSize(vp)
-      const pageOverflow = await page.evaluate(
-        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    for (const vp of RESPONSIVE_VIEWPORTS) {
+      await page.setViewportSize({ width: vp.width, height: vp.height })
+      await expect(page.getByTestId(`home-page-${pageId}`)).toBeVisible()
+      const pageOverflow = await page.evaluate(() => {
+        const host = document.getElementById('home-page')
+        return {
+          docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          hostOverflow: host ? host.scrollWidth - host.clientWidth : 0,
+        }
+      })
+      expect(pageOverflow.docOverflow, `${pageId} ${vp.width}x${vp.height} doc overflow`).toBeLessThanOrEqual(
+        0,
       )
-      expect(pageOverflow, `${pageId} ${vp.width}x${vp.height} overflow`).toBeLessThanOrEqual(0)
+      expect(
+        pageOverflow.hostOverflow,
+        `${pageId} ${vp.width}x${vp.height} host overflow`,
+      ).toBeLessThanOrEqual(0)
     }
   }
   await page.unroute('https://cos-agent-default.agnes-ai.*/**', stubMhsMedia)
 
-  // Assertion 4a-extra: Verify grouped card structure on ScheduleEditor (Automation -> New scheduled task).
+  // Assertion 4a-extra: Unconditionally verify grouped card structure on ScheduleEditor (Automation -> New scheduled task).
   await page.setViewportSize({ width: 1440, height: 900 })
   await homePage(page, 'automation')
   const newSchedule = page.getByTestId('schedules-new').first()
-  if (await newSchedule.isVisible().catch(() => false)) {
-    await newSchedule.click()
-    await expect(page.getByTestId('schedules-title')).toBeVisible()
-    expect(
-      await page.locator('[data-testid="home-page-automation"] .agnes-settings-group').count(),
-    ).toBeGreaterThanOrEqual(1)
-    const backCrumb = page.locator('[data-testid="home-page-automation"] .agh-push-crumb').first()
-    if (await backCrumb.isVisible().catch(() => false)) await backCrumb.click()
-  }
+  await expect(newSchedule).toBeVisible()
+  await newSchedule.click()
+  await expect(page.locator('#schedules-editor')).toBeVisible()
+  await expect(page.getByTestId('schedules-title')).toBeVisible()
+  const scheduleCards = page.locator('[data-testid="home-page-automation"] .schedule-form-card')
+  expect(await scheduleCards.count()).toBeGreaterThanOrEqual(2)
+  expect(await scheduleCards.first().evaluate((el) => getComputedStyle(el).borderRadius)).not.toBe('0px')
+  await page.getByTestId('push-back').click()
+  await expect(page.locator('#schedules-editor')).toBeHidden()
 
-  // Assertion 4a: Plugin Helper settings tab hides raw {} JSON box, internal ext: pill, and schema jargon.
+  // Assertion 4a: Unconditionally verify zero-schema (@agnes/plugin-helper) AND editable schema (@agnes/superagent) PluginConfigPanel.
   await page.setViewportSize({ width: 1440, height: 900 })
   await homePage(page, 'plugins')
   const helperRow = page.locator('.plugin-row[data-plugin-id="@agnes/plugin-helper"] .plugin-details-button')
-  if ((await helperRow.count()) > 0) {
-    await helperRow.click()
-    await page.getByTestId('plugin-config-tab').click()
-    await expect(page.getByTestId('plugin-settings-detail')).toBeVisible()
-    const configPanel = page.getByTestId('plugin-config-panel')
-    await expect(configPanel).toBeAttached()
-    await expect(configPanel.locator('[data-testid^="plugin-config-json"]')).toHaveCount(0)
-    await expect(configPanel.locator('[data-testid="plugin-config-save"]')).toHaveCount(0)
-    await expect(configPanel).not.toContainText('ext:plugin-helper/main')
-    await expect(configPanel).not.toContainText('使用 schema 默认值')
-    await page
-      .locator('#resource-detail button[aria-label], .agh-push-crumb')
-      .first()
-      .click()
-      .catch(() => {})
-    await homePage(page, 'plugins')
-  }
+  await expect(helperRow).toBeVisible()
+  await helperRow.click()
+  await page.getByTestId('plugin-config-tab').click()
+  await expect(page.getByTestId('plugin-settings-detail')).toBeVisible()
+  const configPanel = page.getByTestId('plugin-config-panel')
+  await expect(configPanel).toBeAttached()
+  await expect(configPanel.locator('[data-testid^="plugin-config-json"]')).toHaveCount(0)
+  await expect(configPanel.locator('[data-testid="plugin-config-save"]')).toHaveCount(0)
+  await expect(configPanel).not.toContainText('ext:plugin-helper/main')
+  await expect(configPanel).not.toContainText('使用 schema 默认值')
+  await page.getByTestId('push-back').click()
+  await expect(page.getByTestId('plugin-browser')).toBeVisible()
 
-  // Assertion 4b: MCP direct open works on first click, #mcp-method-agent carries prompt=, and Step 2 Remote + #mcp-cancel work cleanly on both 720px and 390px.
+  const superRow = page.locator('.plugin-row[data-plugin-id="@agnes/superagent"] .plugin-details-button')
+  await expect(superRow).toBeVisible()
+  await superRow.click()
+  await page.getByTestId('plugin-config-tab').click()
+  await expect(configPanel).toBeVisible()
+  await expect(configPanel.locator('.plugin-config-header')).toBeVisible()
+  await expect(configPanel.locator('.plugin-config-fields')).toBeVisible()
+  await expect(configPanel.getByTestId('plugin-config-save')).toBeVisible()
+  expect(
+    await configPanel.locator('.plugin-config-fields .plugin-schema-fieldset').count(),
+  ).toBeGreaterThanOrEqual(1)
+  await expect(configPanel.getByTestId('plugin-config-history')).toHaveAttribute('data-open', 'false')
+  await page.getByTestId('push-back').click()
+  await expect(page.getByTestId('plugin-browser')).toBeVisible()
+
+  // Assertion 4b: MCP direct open works on first click, #mcp-method-agent carries prompt=, and Step 2 Remote grouped card + #mcp-cancel close #mcp-dialog cleanly on both 720px and 390px.
   await page
     .getByRole('tab')
     .filter({ has: page.getByTestId('plugins-tab-mcp') })
@@ -272,14 +289,76 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     expect(agentHref ?? '').toContain('prompt=')
     expect((await page.locator('#mcp-method-agent').textContent()) ?? '').not.toContain('让 Agent 帮我接入')
     await page.locator('#mcp-method-remote').click()
+    const mcpFields = page.locator('#mcp-connection-fields')
+    await expect(mcpFields).toBeVisible()
+    expect(await mcpFields.evaluate((el) => getComputedStyle(el).borderRadius)).not.toBe('0px')
     await expect(page.locator('#mcp-url')).toBeVisible()
     await expect(page.locator('#mcp-cancel')).toBeVisible()
     await page.locator('#mcp-cancel').click()
+    await expect(page.locator('#mcp-dialog')).toBeHidden()
     await expect(page.locator('#mcp-url')).toBeHidden()
   }
 
-  // Assertion 4b-extra: Channels empty copy is clean and Channel add dialog opens & closes cleanly.
+  // Assertion 4b-extra: Channels empty copy is clean and ChannelDialog / InstanceForm grouped card + required credential + Advanced disclosure render via read-only /api/channels stub.
   await page.setViewportSize({ width: 1440, height: 900 })
+  const stubChannels = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
+    const req = route.request()
+    if (req.method() !== 'POST') return route.continue()
+    const payload = req.postDataJSON() as { method?: string } | null
+    if (payload?.method === 'channels.overview') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          channels: [
+            {
+              provider: {
+                extension: 'audit:synthetic-chat',
+                packageId: '@agnes/audit-synthetic-chat',
+                rowId: 'ext:audit/synthetic-chat',
+                revision: 'rev-audit-1',
+                manifest: {
+                  id: 'audit-chat',
+                  displayName: 'Synthetic Chat',
+                  displayNames: { en: 'Synthetic Chat', 'zh-CN': '合成测试渠道' },
+                  credentials: { required: ['audit_bot_token'], optional: ['audit_optional'] },
+                },
+                configSchema: {
+                  type: 'object',
+                  properties: {
+                    webhookMode: {
+                      type: 'string',
+                      title: 'Webhook 模式',
+                      enum: ['poll', 'push'],
+                      default: 'poll',
+                    },
+                  },
+                },
+                bindingAvailable: true,
+              },
+              configurationRevision: 'rev-audit-1',
+              instances: [],
+            },
+          ],
+          sessions: [],
+        }),
+      })
+    }
+    if (payload?.method === 'channels.dedicatedContext') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          instanceId: 'audit-inst-1',
+          agent: 'default',
+          agentTitle: { en: 'Default', 'zh-CN': '默认' },
+          workspaces: [{ workspaceId: 'ws-audit', name: 'Audit Workspace', path: runtime.workspace }],
+        }),
+      })
+    }
+    return route.continue()
+  }
+  await page.route('**/api/channels', stubChannels)
   await page
     .getByRole('tab')
     .filter({ has: page.getByTestId('plugins-tab-channels') })
@@ -287,11 +366,22 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   await expect(page.getByTestId('channels-panel')).toBeVisible()
   expect((await page.getByTestId('channels-panel').textContent()) ?? '').not.toContain('会话绑定窗口')
   await page.getByTestId('plugin-add-more').click()
-  await page.getByRole('menuitem').first().click()
+  await page.getByRole('menuitem', { name: /专用|dedicated/i }).click()
   const channelDialog = page.locator('.channel-dialog')
   await expect(channelDialog).toBeVisible()
-  await page.keyboard.press('Escape')
+  const channelChoice = channelDialog.locator('.channel-choice:not([disabled])').first()
+  await expect(channelChoice).toBeVisible()
+  await channelChoice.click()
+  await expect(channelDialog.locator('.channel-credential-form')).toBeVisible()
+  expect(await channelDialog.locator('.channel-form-section').count()).toBeGreaterThanOrEqual(1)
+  await expect(channelDialog.locator('[aria-label="audit_bot_token"]')).toBeVisible()
+  await expect(channelDialog.locator('.agh-disclosure')).toBeVisible()
+  await channelDialog
+    .getByRole('button', { name: /关闭|取消|close|cancel/i })
+    .first()
+    .click()
   await expect(channelDialog).toBeHidden()
+  await page.unroute('**/api/channels', stubChannels)
 
   // Assertion 3 & 4c: Flattened Models & Accounts + 100% opaque sticky header (scrolledTop > 0, alpha === 1) + jargon-free Decision Models & Permissions.
   await page.setViewportSize({ width: 1280, height: 760 })

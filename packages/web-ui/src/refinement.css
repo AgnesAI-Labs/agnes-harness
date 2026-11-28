@@ -656,6 +656,14 @@
       translate: 0 4px;
     }
   }
+  @keyframes agh-tab-fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
   .agh-scroll-tabs {
     position: relative;
     min-inline-size: 0;
@@ -761,7 +769,7 @@
       transition: translate var(--motion-medium) var(--ease-fluid-spring);
     }
     .agh-scroll-tabs-panel:not([hidden]) {
-      animation: agh-rise-in var(--motion-layer-exit) var(--ease-fluid-out) both;
+      animation: agh-tab-fade var(--motion-layer-exit) var(--ease-fluid-out) both;
     }
     /* Menus, pickers and popovers grow out of their trigger when the pointer opens them; a
      keyboard-opened surface is simply there. Exits are shorter and do not bounce. */
@@ -812,8 +820,11 @@
         transform var(--motion-base) var(--ease-fluid-spring),
         width var(--motion-base) var(--ease-fluid-spring);
     }
-    :is(.agnes-ui-tabs .ant-tabs-tabpane-active, [data-settings-tab-panel]) {
+    .agnes-ui-tabs .ant-tabs-tabpane-active {
       animation: agh-rise-in var(--motion-short) var(--ease-fluid-out);
+    }
+    [data-settings-tab-panel] {
+      animation: agh-tab-fade var(--motion-short) var(--ease-fluid-out);
     }
   }
 }

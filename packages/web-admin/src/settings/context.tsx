@@ -18,7 +18,7 @@ import {
   useAutosave,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { captureRequest } from './async-request.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from './locales.js'
 
@@ -134,6 +134,7 @@ function ContextSettings({ canSave }: { canSave: boolean }) {
   const [readFailed, setReadFailed] = useState(false)
   const [rulesError, setRulesError] = useState<unknown>(false)
   const [reads, setReads] = useState(0)
+  const [zonesOpen, setZonesOpen] = useState(false)
   // biome-ignore lint/correctness/useExhaustiveDependencies: reads is an explicit retry.
   useEffect(() => {
     let current = true
@@ -185,8 +186,14 @@ function ContextSettings({ canSave }: { canSave: boolean }) {
   const value = config.value
   const locked = !canSave || !value
   const workspaces = snapshot?.workspaces.filter((entry) => entry.available) ?? []
-  const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  const zoneLabel = (zone: string) => (zone === localZone ? `${zone}${t('contextAuto')}` : zone)
+  const localZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, [])
+  const currentZone = value?.timeZone
+  const zoneOptions = useMemo(() => {
+    if (!currentZone) return []
+    const labelOf = (zone: string) => (zone === localZone ? `${zone}${t('contextAuto')}` : zone)
+    if (!zonesOpen) return [{ value: currentZone, label: labelOf(currentZone) }]
+    return timeZones(currentZone).map((zone) => ({ value: zone, label: labelOf(zone) }))
+  }, [currentZone, localZone, t, zonesOpen])
   const minutes = (count: number) => t('contextMinutes', { count })
   const edit = (next: Partial<Config>) => value && config.set({ ...value, ...next })
   return (
@@ -234,8 +241,9 @@ function ContextSettings({ canSave }: { canSave: boolean }) {
               disabled={locked || !value.timeEnabled}
               value={value.timeZone}
               popupMatchSelectWidth={false}
+              onOpenChange={setZonesOpen}
               onChange={(zone) => edit({ timeZone: zone })}
-              options={timeZones(value.timeZone).map((zone) => ({ value: zone, label: zoneLabel(zone) }))}
+              options={zoneOptions}
             />
           </SettingsItem>
           <SettingsItem label={t('contextInterval')}>

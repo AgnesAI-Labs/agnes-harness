@@ -284,7 +284,7 @@ export function PluginList({
   }
   return (
     <>
-      {tab === 'installed' && !inventoryAuthoritative && (
+      {tab === 'installed' && !inventoryAuthoritative && !loading && (
         <p className="plugin-inventory-status">{t('inventory.stale')}</p>
       )}
       <SettingsList>

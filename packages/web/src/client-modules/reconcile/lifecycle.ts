@@ -128,7 +128,15 @@ export function createReconcileLifecycle(context: ReconcileLifecycleContext) {
     return !drainFailed
   }
 
-  function applyTarget(rowId: string, state: PackageState, target: ReadyClientModule): Promise<void> {
+  function applyTarget(
+    rowId: string,
+    state: PackageState,
+    target: ReadyClientModule,
+    gates?: {
+      beforeStart?: (signal: AbortSignal) => Promise<void>
+      beforeActivate?: (signal: AbortSignal) => Promise<void>
+    },
+  ): Promise<void> {
     const epoch = ++state.epoch
     const identity = context.identity()
     state.attempt?.abort()
@@ -158,6 +166,7 @@ export function createReconcileLifecycle(context: ReconcileLifecycleContext) {
       let mod: unknown
       let preparedStyles: PreparedClientStyles
       try {
+        if (gates?.beforeStart) await gates.beforeStart(signal)
         if (!shouldStart()) return
         if (state.cleanupPending && !(await disposeCleanup(rowId, state))) {
           if (current()) fail(rowId, state, 'dispose')
@@ -289,6 +298,7 @@ export function createReconcileLifecycle(context: ReconcileLifecycleContext) {
         let fiber: { dispose(): Promise<void> | void } | undefined
         try {
           await lifecycle('refresh', rowId)
+          if (gates?.beforeActivate) await gates.beforeActivate(signal)
           if (!current()) {
             discardStyles()
             return

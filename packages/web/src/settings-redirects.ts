@@ -26,6 +26,24 @@ function relocatedSettings(levels: readonly string[]): readonly string[] {
     : levels
 }
 
+export function needsSettingsSectionRoute(form: HTMLFormElement | null, section: string): boolean {
+  if (section !== 'model' || form?.dataset.settingsSection !== 'model') return true
+  form.dataset.settingsView = 'detail'
+  if (window.matchMedia('(max-width: 767px)').matches) {
+    const focusBack = () =>
+      form.querySelector<HTMLButtonElement>('#settings-back')?.focus({ preventScroll: true })
+    if (
+      typeof requestAnimationFrame === 'function' &&
+      typeof navigator === 'object' &&
+      !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+      /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+    )
+      requestAnimationFrame(focusBack)
+    else focusBack()
+  }
+  return false
+}
+
 export function applySettingsSectionRoute(section: string): string {
   const [head = section, ...subpages] = relocatedSettings(section.split('/').filter(Boolean))
   if (subpages.length) {

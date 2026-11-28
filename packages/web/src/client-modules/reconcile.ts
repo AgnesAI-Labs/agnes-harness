@@ -1,4 +1,4 @@
-import { revokeContributionOwner, updateContributionAvailability } from '@agnes/web-client'
+import { homeNavigation, revokeContributionOwner, updateContributionAvailability } from '@agnes/web-client'
 import {
   normalizeRuntimeError,
   type PluginRuntimeError,
@@ -20,6 +20,61 @@ import { createReconcileLifecycle } from './reconcile/lifecycle.js'
 import { createRosterNavigation } from './reconcile/navigation.js'
 import { validDocumentAdmission } from './reconcile/roster.js'
 import { prepareDocumentStyles } from './reconcile/styles.js'
+
+const isRealBrowser = () =>
+  typeof requestAnimationFrame === 'function' &&
+  typeof document !== 'undefined' &&
+  typeof navigator === 'object' &&
+  !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+  /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+
+const isSidebarModule = (mod: ReadyClientModule) =>
+  mod.presentationRoles?.includes('navigation') || mod.slots.includes('ui:sidebar')
+
+function nextFrame(signal: AbortSignal): Promise<void> {
+  if (signal.aborted || !isRealBrowser() || document.visibilityState === 'hidden') return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      cancelAnimationFrame(frame)
+      resolve()
+    }
+    const frame = requestAnimationFrame(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    })
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function waitForChatView(signal: AbortSignal): Promise<void> {
+  if (!homeNavigation.getSnapshot() || signal.aborted) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    let done = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = () => {
+      if (done) return
+      done = true
+      if (timer !== undefined) clearTimeout(timer)
+      window.removeEventListener('pointerdown', bump, true)
+      window.removeEventListener('keydown', bump, true)
+      signal.removeEventListener('abort', finish)
+      stop()
+      resolve()
+    }
+    const bump = () => {
+      if (timer !== undefined) clearTimeout(timer)
+      // Preload off-screen chat modules once the user pauses interaction on a full-screen home page.
+      timer = setTimeout(finish, 1600)
+    }
+    const stop = homeNavigation.subscribe(() => {
+      if (!homeNavigation.getSnapshot()) finish()
+    })
+    window.addEventListener('pointerdown', bump, { capture: true, passive: true })
+    window.addEventListener('keydown', bump, { capture: true, passive: true })
+    signal.addEventListener('abort', finish, { once: true })
+    bump()
+  })
+}
 
 const DEFAULT_TIMEOUTS = { import: 15_000, styles: 15_000, apply: 15_000, dispose: 5_000 }
 type ReloadHint = { packageId: string; revision: string }
@@ -404,7 +459,15 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
     }
     if (!fresh) return waits
     const { reload } = fresh
-    for (const [rowId, mod] of wanted) {
+    const prioritizeNav = isRealBrowser()
+    const entries = [...wanted.entries()]
+    if (prioritizeNav) {
+      const rankOf = (mod: ReadyClientModule) => (mod.homeEntries?.length ? 0 : isSidebarModule(mod) ? 1 : 2)
+      entries.sort(([, a], [, b]) => rankOf(a) - rankOf(b))
+    }
+    const homeEntryWaits: Promise<void>[] = []
+    const navWaits: Promise<void>[] = []
+    for (const [rowId, mod] of entries) {
       if (blockedRows.has(rowId)) continue
       const state = stateOf(rowId)
       state.rosterPresent = true
@@ -467,7 +530,36 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       }
       // Exact same-authority HMR can keep the mounted release until replacement is ready.
       state.retainsMountedDuringAttempt = unchanged
-      waits.push(applyTarget(rowId, state, mod))
+      const deferOffscreen =
+        prioritizeNav && !mod.homeEntries?.length && !isSidebarModule(mod) && !!homeNavigation.getSnapshot()
+      const gates =
+        prioritizeNav && !mod.homeEntries?.length
+          ? isSidebarModule(mod)
+            ? homeEntryWaits.length
+              ? {
+                  beforeActivate: (signal: AbortSignal) =>
+                    Promise.allSettled([...homeEntryWaits]).then(() => nextFrame(signal)),
+                }
+              : undefined
+            : deferOffscreen
+              ? {
+                  beforeStart: (signal: AbortSignal) =>
+                    Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() => waitForChatView(signal)),
+                }
+              : homeEntryWaits.length || navWaits.length
+                ? {
+                    beforeStart: () =>
+                      Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() => undefined),
+                  }
+                : undefined
+          : undefined
+      const wait = applyTarget(rowId, state, mod, gates)
+      if (prioritizeNav) {
+        if (mod.homeEntries?.length) homeEntryWaits.push(wait)
+        else if (isSidebarModule(mod)) navWaits.push(wait)
+      }
+      if (!deferOffscreen) waits.push(wait)
+      else void wait.catch(() => undefined)
     }
     return waits
   }

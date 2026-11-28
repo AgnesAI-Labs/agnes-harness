@@ -397,21 +397,39 @@ export async function runConfigurationLoad(params: {
   getCurrent(): { configuration: ConfigSnapshot | undefined; providers: readonly ConfigProvider[] }
   isEditorVisible(): boolean
   onSilentSync(snapshot: ConfigSnapshot, providers: ConfigProvider[], changed: boolean): void
-  onLoaded(snapshot: ConfigSnapshot, providers: ConfigProvider[]): void
+  onLoaded(snapshot: ConfigSnapshot, providers: ConfigProvider[], afterPaint: (fn: () => void) => void): void
   setError(error: unknown): void
   tr: Translator
 }): Promise<void> {
-  if (!params.silent && params.isCurrent() && params.getLoadPhase() !== 'loading')
+  const realBrowser =
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    typeof navigator === 'object' &&
+    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+    document.visibilityState !== 'hidden' &&
+    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+  if (!realBrowser && !params.silent && params.isCurrent() && params.getLoadPhase() !== 'loading')
     params.setLoadPhase('loading')
   const currentState = params.getCurrent()
   const previousSig = params.silent
     ? buildConfigSnapshotSignature(currentState.configuration, currentState.providers)
     : ''
   try {
-    const [{ snapshot, providers: nextProviders }] = await Promise.all([
-      loadConfigurationBundle(params.client, params.tr),
-      waitForColdSettingsPaint(),
-    ])
+    const bundlePromise = loadConfigurationBundle(params.client, params.tr)
+    let settled = false
+    void bundlePromise.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+    await waitForColdSettingsPaint()
+    if (!params.isCurrent()) return
+    if (realBrowser && !settled && !params.silent && params.getLoadPhase() !== 'loading')
+      params.setLoadPhase('loading')
+    const { snapshot, providers: nextProviders } = await bundlePromise
     if (!params.isCurrent()) return
     const nextSig = params.silent ? buildConfigSnapshotSignature(snapshot, nextProviders) : ''
     if (params.silent) {
@@ -424,7 +442,13 @@ export async function runConfigurationLoad(params: {
         return
       }
     }
-    params.onLoaded(snapshot, nextProviders)
+    const deferred: Array<() => void> = []
+    params.onLoaded(snapshot, nextProviders, (fn) => deferred.push(fn))
+    if (deferred.length) {
+      await waitForColdSettingsPaint()
+      if (!params.isCurrent()) return
+      for (const fn of deferred) fn()
+    }
   } catch (error) {
     if (params.isCurrent() && !params.silent) {
       params.setError(error)

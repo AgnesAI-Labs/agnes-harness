@@ -19,7 +19,7 @@ import {
   useResource,
   useSettingsSubpages,
 } from '@agnes/web-ui'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import type { PluginAdminApi } from '../admin/plugins/api.js'
 import { BundlesPanel, SessionDefaultsPanel } from '../admin/plugins/control-panel.js'
 import { ApplicationPanel } from './application.js'
@@ -251,6 +251,60 @@ function AdvancedComposition({ c, t }: { c: RuntimeSettingsContext; t: UiExtensi
     </SettingsTechnicalDetails>
   )
 }
+function hasNativeRaf(): boolean {
+  return (
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    typeof navigator === 'object' &&
+    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+    document.visibilityState !== 'hidden' &&
+    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+  )
+}
+
+function ModelsSettingsSection({
+  c,
+  t,
+}: {
+  c: RuntimeSettingsContext
+  t: (key: string, vars?: Record<string, string | number>) => string
+}) {
+  const [stage, setStage] = useState(() => (hasNativeRaf() ? 0 : 3))
+  useEffect(() => {
+    if (stage >= 3) return
+    const frame = requestAnimationFrame(() => setStage((current) => current + 1))
+    return () => cancelAnimationFrame(frame)
+  }, [stage])
+  return (
+    <>
+      <p className="agnes-settings-note">{t('runConfigIntro')}</p>
+      <SettingsGroup>
+        <SettingsItem icon="bot" label={t('agentGallery')}>
+          <Button appearance="link" onClick={() => c.navigate('examples')}>
+            {t('open')} <Icon name="chevron-right" />
+          </Button>
+        </SettingsItem>
+      </SettingsGroup>
+      {stage >= 1 && (
+        <div id="settings-subsection-models" tabIndex={-1} className="agnes-settings-anchor">
+          <SessionDefaultsPanel
+            api={c.api}
+            canSave={c.canSave}
+            t={c.pluginText}
+            providers={c.snapshot?.providers}
+          />
+        </div>
+      )}
+      {stage >= 2 && (
+        <div id="settings-subsection-context" tabIndex={-1} className="agnes-settings-anchor">
+          <ContextPanel canSave={c.canSave} />
+        </div>
+      )}
+      {stage >= 3 && <PromptRows canSave={c.canSave} />}
+    </>
+  )
+}
+
 const definitions: readonly [
   string,
   string,
@@ -283,35 +337,7 @@ const definitions: readonly [
       </>
     ),
   ],
-  [
-    'accounts',
-    'models',
-    11,
-    (c, t) => (
-      <>
-        <p className="agnes-settings-note">{t('runConfigIntro')}</p>
-        <SettingsGroup>
-          <SettingsItem icon="bot" label={t('agentGallery')}>
-            <Button appearance="link" onClick={() => c.navigate('examples')}>
-              {t('open')} <Icon name="chevron-right" />
-            </Button>
-          </SettingsItem>
-        </SettingsGroup>
-        <div id="settings-subsection-models" tabIndex={-1} className="agnes-settings-anchor">
-          <SessionDefaultsPanel
-            api={c.api}
-            canSave={c.canSave}
-            t={c.pluginText}
-            providers={c.snapshot?.providers}
-          />
-        </div>
-        <div id="settings-subsection-context" tabIndex={-1} className="agnes-settings-anchor">
-          <ContextPanel canSave={c.canSave} />
-        </div>
-        <PromptRows canSave={c.canSave} />
-      </>
-    ),
-  ],
+  ['accounts', 'models', 11, (c, t) => <ModelsSettingsSection c={c} t={t} />],
   [
     'advanced',
     'diagnostics',

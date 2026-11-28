@@ -1,5 +1,5 @@
 import { Button, Icon, type IconName, icons, PushCrumbs, useTabIndicator } from '@agnes/web-ui'
-import { Fragment, type ReactNode, useSyncExternalStore } from 'react'
+import { Fragment, type ReactNode, useRef, useSyncExternalStore } from 'react'
 import type { SettingsDshSlotName, SettingsNavigationEntry, SettingsPane } from './settings.js'
 import {
   PANE_IDS,
@@ -64,8 +64,21 @@ function SettingsRegistryNavigation({
   translate?: ((key: string) => string) | undefined
   extensionNavigation?: ReactNode
 }) {
-  const { entries, selected } = useSyncExternalStore(store.subscribe, store.snapshot)
-  const current = entries.find((entry) => entry.id === selected)
+  const cached = useRef<{ entries: readonly SettingsNavigationEntry[]; activeKey: string }>()
+  const { entries, activeKey } = useSyncExternalStore(store.subscribe, () => {
+    const snap = store.snapshot()
+    const current = snap.entries.find((entry) => entry.id === snap.selected)
+    const nextKey = current
+      ? listedSettingsGroup(current.group)
+        ? `listed:${current.id}`
+        : `group:${settingsGroup(current.group)}`
+      : ''
+    if (cached.current?.entries === snap.entries && cached.current.activeKey === nextKey)
+      return cached.current
+    const next = { entries: snap.entries, activeKey: nextKey }
+    cached.current = next
+    return next
+  })
   const t = translate ?? ((key: string) => key)
   const groups = settingsNavigationGroups(entries)
   const renderGroup = (group: readonly SettingsNavigationEntry[]) => {
@@ -94,9 +107,7 @@ function SettingsRegistryNavigation({
               data-testid={`settings-nav-${entry.id}`}
               data-settings-group={key}
               aria-current={
-                current && settingsGroup(current.group) === key && (!listed || current.id === entry.id)
-                  ? 'page'
-                  : undefined
+                activeKey === (listed ? `listed:${entry.id}` : `group:${key}`) ? 'page' : undefined
               }
             >
               <NavigationIcon name={entry.icon} />

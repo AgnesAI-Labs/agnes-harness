@@ -524,7 +524,7 @@
     white-space: nowrap;
   }
   /* 折叠用高度过渡而不是直接消失：内容常驻，收起的 body 高度归零后由 allow-discrete
-     再把 display 切到 none，展开时从 @starting-style 的 0 高度长出来。 */
+     再把 display 切到 none；省略 @starting-style 以免首次挂载从 0 高度展开引发冷启动布局抖动。 */
   @media (prefers-reduced-motion: no-preference) {
     .workspace-sessions,
     .sidebar-section-body {
@@ -539,13 +539,6 @@
     .sidebar-section-body[hidden] {
       height: 0;
       opacity: 0;
-    }
-    @starting-style {
-      .workspace-sessions:not([hidden]),
-      .sidebar-section-body:not([hidden]) {
-        height: 0;
-        opacity: 0;
-      }
     }
   }
   /* A folder can hold no session yet: say so on the same indent as a row title, small and muted,

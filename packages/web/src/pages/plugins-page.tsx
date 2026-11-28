@@ -109,8 +109,8 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const [warmMcp, setWarmMcp] = useState(false)
   useEffect(() => {
     if (warmMcp || mountedResourceTabs.current.has('mcp')) return
-    const timer = window.setTimeout(() => setWarmMcp(true), 120)
-    return () => window.clearTimeout(timer)
+    const frame = requestAnimationFrame(() => setWarmMcp(true))
+    return () => cancelAnimationFrame(frame)
   }, [warmMcp])
   if (warmMcp) mountedResourceTabs.current.add('mcp')
   mountedResourceTabs.current.add(route.tab)

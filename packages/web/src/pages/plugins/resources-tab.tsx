@@ -21,6 +21,17 @@ import { SkillRunPage } from './skill-run.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 
+function hasNativeRaf(): boolean {
+  return (
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    typeof navigator === 'object' &&
+    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+    document.visibilityState !== 'hidden' &&
+    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+  )
+}
+
 /**
  * Skills and MCP servers. The resource controller owns the list, the detail and the add-server
  * dialog; this tab lends it a list, a status line and the two toolbar buttons it drives.
@@ -145,6 +156,12 @@ export function ResourcesTab({
     }
   }, [actionsHost])
   useEffect(() => {
+    if (active && hasNativeRaf()) {
+      const frame = requestAnimationFrame(() => {
+        if (visible.current === active) mounted.current?.setActive?.(active)
+      })
+      return () => cancelAnimationFrame(frame)
+    }
     queueMicrotask(() => {
       if (visible.current === active) mounted.current?.setActive?.(active)
     })
@@ -267,13 +284,19 @@ export function ResourcesTab({
                 id: 'tool',
                 label: actionText('addTool'),
                 testId: 'mcp-add-service-action',
-                onSelect: () => create.current?.click(),
+                onSelect: () => {
+                  if (hasNativeRaf()) requestAnimationFrame(() => create.current?.click())
+                  else create.current?.click()
+                },
               },
               {
                 id: 'preset',
                 label: actionText('preset'),
                 testId: 'mcp-add-preset-action',
-                onSelect: () => mounted.current?.openMcpPreset(),
+                onSelect: () => {
+                  if (hasNativeRaf()) requestAnimationFrame(() => mounted.current?.openMcpPreset())
+                  else mounted.current?.openMcpPreset()
+                },
               },
             ]}
           />,

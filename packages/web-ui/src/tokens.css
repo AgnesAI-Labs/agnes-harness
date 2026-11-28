@@ -937,9 +937,7 @@
     box-shadow: var(--shadow-control);
     content: "";
     transform: translateX(var(--tab-indicator-offset));
-    transition:
-      transform var(--motion-base) var(--ease-fluid-spring),
-      width var(--motion-base) var(--ease-fluid-spring);
+    transition: transform var(--motion-base) var(--ease-fluid-spring);
     pointer-events: none;
   }
   .agnes-settings-section-tabs button {

@@ -35,6 +35,18 @@ import { SkillInstallDialog } from './skill-import.js'
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 const BATCH_SIZE = 6
 const SCROLL_BATCH_SIZE = 6
+const INITIAL_RAMP_STEP = 1
+
+function hasNativeRaf(): boolean {
+  return (
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    typeof navigator === 'object' &&
+    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+    document.visibilityState !== 'hidden' &&
+    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+  )
+}
 
 function MarketCard({
   group,
@@ -46,6 +58,7 @@ function MarketCard({
   t: Text
 }) {
   const [version, setVersion] = useState<string>()
+  const [versionsMounted, setVersionsMounted] = useState(() => !hasNativeRaf())
   const item = group.find((row) => row.version === version) ?? group[0]!
   const alternatives = group.filter(
     (row, index) => group.findIndex((entry) => entry.version === row.version) === index,
@@ -90,21 +103,26 @@ function MarketCard({
         <SettingsDetails
           title={listText('row.versions', { version: item.version })}
           data-testid="plugin-other-versions"
+          onOpenChange={(open) => {
+            if (open) setVersionsMounted(true)
+          }}
         >
-          <label htmlFor={`market-version-${encodeURIComponent(item.id)}`}>
-            {listText('row.version')}
-            <Select<string>
-              id={`market-version-${encodeURIComponent(item.id)}`}
-              data-testid="plugin-version-picker"
-              className="plugin-version-picker"
-              virtual={false}
-              aria-label={listText('row.version')}
-              value={item.version}
-              options={alternatives.map((entry) => ({ value: entry.version, label: entry.version }))}
-              getPopupContainer={(trigger) => trigger.parentElement ?? trigger}
-              onChange={setVersion}
-            />
-          </label>
+          {versionsMounted && (
+            <label htmlFor={`market-version-${encodeURIComponent(item.id)}`}>
+              {listText('row.version')}
+              <Select<string>
+                id={`market-version-${encodeURIComponent(item.id)}`}
+                data-testid="plugin-version-picker"
+                className="plugin-version-picker"
+                virtual={false}
+                aria-label={listText('row.version')}
+                value={item.version}
+                options={alternatives.map((entry) => ({ value: entry.version, label: entry.version }))}
+                getPopupContainer={(trigger) => trigger.parentElement ?? trigger}
+                onChange={setVersion}
+              />
+            </label>
+          )}
         </SettingsDetails>
       )}
       <footer>
@@ -161,7 +179,9 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   const [source, setSource] = useState<PluginSource | ''>('')
   const { snapshot, failed } = useCommunityDiscovery(view)
   const [selectedId, setSelectedId] = useState<CommunityRepository['id'] | null>(null)
+  const [detailMounted, setDetailMounted] = useState(false)
   const selected = snapshot?.items.find((row) => row.id === selectedId) ?? null
+  if (selected && !detailMounted) setDetailMounted(true)
   const showRepository = useCallback((row: CommunityRepository, trigger: HTMLElement) => {
     detailTrigger.current = trigger
     setSelectedId(row.id)
@@ -180,9 +200,11 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   if (view.tab === 'discover') filters.current = { query: view.query, kind: view.kind }
   const { query, kind } = filters.current
   const listKey = JSON.stringify([source, query, kind, unknown])
-  const [display, setDisplay] = useState({ key: listKey, count: BATCH_SIZE })
-  const count = display.key === listKey ? display.count : BATCH_SIZE
-  if (display.key !== listKey) setDisplay({ key: listKey, count })
+  const initialCount = hasNativeRaf() ? INITIAL_RAMP_STEP : BATCH_SIZE
+  const [display, setDisplay] = useState({ key: listKey, count: initialCount, target: BATCH_SIZE })
+  const count = display.key === listKey ? display.count : initialCount
+  const target = display.key === listKey ? display.target : BATCH_SIZE
+  if (display.key !== listKey) setDisplay({ key: listKey, count: initialCount, target: BATCH_SIZE })
   const { catalog, installed } = view.state
   const groups = useMemo(() => {
     const grouped = new Map<string, PackageCatalogDescriptor[]>()
@@ -231,16 +253,31 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   const { loading, error, nextCursor } = view.state
   const cursor = nextCursor && !loading && !error && view.can('packages.read') ? nextCursor : null
   const hasMore = moreEntries || !!cursor
+  const rampPending = count < Math.min(target, entries.length)
   useEffect(() => {
-    const target = tail.current
-    if (!hasMore || !target || typeof IntersectionObserver !== 'function') return
+    if (!rampPending) return
+    const nextCount = hasNativeRaf() ? Math.min(target, count + INITIAL_RAMP_STEP) : target
+    if (!hasNativeRaf()) {
+      setDisplay((current) => (current.key === listKey ? { ...current, count: nextCount } : current))
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      startTransition(() =>
+        setDisplay((current) => (current.key === listKey ? { ...current, count: nextCount } : current)),
+      )
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [count, listKey, rampPending, target])
+  useEffect(() => {
+    const targetNode = tail.current
+    if (rampPending || !hasMore || !targetNode || typeof IntersectionObserver !== 'function') return
     let active = true
     // Rearm after each batch or cursor change so a short page can fill the pane.
     const onApproach: IntersectionObserverCallback = (entries) => {
       const view = latestView.current
       if (
         !active ||
-        target.closest('[hidden]') ||
+        targetNode.closest('[hidden]') ||
         view.tab !== 'discover' ||
         !entries.some((entry) => entry.isIntersecting)
       )
@@ -251,21 +288,23 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
         if (!cursor || loading || error || nextCursor !== cursor) return
       }
       active = false
-      startTransition(() => setDisplay({ key: listKey, count: count + SCROLL_BATCH_SIZE }))
+      const nextTarget = target + SCROLL_BATCH_SIZE
+      const nextCount = hasNativeRaf() ? Math.min(nextTarget, count + INITIAL_RAMP_STEP) : nextTarget
+      startTransition(() => setDisplay({ key: listKey, count: nextCount, target: nextTarget }))
       if (!moreEntries && cursor) void view.loadCatalog(cursor)
     }
     const observer = new IntersectionObserver(onApproach, {
-      root: target.closest('#home-page'),
+      root: targetNode.closest('#home-page'),
       rootMargin: '0px 0px 240px',
     })
     // Let the first visible rows paint before filling below the viewport.
-    const frame = requestAnimationFrame(() => observer.observe(target))
+    const frame = requestAnimationFrame(() => observer.observe(targetNode))
     return () => {
       active = false
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [count, cursor, hasMore, listKey, moreEntries])
+  }, [count, cursor, hasMore, listKey, moreEntries, rampPending, target])
   return (
     <>
       <PluginToolbar
@@ -338,16 +377,18 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
         </div>
       )}
       {hasMore && <div ref={tail} className="plugins-page-gallery-tail" aria-hidden="true" />}
-      <CommunityDetails
-        row={selected}
-        view={view}
-        t={t}
-        onClose={closeDetail}
-        onSkillImport={(url) => {
-          setSelectedId(null)
-          setImportSource(`git:${url}.git`)
-        }}
-      />
+      {detailMounted && (
+        <CommunityDetails
+          row={selected}
+          view={view}
+          t={t}
+          onClose={closeDetail}
+          onSkillImport={(url) => {
+            setSelectedId(null)
+            setImportSource(`git:${url}.git`)
+          }}
+        />
+      )}
     </>
   )
 }

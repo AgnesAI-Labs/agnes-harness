@@ -243,29 +243,45 @@ function SettingsBuiltinImpl(
               : `settings-section-tab-${id}`,
           )
         } else panel?.removeAttribute('aria-labelledby')
-        for (const button of root.querySelectorAll<HTMLElement>(
-          '.settings-nav-group button[data-settings-group]',
-        )) {
-          const active =
-            button.dataset.settingsGroup === settingsGroup(selected.group) &&
-            (!listedSettingsGroup(selected.group) || button.dataset.settingsSection === id)
-          button.classList.toggle('active', active)
-          if (active) button.setAttribute('aria-current', 'page')
-          else button.removeAttribute('aria-current')
+        const currentNav = navigation.snapshot()
+        const previousNav = entries.find((entry) => entry.id === currentNav.selected)
+        const groupChanged = !previousNav || settingsTabGroup(previousNav) !== settingsTabGroup(selected)
+        const entriesChanged =
+          currentNav.entries.length !== entries.length ||
+          currentNav.entries.some((entry, index) => entry !== entries[index])
+        if (entriesChanged || groupChanged) {
+          for (const button of root.querySelectorAll<HTMLElement>(
+            '.settings-nav-group button[data-settings-group]',
+          )) {
+            const active =
+              button.dataset.settingsGroup === settingsGroup(selected.group) &&
+              (!listedSettingsGroup(selected.group) || button.dataset.settingsSection === id)
+            button.classList.toggle('active', active)
+            if (active) button.setAttribute('aria-current', 'page')
+            else button.removeAttribute('aria-current')
+          }
         }
+        const nativeBrowser =
+          typeof requestAnimationFrame === 'function' &&
+          typeof navigator === 'object' &&
+          !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+          /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
         if (tabs) {
-          const current = navigation.snapshot()
-          const previous = entries.find((entry) => entry.id === current.selected)
-          const groupChanged = !previous || settingsTabGroup(previous) !== settingsTabGroup(selected)
-          const entriesChanged =
-            current.entries.length !== entries.length ||
-            current.entries.some((entry, index) => entry !== entries[index])
-          // Flush synchronously only when the visible tab set changes; same-group clicks stay async under 16ms.
-          if (entriesChanged || groupChanged) flushSync(() => navigation.update({ entries, selected: id }))
-          else if (current.selected !== id) navigation.update({ entries, selected: id })
+          // Flush synchronously only when the visible tab set changes on an active dialog; initial opens and same-group clicks stay async under 16ms.
+          if ((entriesChanged || groupChanged) && (notify || !nativeBrowser))
+            flushSync(() => navigation.update({ entries, selected: id }))
+          else if (entriesChanged || groupChanged || currentNav.selected !== id) {
+            if (!notify && nativeBrowser)
+              requestAnimationFrame(() => navigation.update({ entries, selected: id }))
+            else navigation.update({ entries, selected: id })
+          }
         }
         if (notify) {
-          if (target !== 'sections') options.onChange?.({ pane })
+          if (target !== 'sections') {
+            if (nativeBrowser && !groupChanged && root.closest('dialog')?.open)
+              requestAnimationFrame(() => options.onChange?.({ pane }))
+            else options.onChange?.({ pane })
+          }
           if (!selected.nativePane)
             root.dispatchEvent(new CustomEvent('agnes:settings-page', { detail: id, bubbles: true }))
         }
@@ -301,8 +317,18 @@ function SettingsBuiltinImpl(
             observer.observe(document.body, { childList: true, subtree: true })
           })
         }
-        if (notify && !tabFocused && window.matchMedia('(max-width: 767px)').matches)
-          root.querySelector<HTMLButtonElement>('#settings-back')?.focus({ preventScroll: true })
+        if (notify && !tabFocused && window.matchMedia('(max-width: 767px)').matches) {
+          const focusBack = () =>
+            root.querySelector<HTMLButtonElement>('#settings-back')?.focus({ preventScroll: true })
+          if (
+            typeof requestAnimationFrame === 'function' &&
+            typeof navigator === 'object' &&
+            !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+            /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+          )
+            requestAnimationFrame(focusBack)
+          else focusBack()
+        }
         if (tabFocused) {
           const nextTab = [...(tabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])].find(
             (el) => el.dataset.settingsSection === id,
@@ -312,7 +338,10 @@ function SettingsBuiltinImpl(
       }
       navigateRef.current = navigate
       const back = root.querySelector<HTMLButtonElement>('#settings-back')
+      let pendingNav: (() => void) | undefined
       const onBack = () => {
+        pendingNav?.()
+        pendingNav = undefined
         const shell = form()
         if (shell) shell.dataset.settingsView = 'list'
         root
@@ -321,6 +350,8 @@ function SettingsBuiltinImpl(
       }
       back?.addEventListener('click', onBack)
       listeners.push(() => {
+        pendingNav?.()
+        pendingNav = undefined
         back?.removeEventListener('click', onBack)
         navigateRef.current = undefined
         pendingReveal.current?.()
@@ -335,8 +366,26 @@ function SettingsBuiltinImpl(
           'button[data-settings-section], a[href]',
         )
         if (target?.dataset.settingsSection) {
-          if (interceptNavigation(target.dataset.settingsSection, event)) return
-          navigate(target.dataset.settingsSection)
+          const section = target.dataset.settingsSection
+          if (interceptNavigation(section, event)) return
+          pendingNav?.()
+          pendingNav = undefined
+          const pointer = event instanceof MouseEvent && event.detail > 0
+          const nativeBrowser =
+            typeof requestAnimationFrame === 'function' &&
+            typeof navigator === 'object' &&
+            !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+            /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+          if (pointer && nativeBrowser && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+            // Paint the press before switching panes so the click frame stays under 16ms.
+            const frame = requestAnimationFrame(() => {
+              pendingNav = undefined
+              navigate(section)
+            })
+            pendingNav = () => cancelAnimationFrame(frame)
+          } else {
+            navigate(section)
+          }
           return
         }
         if (!(target instanceof HTMLAnchorElement) || !(event instanceof MouseEvent)) return

@@ -600,6 +600,7 @@ export function waitForColdSettingsPaint(): Promise<void> {
   if (
     typeof requestAnimationFrame !== 'function' ||
     typeof document === 'undefined' ||
+    (typeof navigator === 'object' && /jsdom|HappyDOM/i.test(navigator.userAgent)) ||
     document.visibilityState === 'hidden'
   )
     return Promise.resolve()

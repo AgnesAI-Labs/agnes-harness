@@ -128,6 +128,7 @@ import {
   isDeferredCloudSettings,
   movedSettingsTarget,
   needsModelNotice,
+  needsSettingsSectionRoute,
   openMovedSettings,
   openMovedSettingsLink,
   resolveRestoredSettingsLink,
@@ -728,10 +729,11 @@ let profileName = ''
 const pluginUiConnection = bindPluginUiConnection(client, () => connected)
 let skinConnectionChanged: ((connected: boolean) => void) | undefined
 let moduleSessionId: string | undefined
+let initialProfileRoster: Promise<void> | undefined
 const clientRoster = createBrowserClientRoster(client, () => ({
   profile: profileName,
   sessionId: moduleSessionId,
-  generation: sessionBinding.generation,
+  generation: moduleSessionId ? sessionBinding.generation : 0,
 }))
 const references = composerReferences(prepareComposerSession, renderControls)
 // Reserve host entries before installed modules can register their reviewed declarations.
@@ -944,9 +946,10 @@ if (!settingsRegion) throw new Error('missing settings region')
 onPageHide(installCloudConnectionSettings(clientModules.locale, client))
 const openSettingsSection = async (section: string, fromWorkbench = false) => {
   if (!fromWorkbench && requestDiagnosticBackend(section)) return
-  settingsRegion.open('model')
+  const routeNeeded = needsSettingsSectionRoute(settingsRegion.form(), section)
+  if (section !== 'model') settingsRegion.open('model')
   const loading = settings.open(section)
-  if (settings.isOpen()) settingsRegion.route(applySettingsSectionRoute(section))
+  if (settings.isOpen() && routeNeeded) settingsRegion.route(applySettingsSectionRoute(section))
   await loading
 }
 // The sidebar's application switch asks for the settings page in place; its href stays the fallback.
@@ -1003,8 +1006,8 @@ setLocaleTranslator(t)
 clientModules.locale.register('@agnes/web-workbench', workbenchLocaleCatalog)
 
 // Notices are invalidation hints; only the daemon's fresh roster can start client code.
-function scheduleClientRosterRead(initial = false): void {
-  void (initial ? clientModules.reconciler.reconcileNow() : clientModules.reconciler.invalidate()).catch(
+function scheduleClientRosterRead(initial = false): Promise<void> {
+  return (initial ? clientModules.reconciler.reconcileNow() : clientModules.reconciler.invalidate()).catch(
     (error) => console.warn('[client-modules] 名册重读失败', error),
   )
 }
@@ -1573,7 +1576,7 @@ function setConnection(value: 'connecting' | 'connected' | 'reconnecting' | 'clo
   connected = value === 'connected'
   if (!connected) pluginUiConnection.disconnect()
   skinConnectionChanged?.(connected)
-  if (clientRoster.setOnline(connected) && !connected) scheduleClientRosterRead()
+  if (clientRoster.setOnline(connected)) scheduleClientRosterRead(connected)
   const currentSessionId = clientModules.session.sessionId
   if (currentSessionId && clientModules.session.readiness.getSnapshot().status !== 'history-only')
     clientModules.session.setReadiness(
@@ -1799,9 +1802,12 @@ async function beginNewDraft(
   })
   // The binding and module identity already belong to the draft. Its roster can share
   // in-flight catalog checks while the old subscription is being closed.
-  const rosterReady = clientModules.reconciler.reconcileNow().catch((error: unknown) => {
-    cleanupError ??= error
-  })
+  const rosterReady =
+    (!previous.session && initialProfileRoster) ||
+    clientModules.reconciler.reconcileNow().catch((error: unknown) => {
+      cleanupError ??= error
+    })
+  initialProfileRoster = undefined
   try {
     const stopped = await stopWithTimeout(stop)
     if (!stopped) {
@@ -2322,29 +2328,18 @@ const startup = backendFrameStartup(async () => {
   reconnect.reset()
   void workspaceController.refreshPicker()
   const snapshot = await pluginUiConnection.readProfile()
-  accountProvider = snapshot.provider
-  profileName = snapshot.profile
+  ;({ provider: accountProvider, profile: profileName, accounts: configuredAccounts } = snapshot)
   void skinGroup.refresh()
-  // A session selection reads its own roster. Defer the profile-only read until we know there
-  // is no session to open, so startup never verifies and imports the same modules twice.
-  configuredAccounts = snapshot.accounts
-  // Existing conversations do not need a model catalog to open. Keep its read in flight while
-  // the session and workspace lists resolve; only new-draft defaults depend on its result.
-  const models = refreshModels().then(
-    () => ({ status: 'fulfilled' as const }),
-    (reason: unknown) => ({ status: 'rejected' as const, reason }),
-  )
-  const [workspaces, sessions] = await Promise.allSettled([client.workspace.list(), list()])
-  if (workspaces.status === 'fulfilled') {
-    workspaceController.apply(workspaces.value)
-    // A link that names a workspace selects it, unless the reader has already chosen one.
-    const workspaceId = startupRequest.get('workspaceId')
-    const requested = workspaceRows.find((row) => row.workspaceId === workspaceId)
-    if (requested && !selectedWorkspace && sessionBinding.isCurrent(startupSelection))
-      selectedWorkspace = requested
-  } else showError(new Error(t('app.workspaceList.unreadable'), { cause: workspaces.reason }))
-  if (sessions.status === 'rejected') throw sessions.reason
-  const page = sessions.value
+  if (!startupRequest.get('session')) initialProfileRoster = scheduleClientRosterRead(true)
+  const models = Promise.allSettled([refreshModels()]).then(([result]) => result)
+  try {
+    workspaceController.apply(await client.workspace.list())
+    if (!selectedWorkspace && sessionBinding.isCurrent(startupSelection))
+      selectedWorkspace = workspaceRows.find((row) => row.workspaceId === startupRequest.get('workspaceId'))
+  } catch (cause) {
+    showError(new Error(t('app.workspaceList.unreadable'), { cause }))
+  }
+  const page = await list()
   const sidebar = sidebarPages.snapshot()
   const sidebarReady = sidebar.ready && !sidebar.loading && !sidebar.error
   // Unloaded/failed pages are not evidence of an empty account. Summary counts own emptiness.
@@ -2475,12 +2470,9 @@ const startup = backendFrameStartup(async () => {
       await beginNewDraft(
         configured && !startupSection && !startupTerminal && !startupMoved && !homeNavigation.getSnapshot(),
       )
-    } else {
-      // The guide opens over the shell: its sidebar and composer still come from the profile roster.
-      scheduleClientRosterRead(true)
-    }
+    } else if (!initialProfileRoster) scheduleClientRosterRead(true)
   } else {
-    scheduleClientRosterRead(true)
+    if (!initialProfileRoster) scheduleClientRosterRead(true)
     sessionPending = false
     renderControls()
   }
