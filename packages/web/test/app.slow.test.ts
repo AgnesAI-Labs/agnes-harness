@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type {
+  ApplicationState,
+  ClientModuleRosterRow,
   ConfigSnapshot,
   PageSessionMeta,
   SessionGroupsResult,
@@ -512,9 +514,68 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
   async function boot(
     accountsReady = true,
     state: 'failed-page' | 'empty' | 'initializing' | 'failed-summary' | 'loaded' = 'failed-page',
+    {
+      skippedGuide = false,
+      beforeDoctor,
+    }: {
+      skippedGuide?: boolean
+      beforeDoctor?: () => Promise<void>
+    } = {},
   ) {
     installPublicFixture()
     history.replaceState(null, '', '/#test-launcher-token')
+    const doctor = skippedGuide ? deferred<void>() : undefined
+    const application: ApplicationState | undefined = skippedGuide
+      ? {
+          revision: 1,
+          status: 'active',
+          selection: null,
+          effective: { id: 'startup-fixture', brand: { title: { en: 'Fixture Workbench' } } },
+          assets: {},
+          candidates: [],
+        }
+      : undefined
+    const approvedRows: ClientModuleRosterRow[] = application
+      ? [
+          {
+            rowId: 'web:startup-fixture',
+            packageId: 'startup-fixture',
+            moduleName: 'startup-fixture',
+            enabled: true,
+            phase: 'ready',
+            revision: 'r1',
+            documentAdmission: {
+              kind: 'approved-presentation',
+              bindingDigest: 'd'.repeat(64),
+              presentationRevision: application.revision,
+            },
+            contentDigest: `sha256-${'c'.repeat(64)}`,
+            entryUrl: '/plugins/startup-fixture/r1/index.js',
+            styleUrls: [],
+            slots: [],
+            extIds: [],
+            binding: {
+              owner: 'web:startup-fixture',
+              packageId: 'startup-fixture',
+              integrity: 'r1',
+              profileId: 'local-dev',
+              activationId: 'r1',
+              lifetime: 'profile',
+              availability: 'active',
+            },
+          },
+        ]
+      : []
+    if (doctor) {
+      const homeId = '11111111-1111-4111-8111-111111111111'
+      localStorage.setItem(`agh-first-run:${homeId}:local-dev`, 'done')
+      vi.mocked(fetch).mockImplementation(async (url) => {
+        if (url !== '/admin/api/doctor') return Response.json({ available: false })
+        await doctor.promise
+        return Response.json({ homeId, status: 'ok', checks: [] })
+      })
+      moduleImports.load = async () => ({ apply: () => undefined })
+    }
     const rows = ['old', 'other'].map((sessionId) => ({
       sessionId,
       title: `${sessionId} task`,
@@ -532,6 +593,9 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
       initialize: vi.fn(async () => ({ platform })),
       on: vi.fn(),
       close: vi.fn(async () => undefined),
+      request: vi.fn(async (method: string, _params: unknown) =>
+        method === '_agnes/v1/applications.get' ? application : undefined,
+      ),
       apis: vi.fn(async () => ({ profile: { models: [{ route: 'local', id: 'model-a' }] } })),
       config: {
         get: vi.fn(async () => ({
@@ -541,7 +605,14 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
         })),
         providers: vi.fn(async () => ({ providers: [] })),
       },
-      clientModules: { list: vi.fn(async () => ({ revision: 'r1', modules: [], statuses: [], rows: [] })) },
+      clientModules: {
+        list: vi.fn(async (_profile: string, _sessionId: string | undefined) => ({
+          revision: 'r1',
+          modules: [],
+          statuses: [],
+          rows: approvedRows,
+        })),
+      },
       workspace: { list: vi.fn(async () => ({ items: [] })) },
       session: {
         list,
@@ -570,13 +641,27 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
     await vi.waitFor(() =>
       expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/admin/api/doctor')).toBe(true),
     )
+    if (doctor) {
+      try {
+        await beforeDoctor?.()
+      } finally {
+        await renderUI(async () => doctor.resolve())
+      }
+    }
     await act(async () => {})
     const retry = () => {
       const button = document.querySelector<HTMLButtonElement>('#sessions [role="alert"] button')
       if (!button) throw new Error('missing sidebar retry button')
       button.click()
     }
-    return { list, page, retry, groups: client.session.groups, roster: client.clientModules.list }
+    return {
+      list,
+      page,
+      retry,
+      groups: client.session.groups,
+      roster: client.clientModules.list,
+      request: client.request,
+    }
   }
 
   it.each([true, false])(
@@ -677,6 +762,45 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
       await vi.waitFor(() => expect(readsCatalog()).toBe(true))
     }
   })
+
+  it('reads the approved profile roster only for the draft when setup was already skipped', async () => {
+    const { roster, request } = await boot(false, 'empty', { skippedGuide: true })
+    await vi.waitFor(() => expect(document.title).toContain('Fixture Workbench'))
+    expect(document.querySelector('[data-testid="first-run-guide"]')).toBeNull()
+    expect((document.getElementById('new-session') as HTMLDialogElement).open).toBe(true)
+    expect(roster.mock.calls.filter(([profile]) => profile === 'local-dev')).toEqual([
+      ['local-dev', undefined],
+    ])
+    expect(request.mock.calls.filter(([method]) => method === '_agnes/v1/applications.get')).toEqual([
+      ['_agnes/v1/applications.get', { profile: 'local-dev' }],
+    ])
+  })
+
+  it.each(['session', 'home'] as const)(
+    'does not replace a %s selected while first-run diagnostics are pending',
+    async (view) => {
+      const { roster } = await boot(false, 'empty', {
+        skippedGuide: true,
+        beforeDoctor: async () => {
+          if (view === 'session') {
+            await selectionController.open?.('other')
+          } else {
+            await renderUI(async () => {
+              // Use the same routing registry as the app imported after vi.resetModules().
+              const { homeNavigation } = await import('@agnes/web-client')
+              homeNavigation.open('agents')
+            })
+            expect(new URL(location.href).searchParams.get('page')).toBe('agents')
+          }
+        },
+      })
+      expect(new URL(location.href).searchParams.get(view === 'session' ? 'session' : 'page')).toBe(
+        view === 'session' ? 'other' : 'agents',
+      )
+      expect((document.getElementById('new-session') as HTMLDialogElement).open).toBe(false)
+      expect(roster).not.toHaveBeenCalledWith('local-dev', undefined)
+    },
+  )
 
   it('still opens a successfully loaded existing session without first-run setup', async () => {
     await boot(false, 'loaded')
