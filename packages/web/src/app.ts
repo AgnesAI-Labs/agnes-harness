@@ -2448,9 +2448,6 @@ const startup = backendFrameStartup(async () => {
       await beginNewDraft(
         configured && !startupSection && !startupTerminal && !startupMoved && !homeNavigation.getSnapshot(),
       )
-    } else {
-      // The guide opens over the shell: its sidebar and composer still come from the profile roster.
-      scheduleClientRosterRead(true)
     }
   } else {
     scheduleClientRosterRead(true)
@@ -2468,7 +2465,16 @@ const startup = backendFrameStartup(async () => {
     snapshot,
     !empty || Boolean(startupSection || startupTerminal || startupMoved || homeNavigation.getSnapshot()),
   )
-  if (guided && !shown) await beginNewDraft(true)
+  if (
+    guided &&
+    sessionBinding.isCurrent(startupSelection) &&
+    !homeNavigation.getSnapshot() &&
+    !settings.isOpen()
+  ) {
+    // The visible guide still needs the profile roster for the shell beneath it.
+    if (shown) scheduleClientRosterRead(true)
+    else await beginNewDraft(true)
+  }
   if (startupMoved && !isDeferredCloudSettings())
     openMovedSettingsLink(startupSettings, {
       searchSessions: () => sessionSearch.open(),

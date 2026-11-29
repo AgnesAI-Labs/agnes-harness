@@ -141,7 +141,7 @@ type ClientRegistryInput = {
   profileDirectory: string
   inventory: InstalledInventory
   actual(packageId: string): Promise<PackageActivationObservation | undefined>
-  refreshInventory(): Promise<InstalledInventory>
+  refreshInventory(purpose?: 'asset-delivery'): Promise<InstalledInventory>
   /** Server-owned identity when adjacent requests create equivalent adapter closures. */
   assetAdapterScope?: object
   presentation?(inventory: InstalledInventory): Promise<PresentationObservation>

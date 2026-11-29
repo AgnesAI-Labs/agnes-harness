@@ -1,12 +1,9 @@
 import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  hashDirectory,
-  type InstalledInventory,
-  type InstalledPackage,
-  type PackageManager,
-} from '@agnes/package-manager'
+import { setImmediate } from 'node:timers/promises'
+import type { InstalledInventory, InstalledPackage, PackageManager } from '@agnes/package-manager'
+import * as packageManager from '@agnes/package-manager'
 import {
   type ClientContribution,
   type PluginUiEntryDeclaration,
@@ -15,7 +12,7 @@ import {
   validatePackageAdminData,
 } from '@agnes/protocol'
 import { UI_COMPONENT_MODULE_BYTES } from '@agnes/protocol/intelligent-ui'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { admissionDigest } from '../src/packages/client-admission.js'
 import { createClientModuleRegistry } from '../src/packages/client-modules.js'
 import { createPackageAdminService } from '../src/packages/handler.js'
@@ -46,7 +43,7 @@ async function fixture(
   }))
     await writeFile(join(directory, name), source)
   const id = '@acme/panel'
-  const integrity = hashDirectory(directory, { exclude: [] })
+  const integrity = packageManager.hashDirectory(directory, { exclude: [] })
   const row: InstalledPackage = {
     id,
     directory,
@@ -345,22 +342,37 @@ it('uses each request’s approval adapter when adjacent reads have different au
 })
 
 it.each([0, 1])(
-  'rechecks every client source tree on a published read when tree %i changes',
+  'drains published source checks before falling back when tree %i changes',
   async (damaged) => {
     const client: ClientContribution = { id: 'approved', lifetime: 'profile', entry: 'entry.js' }
     const first = await fixture([client])
     const second = await fixture([client])
     const sibling = { ...second.row, id: '@acme/sibling' }
-    const packages = [first.row, sibling]
+    const third = await fixture([client])
+    const packages = [first.row, sibling, { ...third.row, id: '@acme/third' }]
     const inventory = { ...first.inventory, packages }
-    const registry = createClientModuleRegistry({ snapshotDirectory: () => join(first.root, 'snapshots') })
+    const started: string[] = []
+    let siblingFinished = false
+    let crossedBeforeDrain = false
+    const observeDeliveryBoundary = () => {
+      if (started.length && !siblingFinished) crossedBeforeDrain = true
+    }
+    const registry = createClientModuleRegistry({
+      snapshotDirectory: () => {
+        observeDeliveryBoundary()
+        return join(first.root, 'snapshots')
+      },
+    })
     const changes: string[] = []
     const input = {
       profile: inventory.profile,
       profileDirectory: first.root,
       inventory,
       actual: async () => undefined,
-      refreshInventory: async () => inventory,
+      refreshInventory: async () => {
+        observeDeliveryBoundary()
+        return inventory
+      },
       presentation: async () => ({
         revision: 7,
         grants: packages.map(({ id }) => ({
@@ -377,7 +389,7 @@ it.each([0, 1])(
     }
     try {
       const roster = await registry.list(input)
-      expect(roster.rows).toHaveLength(2)
+      expect(roster.rows).toHaveLength(3)
       const read = ({ id, entry }: InstalledPackage) =>
         registry.read({
           ...input,
@@ -388,7 +400,7 @@ it.each([0, 1])(
         found: true,
         base64: Buffer.from('export { shared } from "./shared.js"').toString('base64'),
       }
-      expect(await Promise.all(packages.map(read))).toEqual([original, original])
+      expect(await Promise.all(packages.map(read))).toEqual([original, original, original])
       registry.subscribe(({ revision }) => changes.push(revision))
       const directory = packages[damaged]?.directory
       if (!directory) throw new Error('Missing installed fixture')
@@ -397,7 +409,50 @@ it.each([0, 1])(
       const { atime, mtime } = await stat(path)
       await writeFile(path, 'export const sibling = null')
       await utimes(path, atime, mtime)
-      expect(await read(first.row)).toEqual(damaged === 0 ? { found: false } : original)
+      const atProof = Promise.withResolvers<void>()
+      const finishDamaged = Promise.withResolvers<void>()
+      const damagedChecked = Promise.withResolvers<void>()
+      const finishSibling = Promise.withResolvers<void>()
+      const hashDirectoryAsync = packageManager.hashDirectoryAsync
+      const proof = vi
+        .spyOn(packageManager, 'hashDirectoryAsync')
+        .mockImplementation(async (dir, options) => {
+          if (options?.verifyFiles?.size !== 0) return hashDirectoryAsync(dir, options)
+          started.push(dir)
+          atProof.resolve()
+          await (dir === directory ? finishDamaged.promise : finishSibling.promise)
+          try {
+            return await hashDirectoryAsync(dir, options)
+          } finally {
+            if (dir === directory) damagedChecked.resolve()
+            else if (dir !== third.row.directory) siblingFinished = true
+          }
+        })
+      const pending = read(first.row)
+      const firstTwo = [first.row.directory, sibling.directory]
+      try {
+        await Promise.race([
+          atProof.promise,
+          pending.then(() => {
+            throw new Error('Published read settled without checking source trees')
+          }),
+        ])
+        await setImmediate()
+        expect(started).toEqual(firstTwo)
+        finishDamaged.resolve()
+        await damagedChecked.promise
+        await setImmediate()
+        expect(crossedBeforeDrain).toBe(false)
+        finishSibling.resolve()
+        expect(await pending).toEqual(damaged === 0 ? { found: false } : original)
+        expect(crossedBeforeDrain).toBe(false)
+        expect(started).toEqual(firstTwo)
+      } finally {
+        finishDamaged.resolve()
+        finishSibling.resolve()
+        await pending
+        proof.mockRestore()
+      }
       expect(changes[0]).toBeDefined()
       expect(changes[0]).not.toBe(roster.revision)
       expect(await read(sibling)).toEqual(damaged === 1 ? { found: false } : original)

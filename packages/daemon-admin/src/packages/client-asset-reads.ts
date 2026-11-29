@@ -204,6 +204,27 @@ async function checkState(root: string, profile: string, stateDigest: string) {
   if (state && admissionDigest(state) === stateDigest) return state
 }
 
+async function verifyPublishedSources(sources: readonly SourceTreeProof[]): Promise<boolean> {
+  let next = 0
+  let valid = true
+  const verify = async () => {
+    try {
+      while (valid) {
+        const source = sources[next++]
+        if (!source) return
+        const { directory, treeIntegrity } = source
+        const observed = await hashDirectoryAsync(directory, { exclude: [], verifyFiles: strictSourceFiles })
+        if (observed !== treeIntegrity) valid = false
+      }
+    } catch {
+      valid = false
+    }
+  }
+  if (sources.length > 1) await Promise.all([verify(), verify()])
+  else await verify()
+  return valid
+}
+
 type PublishedSelection = ReadSelection & { approvals: readonly string[] }
 type PublishedReadFailure =
   | { kind: 'terminal' }
@@ -338,13 +359,7 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
             if (!(await verifySnapshot(hint.root, packageId, revision))) return
         }
         // An ordinary inventory refresh can reuse tree digests. This pass must reopen each source file.
-        for (const { directory, treeIntegrity } of hint.sources) {
-          if (
-            (await hashDirectoryAsync(directory, { exclude: [], verifyFiles: strictSourceFiles })) !==
-            treeIntegrity
-          )
-            return
-        }
+        if (!(await verifyPublishedSources(hint.sources))) return
       } catch {
         return
       }
@@ -354,7 +369,7 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
         failure: () => failure,
         checkCurrent: async (): Promise<ObservationStatus> => {
           try {
-            const fresh = await input.refreshInventory()
+            const fresh = await input.refreshInventory('asset-delivery')
             if (inventoryIdentity(fresh) !== hint.inventory) return refuse()
             const current = await presentation(fresh)
             let sameActual = true

@@ -1127,7 +1127,8 @@ class Service implements PackageAdminService {
           if (!this.options.activation) return undefined
           return normalizeObservation(await this.options.activation.actual(params.profile, packageId))
         },
-        refreshInventory: () => this.options.manager.inventory(directory, { fresh: true }),
+        refreshInventory: (purpose) =>
+          this.options.manager.inventory(directory, { fresh: true, ...(purpose ? { purpose } : {}) }),
         presentation: (current) => this.applications.observePresentation(params.profile, current),
       })
     } catch {
