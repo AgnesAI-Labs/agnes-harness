@@ -4,9 +4,12 @@ import { describe, expect, it } from 'vitest'
 import {
   callChatModalitiesImage,
   callOpenAiImages,
+  generateOpenAiVideo,
   KNOWN_IMAGE_MODELS,
+  KNOWN_VIDEO_MODELS,
   MediaAdapter,
   MediaImageWireError,
+  MediaVideoWireError,
   pollUntilDone,
   type VideoClient,
   type WireEvent,
@@ -337,5 +340,144 @@ describe('wire-image adapters', () => {
       fetchImpl,
     })
     expect(urls[1]).toBe('https://api.openai.com/v1/images/edits')
+  })
+})
+
+describe('wire-video OpenAI /v1/videos', () => {
+  it('exposes built-in sora models and runs submit -> poll -> download with progress', async () => {
+    expect(KNOWN_VIDEO_MODELS.has('sora-2')).toBe(true)
+    const calls: string[] = []
+    let polls = 0
+    const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      calls.push(`${init?.method ?? 'GET'} ${target}`)
+      if (target.endsWith('/videos') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'vid_123', status: 'queued' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_123') && init?.method === 'GET') {
+        polls++
+        if (polls === 1) {
+          return new Response(JSON.stringify({ id: 'vid_123', status: 'in_progress', progress: 45 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ id: 'vid_123', status: 'completed', progress: 100 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_123/content')) {
+        return new Response(mp4Bytes, {
+          status: 200,
+          headers: { 'content-type': 'video/mp4' },
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch
+
+    const updates: Array<{ status: string; progress?: number }> = []
+    const res = await generateOpenAiVideo({
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test-video',
+      model: 'sora-2',
+      prompt: 'a cat surfing at sunset',
+      aspectRatio: '16:9',
+      durationSec: 4,
+      signal: new AbortController().signal,
+      fetchImpl,
+      sleep: async () => undefined,
+      onProgress: (u) => updates.push(u),
+    })
+
+    expect(res.jobId).toBe('vid_123')
+    expect(res.mimeType).toBe('video/mp4')
+    expect(res.bytes).toEqual(mp4Bytes)
+    expect(updates.map((u) => u.status)).toEqual(['submitted', 'running', 'succeeded'])
+    expect(updates[1]?.progress).toBe(45)
+    expect(calls).toEqual([
+      'POST https://api.openai.com/v1/videos',
+      'GET https://api.openai.com/v1/videos/vid_123',
+      'GET https://api.openai.com/v1/videos/vid_123',
+      'GET https://api.openai.com/v1/videos/vid_123/content',
+    ])
+  })
+
+  it('cancels upstream job when signal aborts', async () => {
+    const cancelled: string[] = []
+    const ac = new AbortController()
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      if (target.endsWith('/videos') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'vid_abort' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_abort') && init?.method === 'GET') {
+        return new Response(JSON.stringify({ id: 'vid_abort', status: 'in_progress', progress: 10 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_abort') && init?.method === 'DELETE') {
+        cancelled.push(target)
+        return new Response(null, { status: 204 })
+      }
+      return new Response('unexpected', { status: 500 })
+    }) as typeof globalThis.fetch
+
+    await expect(
+      generateOpenAiVideo({
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-test-video',
+        model: 'sora-2',
+        prompt: 'abort me',
+        signal: ac.signal,
+        fetchImpl,
+        sleep: async () => {
+          ac.abort()
+        },
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof MediaVideoWireError && err.code === 'ABORTED')
+    expect(cancelled).toEqual(['https://api.openai.com/v1/videos/vid_abort'])
+  })
+
+  it('MediaAdapter streams video progress events immediately instead of buffering', async () => {
+    let polls = 0
+    const order: string[] = []
+    const client: VideoClient = {
+      submit: async () => ({ jobId: 'j_stream' }),
+      poll: async () => {
+        polls++
+        order.push(`poll:${polls}`)
+        return polls === 1 ? { status: 'running' } : { status: 'succeeded', url: 'https://cdn.example/v.mp4' }
+      },
+      cancel: async () => undefined,
+    }
+    const adapter = new MediaAdapter({
+      imageRoute: { baseUrl: 'https://media.invalid', models: [imgModel] },
+      videoRoute: { baseUrl: 'https://media.invalid', models: [videoModel] },
+      videoClient: client,
+      sleep: async () => undefined,
+    })
+    for await (const ev of adapter.stream(
+      'agnes-media-video',
+      fakeRequest({
+        slot: 'video',
+        route: 'agnes-media-video',
+        model: 'vid-1',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'stream test' }] }],
+      }),
+      opts(),
+    )) {
+      if (ev.type === 'media' && ev.kind === 'video_job') order.push(`yield:${ev.status}`)
+    }
+    // `yield:running` must arrive BEFORE `poll:2` proves real-time streaming rather than post-poll buffering.
+    expect(order).toEqual(['yield:submitted', 'poll:1', 'yield:running', 'poll:2', 'yield:succeeded'])
   })
 })
