@@ -22128,7 +22128,7 @@
     "_agnes_v1_mcp_servers_oauth_status_setResult": {
       "$ref": "#/$defs/D565c694a495f_McpOAuthStatusResult"
     },
-    "D20587434da8a_SessionRevealWorkspaceParams": {
+    "D7a4db158fa37_SessionRevealWorkspaceParams": {
       "$ref": "#/$defs/R2435bc5aa54c"
     },
     "R2435bc5aa54c": {
@@ -22145,7 +22145,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionRevealWorkspaceResult": {
+    "D7a4db158fa37_SessionRevealWorkspaceResult": {
       "$ref": "#/$defs/R2d559624e2de"
     },
     "R2d559624e2de": {
@@ -22161,7 +22161,7 @@
         "opened"
       ]
     },
-    "D20587434da8a_DecisionListResult": {
+    "D7a4db158fa37_DecisionListResult": {
       "$ref": "#/$defs/R1dfa851ebf69"
     },
     "R1dfa851ebf69": {
@@ -22171,7 +22171,7 @@
         "decisions": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_DecisionSnapshot"
+            "$ref": "#/$defs/D7a4db158fa37_DecisionSnapshot"
           }
         }
       },
@@ -22179,7 +22179,7 @@
         "decisions"
       ]
     },
-    "D20587434da8a_DecisionSnapshot": {
+    "D7a4db158fa37_DecisionSnapshot": {
       "$ref": "#/$defs/R179a9b7838a4"
     },
     "R179a9b7838a4": {
@@ -22187,7 +22187,7 @@
       "type": "object",
       "properties": {
         "handle": {
-          "$ref": "#/$defs/D20587434da8a_DecisionHandle"
+          "$ref": "#/$defs/D7a4db158fa37_DecisionHandle"
         },
         "revision": {
           "minimum": 1,
@@ -22195,12 +22195,12 @@
           "type": "integer"
         },
         "request": {
-          "$ref": "#/$defs/D20587434da8a_DecisionRequest"
+          "$ref": "#/$defs/D7a4db158fa37_DecisionRequest"
         },
         "result": {
           "anyOf": [
             {
-              "$ref": "#/$defs/D20587434da8a_DecisionResult"
+              "$ref": "#/$defs/D7a4db158fa37_DecisionResult"
             },
             {
               "type": "null"
@@ -22210,7 +22210,7 @@
         "answerCommand": {
           "anyOf": [
             {
-              "$ref": "#/$defs/D20587434da8a_DecisionCommandReceipt"
+              "$ref": "#/$defs/D7a4db158fa37_DecisionCommandReceipt"
             },
             {
               "type": "null"
@@ -22220,7 +22220,7 @@
         "consumption": {
           "anyOf": [
             {
-              "$ref": "#/$defs/D20587434da8a_DecisionConsumption"
+              "$ref": "#/$defs/D7a4db158fa37_DecisionConsumption"
             },
             {
               "type": "null"
@@ -22265,7 +22265,7 @@
         "invalidation"
       ]
     },
-    "D20587434da8a_DecisionCommandReceipt": {
+    "D7a4db158fa37_DecisionCommandReceipt": {
       "$ref": "#/$defs/R320fe22ef611"
     },
     "R320fe22ef611": {
@@ -22300,7 +22300,7 @@
         "seq"
       ]
     },
-    "D20587434da8a_DecisionResponse": {
+    "D7a4db158fa37_DecisionResponse": {
       "$ref": "#/$defs/Re740b7945997"
     },
     "Re740b7945997": {
@@ -22352,7 +22352,7 @@
         }
       ]
     },
-    "D20587434da8a_FileUploadParams": {
+    "D7a4db158fa37_FileUploadParams": {
       "$ref": "#/$defs/Rb52676b2ed81"
     },
     "Rb52676b2ed81": {
@@ -22606,7 +22606,7 @@
         }
       ]
     },
-    "D20587434da8a_FileUploadResultSchema": {
+    "D7a4db158fa37_FileUploadResultSchema": {
       "$ref": "#/$defs/R66d333a55352"
     },
     "R66d333a55352": {
@@ -22758,19 +22758,19 @@
         }
       }
     },
-    "D20587434da8a_PluginPublicationReport": {
+    "D7a4db158fa37_PluginPublicationReport": {
       "$ref": "#/$defs/R286e4c2a03d0"
     },
-    "D20587434da8a_PluginPublicationStatusResult": {
+    "D7a4db158fa37_PluginPublicationStatusResult": {
       "$ref": "#/$defs/R8ef2ea776268"
     },
-    "D20587434da8a_SessionGenerationMigrationParams": {
+    "D7a4db158fa37_SessionGenerationMigrationParams": {
       "$ref": "#/$defs/R413197b1d67e"
     },
-    "D20587434da8a_SessionGenerationMigrationResult": {
+    "D7a4db158fa37_SessionGenerationMigrationResult": {
       "$ref": "#/$defs/Rfd8367c535d7"
     },
-    "D20587434da8a_ExtensionCallParams": {
+    "D7a4db158fa37_ExtensionCallParams": {
       "$ref": "#/$defs/Rb719ecbca615"
     },
     "Rb719ecbca615": {
@@ -22812,7 +22812,7 @@
         "input"
       ]
     },
-    "D20587434da8a_ExtensionCallResult": {
+    "D7a4db158fa37_ExtensionCallResult": {
       "$ref": "#/$defs/Reb7d9b187e04"
     },
     "Reb7d9b187e04": {
@@ -22827,7 +22827,7 @@
         "output"
       ]
     },
-    "D20587434da8a_ExtensionAckParams": {
+    "D7a4db158fa37_ExtensionAckParams": {
       "$ref": "#/$defs/R8bbced613991"
     },
     "R8bbced613991": {
@@ -22855,7 +22855,7 @@
         "commandId"
       ]
     },
-    "D20587434da8a_ExtensionCallError": {
+    "D7a4db158fa37_ExtensionCallError": {
       "$ref": "#/$defs/R05ba454dcef8"
     },
     "R05ba454dcef8": {
@@ -23094,7 +23094,7 @@
         }
       ]
     },
-    "D20587434da8a_ContentBlock": {
+    "D7a4db158fa37_ContentBlock": {
       "$ref": "#/$defs/R6f47297ca81c"
     },
     "R6f47297ca81c": {
@@ -23313,7 +23313,7 @@
         }
       ]
     },
-    "D20587434da8a_Actor": {
+    "D7a4db158fa37_Actor": {
       "$ref": "#/$defs/R0b1b74ec66c6"
     },
     "R0b1b74ec66c6": {
@@ -23358,7 +23358,7 @@
         "attrs"
       ]
     },
-    "D20587434da8a_SurfaceOp": {
+    "D7a4db158fa37_SurfaceOp": {
       "$ref": "#/$defs/R79e99b199184"
     },
     "R79e99b199184": {
@@ -23392,7 +23392,7 @@
         }
       ]
     },
-    "D20587434da8a_ExtensionEventType": {
+    "D7a4db158fa37_ExtensionEventType": {
       "$ref": "#/$defs/R7c3829c06f69"
     },
     "R7c3829c06f69": {
@@ -23400,7 +23400,7 @@
       "pattern": "^x\\/[a-zA-Z0-9._-]+\\/[^\\s]+$",
       "type": "string"
     },
-    "D20587434da8a_EventEnvelope": {
+    "D7a4db158fa37_EventEnvelope": {
       "$ref": "#/$defs/R4c409eae2145"
     },
     "R4c409eae2145": {
@@ -23542,7 +23542,7 @@
               ]
             },
             {
-              "$ref": "#/$defs/D20587434da8a_ExtensionEventType"
+              "$ref": "#/$defs/D7a4db158fa37_ExtensionEventType"
             }
           ]
         },
@@ -23550,7 +23550,7 @@
           "$ref": "#/$defs/R521531b29dcd"
         },
         "actor": {
-          "$ref": "#/$defs/D20587434da8a_Actor"
+          "$ref": "#/$defs/D7a4db158fa37_Actor"
         },
         "origin": {
           "maxLength": 256,
@@ -23587,7 +23587,7 @@
           "type": "boolean"
         },
         "surfaceOp": {
-          "$ref": "#/$defs/D20587434da8a_SurfaceOp"
+          "$ref": "#/$defs/D7a4db158fa37_SurfaceOp"
         },
         "sourceEventSeqs": {
           "type": "array",
@@ -23608,7 +23608,7 @@
         "trust"
       ]
     },
-    "D20587434da8a_HarnessMeta": {
+    "D7a4db158fa37_HarnessMeta": {
       "$ref": "#/$defs/Raaefd73fd0d4"
     },
     "Raaefd73fd0d4": {
@@ -23733,51 +23733,51 @@
         "phase"
       ]
     },
-    "D20587434da8a_Auth": {
+    "D7a4db158fa37_Auth": {
       "$ref": "#/$defs/Rc7b7a4d3f5f8"
     },
     "Rc7b7a4d3f5f8": {
       "anyOf": [
         {
-          "$ref": "#/$defs/D20587434da8a_JwtCredential"
+          "$ref": "#/$defs/D7a4db158fa37_JwtCredential"
         },
         {
-          "$ref": "#/$defs/D20587434da8a_SourceAuthCredential"
+          "$ref": "#/$defs/D7a4db158fa37_SourceAuthCredential"
         },
         {
-          "$ref": "#/$defs/D20587434da8a_PortalIdentityCredential"
+          "$ref": "#/$defs/D7a4db158fa37_PortalIdentityCredential"
         },
         {
-          "$ref": "#/$defs/D20587434da8a_LocalCredential"
+          "$ref": "#/$defs/D7a4db158fa37_LocalCredential"
         },
         {
-          "$ref": "#/$defs/D20587434da8a_SurfaceAuthCredential"
+          "$ref": "#/$defs/D7a4db158fa37_SurfaceAuthCredential"
         }
       ]
     },
-    "D20587434da8a_Credential": {
+    "D7a4db158fa37_Credential": {
       "$ref": "#/$defs/Rb4fb78659dd4"
     },
     "Rb4fb78659dd4": {
       "anyOf": [
         {
-          "$ref": "#/$defs/D20587434da8a_JwtCredential"
+          "$ref": "#/$defs/D7a4db158fa37_JwtCredential"
         },
         {
-          "$ref": "#/$defs/D20587434da8a_SourceAuthCredential"
+          "$ref": "#/$defs/D7a4db158fa37_SourceAuthCredential"
         },
         {
-          "$ref": "#/$defs/D20587434da8a_PortalIdentityCredential"
+          "$ref": "#/$defs/D7a4db158fa37_PortalIdentityCredential"
         },
         {
-          "$ref": "#/$defs/D20587434da8a_LocalCredential"
+          "$ref": "#/$defs/D7a4db158fa37_LocalCredential"
         },
         {
-          "$ref": "#/$defs/D20587434da8a_ChannelCredential"
+          "$ref": "#/$defs/D7a4db158fa37_ChannelCredential"
         }
       ]
     },
-    "D20587434da8a_DirectoryEntry": {
+    "D7a4db158fa37_DirectoryEntry": {
       "$ref": "#/$defs/R09d6efbe7592"
     },
     "R09d6efbe7592": {
@@ -23840,7 +23840,7 @@
         "syncedAt"
       ]
     },
-    "D20587434da8a_InitializeMeta": {
+    "D7a4db158fa37_InitializeMeta": {
       "$ref": "#/$defs/Rf389a7e4fec0"
     },
     "Rf389a7e4fec0": {
@@ -23848,7 +23848,7 @@
       "type": "object",
       "properties": {
         "auth": {
-          "$ref": "#/$defs/D20587434da8a_Auth"
+          "$ref": "#/$defs/D7a4db158fa37_Auth"
         },
         "clientId": {
           "maxLength": 128,
@@ -23856,7 +23856,7 @@
         }
       }
     },
-    "D20587434da8a_NewSessionMeta": {
+    "D7a4db158fa37_NewSessionMeta": {
       "$ref": "#/$defs/R965e93ac84d7"
     },
     "R965e93ac84d7": {
@@ -23899,7 +23899,7 @@
         }
       }
     },
-    "D20587434da8a_Cursor": {
+    "D7a4db158fa37_Cursor": {
       "$ref": "#/$defs/Raa5db23fd65b"
     },
     "Raa5db23fd65b": {
@@ -23920,7 +23920,7 @@
         "generation"
       ]
     },
-    "D20587434da8a_AttachFilter": {
+    "D7a4db158fa37_AttachFilter": {
       "$ref": "#/$defs/R0b2682c37801"
     },
     "R0b2682c37801": {
@@ -23949,7 +23949,7 @@
         }
       }
     },
-    "D20587434da8a_SessionAttachParams": {
+    "D7a4db158fa37_SessionAttachParams": {
       "$ref": "#/$defs/R0d99e0427101"
     },
     "R0d99e0427101": {
@@ -23961,17 +23961,17 @@
           "type": "string"
         },
         "cursor": {
-          "$ref": "#/$defs/D20587434da8a_Cursor"
+          "$ref": "#/$defs/D7a4db158fa37_Cursor"
         },
         "filter": {
-          "$ref": "#/$defs/D20587434da8a_AttachFilter"
+          "$ref": "#/$defs/D7a4db158fa37_AttachFilter"
         }
       },
       "required": [
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionAttachResult": {
+    "D7a4db158fa37_SessionAttachResult": {
       "$ref": "#/$defs/R06025bd55583"
     },
     "R06025bd55583": {
@@ -24003,7 +24003,7 @@
         "resolvedProfileHash"
       ]
     },
-    "D20587434da8a_SessionControlParams": {
+    "D7a4db158fa37_SessionControlParams": {
       "$ref": "#/$defs/R8c26142ae311"
     },
     "R8c26142ae311": {
@@ -24094,7 +24094,7 @@
         "action"
       ]
     },
-    "D20587434da8a_SessionEditQueuedParams": {
+    "D7a4db158fa37_SessionEditQueuedParams": {
       "$ref": "#/$defs/R5f9a0df6f212"
     },
     "R5f9a0df6f212": {
@@ -24124,7 +24124,7 @@
           "minItems": 1,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ContentBlock"
+            "$ref": "#/$defs/D7a4db158fa37_ContentBlock"
           }
         }
       },
@@ -24135,7 +24135,7 @@
         "content"
       ]
     },
-    "D20587434da8a_SessionQueuedControlInput": {
+    "D7a4db158fa37_SessionQueuedControlInput": {
       "$ref": "#/$defs/Rcc35e9eec865"
     },
     "Rcc35e9eec865": {
@@ -24176,7 +24176,7 @@
         "content": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ContentBlock"
+            "$ref": "#/$defs/D7a4db158fa37_ContentBlock"
           }
         }
       },
@@ -24187,7 +24187,7 @@
         "content"
       ]
     },
-    "D20587434da8a_SessionControlledChild": {
+    "D7a4db158fa37_SessionControlledChild": {
       "$ref": "#/$defs/R90f16d949f21"
     },
     "R90f16d949f21": {
@@ -24392,7 +24392,7 @@
         "totalTokens"
       ]
     },
-    "D20587434da8a_SessionControlsParams": {
+    "D7a4db158fa37_SessionControlsParams": {
       "$ref": "#/$defs/R9a035930849a"
     },
     "R9a035930849a": {
@@ -24412,7 +24412,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionControlFact": {
+    "D7a4db158fa37_SessionControlFact": {
       "$ref": "#/$defs/R48a92fbb78a6"
     },
     "R48a92fbb78a6": {
@@ -24427,7 +24427,7 @@
           "type": "string"
         },
         "actor": {
-          "$ref": "#/$defs/D20587434da8a_Actor"
+          "$ref": "#/$defs/D7a4db158fa37_Actor"
         },
         "action": {
           "type": "string"
@@ -24448,7 +24448,7 @@
         "details"
       ]
     },
-    "D20587434da8a_SessionControlStateResult": {
+    "D7a4db158fa37_SessionControlStateResult": {
       "$ref": "#/$defs/Ree7f085b5207"
     },
     "Ree7f085b5207": {
@@ -24479,19 +24479,19 @@
         "facts": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionControlFact"
+            "$ref": "#/$defs/D7a4db158fa37_SessionControlFact"
           }
         },
         "pending": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionQueuedControlInput"
+            "$ref": "#/$defs/D7a4db158fa37_SessionQueuedControlInput"
           }
         },
         "children": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionControlledChild"
+            "$ref": "#/$defs/D7a4db158fa37_SessionControlledChild"
           }
         },
         "factsMore": {
@@ -24508,7 +24508,7 @@
         "pending"
       ]
     },
-    "D20587434da8a_SessionSteerParams": {
+    "D7a4db158fa37_SessionSteerParams": {
       "$ref": "#/$defs/R6a3062c37ed6"
     },
     "R6a3062c37ed6": {
@@ -24523,7 +24523,7 @@
           "minItems": 1,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ContentBlock"
+            "$ref": "#/$defs/D7a4db158fa37_ContentBlock"
           }
         },
         "commandId": {
@@ -24565,7 +24565,7 @@
         "commandId"
       ]
     },
-    "D20587434da8a_SessionSendNowParams": {
+    "D7a4db158fa37_SessionSendNowParams": {
       "$ref": "#/$defs/R7e8c15524f0b"
     },
     "R7e8c15524f0b": {
@@ -24596,13 +24596,13 @@
         "commandId"
       ]
     },
-    "D20587434da8a_SessionRemoveQueuedParams": {
+    "D7a4db158fa37_SessionRemoveQueuedParams": {
       "$ref": "#/$defs/R2508dc564c1c"
     },
     "R2508dc564c1c": {
-      "$ref": "#/$defs/D20587434da8a_SessionSendNowParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionSendNowParams"
     },
-    "D20587434da8a_SessionSteerResult": {
+    "D7a4db158fa37_SessionSteerResult": {
       "$ref": "#/$defs/Rbf0d5e227c60"
     },
     "Rbf0d5e227c60": {
@@ -24618,7 +24618,7 @@
         "seq"
       ]
     },
-    "D20587434da8a_SessionUndoPreviewParams": {
+    "D7a4db158fa37_SessionUndoPreviewParams": {
       "$ref": "#/$defs/R8654531cf2c7"
     },
     "R8654531cf2c7": {
@@ -24638,7 +24638,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionUndoFile": {
+    "D7a4db158fa37_SessionUndoFile": {
       "$ref": "#/$defs/R96bed17c4afd"
     },
     "R96bed17c4afd": {
@@ -24704,7 +24704,7 @@
         "undoable"
       ]
     },
-    "D20587434da8a_SessionUndoPreviewResult": {
+    "D7a4db158fa37_SessionUndoPreviewResult": {
       "$ref": "#/$defs/Rfe3542a0499c"
     },
     "Rfe3542a0499c": {
@@ -24768,7 +24768,7 @@
           "maxItems": 200,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionUndoFile"
+            "$ref": "#/$defs/D7a4db158fa37_SessionUndoFile"
           }
         }
       },
@@ -24782,7 +24782,7 @@
         "files"
       ]
     },
-    "D20587434da8a_SessionUndoParams": {
+    "D7a4db158fa37_SessionUndoParams": {
       "$ref": "#/$defs/Rc009496a1aed"
     },
     "Rc009496a1aed": {
@@ -24808,7 +24808,7 @@
         "commandId"
       ]
     },
-    "D20587434da8a_SessionUndoPathReason": {
+    "D7a4db158fa37_SessionUndoPathReason": {
       "$ref": "#/$defs/R7384fe48deb9"
     },
     "R7384fe48deb9": {
@@ -24830,7 +24830,7 @@
         "reason"
       ]
     },
-    "D20587434da8a_SessionUndoResult": {
+    "D7a4db158fa37_SessionUndoResult": {
       "$ref": "#/$defs/R347cabc95701"
     },
     "R347cabc95701": {
@@ -24862,14 +24862,14 @@
           "maxItems": 200,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionUndoPathReason"
+            "$ref": "#/$defs/D7a4db158fa37_SessionUndoPathReason"
           }
         },
         "conflicts": {
           "maxItems": 200,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionUndoPathReason"
+            "$ref": "#/$defs/D7a4db158fa37_SessionUndoPathReason"
           }
         }
       },
@@ -24882,7 +24882,7 @@
         "conflicts"
       ]
     },
-    "D20587434da8a_SessionCompactParams": {
+    "D7a4db158fa37_SessionCompactParams": {
       "$ref": "#/$defs/R4847ffb1547e"
     },
     "R4847ffb1547e": {
@@ -24911,7 +24911,7 @@
         "commandId"
       ]
     },
-    "D20587434da8a_ApisListParams": {
+    "D7a4db158fa37_ApisListParams": {
       "$ref": "#/$defs/R7abd6f98e545"
     },
     "R7abd6f98e545": {
@@ -24919,7 +24919,7 @@
       "type": "object",
       "properties": {}
     },
-    "D20587434da8a_ApisListResult": {
+    "D7a4db158fa37_ApisListResult": {
       "$ref": "#/$defs/R94823d46db8c"
     },
     "R94823d46db8c": {
@@ -24997,7 +24997,7 @@
                     }
                   },
                   "inputLimits": {
-                    "$ref": "#/$defs/D20587434da8a_ModelInputLimits"
+                    "$ref": "#/$defs/D7a4db158fa37_ModelInputLimits"
                   },
                   "thinkingLevelMap": {
                     "type": "object",
@@ -25012,7 +25012,7 @@
                     "type": "integer"
                   },
                   "defaultSettings": {
-                    "$ref": "#/$defs/D20587434da8a_ModelSettings"
+                    "$ref": "#/$defs/D7a4db158fa37_ModelSettings"
                   }
                 },
                 "required": [
@@ -25081,7 +25081,7 @@
         "families"
       ]
     },
-    "D20587434da8a_SubmitParams": {
+    "D7a4db158fa37_SubmitParams": {
       "$ref": "#/$defs/Rb8c1f7939ed1"
     },
     "Rb8c1f7939ed1": {
@@ -25155,7 +25155,7 @@
         "payload"
       ]
     },
-    "D20587434da8a_CommandAckParams": {
+    "D7a4db158fa37_CommandAckParams": {
       "$ref": "#/$defs/R368e109d6d88"
     },
     "R368e109d6d88": {
@@ -25181,7 +25181,7 @@
         "commandId"
       ]
     },
-    "D20587434da8a_Ack": {
+    "D7a4db158fa37_Ack": {
       "$ref": "#/$defs/R4d9fca537598"
     },
     "R4d9fca537598": {
@@ -25203,14 +25203,14 @@
           "$ref": "#/$defs/R521531b29dcd"
         },
         "compact": {
-          "$ref": "#/$defs/D20587434da8a_CompactOutcome"
+          "$ref": "#/$defs/D7a4db158fa37_CompactOutcome"
         }
       },
       "required": [
         "replayed"
       ]
     },
-    "D20587434da8a_CompactOutcome": {
+    "D7a4db158fa37_CompactOutcome": {
       "$ref": "#/$defs/Rbf66c873ca56"
     },
     "Rbf66c873ca56": {
@@ -25266,7 +25266,7 @@
         }
       ]
     },
-    "D20587434da8a_ErrorData": {
+    "D7a4db158fa37_ErrorData": {
       "$ref": "#/$defs/R8eba6a1fc449"
     },
     "R8eba6a1fc449": {
@@ -25281,7 +25281,7 @@
         "code"
       ]
     },
-    "D20587434da8a_SessionOpenParams": {
+    "D7a4db158fa37_SessionOpenParams": {
       "$ref": "#/$defs/R0733fe0660e3"
     },
     "R0733fe0660e3": {
@@ -25352,7 +25352,7 @@
         "requestId"
       ]
     },
-    "D20587434da8a_SessionLoadingCancelParams": {
+    "D7a4db158fa37_SessionLoadingCancelParams": {
       "$ref": "#/$defs/Rb40790c718a3"
     },
     "Rb40790c718a3": {
@@ -25373,7 +25373,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionIdParams": {
+    "D7a4db158fa37_SessionIdParams": {
       "$ref": "#/$defs/R04cf79bf6c89"
     },
     "R04cf79bf6c89": {
@@ -25389,7 +25389,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionJob": {
+    "D7a4db158fa37_SessionJob": {
       "$ref": "#/$defs/R8285568dfc49"
     },
     "R8285568dfc49": {
@@ -25569,7 +25569,7 @@
         "truncated"
       ]
     },
-    "D20587434da8a_SessionJobsReadParams": {
+    "D7a4db158fa37_SessionJobsReadParams": {
       "$ref": "#/$defs/R2908d9479576"
     },
     "R2908d9479576": {
@@ -25591,7 +25591,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionJobsReadResult": {
+    "D7a4db158fa37_SessionJobsReadResult": {
       "$ref": "#/$defs/R0b13978661b9"
     },
     "R0b13978661b9": {
@@ -25602,18 +25602,18 @@
           "maxItems": 128,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionJob"
+            "$ref": "#/$defs/D7a4db158fa37_SessionJob"
           }
         },
         "completions": {
           "maxItems": 128,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionJob"
+            "$ref": "#/$defs/D7a4db158fa37_SessionJob"
           }
         },
         "job": {
-          "$ref": "#/$defs/D20587434da8a_SessionJob"
+          "$ref": "#/$defs/D7a4db158fa37_SessionJob"
         }
       },
       "required": [
@@ -25621,7 +25621,7 @@
         "completions"
       ]
     },
-    "D20587434da8a_SessionJobsControlParams": {
+    "D7a4db158fa37_SessionJobsControlParams": {
       "$ref": "#/$defs/R5f07143bbefd"
     },
     "R5f07143bbefd": {
@@ -26053,7 +26053,7 @@
         }
       ]
     },
-    "D20587434da8a_SessionJobsControlResult": {
+    "D7a4db158fa37_SessionJobsControlResult": {
       "$ref": "#/$defs/R793fbbe0e9ac"
     },
     "R793fbbe0e9ac": {
@@ -26063,7 +26063,7 @@
         "output": {
           "anyOf": [
             {
-              "$ref": "#/$defs/D20587434da8a_SessionJob"
+              "$ref": "#/$defs/D7a4db158fa37_SessionJob"
             },
             {
               "additionalProperties": false,
@@ -26085,7 +26085,7 @@
         "output"
       ]
     },
-    "D20587434da8a_SessionWorkspaceListParams": {
+    "D7a4db158fa37_SessionWorkspaceListParams": {
       "$ref": "#/$defs/R9e692f7bc585"
     },
     "R9e692f7bc585": {
@@ -26106,7 +26106,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionWorkspaceEntry": {
+    "D7a4db158fa37_SessionWorkspaceEntry": {
       "$ref": "#/$defs/R32a6cb1c6296"
     },
     "R32a6cb1c6296": {
@@ -26164,7 +26164,7 @@
         "kind"
       ]
     },
-    "D20587434da8a_SessionWorkspaceListResult": {
+    "D7a4db158fa37_SessionWorkspaceListResult": {
       "$ref": "#/$defs/R2fc1057f93c6"
     },
     "R2fc1057f93c6": {
@@ -26207,7 +26207,7 @@
           "maxItems": 500,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionWorkspaceEntry"
+            "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceEntry"
           }
         }
       },
@@ -26220,7 +26220,7 @@
         "entries"
       ]
     },
-    "D20587434da8a_SessionWorkspaceReadParams": {
+    "D7a4db158fa37_SessionWorkspaceReadParams": {
       "$ref": "#/$defs/R12690d2d92a1"
     },
     "R12690d2d92a1": {
@@ -26243,7 +26243,7 @@
         "path"
       ]
     },
-    "D20587434da8a_SessionWorkspaceReadResult": {
+    "D7a4db158fa37_SessionWorkspaceReadResult": {
       "$ref": "#/$defs/Rb13a151113d6"
     },
     "Rb13a151113d6": {
@@ -26287,7 +26287,7 @@
         "truncated"
       ]
     },
-    "D20587434da8a_SessionWorkspaceChangesParams": {
+    "D7a4db158fa37_SessionWorkspaceChangesParams": {
       "$ref": "#/$defs/Rcfbe5b9a7c4c"
     },
     "Rcfbe5b9a7c4c": {
@@ -26325,7 +26325,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionWorkspaceChangeEvidence": {
+    "D7a4db158fa37_SessionWorkspaceChangeEvidence": {
       "$ref": "#/$defs/Ree146bc32488"
     },
     "Ree146bc32488": {
@@ -26406,7 +26406,7 @@
         "enforcement"
       ]
     },
-    "D20587434da8a_SessionWorkspaceChange": {
+    "D7a4db158fa37_SessionWorkspaceChange": {
       "$ref": "#/$defs/Rffffbab5aa10"
     },
     "Rffffbab5aa10": {
@@ -26502,7 +26502,7 @@
           "maxItems": 100,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionWorkspaceChangeEvidence"
+            "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceChangeEvidence"
           }
         }
       },
@@ -26517,7 +26517,7 @@
         "effects"
       ]
     },
-    "D20587434da8a_SessionWorkspaceChangesSelected": {
+    "D7a4db158fa37_SessionWorkspaceChangesSelected": {
       "$ref": "#/$defs/Rb6177b1995c8"
     },
     "Rb6177b1995c8": {
@@ -26613,7 +26613,7 @@
           "maxItems": 100,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionWorkspaceChangeEvidence"
+            "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceChangeEvidence"
           }
         },
         "beforeRevision": {
@@ -26640,7 +26640,7 @@
         "beforeRevision"
       ]
     },
-    "D20587434da8a_SessionWorkspaceChangesResult": {
+    "D7a4db158fa37_SessionWorkspaceChangesResult": {
       "$ref": "#/$defs/Rb7827f26c4d2"
     },
     "Rb7827f26c4d2": {
@@ -26696,11 +26696,11 @@
           "maxItems": 50,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionWorkspaceChange"
+            "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceChange"
           }
         },
         "selected": {
-          "$ref": "#/$defs/D20587434da8a_SessionWorkspaceChangesSelected"
+          "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceChangesSelected"
         }
       },
       "required": [
@@ -26715,7 +26715,7 @@
         "files"
       ]
     },
-    "D20587434da8a_ApprovalGrantListParams": {
+    "D7a4db158fa37_ApprovalGrantListParams": {
       "$ref": "#/$defs/Rdc93fb92526f"
     },
     "Rdc93fb92526f": {
@@ -26750,7 +26750,7 @@
         "policyVersion"
       ]
     },
-    "D20587434da8a_ApprovalGrantRecord": {
+    "D7a4db158fa37_ApprovalGrantRecord": {
       "$ref": "#/$defs/Rd6486e14f17a"
     },
     "Rd6486e14f17a": {
@@ -26797,7 +26797,7 @@
           "type": "string"
         },
         "issuer": {
-          "$ref": "#/$defs/D20587434da8a_Actor"
+          "$ref": "#/$defs/D7a4db158fa37_Actor"
         },
         "definitionFingerprint": {
           "pattern": "^[0-9a-f]{64}$",
@@ -26831,7 +26831,7 @@
         "createdAt"
       ]
     },
-    "D20587434da8a_ApprovalGrantRevokeParams": {
+    "D7a4db158fa37_ApprovalGrantRevokeParams": {
       "$ref": "#/$defs/R5c391e3b8342"
     },
     "R5c391e3b8342": {
@@ -26872,7 +26872,7 @@
         "grantId"
       ]
     },
-    "D20587434da8a_ApprovalGrantListResult": {
+    "D7a4db158fa37_ApprovalGrantListResult": {
       "$ref": "#/$defs/Rbfcae27f6f00"
     },
     "Rbfcae27f6f00": {
@@ -26882,7 +26882,7 @@
         "grants": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ApprovalGrantRecord"
+            "$ref": "#/$defs/D7a4db158fa37_ApprovalGrantRecord"
           }
         }
       },
@@ -26890,7 +26890,7 @@
         "grants"
       ]
     },
-    "D20587434da8a_SessionApprovalGrant": {
+    "D7a4db158fa37_SessionApprovalGrant": {
       "$ref": "#/$defs/R6791ff177e90"
     },
     "R6791ff177e90": {
@@ -26930,7 +26930,7 @@
           "type": "string"
         },
         "issuer": {
-          "$ref": "#/$defs/D20587434da8a_Actor"
+          "$ref": "#/$defs/D7a4db158fa37_Actor"
         },
         "createdAt": {
           "format": "date-time",
@@ -26949,7 +26949,7 @@
         "createdAt"
       ]
     },
-    "D20587434da8a_ApprovalGrantSessionParams": {
+    "D7a4db158fa37_ApprovalGrantSessionParams": {
       "$ref": "#/$defs/R79947bc66a75"
     },
     "R79947bc66a75": {
@@ -26966,7 +26966,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_ApprovalGrantSessionResult": {
+    "D7a4db158fa37_ApprovalGrantSessionResult": {
       "$ref": "#/$defs/R29d9b7023385"
     },
     "R29d9b7023385": {
@@ -26977,7 +26977,7 @@
           "maxItems": 4096,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionApprovalGrant"
+            "$ref": "#/$defs/D7a4db158fa37_SessionApprovalGrant"
           }
         }
       },
@@ -26985,7 +26985,7 @@
         "grants"
       ]
     },
-    "D20587434da8a_ApprovalGrantSessionRevokeParams": {
+    "D7a4db158fa37_ApprovalGrantSessionRevokeParams": {
       "$ref": "#/$defs/Rc838c254670f"
     },
     "Rc838c254670f": {
@@ -27008,7 +27008,7 @@
         "grantId"
       ]
     },
-    "D20587434da8a_Empty": {
+    "D7a4db158fa37_Empty": {
       "$ref": "#/$defs/R296c9e997deb"
     },
     "R296c9e997deb": {
@@ -27016,7 +27016,7 @@
       "type": "object",
       "properties": {}
     },
-    "D20587434da8a_ComputerUseLockedPackageMutationStatus": {
+    "D7a4db158fa37_ComputerUseLockedPackageMutationStatus": {
       "$ref": "#/$defs/Ra5ced16332b5"
     },
     "Ra5ced16332b5": {
@@ -27069,7 +27069,7 @@
         "blockers"
       ]
     },
-    "D20587434da8a_ComputerUseStatusResult": {
+    "D7a4db158fa37_ComputerUseStatusResult": {
       "$ref": "#/$defs/R1f4bbde375e4"
     },
     "R1f4bbde375e4": {
@@ -27172,7 +27172,7 @@
               }
             },
             "lockedPackageMutations": {
-              "$ref": "#/$defs/D20587434da8a_ComputerUseLockedPackageMutationStatus"
+              "$ref": "#/$defs/D7a4db158fa37_ComputerUseLockedPackageMutationStatus"
             }
           },
           "required": [
@@ -27298,7 +27298,7 @@
               ]
             },
             "lockedPackageMutations": {
-              "$ref": "#/$defs/D20587434da8a_ComputerUseLockedPackageMutationStatus"
+              "$ref": "#/$defs/D7a4db158fa37_ComputerUseLockedPackageMutationStatus"
             }
           },
           "required": [
@@ -27312,7 +27312,7 @@
         }
       ]
     },
-    "D20587434da8a_ComputerUsePermissionsStatusResult": {
+    "D7a4db158fa37_ComputerUsePermissionsStatusResult": {
       "$ref": "#/$defs/Rd28e739e205a"
     },
     "Rd28e739e205a": {
@@ -27740,7 +27740,7 @@
         }
       ]
     },
-    "D20587434da8a_ComputerUseDoctorParams": {
+    "D7a4db158fa37_ComputerUseDoctorParams": {
       "$ref": "#/$defs/Rfa3711445a8a"
     },
     "Rfa3711445a8a": {
@@ -27769,7 +27769,7 @@
         }
       }
     },
-    "D20587434da8a_ComputerUseDoctorResult": {
+    "D7a4db158fa37_ComputerUseDoctorResult": {
       "$ref": "#/$defs/R84e22517421a"
     },
     "R84e22517421a": {
@@ -27823,7 +27823,7 @@
               ]
             },
             "lockedPackageMutations": {
-              "$ref": "#/$defs/D20587434da8a_ComputerUseLockedPackageMutationStatus"
+              "$ref": "#/$defs/D7a4db158fa37_ComputerUseLockedPackageMutationStatus"
             }
           },
           "required": [
@@ -27882,7 +27882,7 @@
               ]
             },
             "lockedPackageMutations": {
-              "$ref": "#/$defs/D20587434da8a_ComputerUseLockedPackageMutationStatus"
+              "$ref": "#/$defs/D7a4db158fa37_ComputerUseLockedPackageMutationStatus"
             }
           },
           "required": [
@@ -27941,7 +27941,7 @@
               ]
             },
             "lockedPackageMutations": {
-              "$ref": "#/$defs/D20587434da8a_ComputerUseLockedPackageMutationStatus"
+              "$ref": "#/$defs/D7a4db158fa37_ComputerUseLockedPackageMutationStatus"
             }
           },
           "required": [
@@ -28000,7 +28000,7 @@
               ]
             },
             "lockedPackageMutations": {
-              "$ref": "#/$defs/D20587434da8a_ComputerUseLockedPackageMutationStatus"
+              "$ref": "#/$defs/D7a4db158fa37_ComputerUseLockedPackageMutationStatus"
             }
           },
           "required": [
@@ -28059,7 +28059,7 @@
               ]
             },
             "lockedPackageMutations": {
-              "$ref": "#/$defs/D20587434da8a_ComputerUseLockedPackageMutationStatus"
+              "$ref": "#/$defs/D7a4db158fa37_ComputerUseLockedPackageMutationStatus"
             }
           },
           "required": [
@@ -28118,7 +28118,7 @@
               ]
             },
             "lockedPackageMutations": {
-              "$ref": "#/$defs/D20587434da8a_ComputerUseLockedPackageMutationStatus"
+              "$ref": "#/$defs/D7a4db158fa37_ComputerUseLockedPackageMutationStatus"
             }
           },
           "required": [
@@ -28177,7 +28177,7 @@
               ]
             },
             "lockedPackageMutations": {
-              "$ref": "#/$defs/D20587434da8a_ComputerUseLockedPackageMutationStatus"
+              "$ref": "#/$defs/D7a4db158fa37_ComputerUseLockedPackageMutationStatus"
             }
           },
           "required": [
@@ -28248,7 +28248,7 @@
               ]
             },
             "lockedPackageMutations": {
-              "$ref": "#/$defs/D20587434da8a_ComputerUseLockedPackageMutationStatus"
+              "$ref": "#/$defs/D7a4db158fa37_ComputerUseLockedPackageMutationStatus"
             }
           },
           "required": [
@@ -28260,7 +28260,7 @@
         }
       ]
     },
-    "D20587434da8a_ComputerUseOperationStartParams": {
+    "D7a4db158fa37_ComputerUseOperationStartParams": {
       "$ref": "#/$defs/R120cfadc2994"
     },
     "R120cfadc2994": {
@@ -28288,7 +28288,7 @@
         "kind"
       ]
     },
-    "D20587434da8a_ComputerUseOperationStatusParams": {
+    "D7a4db158fa37_ComputerUseOperationStatusParams": {
       "$ref": "#/$defs/R1717a6e8ed02"
     },
     "R1717a6e8ed02": {
@@ -28301,7 +28301,7 @@
         }
       }
     },
-    "D20587434da8a_ComputerUseOperationIdParams": {
+    "D7a4db158fa37_ComputerUseOperationIdParams": {
       "$ref": "#/$defs/R79958b17941c"
     },
     "R79958b17941c": {
@@ -28317,7 +28317,7 @@
         "operationId"
       ]
     },
-    "D20587434da8a_ComputerUseOperationResult": {
+    "D7a4db158fa37_ComputerUseOperationResult": {
       "$ref": "#/$defs/R2b2b2e7f2d5a"
     },
     "R2b2b2e7f2d5a": {
@@ -28785,7 +28785,7 @@
         }
       ]
     },
-    "D20587434da8a_AuthClaimParams": {
+    "D7a4db158fa37_AuthClaimParams": {
       "$ref": "#/$defs/R00ef4c24fcfd"
     },
     "R00ef4c24fcfd": {
@@ -28842,7 +28842,7 @@
         }
       ]
     },
-    "D20587434da8a_AuthClaimResult": {
+    "D7a4db158fa37_AuthClaimResult": {
       "$ref": "#/$defs/R50aea69295a3"
     },
     "R50aea69295a3": {
@@ -28861,7 +28861,7 @@
         "granted"
       ]
     },
-    "D20587434da8a_SessionEventParams": {
+    "D7a4db158fa37_SessionEventParams": {
       "$ref": "#/$defs/R915934e25318"
     },
     "R915934e25318": {
@@ -28873,14 +28873,14 @@
           "type": "string"
         },
         "event": {
-          "$ref": "#/$defs/D20587434da8a_EventEnvelope"
+          "$ref": "#/$defs/D7a4db158fa37_EventEnvelope"
         },
         "_meta": {
           "additionalProperties": false,
           "type": "object",
           "properties": {
             "ai.agnes.harness": {
-              "$ref": "#/$defs/D20587434da8a_HarnessMeta"
+              "$ref": "#/$defs/D7a4db158fa37_HarnessMeta"
             }
           },
           "required": [
@@ -28893,7 +28893,7 @@
         "event"
       ]
     },
-    "D20587434da8a_SessionPreviewParams": {
+    "D7a4db158fa37_SessionPreviewParams": {
       "$ref": "#/$defs/R3b53c3c24630"
     },
     "R3b53c3c24630": {
@@ -28942,7 +28942,7 @@
         "delta"
       ]
     },
-    "D20587434da8a_DaemonNotice": {
+    "D7a4db158fa37_DaemonNotice": {
       "$ref": "#/$defs/Rd3f3be23f29f"
     },
     "Rd3f3be23f29f": {
@@ -29231,7 +29231,7 @@
         }
       ]
     },
-    "D20587434da8a_BudgetState": {
+    "D7a4db158fa37_BudgetState": {
       "$ref": "#/$defs/R83bc7b9fbea2"
     },
     "R83bc7b9fbea2": {
@@ -29312,7 +29312,7 @@
         }
       ]
     },
-    "D20587434da8a_SystemInput": {
+    "D7a4db158fa37_SystemInput": {
       "$ref": "#/$defs/R967a085a5538"
     },
     "R967a085a5538": {
@@ -29338,7 +29338,7 @@
           "type": "string"
         },
         "presentation": {
-          "$ref": "#/$defs/D20587434da8a_SystemInputPresentation"
+          "$ref": "#/$defs/D7a4db158fa37_SystemInputPresentation"
         }
       },
       "required": [
@@ -29348,7 +29348,7 @@
         "summary"
       ]
     },
-    "D20587434da8a_InputDeliverer": {
+    "D7a4db158fa37_InputDeliverer": {
       "$ref": "#/$defs/Rdeca65397cea"
     },
     "Rdeca65397cea": {
@@ -29370,7 +29370,7 @@
         "appId"
       ]
     },
-    "D20587434da8a_ArtifactRef": {
+    "D7a4db158fa37_ArtifactRef": {
       "$ref": "#/$defs/R2cef0b60c271"
     },
     "R2cef0b60c271": {
@@ -29396,7 +29396,7 @@
         "mime"
       ]
     },
-    "D20587434da8a_ArtifactJob": {
+    "D7a4db158fa37_ArtifactJob": {
       "$ref": "#/$defs/R659571bbe034"
     },
     "R659571bbe034": {
@@ -29437,7 +29437,7 @@
               ]
             },
             "ref": {
-              "$ref": "#/$defs/D20587434da8a_ArtifactRef"
+              "$ref": "#/$defs/D7a4db158fa37_ArtifactRef"
             },
             "error": {
               "maxLength": 4096,
@@ -29451,7 +29451,7 @@
         }
       ]
     },
-    "D20587434da8a_JobSpec": {
+    "D7a4db158fa37_JobSpec": {
       "$ref": "#/$defs/Rc3faed6409e2"
     },
     "Rc3faed6409e2": {
@@ -29539,7 +29539,7 @@
                     {
                       "type": "array",
                       "items": {
-                        "$ref": "#/$defs/D20587434da8a_ContentBlock"
+                        "$ref": "#/$defs/D7a4db158fa37_ContentBlock"
                       }
                     }
                   ]
@@ -29632,7 +29632,7 @@
           ]
         },
         "schedule": {
-          "$ref": "#/$defs/D20587434da8a_Schedule"
+          "$ref": "#/$defs/D7a4db158fa37_Schedule"
         },
         "budget": {
           "minimum": 0,
@@ -29654,7 +29654,7 @@
         "schedule"
       ]
     },
-    "D20587434da8a_JobStatus": {
+    "D7a4db158fa37_JobStatus": {
       "$ref": "#/$defs/Rd667d45fc634"
     },
     "Rd667d45fc634": {
@@ -29748,7 +29748,7 @@
         "updatedAt"
       ]
     },
-    "D20587434da8a_SessionBudgetResult": {
+    "D7a4db158fa37_SessionBudgetResult": {
       "$ref": "#/$defs/R5709677080f7"
     },
     "R5709677080f7": {
@@ -29758,7 +29758,7 @@
         "state": {
           "anyOf": [
             {
-              "$ref": "#/$defs/D20587434da8a_BudgetState"
+              "$ref": "#/$defs/D7a4db158fa37_BudgetState"
             },
             {
               "type": "null"
@@ -29807,7 +29807,7 @@
         "ledger"
       ]
     },
-    "D20587434da8a_SessionProjectUIParams": {
+    "D7a4db158fa37_SessionProjectUIParams": {
       "$ref": "#/$defs/R11224772b40c"
     },
     "R11224772b40c": {
@@ -29843,7 +29843,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionProjectUIPatchParams": {
+    "D7a4db158fa37_SessionProjectUIPatchParams": {
       "$ref": "#/$defs/R2224c231518d"
     },
     "R2224c231518d": {
@@ -29884,7 +29884,7 @@
         "after"
       ]
     },
-    "D20587434da8a_SessionViewParams": {
+    "D7a4db158fa37_SessionViewParams": {
       "$ref": "#/$defs/Rf8f36a06e2dd"
     },
     "Rf8f36a06e2dd": {
@@ -29905,7 +29905,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionViewNotice": {
+    "D7a4db158fa37_SessionViewNotice": {
       "$ref": "#/$defs/Rab9aacfe9ab3"
     },
     "Rab9aacfe9ab3": {
@@ -29987,7 +29987,7 @@
         "localized"
       ]
     },
-    "D20587434da8a_SessionLoadingParams": {
+    "D7a4db158fa37_SessionLoadingParams": {
       "$ref": "#/$defs/R1b788aecdf20"
     },
     "R1b788aecdf20": {
@@ -30029,7 +30029,7 @@
         "lastSeq"
       ]
     },
-    "D20587434da8a_SessionViewResult": {
+    "D7a4db158fa37_SessionViewResult": {
       "$ref": "#/$defs/Rec0fcabf3150"
     },
     "Rec0fcabf3150": {
@@ -30050,7 +30050,7 @@
           "type": "integer"
         },
         "timeline": {
-          "$ref": "#/$defs/D20587434da8a_UITimeline"
+          "$ref": "#/$defs/D7a4db158fa37_UITimeline"
         },
         "history": {
           "additionalProperties": false,
@@ -30118,7 +30118,7 @@
           ]
         },
         "notice": {
-          "$ref": "#/$defs/D20587434da8a_SessionViewNotice"
+          "$ref": "#/$defs/D7a4db158fa37_SessionViewNotice"
         }
       },
       "required": [
@@ -30129,7 +30129,7 @@
         "history"
       ]
     },
-    "D20587434da8a_SessionProjectUIOpeningParams": {
+    "D7a4db158fa37_SessionProjectUIOpeningParams": {
       "$ref": "#/$defs/R10ac8904baf0"
     },
     "R10ac8904baf0": {
@@ -30171,7 +30171,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_UIHistoryCursor": {
+    "D7a4db158fa37_UIHistoryCursor": {
       "$ref": "#/$defs/R8904bf5a9e4f"
     },
     "R8904bf5a9e4f": {
@@ -30179,7 +30179,7 @@
       "maxLength": 2048,
       "type": "string"
     },
-    "D20587434da8a_SessionProjectUIHistoryParams": {
+    "D7a4db158fa37_SessionProjectUIHistoryParams": {
       "$ref": "#/$defs/R78147e0a99ba"
     },
     "R78147e0a99ba": {
@@ -30191,7 +30191,7 @@
           "type": "string"
         },
         "cursor": {
-          "$ref": "#/$defs/D20587434da8a_UIHistoryCursor"
+          "$ref": "#/$defs/D7a4db158fa37_UIHistoryCursor"
         },
         "limit": {
           "minimum": 1,
@@ -30209,7 +30209,7 @@
         "cursor"
       ]
     },
-    "D20587434da8a_SessionReadToolDetailParams": {
+    "D7a4db158fa37_SessionReadToolDetailParams": {
       "$ref": "#/$defs/R6debc1fb7bc3"
     },
     "R6debc1fb7bc3": {
@@ -30244,7 +30244,7 @@
         "callSeq"
       ]
     },
-    "D20587434da8a_SessionReadToolDetailResult": {
+    "D7a4db158fa37_SessionReadToolDetailResult": {
       "$ref": "#/$defs/R669ca9545090"
     },
     "R669ca9545090": {
@@ -30298,7 +30298,7 @@
         "nextOffset"
       ]
     },
-    "D20587434da8a_SessionDeliverablesParams": {
+    "D7a4db158fa37_SessionDeliverablesParams": {
       "$ref": "#/$defs/R7a5799c7fbc2"
     },
     "R7a5799c7fbc2": {
@@ -30324,7 +30324,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionDeliverableSource": {
+    "D7a4db158fa37_SessionDeliverableSource": {
       "$ref": "#/$defs/Rb36caa976f08"
     },
     "Rb36caa976f08": {
@@ -30357,7 +30357,7 @@
         "toolUseId"
       ]
     },
-    "D20587434da8a_SessionDeliverablesResult": {
+    "D7a4db158fa37_SessionDeliverablesResult": {
       "$ref": "#/$defs/Raf76c4cad0b3"
     },
     "Raf76c4cad0b3": {
@@ -30377,7 +30377,7 @@
           "maxItems": 200,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionDeliverableSource"
+            "$ref": "#/$defs/D7a4db158fa37_SessionDeliverableSource"
           }
         },
         "nextAfterSeq": {
@@ -30391,7 +30391,7 @@
         "items"
       ]
     },
-    "D20587434da8a_SlotFillView": {
+    "D7a4db158fa37_SlotFillView": {
       "$ref": "#/$defs/R2a33328de0eb"
     },
     "R2a33328de0eb": {
@@ -30436,7 +30436,7 @@
         "payload"
       ]
     },
-    "D20587434da8a_UINode": {
+    "D7a4db158fa37_UINode": {
       "$ref": "#/$defs/R0ee0be8549aa"
     },
     "R0ee0be8549aa": {
@@ -30920,7 +30920,7 @@
             "content": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/D20587434da8a_ContentBlock"
+                "$ref": "#/$defs/D7a4db158fa37_ContentBlock"
               }
             },
             "commandId": {
@@ -30941,10 +30941,10 @@
               ]
             },
             "system": {
-              "$ref": "#/$defs/D20587434da8a_SystemInput"
+              "$ref": "#/$defs/D7a4db158fa37_SystemInput"
             },
             "deliveredBy": {
-              "$ref": "#/$defs/D20587434da8a_InputDeliverer"
+              "$ref": "#/$defs/D7a4db158fa37_InputDeliverer"
             },
             "actorLabel": {
               "maxLength": 128,
@@ -31002,7 +31002,7 @@
           "type": "object",
           "properties": {
             "presentation": {
-              "$ref": "#/$defs/D20587434da8a_ToolPresentation"
+              "$ref": "#/$defs/D7a4db158fa37_ToolPresentation"
             },
             "permissionDecision": {
               "additionalProperties": false,
@@ -31018,7 +31018,7 @@
                   "type": "string"
                 },
                 "actor": {
-                  "$ref": "#/$defs/D20587434da8a_Actor"
+                  "$ref": "#/$defs/D7a4db158fa37_Actor"
                 }
               },
               "required": [
@@ -31028,7 +31028,7 @@
               ]
             },
             "review": {
-              "$ref": "#/$defs/D20587434da8a_ToolReviewFact"
+              "$ref": "#/$defs/D7a4db158fa37_ToolReviewFact"
             },
             "kind": {
               "const": "tool",
@@ -31103,10 +31103,10 @@
               "type": "object",
               "properties": {
                 "ref": {
-                  "$ref": "#/$defs/D20587434da8a_AgentRef"
+                  "$ref": "#/$defs/D7a4db158fa37_AgentRef"
                 },
                 "title": {
-                  "$ref": "#/$defs/D20587434da8a_PluginLocalizedText"
+                  "$ref": "#/$defs/D7a4db158fa37_PluginLocalizedText"
                 }
               },
               "required": [
@@ -31257,7 +31257,7 @@
             "slots": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/D20587434da8a_SlotFillView"
+                "$ref": "#/$defs/D7a4db158fa37_SlotFillView"
               }
             }
           },
@@ -31523,7 +31523,7 @@
               ]
             },
             "presentation": {
-              "$ref": "#/$defs/D20587434da8a_DecisionPresentation"
+              "$ref": "#/$defs/D7a4db158fa37_DecisionPresentation"
             },
             "subjectText": {
               "maxLength": 400000,
@@ -31583,10 +31583,10 @@
               "type": "string"
             },
             "tokens": {
-              "$ref": "#/$defs/D20587434da8a_TokenCounts"
+              "$ref": "#/$defs/D7a4db158fa37_TokenCounts"
             },
             "billing": {
-              "$ref": "#/$defs/D20587434da8a_Billing"
+              "$ref": "#/$defs/D7a4db158fa37_Billing"
             },
             "model": {
               "maxLength": 256,
@@ -31664,7 +31664,7 @@
               "type": "string"
             },
             "ref": {
-              "$ref": "#/$defs/D20587434da8a_ArtifactRef"
+              "$ref": "#/$defs/D7a4db158fa37_ArtifactRef"
             }
           },
           "required": [
@@ -31732,7 +31732,7 @@
               "type": "integer"
             },
             "fill": {
-              "$ref": "#/$defs/D20587434da8a_SlotFillView"
+              "$ref": "#/$defs/D7a4db158fa37_SlotFillView"
             }
           },
           "required": [
@@ -31854,7 +31854,7 @@
         }
       ]
     },
-    "D20587434da8a_UsageView": {
+    "D7a4db158fa37_UsageView": {
       "$ref": "#/$defs/Ra25ed09f652d"
     },
     "Ra25ed09f652d": {
@@ -31895,7 +31895,7 @@
           ]
         },
         "cost": {
-          "$ref": "#/$defs/D20587434da8a_Billing"
+          "$ref": "#/$defs/D7a4db158fa37_Billing"
         },
         "credits": {
           "additionalProperties": false,
@@ -31968,7 +31968,7 @@
           "type": "object",
           "properties": {
             "settings": {
-              "$ref": "#/$defs/D20587434da8a_ModelSettings"
+              "$ref": "#/$defs/D7a4db158fa37_ModelSettings"
             },
             "route": {
               "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
@@ -31981,7 +31981,7 @@
               "type": "string"
             },
             "thinking": {
-              "$ref": "#/$defs/D20587434da8a_ThinkingLevel"
+              "$ref": "#/$defs/D7a4db158fa37_ThinkingLevel"
             },
             "maxTokens": {
               "minimum": 1,
@@ -32093,7 +32093,7 @@
         "model"
       ]
     },
-    "D20587434da8a_UITurnCall": {
+    "D7a4db158fa37_UITurnCall": {
       "$ref": "#/$defs/R36f5da35a136"
     },
     "R36f5da35a136": {
@@ -32163,7 +32163,7 @@
           "type": "string"
         },
         "tokens": {
-          "$ref": "#/$defs/D20587434da8a_TokenCounts"
+          "$ref": "#/$defs/D7a4db158fa37_TokenCounts"
         },
         "credits": {
           "minimum": 0,
@@ -32182,7 +32182,7 @@
           ]
         },
         "billing": {
-          "$ref": "#/$defs/D20587434da8a_Billing"
+          "$ref": "#/$defs/D7a4db158fa37_Billing"
         },
         "interrupted": {
           "type": "boolean"
@@ -32263,7 +32263,7 @@
         "creditSource"
       ]
     },
-    "D20587434da8a_UITurnUsage": {
+    "D7a4db158fa37_UITurnUsage": {
       "$ref": "#/$defs/R2776acdb5877"
     },
     "R2776acdb5877": {
@@ -32304,7 +32304,7 @@
           ]
         },
         "cost": {
-          "$ref": "#/$defs/D20587434da8a_Billing"
+          "$ref": "#/$defs/D7a4db158fa37_Billing"
         },
         "credits": {
           "additionalProperties": false,
@@ -32345,7 +32345,7 @@
         "calls": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_UITurnCall"
+            "$ref": "#/$defs/D7a4db158fa37_UITurnCall"
           }
         }
       },
@@ -32356,7 +32356,7 @@
         "calls"
       ]
     },
-    "D20587434da8a_UITurn": {
+    "D7a4db158fa37_UITurn": {
       "$ref": "#/$defs/R71b5cc16bd5f"
     },
     "R71b5cc16bd5f": {
@@ -32534,7 +32534,7 @@
           "type": "string"
         },
         "usage": {
-          "$ref": "#/$defs/D20587434da8a_UITurnUsage"
+          "$ref": "#/$defs/D7a4db158fa37_UITurnUsage"
         },
         "inherited": {
           "type": "boolean"
@@ -32890,7 +32890,7 @@
         "children"
       ]
     },
-    "D20587434da8a_UIOperationState": {
+    "D7a4db158fa37_UIOperationState": {
       "$ref": "#/$defs/R7fc8ce4566cf"
     },
     "R7fc8ce4566cf": {
@@ -32957,7 +32957,7 @@
         }
       ]
     },
-    "D20587434da8a_UIPendingInput": {
+    "D7a4db158fa37_UIPendingInput": {
       "$ref": "#/$defs/R232a2d7a3713"
     },
     "R232a2d7a3713": {
@@ -32982,7 +32982,7 @@
         "preview"
       ]
     },
-    "D20587434da8a_UITimeline": {
+    "D7a4db158fa37_UITimeline": {
       "$ref": "#/$defs/R1bd1d04a064f"
     },
     "R1bd1d04a064f": {
@@ -32993,13 +32993,13 @@
           "maxItems": 32,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SlotFillView"
+            "$ref": "#/$defs/D7a4db158fa37_SlotFillView"
           }
         },
         "pendingInputs": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_UIPendingInput"
+            "$ref": "#/$defs/D7a4db158fa37_UIPendingInput"
           }
         },
         "yolo": {
@@ -33017,25 +33017,25 @@
           "type": "integer"
         },
         "opState": {
-          "$ref": "#/$defs/D20587434da8a_UIOperationState"
+          "$ref": "#/$defs/D7a4db158fa37_UIOperationState"
         },
         "nodes": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_UINode"
+            "$ref": "#/$defs/D7a4db158fa37_UINode"
           }
         },
         "turns": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_UITurn"
+            "$ref": "#/$defs/D7a4db158fa37_UITurn"
           }
         },
         "budget": {
-          "$ref": "#/$defs/D20587434da8a_BudgetState"
+          "$ref": "#/$defs/D7a4db158fa37_BudgetState"
         },
         "usage": {
-          "$ref": "#/$defs/D20587434da8a_UsageView"
+          "$ref": "#/$defs/D7a4db158fa37_UsageView"
         }
       },
       "required": [
@@ -33047,7 +33047,7 @@
         "turns"
       ]
     },
-    "D20587434da8a_UIHistoryInfo": {
+    "D7a4db158fa37_UIHistoryInfo": {
       "$ref": "#/$defs/R0b7c48d0231f"
     },
     "R0b7c48d0231f": {
@@ -33061,7 +33061,7 @@
               "type": "boolean"
             },
             "cursor": {
-              "$ref": "#/$defs/D20587434da8a_UIHistoryCursor"
+              "$ref": "#/$defs/D7a4db158fa37_UIHistoryCursor"
             },
             "startIndex": {
               "minimum": 0,
@@ -33108,7 +33108,7 @@
         }
       ]
     },
-    "D20587434da8a_UIOpeningResult": {
+    "D7a4db158fa37_UIOpeningResult": {
       "$ref": "#/$defs/R8d54c191d012"
     },
     "R8d54c191d012": {
@@ -33116,10 +33116,10 @@
       "type": "object",
       "properties": {
         "timeline": {
-          "$ref": "#/$defs/D20587434da8a_UITimeline"
+          "$ref": "#/$defs/D7a4db158fa37_UITimeline"
         },
         "history": {
-          "$ref": "#/$defs/D20587434da8a_UIHistoryInfo"
+          "$ref": "#/$defs/D7a4db158fa37_UIHistoryInfo"
         }
       },
       "required": [
@@ -33127,7 +33127,7 @@
         "history"
       ]
     },
-    "D20587434da8a_UIHistoryPage": {
+    "D7a4db158fa37_UIHistoryPage": {
       "$ref": "#/$defs/R2029fcd927da"
     },
     "R2029fcd927da": {
@@ -33154,13 +33154,13 @@
               "maxItems": 200,
               "type": "array",
               "items": {
-                "$ref": "#/$defs/D20587434da8a_UINode"
+                "$ref": "#/$defs/D7a4db158fa37_UINode"
               }
             },
             "turns": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/D20587434da8a_UITurn"
+                "$ref": "#/$defs/D7a4db158fa37_UITurn"
               }
             },
             "hasEarlier": {
@@ -33168,7 +33168,7 @@
               "type": "boolean"
             },
             "cursor": {
-              "$ref": "#/$defs/D20587434da8a_UIHistoryCursor"
+              "$ref": "#/$defs/D7a4db158fa37_UIHistoryCursor"
             },
             "startIndex": {
               "minimum": 0,
@@ -33215,13 +33215,13 @@
               "maxItems": 200,
               "type": "array",
               "items": {
-                "$ref": "#/$defs/D20587434da8a_UINode"
+                "$ref": "#/$defs/D7a4db158fa37_UINode"
               }
             },
             "turns": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/D20587434da8a_UITurn"
+                "$ref": "#/$defs/D7a4db158fa37_UITurn"
               }
             },
             "hasEarlier": {
@@ -33252,7 +33252,7 @@
         }
       ]
     },
-    "D20587434da8a_UIProjectionNodeChange": {
+    "D7a4db158fa37_UIProjectionNodeChange": {
       "$ref": "#/$defs/Rb4981d90d298"
     },
     "Rb4981d90d298": {
@@ -33287,7 +33287,7 @@
               "type": "integer"
             },
             "node": {
-              "$ref": "#/$defs/D20587434da8a_UINode"
+              "$ref": "#/$defs/D7a4db158fa37_UINode"
             }
           },
           "required": [
@@ -33298,7 +33298,7 @@
         }
       ]
     },
-    "D20587434da8a_UIProjectionTurnChange": {
+    "D7a4db158fa37_UIProjectionTurnChange": {
       "$ref": "#/$defs/Ree4bbef9c228"
     },
     "Ree4bbef9c228": {
@@ -33333,7 +33333,7 @@
               "type": "integer"
             },
             "turn": {
-              "$ref": "#/$defs/D20587434da8a_UITurn"
+              "$ref": "#/$defs/D7a4db158fa37_UITurn"
             }
           },
           "required": [
@@ -33344,7 +33344,7 @@
         }
       ]
     },
-    "D20587434da8a_UITimelinePatch": {
+    "D7a4db158fa37_UITimelinePatch": {
       "$ref": "#/$defs/Rbd6bfa9dc51b"
     },
     "Rbd6bfa9dc51b": {
@@ -33355,13 +33355,13 @@
           "maxItems": 32,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SlotFillView"
+            "$ref": "#/$defs/D7a4db158fa37_SlotFillView"
           }
         },
         "pendingInputs": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_UIPendingInput"
+            "$ref": "#/$defs/D7a4db158fa37_UIPendingInput"
           }
         },
         "yolo": {
@@ -33388,25 +33388,25 @@
           "type": "integer"
         },
         "opState": {
-          "$ref": "#/$defs/D20587434da8a_UIOperationState"
+          "$ref": "#/$defs/D7a4db158fa37_UIOperationState"
         },
         "changes": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_UIProjectionNodeChange"
+            "$ref": "#/$defs/D7a4db158fa37_UIProjectionNodeChange"
           }
         },
         "turnChanges": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_UIProjectionTurnChange"
+            "$ref": "#/$defs/D7a4db158fa37_UIProjectionTurnChange"
           }
         },
         "budget": {
-          "$ref": "#/$defs/D20587434da8a_BudgetState"
+          "$ref": "#/$defs/D7a4db158fa37_BudgetState"
         },
         "usage": {
-          "$ref": "#/$defs/D20587434da8a_UsageView"
+          "$ref": "#/$defs/D7a4db158fa37_UsageView"
         }
       },
       "required": [
@@ -33419,7 +33419,7 @@
         "turnChanges"
       ]
     },
-    "D20587434da8a_UIProjectionUpdate": {
+    "D7a4db158fa37_UIProjectionUpdate": {
       "$ref": "#/$defs/R25df0014375d"
     },
     "R25df0014375d": {
@@ -33433,7 +33433,7 @@
               "type": "string"
             },
             "patch": {
-              "$ref": "#/$defs/D20587434da8a_UITimelinePatch"
+              "$ref": "#/$defs/D7a4db158fa37_UITimelinePatch"
             }
           },
           "required": [
@@ -33450,7 +33450,7 @@
               "type": "string"
             },
             "timeline": {
-              "$ref": "#/$defs/D20587434da8a_UITimeline"
+              "$ref": "#/$defs/D7a4db158fa37_UITimeline"
             }
           },
           "required": [
@@ -33460,7 +33460,7 @@
         }
       ]
     },
-    "D20587434da8a_JwtCredential": {
+    "D7a4db158fa37_JwtCredential": {
       "$ref": "#/$defs/R99f893da4aae"
     },
     "R99f893da4aae": {
@@ -33481,7 +33481,7 @@
         "token"
       ]
     },
-    "D20587434da8a_SourceAuthCredential": {
+    "D7a4db158fa37_SourceAuthCredential": {
       "$ref": "#/$defs/R00ae20f41c43"
     },
     "R00ae20f41c43": {
@@ -33511,7 +33511,7 @@
         "nonce"
       ]
     },
-    "D20587434da8a_PortalIdentityCredential": {
+    "D7a4db158fa37_PortalIdentityCredential": {
       "$ref": "#/$defs/R9f688ee78447"
     },
     "R9f688ee78447": {
@@ -33532,7 +33532,7 @@
         "token"
       ]
     },
-    "D20587434da8a_LocalCredential": {
+    "D7a4db158fa37_LocalCredential": {
       "$ref": "#/$defs/R1eff19bbb94b"
     },
     "R1eff19bbb94b": {
@@ -33552,7 +33552,7 @@
         "kind"
       ]
     },
-    "D20587434da8a_SurfaceAuthCredential": {
+    "D7a4db158fa37_SurfaceAuthCredential": {
       "$ref": "#/$defs/Rf6c095465186"
     },
     "Rf6c095465186": {
@@ -33570,15 +33570,15 @@
           "type": "string"
         },
         "source": {
-          "$ref": "#/$defs/D20587434da8a_SourceAuthCredential"
+          "$ref": "#/$defs/D7a4db158fa37_SourceAuthCredential"
         },
         "subject": {
           "anyOf": [
             {
-              "$ref": "#/$defs/D20587434da8a_JwtCredential"
+              "$ref": "#/$defs/D7a4db158fa37_JwtCredential"
             },
             {
-              "$ref": "#/$defs/D20587434da8a_PortalIdentityCredential"
+              "$ref": "#/$defs/D7a4db158fa37_PortalIdentityCredential"
             }
           ]
         }
@@ -33590,7 +33590,7 @@
         "subject"
       ]
     },
-    "D20587434da8a_SlotName": {
+    "D7a4db158fa37_SlotName": {
       "$ref": "#/$defs/R5a1b983b35f3"
     },
     "R5a1b983b35f3": {
@@ -33625,7 +33625,7 @@
         }
       ]
     },
-    "D20587434da8a_SessionForkParams": {
+    "D7a4db158fa37_SessionForkParams": {
       "$ref": "#/$defs/Ra8920ba6aa39"
     },
     "Ra8920ba6aa39": {
@@ -33657,7 +33657,7 @@
         "at"
       ]
     },
-    "D20587434da8a_SessionBtwParams": {
+    "D7a4db158fa37_SessionBtwParams": {
       "$ref": "#/$defs/Rfa90cfa6227b"
     },
     "Rfa90cfa6227b": {
@@ -33678,7 +33678,7 @@
         "question"
       ]
     },
-    "D20587434da8a_SessionRefineParams": {
+    "D7a4db158fa37_SessionRefineParams": {
       "$ref": "#/$defs/Rcfd1d053ef23"
     },
     "Rcfd1d053ef23": {
@@ -33714,7 +33714,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_SessionRefineResult": {
+    "D7a4db158fa37_SessionRefineResult": {
       "$ref": "#/$defs/R6fb620eb3e35"
     },
     "R6fb620eb3e35": {
@@ -33731,7 +33731,7 @@
         "runId"
       ]
     },
-    "D20587434da8a_SessionRefineRollbackParams": {
+    "D7a4db158fa37_SessionRefineRollbackParams": {
       "$ref": "#/$defs/R56279de15731"
     },
     "R56279de15731": {
@@ -33751,7 +33751,7 @@
         "appliedSeq"
       ]
     },
-    "D20587434da8a_SessionRefineRollbackResult": {
+    "D7a4db158fa37_SessionRefineRollbackResult": {
       "$ref": "#/$defs/R0cfcdd1a6872"
     },
     "R0cfcdd1a6872": {
@@ -33767,7 +33767,7 @@
         "seq"
       ]
     },
-    "D20587434da8a_SessionRefineSaveParams": {
+    "D7a4db158fa37_SessionRefineSaveParams": {
       "$ref": "#/$defs/R3c0ed3769fff"
     },
     "R3c0ed3769fff": {
@@ -33813,7 +33813,7 @@
         "id"
       ]
     },
-    "D20587434da8a_SessionRefineSaveResult": {
+    "D7a4db158fa37_SessionRefineSaveResult": {
       "$ref": "#/$defs/R3e3bd0f64a34"
     },
     "R3e3bd0f64a34": {
@@ -33821,14 +33821,14 @@
       "type": "object",
       "properties": {
         "receipt": {
-          "$ref": "#/$defs/D20587434da8a_RefinementSaveReceipt"
+          "$ref": "#/$defs/D7a4db158fa37_RefinementSaveReceipt"
         }
       },
       "required": [
         "receipt"
       ]
     },
-    "D20587434da8a_RefinementSaveReceipt": {
+    "D7a4db158fa37_RefinementSaveReceipt": {
       "$ref": "#/$defs/R497d02b8a40d"
     },
     "R497d02b8a40d": {
@@ -34102,7 +34102,7 @@
         "at"
       ]
     },
-    "D20587434da8a_SessionBtwResult": {
+    "D7a4db158fa37_SessionBtwResult": {
       "$ref": "#/$defs/Race02a04770a"
     },
     "Race02a04770a": {
@@ -34125,7 +34125,7 @@
         "model"
       ]
     },
-    "D20587434da8a_VoiceSettings": {
+    "D7a4db158fa37_VoiceSettings": {
       "$ref": "#/$defs/Rfec90ccf7e05"
     },
     "Rfec90ccf7e05": {
@@ -34213,7 +34213,7 @@
         "conversation"
       ]
     },
-    "D20587434da8a_VoiceSettingsSnapshot": {
+    "D7a4db158fa37_VoiceSettingsSnapshot": {
       "$ref": "#/$defs/Re3f6b4f73591"
     },
     "Re3f6b4f73591": {
@@ -34225,7 +34225,7 @@
           "type": "string"
         },
         "settings": {
-          "$ref": "#/$defs/D20587434da8a_VoiceSettings"
+          "$ref": "#/$defs/D7a4db158fa37_VoiceSettings"
         }
       },
       "required": [
@@ -34233,7 +34233,7 @@
         "settings"
       ]
     },
-    "D20587434da8a_VoiceSettingsSaveParams": {
+    "D7a4db158fa37_VoiceSettingsSaveParams": {
       "$ref": "#/$defs/R8ee995e2c7b0"
     },
     "R8ee995e2c7b0": {
@@ -34241,7 +34241,7 @@
       "type": "object",
       "properties": {
         "settings": {
-          "$ref": "#/$defs/D20587434da8a_VoiceSettings"
+          "$ref": "#/$defs/D7a4db158fa37_VoiceSettings"
         },
         "expectedRevision": {
           "pattern": "^[0-9a-f]{64}$",
@@ -34253,21 +34253,21 @@
         "expectedRevision"
       ]
     },
-    "D20587434da8a_RefinementCredentialRef": {
+    "D7a4db158fa37_RefinementCredentialRef": {
       "$ref": "#/$defs/Rabc825e84d36"
     },
     "Rabc825e84d36": {
       "pattern": "^secret://generic/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
       "type": "string"
     },
-    "D20587434da8a_RefinementModelId": {
+    "D7a4db158fa37_RefinementModelId": {
       "$ref": "#/$defs/Rbdde82c737a9"
     },
     "Rbdde82c737a9": {
       "pattern": "^(?:[^\\u0000-\\u001F\\u007F-\\u009F\\s\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]){1,256}$",
       "type": "string"
     },
-    "D20587434da8a_RefinementModelOption": {
+    "D7a4db158fa37_RefinementModelOption": {
       "$ref": "#/$defs/Rbd68a9e28511"
     },
     "Rbd68a9e28511": {
@@ -34275,7 +34275,7 @@
       "type": "object",
       "properties": {
         "id": {
-          "$ref": "#/$defs/D20587434da8a_RefinementModelId"
+          "$ref": "#/$defs/D7a4db158fa37_RefinementModelId"
         },
         "name": {
           "minLength": 1,
@@ -34300,7 +34300,7 @@
         "maxTokens"
       ]
     },
-    "D20587434da8a_RefinementModelsResult": {
+    "D7a4db158fa37_RefinementModelsResult": {
       "$ref": "#/$defs/Re232ad713b9c"
     },
     "Re232ad713b9c": {
@@ -34311,7 +34311,7 @@
           "maxItems": 4096,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_RefinementModelOption"
+            "$ref": "#/$defs/D7a4db158fa37_RefinementModelOption"
           }
         }
       },
@@ -34319,14 +34319,14 @@
         "models"
       ]
     },
-    "D20587434da8a_RefinementBaseUrl": {
+    "D7a4db158fa37_RefinementBaseUrl": {
       "$ref": "#/$defs/Rba324fdae605"
     },
     "Rba324fdae605": {
       "pattern": "^https?://(?:[^\\u0000-\\u001F\\u007F-\\u009F\\s?#\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]){1,250}$",
       "type": "string"
     },
-    "D20587434da8a_RefinementSettings": {
+    "D7a4db158fa37_RefinementSettings": {
       "$ref": "#/$defs/R292b05e1b7d3"
     },
     "R292b05e1b7d3": {
@@ -34352,13 +34352,13 @@
               ]
             },
             "credentialRef": {
-              "$ref": "#/$defs/D20587434da8a_RefinementCredentialRef"
+              "$ref": "#/$defs/D7a4db158fa37_RefinementCredentialRef"
             },
             "model": {
-              "$ref": "#/$defs/D20587434da8a_RefinementModelId"
+              "$ref": "#/$defs/D7a4db158fa37_RefinementModelId"
             },
             "baseUrl": {
-              "$ref": "#/$defs/D20587434da8a_RefinementBaseUrl"
+              "$ref": "#/$defs/D7a4db158fa37_RefinementBaseUrl"
             }
           },
           "required": [
@@ -34387,13 +34387,13 @@
               ]
             },
             "credentialRef": {
-              "$ref": "#/$defs/D20587434da8a_RefinementCredentialRef"
+              "$ref": "#/$defs/D7a4db158fa37_RefinementCredentialRef"
             },
             "model": {
-              "$ref": "#/$defs/D20587434da8a_RefinementModelId"
+              "$ref": "#/$defs/D7a4db158fa37_RefinementModelId"
             },
             "baseUrl": {
-              "$ref": "#/$defs/D20587434da8a_RefinementBaseUrl"
+              "$ref": "#/$defs/D7a4db158fa37_RefinementBaseUrl"
             }
           },
           "required": [
@@ -34405,7 +34405,7 @@
         }
       ]
     },
-    "D20587434da8a_RefinementSettingsSnapshot": {
+    "D7a4db158fa37_RefinementSettingsSnapshot": {
       "$ref": "#/$defs/Re9e29d6adb48"
     },
     "Re9e29d6adb48": {
@@ -34417,14 +34417,14 @@
           "type": "string"
         },
         "settings": {
-          "$ref": "#/$defs/D20587434da8a_RefinementSettings"
+          "$ref": "#/$defs/D7a4db158fa37_RefinementSettings"
         },
         "endpoints": {
           "minItems": 1,
           "uniqueItems": true,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_RefinementBaseUrl"
+            "$ref": "#/$defs/D7a4db158fa37_RefinementBaseUrl"
           }
         },
         "credentialMissing": {
@@ -34437,7 +34437,7 @@
         "settings"
       ]
     },
-    "D20587434da8a_RefinementSettingsSaveParams": {
+    "D7a4db158fa37_RefinementSettingsSaveParams": {
       "$ref": "#/$defs/R70ef5680e23a"
     },
     "R70ef5680e23a": {
@@ -34445,7 +34445,7 @@
       "type": "object",
       "properties": {
         "settings": {
-          "$ref": "#/$defs/D20587434da8a_RefinementSettings"
+          "$ref": "#/$defs/D7a4db158fa37_RefinementSettings"
         },
         "expectedRevision": {
           "pattern": "^[0-9a-f]{64}$",
@@ -34457,7 +34457,7 @@
         "expectedRevision"
       ]
     },
-    "D20587434da8a_RefinementSettingsSaveResult": {
+    "D7a4db158fa37_RefinementSettingsSaveResult": {
       "$ref": "#/$defs/Ra76dd8d53c1e"
     },
     "Ra76dd8d53c1e": {
@@ -34473,7 +34473,7 @@
         "revision"
       ]
     },
-    "D20587434da8a_RefinementSkillsParams": {
+    "D7a4db158fa37_RefinementSkillsParams": {
       "$ref": "#/$defs/Ra796d3dbab80"
     },
     "Ra796d3dbab80": {
@@ -34514,7 +34514,7 @@
         "cwd"
       ]
     },
-    "D20587434da8a_RefinementSavedSkill": {
+    "D7a4db158fa37_RefinementSavedSkill": {
       "$ref": "#/$defs/R12fd0f412ad6"
     },
     "R12fd0f412ad6": {
@@ -34593,7 +34593,7 @@
         "previous"
       ]
     },
-    "D20587434da8a_RefinementSkillDraft": {
+    "D7a4db158fa37_RefinementSkillDraft": {
       "$ref": "#/$defs/R9eab7bcc8392"
     },
     "R9eab7bcc8392": {
@@ -34630,7 +34630,7 @@
         "at"
       ]
     },
-    "D20587434da8a_RefinementSkillsResult": {
+    "D7a4db158fa37_RefinementSkillsResult": {
       "$ref": "#/$defs/R35acf8d55751"
     },
     "R35acf8d55751": {
@@ -34641,14 +34641,14 @@
           "maxItems": 4096,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_RefinementSavedSkill"
+            "$ref": "#/$defs/D7a4db158fa37_RefinementSavedSkill"
           }
         },
         "drafts": {
           "maxItems": 64,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_RefinementSkillDraft"
+            "$ref": "#/$defs/D7a4db158fa37_RefinementSkillDraft"
           }
         }
       },
@@ -34657,7 +34657,7 @@
         "drafts"
       ]
     },
-    "D20587434da8a_VoiceFeatureState": {
+    "D7a4db158fa37_VoiceFeatureState": {
       "$ref": "#/$defs/Rc415fb59bd50"
     },
     "Rc415fb59bd50": {
@@ -34684,7 +34684,7 @@
         }
       ]
     },
-    "D20587434da8a_VoiceStatusResult": {
+    "D7a4db158fa37_VoiceStatusResult": {
       "$ref": "#/$defs/Rd85a06e0d973"
     },
     "Rd85a06e0d973": {
@@ -34692,10 +34692,10 @@
       "type": "object",
       "properties": {
         "transcribe": {
-          "$ref": "#/$defs/D20587434da8a_VoiceFeatureState"
+          "$ref": "#/$defs/D7a4db158fa37_VoiceFeatureState"
         },
         "speech": {
-          "$ref": "#/$defs/D20587434da8a_VoiceFeatureState"
+          "$ref": "#/$defs/D7a4db158fa37_VoiceFeatureState"
         },
         "account": {
           "additionalProperties": false,
@@ -34734,7 +34734,7 @@
           ]
         },
         "settings": {
-          "$ref": "#/$defs/D20587434da8a_VoiceSettings"
+          "$ref": "#/$defs/D7a4db158fa37_VoiceSettings"
         }
       },
       "required": [
@@ -34743,7 +34743,7 @@
         "settings"
       ]
     },
-    "D20587434da8a_SessionVoiceTranscribeParams": {
+    "D7a4db158fa37_SessionVoiceTranscribeParams": {
       "$ref": "#/$defs/Raa3d8bf27865"
     },
     "Raa3d8bf27865": {
@@ -34770,7 +34770,7 @@
         "audio"
       ]
     },
-    "D20587434da8a_SessionVoiceTranscribeResult": {
+    "D7a4db158fa37_SessionVoiceTranscribeResult": {
       "$ref": "#/$defs/Rc32560724247"
     },
     "Rc32560724247": {
@@ -34786,7 +34786,7 @@
         "text"
       ]
     },
-    "D20587434da8a_SessionVoiceSpeakParams": {
+    "D7a4db158fa37_SessionVoiceSpeakParams": {
       "$ref": "#/$defs/R068e35a7376f"
     },
     "R068e35a7376f": {
@@ -34816,7 +34816,7 @@
         "text"
       ]
     },
-    "D20587434da8a_SessionVoiceSpeakResult": {
+    "D7a4db158fa37_SessionVoiceSpeakResult": {
       "$ref": "#/$defs/R3cfd1db72560"
     },
     "R3cfd1db72560": {
@@ -34839,7 +34839,7 @@
         "mimeType"
       ]
     },
-    "D20587434da8a_MediaKind": {
+    "D7a4db158fa37_MediaKind": {
       "$ref": "#/$defs/R9708932f06c1"
     },
     "R9708932f06c1": {
@@ -34854,7 +34854,7 @@
         }
       ]
     },
-    "D20587434da8a_MediaWire": {
+    "D7a4db158fa37_MediaWire": {
       "$ref": "#/$defs/R897b01cc0c4b"
     },
     "R897b01cc0c4b": {
@@ -34877,7 +34877,7 @@
         }
       ]
     },
-    "D20587434da8a_MediaCandidateSource": {
+    "D7a4db158fa37_MediaCandidateSource": {
       "$ref": "#/$defs/R36e47c2c5a82"
     },
     "R36e47c2c5a82": {
@@ -34896,7 +34896,7 @@
         }
       ]
     },
-    "D20587434da8a_MediaCandidate": {
+    "D7a4db158fa37_MediaCandidate": {
       "$ref": "#/$defs/Raa6a26e9e6db"
     },
     "Raa6a26e9e6db": {
@@ -34929,13 +34929,13 @@
           "type": "string"
         },
         "source": {
-          "$ref": "#/$defs/D20587434da8a_MediaCandidateSource"
+          "$ref": "#/$defs/D7a4db158fa37_MediaCandidateSource"
         },
         "mediaKind": {
-          "$ref": "#/$defs/D20587434da8a_MediaKind"
+          "$ref": "#/$defs/D7a4db158fa37_MediaKind"
         },
         "wire": {
-          "$ref": "#/$defs/D20587434da8a_MediaWire"
+          "$ref": "#/$defs/D7a4db158fa37_MediaWire"
         },
         "supportsReferenceImage": {
           "type": "boolean"
@@ -34953,7 +34953,7 @@
         "supportsReferenceImage"
       ]
     },
-    "D20587434da8a_MediaSlotSelection": {
+    "D7a4db158fa37_MediaSlotSelection": {
       "$ref": "#/$defs/R1bbf0c228094"
     },
     "R1bbf0c228094": {
@@ -34979,7 +34979,7 @@
         "model"
       ]
     },
-    "D20587434da8a_MediaCatalogResult": {
+    "D7a4db158fa37_MediaCatalogResult": {
       "$ref": "#/$defs/R999362b61408"
     },
     "R999362b61408": {
@@ -34989,14 +34989,14 @@
         "candidates": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_MediaCandidate"
+            "$ref": "#/$defs/D7a4db158fa37_MediaCandidate"
           }
         },
         "image": {
-          "$ref": "#/$defs/D20587434da8a_MediaSlotSelection"
+          "$ref": "#/$defs/D7a4db158fa37_MediaSlotSelection"
         },
         "video": {
-          "$ref": "#/$defs/D20587434da8a_MediaSlotSelection"
+          "$ref": "#/$defs/D7a4db158fa37_MediaSlotSelection"
         },
         "imageReason": {
           "anyOf": [
@@ -35035,7 +35035,7 @@
         "candidates"
       ]
     },
-    "D20587434da8a_MediaReferenceImage": {
+    "D7a4db158fa37_MediaReferenceImage": {
       "$ref": "#/$defs/R3cc6dea272f9"
     },
     "R3cc6dea272f9": {
@@ -35069,7 +35069,7 @@
         "mimeType"
       ]
     },
-    "D20587434da8a_WorkspaceEntry": {
+    "D7a4db158fa37_WorkspaceEntry": {
       "$ref": "#/$defs/R34842310782c"
     },
     "R34842310782c": {
@@ -35198,7 +35198,7 @@
         }
       ]
     },
-    "D20587434da8a_WorkspaceListParams": {
+    "D7a4db158fa37_WorkspaceListParams": {
       "$ref": "#/$defs/R2805363a1f3d"
     },
     "R2805363a1f3d": {
@@ -35206,7 +35206,7 @@
       "type": "object",
       "properties": {}
     },
-    "D20587434da8a_WorkspaceListResult": {
+    "D7a4db158fa37_WorkspaceListResult": {
       "$ref": "#/$defs/R705672290c1c"
     },
     "R705672290c1c": {
@@ -35216,7 +35216,7 @@
         "items": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_WorkspaceEntry"
+            "$ref": "#/$defs/D7a4db158fa37_WorkspaceEntry"
           }
         }
       },
@@ -35224,7 +35224,7 @@
         "items"
       ]
     },
-    "D20587434da8a_WorkspaceAddParams": {
+    "D7a4db158fa37_WorkspaceAddParams": {
       "$ref": "#/$defs/Rb7f5be661f79"
     },
     "Rb7f5be661f79": {
@@ -35241,7 +35241,7 @@
         "path"
       ]
     },
-    "D20587434da8a_WorkspaceAddResult": {
+    "D7a4db158fa37_WorkspaceAddResult": {
       "$ref": "#/$defs/Re925c956e61f"
     },
     "Re925c956e61f": {
@@ -35249,14 +35249,14 @@
       "type": "object",
       "properties": {
         "workspace": {
-          "$ref": "#/$defs/D20587434da8a_WorkspaceEntry"
+          "$ref": "#/$defs/D7a4db158fa37_WorkspaceEntry"
         }
       },
       "required": [
         "workspace"
       ]
     },
-    "D20587434da8a_WorkspaceRevealParams": {
+    "D7a4db158fa37_WorkspaceRevealParams": {
       "$ref": "#/$defs/R4e4aa6e5241a"
     },
     "R4e4aa6e5241a": {
@@ -35290,7 +35290,7 @@
         }
       ]
     },
-    "D20587434da8a_WorkspaceRevealResult": {
+    "D7a4db158fa37_WorkspaceRevealResult": {
       "$ref": "#/$defs/Rf70988df4e0a"
     },
     "Rf70988df4e0a": {
@@ -35306,7 +35306,7 @@
         "opened"
       ]
     },
-    "D20587434da8a_WorkspaceRemoveParams": {
+    "D7a4db158fa37_WorkspaceRemoveParams": {
       "$ref": "#/$defs/R313ed0c6157b"
     },
     "R313ed0c6157b": {
@@ -35326,7 +35326,7 @@
         "workspaceId"
       ]
     },
-    "D20587434da8a_WorkspaceRemoveResult": {
+    "D7a4db158fa37_WorkspaceRemoveResult": {
       "$ref": "#/$defs/R2b93ddfebc6c"
     },
     "R2b93ddfebc6c": {
@@ -35346,7 +35346,7 @@
         "archivedSessionCount"
       ]
     },
-    "D20587434da8a_SurfacesMountsParams": {
+    "D7a4db158fa37_SurfacesMountsParams": {
       "$ref": "#/$defs/R66ed9cf9b2dd"
     },
     "R66ed9cf9b2dd": {
@@ -35354,7 +35354,7 @@
       "type": "object",
       "properties": {}
     },
-    "D20587434da8a_SurfacesMountsResult": {
+    "D7a4db158fa37_SurfacesMountsResult": {
       "$ref": "#/$defs/Rfac8e841de2c"
     },
     "Rfac8e841de2c": {
@@ -35410,7 +35410,7 @@
         "mounts"
       ]
     },
-    "D20587434da8a_SessionPreferences": {
+    "D7a4db158fa37_SessionPreferences": {
       "$ref": "#/$defs/R46e367da0434"
     },
     "R46e367da0434": {
@@ -35445,7 +35445,7 @@
         "archived"
       ]
     },
-    "D20587434da8a_SessionRenameParams": {
+    "D7a4db158fa37_SessionRenameParams": {
       "$ref": "#/$defs/R90efd9340505"
     },
     "R90efd9340505": {
@@ -35468,7 +35468,7 @@
         "title"
       ]
     },
-    "D20587434da8a_SessionPinParams": {
+    "D7a4db158fa37_SessionPinParams": {
       "$ref": "#/$defs/R3bb0298e4ce3"
     },
     "R3bb0298e4ce3": {
@@ -35489,7 +35489,7 @@
         "pinned"
       ]
     },
-    "D20587434da8a_SessionArchiveParams": {
+    "D7a4db158fa37_SessionArchiveParams": {
       "$ref": "#/$defs/R79c560008701"
     },
     "R79c560008701": {
@@ -35510,7 +35510,7 @@
         "archived"
       ]
     },
-    "D20587434da8a_SessionBookmarksSetParams": {
+    "D7a4db158fa37_SessionBookmarksSetParams": {
       "$ref": "#/$defs/Rb92703bf24fb"
     },
     "Rb92703bf24fb": {
@@ -35538,7 +35538,7 @@
         "bookmarks"
       ]
     },
-    "D20587434da8a_DiagnosticsCollectParams": {
+    "D7a4db158fa37_DiagnosticsCollectParams": {
       "$ref": "#/$defs/R827a4f50f531"
     },
     "R827a4f50f531": {
@@ -35550,7 +35550,7 @@
         }
       }
     },
-    "D20587434da8a_DiagnosticsCollectResult": {
+    "D7a4db158fa37_DiagnosticsCollectResult": {
       "$ref": "#/$defs/Ref8ed6909b58"
     },
     "Ref8ed6909b58": {
@@ -35666,7 +35666,7 @@
         "logs"
       ]
     },
-    "D20587434da8a_DiagnosticsEventsParams": {
+    "D7a4db158fa37_DiagnosticsEventsParams": {
       "$ref": "#/$defs/R2b9af20d98cc"
     },
     "R2b9af20d98cc": {
@@ -35700,7 +35700,7 @@
         "maxBytes"
       ]
     },
-    "D20587434da8a_DiagnosticsEventsResult": {
+    "D7a4db158fa37_DiagnosticsEventsResult": {
       "$ref": "#/$defs/Rc2737e333549"
     },
     "Rc2737e333549": {
@@ -35711,7 +35711,7 @@
           "maxItems": 500,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_EventEnvelope"
+            "$ref": "#/$defs/D7a4db158fa37_EventEnvelope"
           }
         },
         "lastSeq": {
@@ -35736,7 +35736,7 @@
         "nextAfterSeq"
       ]
     },
-    "D20587434da8a_SessionMeta": {
+    "D7a4db158fa37_SessionMeta": {
       "$ref": "#/$defs/Rc46d7f48746c"
     },
     "Rc46d7f48746c": {
@@ -35850,20 +35850,20 @@
         "preset"
       ]
     },
-    "D20587434da8a_SessionListParams": {
+    "D7a4db158fa37_SessionListParams": {
       "$ref": "#/$defs/R50aeac2ac22a"
     },
     "R50aeac2ac22a": {
       "anyOf": [
         {
-          "$ref": "#/$defs/D20587434da8a_SessionLegacyListParams"
+          "$ref": "#/$defs/D7a4db158fa37_SessionLegacyListParams"
         },
         {
-          "$ref": "#/$defs/D20587434da8a_SessionSidebarListParams"
+          "$ref": "#/$defs/D7a4db158fa37_SessionSidebarListParams"
         }
       ]
     },
-    "D20587434da8a_SessionSidebarListParams": {
+    "D7a4db158fa37_SessionSidebarListParams": {
       "$ref": "#/$defs/R9d3f8c7577c6"
     },
     "R9d3f8c7577c6": {
@@ -35897,7 +35897,7 @@
         "sidebar"
       ]
     },
-    "D20587434da8a_SessionActivityParams": {
+    "D7a4db158fa37_SessionActivityParams": {
       "$ref": "#/$defs/R61e9c4352470"
     },
     "R61e9c4352470": {
@@ -35905,7 +35905,7 @@
       "type": "object",
       "properties": {}
     },
-    "D20587434da8a_SessionActivity": {
+    "D7a4db158fa37_SessionActivity": {
       "$ref": "#/$defs/Re254eba756e9"
     },
     "Re254eba756e9": {
@@ -35987,7 +35987,7 @@
         "state"
       ]
     },
-    "D20587434da8a_SessionActivityResult": {
+    "D7a4db158fa37_SessionActivityResult": {
       "$ref": "#/$defs/R9d08c86a4248"
     },
     "R9d08c86a4248": {
@@ -35997,7 +35997,7 @@
         "items": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionActivity"
+            "$ref": "#/$defs/D7a4db158fa37_SessionActivity"
           }
         }
       },
@@ -36005,7 +36005,7 @@
         "items"
       ]
     },
-    "D20587434da8a_SessionGroupsParams": {
+    "D7a4db158fa37_SessionGroupsParams": {
       "$ref": "#/$defs/R90778e4585a8"
     },
     "R90778e4585a8": {
@@ -36013,7 +36013,7 @@
       "type": "object",
       "properties": {}
     },
-    "D20587434da8a_SessionGroupsResult": {
+    "D7a4db158fa37_SessionGroupsResult": {
       "$ref": "#/$defs/Rf430bd907df5"
     },
     "Rf430bd907df5": {
@@ -36026,7 +36026,7 @@
         "items": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionGroup"
+            "$ref": "#/$defs/D7a4db158fa37_SessionGroup"
           }
         }
       },
@@ -36035,7 +36035,7 @@
         "items"
       ]
     },
-    "D20587434da8a_SessionGroup": {
+    "D7a4db158fa37_SessionGroup": {
       "$ref": "#/$defs/Rd87cf400dbd3"
     },
     "Rd87cf400dbd3": {
@@ -36084,7 +36084,7 @@
         "ready"
       ]
     },
-    "D20587434da8a_SessionLegacyListParams": {
+    "D7a4db158fa37_SessionLegacyListParams": {
       "$ref": "#/$defs/R04186aabb250"
     },
     "R04186aabb250": {
@@ -36122,7 +36122,7 @@
         }
       }
     },
-    "D20587434da8a_PageSessionMeta": {
+    "D7a4db158fa37_PageSessionMeta": {
       "$ref": "#/$defs/R9dc66a766929"
     },
     "R9dc66a766929": {
@@ -36132,7 +36132,7 @@
         "items": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionMeta"
+            "$ref": "#/$defs/D7a4db158fa37_SessionMeta"
           }
         },
         "next": {
@@ -36152,7 +36152,7 @@
         "items"
       ]
     },
-    "D20587434da8a_SessionSetPresetParams": {
+    "D7a4db158fa37_SessionSetPresetParams": {
       "$ref": "#/$defs/R792239528eaa"
     },
     "R792239528eaa": {
@@ -36172,7 +36172,7 @@
         "preset"
       ]
     },
-    "D20587434da8a_SessionSetModelParams": {
+    "D7a4db158fa37_SessionSetModelParams": {
       "$ref": "#/$defs/R447e7446b35e"
     },
     "R447e7446b35e": {
@@ -36183,7 +36183,7 @@
           "type": "string"
         },
         "slot": {
-          "$ref": "#/$defs/D20587434da8a_SlotName"
+          "$ref": "#/$defs/D7a4db158fa37_SlotName"
         },
         "route": {
           "type": "string"
@@ -36194,7 +36194,7 @@
         "thinking": {
           "anyOf": [
             {
-              "$ref": "#/$defs/D20587434da8a_ThinkingLevel"
+              "$ref": "#/$defs/D7a4db158fa37_ThinkingLevel"
             },
             {
               "type": "null"
@@ -36221,7 +36221,7 @@
         "model"
       ]
     },
-    "D20587434da8a_SessionSetYoloParams": {
+    "D7a4db158fa37_SessionSetYoloParams": {
       "$ref": "#/$defs/R2fa54cdb1adb"
     },
     "R2fa54cdb1adb": {
@@ -36240,14 +36240,14 @@
         "enabled"
       ]
     },
-    "D20587434da8a_SessionToolFilterName": {
+    "D7a4db158fa37_SessionToolFilterName": {
       "$ref": "#/$defs/R5485af650a7c"
     },
     "R5485af650a7c": {
       "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
       "type": "string"
     },
-    "D20587434da8a_SessionToolFilterNames": {
+    "D7a4db158fa37_SessionToolFilterNames": {
       "$ref": "#/$defs/R9be9a2b06266"
     },
     "R9be9a2b06266": {
@@ -36255,10 +36255,10 @@
       "maxItems": 128,
       "type": "array",
       "items": {
-        "$ref": "#/$defs/D20587434da8a_SessionToolFilterName"
+        "$ref": "#/$defs/D7a4db158fa37_SessionToolFilterName"
       }
     },
-    "D20587434da8a_SessionToolFilterRequest": {
+    "D7a4db158fa37_SessionToolFilterRequest": {
       "$ref": "#/$defs/R52bf1569bd7c"
     },
     "R52bf1569bd7c": {
@@ -36266,14 +36266,14 @@
       "type": "object",
       "properties": {
         "allow": {
-          "$ref": "#/$defs/D20587434da8a_SessionToolFilterNames"
+          "$ref": "#/$defs/D7a4db158fa37_SessionToolFilterNames"
         },
         "deny": {
-          "$ref": "#/$defs/D20587434da8a_SessionToolFilterNames"
+          "$ref": "#/$defs/D7a4db158fa37_SessionToolFilterNames"
         }
       }
     },
-    "D20587434da8a_SessionToolFilter": {
+    "D7a4db158fa37_SessionToolFilter": {
       "$ref": "#/$defs/R756bd99e83ab"
     },
     "R756bd99e83ab": {
@@ -36283,18 +36283,18 @@
         "allow": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionToolFilterName"
+            "$ref": "#/$defs/D7a4db158fa37_SessionToolFilterName"
           }
         },
         "deny": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SessionToolFilterName"
+            "$ref": "#/$defs/D7a4db158fa37_SessionToolFilterName"
           }
         }
       }
     },
-    "D20587434da8a_SessionSetToolFilterParams": {
+    "D7a4db158fa37_SessionSetToolFilterParams": {
       "$ref": "#/$defs/Rfd316d76e625"
     },
     "Rfd316d76e625": {
@@ -36312,10 +36312,10 @@
           "type": "string"
         },
         "allow": {
-          "$ref": "#/$defs/D20587434da8a_SessionToolFilterNames"
+          "$ref": "#/$defs/D7a4db158fa37_SessionToolFilterNames"
         },
         "deny": {
-          "$ref": "#/$defs/D20587434da8a_SessionToolFilterNames"
+          "$ref": "#/$defs/D7a4db158fa37_SessionToolFilterNames"
         }
       },
       "required": [
@@ -36323,7 +36323,7 @@
         "commandId"
       ]
     },
-    "D20587434da8a_SessionSetToolFilterResult": {
+    "D7a4db158fa37_SessionSetToolFilterResult": {
       "$ref": "#/$defs/Rc1e655955035"
     },
     "Rc1e655955035": {
@@ -36335,7 +36335,7 @@
           "type": "integer"
         },
         "filter": {
-          "$ref": "#/$defs/D20587434da8a_SessionToolFilter"
+          "$ref": "#/$defs/D7a4db158fa37_SessionToolFilter"
         }
       },
       "required": [
@@ -36343,7 +36343,7 @@
         "filter"
       ]
     },
-    "D20587434da8a_EffectiveFromResult": {
+    "D7a4db158fa37_EffectiveFromResult": {
       "$ref": "#/$defs/R62a546e86ae1"
     },
     "R62a546e86ae1": {
@@ -36359,7 +36359,7 @@
         "effectiveFromSeq"
       ]
     },
-    "D20587434da8a_SeqResult": {
+    "D7a4db158fa37_SeqResult": {
       "$ref": "#/$defs/R4fcc0ebe923a"
     },
     "R4fcc0ebe923a": {
@@ -36375,7 +36375,7 @@
         "seq"
       ]
     },
-    "D20587434da8a_PermissionWithdrawParams": {
+    "D7a4db158fa37_PermissionWithdrawParams": {
       "$ref": "#/$defs/R8461edf5fc63"
     },
     "R8461edf5fc63": {
@@ -36415,7 +36415,7 @@
         "reason"
       ]
     },
-    "D20587434da8a_ApprovalDecideParams": {
+    "D7a4db158fa37_ApprovalDecideParams": {
       "$ref": "#/$defs/R4d2a7264baf8"
     },
     "R4d2a7264baf8": {
@@ -36443,7 +36443,7 @@
           "type": "string"
         },
         "response": {
-          "$ref": "#/$defs/D20587434da8a_DecisionResponse"
+          "$ref": "#/$defs/D7a4db158fa37_DecisionResponse"
         }
       },
       "required": [
@@ -36454,7 +36454,7 @@
         "response"
       ]
     },
-    "D20587434da8a_ParticipantParams": {
+    "D7a4db158fa37_ParticipantParams": {
       "$ref": "#/$defs/Rbdebf23ff51a"
     },
     "Rbdebf23ff51a": {
@@ -36466,7 +36466,7 @@
           "type": "string"
         },
         "credential": {
-          "$ref": "#/$defs/D20587434da8a_Credential"
+          "$ref": "#/$defs/D7a4db158fa37_Credential"
         }
       },
       "required": [
@@ -36474,7 +36474,7 @@
         "credential"
       ]
     },
-    "D20587434da8a_ParticipantListResult": {
+    "D7a4db158fa37_ParticipantListResult": {
       "$ref": "#/$defs/R2faac5fc4d9a"
     },
     "R2faac5fc4d9a": {
@@ -36488,7 +36488,7 @@
             "type": "object",
             "properties": {
               "actor": {
-                "$ref": "#/$defs/D20587434da8a_Actor"
+                "$ref": "#/$defs/D7a4db158fa37_Actor"
               },
               "joinedAt": {
                 "format": "date-time",
@@ -36510,7 +36510,7 @@
         "participants"
       ]
     },
-    "D20587434da8a_DirectoryUpsertParams": {
+    "D7a4db158fa37_DirectoryUpsertParams": {
       "$ref": "#/$defs/R0837564516ec"
     },
     "R0837564516ec": {
@@ -36521,7 +36521,7 @@
           "maxItems": 5000,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_DirectoryEntry"
+            "$ref": "#/$defs/D7a4db158fa37_DirectoryEntry"
           }
         }
       },
@@ -36529,7 +36529,7 @@
         "entries"
       ]
     },
-    "D20587434da8a_DirectoryUpsertResult": {
+    "D7a4db158fa37_DirectoryUpsertResult": {
       "$ref": "#/$defs/R16f11c5bf650"
     },
     "R16f11c5bf650": {
@@ -36550,7 +36550,7 @@
         "deleted"
       ]
     },
-    "D20587434da8a_JobIdParams": {
+    "D7a4db158fa37_JobIdParams": {
       "$ref": "#/$defs/Rc0305ca42998"
     },
     "Rc0305ca42998": {
@@ -36566,7 +36566,7 @@
         "jobId"
       ]
     },
-    "D20587434da8a_JobIdResult": {
+    "D7a4db158fa37_JobIdResult": {
       "$ref": "#/$defs/R85a2e2660742"
     },
     "R85a2e2660742": {
@@ -36582,7 +36582,7 @@
         "jobId"
       ]
     },
-    "D20587434da8a_ExtUiResponseParams": {
+    "D7a4db158fa37_ExtUiResponseParams": {
       "$ref": "#/$defs/R891b8ac04034"
     },
     "R891b8ac04034": {
@@ -36627,7 +36627,7 @@
         "action"
       ]
     },
-    "D20587434da8a_ConfigOAuthInput": {
+    "D7a4db158fa37_ConfigOAuthInput": {
       "$ref": "#/$defs/R332c275018b2"
     },
     "R332c275018b2": {
@@ -36656,7 +36656,7 @@
           }
         },
         "defaultSettings": {
-          "$ref": "#/$defs/D20587434da8a_ModelSettings"
+          "$ref": "#/$defs/D7a4db158fa37_ModelSettings"
         },
         "action": {
           "anyOf": [
@@ -36742,7 +36742,7 @@
         "action"
       ]
     },
-    "D20587434da8a_ConfigOAuthPrompt": {
+    "D7a4db158fa37_ConfigOAuthPrompt": {
       "$ref": "#/$defs/Rffc9bce2988a"
     },
     "Rffc9bce2988a": {
@@ -36786,7 +36786,7 @@
         "type"
       ]
     },
-    "D20587434da8a_ConfigOAuthNotice": {
+    "D7a4db158fa37_ConfigOAuthNotice": {
       "$ref": "#/$defs/Rd2123c10047b"
     },
     "Rd2123c10047b": {
@@ -36808,7 +36808,7 @@
         "message"
       ]
     },
-    "D20587434da8a_ConfigOAuthResult": {
+    "D7a4db158fa37_ConfigOAuthResult": {
       "$ref": "#/$defs/Rc56688b540ad"
     },
     "Rc56688b540ad": {
@@ -36845,24 +36845,24 @@
           ]
         },
         "prompt": {
-          "$ref": "#/$defs/D20587434da8a_ConfigOAuthPrompt"
+          "$ref": "#/$defs/D7a4db158fa37_ConfigOAuthPrompt"
         },
         "notices": {
           "maxItems": 100,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ConfigOAuthNotice"
+            "$ref": "#/$defs/D7a4db158fa37_ConfigOAuthNotice"
           }
         },
         "models": {
           "maxItems": 4096,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ConfigModel"
+            "$ref": "#/$defs/D7a4db158fa37_ConfigModel"
           }
         },
         "snapshot": {
-          "$ref": "#/$defs/D20587434da8a_ConfigSnapshot"
+          "$ref": "#/$defs/D7a4db158fa37_ConfigSnapshot"
         },
         "error": {
           "anyOf": [
@@ -36886,7 +36886,7 @@
         "state"
       ]
     },
-    "D20587434da8a_ConfigProvider": {
+    "D7a4db158fa37_ConfigProvider": {
       "$ref": "#/$defs/Rd145dd47afda"
     },
     "Rd145dd47afda": {
@@ -36968,7 +36968,7 @@
         "baseUrl"
       ]
     },
-    "D20587434da8a_ConfigModel": {
+    "D7a4db158fa37_ConfigModel": {
       "$ref": "#/$defs/Rb376d3b96310"
     },
     "Rb376d3b96310": {
@@ -37012,10 +37012,10 @@
           "type": "integer"
         },
         "cost": {
-          "$ref": "#/$defs/D20587434da8a_ModelCost"
+          "$ref": "#/$defs/D7a4db158fa37_ModelCost"
         },
         "defaultSettings": {
-          "$ref": "#/$defs/D20587434da8a_ModelSettings"
+          "$ref": "#/$defs/D7a4db158fa37_ModelSettings"
         },
         "audioRole": {
           "anyOf": [
@@ -37098,7 +37098,7 @@
         "name"
       ]
     },
-    "D20587434da8a_ConfigSnapshot": {
+    "D7a4db158fa37_ConfigSnapshot": {
       "$ref": "#/$defs/Rb4c64530b168"
     },
     "Rb4c64530b168": {
@@ -37179,7 +37179,7 @@
           "maxItems": 64,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ConfigAccount"
+            "$ref": "#/$defs/D7a4db158fa37_ConfigAccount"
           }
         },
         "defaultAccountId": {
@@ -37203,10 +37203,10 @@
         "effect"
       ]
     },
-    "D20587434da8a_ConfigTestInput": {
-      "$ref": "#/$defs/R66cccb59ccea"
+    "D7a4db158fa37_ConfigTestInput": {
+      "$ref": "#/$defs/R5b09be205c83"
     },
-    "R66cccb59ccea": {
+    "R5b09be205c83": {
       "additionalProperties": false,
       "type": "object",
       "properties": {
@@ -37228,7 +37228,7 @@
         "credentialRef": {
           "minLength": 1,
           "maxLength": 2048,
-          "pattern": "^secret://[A-Za-z0-9_./-]+$",
+          "pattern": "^(?:secret|account)://[A-Za-z0-9_./-]+$",
           "type": "string"
         },
         "model": {
@@ -37246,10 +37246,10 @@
         "providerId"
       ]
     },
-    "D20587434da8a_ConfigSaveInput": {
-      "$ref": "#/$defs/R8da521c29c5b"
+    "D7a4db158fa37_ConfigSaveInput": {
+      "$ref": "#/$defs/Re46884545a7e"
     },
-    "R8da521c29c5b": {
+    "Re46884545a7e": {
       "additionalProperties": false,
       "type": "object",
       "properties": {
@@ -37275,7 +37275,7 @@
           }
         },
         "defaultSettings": {
-          "$ref": "#/$defs/D20587434da8a_ModelSettings"
+          "$ref": "#/$defs/D7a4db158fa37_ModelSettings"
         },
         "providerId": {
           "minLength": 1,
@@ -37301,13 +37301,13 @@
           "maxItems": 4096,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ConfigModel"
+            "$ref": "#/$defs/D7a4db158fa37_ConfigModel"
           }
         },
         "credentialRef": {
           "minLength": 1,
           "maxLength": 2048,
-          "pattern": "^secret://[A-Za-z0-9_./-]+$",
+          "pattern": "^(?:secret|account)://[A-Za-z0-9_./-]+$",
           "type": "string"
         },
         "expectedRevision": {
@@ -37336,7 +37336,7 @@
         "model"
       ]
     },
-    "D20587434da8a_ConfigTestResult": {
+    "D7a4db158fa37_ConfigTestResult": {
       "$ref": "#/$defs/R9d9142045924"
     },
     "R9d9142045924": {
@@ -37347,7 +37347,7 @@
           "maxItems": 4096,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ConfigModel"
+            "$ref": "#/$defs/D7a4db158fa37_ConfigModel"
           }
         },
         "verified": {
@@ -37405,7 +37405,7 @@
         "verified"
       ]
     },
-    "D20587434da8a_ConfigProvidersResult": {
+    "D7a4db158fa37_ConfigProvidersResult": {
       "$ref": "#/$defs/R975329008e10"
     },
     "R975329008e10": {
@@ -37416,7 +37416,7 @@
           "maxItems": 128,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ConfigProvider"
+            "$ref": "#/$defs/D7a4db158fa37_ConfigProvider"
           }
         }
       },
@@ -37424,7 +37424,7 @@
         "providers"
       ]
     },
-    "D20587434da8a_ConfigEmptyParams": {
+    "D7a4db158fa37_ConfigEmptyParams": {
       "$ref": "#/$defs/R9dc9ab84422c"
     },
     "R9dc9ab84422c": {
@@ -37432,118 +37432,118 @@
       "type": "object",
       "properties": {}
     },
-    "D20587434da8a_PackageCatalogListParams": {
+    "D7a4db158fa37_PackageCatalogListParams": {
       "$ref": "#/$defs/R95e46ecfda15"
     },
-    "D20587434da8a_PackageCatalogPage": {
+    "D7a4db158fa37_PackageCatalogPage": {
       "$ref": "#/$defs/R04402ccefa36"
     },
-    "D20587434da8a_PackageCatalogGetParams": {
+    "D7a4db158fa37_PackageCatalogGetParams": {
       "$ref": "#/$defs/Re23563eb8085"
     },
-    "D20587434da8a_PackageCatalogDescriptor": {
+    "D7a4db158fa37_PackageCatalogDescriptor": {
       "$ref": "#/$defs/R29d927c69f1f"
     },
-    "D20587434da8a_PackageListParams": {
+    "D7a4db158fa37_PackageListParams": {
       "$ref": "#/$defs/R3169506664db"
     },
-    "D20587434da8a_SkinReadParams": {
+    "D7a4db158fa37_SkinReadParams": {
       "$ref": "#/$defs/R49fcdf529a8f"
     },
-    "D20587434da8a_ClientModuleReadParams": {
+    "D7a4db158fa37_ClientModuleReadParams": {
       "$ref": "#/$defs/R62d49b8a8ce8"
     },
-    "D20587434da8a_PluginGenerationStatus": {
+    "D7a4db158fa37_PluginGenerationStatus": {
       "$ref": "#/$defs/Reb47eb76d9e1"
     },
-    "D20587434da8a_PackageListResult": {
+    "D7a4db158fa37_PackageListResult": {
       "$ref": "#/$defs/Rc1f5a457df9d"
     },
-    "D20587434da8a_PackageInspectParams": {
+    "D7a4db158fa37_PackageInspectParams": {
       "$ref": "#/$defs/Ree7d33faf7ac"
     },
-    "D20587434da8a_PackageOperationReceipt": {
+    "D7a4db158fa37_PackageOperationReceipt": {
       "$ref": "#/$defs/R170a6d483028"
     },
-    "D20587434da8a_PackageInstallParams": {
+    "D7a4db158fa37_PackageInstallParams": {
       "$ref": "#/$defs/R5f9d3d803d6b"
     },
-    "D20587434da8a_PackageTrustParams": {
+    "D7a4db158fa37_PackageTrustParams": {
       "$ref": "#/$defs/R459f73c1da47"
     },
-    "D20587434da8a_PackageUntrustParams": {
+    "D7a4db158fa37_PackageUntrustParams": {
       "$ref": "#/$defs/R869eea31b76e"
     },
-    "D20587434da8a_PackageActivationTrust": {
+    "D7a4db158fa37_PackageActivationTrust": {
       "$ref": "#/$defs/Rcd08debfc42b"
     },
-    "D20587434da8a_PackageActivationRequest": {
+    "D7a4db158fa37_PackageActivationRequest": {
       "$ref": "#/$defs/Ra80aaa994ea1"
     },
-    "D20587434da8a_PackageRollbackTarget": {
+    "D7a4db158fa37_PackageRollbackTarget": {
       "$ref": "#/$defs/R7c7378bf7733"
     },
-    "D20587434da8a_PackageAdminContext": {
+    "D7a4db158fa37_PackageAdminContext": {
       "$ref": "#/$defs/Rfc4d4f76a182"
     },
-    "D20587434da8a_PackageEnableParams": {
+    "D7a4db158fa37_PackageEnableParams": {
       "$ref": "#/$defs/R99729db1daed"
     },
-    "D20587434da8a_PackageDisableParams": {
+    "D7a4db158fa37_PackageDisableParams": {
       "$ref": "#/$defs/R1ac7e0606d87"
     },
-    "D20587434da8a_PackageUpdateParams": {
+    "D7a4db158fa37_PackageUpdateParams": {
       "$ref": "#/$defs/R3fc16a716d87"
     },
-    "D20587434da8a_PackageRollbackParams": {
+    "D7a4db158fa37_PackageRollbackParams": {
       "$ref": "#/$defs/Re4c0d8e68314"
     },
-    "D20587434da8a_PackageRemoveParams": {
+    "D7a4db158fa37_PackageRemoveParams": {
       "$ref": "#/$defs/R841a0e7dce90"
     },
-    "D20587434da8a_PackageOperationGetParams": {
+    "D7a4db158fa37_PackageOperationGetParams": {
       "$ref": "#/$defs/R3346225816ab"
     },
-    "D20587434da8a_PackageOperation": {
+    "D7a4db158fa37_PackageOperation": {
       "$ref": "#/$defs/R772c8ca2dff8"
     },
-    "D20587434da8a_PackageOperationCancelParams": {
+    "D7a4db158fa37_PackageOperationCancelParams": {
       "$ref": "#/$defs/R0bd444047d5f"
     },
-    "D20587434da8a_PackagePinsInspectParams": {
+    "D7a4db158fa37_PackagePinsInspectParams": {
       "$ref": "#/$defs/Ra32c0b6216e0"
     },
-    "D20587434da8a_PackagePinsInspectResult": {
+    "D7a4db158fa37_PackagePinsInspectResult": {
       "$ref": "#/$defs/R58cd084cee9c"
     },
-    "D20587434da8a_PackagePinsReleaseParams": {
+    "D7a4db158fa37_PackagePinsReleaseParams": {
       "$ref": "#/$defs/R6dd1504705c9"
     },
-    "D20587434da8a_PackagePinsReleaseResult": {
+    "D7a4db158fa37_PackagePinsReleaseResult": {
       "$ref": "#/$defs/R9267b2180dcd"
     },
-    "D20587434da8a_PackageTrustWorkspaceParams": {
+    "D7a4db158fa37_PackageTrustWorkspaceParams": {
       "$ref": "#/$defs/R7d360d1657e5"
     },
-    "D20587434da8a_PackageTrustWorkspaceResult": {
+    "D7a4db158fa37_PackageTrustWorkspaceResult": {
       "$ref": "#/$defs/R65044a9b37e2"
     },
-    "D20587434da8a_PluginTreeApplyParams": {
+    "D7a4db158fa37_PluginTreeApplyParams": {
       "$ref": "#/$defs/Ra7d7800dfe25"
     },
-    "D20587434da8a_PluginTreeRollbackParams": {
+    "D7a4db158fa37_PluginTreeRollbackParams": {
       "$ref": "#/$defs/R83c05886495e"
     },
-    "D20587434da8a_PluginTreeView": {
+    "D7a4db158fa37_PluginTreeView": {
       "$ref": "#/$defs/Raa57e77d4010"
     },
-    "D20587434da8a_PluginTreeApplyResult": {
+    "D7a4db158fa37_PluginTreeApplyResult": {
       "$ref": "#/$defs/R895f5b3bf8d4"
     },
-    "D20587434da8a_PluginTreeRollbackResult": {
+    "D7a4db158fa37_PluginTreeRollbackResult": {
       "$ref": "#/$defs/R155c9d43ea3b"
     },
-    "D20587434da8a_ConfigAccount": {
+    "D7a4db158fa37_ConfigAccount": {
       "$ref": "#/$defs/R17c707f10fa9"
     },
     "R17c707f10fa9": {
@@ -37605,7 +37605,7 @@
           "maxItems": 4096,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ConfigModel"
+            "$ref": "#/$defs/D7a4db158fa37_ConfigModel"
           }
         },
         "enabled": {
@@ -37651,7 +37651,7 @@
         "credentialConfigured"
       ]
     },
-    "D20587434da8a_ArtifactReadParams": {
+    "D7a4db158fa37_ArtifactReadParams": {
       "$ref": "#/$defs/Re4f743ce3ff8"
     },
     "Re4f743ce3ff8": {
@@ -37669,7 +37669,7 @@
           "type": "string"
         },
         "artifact": {
-          "$ref": "#/$defs/D20587434da8a_ArtifactRef"
+          "$ref": "#/$defs/D7a4db158fa37_ArtifactRef"
         },
         "range": {
           "minLength": 1,
@@ -37684,7 +37684,7 @@
         "artifact"
       ]
     },
-    "D20587434da8a_ArtifactReadResult": {
+    "D7a4db158fa37_ArtifactReadResult": {
       "$ref": "#/$defs/Rec3db715bfae"
     },
     "Rec3db715bfae": {
@@ -37909,7 +37909,7 @@
               "type": "number"
             },
             "artifact": {
-              "$ref": "#/$defs/D20587434da8a_ArtifactRef"
+              "$ref": "#/$defs/D7a4db158fa37_ArtifactRef"
             },
             "acceptRanges": {
               "const": "bytes",
@@ -37953,7 +37953,7 @@
               "type": "number"
             },
             "artifact": {
-              "$ref": "#/$defs/D20587434da8a_ArtifactRef"
+              "$ref": "#/$defs/D7a4db158fa37_ArtifactRef"
             },
             "acceptRanges": {
               "const": "bytes",
@@ -37992,7 +37992,7 @@
         }
       ]
     },
-    "D20587434da8a_ConfigAccountInput": {
+    "D7a4db158fa37_ConfigAccountInput": {
       "$ref": "#/$defs/Rf702d8993512"
     },
     "Rf702d8993512": {
@@ -38035,7 +38035,7 @@
         "expectedRevision"
       ]
     },
-    "D20587434da8a_SessionLoopCatalogResult": {
+    "D7a4db158fa37_SessionLoopCatalogResult": {
       "$ref": "#/$defs/R099fd5aecdbe"
     },
     "R099fd5aecdbe": {
@@ -38125,7 +38125,7 @@
         "loops"
       ]
     },
-    "D20587434da8a_SessionAdapterCatalogResult": {
+    "D7a4db158fa37_SessionAdapterCatalogResult": {
       "$ref": "#/$defs/Re1ffc4d1611d"
     },
     "Re1ffc4d1611d": {
@@ -38241,7 +38241,7 @@
         "modelAdapters"
       ]
     },
-    "D20587434da8a_SessionDefaultsState": {
+    "D7a4db158fa37_SessionDefaultsState": {
       "$ref": "#/$defs/Rc7b0b2cf16a0"
     },
     "Rc7b0b2cf16a0": {
@@ -38343,7 +38343,7 @@
         "defaults"
       ]
     },
-    "D20587434da8a_DiagnosticsExportParams": {
+    "D7a4db158fa37_DiagnosticsExportParams": {
       "$ref": "#/$defs/Rd02b90a6d64d"
     },
     "Rd02b90a6d64d": {
@@ -38365,7 +38365,7 @@
         }
       }
     },
-    "D20587434da8a_DiagnosticRecord": {
+    "D7a4db158fa37_DiagnosticRecord": {
       "$ref": "#/$defs/R7a998e503574"
     },
     "R7a998e503574": {
@@ -38399,7 +38399,7 @@
         "name"
       ]
     },
-    "D20587434da8a_DiagnosticsExportResult": {
+    "D7a4db158fa37_DiagnosticsExportResult": {
       "$ref": "#/$defs/R78674b74d919"
     },
     "R78674b74d919": {
@@ -38615,7 +38615,7 @@
           "maxItems": 4096,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_DiagnosticRecord"
+            "$ref": "#/$defs/D7a4db158fa37_DiagnosticRecord"
           }
         },
         "audit": {
@@ -38714,49 +38714,49 @@
         "limits"
       ]
     },
-    "D20587434da8a_AuthoringFile": {
+    "D7a4db158fa37_AuthoringFile": {
       "$ref": "#/$defs/R11d5994ae76d"
     },
-    "D20587434da8a_AuthoringOrigin": {
+    "D7a4db158fa37_AuthoringOrigin": {
       "$ref": "#/$defs/Raa24e4fd3aac"
     },
-    "D20587434da8a_AuthoringTests": {
+    "D7a4db158fa37_AuthoringTests": {
       "$ref": "#/$defs/R2c305c408192"
     },
-    "D20587434da8a_AuthoringCandidate": {
+    "D7a4db158fa37_AuthoringCandidate": {
       "$ref": "#/$defs/Rb8e470195df3"
     },
-    "D20587434da8a_AuthoringCandidateList": {
+    "D7a4db158fa37_AuthoringCandidateList": {
       "$ref": "#/$defs/R271bf7853d6e"
     },
-    "D20587434da8a_AuthoringCreateParams": {
+    "D7a4db158fa37_AuthoringCreateParams": {
       "$ref": "#/$defs/Rc2ccf4f79908"
     },
-    "D20587434da8a_AuthoringWriteParams": {
+    "D7a4db158fa37_AuthoringWriteParams": {
       "$ref": "#/$defs/Rf2acb4bb28bb"
     },
-    "D20587434da8a_AuthoringTestParams": {
+    "D7a4db158fa37_AuthoringTestParams": {
       "$ref": "#/$defs/Rc7f5fa6a1d3d"
     },
-    "D20587434da8a_AuthoringSubmitParams": {
+    "D7a4db158fa37_AuthoringSubmitParams": {
       "$ref": "#/$defs/R5b57211bda50"
     },
-    "D20587434da8a_AuthoringApproveParams": {
+    "D7a4db158fa37_AuthoringApproveParams": {
       "$ref": "#/$defs/R2a652a883533"
     },
-    "D20587434da8a_AuthoringRejectParams": {
+    "D7a4db158fa37_AuthoringRejectParams": {
       "$ref": "#/$defs/R4b7d37e21cd1"
     },
-    "D20587434da8a_AuthoringShowParams": {
+    "D7a4db158fa37_AuthoringShowParams": {
       "$ref": "#/$defs/Re06ebabd7b5d"
     },
-    "D20587434da8a_AuthoringProvenance": {
+    "D7a4db158fa37_AuthoringProvenance": {
       "$ref": "#/$defs/R537e283370b7"
     },
-    "D20587434da8a_AuthoringCandidateSummary": {
+    "D7a4db158fa37_AuthoringCandidateSummary": {
       "$ref": "#/$defs/Rf5f131055a64"
     },
-    "D20587434da8a_SystemPromptConfig": {
+    "D7a4db158fa37_SystemPromptConfig": {
       "$ref": "#/$defs/Rad754c861819"
     },
     "Rad754c861819": {
@@ -38799,7 +38799,7 @@
         }
       }
     },
-    "D20587434da8a_SystemPromptSection": {
+    "D7a4db158fa37_SystemPromptSection": {
       "$ref": "#/$defs/R377b8a80ec79"
     },
     "R377b8a80ec79": {
@@ -38829,7 +38829,7 @@
         "text"
       ]
     },
-    "D20587434da8a_SystemPromptGetParams": {
+    "D7a4db158fa37_SystemPromptGetParams": {
       "$ref": "#/$defs/R7d0fb317d95c"
     },
     "R7d0fb317d95c": {
@@ -38843,7 +38843,7 @@
         }
       }
     },
-    "D20587434da8a_SystemPromptSaveParams": {
+    "D7a4db158fa37_SystemPromptSaveParams": {
       "$ref": "#/$defs/R38d7cf5e21ae"
     },
     "R38d7cf5e21ae": {
@@ -38851,7 +38851,7 @@
       "type": "object",
       "properties": {
         "config": {
-          "$ref": "#/$defs/D20587434da8a_SystemPromptConfig"
+          "$ref": "#/$defs/D7a4db158fa37_SystemPromptConfig"
         },
         "confirmFullOverride": {
           "type": "boolean"
@@ -38865,7 +38865,7 @@
         "config"
       ]
     },
-    "D20587434da8a_SystemPromptSnapshot": {
+    "D7a4db158fa37_SystemPromptSnapshot": {
       "$ref": "#/$defs/Rc48bef80fe24"
     },
     "Rc48bef80fe24": {
@@ -38873,7 +38873,7 @@
       "type": "object",
       "properties": {
         "config": {
-          "$ref": "#/$defs/D20587434da8a_SystemPromptConfig"
+          "$ref": "#/$defs/D7a4db158fa37_SystemPromptConfig"
         },
         "effect": {
           "const": "new-sessions",
@@ -38883,7 +38883,7 @@
           "maxItems": 256,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SystemPromptSection"
+            "$ref": "#/$defs/D7a4db158fa37_SystemPromptSection"
           }
         },
         "hash": {
@@ -38919,7 +38919,7 @@
         "preview"
       ]
     },
-    "D20587434da8a_ModelRequestSnapshot": {
+    "D7a4db158fa37_ModelRequestSnapshot": {
       "$ref": "#/$defs/R5816a5575743"
     },
     "R5816a5575743": {
@@ -38958,7 +38958,7 @@
           "maxItems": 256,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_SystemPromptSection"
+            "$ref": "#/$defs/D7a4db158fa37_SystemPromptSection"
           }
         },
         "tools": {
@@ -39097,7 +39097,7 @@
           "maxItems": 32,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_ModelRequestAttempt"
+            "$ref": "#/$defs/D7a4db158fa37_ModelRequestAttempt"
           }
         },
         "messagesHash": {
@@ -39163,7 +39163,7 @@
         "sourceHashes"
       ]
     },
-    "D20587434da8a_ModelRequestParams": {
+    "D7a4db158fa37_ModelRequestParams": {
       "$ref": "#/$defs/R0a33404588ad"
     },
     "R0a33404588ad": {
@@ -39202,7 +39202,7 @@
         "sessionId"
       ]
     },
-    "D20587434da8a_ModelRequestResult": {
+    "D7a4db158fa37_ModelRequestResult": {
       "$ref": "#/$defs/R0a61c32230dc"
     },
     "R0a61c32230dc": {
@@ -39212,7 +39212,7 @@
         "snapshot": {
           "anyOf": [
             {
-              "$ref": "#/$defs/D20587434da8a_ModelRequestSnapshot"
+              "$ref": "#/$defs/D7a4db158fa37_ModelRequestSnapshot"
             },
             {
               "type": "null"
@@ -39222,7 +39222,7 @@
         "previous": {
           "anyOf": [
             {
-              "$ref": "#/$defs/D20587434da8a_ModelRequestSnapshot"
+              "$ref": "#/$defs/D7a4db158fa37_ModelRequestSnapshot"
             },
             {
               "type": "null"
@@ -39279,7 +39279,7 @@
         "previous"
       ]
     },
-    "D20587434da8a_ModelRequestAttempt": {
+    "D7a4db158fa37_ModelRequestAttempt": {
       "$ref": "#/$defs/Re07ee799cf9f"
     },
     "Re07ee799cf9f": {
@@ -39446,7 +39446,7 @@
         "response"
       ]
     },
-    "D20587434da8a_ModelRequestClearParams": {
+    "D7a4db158fa37_ModelRequestClearParams": {
       "$ref": "#/$defs/R7fb67b72c2d9"
     },
     "R7fb67b72c2d9": {
@@ -39467,7 +39467,7 @@
         "callId"
       ]
     },
-    "D20587434da8a_ModelRequestClearResult": {
+    "D7a4db158fa37_ModelRequestClearResult": {
       "$ref": "#/$defs/Rd771baaa3d51"
     },
     "Rd771baaa3d51": {
@@ -39482,7 +39482,7 @@
         "cleared"
       ]
     },
-    "D20587434da8a_FactChainAnchor": {
+    "D7a4db158fa37_FactChainAnchor": {
       "$ref": "#/$defs/Rc65202242824"
     },
     "Rc65202242824": {
@@ -39537,7 +39537,7 @@
               "type": "integer"
             },
             "ref": {
-              "$ref": "#/$defs/D20587434da8a_ArtifactRef"
+              "$ref": "#/$defs/D7a4db158fa37_ArtifactRef"
             }
           },
           "required": [
@@ -39566,7 +39566,7 @@
         }
       ]
     },
-    "D20587434da8a_FactChainParams": {
+    "D7a4db158fa37_FactChainParams": {
       "$ref": "#/$defs/R5e556d99aa0c"
     },
     "R5e556d99aa0c": {
@@ -39584,7 +39584,7 @@
           "type": "string"
         },
         "anchor": {
-          "$ref": "#/$defs/D20587434da8a_FactChainAnchor"
+          "$ref": "#/$defs/D7a4db158fa37_FactChainAnchor"
         }
       },
       "required": [
@@ -39593,7 +39593,7 @@
         "anchor"
       ]
     },
-    "D20587434da8a_FactChainPackage": {
+    "D7a4db158fa37_FactChainPackage": {
       "$ref": "#/$defs/Rf5efaf97020d"
     },
     "Rf5efaf97020d": {
@@ -39629,7 +39629,7 @@
         "treeIntegrity"
       ]
     },
-    "D20587434da8a_FactChainNode": {
+    "D7a4db158fa37_FactChainNode": {
       "$ref": "#/$defs/R156172e62b53"
     },
     "R156172e62b53": {
@@ -39686,7 +39686,7 @@
               "maxItems": 128,
               "type": "array",
               "items": {
-                "$ref": "#/$defs/D20587434da8a_FactChainPackage"
+                "$ref": "#/$defs/D7a4db158fa37_FactChainPackage"
               }
             }
           },
@@ -39943,7 +39943,7 @@
           "type": "object",
           "properties": {
             "review": {
-              "$ref": "#/$defs/D20587434da8a_ToolReviewFact"
+              "$ref": "#/$defs/D7a4db158fa37_ToolReviewFact"
             },
             "id": {
               "maxLength": 1024,
@@ -40176,7 +40176,7 @@
               "type": "integer"
             },
             "ref": {
-              "$ref": "#/$defs/D20587434da8a_ArtifactRef"
+              "$ref": "#/$defs/D7a4db158fa37_ArtifactRef"
             },
             "relation": {
               "anyOf": [
@@ -40419,7 +40419,7 @@
         }
       ]
     },
-    "D20587434da8a_FactChainEdge": {
+    "D7a4db158fa37_FactChainEdge": {
       "$ref": "#/$defs/R7f2b97fddebf"
     },
     "R7f2b97fddebf": {
@@ -40516,7 +40516,7 @@
         "basis"
       ]
     },
-    "D20587434da8a_FactChainGap": {
+    "D7a4db158fa37_FactChainGap": {
       "$ref": "#/$defs/R377869b51559"
     },
     "R377869b51559": {
@@ -40576,7 +40576,7 @@
         "reason"
       ]
     },
-    "D20587434da8a_FactChainResult": {
+    "D7a4db158fa37_FactChainResult": {
       "$ref": "#/$defs/R1a71c93ca020"
     },
     "R1a71c93ca020": {
@@ -40599,21 +40599,21 @@
           "maxItems": 256,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_FactChainNode"
+            "$ref": "#/$defs/D7a4db158fa37_FactChainNode"
           }
         },
         "edges": {
           "maxItems": 512,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_FactChainEdge"
+            "$ref": "#/$defs/D7a4db158fa37_FactChainEdge"
           }
         },
         "gaps": {
           "maxItems": 256,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_FactChainGap"
+            "$ref": "#/$defs/D7a4db158fa37_FactChainGap"
           }
         }
       },
@@ -40626,7 +40626,7 @@
         "gaps"
       ]
     },
-    "D20587434da8a_ManagedInputGetParams": {
+    "D7a4db158fa37_ManagedInputGetParams": {
       "$ref": "#/$defs/R7ddbe9a987ee"
     },
     "R7ddbe9a987ee": {
@@ -40649,7 +40649,7 @@
         "key"
       ]
     },
-    "D20587434da8a_ManagedInputGetResult": {
+    "D7a4db158fa37_ManagedInputGetResult": {
       "$ref": "#/$defs/R069b78492d88"
     },
     "R069b78492d88": {
@@ -40914,7 +40914,7 @@
         "parkedReceipts"
       ]
     },
-    "D20587434da8a_ManagedInputListParams": {
+    "D7a4db158fa37_ManagedInputListParams": {
       "$ref": "#/$defs/Rce8edc104cf7"
     },
     "Rce8edc104cf7": {
@@ -40922,7 +40922,7 @@
       "type": "object",
       "properties": {}
     },
-    "D20587434da8a_ManagedInputListResult": {
+    "D7a4db158fa37_ManagedInputListResult": {
       "$ref": "#/$defs/Rab4f9f4b85a5"
     },
     "Rab4f9f4b85a5": {
@@ -41097,7 +41097,7 @@
         "parkedReceipts"
       ]
     },
-    "D20587434da8a_ManagedInputDecideParams": {
+    "D7a4db158fa37_ManagedInputDecideParams": {
       "$ref": "#/$defs/R650109ecc836"
     },
     "R650109ecc836": {
@@ -41192,7 +41192,7 @@
         "target"
       ]
     },
-    "D20587434da8a_ManagedInputDecideResult": {
+    "D7a4db158fa37_ManagedInputDecideResult": {
       "$ref": "#/$defs/Rb97036ade9f7"
     },
     "Rb97036ade9f7": {
@@ -41239,7 +41239,7 @@
         }
       ]
     },
-    "D20587434da8a_SessionReferenceSearchParams": {
+    "D7a4db158fa37_SessionReferenceSearchParams": {
       "$ref": "#/$defs/Rb517508069a9"
     },
     "Rb517508069a9": {
@@ -41261,7 +41261,7 @@
         "query"
       ]
     },
-    "D20587434da8a_SessionReferenceSearchCancelableParams": {
+    "D7a4db158fa37_SessionReferenceSearchCancelableParams": {
       "$ref": "#/$defs/R77aff9edf762"
     },
     "R77aff9edf762": {
@@ -41289,7 +41289,7 @@
         "requestId"
       ]
     },
-    "D20587434da8a_SessionReferenceCancelParams": {
+    "D7a4db158fa37_SessionReferenceCancelParams": {
       "$ref": "#/$defs/Rc06d874ac143"
     },
     "Rc06d874ac143": {
@@ -41312,7 +41312,7 @@
         "requestId"
       ]
     },
-    "D20587434da8a_SessionReferenceSearchResult": {
+    "D7a4db158fa37_SessionReferenceSearchResult": {
       "$ref": "#/$defs/R44858d28d8a0"
     },
     "R44858d28d8a0": {
@@ -41361,7 +41361,7 @@
         "truncated"
       ]
     },
-    "D20587434da8a_AutoReviewConfig": {
+    "D7a4db158fa37_AutoReviewConfig": {
       "$ref": "#/$defs/R30deee6e5d2b"
     },
     "R30deee6e5d2b": {
@@ -41493,7 +41493,7 @@
         }
       }
     },
-    "D20587434da8a_ToolReviewFact": {
+    "D7a4db158fa37_ToolReviewFact": {
       "$ref": "#/$defs/R5aaf297f65d8"
     },
     "R5aaf297f65d8": {
@@ -41631,7 +41631,7 @@
         "source"
       ]
     },
-    "D20587434da8a_PluginStreamsEndpointParams": {
+    "D7a4db158fa37_PluginStreamsEndpointParams": {
       "$ref": "#/$defs/R3cb05716b507"
     },
     "R3cb05716b507": {
@@ -41648,7 +41648,7 @@
         "origin"
       ]
     },
-    "D20587434da8a_PluginStreamsEndpointResult": {
+    "D7a4db158fa37_PluginStreamsEndpointResult": {
       "$ref": "#/$defs/Rcd2862072873"
     },
     "Rcd2862072873": {
@@ -41675,7 +41675,7 @@
         "proof"
       ]
     },
-    "D20587434da8a_PluginRuntimeStatusParams": {
+    "D7a4db158fa37_PluginRuntimeStatusParams": {
       "$ref": "#/$defs/Rf090d321c33c"
     },
     "Rf090d321c33c": {
@@ -41692,7 +41692,7 @@
         "packageId"
       ]
     },
-    "D20587434da8a_PluginRuntimeStatusResult": {
+    "D7a4db158fa37_PluginRuntimeStatusResult": {
       "$ref": "#/$defs/Rcc54260d6554"
     },
     "Rcc54260d6554": {
@@ -41748,79 +41748,79 @@
         "resources"
       ]
     },
-    "D20587434da8a_PackageAdminPermission": {
+    "D7a4db158fa37_PackageAdminPermission": {
       "$ref": "#/$defs/R6af3c4e29ec5"
     },
-    "D20587434da8a_PackageSource": {
+    "D7a4db158fa37_PackageSource": {
       "$ref": "#/$defs/R308b4492f024"
     },
-    "D20587434da8a_PackageContributionSummary": {
+    "D7a4db158fa37_PackageContributionSummary": {
       "$ref": "#/$defs/R548fd7d326a2"
     },
-    "D20587434da8a_PackageCapabilityDiff": {
+    "D7a4db158fa37_PackageCapabilityDiff": {
       "$ref": "#/$defs/Rf082335301de"
     },
-    "D20587434da8a_PackageBlocker": {
+    "D7a4db158fa37_PackageBlocker": {
       "$ref": "#/$defs/Rf3045ad2b3ec"
     },
-    "D20587434da8a_PackageWarning": {
+    "D7a4db158fa37_PackageWarning": {
       "$ref": "#/$defs/R6fc597b37012"
     },
-    "D20587434da8a_PackageProvenance": {
+    "D7a4db158fa37_PackageProvenance": {
       "$ref": "#/$defs/Rcfbf07acd544"
     },
-    "D20587434da8a_PackagePresentation": {
+    "D7a4db158fa37_PackagePresentation": {
       "$ref": "#/$defs/R89d7506bb3c7"
     },
-    "D20587434da8a_PackagePreview": {
+    "D7a4db158fa37_PackagePreview": {
       "$ref": "#/$defs/R3bcf35265fb2"
     },
-    "D20587434da8a_PackageTrustDecision": {
+    "D7a4db158fa37_PackageTrustDecision": {
       "$ref": "#/$defs/Ra05bc6bd339b"
     },
-    "D20587434da8a_PackageInstalledDescriptor": {
+    "D7a4db158fa37_PackageInstalledDescriptor": {
       "$ref": "#/$defs/R497b2f95323b"
     },
-    "D20587434da8a_PackageAdminError": {
+    "D7a4db158fa37_PackageAdminError": {
       "$ref": "#/$defs/Re96b62d1f909"
     },
-    "D20587434da8a_PackageCommunityVersionV2": {
+    "D7a4db158fa37_PackageCommunityVersionV2": {
       "$ref": "#/$defs/Rfe5a1ca7b6e2"
     },
-    "D20587434da8a_PackageCommunityVersionV3": {
+    "D7a4db158fa37_PackageCommunityVersionV3": {
       "$ref": "#/$defs/R4126e7606b85"
     },
-    "D20587434da8a_PackageCommunityProvides": {
+    "D7a4db158fa37_PackageCommunityProvides": {
       "$ref": "#/$defs/Rdc2a4275bdc3"
     },
-    "D20587434da8a_PackageCommunityPublishTimestamp": {
+    "D7a4db158fa37_PackageCommunityPublishTimestamp": {
       "$ref": "#/$defs/R4adcdc627d3d"
     },
-    "D20587434da8a_PackageCommunityCompatibility": {
+    "D7a4db158fa37_PackageCommunityCompatibility": {
       "$ref": "#/$defs/R17ab58d77d80"
     },
-    "D20587434da8a_RuntimePinDescriptor": {
+    "D7a4db158fa37_RuntimePinDescriptor": {
       "$ref": "#/$defs/R229b5e4dfac1"
     },
-    "D20587434da8a_RuntimePinReleaseResult": {
+    "D7a4db158fa37_RuntimePinReleaseResult": {
       "$ref": "#/$defs/Rc3a5f9e2b021"
     },
-    "D20587434da8a_PluginTreeArtifact": {
+    "D7a4db158fa37_PluginTreeArtifact": {
       "$ref": "#/$defs/Rf95d6eadf515"
     },
-    "D20587434da8a_SurfaceDescriptor": {
+    "D7a4db158fa37_SurfaceDescriptor": {
       "$ref": "#/$defs/Rdc9cd72b2ed4"
     },
-    "D20587434da8a_SurfaceArtifact": {
+    "D7a4db158fa37_SurfaceArtifact": {
       "$ref": "#/$defs/R1140963ddc70"
     },
-    "D20587434da8a_SurfaceServiceGrant": {
+    "D7a4db158fa37_SurfaceServiceGrant": {
       "$ref": "#/$defs/Rdf74d4b4225b"
     },
-    "D20587434da8a_Capabilities": {
+    "D7a4db158fa37_Capabilities": {
       "$ref": "#/$defs/R0a401ee8ec18"
     },
-    "D20587434da8a_ClientContribution": {
+    "D7a4db158fa37_ClientContribution": {
       "$ref": "#/$defs/Re8126920825d"
     },
     "Re8126920825d": {
@@ -41902,7 +41902,7 @@
           "maxItems": 16,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_UiComponentDeclaration"
+            "$ref": "#/$defs/D7a4db158fa37_UiComponentDeclaration"
           }
         },
         "requiresBackendRows": {
@@ -41932,7 +41932,7 @@
           "maxItems": 64,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_HomeContributionDeclaration"
+            "$ref": "#/$defs/D7a4db158fa37_HomeContributionDeclaration"
           }
         },
         "examplePages": {
@@ -41971,7 +41971,7 @@
           "uniqueItems": true,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/D20587434da8a_PresentationRole"
+            "$ref": "#/$defs/D7a4db158fa37_PresentationRole"
           }
         }
       },
@@ -41979,10 +41979,10 @@
         "entry"
       ]
     },
-    "D20587434da8a_HomeContributionDeclaration": {
+    "D7a4db158fa37_HomeContributionDeclaration": {
       "$ref": "#/$defs/R194db467f951"
     },
-    "D20587434da8a_UiComponentDeclaration": {
+    "D7a4db158fa37_UiComponentDeclaration": {
       "$ref": "#/$defs/R5fa1cb677983"
     },
     "R5fa1cb677983": {
@@ -42048,82 +42048,82 @@
         "accessibility"
       ]
     },
-    "D20587434da8a_PluginMetadata": {
+    "D7a4db158fa37_PluginMetadata": {
       "$ref": "#/$defs/R99b19985f98e"
     },
-    "D20587434da8a_PluginMetadataLocale": {
+    "D7a4db158fa37_PluginMetadataLocale": {
       "$ref": "#/$defs/Rbe32fbd5296b"
     },
-    "D20587434da8a_PluginProvide": {
+    "D7a4db158fa37_PluginProvide": {
       "$ref": "#/$defs/Rb1f750eda098"
     },
-    "D20587434da8a_PluginLocalizedText": {
+    "D7a4db158fa37_PluginLocalizedText": {
       "$ref": "#/$defs/R1f8351121870"
     },
-    "D20587434da8a_AgentRef": {
+    "D7a4db158fa37_AgentRef": {
       "$ref": "#/$defs/R0de09c215b34"
     },
-    "D20587434da8a_BundleLaunch": {
+    "D7a4db158fa37_BundleLaunch": {
       "$ref": "#/$defs/Rec1592bc93c4"
     },
-    "D20587434da8a_DeclaredAgent": {
+    "D7a4db158fa37_DeclaredAgent": {
       "$ref": "#/$defs/Rb7bd0cda70d1"
     },
-    "D20587434da8a_ApplicationTemplate": {
+    "D7a4db158fa37_ApplicationTemplate": {
       "$ref": "#/$defs/R6673bc889dd9"
     },
-    "D20587434da8a_ApplicationWorkbench": {
+    "D7a4db158fa37_ApplicationWorkbench": {
       "$ref": "#/$defs/R7bc853d74e1a"
     },
-    "D20587434da8a_ApplicationWorkbenchText": {
+    "D7a4db158fa37_ApplicationWorkbenchText": {
       "$ref": "#/$defs/R09340f3808d3"
     },
-    "D20587434da8a_ApplicationPanelTab": {
+    "D7a4db158fa37_ApplicationPanelTab": {
       "$ref": "#/$defs/Rfe6dec7c4ae5"
     },
-    "D20587434da8a_ApplicationWorkAction": {
+    "D7a4db158fa37_ApplicationWorkAction": {
       "$ref": "#/$defs/R2e1a4703e01e"
     },
-    "D20587434da8a_ApplicationWorkObject": {
+    "D7a4db158fa37_ApplicationWorkObject": {
       "$ref": "#/$defs/R09a730836b21"
     },
-    "D20587434da8a_ApplicationBrand": {
+    "D7a4db158fa37_ApplicationBrand": {
       "$ref": "#/$defs/R606be68aa6b8"
     },
-    "D20587434da8a_ApplicationAsset": {
+    "D7a4db158fa37_ApplicationAsset": {
       "$ref": "#/$defs/R7114539ac12e"
     },
-    "D20587434da8a_ApplicationPresentation": {
+    "D7a4db158fa37_ApplicationPresentation": {
       "$ref": "#/$defs/R91a644bd367d"
     },
-    "D20587434da8a_ApplicationPageRef": {
+    "D7a4db158fa37_ApplicationPageRef": {
       "$ref": "#/$defs/Rf4ce41cd8498"
     },
-    "D20587434da8a_ApplicationRoleTarget": {
+    "D7a4db158fa37_ApplicationRoleTarget": {
       "$ref": "#/$defs/Rddb675afbf20"
     },
-    "D20587434da8a_PresentationRole": {
+    "D7a4db158fa37_PresentationRole": {
       "$ref": "#/$defs/R470c70958f71"
     },
-    "D20587434da8a_SkinContribution": {
+    "D7a4db158fa37_SkinContribution": {
       "$ref": "#/$defs/R5721e2336ad6"
     },
-    "D20587434da8a_SkinTokenValue": {
+    "D7a4db158fa37_SkinTokenValue": {
       "$ref": "#/$defs/R582ffef3f089"
     },
-    "D20587434da8a_HookEvent": {
+    "D7a4db158fa37_HookEvent": {
       "$ref": "#/$defs/R6fe7183e7f30"
     },
-    "D20587434da8a_UiSlotName": {
+    "D7a4db158fa37_UiSlotName": {
       "$ref": "#/$defs/R129f75f094ed"
     },
-    "D20587434da8a_SeamName": {
+    "D7a4db158fa37_SeamName": {
       "$ref": "#/$defs/R008b1e3d64e0"
     },
-    "D20587434da8a_ProjectionCapability": {
+    "D7a4db158fa37_ProjectionCapability": {
       "$ref": "#/$defs/Rbc84f971b87d"
     },
-    "D20587434da8a_ParametersSchema": {
+    "D7a4db158fa37_ParametersSchema": {
       "$ref": "#/$defs/R712997690e56"
     },
     "R712997690e56": {
@@ -42163,7 +42163,7 @@
         "additionalProperties"
       ]
     },
-    "D20587434da8a_ChannelCredential": {
+    "D7a4db158fa37_ChannelCredential": {
       "$ref": "#/$defs/Ra88e72b0f3f1"
     },
     "Ra88e72b0f3f1": {
@@ -42233,7 +42233,7 @@
         "chatType"
       ]
     },
-    "D20587434da8a_DecisionHandle": {
+    "D7a4db158fa37_DecisionHandle": {
       "$ref": "#/$defs/R1fc2da39c3df"
     },
     "R1fc2da39c3df": {
@@ -42291,7 +42291,7 @@
         }
       ]
     },
-    "D20587434da8a_DecisionSpec": {
+    "D7a4db158fa37_DecisionSpec": {
       "$ref": "#/$defs/R2a0ac16ac20b"
     },
     "R2a0ac16ac20b": {
@@ -42314,7 +42314,7 @@
           "$ref": "#/$defs/R521531b29dcd"
         },
         "presentation": {
-          "$ref": "#/$defs/D20587434da8a_DecisionPresentation"
+          "$ref": "#/$defs/D7a4db158fa37_DecisionPresentation"
         },
         "prompt": {
           "minLength": 1,
@@ -42350,7 +42350,7 @@
         "options"
       ]
     },
-    "D20587434da8a_DecisionPresentation": {
+    "D7a4db158fa37_DecisionPresentation": {
       "$ref": "#/$defs/R7ae5ab06cf48"
     },
     "R7ae5ab06cf48": {
@@ -42407,7 +42407,7 @@
         }
       }
     },
-    "D20587434da8a_ToolPresentation": {
+    "D7a4db158fa37_ToolPresentation": {
       "$ref": "#/$defs/R27f3b26e11b4"
     },
     "R27f3b26e11b4": {
@@ -42435,7 +42435,7 @@
         "description"
       ]
     },
-    "D20587434da8a_DecisionRequest": {
+    "D7a4db158fa37_DecisionRequest": {
       "$ref": "#/$defs/R709032f20c39"
     },
     "R709032f20c39": {
@@ -42443,7 +42443,7 @@
       "type": "object",
       "properties": {
         "spec": {
-          "$ref": "#/$defs/D20587434da8a_DecisionSpec"
+          "$ref": "#/$defs/D7a4db158fa37_DecisionSpec"
         },
         "category": {
           "const": "permission",
@@ -42478,7 +42478,7 @@
           "type": "string"
         },
         "requestedBy": {
-          "$ref": "#/$defs/D20587434da8a_Actor"
+          "$ref": "#/$defs/D7a4db158fa37_Actor"
         },
         "lane": {
           "minLength": 1,
@@ -42515,7 +42515,7 @@
         "expiresAt"
       ]
     },
-    "D20587434da8a_DecisionResult": {
+    "D7a4db158fa37_DecisionResult": {
       "$ref": "#/$defs/Rfc30c5e4d3bb"
     },
     "Rfc30c5e4d3bb": {
@@ -42556,10 +42556,10 @@
               "type": "string"
             },
             "response": {
-              "$ref": "#/$defs/D20587434da8a_DecisionResponse"
+              "$ref": "#/$defs/D7a4db158fa37_DecisionResponse"
             },
             "answeredBy": {
-              "$ref": "#/$defs/D20587434da8a_Actor"
+              "$ref": "#/$defs/D7a4db158fa37_Actor"
             }
           },
           "required": [
@@ -42612,7 +42612,7 @@
         }
       ]
     },
-    "D20587434da8a_DecisionConsumption": {
+    "D7a4db158fa37_DecisionConsumption": {
       "$ref": "#/$defs/Rb95d395d32f8"
     },
     "Rb95d395d32f8": {
@@ -42649,7 +42649,7 @@
         "effectId"
       ]
     },
-    "D20587434da8a_SystemInputPresentation": {
+    "D7a4db158fa37_SystemInputPresentation": {
       "$ref": "#/$defs/R4b3cf16a4916"
     },
     "R4b3cf16a4916": {
@@ -42755,7 +42755,7 @@
         }
       ]
     },
-    "D20587434da8a_Billing": {
+    "D7a4db158fa37_Billing": {
       "$ref": "#/$defs/Rbb5bbcb7b1e0"
     },
     "Rbb5bbcb7b1e0": {
@@ -42788,7 +42788,7 @@
         "subscription"
       ]
     },
-    "D20587434da8a_ServiceCapability": {
+    "D7a4db158fa37_ServiceCapability": {
       "$ref": "#/$defs/Ra508d141f29a"
     },
     "Ra508d141f29a": {
@@ -42815,7 +42815,7 @@
               ]
             },
             "inputSchema": {
-              "$ref": "#/$defs/D20587434da8a_ParametersSchema"
+              "$ref": "#/$defs/D7a4db158fa37_ParametersSchema"
             },
             "outputSchema": {
               "type": "object",
@@ -42941,7 +42941,7 @@
               "type": "string"
             },
             "inputSchema": {
-              "$ref": "#/$defs/D20587434da8a_ParametersSchema"
+              "$ref": "#/$defs/D7a4db158fa37_ParametersSchema"
             },
             "outputSchema": {
               "type": "object",
@@ -43063,7 +43063,7 @@
               "type": "string"
             },
             "inputSchema": {
-              "$ref": "#/$defs/D20587434da8a_ParametersSchema"
+              "$ref": "#/$defs/D7a4db158fa37_ParametersSchema"
             },
             "outputSchema": {
               "type": "object",
@@ -43174,7 +43174,7 @@
         }
       ]
     },
-    "D20587434da8a_Schedule": {
+    "D7a4db158fa37_Schedule": {
       "$ref": "#/$defs/R4761b746e93e"
     },
     "R4761b746e93e": {
@@ -43260,7 +43260,7 @@
         }
       ]
     },
-    "D20587434da8a_ThinkingLevel": {
+    "D7a4db158fa37_ThinkingLevel": {
       "$ref": "#/$defs/R1b64a11ecade"
     },
     "R1b64a11ecade": {
@@ -43295,7 +43295,7 @@
         }
       ]
     },
-    "D20587434da8a_ModelSettings": {
+    "D7a4db158fa37_ModelSettings": {
       "$ref": "#/$defs/R61903209c9f4"
     },
     "R61903209c9f4": {
@@ -43303,7 +43303,7 @@
       "type": "object",
       "properties": {
         "thinking": {
-          "$ref": "#/$defs/D20587434da8a_ThinkingLevel"
+          "$ref": "#/$defs/D7a4db158fa37_ThinkingLevel"
         },
         "contextWindow": {
           "minimum": 1,
@@ -43312,7 +43312,7 @@
         }
       }
     },
-    "D20587434da8a_ModelInputLimits": {
+    "D7a4db158fa37_ModelInputLimits": {
       "$ref": "#/$defs/R34af8422c9a1"
     },
     "R34af8422c9a1": {
@@ -43362,7 +43362,7 @@
         }
       }
     },
-    "D20587434da8a_ModelCost": {
+    "D7a4db158fa37_ModelCost": {
       "$ref": "#/$defs/Rb8b6a9b2265f"
     },
     "Rb8b6a9b2265f": {
@@ -43389,7 +43389,7 @@
         "cacheWrite"
       ]
     },
-    "D20587434da8a_TokenCounts": {
+    "D7a4db158fa37_TokenCounts": {
       "$ref": "#/$defs/R2eb20a591bbe"
     },
     "R2eb20a591bbe": {
@@ -43424,20 +43424,20 @@
         "cacheWrite"
       ]
     },
-    "D20587434da8a_StreamDeclaration": {
+    "D7a4db158fa37_StreamDeclaration": {
       "$ref": "#/$defs/Rb74aa51f1d2d"
     },
-    "D20587434da8a_StreamScope": {
+    "D7a4db158fa37_StreamScope": {
       "$ref": "#/$defs/R066812344908"
     },
-    "D20587434da8a_ManagedServiceDescriptor": {
+    "D7a4db158fa37_ManagedServiceDescriptor": {
       "$ref": "#/$defs/Rd606b96c6ca6"
     },
     "_agnes_v1_extension_ackParams": {
-      "$ref": "#/$defs/D20587434da8a_ExtensionAckParams"
+      "$ref": "#/$defs/D7a4db158fa37_ExtensionAckParams"
     },
     "_agnes_v1_extension_ackResult": {
-      "$ref": "#/$defs/D20587434da8a_Empty"
+      "$ref": "#/$defs/D7a4db158fa37_Empty"
     },
     "D3a171e819200_ServiceCapability": {
       "$ref": "#/$defs/Rb75bf1068d60"
@@ -44512,16 +44512,16 @@
       "$ref": "#/$defs/D3a171e819200_ProfileDecisionAnswerResult"
     },
     "_agnes_v1_extension_callParams": {
-      "$ref": "#/$defs/D20587434da8a_ExtensionCallParams"
+      "$ref": "#/$defs/D7a4db158fa37_ExtensionCallParams"
     },
     "_agnes_v1_extension_callResult": {
-      "$ref": "#/$defs/D20587434da8a_ExtensionCallResult"
+      "$ref": "#/$defs/D7a4db158fa37_ExtensionCallResult"
     },
     "_agnes_v1_sessionSelection_loopsParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigEmptyParams"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
     },
     "_agnes_v1_sessionSelection_loopsResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionLoopCatalogResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionLoopCatalogResult"
     },
     "_agnes_v1_sessionSelection_runtimeParams": {
       "additionalProperties": false,
@@ -45316,118 +45316,118 @@
       "properties": {}
     },
     "_agnes_v1_sessionSelection_modelAdaptersParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigEmptyParams"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
     },
     "_agnes_v1_sessionSelection_modelAdaptersResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionAdapterCatalogResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionAdapterCatalogResult"
     },
     "_agnes_v1_sessionSelection_defaults_getParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigEmptyParams"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
     },
     "_agnes_v1_sessionSelection_defaults_getResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionDefaultsState"
+      "$ref": "#/$defs/D7a4db158fa37_SessionDefaultsState"
     },
     "_agnes_v1_sessionSelection_defaults_saveParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionDefaultsState"
+      "$ref": "#/$defs/D7a4db158fa37_SessionDefaultsState"
     },
     "_agnes_v1_sessionSelection_defaults_saveResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionDefaultsState"
+      "$ref": "#/$defs/D7a4db158fa37_SessionDefaultsState"
     },
     "_agnes_v1_autoReview_getParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigEmptyParams"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
     },
     "_agnes_v1_autoReview_getResult": {
-      "$ref": "#/$defs/D20587434da8a_AutoReviewConfig"
+      "$ref": "#/$defs/D7a4db158fa37_AutoReviewConfig"
     },
     "_agnes_v1_autoReview_saveParams": {
-      "$ref": "#/$defs/D20587434da8a_AutoReviewConfig"
+      "$ref": "#/$defs/D7a4db158fa37_AutoReviewConfig"
     },
     "_agnes_v1_autoReview_saveResult": {
-      "$ref": "#/$defs/D20587434da8a_AutoReviewConfig"
+      "$ref": "#/$defs/D7a4db158fa37_AutoReviewConfig"
     },
     "_agnes_v1_systemPrompt_getParams": {
-      "$ref": "#/$defs/D20587434da8a_SystemPromptGetParams"
+      "$ref": "#/$defs/D7a4db158fa37_SystemPromptGetParams"
     },
     "_agnes_v1_systemPrompt_getResult": {
-      "$ref": "#/$defs/D20587434da8a_SystemPromptSnapshot"
+      "$ref": "#/$defs/D7a4db158fa37_SystemPromptSnapshot"
     },
     "_agnes_v1_systemPrompt_saveParams": {
-      "$ref": "#/$defs/D20587434da8a_SystemPromptSaveParams"
+      "$ref": "#/$defs/D7a4db158fa37_SystemPromptSaveParams"
     },
     "_agnes_v1_systemPrompt_saveResult": {
-      "$ref": "#/$defs/D20587434da8a_SystemPromptSnapshot"
+      "$ref": "#/$defs/D7a4db158fa37_SystemPromptSnapshot"
     },
     "_agnes_v1_trace_clearParams": {
-      "$ref": "#/$defs/D20587434da8a_ModelRequestClearParams"
+      "$ref": "#/$defs/D7a4db158fa37_ModelRequestClearParams"
     },
     "_agnes_v1_trace_clearResult": {
-      "$ref": "#/$defs/D20587434da8a_ModelRequestClearResult"
+      "$ref": "#/$defs/D7a4db158fa37_ModelRequestClearResult"
     },
     "_agnes_v1_session_factChainParams": {
-      "$ref": "#/$defs/D20587434da8a_FactChainParams"
+      "$ref": "#/$defs/D7a4db158fa37_FactChainParams"
     },
     "_agnes_v1_session_factChainResult": {
-      "$ref": "#/$defs/D20587434da8a_FactChainResult"
+      "$ref": "#/$defs/D7a4db158fa37_FactChainResult"
     },
     "_agnes_v1_managedInput_listParams": {
-      "$ref": "#/$defs/D20587434da8a_ManagedInputListParams"
+      "$ref": "#/$defs/D7a4db158fa37_ManagedInputListParams"
     },
     "_agnes_v1_managedInput_listResult": {
-      "$ref": "#/$defs/D20587434da8a_ManagedInputListResult"
+      "$ref": "#/$defs/D7a4db158fa37_ManagedInputListResult"
     },
     "_agnes_v1_managedInput_getParams": {
-      "$ref": "#/$defs/D20587434da8a_ManagedInputGetParams"
+      "$ref": "#/$defs/D7a4db158fa37_ManagedInputGetParams"
     },
     "_agnes_v1_managedInput_getResult": {
-      "$ref": "#/$defs/D20587434da8a_ManagedInputGetResult"
+      "$ref": "#/$defs/D7a4db158fa37_ManagedInputGetResult"
     },
     "_agnes_v1_managedInput_decideParams": {
-      "$ref": "#/$defs/D20587434da8a_ManagedInputDecideParams"
+      "$ref": "#/$defs/D7a4db158fa37_ManagedInputDecideParams"
     },
     "_agnes_v1_managedInput_decideResult": {
-      "$ref": "#/$defs/D20587434da8a_ManagedInputDecideResult"
+      "$ref": "#/$defs/D7a4db158fa37_ManagedInputDecideResult"
     },
     "_agnes_v1_trace_requestParams": {
-      "$ref": "#/$defs/D20587434da8a_ModelRequestParams"
+      "$ref": "#/$defs/D7a4db158fa37_ModelRequestParams"
     },
     "_agnes_v1_trace_requestResult": {
-      "$ref": "#/$defs/D20587434da8a_ModelRequestResult"
+      "$ref": "#/$defs/D7a4db158fa37_ModelRequestResult"
     },
     "_agnes_v1_config_getParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigEmptyParams"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
     },
     "_agnes_v1_config_getResult": {
-      "$ref": "#/$defs/D20587434da8a_ConfigSnapshot"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigSnapshot"
     },
     "_agnes_v1_config_oauthParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigOAuthInput"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigOAuthInput"
     },
     "_agnes_v1_config_oauthResult": {
-      "$ref": "#/$defs/D20587434da8a_ConfigOAuthResult"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigOAuthResult"
     },
     "_agnes_v1_config_providersParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigEmptyParams"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
     },
     "_agnes_v1_config_providersResult": {
-      "$ref": "#/$defs/D20587434da8a_ConfigProvidersResult"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigProvidersResult"
     },
     "_agnes_v1_config_testParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigTestInput"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigTestInput"
     },
     "_agnes_v1_config_testResult": {
-      "$ref": "#/$defs/D20587434da8a_ConfigTestResult"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigTestResult"
     },
     "_agnes_v1_config_saveParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigSaveInput"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigSaveInput"
     },
     "_agnes_v1_config_saveResult": {
-      "$ref": "#/$defs/D20587434da8a_ConfigSnapshot"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigSnapshot"
     },
     "_agnes_v1_config_accountParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigAccountInput"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigAccountInput"
     },
     "_agnes_v1_config_accountResult": {
-      "$ref": "#/$defs/D20587434da8a_ConfigSnapshot"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigSnapshot"
     },
     "_agnes_v1_config_childEngines_getParams": {
       "additionalProperties": false,
@@ -46601,76 +46601,76 @@
       ]
     },
     "_agnes_v1_computerUse_statusParams": {
-      "$ref": "#/$defs/D20587434da8a_Empty"
+      "$ref": "#/$defs/D7a4db158fa37_Empty"
     },
     "_agnes_v1_computerUse_statusResult": {
-      "$ref": "#/$defs/D20587434da8a_ComputerUseStatusResult"
+      "$ref": "#/$defs/D7a4db158fa37_ComputerUseStatusResult"
     },
     "_agnes_v1_computerUse_permissions_statusParams": {
-      "$ref": "#/$defs/D20587434da8a_Empty"
+      "$ref": "#/$defs/D7a4db158fa37_Empty"
     },
     "_agnes_v1_computerUse_permissions_statusResult": {
-      "$ref": "#/$defs/D20587434da8a_ComputerUsePermissionsStatusResult"
+      "$ref": "#/$defs/D7a4db158fa37_ComputerUsePermissionsStatusResult"
     },
     "_agnes_v1_computerUse_permissions_grantParams": {
-      "$ref": "#/$defs/D20587434da8a_Empty"
+      "$ref": "#/$defs/D7a4db158fa37_Empty"
     },
     "_agnes_v1_computerUse_permissions_grantResult": {
-      "$ref": "#/$defs/D20587434da8a_ComputerUsePermissionsStatusResult"
+      "$ref": "#/$defs/D7a4db158fa37_ComputerUsePermissionsStatusResult"
     },
     "_agnes_v1_computerUse_doctorParams": {
-      "$ref": "#/$defs/D20587434da8a_ComputerUseDoctorParams"
+      "$ref": "#/$defs/D7a4db158fa37_ComputerUseDoctorParams"
     },
     "_agnes_v1_computerUse_doctorResult": {
-      "$ref": "#/$defs/D20587434da8a_ComputerUseDoctorResult"
+      "$ref": "#/$defs/D7a4db158fa37_ComputerUseDoctorResult"
     },
     "_agnes_v1_computerUse_operation_startParams": {
-      "$ref": "#/$defs/D20587434da8a_ComputerUseOperationStartParams"
+      "$ref": "#/$defs/D7a4db158fa37_ComputerUseOperationStartParams"
     },
     "_agnes_v1_computerUse_operation_startResult": {
-      "$ref": "#/$defs/D20587434da8a_ComputerUseOperationResult"
+      "$ref": "#/$defs/D7a4db158fa37_ComputerUseOperationResult"
     },
     "_agnes_v1_computerUse_operation_statusParams": {
-      "$ref": "#/$defs/D20587434da8a_ComputerUseOperationStatusParams"
+      "$ref": "#/$defs/D7a4db158fa37_ComputerUseOperationStatusParams"
     },
     "_agnes_v1_computerUse_operation_statusResult": {
-      "$ref": "#/$defs/D20587434da8a_ComputerUseOperationResult"
+      "$ref": "#/$defs/D7a4db158fa37_ComputerUseOperationResult"
     },
     "_agnes_v1_computerUse_operation_cancelParams": {
-      "$ref": "#/$defs/D20587434da8a_ComputerUseOperationIdParams"
+      "$ref": "#/$defs/D7a4db158fa37_ComputerUseOperationIdParams"
     },
     "_agnes_v1_computerUse_operation_cancelResult": {
-      "$ref": "#/$defs/D20587434da8a_ComputerUseOperationResult"
+      "$ref": "#/$defs/D7a4db158fa37_ComputerUseOperationResult"
     },
     "_agnes_v1_approvalGrants_listParams": {
-      "$ref": "#/$defs/D20587434da8a_ApprovalGrantListParams"
+      "$ref": "#/$defs/D7a4db158fa37_ApprovalGrantListParams"
     },
     "_agnes_v1_approvalGrants_listResult": {
-      "$ref": "#/$defs/D20587434da8a_ApprovalGrantListResult"
+      "$ref": "#/$defs/D7a4db158fa37_ApprovalGrantListResult"
     },
     "_agnes_v1_approvalGrants_revokeParams": {
-      "$ref": "#/$defs/D20587434da8a_ApprovalGrantRevokeParams"
+      "$ref": "#/$defs/D7a4db158fa37_ApprovalGrantRevokeParams"
     },
     "_agnes_v1_approvalGrants_revokeResult": {
-      "$ref": "#/$defs/D20587434da8a_ApprovalGrantRecord"
+      "$ref": "#/$defs/D7a4db158fa37_ApprovalGrantRecord"
     },
     "_agnes_v1_approvalGrants_forSessionParams": {
-      "$ref": "#/$defs/D20587434da8a_ApprovalGrantSessionParams"
+      "$ref": "#/$defs/D7a4db158fa37_ApprovalGrantSessionParams"
     },
     "_agnes_v1_approvalGrants_forSessionResult": {
-      "$ref": "#/$defs/D20587434da8a_ApprovalGrantSessionResult"
+      "$ref": "#/$defs/D7a4db158fa37_ApprovalGrantSessionResult"
     },
     "_agnes_v1_approvalGrants_revokeForSessionParams": {
-      "$ref": "#/$defs/D20587434da8a_ApprovalGrantSessionRevokeParams"
+      "$ref": "#/$defs/D7a4db158fa37_ApprovalGrantSessionRevokeParams"
     },
     "_agnes_v1_approvalGrants_revokeForSessionResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionApprovalGrant"
+      "$ref": "#/$defs/D7a4db158fa37_SessionApprovalGrant"
     },
     "_agnes_v1_artifact_readParams": {
-      "$ref": "#/$defs/D20587434da8a_ArtifactReadParams"
+      "$ref": "#/$defs/D7a4db158fa37_ArtifactReadParams"
     },
     "_agnes_v1_artifact_readResult": {
-      "$ref": "#/$defs/D20587434da8a_ArtifactReadResult"
+      "$ref": "#/$defs/D7a4db158fa37_ArtifactReadResult"
     },
     "Dc432d78d1330_AgentRequest": {
       "$ref": "#/$defs/R0739fe17fe39"
@@ -52427,7 +52427,7 @@
       "$ref": "#/$defs/Dc432d78d1330_SessionNotification"
     },
     "_agnes_v1_approval_withdrawParams": {
-      "$ref": "#/$defs/D20587434da8a_PermissionWithdrawParams"
+      "$ref": "#/$defs/D7a4db158fa37_PermissionWithdrawParams"
     },
     "session_request_permissionParams": {
       "$ref": "#/$defs/Dc432d78d1330_RequestPermissionRequest"
@@ -52436,64 +52436,64 @@
       "$ref": "#/$defs/Dc432d78d1330_RequestPermissionResponse"
     },
     "_agnes_v1_session_attachParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionAttachParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionAttachParams"
     },
     "_agnes_v1_session_attachResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionAttachResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionAttachResult"
     },
     "_agnes_v1_session_controlParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionControlParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionControlParams"
     },
     "_agnes_v1_session_controlResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionSteerResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionSteerResult"
     },
     "_agnes_v1_session_controlsParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionControlsParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionControlsParams"
     },
     "_agnes_v1_session_controlsResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionControlStateResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionControlStateResult"
     },
     "_agnes_v1_session_budgetParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionIdParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionIdParams"
     },
     "_agnes_v1_session_budgetResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionBudgetResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionBudgetResult"
     },
     "_agnes_v1_session_projectUIParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionProjectUIParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionProjectUIParams"
     },
     "_agnes_v1_session_projectUIResult": {
-      "$ref": "#/$defs/D20587434da8a_UITimeline"
+      "$ref": "#/$defs/D7a4db158fa37_UITimeline"
     },
     "_agnes_v1_session_projectUIPatchParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionProjectUIPatchParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionProjectUIPatchParams"
     },
     "_agnes_v1_session_projectUIPatchResult": {
-      "$ref": "#/$defs/D20587434da8a_UIProjectionUpdate"
+      "$ref": "#/$defs/D7a4db158fa37_UIProjectionUpdate"
     },
     "_agnes_v1_session_viewParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionViewParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionViewParams"
     },
     "_agnes_v1_session_viewResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionViewResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionViewResult"
     },
     "_agnes_v1_session_projectUIOpeningParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionProjectUIOpeningParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionProjectUIOpeningParams"
     },
     "_agnes_v1_session_projectUIOpeningResult": {
-      "$ref": "#/$defs/D20587434da8a_UIOpeningResult"
+      "$ref": "#/$defs/D7a4db158fa37_UIOpeningResult"
     },
     "_agnes_v1_session_projectUIHistoryParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionProjectUIHistoryParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionProjectUIHistoryParams"
     },
     "_agnes_v1_session_projectUIHistoryResult": {
-      "$ref": "#/$defs/D20587434da8a_UIHistoryPage"
+      "$ref": "#/$defs/D7a4db158fa37_UIHistoryPage"
     },
     "_agnes_v1_session_revealWorkspaceParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionRevealWorkspaceParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionRevealWorkspaceParams"
     },
     "_agnes_v1_session_revealWorkspaceResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionRevealWorkspaceResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionRevealWorkspaceResult"
     },
     "_agnes_v1_agents_resolveParams": {
       "additionalProperties": false,
@@ -54761,334 +54761,334 @@
       ]
     },
     "_agnes_v1_session_jobs_readParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionJobsReadParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionJobsReadParams"
     },
     "_agnes_v1_session_jobs_readResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionJobsReadResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionJobsReadResult"
     },
     "_agnes_v1_session_jobs_controlParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionJobsControlParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionJobsControlParams"
     },
     "_agnes_v1_session_jobs_controlResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionJobsControlResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionJobsControlResult"
     },
     "_agnes_v1_session_workspace_listParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionWorkspaceListParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceListParams"
     },
     "_agnes_v1_session_workspace_listResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionWorkspaceListResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceListResult"
     },
     "_agnes_v1_session_workspace_browseParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionWorkspaceListParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceListParams"
     },
     "_agnes_v1_session_workspace_browseResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionWorkspaceListResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceListResult"
     },
     "_agnes_v1_session_fileUploadParams": {
-      "$ref": "#/$defs/D20587434da8a_FileUploadParams"
+      "$ref": "#/$defs/D7a4db158fa37_FileUploadParams"
     },
     "_agnes_v1_session_fileUploadResult": {
-      "$ref": "#/$defs/D20587434da8a_FileUploadResultSchema"
+      "$ref": "#/$defs/D7a4db158fa37_FileUploadResultSchema"
     },
     "_agnes_v1_session_references_searchParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionReferenceSearchParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionReferenceSearchParams"
     },
     "_agnes_v1_session_references_searchResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionReferenceSearchResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionReferenceSearchResult"
     },
     "_agnes_v1_session_references_searchCancelableParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionReferenceSearchCancelableParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionReferenceSearchCancelableParams"
     },
     "_agnes_v1_session_references_searchCancelableResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionReferenceSearchResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionReferenceSearchResult"
     },
     "_agnes_v1_session_references_cancelParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionReferenceCancelParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionReferenceCancelParams"
     },
     "_agnes_v1_session_references_cancelResult": {
-      "$ref": "#/$defs/D20587434da8a_Empty"
+      "$ref": "#/$defs/D7a4db158fa37_Empty"
     },
     "_agnes_v1_session_workspace_readParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionWorkspaceReadParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceReadParams"
     },
     "_agnes_v1_session_workspace_readResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionWorkspaceReadResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceReadResult"
     },
     "_agnes_v1_session_workspace_changesParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionWorkspaceChangesParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceChangesParams"
     },
     "_agnes_v1_session_workspace_changesResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionWorkspaceChangesResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionWorkspaceChangesResult"
     },
     "_agnes_v1_session_undo_previewParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionUndoPreviewParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionUndoPreviewParams"
     },
     "_agnes_v1_session_undo_previewResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionUndoPreviewResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionUndoPreviewResult"
     },
     "_agnes_v1_session_undoParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionUndoParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionUndoParams"
     },
     "_agnes_v1_session_undoResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionUndoResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionUndoResult"
     },
     "_agnes_v1_session_readToolDetailParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionReadToolDetailParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionReadToolDetailParams"
     },
     "_agnes_v1_session_readToolDetailResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionReadToolDetailResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionReadToolDetailResult"
     },
     "_agnes_v1_session_deliverablesParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionDeliverablesParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionDeliverablesParams"
     },
     "_agnes_v1_session_deliverablesResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionDeliverablesResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionDeliverablesResult"
     },
     "_agnes_v1_session_forkParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionForkParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionForkParams"
     },
     "_agnes_v1_session_forkResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionIdParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionIdParams"
     },
     "_agnes_v1_session_btwParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionBtwParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionBtwParams"
     },
     "_agnes_v1_session_btwResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionBtwResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionBtwResult"
     },
     "_agnes_v1_session_refineParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionRefineParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionRefineParams"
     },
     "_agnes_v1_session_refineResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionRefineResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionRefineResult"
     },
     "_agnes_v1_session_refine_saveParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionRefineSaveParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionRefineSaveParams"
     },
     "_agnes_v1_session_refine_saveResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionRefineSaveResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionRefineSaveResult"
     },
     "_agnes_v1_session_refine_rollbackParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionRefineRollbackParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionRefineRollbackParams"
     },
     "_agnes_v1_session_refine_rollbackResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionRefineRollbackResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionRefineRollbackResult"
     },
     "_agnes_v1_session_voice_transcribeParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionVoiceTranscribeParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionVoiceTranscribeParams"
     },
     "_agnes_v1_session_voice_transcribeResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionVoiceTranscribeResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionVoiceTranscribeResult"
     },
     "_agnes_v1_session_voice_speakParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionVoiceSpeakParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionVoiceSpeakParams"
     },
     "_agnes_v1_session_voice_speakResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionVoiceSpeakResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionVoiceSpeakResult"
     },
     "_agnes_v1_voice_statusParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigEmptyParams"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
     },
     "_agnes_v1_voice_statusResult": {
-      "$ref": "#/$defs/D20587434da8a_VoiceStatusResult"
+      "$ref": "#/$defs/D7a4db158fa37_VoiceStatusResult"
     },
     "_agnes_v1_voice_settings_getParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigEmptyParams"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
     },
     "_agnes_v1_voice_settings_getResult": {
-      "$ref": "#/$defs/D20587434da8a_VoiceSettingsSnapshot"
+      "$ref": "#/$defs/D7a4db158fa37_VoiceSettingsSnapshot"
     },
     "_agnes_v1_voice_settings_saveParams": {
-      "$ref": "#/$defs/D20587434da8a_VoiceSettingsSaveParams"
+      "$ref": "#/$defs/D7a4db158fa37_VoiceSettingsSaveParams"
     },
     "_agnes_v1_voice_settings_saveResult": {
-      "$ref": "#/$defs/D20587434da8a_VoiceSettingsSnapshot"
+      "$ref": "#/$defs/D7a4db158fa37_VoiceSettingsSnapshot"
     },
     "_agnes_v1_media_catalogParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigEmptyParams"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
     },
     "_agnes_v1_media_catalogResult": {
-      "$ref": "#/$defs/D20587434da8a_MediaCatalogResult"
+      "$ref": "#/$defs/D7a4db158fa37_MediaCatalogResult"
     },
     "_agnes_v1_refinement_getParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigEmptyParams"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
     },
     "_agnes_v1_refinement_getResult": {
-      "$ref": "#/$defs/D20587434da8a_RefinementSettingsSnapshot"
+      "$ref": "#/$defs/D7a4db158fa37_RefinementSettingsSnapshot"
     },
     "_agnes_v1_refinement_modelsParams": {
-      "$ref": "#/$defs/D20587434da8a_ConfigEmptyParams"
+      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
     },
     "_agnes_v1_refinement_modelsResult": {
-      "$ref": "#/$defs/D20587434da8a_RefinementModelsResult"
+      "$ref": "#/$defs/D7a4db158fa37_RefinementModelsResult"
     },
     "_agnes_v1_refinement_saveParams": {
-      "$ref": "#/$defs/D20587434da8a_RefinementSettingsSaveParams"
+      "$ref": "#/$defs/D7a4db158fa37_RefinementSettingsSaveParams"
     },
     "_agnes_v1_refinement_saveResult": {
-      "$ref": "#/$defs/D20587434da8a_RefinementSettingsSaveResult"
+      "$ref": "#/$defs/D7a4db158fa37_RefinementSettingsSaveResult"
     },
     "_agnes_v1_refinement_skillsParams": {
-      "$ref": "#/$defs/D20587434da8a_RefinementSkillsParams"
+      "$ref": "#/$defs/D7a4db158fa37_RefinementSkillsParams"
     },
     "_agnes_v1_refinement_skillsResult": {
-      "$ref": "#/$defs/D20587434da8a_RefinementSkillsResult"
+      "$ref": "#/$defs/D7a4db158fa37_RefinementSkillsResult"
     },
     "_agnes_v1_session_renameParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionRenameParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionRenameParams"
     },
     "_agnes_v1_session_renameResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionPreferences"
+      "$ref": "#/$defs/D7a4db158fa37_SessionPreferences"
     },
     "_agnes_v1_session_archiveParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionArchiveParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionArchiveParams"
     },
     "_agnes_v1_session_archiveResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionPreferences"
+      "$ref": "#/$defs/D7a4db158fa37_SessionPreferences"
     },
     "_agnes_v1_session_pinParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionPinParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionPinParams"
     },
     "_agnes_v1_session_pinResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionPreferences"
+      "$ref": "#/$defs/D7a4db158fa37_SessionPreferences"
     },
     "_agnes_v1_session_bookmarks_setParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionBookmarksSetParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionBookmarksSetParams"
     },
     "_agnes_v1_session_bookmarks_setResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionPreferences"
+      "$ref": "#/$defs/D7a4db158fa37_SessionPreferences"
     },
     "_agnes_v1_diagnostics_exportParams": {
-      "$ref": "#/$defs/D20587434da8a_DiagnosticsExportParams"
+      "$ref": "#/$defs/D7a4db158fa37_DiagnosticsExportParams"
     },
     "_agnes_v1_diagnostics_exportResult": {
-      "$ref": "#/$defs/D20587434da8a_DiagnosticsExportResult"
+      "$ref": "#/$defs/D7a4db158fa37_DiagnosticsExportResult"
     },
     "_agnes_v1_diagnostics_collectParams": {
-      "$ref": "#/$defs/D20587434da8a_DiagnosticsCollectParams"
+      "$ref": "#/$defs/D7a4db158fa37_DiagnosticsCollectParams"
     },
     "_agnes_v1_diagnostics_collectResult": {
-      "$ref": "#/$defs/D20587434da8a_DiagnosticsCollectResult"
+      "$ref": "#/$defs/D7a4db158fa37_DiagnosticsCollectResult"
     },
     "_agnes_v1_diagnostics_eventsParams": {
-      "$ref": "#/$defs/D20587434da8a_DiagnosticsEventsParams"
+      "$ref": "#/$defs/D7a4db158fa37_DiagnosticsEventsParams"
     },
     "_agnes_v1_diagnostics_eventsResult": {
-      "$ref": "#/$defs/D20587434da8a_DiagnosticsEventsResult"
+      "$ref": "#/$defs/D7a4db158fa37_DiagnosticsEventsResult"
     },
     "_agnes_v1_session_listParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionListParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionListParams"
     },
     "_agnes_v1_session_listResult": {
-      "$ref": "#/$defs/D20587434da8a_PageSessionMeta"
+      "$ref": "#/$defs/D7a4db158fa37_PageSessionMeta"
     },
     "_agnes_v1_session_activityParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionActivityParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionActivityParams"
     },
     "_agnes_v1_session_activityResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionActivityResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionActivityResult"
     },
     "_agnes_v1_session_groupsParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionGroupsParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionGroupsParams"
     },
     "_agnes_v1_session_groupsResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionGroupsResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionGroupsResult"
     },
     "_agnes_v1_workspace_listParams": {
-      "$ref": "#/$defs/D20587434da8a_WorkspaceListParams"
+      "$ref": "#/$defs/D7a4db158fa37_WorkspaceListParams"
     },
     "_agnes_v1_workspace_listResult": {
-      "$ref": "#/$defs/D20587434da8a_WorkspaceListResult"
+      "$ref": "#/$defs/D7a4db158fa37_WorkspaceListResult"
     },
     "_agnes_v1_workspace_addParams": {
-      "$ref": "#/$defs/D20587434da8a_WorkspaceAddParams"
+      "$ref": "#/$defs/D7a4db158fa37_WorkspaceAddParams"
     },
     "_agnes_v1_workspace_addResult": {
-      "$ref": "#/$defs/D20587434da8a_WorkspaceAddResult"
+      "$ref": "#/$defs/D7a4db158fa37_WorkspaceAddResult"
     },
     "_agnes_v1_workspace_revealParams": {
-      "$ref": "#/$defs/D20587434da8a_WorkspaceRevealParams"
+      "$ref": "#/$defs/D7a4db158fa37_WorkspaceRevealParams"
     },
     "_agnes_v1_workspace_revealResult": {
-      "$ref": "#/$defs/D20587434da8a_WorkspaceRevealResult"
+      "$ref": "#/$defs/D7a4db158fa37_WorkspaceRevealResult"
     },
     "_agnes_v1_workspace_removeParams": {
-      "$ref": "#/$defs/D20587434da8a_WorkspaceRemoveParams"
+      "$ref": "#/$defs/D7a4db158fa37_WorkspaceRemoveParams"
     },
     "_agnes_v1_workspace_removeResult": {
-      "$ref": "#/$defs/D20587434da8a_WorkspaceRemoveResult"
+      "$ref": "#/$defs/D7a4db158fa37_WorkspaceRemoveResult"
     },
     "_agnes_v1_session_setPresetParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionSetPresetParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionSetPresetParams"
     },
     "_agnes_v1_session_setPresetResult": {
-      "$ref": "#/$defs/D20587434da8a_EffectiveFromResult"
+      "$ref": "#/$defs/D7a4db158fa37_EffectiveFromResult"
     },
     "_agnes_v1_session_setModelParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionSetModelParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionSetModelParams"
     },
     "_agnes_v1_session_setModelResult": {
-      "$ref": "#/$defs/D20587434da8a_EffectiveFromResult"
+      "$ref": "#/$defs/D7a4db158fa37_EffectiveFromResult"
     },
     "_agnes_v1_session_setYoloParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionSetYoloParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionSetYoloParams"
     },
     "_agnes_v1_session_setYoloResult": {
-      "$ref": "#/$defs/D20587434da8a_EffectiveFromResult"
+      "$ref": "#/$defs/D7a4db158fa37_EffectiveFromResult"
     },
     "_agnes_v1_session_setToolFilterParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionSetToolFilterParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionSetToolFilterParams"
     },
     "_agnes_v1_session_setToolFilterResult": {
-      "$ref": "#/$defs/D20587434da8a_SessionSetToolFilterResult"
+      "$ref": "#/$defs/D7a4db158fa37_SessionSetToolFilterResult"
     },
     "_agnes_v1_approval_decideParams": {
-      "$ref": "#/$defs/D20587434da8a_ApprovalDecideParams"
+      "$ref": "#/$defs/D7a4db158fa37_ApprovalDecideParams"
     },
     "_agnes_v1_approval_decideResult": {
-      "$ref": "#/$defs/D20587434da8a_DecisionCommandReceipt"
+      "$ref": "#/$defs/D7a4db158fa37_DecisionCommandReceipt"
     },
     "_agnes_v1_decision_listParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionIdParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionIdParams"
     },
     "_agnes_v1_decision_listResult": {
-      "$ref": "#/$defs/D20587434da8a_DecisionListResult"
+      "$ref": "#/$defs/D7a4db158fa37_DecisionListResult"
     },
     "_agnes_v1_participant_joinParams": {
-      "$ref": "#/$defs/D20587434da8a_ParticipantParams"
+      "$ref": "#/$defs/D7a4db158fa37_ParticipantParams"
     },
     "_agnes_v1_participant_joinResult": {
-      "$ref": "#/$defs/D20587434da8a_SeqResult"
+      "$ref": "#/$defs/D7a4db158fa37_SeqResult"
     },
     "_agnes_v1_participant_leaveParams": {
-      "$ref": "#/$defs/D20587434da8a_ParticipantParams"
+      "$ref": "#/$defs/D7a4db158fa37_ParticipantParams"
     },
     "_agnes_v1_participant_leaveResult": {
-      "$ref": "#/$defs/D20587434da8a_SeqResult"
+      "$ref": "#/$defs/D7a4db158fa37_SeqResult"
     },
     "_agnes_v1_participant_listParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionIdParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionIdParams"
     },
     "_agnes_v1_participant_listResult": {
-      "$ref": "#/$defs/D20587434da8a_ParticipantListResult"
+      "$ref": "#/$defs/D7a4db158fa37_ParticipantListResult"
     },
     "_agnes_v1_jobs_enqueueParams": {
-      "$ref": "#/$defs/D20587434da8a_JobSpec"
+      "$ref": "#/$defs/D7a4db158fa37_JobSpec"
     },
     "_agnes_v1_jobs_enqueueResult": {
-      "$ref": "#/$defs/D20587434da8a_JobIdResult"
+      "$ref": "#/$defs/D7a4db158fa37_JobIdResult"
     },
     "_agnes_v1_jobs_pollParams": {
-      "$ref": "#/$defs/D20587434da8a_JobIdParams"
+      "$ref": "#/$defs/D7a4db158fa37_JobIdParams"
     },
     "_agnes_v1_jobs_pollResult": {
-      "$ref": "#/$defs/D20587434da8a_JobStatus"
+      "$ref": "#/$defs/D7a4db158fa37_JobStatus"
     },
     "_agnes_v1_jobs_cancelParams": {
-      "$ref": "#/$defs/D20587434da8a_JobIdParams"
+      "$ref": "#/$defs/D7a4db158fa37_JobIdParams"
     },
     "_agnes_v1_jobs_cancelResult": {
-      "$ref": "#/$defs/D20587434da8a_Empty"
+      "$ref": "#/$defs/D7a4db158fa37_Empty"
     },
     "_agnes_v1_schedules_historyParams": {
       "additionalProperties": false,
@@ -57249,46 +57249,46 @@
       ]
     },
     "_agnes_v1_artifact_job_statusParams": {
-      "$ref": "#/$defs/D20587434da8a_JobIdParams"
+      "$ref": "#/$defs/D7a4db158fa37_JobIdParams"
     },
     "_agnes_v1_artifact_job_statusResult": {
-      "$ref": "#/$defs/D20587434da8a_ArtifactJob"
+      "$ref": "#/$defs/D7a4db158fa37_ArtifactJob"
     },
     "_agnes_v1_ext_ui_responseParams": {
-      "$ref": "#/$defs/D20587434da8a_ExtUiResponseParams"
+      "$ref": "#/$defs/D7a4db158fa37_ExtUiResponseParams"
     },
     "_agnes_v1_ext_ui_responseResult": {
-      "$ref": "#/$defs/D20587434da8a_SeqResult"
+      "$ref": "#/$defs/D7a4db158fa37_SeqResult"
     },
     "_agnes_v1_directory_upsertParams": {
-      "$ref": "#/$defs/D20587434da8a_DirectoryUpsertParams"
+      "$ref": "#/$defs/D7a4db158fa37_DirectoryUpsertParams"
     },
     "_agnes_v1_directory_upsertResult": {
-      "$ref": "#/$defs/D20587434da8a_DirectoryUpsertResult"
+      "$ref": "#/$defs/D7a4db158fa37_DirectoryUpsertResult"
     },
     "_agnes_v1_apis_listParams": {
-      "$ref": "#/$defs/D20587434da8a_ApisListParams"
+      "$ref": "#/$defs/D7a4db158fa37_ApisListParams"
     },
     "_agnes_v1_apis_listResult": {
-      "$ref": "#/$defs/D20587434da8a_ApisListResult"
+      "$ref": "#/$defs/D7a4db158fa37_ApisListResult"
     },
     "_agnes_v1_submitParams": {
-      "$ref": "#/$defs/D20587434da8a_SubmitParams"
+      "$ref": "#/$defs/D7a4db158fa37_SubmitParams"
     },
     "_agnes_v1_submitResult": {
-      "$ref": "#/$defs/D20587434da8a_Ack"
+      "$ref": "#/$defs/D7a4db158fa37_Ack"
     },
     "_agnes_v1_submit_ackParams": {
-      "$ref": "#/$defs/D20587434da8a_CommandAckParams"
+      "$ref": "#/$defs/D7a4db158fa37_CommandAckParams"
     },
     "_agnes_v1_submit_ackResult": {
-      "$ref": "#/$defs/D20587434da8a_Empty"
+      "$ref": "#/$defs/D7a4db158fa37_Empty"
     },
     "_agnes_v1_pluginRuntime_statusParams": {
-      "$ref": "#/$defs/D20587434da8a_PluginRuntimeStatusParams"
+      "$ref": "#/$defs/D7a4db158fa37_PluginRuntimeStatusParams"
     },
     "_agnes_v1_pluginRuntime_statusResult": {
-      "$ref": "#/$defs/D20587434da8a_PluginRuntimeStatusResult"
+      "$ref": "#/$defs/D7a4db158fa37_PluginRuntimeStatusResult"
     },
     "_agnes_v1_superagent_sessions_upgradeParams": {
       "additionalProperties": false,
@@ -57329,16 +57329,16 @@
       ]
     },
     "_agnes_v1_pluginStreams_endpointParams": {
-      "$ref": "#/$defs/D20587434da8a_PluginStreamsEndpointParams"
+      "$ref": "#/$defs/D7a4db158fa37_PluginStreamsEndpointParams"
     },
     "_agnes_v1_pluginStreams_endpointResult": {
-      "$ref": "#/$defs/D20587434da8a_PluginStreamsEndpointResult"
+      "$ref": "#/$defs/D7a4db158fa37_PluginStreamsEndpointResult"
     },
     "_agnes_v1_surfaces_mountsParams": {
-      "$ref": "#/$defs/D20587434da8a_SurfacesMountsParams"
+      "$ref": "#/$defs/D7a4db158fa37_SurfacesMountsParams"
     },
     "_agnes_v1_surfaces_mountsResult": {
-      "$ref": "#/$defs/D20587434da8a_SurfacesMountsResult"
+      "$ref": "#/$defs/D7a4db158fa37_SurfacesMountsResult"
     },
     "authenticateParams": {
       "$ref": "#/$defs/Dc432d78d1330_AuthenticateRequest"
@@ -57353,10 +57353,10 @@
       "$ref": "#/$defs/Dc432d78d1330_LoadSessionResponse"
     },
     "_agnes_v1_session_openParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionOpenParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionOpenParams"
     },
     "_agnes_v1_session_openResult": {
-      "$ref": "#/$defs/D20587434da8a_Empty"
+      "$ref": "#/$defs/D7a4db158fa37_Empty"
     },
     "session_set_modeParams": {
       "$ref": "#/$defs/Dc432d78d1330_SetSessionModeRequest"
@@ -57365,16 +57365,16 @@
       "$ref": "#/$defs/Dc432d78d1330_SetSessionModeResponse"
     },
     "_agnes_v1_session_detachParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionIdParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionIdParams"
     },
     "_agnes_v1_session_detachResult": {
-      "$ref": "#/$defs/D20587434da8a_Empty"
+      "$ref": "#/$defs/D7a4db158fa37_Empty"
     },
     "_agnes_v1_auth_claimParams": {
-      "$ref": "#/$defs/D20587434da8a_AuthClaimParams"
+      "$ref": "#/$defs/D7a4db158fa37_AuthClaimParams"
     },
     "_agnes_v1_auth_claimResult": {
-      "$ref": "#/$defs/D20587434da8a_AuthClaimResult"
+      "$ref": "#/$defs/D7a4db158fa37_AuthClaimResult"
     },
     "D0dc3fe031398_UiKey": {
       "$ref": "#/$defs/R17019853db81"
@@ -59004,19 +59004,19 @@
       "$ref": "#/$defs/D0dc3fe031398_UiSurfaceRecord"
     },
     "_agnes_v1_session_eventParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionEventParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionEventParams"
     },
     "_agnes_v1_session_loadingCancelParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionLoadingCancelParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionLoadingCancelParams"
     },
     "_agnes_v1_session_loadingParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionLoadingParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionLoadingParams"
     },
     "_agnes_v1_session_previewParams": {
-      "$ref": "#/$defs/D20587434da8a_SessionPreviewParams"
+      "$ref": "#/$defs/D7a4db158fa37_SessionPreviewParams"
     },
     "_agnes_v1_daemon_noticeParams": {
-      "$ref": "#/$defs/D20587434da8a_DaemonNotice"
+      "$ref": "#/$defs/D7a4db158fa37_DaemonNotice"
     },
     "AppServerError": {
       "$ref": "#/$defs/D37f2a20fb62e_AppServerError"

@@ -7456,7 +7456,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2048,
-          "pattern": "^secret://[A-Za-z0-9_./-]+$"
+          "pattern": "^(?:secret|account)://[A-Za-z0-9_./-]+$"
         },
         "model": { "type": "string", "minLength": 1, "maxLength": 256 },
         "accountId": {
@@ -7522,7 +7522,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2048,
-          "pattern": "^secret://[A-Za-z0-9_./-]+$"
+          "pattern": "^(?:secret|account)://[A-Za-z0-9_./-]+$"
         },
         "expectedRevision": {
           "type": "integer",
