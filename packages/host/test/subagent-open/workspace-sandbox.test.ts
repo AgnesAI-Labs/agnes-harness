@@ -166,8 +166,8 @@ const listChildren = toolCall('subagent_list', {})
 
 function extractListedChild(listed: string | undefined): string | undefined {
   // A deferred worktree child is collectable while its follow-up controls are still starting;
-  // rows may optionally carry a trailing task label (" — <label>").
-  return listed?.match(/^(subagent-parent\/[A-Z0-9]+) \w+(?: continuable)?(?: — .+)?$/m)?.[1]
+  // rows may optionally carry a trailing task label (" — <label>") or clipped separator.
+  return listed?.match(/^(subagent-parent\/[A-Z0-9]+) \w+(?: continuable)?(?: —(?: .*)?)?$/m)?.[1]
 }
 
 function listedChild(req: RequestBody): string {
@@ -192,6 +192,8 @@ describe('subagents in a workspace-bound Host session', () => {
     )
     expect(extractListedChild('subagent-parent/01DEF idle — count the files')).toBe('subagent-parent/01DEF')
     expect(extractListedChild('subagent-parent/01DEF idle')).toBe('subagent-parent/01DEF')
+    expect(extractListedChild('subagent-parent/01GHI waiting_approval — ')).toBe('subagent-parent/01GHI')
+    expect(extractListedChild('subagent-parent/01JKL paused —')).toBe('subagent-parent/01JKL')
   })
   it('collects a forked child turn and leaves it idle for follow-ups', {
     timeout: WORKSPACE_TURN_TIMEOUT,

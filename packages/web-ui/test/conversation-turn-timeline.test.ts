@@ -176,14 +176,14 @@ describe('turn timeline', () => {
     'renders child list states in %s with and without task labels and preserves the recorded output',
     async (locale) => {
       const output =
-        'parent/01CHILD running continuable — Inspect logs running continuable\nparent/02CHILD running continuable\nparent/03CHILD waiting_approval — '
+        'parent/01CHILD running continuable — Inspect logs running continuable\nparent/02CHILD running continuable\nparent/03CHILD waiting_approval — \nparent/04CHILD paused —'
       const node = tool('children', 'subagent_list', {}, { resultPreview: output })
       await render([user, node], turn([user, node]), { t: translate(locale) })
       await click(wrapper('children')?.querySelector('[data-testid="tool-detail-toggle"]'))
       expect(wrapper('children')?.querySelector('[data-testid="tool-output-text"]')?.textContent).toBe(
         locale === 'zh-CN'
-          ? 'parent/01CHILD 运行中 可继续 — Inspect logs running continuable\nparent/02CHILD 运行中 可继续\nparent/03CHILD 等待审批 — '
-          : 'parent/01CHILD running continuable — Inspect logs running continuable\nparent/02CHILD running continuable\nparent/03CHILD waiting approval — ',
+          ? 'parent/01CHILD 运行中 可继续 — Inspect logs running continuable\nparent/02CHILD 运行中 可继续\nparent/03CHILD 等待审批 — \nparent/04CHILD 已暂停 —'
+          : 'parent/01CHILD running continuable — Inspect logs running continuable\nparent/02CHILD running continuable\nparent/03CHILD waiting approval — \nparent/04CHILD paused —',
       )
       expect(node.resultPreview).toBe(output)
     },
