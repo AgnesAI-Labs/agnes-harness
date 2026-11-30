@@ -16,7 +16,7 @@ import {
   setSettingsSelectOptions,
   unmountRegion,
 } from '@agnes/web-ui'
-import { createElement } from 'react'
+import { createElement, Fragment } from 'react'
 import { oauthControls } from './oauth-controls.js'
 import { createAccountPickers } from './provider-picker.js'
 import { catalogueErrorText, compatibleModelsPanel } from './settings/account-compatible.js'
@@ -47,6 +47,7 @@ import {
   showSettingsDialog,
 } from './settings/dialog.js'
 import { reportAccountSaved } from './settings/feedback.js'
+import { mediaModelsPanel } from './settings/media-models.js'
 import { modelSlotsPanel } from './settings/model-slots.js'
 import { isSideProvider } from './settings/side-models/model.js'
 import { sideModelsPanel } from './settings/side-models.js'
@@ -838,20 +839,27 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     const sideHost = optionalElement('config-side-models', 'div')
     if (renderedSideModels && renderedSideModels !== sideHost) unmountRegion(renderedSideModels)
     renderedSideModels = sideHost
-    if (sideHost)
+    if (sideHost) {
+      const sideProps = {
+        client: options.client.config,
+        configuration,
+        canSave: connected && !savePending && !testPending,
+        onSaved: async (saved: ConfigSnapshot) => {
+          await options.onSaved(saved)
+          configuration = saved
+          renderAccounts()
+        },
+      }
       renderRegion(
         sideHost,
-        sideModelsPanel({
-          client: options.client.config,
-          configuration,
-          canSave: connected && !savePending && !testPending,
-          onSaved: async (saved) => {
-            await options.onSaved(saved)
-            configuration = saved
-            renderAccounts()
-          },
-        }),
+        createElement(
+          Fragment,
+          null,
+          sideModelsPanel(sideProps),
+          mediaModelsPanel(sideProps),
+        ),
       )
+    }
     const guard = optionalElement('config-account-guard', 'p')
     if (guard) guard.hidden = !editingId || editingId !== configuration?.defaultAccountId
     const currentAccountList = accountList()

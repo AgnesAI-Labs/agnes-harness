@@ -34,13 +34,14 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
         ? 'markdown'
         : mime === 'application/pdf'
           ? 'pdf'
-          : ['image/png', 'image/jpeg', 'image/svg+xml'].includes(mime) ||
+          : ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(mime) ||
               (mime === 'application/octet-stream' && /\.svg$/i.test(file.name))
             ? 'image'
             : mime.startsWith('text/') || ['application/json', 'application/javascript'].includes(mime)
               ? 'text'
               : undefined
-  const previewable = Boolean(kind) && file.artifact.size <= 1024 * 1024
+  const maxPreviewBytes = kind === 'image' ? 25 * 1024 * 1024 : 1024 * 1024
+  const previewable = Boolean(kind) && file.artifact.size <= maxPreviewBytes
   // Inline cards carry no action of their own, so the row text must say what clicking does.
   const unsupported = previewable
     ? undefined

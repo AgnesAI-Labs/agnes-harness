@@ -30,6 +30,7 @@ import {
   type SideModelsCredentials,
   type SideProviderId,
   savedDraft,
+  VOICE_LIMITS,
   type VoiceError,
   voiceModels,
   voiceRows,
@@ -130,6 +131,23 @@ function SideModels({
     !!draft && !draft.isNew && saved?.baseUrl.replace(/\/$/, '') !== draft.baseUrl.replace(/\/$/, '')
   const [testState, setTestState] = useState('')
   const [options, setOptions] = useState<readonly { id: string; label: string }[]>([])
+  const reusableAccountOptions =
+    kind === 'media'
+      ? (configuration?.accounts ?? [])
+          .filter(
+            (row) =>
+              row.enabled &&
+              row.credentialConfigured &&
+              row.authType !== 'oauth' &&
+              !isSideProvider(row.providerId),
+          )
+          .map((row) => ({
+            id: `account://${row.accountId}`,
+            label: `${document.documentElement.lang.toLowerCase().startsWith('zh') ? '复用已有账号' : 'Reuse account'} · ${row.label}`,
+            baseUrl: row.baseUrl,
+          }))
+      : []
+  const credentialOptions = [...reusableAccountOptions.map(({ id, label }) => ({ id, label })), ...options]
   const editorOpen = draft !== undefined
   useEffect(() => {
     // Credentials are needed only by the editor; reading the store while the hidden settings
@@ -232,7 +250,16 @@ function SideModels({
         next.baseUrl !== undefined &&
         next.baseUrl !== current.baseUrl &&
         (current.providerId === 'agnes-sys1' || next.providerId === 'agnes-sys1')
-      return { ...current, ...next, ...(changesSys1Endpoint ? { credentialRef: '' } : {}) }
+      const reused =
+        next.credentialRef && next.credentialRef.startsWith('account://')
+          ? reusableAccountOptions.find((item) => item.id === next.credentialRef)
+          : undefined
+      return {
+        ...current,
+        ...next,
+        ...(reused && next.baseUrl === undefined ? { baseUrl: reused.baseUrl } : {}),
+        ...(changesSys1Endpoint ? { credentialRef: '' } : {}),
+      }
     })
   }
   const valid = (current: EditorDraft): { models: ConfigModel[]; model?: string } | undefined => {
@@ -252,6 +279,15 @@ function SideModels({
         return undefined
       }
       return voice
+    }
+    if (current.providerId === 'agnes-media-image') {
+      const mediaRows = current.models.map((row) => ({
+        ...row,
+        name: row.name.trim() || row.id.trim(),
+        mediaCapabilities: row.mediaCapabilities?.length ? row.mediaCapabilities : (['image'] as const),
+      }))
+      const models = readModels(mediaRows, VOICE_LIMITS)
+      return models && { models }
     }
     const models = readModels(current.models)
     return models && { models }
@@ -453,7 +489,7 @@ function SideModels({
       busy={busy}
       fieldError={fieldError}
       endpointChanged={endpointChanged}
-      options={options}
+      options={credentialOptions}
       testState={testState}
       status={statusLine}
       onPatch={patch}

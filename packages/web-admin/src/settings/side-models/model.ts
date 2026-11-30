@@ -9,21 +9,22 @@ import type {
 } from '@agnes/protocol'
 
 /** The payload-only adapters the account store serves; the first is the default for a new entry. */
-export const SIDE_PROVIDERS = ['agnes-sys1', 'typesafe-systemone', 'openai-audio'] as const
+export const SIDE_PROVIDERS = ['agnes-sys1', 'typesafe-systemone', 'openai-audio', 'agnes-media-image'] as const
 export type SideProviderId = (typeof SIDE_PROVIDERS)[number]
 /**
  * Which settings page lists an adapter's accounts: decision models (Agnes Sys1, Jev) on the model
- * page, voice models on the voice page.
+ * page, voice models on the voice page, media models in the image & video generation section.
  */
-export type SideModelKind = 'decision' | 'voice'
+export type SideModelKind = 'decision' | 'voice' | 'media'
 export const KIND_PROVIDERS: Readonly<Record<SideModelKind, readonly SideProviderId[]>> = {
   decision: ['agnes-sys1', 'typesafe-systemone'],
   voice: ['openai-audio'],
+  media: ['agnes-media-image'],
 }
 export type AudioRole = NonNullable<ConfigModel['audioRole']>
 const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1'
-/** Voice models have no context window or output cap of their own; these fixed values stand in. */
-const VOICE_LIMITS = { contextWindow: 65536, maxTokens: 4096 } as const
+/** Voice and media models have no context window or output cap of their own; fixed values stand in. */
+export const VOICE_LIMITS = { contextWindow: 65536, maxTokens: 4096 } as const
 
 export type SideModelsClient = {
   get(): Promise<ConfigSnapshot>
@@ -41,6 +42,9 @@ export type ModelDraft = {
   key: string
   /** Voice side models only: the operation this row serves. */
   audioRole?: AudioRole
+  /** Media side models only: declared capabilities and wire protocol. */
+  mediaCapabilities?: NonNullable<ConfigModel['mediaCapabilities']>
+  mediaWire?: ConfigModel['mediaWire']
   id: string
   name: string
   contextWindow: string
@@ -122,6 +126,8 @@ export function toDraft(model: ConfigModel): ModelDraft {
   return {
     key: crypto.randomUUID(),
     ...(model.audioRole ? { audioRole: model.audioRole } : {}),
+    ...(model.mediaCapabilities ? { mediaCapabilities: [...model.mediaCapabilities] } : {}),
+    ...(model.mediaWire ? { mediaWire: model.mediaWire } : {}),
     id: model.id,
     name: model.name,
     contextWindow: String(model.contextWindow ?? ''),
@@ -161,6 +167,8 @@ export function readModels(
       contextWindow: fixed ? fixed.contextWindow : Number(row.contextWindow),
       maxTokens: fixed ? fixed.maxTokens : Number(row.maxTokens),
       ...(row.audioRole ? { audioRole: row.audioRole } : {}),
+      ...(row.mediaCapabilities?.length ? { mediaCapabilities: [...row.mediaCapabilities] } : {}),
+      ...(row.mediaWire ? { mediaWire: row.mediaWire } : {}),
       ...(priced
         ? {
             cost: {
@@ -220,7 +228,16 @@ export function voiceModels(
  * being its default; the voice presets differ in label, so their routes never collide.
  */
 export type AdapterPreset = Readonly<{
-  id: 'sys1-cn' | 'sys1-intl' | 'jev' | 'siliconflow' | 'openai' | 'stepfun'
+  id:
+    | 'sys1-cn'
+    | 'sys1-intl'
+    | 'jev'
+    | 'siliconflow'
+    | 'openai'
+    | 'stepfun'
+    | 'media-openrouter'
+    | 'media-openai'
+    | 'media-custom'
   provider: SideProviderId
   nameKey: string
   labelKey: string
@@ -291,6 +308,63 @@ export const ADAPTER_PRESETS: readonly AdapterPreset[] = [
   ),
   voicePreset('openai', 'https://api.openai.com/v1', 'gpt-4o-mini-transcribe', 'gpt-4o-mini-tts'),
   voicePreset('stepfun', 'https://api.stepfun.com/v1', 'stepaudio-3-asr-max', 'stepaudio-3-tts'),
+  {
+    id: 'media-openrouter',
+    provider: 'agnes-media-image',
+    nameKey: 'side.preset.media-openrouter',
+    labelKey: 'side.prefillLabel.media-openrouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    fixedLimits: VOICE_LIMITS,
+    models: () => [
+      {
+        ...blankModel(),
+        id: 'google/gemini-2.5-flash-image',
+        name: 'Gemini 2.5 Flash Image',
+        contextWindow: '65536',
+        maxTokens: '4096',
+        mediaCapabilities: ['image'],
+        mediaWire: 'openrouter-images',
+      },
+    ],
+  },
+  {
+    id: 'media-openai',
+    provider: 'agnes-media-image',
+    nameKey: 'side.preset.media-openai',
+    labelKey: 'side.prefillLabel.media-openai',
+    baseUrl: 'https://api.openai.com/v1',
+    fixedLimits: VOICE_LIMITS,
+    models: () => [
+      {
+        ...blankModel(),
+        id: 'gpt-image-1',
+        name: 'GPT Image 1',
+        contextWindow: '65536',
+        maxTokens: '4096',
+        mediaCapabilities: ['image'],
+        mediaWire: 'openai-images',
+      },
+    ],
+  },
+  {
+    id: 'media-custom',
+    provider: 'agnes-media-image',
+    nameKey: 'side.preset.media-custom',
+    labelKey: 'side.prefillLabel.media-custom',
+    baseUrl: 'https://api.openai.com/v1',
+    fixedLimits: VOICE_LIMITS,
+    models: () => [
+      {
+        ...blankModel(),
+        id: '',
+        name: '',
+        contextWindow: '65536',
+        maxTokens: '4096',
+        mediaCapabilities: ['image'],
+        mediaWire: 'openai-images',
+      },
+    ],
+  },
 ]
 
 export const isSideProvider = (value: string): value is SideProviderId =>
