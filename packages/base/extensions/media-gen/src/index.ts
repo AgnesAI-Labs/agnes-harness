@@ -177,7 +177,11 @@ async function loadReferenceImage(
     if (bytes.byteLength === 0 || bytes.byteLength > MAX_REF_IMAGE_BYTES) {
       throw new Error(`Reference artifact ${trimmed} exceeds the 10 MiB limit or is empty.`)
     }
-    const mimeType = sniffReferenceMime(bytes, ref.name)
+    const mimeType =
+      sniffReferenceMime(bytes) ??
+      (ref.mime === 'image/png' || ref.mime === 'image/jpeg' || ref.mime === 'image/webp'
+        ? ref.mime
+        : undefined)
     if (!mimeType) {
       throw new Error(`Reference artifact ${trimmed} is not a supported PNG, JPEG, or WebP image.`)
     }
