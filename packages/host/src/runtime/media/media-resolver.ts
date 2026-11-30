@@ -20,6 +20,7 @@ function inferWire(account: ConfigAccount, model: ConfigModel, kind: MediaKind):
     return 'openai-images'
   }
   if (KNOWN_IMAGE_MODELS.has(model.id) && model.id.includes('/')) return 'openrouter-images'
+  if (/^(gpt-image-|dall-e-)/i.test(model.id)) return 'openai-images'
   return 'chat-modalities'
 }
 

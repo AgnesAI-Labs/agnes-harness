@@ -45,6 +45,10 @@ const customAccount: ConfigAccount = {
       mediaCapabilities: ['image'],
       mediaWire: 'openai-images',
     },
+    {
+      id: 'gpt-image-2',
+      name: 'GPT Image 2',
+    },
   ],
   enabled: true,
   credentialConfigured: true,
@@ -77,6 +81,7 @@ describe('MediaCapabilityResolver & MediaService', () => {
     expect(candidates.map((c) => [c.model, c.source, c.wire])).toEqual([
       ['google/gemini-2.5-flash-image', 'existing-auto', 'openrouter-images'],
       ['relay-img', 'existing-manual', 'openai-images'],
+      ['gpt-image-2', 'existing-auto', 'openai-images'],
       ['black-forest-labs/flux.2-pro', 'dedicated', 'openrouter-images'],
     ])
   })
