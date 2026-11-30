@@ -191,10 +191,148 @@ it('resumes using saved child identities after interrupted collection', async ()
   expect(first.isError).toBe(true)
   const run = Object.values(f.persisted().runs)[0]!
   expect(run.status).toBe('interrupted')
+  expect(f.cancelled).toEqual([])
   expect(f.tasks).toHaveLength(2)
   f.hold(false)
   const recovered = await f.tools.get('workflow')!.execute({ runId: run.id }, f.ctx)
   expect(recovered.isError).toBe(false)
+  expect(f.tasks).toHaveLength(3)
+})
+
+it.each(['paused', 'waiting_approval', 'disconnected'] as const)(
+  'retains a %s child without cancelling it and resumes with the original runId',
+  async (nonTerminal) => {
+    for (const stagePhase of ['initial-poll', 'during-wait'] as const) {
+      const f = await fixture()
+      const resumed: string[] = []
+      let active = true
+      f.ctx.subagent.resume = async (childKey) => {
+        resumed.push(childKey)
+        return { childKey, status: 'running' }
+      }
+      f.ctx.subagent.collect = async (childKey, opts) => {
+        if (active && childKey === 'child-2') {
+          if (stagePhase === 'during-wait' && opts?.wait !== true) return { childKey, status: 'running' }
+          return { childKey, status: nonTerminal }
+        }
+        return {
+          childKey,
+          status: 'completed',
+          text: childKey + ' answer',
+          receipt: {
+            workspace: { cwd: '/w/' + childKey, isolation: 'worktree' },
+            tools: [{ seq: 5, name: 'write', isError: false }],
+            truncated: false,
+          },
+        }
+      }
+      const first = await f.tools.get('workflow')!.execute({ name: 'report', stages }, f.ctx)
+      expect(first.isError).toBe(true)
+      const run = Object.values(f.persisted().runs)[0]!
+      expect(run.status).toBe('interrupted')
+      expect(run.stages[0]?.members.map((m) => [m.childKey, m.status])).toEqual([
+        ['child-1', 'completed'],
+        ['child-2', nonTerminal],
+      ])
+      expect(f.cancelled).toEqual([])
+      expect(resumed).toEqual([])
+      expect(f.tasks).toHaveLength(2)
+      expect(run.error).toContain('Member B (child-2)')
+      if (nonTerminal === 'paused' || nonTerminal === 'waiting_approval')
+        expect(run.error).toContain('do not poll')
+
+      // Resuming while the child is still parked keeps the run interrupted without cancelling or respawning.
+      const premature = await f.tools.get('workflow')!.execute({ runId: run.id }, f.ctx)
+      expect(premature.isError).toBe(true)
+      expect(premature.structured).toMatchObject({ id: run.id, runId: run.id, status: 'interrupted' })
+      expect(f.cancelled).toEqual([])
+      expect(resumed).toEqual([])
+      expect(f.tasks).toHaveLength(2)
+
+      active = false
+      const recovered = await f.tools.get('workflow')!.execute({ runId: run.id }, f.ctx)
+      expect(recovered.isError).toBe(false)
+      expect(recovered.structured).toMatchObject({
+        id: run.id,
+        runId: run.id,
+        status: 'completed',
+        error: '',
+      })
+      expect(f.cancelled).toEqual([])
+      expect(f.tasks).toHaveLength(3)
+      const prior = JSON.parse(f.tasks[2]!.split('Previous stage results:\n')[1]!)
+      expect(prior.execution).toMatchObject({ runId: run.id, status: 'running' })
+      const finished = f.persisted().runs[run.id]!
+      expect(finished.status).toBe('completed')
+      expect(finished.error).toBe('')
+      const status = await f.tools.get('workflow_status')!.execute({ runId: run.id }, f.ctx)
+      expect(status.structured).toMatchObject({ runId: run.id, status: 'completed', error: '' })
+      expect(finished.stages[0]?.members.map((m) => m.childKey)).toEqual(['child-1', 'child-2'])
+      expect(finished.stages[1]?.members[0]?.status).toBe('completed')
+    }
+  },
+)
+
+it.each(['paused', 'waiting_approval', 'disconnected'] as const)(
+  'preserves a %s child when a sibling fails and records the failure after the child settles',
+  async (parked) => {
+    const f = await fixture()
+    let recovered = false
+    const origCancel = f.ctx.subagent.cancel
+    f.ctx.subagent.cancel = async (childKey) => {
+      if (childKey === 'child-1') throw new Error('already-failed child must not be cancelled')
+      return origCancel(childKey)
+    }
+    f.ctx.subagent.collect = async (childKey) => ({
+      childKey,
+      status: childKey === 'child-1' ? 'failed' : recovered ? 'completed' : parked,
+    })
+    const workflow = f.tools.get('workflow')!
+    await workflow.execute({ name: 'report', stages }, f.ctx)
+    const run = Object.values(f.persisted().runs)[0]!
+    expect(run.status).toBe('interrupted')
+    expect(run.error).toContain('Member B (child-2)')
+    expect(run.error).toContain('Sibling A already failed')
+    expect(run.stages[0]!.members.map((m) => m.status)).toEqual(['failed', parked])
+    expect(f.cancelled).toEqual([])
+
+    recovered = true
+    const again = await workflow.execute({ runId: run.id }, f.ctx)
+    expect(again.structured).toMatchObject({ runId: run.id, status: 'failed' })
+    expect(f.persisted().runs[run.id]!.stages[0]!.members).toMatchObject([
+      { childKey: 'child-1', status: 'failed' },
+      { childKey: 'child-2', status: 'completed' },
+    ])
+    expect(f.cancelled).toEqual([])
+    expect(f.tasks).toHaveLength(2)
+  },
+)
+
+it('returns an interrupted run at the collection deadline and reuses the parked and running children', async () => {
+  const f = await fixture()
+  const workflow = f.tools.get('workflow')!
+  let recovered = false
+  f.ctx.subagent.collect = async (childKey, options) => {
+    // The production blocking collector waits for the session lease, until after the tool deadline.
+    if (options?.wait) {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      f.ac.abort()
+    }
+    return { childKey, status: recovered ? 'completed' : childKey === 'child-1' ? 'paused' : 'running' }
+  }
+  const first = await workflow.execute({ name: 'report', stages }, { ...f.ctx, timeoutMs: 60 })
+  const run = Object.values(f.persisted().runs)[0]!
+  expect(first.structured).toMatchObject({ runId: run.id, status: 'interrupted' })
+  expect(run.stages[0]!.members.map((m) => [m.childKey, m.status])).toEqual([
+    ['child-1', 'paused'],
+    ['child-2', 'running'],
+  ])
+  expect(f.cancelled).toEqual([])
+  expect(f.ac.signal.aborted).toBe(false)
+
+  recovered = true
+  const again = await workflow.execute({ runId: run.id }, { ...f.ctx, timeoutMs: 1000 })
+  expect(again.structured).toMatchObject({ runId: run.id, status: 'completed', error: '' })
   expect(f.tasks).toHaveLength(3)
 })
 
@@ -298,7 +436,17 @@ it('offers its run records to the Host and reads a run as finished only when eve
   // A run that has not finished, or has any member that is not completed, is not finished.
   for (const status of ['running', 'failed', 'cancelled', 'interrupted'])
     expect(finishedRun(run.id, { ...run, status })).toBe('not-completed')
-  for (const status of ['pending', 'starting', 'running', 'failed', 'cancelled', 'interrupted']) {
+  for (const status of [
+    'pending',
+    'starting',
+    'running',
+    'paused',
+    'waiting_approval',
+    'disconnected',
+    'failed',
+    'cancelled',
+    'interrupted',
+  ]) {
     const broken = structuredClone(run)
     broken.stages[1]!.members[0]!.status = status
     expect(finishedRun(run.id, broken), status).toBe('not-completed')

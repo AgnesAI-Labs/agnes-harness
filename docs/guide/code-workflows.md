@@ -85,6 +85,12 @@ before its identity is recorded, resume refuses another dispatch. Reconcile that
 ambiguous child before starting a new run. Cancellation cancels accepted
 children; a cancelled or failed run cannot be resumed.
 
+A workflow with a paused, approval-blocked, or disconnected child returns as
+interrupted and preserves that child even if a sibling fails. Resume after the
+child recovers to collect its result and settle the stage. When the collection
+time limit is reached, the workflow also returns as interrupted and retains its
+children for the next call with the same `runId`.
+
 A spawned in-process child starts with its own task conversation. Its ledger keeps the parent
 ancestry for audit, but the model does not receive the parent's in-flight tool calls or prior
 conversation. A forked child inherits the prefix captured before its delegating tool call; its

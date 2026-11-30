@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { ToolContext, WorkflowRunSource } from '@agnes/extension-api'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { ChildStatus, ToolContext, WorkflowRunSource } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
 import { renderInteractionSurface, tableSurface } from '../../../src/interaction-surfaces.js'
@@ -34,6 +35,45 @@ const meta = {
 
   deferLoading: 'auto' as const,
   requiresApproval: 'never' as const,
+}
+
+const PARKED_CHILD_STATUSES = new Set(['paused', 'waiting_approval', 'disconnected'])
+const NON_TERMINAL_CHILD_STATUSES = new Set([...PARKED_CHILD_STATUSES, 'starting', 'running', 'interrupted'])
+const WAIT_MESSAGE = 'Child is still running; resume this workflow by runId'
+
+function nonTerminalMessage(status: string, member?: { name: string; childKey: string }): string {
+  const target = member?.childKey ? `Member ${member.name} (${member.childKey})` : 'Child'
+  if (status === 'paused')
+    return `${target} is paused; do not poll in a loop — resume this workflow by runId after resuming the child`
+  if (status === 'waiting_approval')
+    return `${target} is waiting for approval; do not poll in a loop — resume this workflow by runId after handling approval`
+  if (status === 'disconnected')
+    return `${target} is temporarily disconnected; resume this workflow by runId once reconnected`
+  if (status === 'interrupted') return `${target} is interrupted; resume this workflow by runId`
+  return member?.childKey ? `${target} is still running; resume this workflow by runId` : WAIT_MESSAGE
+}
+
+async function collectChild(ctx: ToolContext, childKey: string, deadline?: number): Promise<ChildStatus> {
+  let child = await ctx.subagent.collect(childKey, { wait: false })
+  const interrupted = child.status === 'interrupted'
+  if (interrupted && (deadline === undefined || performance.now() < deadline)) {
+    ctx.signal.throwIfAborted()
+    await ctx.subagent.resume(childKey)
+    if (deadline !== undefined) child = await ctx.subagent.collect(childKey, { wait: false })
+  }
+  if (deadline === undefined) {
+    return interrupted || child.status === 'starting' || child.status === 'running'
+      ? ctx.subagent.collect(childKey, { wait: true })
+      : child
+  }
+  // Blocking collection waits against the session lease, which can outlast this tool call.
+  while (child.status === 'starting' || child.status === 'running') {
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) break
+    await delay(Math.min(20, remaining), undefined, { signal: ctx.signal })
+    child = await ctx.subagent.collect(childKey, { wait: false })
+  }
+  return child
 }
 
 async function state(ctx: ToolContext): Promise<State> {
@@ -125,6 +165,10 @@ const workflowPlugin = defineAgnesPlugin({
           ),
           meta,
           async execute(args, ctx) {
+            const deadline = Number.isFinite(ctx.timeoutMs)
+              ? performance.now() + Math.max(0, ctx.timeoutMs - Math.min(2000, ctx.timeoutMs / 4))
+              : undefined
+            const waitExpired = () => deadline !== undefined && performance.now() >= deadline
             const previous = await state(ctx)
             let run = args.runId ? previous.runs[args.runId] : undefined
             if (args.runId && !run) throw new Error('Unknown workflow run')
@@ -180,12 +224,15 @@ const workflowPlugin = defineAgnesPlugin({
                 })
               return writes
             }
+            current.status = 'running'
+            current.error = ''
             current.toolUseId = ctx.session.toolUseId
             await save()
             try {
               let input = ''
               for (const stage of current.stages) {
                 ctx.signal.throwIfAborted()
+                if (waitExpired()) throw new Error('Workflow wait limit reached; resume by runId')
                 ctx.progress('Workflow ' + current.name + ': ' + stage.name)
                 const settled = await Promise.allSettled(
                   stage.members.map(async (m) => {
@@ -228,14 +275,15 @@ const workflowPlugin = defineAgnesPlugin({
                       m.status = 'running'
                       await save()
                     }
-                    let child = await ctx.subagent.collect(m.childKey, { wait: false })
-                    if (child.status === 'interrupted') {
-                      await ctx.subagent.resume(m.childKey)
+                    const child = await collectChild(ctx, m.childKey, deadline)
+                    ctx.signal.throwIfAborted()
+                    if (NON_TERMINAL_CHILD_STATUSES.has(child.status)) {
+                      if (m.status !== child.status) {
+                        m.status = child.status
+                        await save()
+                      }
+                      throw new Error(nonTerminalMessage(child.status, m))
                     }
-                    if (child.status !== 'completed' && child.status !== 'idle')
-                      child = await ctx.subagent.collect(m.childKey, { wait: true })
-                    if (child.status === 'running' || child.waitTimedOut)
-                      throw new Error('Child is still running; resume this workflow by runId')
                     m.status =
                       child.status === 'completed' || child.status === 'idle' ? 'completed' : 'failed'
                     m.text = new TextDecoder().decode(
@@ -246,6 +294,7 @@ const workflowPlugin = defineAgnesPlugin({
                     if (m.status !== 'completed') throw new Error('Workflow child failed')
                   }),
                 )
+                ctx.signal.throwIfAborted()
                 const failed = settled.find((s) => s.status === 'rejected')
                 if (failed?.status === 'rejected') throw failed.reason
                 input = JSON.stringify({
@@ -263,21 +312,35 @@ const workflowPlugin = defineAgnesPlugin({
               const pending = current.stages
                 .flatMap((s) => s.members)
                 .filter((m) => m.status !== 'completed' && m.childKey)
+              const cancellable = pending.filter((m) => m.status !== 'failed' && m.status !== 'cancelled')
+              const parked = pending.filter((m) => PARKED_CHILD_STATUSES.has(m.status))
+              const failedMembers = current.stages
+                .flatMap((s) => s.members)
+                .filter((m) => m.status === 'failed')
               if (ctx.signal.aborted || persistenceFailed) {
                 const cancelled = await Promise.allSettled(
-                  pending.map((m) => ctx.subagent.cancel(m.childKey)),
+                  cancellable.map((m) => ctx.subagent.cancel(m.childKey)),
                 )
                 cancelled.forEach((outcome, i) => {
-                  if (outcome.status === 'fulfilled') pending[i]!.status = 'cancelled'
+                  if (outcome.status === 'fulfilled') cancellable[i]!.status = 'cancelled'
                 })
                 current.status = cancelled.some((c) => c.status === 'rejected') ? 'interrupted' : 'cancelled'
-              } else if (current.stages.some((s) => s.members.some((m) => m.status === 'failed'))) {
+              } else if (parked.length > 0 || waitExpired()) {
+                current.status = 'interrupted'
+                if (parked.length > 0) {
+                  const base = parked.map((m) => nonTerminalMessage(m.status, m)).join('; ')
+                  const siblingFailure = failedMembers.length
+                    ? ` Sibling ${failedMembers.map((m) => m.name).join(', ')} already failed, so resuming by runId after recovery will collect parked results and then settle the run as failed.`
+                    : ''
+                  current.error = `${base}${siblingFailure}`.slice(0, 512)
+                }
+              } else if (failedMembers.length > 0) {
                 const cancelled = await Promise.allSettled(
-                  pending.map((m) => ctx.subagent.cancel(m.childKey)),
+                  cancellable.map((m) => ctx.subagent.cancel(m.childKey)),
                 )
                 cancelled.forEach((outcome, i) => {
-                  const m = pending[i]
-                  if (outcome.status === 'fulfilled' && m && m.status !== 'failed') m.status = 'cancelled'
+                  const m = cancellable[i]
+                  if (outcome.status === 'fulfilled' && m) m.status = 'cancelled'
                 })
                 current.status = cancelled.some((c) => c.status === 'rejected') ? 'interrupted' : 'failed'
               } else current.status = 'interrupted'
