@@ -1,7 +1,16 @@
 import { InferenceEvent as InferenceEventSchema } from '@agnes/protocol/gen/model'
 import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
-import { MediaAdapter, pollUntilDone, type VideoClient, type WireEvent } from '../src/index.js'
+import {
+  callChatModalitiesImage,
+  callOpenAiImages,
+  KNOWN_IMAGE_MODELS,
+  MediaAdapter,
+  MediaImageWireError,
+  pollUntilDone,
+  type VideoClient,
+  type WireEvent,
+} from '../src/index.js'
 import { fakeModel, fakeRequest } from '../testkit/index.js'
 
 const videoModel = fakeModel({
@@ -225,5 +234,108 @@ describe('MediaAdapter video', () => {
       },
     ])
     expect(events.map((e) => e.type)).toEqual(['media', 'media', 'media', 'usage', 'done'])
+  })
+})
+
+describe('wire-image adapters', () => {
+  const pngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64')
+
+  it('includes OpenRouter built-in image models in KNOWN_IMAGE_MODELS', () => {
+    expect(KNOWN_IMAGE_MODELS.has('google/gemini-2.5-flash-image')).toBe(true)
+    expect(KNOWN_IMAGE_MODELS.has('black-forest-labs/flux.2-pro')).toBe(true)
+  })
+
+  it('calls chat-modalities endpoint with reference images and decodes data URLs', async () => {
+    let seenUrl = ''
+    let seenBody: Record<string, unknown> = {}
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      seenUrl = String(url)
+      seenBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: 'A stylized illustration',
+                images: [{ image_url: { url: `data:image/png;base64,${pngB64}` } }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof globalThis.fetch
+
+    const res = await callChatModalitiesImage({
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: 'sk-test-secret',
+      model: 'google/gemini-2.5-flash-image',
+      prompt: 'make it watercolor',
+      aspectRatio: '16:9',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+
+    expect(seenUrl).toBe('https://openrouter.ai/api/v1/chat/completions')
+    expect(seenBody.modalities).toEqual(['image', 'text'])
+    expect(seenBody.image_config).toEqual({ aspect_ratio: '16:9' })
+    expect(res.images).toHaveLength(1)
+    expect(res.images[0]?.mimeType).toBe('image/png')
+    expect(res.images[0]?.revisedPrompt).toBe('A stylized illustration')
+  })
+
+  it('redacts errors and classifies 401 as AUTH without leaking body or key', async () => {
+    const fetchImpl = (async () =>
+      new Response('secret-key-echo sk-test-secret', { status: 401 })) as typeof globalThis.fetch
+    await expect(
+      callChatModalitiesImage({
+        baseUrl: 'https://openrouter.ai/api/v1',
+        apiKey: 'sk-test-secret',
+        model: 'google/gemini-2.5-flash-image',
+        prompt: 'cat',
+        signal: new AbortController().signal,
+        fetchImpl,
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof MediaImageWireError &&
+        err.code === 'AUTH' &&
+        !err.message.includes('sk-test-secret'),
+    )
+  })
+
+  it('supports OpenAI /images/generations and /images/edits', async () => {
+    const urls: string[] = []
+    const fetchImpl = (async (url: string | URL | Request) => {
+      urls.push(String(url))
+      return new Response(
+        JSON.stringify({ data: [{ b64_json: pngB64, revised_prompt: 'refined cat' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof globalThis.fetch
+
+    const gen = await callOpenAiImages({
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test',
+      model: 'gpt-image-1',
+      prompt: 'cat',
+      aspectRatio: '1:1',
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+    expect(urls[0]).toBe('https://api.openai.com/v1/images/generations')
+    expect(gen.images[0]?.revisedPrompt).toBe('refined cat')
+
+    await callOpenAiImages({
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test',
+      model: 'gpt-image-1',
+      prompt: 'add hat',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+    expect(urls[1]).toBe('https://api.openai.com/v1/images/edits')
   })
 })

@@ -4,8 +4,23 @@ export { AGNES_SYS1_WIRE_API, AgnesSys1Adapter } from './adapters/agnes-sys1/ind
 export { JEV_WIRE_API, JevAdapter } from './adapters/jev/index.js'
 export type { ImagesImpl } from './adapters/media/index.js'
 export { IMAGE_ROUTE, MediaAdapter, VIDEO_ROUTE } from './adapters/media/index.js'
+export { MediaImageSideAdapter } from './adapters/media/media-side-adapter.js'
 export type { VideoClient, VideoStatus } from './adapters/media/video-job.js'
 export { pollUntilDone } from './adapters/media/video-job.js'
+export type {
+  MediaImageWireInput,
+  MediaImageWireItem,
+  MediaImageWireResult,
+} from './adapters/media/wire-image.js'
+export {
+  callChatModalitiesImage,
+  callOpenAiImages,
+  KNOWN_IMAGE_MODELS,
+  MAX_GENERATED_IMAGE_BYTES,
+  MEDIA_IMAGE_ADAPTER_VERSION,
+  MEDIA_IMAGE_WIRE_API,
+  MediaImageWireError,
+} from './adapters/media/wire-image.js'
 export {
   MAX_SPEECH_BYTES,
   OPENAI_AUDIO_WIRE_API,
