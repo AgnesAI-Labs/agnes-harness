@@ -423,7 +423,18 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
         setNotice(zh ? `已生成 ${res.items.length} 张图像` : `Generated ${res.items.length} image(s)`)
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
+      const data = err && typeof err === 'object' && 'data' in err ? (err as { data?: unknown }).data : undefined
+      const detail =
+        data && typeof data === 'object'
+          ? typeof (data as { message?: unknown }).message === 'string' &&
+            (data as { message: string }).message.trim()
+            ? (data as { message: string }).message.trim()
+            : typeof (data as { publicReason?: unknown }).publicReason === 'string' &&
+                (data as { publicReason: string }).publicReason.trim()
+              ? (data as { publicReason: string }).publicReason.trim()
+              : ''
+          : ''
+      const msg = detail || (err instanceof Error ? err.message : String(err))
       setError(msg || (zh ? '生成失败，请检查模型配置与密钥。' : 'Generation failed.'))
     } finally {
       setGenerating(false)
@@ -857,7 +868,7 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
           </div>
           {history.length === 0 ? (
             <EmptyState
-              icon="sparkles"
+              icon={<Icon name="sparkles" size={48} />}
               title={zh ? '还没有生成记录' : 'No creations yet'}
               description={
                 mode === 'video'
