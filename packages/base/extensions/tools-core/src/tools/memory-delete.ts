@@ -30,26 +30,38 @@ export const memoryDeleteTool = defineTool({
     const revision = ctx.fs.revision?.bind(ctx.fs)
     const fullPath = /[\\/]/.test(args.path) ? normalizeWorkspacePath(args.path, ctx.cwd).abs : undefined
     const leaf = args.path.split(/[\\/]/).at(-1)?.toLowerCase() ?? ''
-    // Without a revision port, only a successful explicit-path removal confirms an observation.
-    // With a revision port, also probe same-leaf observed paths (e.g. symlink/case spelling variants
-    // on macOS/Windows); pre-remove revision + post-remove ENOENT ensure unrelated files stay intact.
+    // Match the explicit path plus same-leaf observed paths (bare-name deletions and symlink/case
+    // aliases). When revision() is available, it proves provider ownership; otherwise stat() proves
+    // an observed file disappeared across remove(), leaving unrelated files untouched.
     const candidateSet = new Set<string>()
     if (fullPath !== undefined) candidateSet.add(fullPath)
-    if (revision && leaf) {
+    if (leaf) {
       for (const path of observedPaths(ctx.session.key)) {
         const entryLeaf = path.split('/').at(-1)?.toLowerCase() ?? ''
         if (entryLeaf === leaf) candidateSet.add(path)
       }
     }
-    const targets = new Map<string, { seen: string; probe: string }>()
+    type Confirmation = 'revision' | 'stat' | 'explicit-remove'
+    const targets = new Map<string, { seen: string; probe: string; confirm: Confirmation }>()
     for (const candidate of candidateSet) {
       const seen = observedVersion(ctx.session.key, candidate)
       if (seen === undefined) continue
       const probe = fullPath !== undefined && candidate === fullPath ? args.path : candidate
+      if (revision) {
+        try {
+          if ((await revision(probe)) !== undefined)
+            targets.set(candidate, { seen, probe, confirm: 'revision' })
+        } catch {
+          // An unreadable candidate cannot identify an existing memory topic.
+        }
+        continue
+      }
       try {
-        if (!revision || (await revision(probe)) !== undefined) targets.set(candidate, { seen, probe })
+        await ctx.fs.stat(probe)
+        targets.set(candidate, { seen, probe, confirm: 'stat' })
       } catch {
-        // An unreadable candidate cannot identify the memory topic.
+        if (fullPath !== undefined && candidate === fullPath)
+          targets.set(candidate, { seen, probe, confirm: 'explicit-remove' })
       }
     }
     try {
@@ -71,13 +83,21 @@ export const memoryDeleteTool = defineTool({
         ],
       }
     }
-    for (const [abs, { seen, probe }] of targets) {
+    for (const [abs, { seen, probe, confirm }] of targets) {
       // Confirm the observed topic disappeared and leave newer observations alone.
-      let deleted = !revision
-      try {
-        await revision?.(probe)
-      } catch (error) {
-        deleted = (error as { code?: string } | null)?.code === 'ENOENT'
+      let deleted = confirm === 'explicit-remove'
+      if (confirm === 'revision' && revision) {
+        try {
+          deleted = (await revision(probe)) === undefined
+        } catch (error) {
+          deleted = (error as { code?: string } | null)?.code === 'ENOENT'
+        }
+      } else if (confirm === 'stat') {
+        try {
+          await ctx.fs.stat(probe)
+        } catch (error) {
+          deleted = (error as { code?: string } | null)?.code === 'ENOENT'
+        }
       }
       if (deleted && observedVersion(ctx.session.key, abs) === seen) observe(ctx.session.key, abs, undefined)
     }

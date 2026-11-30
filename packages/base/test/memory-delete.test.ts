@@ -124,6 +124,42 @@ it('clears symlink or case-variant full-path observations confirmed missing whil
   expect(observedVersion(ctx.session.key, workspaceAbs)).toBe('ws-v1')
 })
 
+it.each(['omit-revision', 'undefined-on-missing'] as const)(
+  'clears bare-name deleted topic observation for custom providers (%s) without affecting workspace or surviving variants',
+  async (mode) => {
+    const workspaceAbs = '/work/proj/prefs.md'
+    const memoryTopic = '/memory/workspaces/ws/prefs.md'
+    const survivingCaseVariant = '/memory/workspaces/ws/Prefs.md'
+    const ctx = fakeToolContext({
+      sessionKey: `memory-delete-custom-${mode}`,
+      files: {
+        [workspaceAbs]: 'workspace prefs',
+        [memoryTopic]: 'memory prefs',
+        [survivingCaseVariant]: 'memory Prefs',
+      },
+    })
+    observe(ctx.session.key, workspaceAbs, 'ws-v1')
+    observe(ctx.session.key, memoryTopic, 'sha256:v1')
+    observe(ctx.session.key, survivingCaseVariant, 'sha256:v2')
+    const remove = async () => {
+      ctx.mem.files.delete(memoryTopic)
+    }
+    const revision =
+      mode === 'undefined-on-missing'
+        ? async (target: string) =>
+            target === workspaceAbs ? undefined : ctx.mem.files.has(target) ? 'rev-1' : undefined
+        : undefined
+    const result = await memoryDeleteTool.execute(
+      { path: 'prefs.md' },
+      { ...ctx, fs: { ...ctx.fs, remove, ...(revision ? { revision } : {}) } },
+    )
+    expect(result.isError).toBeUndefined()
+    expect(observedVersion(ctx.session.key, memoryTopic)).toBeUndefined()
+    expect(observedVersion(ctx.session.key, survivingCaseVariant)).toBe('sha256:v2')
+    expect(observedVersion(ctx.session.key, workspaceAbs)).toBe('ws-v1')
+  },
+)
+
 it('reports unavailable and attested refusals, and propagates ambiguous failures', async () => {
   const ctx = fakeToolContext()
   const args = { path: 'prefs.md' }
