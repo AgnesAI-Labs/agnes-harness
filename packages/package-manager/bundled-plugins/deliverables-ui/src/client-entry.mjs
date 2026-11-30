@@ -12,6 +12,7 @@ import { Fragment, createElement as h, useEffect, useState, useSyncExternalStore
 /** Immutable snapshot preview and download; the backend authorizes both resource loaders. */
 export function FileCard({ file, ctx, inline = false, subtitle }) {
   const [preview, setPreview] = useState()
+  const [lightboxOpen, setLightboxOpen] = useState(false)
   const [error, setError] = useState()
   const [notice, setNotice] = useState()
   const [busy, setBusy] = useState(false)
@@ -27,6 +28,8 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
   }, [owner])
   const zh = ctx.locale.locale === 'zh-CN'
   const mime = file.artifact.mime
+  const isRasterImage = ['image/png', 'image/jpeg', 'image/webp'].includes(mime)
+  const isVideo = ['video/mp4', 'video/webm'].includes(mime)
   const kind =
     mime === 'text/html'
       ? 'html'
@@ -34,45 +37,26 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
         ? 'markdown'
         : mime === 'application/pdf'
           ? 'pdf'
-          : ['image/png', 'image/jpeg', 'image/svg+xml'].includes(mime) ||
-              (mime === 'application/octet-stream' && /\.svg$/i.test(file.name))
-            ? 'image'
-            : mime.startsWith('text/') || ['application/json', 'application/javascript'].includes(mime)
-              ? 'text'
-              : undefined
-  const previewable = Boolean(kind) && file.artifact.size <= 1024 * 1024
+          : isVideo
+            ? 'video'
+            : isRasterImage ||
+                mime === 'image/svg+xml' ||
+                (mime === 'application/octet-stream' && /\.svg$/i.test(file.name))
+              ? 'image'
+              : mime.startsWith('text/') || ['application/json', 'application/javascript'].includes(mime)
+                ? 'text'
+                : undefined
+  const maxPreviewBytes =
+    kind === 'video' ? 100 * 1024 * 1024 : kind === 'image' ? 25 * 1024 * 1024 : 1024 * 1024
+  const previewable = Boolean(kind) && file.artifact.size <= maxPreviewBytes
+  const autoInlineMedia = Boolean(inline && previewable && (isRasterImage || isVideo))
   // Inline cards carry no action of their own, so the row text must say what clicking does.
   const unsupported = previewable
     ? undefined
     : zh
       ? '不支持站内预览，点击下载'
       : 'No in-app preview — click to download'
-  async function open(ensure = false) {
-    if (busy) return
-    if (!previewable) {
-      // Only a user's click may download; replayed panel selection is not a download request.
-      // Selection that cannot open a preview still needs an answer, or the panel looks broken.
-      if (!ensure) await download()
-      else
-        setNotice(
-          zh
-            ? '该格式不支持站内预览，请在交付物卡片上点击下载。'
-            : 'This format has no in-app preview. Use Download on the card.',
-        )
-      return
-    }
-    if (inline && file.workbench) {
-      if (ctx.requestPreview) ctx.requestPreview(file.id)
-      else workbenchNavigation.open('deliverables')
-      return
-    }
-    if (preview) {
-      if (ensure) return
-      preview.release()
-      owner.releases.delete(preview.release)
-      setPreview(undefined)
-      return
-    }
+  async function loadResource() {
     setBusy(true)
     setError(undefined)
     try {
@@ -101,6 +85,48 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
     } finally {
       if (owner.live) setBusy(false)
     }
+  }
+  // Automatically load raster images and videos inline inside conversation turns (ChatGPT-style).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: load once per immutable artifact snapshot.
+  useEffect(() => {
+    if (!autoInlineMedia) return
+    void loadResource()
+  }, [autoInlineMedia, file.artifact.sha256, file.laneId])
+  useEffect(() => {
+    if (!lightboxOpen) return
+    const onKey = (event) => {
+      if (event.key === 'Escape') setLightboxOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [lightboxOpen])
+  async function open(ensure = false) {
+    if (busy) return
+    if (!previewable) {
+      // Only a user's click may download; replayed panel selection is not a download request.
+      // Selection that cannot open a preview still needs an answer, or the panel looks broken.
+      if (!ensure) await download()
+      else
+        setNotice(
+          zh
+            ? '该格式不支持站内预览，请在交付物卡片上点击下载。'
+            : 'This format has no in-app preview. Use Download on the card.',
+        )
+      return
+    }
+    if (inline && file.workbench) {
+      if (ctx.requestPreview) ctx.requestPreview(file.id)
+      else workbenchNavigation.open('deliverables')
+      return
+    }
+    if (preview) {
+      if (ensure) return
+      preview.release()
+      owner.releases.delete(preview.release)
+      setPreview(undefined)
+      return
+    }
+    await loadResource()
   }
   async function download() {
     if (busy) return
@@ -148,20 +174,242 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
       ? 'html'
       : mime === 'application/pdf'
         ? 'pdf'
-        : mime.startsWith('image/')
-          ? 'image'
-          : mime === 'text/markdown'
-            ? 'markdown'
-            : mime.startsWith('text/')
-              ? 'text'
-              : 'file'
-  const icon = type === 'html' ? 'globe' : type === 'image' ? 'eye' : type === 'file' ? 'file' : 'file-text'
+        : mime.startsWith('video/')
+          ? 'video'
+          : mime.startsWith('image/')
+            ? 'image'
+            : mime === 'text/markdown'
+              ? 'markdown'
+              : mime.startsWith('text/')
+                ? 'text'
+                : 'file'
+  const icon =
+    type === 'html'
+      ? 'globe'
+      : type === 'video'
+        ? 'video'
+        : type === 'image'
+          ? 'eye'
+          : type === 'file'
+            ? 'file'
+            : 'file-text'
   const size = file.artifact.size
   const unit = size >= 1024 * 1024 ? 1024 * 1024 : 1024
   const formatted =
     size > 0 && size < 1024
       ? '<1 KiB'
       : `${new Intl.NumberFormat(ctx.locale.locale, { maximumFractionDigits: 1 }).format(size / unit)} ${unit === 1024 ? 'KiB' : 'MiB'}`
+  if (autoInlineMedia) {
+    return h(
+      'section',
+      {
+        className: 'deliverable-file deliverable-inline-media',
+        'data-testid': 'deliverable-file',
+        'data-placement': 'inline',
+        'data-open': !!preview,
+        style: {
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '8px',
+          maxWidth: isVideo ? '560px' : '480px',
+          marginTop: '6px',
+        },
+      },
+      preview?.url
+        ? isVideo
+          ? h('video', {
+              src: preview.url,
+              controls: true,
+              playsInline: true,
+              preload: 'metadata',
+              'aria-label': file.name,
+              style: {
+                width: '100%',
+                maxHeight: '380px',
+                borderRadius: '12px',
+                background: '#000',
+                display: 'block',
+                border: '1px solid var(--agnes-line-primary, rgba(127, 127, 127, 0.2))',
+              },
+            })
+          : h(
+              'button',
+              {
+                type: 'button',
+                onClick: () => setLightboxOpen(true),
+                'aria-label': `${zh ? '放大查看' : 'Expand'}: ${file.name}`,
+                style: {
+                  padding: 0,
+                  border: '1px solid var(--agnes-line-primary, rgba(127, 127, 127, 0.2))',
+                  borderRadius: '12px',
+                  overflow: 'hidden',
+                  background: 'var(--agnes-bg-card, rgba(127, 127, 127, 0.06))',
+                  cursor: 'zoom-in',
+                  display: 'block',
+                  width: 'fit-content',
+                  maxWidth: '100%',
+                },
+              },
+              h('img', {
+                src: preview.url,
+                alt: file.description || file.name,
+                decoding: 'async',
+                style: {
+                  display: 'block',
+                  maxWidth: '100%',
+                  maxHeight: '420px',
+                  width: 'auto',
+                  height: 'auto',
+                  objectFit: 'contain',
+                },
+              }),
+            )
+        : !error &&
+          h(
+            'div',
+            {
+              style: {
+                minHeight: '160px',
+                borderRadius: '12px',
+                border: '1px solid var(--agnes-line-primary, rgba(127, 127, 127, 0.2))',
+                background: 'var(--agnes-bg-card, rgba(127, 127, 127, 0.06))',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '13px',
+                color: 'var(--agnes-text-secondary, inherit)',
+              },
+            },
+            zh ? (isVideo ? '正在加载视频…' : '正在加载图片…') : isVideo ? 'Loading video…' : 'Loading image…',
+          ),
+      error && h(StatusMessage, { kind: 'error' }, error),
+      h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            flexWrap: 'wrap',
+            fontSize: '12px',
+            color: 'var(--agnes-text-secondary, inherit)',
+          },
+        },
+        h(
+          'span',
+          {
+            style: {
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              maxWidth: '280px',
+            },
+            title: file.description || file.name,
+          },
+          [file.name, formatted].filter(Boolean).join(' · '),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+          !isVideo &&
+            preview?.url &&
+            h(
+              Button,
+              {
+                size: 'small',
+                onClick: () => setLightboxOpen(true),
+              },
+              zh ? '放大' : 'Expand',
+            ),
+          h(
+            Button,
+            {
+              size: 'small',
+              disabled: busy,
+              onClick: () => {
+                void download()
+              },
+            },
+            zh ? '下载' : 'Download',
+          ),
+          file.workbench &&
+            h(
+              Button,
+              {
+                size: 'small',
+                onClick: () => {
+                  if (ctx.requestPreview) ctx.requestPreview(file.id)
+                  else workbenchNavigation.open('deliverables')
+                },
+              },
+              zh ? '工作台' : 'Workbench',
+            ),
+        ),
+      ),
+      lightboxOpen &&
+        preview?.url &&
+        !isVideo &&
+        h(
+          'div',
+          {
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-label': file.name,
+            onClick: () => setLightboxOpen(false),
+            style: {
+              position: 'fixed',
+              inset: 0,
+              zIndex: 1000,
+              background: 'rgba(0, 0, 0, 0.85)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '24px',
+              gap: '12px',
+            },
+          },
+          h('img', {
+            src: preview.url,
+            alt: file.description || file.name,
+            onClick: (event) => event.stopPropagation(),
+            style: {
+              maxWidth: '92vw',
+              maxHeight: '80vh',
+              borderRadius: '10px',
+              objectFit: 'contain',
+              display: 'block',
+            },
+          }),
+          h(
+            'div',
+            {
+              onClick: (event) => event.stopPropagation(),
+              style: { display: 'flex', alignItems: 'center', gap: '10px' },
+            },
+            h(
+              Button,
+              {
+                size: 'small',
+                onClick: () => {
+                  void download()
+                },
+              },
+              zh ? '下载原图' : 'Download',
+            ),
+            h(
+              Button,
+              {
+                size: 'small',
+                onClick: () => setLightboxOpen(false),
+              },
+              zh ? '关闭' : 'Close',
+            ),
+          ),
+        ),
+    )
+  }
   return h(
     'section',
     {
