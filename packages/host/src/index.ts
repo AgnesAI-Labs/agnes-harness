@@ -637,4 +637,17 @@ export {
   voiceStatus,
   voiceTranscribe,
 } from './runtime/sessions/session-voice.js'
+export {
+  buildMediaCatalog,
+  type MediaSelectionOutcome,
+  resolveMediaCandidates,
+  selectMediaCandidate,
+} from './runtime/media/media-resolver.js'
+export {
+  MediaService,
+  type MediaServiceDeps,
+  MediaServiceError,
+  type MediaServiceFailure,
+} from './runtime/media/media-service.js'
+export { MediaLibraryStore } from './runtime/media/media-store.js'
 export { enqueueSystemInput } from './runtime/sessions/system-input.js'

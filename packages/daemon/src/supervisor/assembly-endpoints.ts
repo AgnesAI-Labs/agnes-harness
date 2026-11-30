@@ -26,6 +26,7 @@ import { registerDoctor } from '@agnes/daemon-rpc/local/methods/doctor'
 import { registerExtensions } from '@agnes/daemon-rpc/local/methods/extensions'
 import { registerFactChain } from '@agnes/daemon-rpc/local/methods/fact-chain'
 import { registerFeedback } from '@agnes/daemon-rpc/local/methods/feedback'
+import { registerMedia } from '@agnes/daemon-rpc/local/methods/media'
 import { registerProfileServices } from '@agnes/daemon-rpc/local/methods/profile-services'
 import { registerPromptTrace } from '@agnes/daemon-rpc/local/methods/prompt-trace'
 import { registerRefinement, registerSessionRefine } from '@agnes/daemon-rpc/local/methods/refinement'
@@ -36,6 +37,7 @@ import { registerSurfaces } from '@agnes/daemon-rpc/local/methods/surfaces'
 import { registerWorkspaces } from '@agnes/daemon-rpc/local/methods/workspaces'
 import { fetchRefinementModels } from '@agnes/distribution'
 import {
+  MediaService,
   RefinementSettingsStore,
   RequestTraceStore,
   readFactChainBinding,
@@ -343,6 +345,12 @@ function registerSessionEndpoints(
     ...(o.configuration ? { configuration: o.configuration } : {}),
     settings: new VoiceSettingsStore(o.config.dataDir, o.profile.name),
     log: console,
+  })
+  registerMedia(ep, {
+    service: new MediaService({
+      dataDir: o.config.dataDir,
+      ...(o.configuration ? { configuration: o.configuration } : {}),
+    }),
   })
   registerRefinement(ep, {
     settings: new RefinementSettingsStore(o.config.dataDir, o.profile.name, state.ownerHome),

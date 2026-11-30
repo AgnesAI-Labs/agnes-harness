@@ -119,6 +119,10 @@ export interface ConfigurationService {
   saveApplication?(input: ApplicationConfigSnapshot): Promise<ApplicationConfigSnapshot>
   modelSlots?(): Promise<ModelSlotsSnapshot>
   saveModelSlots?(input: ModelSlotsSnapshot): Promise<ModelSlotsSnapshot>
+  /** Backend-only credential lookup for a configured route; never exposed over RPC. */
+  resolveRouteCredential?(
+    route: string,
+  ): Promise<Readonly<{ baseUrl: string; apiKey: string; providerId: string }> | undefined>
   oauth?(input: ConfigOAuthInput, owner: object, signal: AbortSignal): Promise<ConfigOAuthResult>
   /** Local uploader only. Values are used to mask credentials in a transient trace copy. */
   telemetrySecrets?(): Promise<readonly string[]>
@@ -328,7 +332,7 @@ function parseTestInput(value: unknown): {
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(input.credentialRef === undefined
       ? {}
-      : { credentialRef: parsePayloadOnlyCredentialRef(input.credentialRef) }),
+      : { credentialRef: parsePayloadOnlyCredentialRef(input.credentialRef, entry.api) }),
     ...(input.model === undefined ? {} : { model: parseModel(input.model) }),
   }
 }
@@ -733,7 +737,17 @@ export function createConfigurationService(
     readModelCatalogueFacts(API_KEY_PROVIDER_REGISTRY, staticCatalogue, api, address, byId)
   const catalogInputs = (api: string, address: string) => catalogFacts(api, address, false).then(factsInputs)
 
-  const readCredential = configurationCredentialReader(home, credentialStore)
+  const rawReadCredential = configurationCredentialReader(home, credentialStore)
+  const readCredential = async (ref: string) => {
+    if (ref.startsWith('account://')) {
+      const targetId = ref.slice('account://'.length)
+      const state = await loadState()
+      const source = state?.accounts.find((a) => a.accountId === targetId)
+      if (!source || source.credentialRef.startsWith('account://')) return null
+      return rawReadCredential(source.credentialRef)
+    }
+    return rawReadCredential(ref)
+  }
 
   const credentialFailure = (error: unknown, operation: 'read' | 'write') =>
     configurationCredentialFailure(home, error, operation)
@@ -1378,6 +1392,17 @@ export function createConfigurationService(
     async modelSlots() {
       return slotsSnapshot(await loadState())
     },
+    /** Backend-only credential resolver for a configured account route; never exposed over RPC. */
+    async resolveRouteCredential(route: string): Promise<
+      Readonly<{ baseUrl: string; apiKey: string; providerId: string }> | undefined
+    > {
+      const state = await loadState()
+      const row = state?.accounts.find((account) => account.route === route && account.enabled)
+      if (!row) return undefined
+      const cred = await readCredential(row.credentialRef)
+      if (cred?.kind !== 'api-key' || !isUsableCredential(cred.value)) return undefined
+      return { baseUrl: row.baseUrl, apiKey: cred.value.trim(), providerId: row.id }
+    },
     saveModelSlots: (input) =>
       serialized(async () => {
         if (!validateAgainst(ModelSlotsSnapshot, input).ok)
@@ -1477,7 +1502,14 @@ export function createConfigurationService(
           if (!(await credentialAvailability(row)).credentialConfigured) return []
           // A payload-only account has no provider catalogue to resolve against; its declared
           // models render through the fixed payload template instead.
-          if (isPayloadOnlyEntry(entry)) return [payloadOnlyRoute(row, entry.api)]
+          if (isPayloadOnlyEntry(entry)) {
+            const effectiveRef = row.credentialRef.startsWith('account://')
+              ? state.accounts.find((a) => a.accountId === row.credentialRef.slice('account://'.length))
+                  ?.credentialRef
+              : row.credentialRef
+            if (!effectiveRef || effectiveRef.startsWith('account://')) return []
+            return [payloadOnlyRoute({ ...row, credentialRef: effectiveRef }, entry.api)]
+          }
           if (compatible.isCompatibleEntry(entry))
             return [chatModels.compatibleRoute(row, entry.api, await catalogInputs(entry.api, row.baseUrl))]
           const catalogue = await staticCatalogue(entry)

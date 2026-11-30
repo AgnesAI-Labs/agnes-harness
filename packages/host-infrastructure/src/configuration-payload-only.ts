@@ -5,6 +5,7 @@ import {
   getApiKeyProvider,
   JEV_WIRE_API,
   JevAdapter,
+  MEDIA_IMAGE_WIRE_API,
   OPENAI_AUDIO_WIRE_API,
   probeOpenAiAudioEndpoint,
   type WireEvent,
@@ -32,12 +33,17 @@ export const isPayloadOnlyEntry = (entry: { api: string; capabilities?: PayloadO
 
 /** A payload-only account binds an existing daemon-managed generic credential, never a raw key. */
 export const GENERIC_CREDENTIAL_REF = /^secret:\/\/generic\/[a-f0-9-]{36}$/
+/** Dedicated media accounts may also bind an existing account's API key via `account://<accountId>`. */
+export const ACCOUNT_CREDENTIAL_REF = /^account:\/\/[a-zA-Z0-9._-]{1,64}$/
 
 const MAX_MODELS = 4096
 
-export function parsePayloadOnlyCredentialRef(value: unknown): string {
-  if (typeof value !== 'string' || !GENERIC_CREDENTIAL_REF.test(value))
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+export function parsePayloadOnlyCredentialRef(value: unknown, api?: string): string {
+  const ok =
+    typeof value === 'string' &&
+    (GENERIC_CREDENTIAL_REF.test(value) ||
+      (api === MEDIA_IMAGE_WIRE_API && ACCOUNT_CREDENTIAL_REF.test(value)))
+  if (!ok) throw new ConfigurationError('CONFIG_INVALID_INPUT')
   return value
 }
 
@@ -115,13 +121,14 @@ export function payloadOnlyAccountRow(args: {
     input.defaultSettings !== undefined
   )
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  const models = parsePayloadOnlyModels(parsed.models, getApiKeyProvider(args.entryId)?.api ?? '')
+  const entryApi = getApiKeyProvider(args.entryId)?.api ?? ''
+  const models = parsePayloadOnlyModels(parsed.models, entryApi)
   if (!models.some((model) => model.id === parsed.model))
     throw new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
   const credentialRef =
     parsed.credentialRef === undefined
       ? existing?.credentialRef
-      : parsePayloadOnlyCredentialRef(parsed.credentialRef)
+      : parsePayloadOnlyCredentialRef(parsed.credentialRef, entryApi)
   if (credentialRef === undefined) throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
   const networkTimeouts =
     input.networkTimeouts === undefined ? existing?.networkTimeouts : input.networkTimeouts
@@ -166,6 +173,8 @@ export function payloadOnlyModelRecord(
     thinkingReplay: 'drop',
     contract_id: null,
     ...(model.audioRole ? { audioRole: model.audioRole } : {}),
+    ...(model.mediaCapabilities ? { mediaCapabilities: [...model.mediaCapabilities] } : {}),
+    ...(model.mediaWire ? { mediaWire: model.mediaWire } : {}),
   }
 }
 
@@ -284,7 +293,8 @@ async function probePayloadOnlyRoute(
  */
 export async function probePayloadRoute(api: string, args: PayloadProbeArgs): Promise<PayloadProbeOutcome> {
   if (api === JEV_WIRE_API || api === AGNES_SYS1_WIRE_API) return probePayloadOnlyRoute(api, args)
-  if (api !== OPENAI_AUDIO_WIRE_API) throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  if (api !== OPENAI_AUDIO_WIRE_API && api !== MEDIA_IMAGE_WIRE_API)
+    throw new ConfigurationError('CONFIG_INVALID_INPUT')
   // The caller's signal may never abort, so the voice probe carries its own deadline like Jev's.
   const limit = new AbortController()
   const abort = () => limit.abort()
@@ -329,7 +339,7 @@ export async function testPayloadOnlyAccount(
   const stored = ref === undefined ? null : await deps.readCredential(ref)
   const key =
     stored?.kind === 'api-key' &&
-    stored.provider === 'generic' &&
+    (args.api === MEDIA_IMAGE_WIRE_API || stored.provider === 'generic') &&
     typeof stored.value === 'string' &&
     /\P{C}/u.test(stored.value.trim())
       ? stored.value

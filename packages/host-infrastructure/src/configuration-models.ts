@@ -35,6 +35,8 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
           'cost',
           'defaultSettings',
           'audioRole',
+          'mediaCapabilities',
+          'mediaWire',
           'input',
         ].includes(key),
     )
@@ -86,6 +88,21 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
     return undefined
   if ('audioRole' in value && value.audioRole !== 'transcribe' && value.audioRole !== 'speech')
     return undefined
+  if (
+    'mediaCapabilities' in value &&
+    (!Array.isArray(value.mediaCapabilities) ||
+      new Set(value.mediaCapabilities).size !== value.mediaCapabilities.length ||
+      value.mediaCapabilities.some((one) => one !== 'image' && one !== 'video'))
+  )
+    return undefined
+  if (
+    'mediaWire' in value &&
+    value.mediaWire !== 'openrouter-images' &&
+    value.mediaWire !== 'chat-modalities' &&
+    value.mediaWire !== 'openai-images' &&
+    value.mediaWire !== 'openai-videos'
+  )
+    return undefined
   if ('defaultSettings' in value && normalizeModelSettings(value.defaultSettings) === undefined)
     return undefined
   const model = structuredClone(value) as ConfigModel
@@ -120,6 +137,8 @@ export function configModel(record: ModelRecord, saved?: ConfigModel): ConfigMod
     contextWindow: effective.contextWindow,
     ...(saved?.thinkingEfforts === undefined ? {} : { thinkingEfforts: saved.thinkingEfforts }),
     ...(saved?.defaultSettings === undefined ? {} : { defaultSettings: saved.defaultSettings }),
+    ...(saved?.mediaCapabilities === undefined ? {} : { mediaCapabilities: [...saved.mediaCapabilities] }),
+    ...(saved?.mediaWire === undefined ? {} : { mediaWire: saved.mediaWire }),
   }
 }
 
@@ -147,24 +166,44 @@ export function applyModelConfiguration(record: ModelRecord, saved?: ConfigModel
     ...effective,
     ...(saved?.input === undefined ? {} : { input: [...saved.input] }),
     ...(saved?.defaultSettings === undefined ? {} : { defaultSettings: saved.defaultSettings }),
+    ...(saved?.mediaCapabilities === undefined ? {} : { mediaCapabilities: [...saved.mediaCapabilities] }),
+    ...(saved?.mediaWire === undefined ? {} : { mediaWire: saved.mediaWire }),
   }
 }
 
-/** Catalogue accounts may customize input types, never introduce models or change other capabilities. */
+/** Catalogue accounts may customize input types and media generation declarations, never introduce models. */
 export function applyInputOverrides(models: ConfigModel[], value: unknown): ConfigModel[] {
   if (value === undefined) return models
   if (!Array.isArray(value) || value.length === 0 || value.length > 4096)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
   const declarations = value.map(normalizeConfigModel)
+  const allowedKeys = new Set(['id', 'name', 'input', 'mediaCapabilities', 'mediaWire'])
   if (
-    declarations.some((m) => !m?.input || !models.some((base) => base.id === m.id)) ||
-    declarations.some((m) => m && Object.keys(m).some((k) => !['id', 'name', 'input'].includes(k))) ||
+    declarations.some(
+      (m) =>
+        !m ||
+        (m.input === undefined && m.mediaCapabilities === undefined && m.mediaWire === undefined) ||
+        !models.some((base) => base.id === m.id),
+    ) ||
+    declarations.some((m) => m && Object.keys(m).some((k) => !allowedKeys.has(k))) ||
     new Set(declarations.map((m) => m?.id)).size !== declarations.length
   )
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
   return models.map((m) => {
-    const input = declarations.find((d) => d?.id === m.id)?.input
-    return input ? { ...m, input: [...input] } : m
+    const found = declarations.find((d) => d?.id === m.id)
+    if (!found) return m
+    const next: ConfigModel = {
+      ...m,
+      ...(found.input !== undefined ? { input: [...found.input] } : {}),
+    }
+    if (found.mediaCapabilities !== undefined) {
+      if (found.mediaCapabilities.length > 0) next.mediaCapabilities = [...found.mediaCapabilities]
+      else delete next.mediaCapabilities
+    }
+    if (found.mediaWire !== undefined) next.mediaWire = found.mediaWire
+    else if (found.mediaCapabilities !== undefined && found.mediaCapabilities.length === 0)
+      delete next.mediaWire
+    return next
   })
 }
 
