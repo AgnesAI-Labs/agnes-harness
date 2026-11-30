@@ -14,7 +14,7 @@ export type AgnesClient = HostAgnesClient & Readonly<{ services: ClientServiceAp
 export type ClientImageArtifact = Readonly<Pick<ArtifactRef, 'sha256' | 'size' | 'mime'>>
 export type ClientDocumentArtifact = ClientImageArtifact
 
-export type ClientDocumentKind = 'text' | 'markdown' | 'html' | 'image' | 'video' | 'pdf' | 'code'
+export type ClientDocumentKind = 'text' | 'markdown' | 'html' | 'image' | 'pdf' | 'code'
 
 export type ClientImageResource = Readonly<{
   artifact: ClientImageArtifact

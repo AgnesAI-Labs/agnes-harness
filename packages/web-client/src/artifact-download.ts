@@ -58,7 +58,7 @@ export async function downloadArtifact(
   if ([...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('') !== artifact.sha256)
     throw new Error('deliverable digest mismatch')
   // HTML and unknown types download as bytes; active content never receives a same-origin document.
-  const mime = /^(text\/plain|application\/pdf|image\/(png|jpeg|webp)|video\/(mp4|webm))$/.test(artifact.mime)
+  const mime = /^(text\/plain|application\/pdf|image\/(png|jpeg|webp))$/.test(artifact.mime)
     ? artifact.mime
     : 'application/octet-stream'
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }))
