@@ -336,6 +336,78 @@ it('returns an interrupted run at the collection deadline and reuses the parked 
   expect(f.tasks).toHaveLength(3)
 })
 
+it('keeps a workflow interrupted when cancel reports a child still cancelling, and settles once confirmed', async () => {
+  const f = await fixture()
+  const workflow = f.tools.get('workflow')!
+  let confirmed = false
+  f.ctx.subagent.collect = async (childKey) => ({
+    childKey,
+    status: childKey === 'child-1' ? 'failed' : confirmed ? 'cancelled' : 'running',
+  })
+  f.ctx.subagent.cancel = async (childKey) => {
+    f.cancelled.push(childKey)
+    return confirmed
+      ? { childKey, status: 'cancelled' }
+      : { childKey, status: 'running', executionState: 'cancelling' }
+  }
+  const first = await workflow.execute({ name: 'report', stages }, { ...f.ctx, timeoutMs: 200 })
+  const run = Object.values(f.persisted().runs)[0]!
+  expect(first.structured).toMatchObject({ runId: run.id, status: 'interrupted' })
+  expect(run.stages[0]!.members.map((m) => [m.childKey, m.status])).toEqual([
+    ['child-1', 'failed'],
+    ['child-2', 'running'],
+  ])
+  expect(f.cancelled).toEqual(['child-2'])
+
+  confirmed = true
+  const settled = await workflow.execute({ runId: run.id }, { ...f.ctx, timeoutMs: 200 })
+  expect(settled.structured).toMatchObject({ runId: run.id, status: 'failed' })
+  expect(f.persisted().runs[run.id]!.stages[0]!.members.map((m) => [m.childKey, m.status])).toEqual([
+    ['child-1', 'failed'],
+    ['child-2', 'cancelled'],
+  ])
+})
+
+it('bounds slow collect snapshots before hard abort and cancels persistently running siblings on stage failure', async () => {
+  // 1. Slow collect snapshot under tight timeout yields interrupted before hard abort and keeps parked children.
+  const slow = await fixture()
+  const workflow = slow.tools.get('workflow')!
+  slow.ctx.subagent.collect = async (childKey) => {
+    if (childKey === 'child-1') return { childKey, status: 'paused' }
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    return { childKey, status: 'running' }
+  }
+  const timed = await workflow.execute({ name: 'slow-snap', stages }, { ...slow.ctx, timeoutMs: 60 })
+  const slowRun = Object.values(slow.persisted().runs)[0]!
+  expect(timed.structured).toMatchObject({ runId: slowRun.id, status: 'interrupted' })
+  expect(slowRun.stages[0]!.members.map((m) => [m.childKey, m.status])).toEqual([
+    ['child-1', 'paused'],
+    ['child-2', 'running'],
+  ])
+  expect(slow.cancelled).toEqual([])
+  const renderedSurface = slow.rendered.at(-1) as {
+    components: Array<{ columns?: Array<{ label?: string; format?: string }> }>
+  }
+  expect(renderedSurface.components[0]?.columns).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ label: 'Status', format: 'status' }),
+      expect.objectContaining({ label: 'Run status', format: 'status' }),
+    ]),
+  )
+
+  // 2. Fast failure + persistently running sibling cancels the running sibling instead of looping interrupted.
+  const failing = await fixture()
+  failing.ctx.subagent.collect = async (childKey) => ({
+    childKey,
+    status: childKey === 'child-1' ? 'failed' : 'running',
+  })
+  const failed = await failing.tools
+    .get('workflow')!
+    .execute({ name: 'fast-fail', stages }, { ...failing.ctx, timeoutMs: 120 })
+  expect(failed.structured).toMatchObject({ status: 'failed' })
+  expect(failing.cancelled).toEqual(['child-2'])
+})
+
 it('keeps forged child prose separate from durable execution and worktree integration facts', async () => {
   const f = await fixture()
   f.ctx.subagent.collect = async (childKey) => ({
