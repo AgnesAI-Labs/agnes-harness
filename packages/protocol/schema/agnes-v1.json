@@ -6049,6 +6049,163 @@
         "mimeType": { "type": "string", "const": "audio/mpeg" }
       }
     },
+    "MediaKind": {
+      "enum": ["image", "video"]
+    },
+    "MediaWire": {
+      "enum": ["openrouter-images", "chat-modalities", "openai-images", "openai-videos"]
+    },
+    "MediaCandidateSource": {
+      "enum": ["existing-auto", "existing-manual", "dedicated"]
+    },
+    "MediaCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route", "model", "label", "accountId", "accountLabel", "source", "mediaKind", "wire", "supportsReferenceImage"],
+      "properties": {
+        "route": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "accountLabel": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "source": { "$ref": "#/$defs/MediaCandidateSource" },
+        "mediaKind": { "$ref": "#/$defs/MediaKind" },
+        "wire": { "$ref": "#/$defs/MediaWire" },
+        "supportsReferenceImage": { "type": "boolean" }
+      }
+    },
+    "MediaSlotSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route", "model"],
+      "properties": {
+        "route": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "automatic": { "type": "boolean" }
+      }
+    },
+    "MediaCatalogResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["candidates"],
+      "properties": {
+        "candidates": { "type": "array", "items": { "$ref": "#/$defs/MediaCandidate" } },
+        "image": { "$ref": "#/$defs/MediaSlotSelection" },
+        "video": { "$ref": "#/$defs/MediaSlotSelection" },
+        "imageReason": { "type": "string", "enum": ["unconfigured", "ambiguous", "credential-missing"] },
+        "videoReason": { "type": "string", "enum": ["unconfigured", "ambiguous", "credential-missing"] }
+      }
+    },
+    "MediaReferenceImage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["data", "mimeType"],
+      "properties": {
+        "data": { "type": "string", "minLength": 1, "maxLength": 16777216 },
+        "mimeType": { "type": "string", "enum": ["image/png", "image/jpeg", "image/webp"] }
+      }
+    },
+    "MediaGenerateParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "prompt"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/MediaKind" },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 8192 },
+        "route": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "aspectRatio": { "type": "string", "maxLength": 32 },
+        "size": { "type": "string", "maxLength": 32 },
+        "referenceImages": {
+          "type": "array",
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/MediaReferenceImage" }
+        }
+      }
+    },
+    "MediaHistoryItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "prompt", "route", "model", "mimeType", "size", "sha256", "createdAt"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "$ref": "#/$defs/MediaKind" },
+        "prompt": { "type": "string", "maxLength": 8192 },
+        "revisedPrompt": { "type": "string", "maxLength": 8192 },
+        "route": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "modelLabel": { "type": "string", "maxLength": 256 },
+        "aspectRatio": { "type": "string", "maxLength": 32 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "size": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "MediaGenerateResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "items": { "type": "array", "items": { "$ref": "#/$defs/MediaHistoryItem" } }
+      }
+    },
+    "MediaHistoryListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "$ref": "#/$defs/MediaKind" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
+    "MediaHistoryListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "items": { "type": "array", "items": { "$ref": "#/$defs/MediaHistoryItem" } }
+      }
+    },
+    "MediaHistoryReadParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "offset": { "type": "integer", "minimum": 0 },
+        "length": { "type": "integer", "minimum": 1, "maximum": 1048576 }
+      }
+    },
+    "MediaHistoryReadResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "mimeType", "size", "sha256", "offset", "eof", "data"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "size": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "offset": { "type": "integer", "minimum": 0 },
+        "eof": { "type": "boolean" },
+        "data": { "type": "string" }
+      }
+    },
+    "MediaHistoryDeleteParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "MediaHistoryDeleteResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deleted"],
+      "properties": {
+        "deleted": { "type": "boolean" }
+      }
+    },
     "WorkspaceEntry": {
       "anyOf": [
         {
@@ -7156,6 +7313,16 @@
         "audioRole": {
           "enum": ["transcribe", "speech"],
           "description": "Voice side models only: the voice operation this model serves."
+        },
+        "mediaCapabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["image", "video"] },
+          "description": "Explicit media generation capabilities declared for this model."
+        },
+        "mediaWire": {
+          "enum": ["openrouter-images", "chat-modalities", "openai-images", "openai-videos"],
+          "description": "Optional wire protocol hint when invoking this model for media generation."
         },
         "id": {
           "type": "string",
