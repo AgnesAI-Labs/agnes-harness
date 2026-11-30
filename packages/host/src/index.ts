@@ -649,5 +649,4 @@ export {
   MediaServiceError,
   type MediaServiceFailure,
 } from './runtime/media/media-service.js'
-export { MediaLibraryStore } from './runtime/media/media-store.js'
 export { enqueueSystemInput } from './runtime/sessions/system-input.js'

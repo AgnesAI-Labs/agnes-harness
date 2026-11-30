@@ -99,15 +99,25 @@ export type MediaSelectionOutcome =
   | Readonly<{ ok: true; candidate: MediaCandidate; automatic: boolean }>
   | Readonly<{ ok: false; reason: 'unconfigured' | 'ambiguous' | 'credential-missing' }>
 
+const SOURCE_PRIORITY: Record<MediaCandidate['source'], number> = {
+  dedicated: 0,
+  'existing-auto': 1,
+  'existing-manual': 2,
+}
+
 export function selectMediaCandidate(
   candidates: readonly MediaCandidate[],
   kind: MediaKind,
   slots: AuxiliaryModelSlots | undefined,
-  override?: Readonly<{ route: string; model: string }>,
+  override?: Readonly<{ route?: string; model: string }>,
 ): MediaSelectionOutcome {
   const matching = candidates.filter((c) => c.mediaKind === kind)
   if (override) {
-    const found = matching.find((c) => c.route === override.route && c.model === override.model)
+    const found = override.route
+      ? matching.find((c) => c.route === override.route && c.model === override.model)
+      : [...matching]
+          .sort((a, b) => SOURCE_PRIORITY[a.source] - SOURCE_PRIORITY[b.source])
+          .find((c) => c.model === override.model)
     if (found) return { ok: true, candidate: found, automatic: false }
     return { ok: false, reason: 'unconfigured' }
   }
@@ -118,9 +128,9 @@ export function selectMediaCandidate(
     return { ok: false, reason: 'credential-missing' }
   }
   if (slotTarget === null) return { ok: false, reason: 'unconfigured' }
-  if (matching.length === 1) return { ok: true, candidate: matching[0]!, automatic: true }
-  if (matching.length > 1) return { ok: false, reason: 'ambiguous' }
-  return { ok: false, reason: 'unconfigured' }
+  if (matching.length === 0) return { ok: false, reason: 'unconfigured' }
+  const prioritized = [...matching].sort((a, b) => SOURCE_PRIORITY[a.source] - SOURCE_PRIORITY[b.source])
+  return { ok: true, candidate: prioritized[0]!, automatic: true }
 }
 
 export function buildMediaCatalog(

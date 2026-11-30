@@ -177,13 +177,6 @@ export type MethodName =
   | '_agnes/v1/voice.settings.get'
   | '_agnes/v1/voice.settings.save'
   | '_agnes/v1/media.catalog'
-  | '_agnes/v1/media.generate'
-  | '_agnes/v1/media.job.list'
-  | '_agnes/v1/media.job.status'
-  | '_agnes/v1/media.job.cancel'
-  | '_agnes/v1/media.history.list'
-  | '_agnes/v1/media.history.read'
-  | '_agnes/v1/media.history.delete'
   | '_agnes/v1/refinement.get'
   | '_agnes/v1/refinement.models'
   | '_agnes/v1/refinement.save'
@@ -473,13 +466,6 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/voice.settings.get': clientRequest(A.ConfigEmptyParams, A.VoiceSettingsSnapshot),
   '_agnes/v1/voice.settings.save': clientRequest(A.VoiceSettingsSaveParams, A.VoiceSettingsSnapshot),
   '_agnes/v1/media.catalog': clientRequest(A.ConfigEmptyParams, A.MediaCatalogResult),
-  '_agnes/v1/media.generate': clientRequest(A.MediaGenerateParams, A.MediaGenerateResult),
-  '_agnes/v1/media.job.list': clientRequest(A.ConfigEmptyParams, A.MediaJobListResult),
-  '_agnes/v1/media.job.status': clientRequest(A.MediaJobStatusParams, A.MediaJobStatusResult),
-  '_agnes/v1/media.job.cancel': clientRequest(A.MediaJobCancelParams, A.MediaJobCancelResult),
-  '_agnes/v1/media.history.list': clientRequest(A.MediaHistoryListParams, A.MediaHistoryListResult),
-  '_agnes/v1/media.history.read': clientRequest(A.MediaHistoryReadParams, A.MediaHistoryReadResult),
-  '_agnes/v1/media.history.delete': clientRequest(A.MediaHistoryDeleteParams, A.MediaHistoryDeleteResult),
   '_agnes/v1/refinement.get': clientRequest(A.ConfigEmptyParams, A.RefinementSettingsSnapshot),
   '_agnes/v1/refinement.models': clientRequest(A.ConfigEmptyParams, A.RefinementModelsResult),
   '_agnes/v1/refinement.save': clientRequest(A.RefinementSettingsSaveParams, A.RefinementSettingsSaveResult),

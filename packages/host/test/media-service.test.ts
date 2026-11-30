@@ -1,20 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import type { ConfigAccount, ModelSlotsSnapshot } from '@agnes/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { buildMediaCatalog, MediaService, resolveMediaCandidates } from '../src/index.js'
-
-const temps: string[] = []
-afterEach(() => {
-  while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true })
-})
-
-function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'agh-media-test-'))
-  temps.push(dir)
-  return dir
-}
 
 const openRouterAccount: ConfigAccount = {
   accountId: 'acct-or',
@@ -86,38 +72,42 @@ describe('MediaCapabilityResolver & MediaService', () => {
     ])
   })
 
-  it('auto-selects a unique candidate, marks multiple as ambiguous, and respects explicit slot', () => {
-    const single = buildMediaCatalog([openRouterAccount], {})
-    expect(single.image).toEqual({
-      route: 'account-acct-or',
-      model: 'google/gemini-2.5-flash-image',
+  it('auto-selects by priority dedicated > existing-auto > existing-manual and respects explicit slot', () => {
+    // Dedicated beats existing-auto and existing-manual when no explicit slot is set
+    const withDedicated = buildMediaCatalog([customAccount, openRouterAccount, dedicatedAccount], {})
+    expect(withDedicated.image).toEqual({
+      route: 'account-acct-media',
+      model: 'black-forest-labs/flux.2-pro',
       automatic: true,
     })
 
-    const multi = buildMediaCatalog([openRouterAccount, dedicatedAccount], {})
-    expect(multi.image).toBeUndefined()
-    expect(multi.imageReason).toBe('ambiguous')
+    // existing-auto beats existing-manual when no dedicated model is present
+    const autoVsManual = buildMediaCatalog([customAccount], {})
+    expect(autoVsManual.image).toEqual({
+      route: 'account-acct-custom',
+      model: 'gpt-image-2',
+      automatic: true,
+    })
 
+    // Explicit slot overrides automatic priority
     const explicit = buildMediaCatalog([openRouterAccount, dedicatedAccount], {
-      image: { route: 'account-acct-media', model: 'black-forest-labs/flux.2-pro' },
+      image: { route: 'account-acct-or', model: 'google/gemini-2.5-flash-image' },
     })
     expect(explicit.image).toEqual({
-      route: 'account-acct-media',
-      model: 'black-forest-labs/flux.2-pro',
+      route: 'account-acct-or',
+      model: 'google/gemini-2.5-flash-image',
       automatic: false,
     })
   })
 
-  it('generates via Studio, persists to MediaLibraryStore, reads chunks, and deletes', async () => {
+  it('generates images through MediaGenerationPort using resolved route credentials', async () => {
     const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4])
     const pngB64 = pngBytes.toString('base64')
-    const dataDir = tempDir()
     const slots: ModelSlotsSnapshot = {
       revision: 1,
       slots: { image: { route: 'account-acct-or', model: 'google/gemini-2.5-flash-image' } },
     }
     const service = new MediaService({
-      dataDir,
       configuration: {
         get: async () => ({
           profile: 'local-dev',
@@ -150,32 +140,25 @@ describe('MediaCapabilityResolver & MediaService', () => {
         )) as typeof globalThis.fetch,
     })
 
-    const res = await service.generateForStudio(
-      { kind: 'image', prompt: 'draw a neon cat', aspectRatio: '16:9' },
+    const port = service.asPort()
+    expect(await port.hasCapability('image')).toBe(true)
+    const outputs = await port.generateImage(
+      { prompt: 'draw a neon cat', aspectRatio: '16:9' },
       new AbortController().signal,
     )
-    expect(res.items).toHaveLength(1)
-    const item = res.items[0]!
-    expect(item.model).toBe('google/gemini-2.5-flash-image')
-    expect(item.size).toBe(pngBytes.byteLength)
-
-    const listed = await service.listHistory({ kind: 'image' })
-    expect(listed.map((x) => x.id)).toEqual([item.id])
-
-    const chunk = await service.readHistory(item.id, 0, 1024)
-    expect(chunk?.eof).toBe(true)
-    expect(chunk?.data).toBe(pngB64)
-
-    expect(await service.deleteHistory(item.id)).toBe(true)
-    expect(await service.listHistory({})).toEqual([])
+    expect(outputs).toHaveLength(1)
+    expect(outputs[0]?.model).toBe('google/gemini-2.5-flash-image')
+    expect(outputs[0]?.mimeType).toBe('image/png')
+    expect(Buffer.from(outputs[0]!.bytes)).toEqual(pngBytes)
   })
 
-  it('resolves video candidates and executes async Studio video job to gallery persistence', async () => {
-    const videoAccount: ConfigAccount = {
-      accountId: 'acct-sora',
-      label: 'OpenAI Video',
+  it('resolves video candidates and executes async video generation through MediaGenerationPort', async () => {
+    const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+    const openaiAccount: ConfigAccount = {
+      accountId: 'acct-oai',
+      label: 'OpenAI',
       providerId: 'openai',
-      route: 'account-acct-sora',
+      route: 'account-acct-oai',
       baseUrl: 'https://api.openai.com/v1',
       model: 'gpt-4o',
       models: [
@@ -185,154 +168,70 @@ describe('MediaCapabilityResolver & MediaService', () => {
       enabled: true,
       credentialConfigured: true,
     }
-    const candidates = resolveMediaCandidates([videoAccount])
-    expect(candidates.map((c) => [c.model, c.mediaKind, c.source, c.wire])).toEqual([
-      ['sora-2', 'video', 'existing-auto', 'openai-videos'],
-    ])
-
-    const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
     let polls = 0
+    const progressEvents: number[] = []
     const service = new MediaService({
-      dataDir: tempDir(),
-      sleep: async () => undefined,
       configuration: {
         get: async () => ({
           profile: 'local-dev',
           revision: 1,
           configured: true,
           provider: null,
-          accounts: [videoAccount],
-          defaultAccountId: 'acct-sora',
+          accounts: [openaiAccount],
+          defaultAccountId: 'acct-oai',
           effect: 'new-sessions',
         }),
         modelSlots: async () => ({ revision: 1, slots: {} }),
         resolveRouteCredential: async (route: string) =>
-          route === 'account-acct-sora'
+          route === 'account-acct-oai'
             ? { baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-video', providerId: 'openai' }
             : undefined,
       },
-      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
-        const target = String(url)
-        if (target.endsWith('/videos') && init?.method === 'POST') {
-          return new Response(JSON.stringify({ id: 'vid_job_1' }), {
+      sleep: async () => undefined,
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        if (method === 'POST' && url.endsWith('/videos')) {
+          return new Response(JSON.stringify({ id: 'vid_job_1', status: 'queued', progress: 0 }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
           })
         }
-        if (target.endsWith('/videos/vid_job_1') && init?.method === 'GET') {
-          polls++
+        if (method === 'GET' && url.endsWith('/videos/vid_job_1')) {
+          polls += 1
           return new Response(
-            JSON.stringify({
-              id: 'vid_job_1',
-              status: polls === 1 ? 'in_progress' : 'completed',
-              progress: polls === 1 ? 50 : 100,
-            }),
+            JSON.stringify(
+              polls === 1
+                ? { id: 'vid_job_1', status: 'in_progress', progress: 60 }
+                : { id: 'vid_job_1', status: 'completed', progress: 100 },
+            ),
             { status: 200, headers: { 'content-type': 'application/json' } },
           )
         }
-        if (target.endsWith('/videos/vid_job_1/content')) {
+        if (method === 'GET' && url.endsWith('/videos/vid_job_1/content')) {
           return new Response(mp4Bytes, { status: 200, headers: { 'content-type': 'video/mp4' } })
         }
         return new Response('not found', { status: 404 })
       }) as typeof globalThis.fetch,
     })
 
-    expect(await service.hasCapability('video')).toBe(true)
-    const started = await service.generateForStudio(
-      { kind: 'video', prompt: 'ocean waves at dawn', aspectRatio: '16:9', durationSec: 4 },
-      new AbortController().signal,
-    )
-    expect(started.items).toEqual([])
-    expect(started.job?.status).toBe('submitted')
-    const jobId = started.job!.jobId
-
-    // Wait briefly for the detached async runner to complete with instant sleep.
-    let final = service.getJob(jobId)
-    for (let i = 0; i < 30 && final && final.status !== 'succeeded'; i++) {
-      await new Promise((r) => setTimeout(r, 10))
-      final = service.getJob(jobId)
-    }
-    expect(final?.status).toBe('succeeded')
-    expect(final?.item?.kind).toBe('video')
-    expect(final?.item?.mimeType).toBe('video/mp4')
-    expect(final?.item?.durationSec).toBe(4)
-
-    const videos = await service.listHistory({ kind: 'video' })
-    expect(videos).toHaveLength(1)
-    expect(videos[0]?.id).toBe(final?.item?.id)
-  })
-
-  it('cancels an active async Studio video job', async () => {
-    const videoAccount: ConfigAccount = {
-      accountId: 'acct-sora',
-      label: 'OpenAI Video',
-      providerId: 'agnes-media-image',
-      route: 'account-acct-sora',
-      baseUrl: 'https://api.openai.com/v1',
-      model: 'sora-2',
-      models: [{ id: 'sora-2', name: 'Sora 2', mediaCapabilities: ['video'], mediaWire: 'openai-videos' }],
-      enabled: true,
-      credentialConfigured: true,
-    }
-    const cancelledUpstream: string[] = []
-    const service = new MediaService({
-      dataDir: tempDir(),
-      sleep: (ms, signal) =>
-        new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, Math.min(ms, 5000))
-          signal.addEventListener('abort', () => {
-            clearTimeout(t)
-            resolve()
-          })
-        }),
-      configuration: {
-        get: async () => ({
-          profile: 'local-dev',
-          revision: 1,
-          configured: true,
-          provider: null,
-          accounts: [videoAccount],
-          defaultAccountId: 'acct-sora',
-          effect: 'new-sessions',
-        }),
-        modelSlots: async () => ({ revision: 1, slots: {} }),
-        resolveRouteCredential: async () => ({
-          baseUrl: 'https://api.openai.com/v1',
-          apiKey: 'sk-video',
-          providerId: 'agnes-media-image',
-        }),
+    const port = service.asPort()
+    expect(await port.hasCapability('video')).toBe(true)
+    const out = await port.generateVideo!(
+      {
+        prompt: 'a golden retriever running on a beach',
+        aspectRatio: '16:9',
+        durationSec: 4,
+        onProgress: (u) => {
+          if (u.progress !== undefined) progressEvents.push(u.progress)
+        },
       },
-      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
-        const target = String(url)
-        if (target.endsWith('/videos') && init?.method === 'POST') {
-          return new Response(JSON.stringify({ id: 'vid_cancel' }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          })
-        }
-        if (target.endsWith('/videos/vid_cancel') && init?.method === 'GET') {
-          return new Response(JSON.stringify({ id: 'vid_cancel', status: 'in_progress', progress: 20 }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          })
-        }
-        if (target.endsWith('/videos/vid_cancel') && init?.method === 'DELETE') {
-          cancelledUpstream.push(target)
-          return new Response(null, { status: 204 })
-        }
-        return new Response('unexpected', { status: 500 })
-      }) as typeof globalThis.fetch,
-    })
-
-    const started = await service.generateForStudio(
-      { kind: 'video', prompt: 'cancel test' },
       new AbortController().signal,
     )
-    const jobId = started.job!.jobId
-    await new Promise((r) => setTimeout(r, 20))
-    const cancelled = service.cancelJob(jobId)
-    expect(cancelled?.status).toBe('cancelled')
-    await new Promise((r) => setTimeout(r, 30))
-    expect(cancelledUpstream).toEqual(['https://api.openai.com/v1/videos/vid_cancel'])
+    expect(out.model).toBe('sora-2')
+    expect(out.mimeType).toBe('video/mp4')
+    expect(out.jobId).toBe('vid_job_1')
+    expect(Buffer.from(out.bytes)).toEqual(mp4Bytes)
+    expect(progressEvents).toContain(60)
   })
 })
