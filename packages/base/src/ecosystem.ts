@@ -8,6 +8,7 @@ import compactionExtension from '../extensions/compaction/src/index.js'
 import { createComputerUseExtension } from '../extensions/computer-use/src/index.js'
 import contextRulesExtension from '../extensions/context-rules/src/index.js'
 import deliverablesExtension from '../extensions/deliverables/src/index.js'
+import { createMediaGenExtension } from '../extensions/media-gen/src/index.js'
 import { createFollowUpHintExtension } from '../extensions/follow-up-hint/src/index.js'
 import { createGoalExtension } from '../extensions/goal/src/index.js'
 import { createHeadsUpExtension } from '../extensions/heads-up/src/index.js'
@@ -190,6 +191,7 @@ const bundled = {
     createGoalExtension(init.provideTaskScope ? { provideTaskScope: init.provideTaskScope } : {}),
   'agnes/interaction': (): BundledPlugin => interactionExtension,
   'agnes/deliverables': (): BundledPlugin => deliverablesExtension,
+  'agnes/media-gen': (init: SeamInitContext): BundledPlugin => createMediaGenExtension(init.mediaProvider),
   'agnes/plugin-creator': (): BundledPlugin => pluginCreatorExtension,
   'agnes/tools-core': (init: SeamInitContext): BundledPlugin =>
     createToolsCoreExtension(shellJobsFor(init.signal), lspFor(init.signal), init.profile.preset),

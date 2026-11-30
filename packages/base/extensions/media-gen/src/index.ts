@@ -1,0 +1,282 @@
+import { basename, extname } from 'node:path'
+import type { ArtifactRef, MediaGenerationPort } from '@agnes/extension-api'
+import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
+import type { MediaReferenceImage } from '@agnes/protocol'
+import { Type } from '@sinclair/typebox'
+import { interactionSurfaceId, renderInteractionSurface } from '../../../src/interaction-surfaces.js'
+
+const MAX_REF_IMAGE_BYTES = 10 * 1024 * 1024
+const MAX_FEEDBACK_IMAGE_BYTES = 4 * 1024 * 1024
+const REF_MIMES: Record<string, MediaReferenceImage['mimeType']> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+}
+
+function extForImageMime(mimeType: string): string {
+  switch (mimeType.toLowerCase()) {
+    case 'image/jpeg':
+      return '.jpg'
+    case 'image/webp':
+      return '.webp'
+    default:
+      return '.png'
+  }
+}
+
+function defaultFileName(index: number, mimeType: string, outputPath?: string): string {
+  const ext = extForImageMime(mimeType)
+  if (outputPath) {
+    const base = basename(outputPath)
+    if (base) return index === 0 ? base : `${base.replace(/\.[^.]+$/, '')}-${index + 1}${ext}`
+  }
+  return `generated-image-${index + 1}${ext}`
+}
+
+export function createGenerateImageTool(mediaProvider: MediaGenerationPort) {
+  return defineTool({
+    name: 'generate_image',
+    description:
+      'Generate or edit an image using the configured image generation model (reusing an existing multimodal model or a dedicated image model). Automatically saves the image as a session artifact and displays an inline preview card. Only writes to the workspace filesystem when outputPath is explicitly provided. Pass referenceImagePaths (up to 4 workspace image files) for image-to-image editing.',
+    parameters: Type.Object(
+      {
+        prompt: Type.String({
+          minLength: 1,
+          maxLength: 8192,
+          description: 'Detailed prompt describing the image to generate or the edit to apply.',
+        }),
+        referenceImagePaths: Type.Optional(
+          Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), {
+            maxItems: 4,
+            description: 'Optional workspace paths of reference images for image-to-image editing.',
+          }),
+        ),
+        aspectRatio: Type.Optional(
+          Type.String({
+            maxLength: 32,
+            description: 'Optional aspect ratio such as "1:1", "16:9", "9:16", "4:3", "3:4".',
+          }),
+        ),
+        size: Type.Optional(
+          Type.String({
+            maxLength: 32,
+            description: 'Optional explicit pixel dimensions such as "1024x1024" or "1536x1024".',
+          }),
+        ),
+        model: Type.Optional(
+          Type.String({
+            maxLength: 256,
+            description: 'Optional model override formatted as "<route>/<model>".',
+          }),
+        ),
+        outputPath: Type.Optional(
+          Type.String({
+            minLength: 1,
+            maxLength: 4096,
+            description:
+              'Optional workspace file path to save the generated image. Omit to keep the workspace clean (the image is still stored in session artifacts and shown in the UI).',
+          }),
+        ),
+      },
+      { additionalProperties: false },
+    ),
+    meta: {
+      isReadOnly: false,
+      isDestructive: false,
+      isConcurrencySafe: true,
+      isOpenWorld: true,
+      replay: 'none',
+      costHint: {},
+      deferLoading: false,
+      requiresApproval: 'never',
+      paths: [{ arg: 'outputPath', access: 'write' }] as const,
+    },
+    async execute(args, ctx) {
+      try {
+        const referenceImages: MediaReferenceImage[] = []
+        for (const refPath of args.referenceImagePaths ?? []) {
+          const mime = REF_MIMES[extname(refPath).toLowerCase()]
+          if (!mime) {
+            return {
+              content: [{ type: 'text', text: `Unsupported reference image format: ${refPath}` }],
+              isError: true,
+            }
+          }
+          const bytes = await ctx.fs.readBytes(refPath, { maxBytes: MAX_REF_IMAGE_BYTES })
+          if (bytes.byteLength === 0 || bytes.byteLength > MAX_REF_IMAGE_BYTES) {
+            return {
+              content: [{ type: 'text', text: `Reference image is empty or exceeds 10 MiB: ${refPath}` }],
+              isError: true,
+            }
+          }
+          referenceImages.push({ data: Buffer.from(bytes).toString('base64'), mimeType: mime })
+        }
+
+        let target: { route: string; model: string } | undefined
+        if (args.model) {
+          const slash = args.model.indexOf('/')
+          if (slash > 0 && slash < args.model.length - 1) {
+            target = { route: args.model.slice(0, slash), model: args.model.slice(slash + 1) }
+          }
+        }
+
+        const outputs = await mediaProvider.generateImage(
+          {
+            prompt: args.prompt,
+            ...(referenceImages.length ? { referenceImages } : {}),
+            ...(args.aspectRatio ? { aspectRatio: args.aspectRatio } : {}),
+            ...(args.size ? { size: args.size } : {}),
+            ...(target ? { target } : {}),
+          },
+          ctx.signal,
+        )
+
+        const deliverables: Array<{ name: string; description: string; ref: ArtifactRef }> = []
+        const savedPaths: string[] = []
+        const content: Array<
+          | { type: 'text'; text: string }
+          | { type: 'image'; ref: ArtifactRef; mime: string }
+          | { type: 'ref'; ref: ArtifactRef; mime?: string }
+        > = []
+
+        for (let i = 0; i < outputs.length; i++) {
+          const out = outputs[i]!
+          const name = defaultFileName(i, out.mimeType, args.outputPath)
+          const ref = await ctx.artifacts.put(out.bytes, { name, mime: out.mimeType })
+          const desc = out.revisedPrompt
+            ? `${out.model} · ${out.revisedPrompt.slice(0, 140)}`
+            : `${out.model} · ${args.prompt.slice(0, 140)}`
+          deliverables.push({ name, description: desc, ref })
+
+          if (args.outputPath) {
+            const destPath =
+              i === 0
+                ? args.outputPath
+                : args.outputPath.replace(/(\.[^.]+)?$/, `-${i + 1}${extForImageMime(out.mimeType)}`)
+            await ctx.fs.writeBytes(destPath, out.bytes)
+            savedPaths.push(destPath)
+          }
+
+          // Feed a bounded visual copy back to multimodal primary models for self-inspection.
+          if (
+            out.bytes.byteLength <= MAX_FEEDBACK_IMAGE_BYTES &&
+            (out.mimeType === 'image/png' || out.mimeType === 'image/jpeg') &&
+            ctx.session.imageInput
+          ) {
+            try {
+              const feedback = await ctx.session.imageInput({
+                bytes: out.bytes,
+                mimeType: out.mimeType,
+                name,
+              })
+              if (feedback?.ref) {
+                content.push({ type: 'image', ref: feedback.ref, mime: feedback.mime ?? out.mimeType })
+              }
+            } catch {
+              // Optional visual feedback failure does not invalidate the generated artifact.
+            }
+          }
+        }
+
+        try {
+          if (ctx.tools.list().some((tool) => tool.name === 'ui_render')) {
+            await renderInteractionSurface(ctx, {
+              id: interactionSurfaceId(ctx.session.toolUseId),
+              revision: 1,
+              title: 'Generated Images',
+              titleKey: 'ui.deliverables',
+              placement: { inline: true, workbench: true, preferred: 'inline' },
+              components: deliverables.map((_, i) => ({
+                id: `file-${i}`,
+                kind: 'artifact-file',
+                dataKey: `file-${i}`,
+              })),
+              data: {
+                ...Object.fromEntries(
+                  deliverables.map((file, i) => [
+                    `file-${i}`,
+                    { name: file.name, description: file.description, artifact: file.ref },
+                  ]),
+                ),
+                presentedAt: Date.now(),
+              },
+              actions: [],
+            })
+          }
+        } catch {
+          // Optional UI card failure does not fail the tool result.
+        }
+
+        const first = outputs[0]
+        const summaryParts = [
+          `Generated ${outputs.length} image(s) with ${first?.model ?? 'configured model'}.`,
+          ...(savedPaths.length ? [`Saved to workspace: ${savedPaths.join(', ')}.`] : []),
+          ...(first?.revisedPrompt ? [`Notes: ${first.revisedPrompt}`] : []),
+        ]
+        content.unshift({ type: 'text', text: summaryParts.join(' ') })
+        for (const d of deliverables) {
+          content.push({ type: 'ref', ref: d.ref, mime: d.ref.mime })
+        }
+
+        return {
+          structured: {
+            deliverables,
+            laneId: ctx.session.lane,
+            owner: 'agnes/media-gen',
+            surfaceId: interactionSurfaceId(ctx.session.toolUseId),
+            ...(savedPaths.length ? { savedPaths } : {}),
+          },
+          content,
+          details: { deliverables, savedPaths },
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        return {
+          content: [{ type: 'text', text: `generate_image failed: ${message}` }],
+          isError: true,
+        }
+      }
+    },
+  })
+}
+
+export function createMediaGenExtension(mediaProvider?: MediaGenerationPort) {
+  return defineAgnesPlugin({
+    inject: ['tools'],
+    apply(ctx: Context) {
+      if (!mediaProvider) return () => undefined
+      let disposeTool: (() => void) | undefined
+      let alive = true
+
+      const sync = async () => {
+        try {
+          const available = await mediaProvider.hasCapability('image')
+          if (!alive) return
+          if (available && !disposeTool) {
+            disposeTool = ctx.tools.register(createGenerateImageTool(mediaProvider))
+          } else if (!available && disposeTool) {
+            disposeTool()
+            disposeTool = undefined
+          }
+        } catch {
+          // Fail closed: keep tool unregistered if capability check fails.
+        }
+      }
+
+      void sync()
+      const unsubscribe = mediaProvider.subscribe?.(() => {
+        void sync()
+      })
+
+      return () => {
+        alive = false
+        unsubscribe?.()
+        disposeTool?.()
+        disposeTool = undefined
+      }
+    },
+  })
+}
+
+export default createMediaGenExtension()
