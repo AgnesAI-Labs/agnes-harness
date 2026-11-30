@@ -196,6 +196,9 @@ export interface AppServerMethods {
   "_agnes/v1/voice.settings.save": { params: Static<typeof import("./agnes-v1.js").VoiceSettingsSaveParams>; result: Static<typeof import("./agnes-v1.js").VoiceSettingsSnapshot>; direction: "c2s"; kind: "request" }
   "_agnes/v1/media.catalog": { params: Static<typeof import("./agnes-v1.js").ConfigEmptyParams>; result: Static<typeof import("./agnes-v1.js").MediaCatalogResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/media.generate": { params: Static<typeof import("./agnes-v1.js").MediaGenerateParams>; result: Static<typeof import("./agnes-v1.js").MediaGenerateResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/media.job.list": { params: Static<typeof import("./agnes-v1.js").ConfigEmptyParams>; result: Static<typeof import("./agnes-v1.js").MediaJobListResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/media.job.status": { params: Static<typeof import("./agnes-v1.js").MediaJobStatusParams>; result: Static<typeof import("./agnes-v1.js").MediaJobStatusResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/media.job.cancel": { params: Static<typeof import("./agnes-v1.js").MediaJobCancelParams>; result: Static<typeof import("./agnes-v1.js").MediaJobCancelResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/media.history.list": { params: Static<typeof import("./agnes-v1.js").MediaHistoryListParams>; result: Static<typeof import("./agnes-v1.js").MediaHistoryListResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/media.history.read": { params: Static<typeof import("./agnes-v1.js").MediaHistoryReadParams>; result: Static<typeof import("./agnes-v1.js").MediaHistoryReadResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/media.history.delete": { params: Static<typeof import("./agnes-v1.js").MediaHistoryDeleteParams>; result: Static<typeof import("./agnes-v1.js").MediaHistoryDeleteResult>; direction: "c2s"; kind: "request" }
