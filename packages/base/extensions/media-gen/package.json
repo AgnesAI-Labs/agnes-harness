@@ -1,0 +1,72 @@
+{
+  "name": "@agnes/media-gen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "agnes": {
+    "plugins": [
+      {
+        "id": "ext:agnes/media-gen",
+        "export": "default",
+        "apiRange": "^5.0.0",
+        "inject": [
+          "tools",
+          "projections",
+          "eventLog"
+        ],
+        "capabilities": {
+          "tools": {
+            "prefix": "",
+            "names": [
+              "generate_image",
+              "generate_video"
+            ]
+          },
+          "events": true,
+          "artifacts": true,
+          "slots": [],
+          "projections": [
+            {
+              "name": "generated",
+              "inputEventTypes": [
+                "x/agnes/media-gen/generated"
+              ],
+              "maxStateBytes": 262144
+            }
+          ],
+          "tools.invoke": true
+        },
+        "metadata": {
+          "displayName": "Image & video generation",
+          "summary": "Generate and edit images or videos directly in conversation using configured media models.",
+          "description": "Automatically registers generate_image and generate_video tools in conversation whenever matching media models are configured in Settings.",
+          "locales": {
+            "zh-CN": {
+              "displayName": "图像与视频生成",
+              "summary": "在对话中自动调用已配置的生图/生视频模型进行创作与编辑。",
+              "description": "在设置中配置可用的生图或生视频模型后，自动向对话 Agent 提供 generate_image 与 generate_video 工具。"
+            }
+          }
+        }
+      }
+    ],
+    "provides": [
+      "tool"
+    ]
+  },
+  "dependencies": {
+    "@agnes/extension-api": "workspace:*",
+    "@agnes/plugin-runtime": "workspace:*",
+    "@agnes/protocol": "workspace:*",
+    "@sinclair/typebox": "0.34.33"
+  },
+  "peerDependencies": {
+    "@agnes/intelligent-ui": "^0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@agnes/intelligent-ui": {
+      "optional": true
+    }
+  }
+}

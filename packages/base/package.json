@@ -420,6 +420,7 @@
       "./extensions/interaction",
       "./extensions/goal",
       "./extensions/deliverables",
+      "./extensions/media-gen",
       "./extensions/jobs",
       "./extensions/plan-mode",
       "./extensions/mcp-resources",
