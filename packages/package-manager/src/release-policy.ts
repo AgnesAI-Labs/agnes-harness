@@ -25,7 +25,6 @@ export const RELEASE_EXTENSION_IDS: ReadonlySet<string> = new Set([
   'agnes/intelligent-ui',
   'agnes/goal',
   'agnes/deliverables',
-  'agnes/media-gen',
   'agnes/jobs',
   'agnes/jobs-web',
   'agnes/compaction',

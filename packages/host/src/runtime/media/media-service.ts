@@ -10,13 +10,6 @@ import {
   MediaVideoWireError,
 } from '@agnes/ai'
 import type {
-  MediaGenerationPort,
-  MediaImageOutput,
-  MediaImageRequest,
-  MediaVideoOutput,
-  MediaVideoRequest,
-} from '@agnes/extension-api'
-import type {
   AiErrorCode,
   ConfigSnapshot,
   MediaCatalogResult,
@@ -27,6 +20,7 @@ import type {
   MediaJobSnapshot,
   MediaJobStatus,
   MediaKind,
+  MediaReferenceImage,
   ModelSlotsSnapshot,
 } from '@agnes/protocol'
 import { buildMediaCatalog, selectMediaCandidate } from './media-resolver.js'
@@ -67,6 +61,22 @@ export type MediaServiceDeps = Readonly<{
 const DEFAULT_IMAGE_TIMEOUT_MS = 180_000
 const MAX_TRACKED_JOBS = 50
 
+type MediaImageRequest = Readonly<{
+  prompt: string
+  referenceImages?: readonly MediaReferenceImage[]
+  aspectRatio?: string
+  size?: string
+  target?: Readonly<{ route: string; model: string }>
+}>
+
+type MediaImageOutput = Readonly<{
+  bytes: Uint8Array
+  mimeType: string
+  route: string
+  model: string
+  revisedPrompt?: string
+}>
+
 type ManagedMediaJob = {
   snapshot: MediaJobSnapshot
   controller: AbortController
@@ -77,12 +87,10 @@ function isTerminalJobStatus(status: MediaJobStatus): boolean {
 }
 
 /**
- * Unified Host-level media generation service shared by standalone Studio RPCs (`_agnes/v1/media.*`)
- * and in-session agent tools (`MediaGenerationPort`).
+ * Host-level media generation service backing standalone Studio RPCs (`_agnes/v1/media.*`).
  */
 export class MediaService {
   readonly store: MediaLibraryStore
-  private readonly listeners = new Set<() => void>()
   private readonly jobs = new Map<string, ManagedMediaJob>()
   private readonly knownImageModels: ReadonlySet<string>
   private readonly knownVideoModels: ReadonlySet<string>
@@ -95,24 +103,6 @@ export class MediaService {
     this.knownVideoModels = deps.knownVideoModels ?? KNOWN_VIDEO_MODELS
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_IMAGE_TIMEOUT_MS
     this.videoTimeoutMs = deps.videoTimeoutMs ?? DEFAULT_VIDEO_TIMEOUT_MS
-  }
-
-  /** Notify subscribed session tool registries when accounts/slots change. */
-  notifyConfigChanged(): void {
-    for (const listener of this.listeners) {
-      try {
-        listener()
-      } catch {
-        // Ignore subscriber errors during config broadcasts.
-      }
-    }
-  }
-
-  subscribe(listener: () => void): () => void {
-    this.listeners.add(listener)
-    return () => {
-      this.listeners.delete(listener)
-    }
   }
 
   async catalog(): Promise<MediaCatalogResult> {
@@ -225,58 +215,6 @@ export class MediaService {
         throw new MediaServiceError('timeout', 'Image generation timed out or was cancelled')
       }
       throw new MediaServiceError('provider', 'Image generation failed')
-    }
-  }
-
-  /**
-   * Executes an async video generation job to completion (submit -> poll -> download) on behalf of
-   * session tools (`generate_video`). Uses its own timeout budget (default 15m) independent of the
-   * 120s SideCallPort cap and cancels the upstream job if `signal` aborts.
-   */
-  async generateVideoRaw(req: MediaVideoRequest, signal: AbortSignal): Promise<MediaVideoOutput> {
-    const { candidate, access } = await this.resolveCandidateAndAccess('video', req.target)
-    try {
-      const res = await generateOpenAiVideo({
-        baseUrl: access.baseUrl,
-        apiKey: access.apiKey,
-        model: candidate.model,
-        prompt: req.prompt,
-        ...(req.referenceImage ? { referenceImage: req.referenceImage } : {}),
-        ...(req.aspectRatio ? { aspectRatio: req.aspectRatio } : {}),
-        ...(req.size ? { size: req.size } : {}),
-        ...(req.durationSec === undefined ? {} : { durationSec: req.durationSec }),
-        timeoutMs: this.videoTimeoutMs,
-        signal,
-        ...(this.deps.fetchImpl ? { fetchImpl: this.deps.fetchImpl } : {}),
-        ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
-        ...(req.onProgress ? { onProgress: req.onProgress } : {}),
-      })
-      return {
-        bytes: res.bytes,
-        mimeType: res.mimeType,
-        route: candidate.route,
-        model: candidate.model,
-        ...(req.durationSec === undefined ? {} : { durationSec: req.durationSec }),
-        jobId: res.jobId,
-      }
-    } catch (error) {
-      if (error instanceof MediaVideoWireError) {
-        if (error.code === 'ABORTED' || error.code === 'TIMEOUT') {
-          throw new MediaServiceError('timeout', error.message, {
-            providerCode: error.code,
-            retryable: false,
-          })
-        }
-        throw new MediaServiceError('provider', error.message, {
-          providerCode: error.code,
-          retryable: error.detail.retryable,
-          ...(error.detail.retryAfterMs === undefined ? {} : { retryAfterMs: error.detail.retryAfterMs }),
-        })
-      }
-      if (signal.aborted) {
-        throw new MediaServiceError('timeout', 'Video generation cancelled')
-      }
-      throw new MediaServiceError('provider', 'Video generation failed')
     }
   }
 
@@ -463,15 +401,5 @@ export class MediaService {
 
   deleteHistory(id: string): Promise<boolean> {
     return this.store.delete(id)
-  }
-
-  /** Creates a `MediaGenerationPort` instance suitable for injecting into Base extensions. */
-  asPort(): MediaGenerationPort {
-    return {
-      hasCapability: (kind) => this.hasCapability(kind),
-      subscribe: (listener) => this.subscribe(listener),
-      generateImage: (req, signal) => this.generateImagesRaw(req, signal),
-      generateVideo: (req, signal) => this.generateVideoRaw(req, signal),
-    }
   }
 }

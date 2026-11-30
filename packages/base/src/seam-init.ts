@@ -180,7 +180,6 @@ export type ChildWorktreePort = Readonly<{
 export type SeamInitContext = {
   sessionTasks?: SessionTasks
   searchProvider?: import('@agnes/extension-api').SearchProvider
-  mediaProvider?: import('@agnes/extension-api').MediaGenerationPort
   /** Deployment grants, supplied only to the exact bundled hooks-runner factory. */
   trustedHookCommands?: Readonly<{
     allowsUnconfined(source: 'data' | 'workspace', configDigest: string, workspaceRoot?: string): boolean
