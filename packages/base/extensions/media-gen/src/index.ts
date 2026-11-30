@@ -575,44 +575,15 @@ export function createMediaGenExtension(mediaProvider?: MediaGenerationPort) {
         await ctx.eventLog.append('generated', { refs })
       }
 
-      let disposed = false
-      let disposeImageTool: (() => void) | undefined
-      let disposeVideoTool: (() => void) | undefined
-
-      const sync = async () => {
-        try {
-          const [hasImage, hasVideo] = await Promise.all([
-            mediaProvider.hasCapability('image'),
-            mediaProvider.generateVideo ? mediaProvider.hasCapability('video') : Promise.resolve(false),
-          ])
-          if (disposed) return
-          if (hasImage && !disposeImageTool) {
-            disposeImageTool = ctx.tools.register(createGenerateImageTool(mediaProvider, refCache, recordRefs))
-          } else if (!hasImage && disposeImageTool) {
-            disposeImageTool()
-            disposeImageTool = undefined
-          }
-          if (hasVideo && !disposeVideoTool) {
-            disposeVideoTool = ctx.tools.register(createGenerateVideoTool(mediaProvider, refCache))
-          } else if (!hasVideo && disposeVideoTool) {
-            disposeVideoTool()
-            disposeVideoTool = undefined
-          }
-        } catch {
-          // Fail closed if capability lookup errors during startup or config refresh.
-        }
+      // Register synchronously during plugin apply() so the session tool registry always
+      // advertises generate_image / generate_video on the first turn; MediaService reads
+      // live configuration on every call.
+      disposers.push(ctx.tools.register(createGenerateImageTool(mediaProvider, refCache, recordRefs)))
+      if (mediaProvider.generateVideo) {
+        disposers.push(ctx.tools.register(createGenerateVideoTool(mediaProvider, refCache)))
       }
 
-      void sync()
-      const unsubscribe = mediaProvider.subscribe?.(() => {
-        void sync()
-      })
-
       return () => {
-        disposed = true
-        unsubscribe?.()
-        disposeImageTool?.()
-        disposeVideoTool?.()
         for (const d of disposers) d()
       }
     },
