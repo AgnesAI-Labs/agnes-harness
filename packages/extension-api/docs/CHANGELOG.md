@@ -13,6 +13,16 @@ API additions require a minor version; removals or semantic changes require a ma
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.25.0
+
+Memory sessions may expose owner topic deletion by revision. Agent file ports and tool contexts may expose memory-only removal, with deletion proposals explicitly bound to the operation.
+
+## 5.24.0
+
+- `MemoryParagraphList.content?` gives callers the full stored index from the same read as the listed paragraphs and hash. The Host uses it to check visibility across marker boundaries in both memory layers.
+- `MemoryParagraph.visibleText?` and `nextExpiry?` carry the provider-filtered body and its next visibility deadline in workspace and user memory.
+- `MemorySession.stateRevision?()` fingerprints the current workspace and user indexes, topics and settings. The Host rereads saved entries on each request when this method is absent.
+
 ## 5.23.0
 
 ### Added
@@ -25,6 +35,9 @@ API additions require a minor version; removals or semantic changes require a ma
 - Optional ledger `tool/result.dispatchPhase` records `not_sent`, `may_have_sent` or `responded`.
   It describes backend dispatch, independently of tool-provided result content, so consumers can
   distinguish admitted attempts from pre-dispatch refusals without a second tool counter.
+- Optional `MemoryFilePort.recall?(query)` (`MemoryRecallQuery`, `MemoryRecallHit`, `MemoryRecallResult`) and optional `ToolContext.memory?: Readonly<{ recall(query): Promise<MemoryRecallResult> }>` (exposed by Core only when the selected memory provider's file port offers `recall`).
+- Optional `options?: Readonly<{ actor?: string }>` on `MemorySession.editFile(...)` (`editFile` always records a human edit, with optional authenticated actor identity).
+- Optional `expectTextHash?: string` on `MemoryParagraphChange` (`op: 'put'`) to detect human edits to managed paragraphs (`MEMORY_PARAGRAPH_EDITED`).
 
 兼容修复：新的 Core 写入改用同事务、先于结果的可忽略 `x/core/tool-dispatch` 附注，
 数据为 `{version: 1, toolUseId, phase}`，以 `sourceEventSeqs` 关联原调用。新的 `tool/result`

@@ -1,5 +1,6 @@
 import { defaultLoop, defaultModelAdapter } from '@agnes/protocol'
 import type { SessionControlStateResult } from '@agnes/protocol/gen/agnes-v1'
+import { PluginAdminApi } from '@agnes/web-admin/admin/plugins/api'
 import type { StartedSession } from '@agnes/web-admin/agents'
 import { createFirstRunController, needsFirstRun } from '@agnes/web-admin/first-run'
 import { factChainLinks, reserveOwnerOnly } from '@agnes/web-client'
@@ -15,6 +16,7 @@ import {
 import { settingsRoute, sortSessionsByRecency, untitledSessionLabel } from '@agnes/web-units/shell'
 import { createAppearanceController } from './app/appearance-controller.js'
 import { createBackendConnection } from './app/backend-connection.js'
+import { createBrowserClientRoster } from './app/client-roster.js'
 import { type ApplySessionControls, createCommandController } from './app/command-controller.js'
 import { createComposerController } from './app/composer-controller.js'
 import { bindConnectionEvents } from './app/connection-events.js'
@@ -36,13 +38,13 @@ import { createSubmissionController } from './app/submission-controller.js'
 import { SubmissionOwner } from './app/submission-owner.js'
 import { bindTerminalNavigation } from './app/terminal-navigation.js'
 import { createTurnController } from './app/turn-controller.js'
-import { openApplicationHome, projectApplication, requestNewSession } from './application.js'
+import { openApplicationHome, requestNewSession } from './application.js'
 import { installCloudConnectionSettings } from './backends/cloud-connection-settings.js'
 import { backendFrameStartup, installBackendFrameBridge } from './backends/frame-bridge.js'
 import { backendFrame, requestDiagnosticBackend } from './backends/frame-context.js'
 import { localLocationUrl, localStartupSearchParams } from './backends/local-workbench-bus.js'
-import { readyRosterModules } from './client-modules/reconcile/roster.js'
 import { ComposerDrafts, switchComposerDraft } from './composer-drafts.js'
+import { measurePreparation, readPreparationLists } from './preparation-timing.js'
 import { frontendBackendIdentity } from './remote-frontend.js'
 import '@agnes/web-admin/settings/registry'
 import type {
@@ -77,13 +79,15 @@ import { createWorkspaceController } from './app/workspace-controller.js'
 import { appNotice, setConnectionNotice, setReconnectNotice } from './app-notices.js'
 import { mountAppShell } from './app-shell.js'
 import { createLocalManagementSettings as createSettingsController } from './backends/local-management.js'
-import { type ClaimResolver, startClientModules } from './client-modules/boot.js'
+import { startClientModules } from './client-modules/boot.js'
 import { startPluginHotReload } from './client-modules/hot-reload.js'
 import { bindJobsClient } from './client-modules/jobs.js'
-import type { RosterSource } from './client-modules/reconcile.js'
 import { clientSessionServices } from './client-modules/session-services.js'
 import { readWebComposerMemory, rememberWebComposer, selectionFromMemory } from './composer-memory.js'
 import { composerReferences, composerSkills } from './composer-references.js'
+import { bindPluginUiConfiguration } from './declarative-ui/configuration.js'
+import { bindPluginUiConnection, watchPluginUiSidebar } from './declarative-ui/connection.js'
+import { pluginUiEntries } from './declarative-ui/entries.js'
 import { createDiagnosticsDialog } from './diagnostics-dialog.js'
 import {
   type LoopSelection,
@@ -99,6 +103,7 @@ import { businessAgentSuggestions } from './pages/business-agents.js'
 import { callChannel } from './pages/channel-api.js'
 import { registerBuiltinHomeEntries } from './pages/entries.js'
 import { activeHomeEntry, bindHomeRouting, mountHomePages, watchActiveHomeEntry } from './pages/host.js'
+import { openPlugins } from './pages/plugins/route.js'
 import { createReconnectController, type ReconnectPhase } from './reconnect.js'
 import { coalesceBurst, createRefreshCoordinator } from './refresh-coordinator.js'
 import { SESSION_SEARCH_EVENT } from './regions/session-tools.js'
@@ -557,7 +562,7 @@ const appSessionContext: AppSessionContext = {
     sessionControls = value
   },
   get sessionPending() {
-    return sessionPending
+    return sessionPending || sessionBinding.preparing
   },
   set sessionPending(value: typeof sessionPending) {
     sessionPending = value
@@ -720,44 +725,15 @@ function renderReconnect(phase: ReconnectPhase): void {
   setReconnectNotice(phase, () => reconnect.retry())
   if (phase !== 'idle') setConnection(phase === 'stalled' ? 'closed' : 'reconnecting')
 }
-// Client module foundation: Cordis root, five host services and a workbench.panel mount point.
-// The roster authority is `_agnes/v1/clientModules.list`; profile becomes available after config.get(),
-// until then treat the roster as empty (fail-closed, loading no modules).
-const customModuleListeners = new Set<() => void>()
-const moduleExtIds = new Map<string, string[]>()
 let profileName = ''
+const pluginUiConnection = bindPluginUiConnection(client, () => connected)
+let skinConnectionChanged: ((connected: boolean) => void) | undefined
 let moduleSessionId: string | undefined
-const rosterSource: RosterSource = {
-  identity: () => JSON.stringify([profileName, moduleSessionId, sessionBinding.generation]),
-  commit(roster) {
-    projectApplication(roster.application)
-    moduleExtIds.clear()
-    for (const mod of roster.modules) moduleExtIds.set(mod.rowId ?? mod.packageId, mod.extIds)
-    for (const listener of customModuleListeners) listener()
-  },
-  async list() {
-    if (!profileName) return { revision: '', modules: [], statuses: [] }
-    // These reads can cross an upgrade: the role registry admits only the roster binding
-    // matching the full consent identity, synchronously before every mount.
-    const [roster, application] = await Promise.all([
-      client.clientModules.list(profileName, moduleSessionId),
-      client.request('_agnes/v1/applications.get', { profile: profileName }).catch(() => undefined),
-    ])
-    // `rows` is the authoritative browser lifecycle surface. The legacy `modules` projection
-    // cannot carry every immutable declaration, including the per-module service allow-list.
-    const modules = readyRosterModules(roster.rows ?? [])
-    return {
-      ...(application ? { application } : {}),
-      revision: roster.revision,
-      modules,
-      statuses: roster.statuses,
-      ...(roster.rowAliases === undefined ? {} : { rowAliases: roster.rowAliases }),
-    }
-  },
-}
-// Claim timeline cards by package: fill.extId must match roster extIds of the package owning the registration.
-const claimSlotCard: ClaimResolver = (entry, extId) =>
-  entry.owner !== undefined && (moduleExtIds.get(entry.owner)?.includes(extId) ?? false)
+const clientRoster = createBrowserClientRoster(client, () => ({
+  profile: profileName,
+  sessionId: moduleSessionId,
+  generation: sessionBinding.generation,
+}))
 const references = composerReferences(prepareComposerSession, renderControls)
 // Reserve host entries before installed modules can register their reviewed declarations.
 const removeHomeEntries = registerBuiltinHomeEntries(ownerCall)
@@ -770,18 +746,9 @@ const clientModules = await startClientModules({
       searchApproval()
       approvalRuntime.focus()
     },
-    async listComponents(sessionId) {
-      if (!profileName) return []
-      return (await client.clientModules.list(profileName, sessionId)).rows ?? []
-    },
-    subscribeComponents(listener) {
-      customModuleListeners.add(listener)
-      return () => {
-        customModuleListeners.delete(listener)
-      }
-    },
+    ...clientRoster.presentation,
   },
-  claim: claimSlotCard,
+  claim: clientRoster.claim,
   clientProfileCaller: async (module, service, input, options) => {
     const response = await fetch('/api/client-modules/profile', {
       method: 'POST',
@@ -828,6 +795,7 @@ const clientModules = await startClientModules({
       },
       openSession: (id) =>
         run(async () => {
+          pluginUiEntries.close('sidebar')
           homeNavigation.close()
           // The session already showing behind a page needs no second open.
           if (id !== sessionBinding.session?.id || draftingNew) await open(id)
@@ -879,9 +847,9 @@ const clientModules = await startClientModules({
     onAttachmentsChange: renderControls,
     prepareUploadSession: prepareAttachmentSession,
     onCancel: handleComposerCancel,
-    onChildControl: handleChildControl,
-    onPauseResume: handlePauseResume,
-    onEditQueued: handleEditQueued,
+    onChildControl: commandController.handleChildControl,
+    onPauseResume: commandController.handlePauseResume,
+    onEditQueued: commandController.handleEditQueued,
     onDraftChange: handleComposerDraftChange,
     onError: showError,
     onModelSelect: selectModel,
@@ -950,7 +918,7 @@ const clientModules = await startClientModules({
       }
     },
   },
-  rosterSource,
+  rosterSource: clientRoster.source,
 })
 // The session list shows every session the daemon reports running or waiting for its owner, and
 // marks a turn that ended while another session was on screen.
@@ -1035,8 +1003,7 @@ const workspaceController = createWorkspaceController(appSessionContext, hosts.n
 setLocaleTranslator(t)
 clientModules.locale.register('@agnes/web-workbench', workbenchLocaleCatalog)
 
-// A daemon notice is only an invalidation hint. Every read goes back through the SDK roster
-// endpoint, and a failed read leaves the sessionBinding.session page/modules intact for the next hint.
+// Notices are invalidation hints; only the daemon's fresh roster can start client code.
 function scheduleClientRosterRead(initial = false): void {
   void (initial ? clientModules.reconciler.reconcileNow() : clientModules.reconciler.invalidate()).catch(
     (error) => console.warn('[client-modules] 名册重读失败', error),
@@ -1059,19 +1026,13 @@ const controlsHistory = new Map<
   string,
   { through: number; facts: NonNullable<SessionControlStateResult['facts']> }
 >()
-const childControlRefreshTimer = setInterval(() => {
-  const session = sessionBinding.session
-  if (
-    connected &&
-    session &&
-    !sessionPending &&
-    sessionControls?.value.children?.some((child) =>
-      ['starting', 'running', 'interrupted'].includes(child.status),
-    )
-  )
-    void refreshSessionControls(session).catch(showError)
-}, 1500)
-onPageHide(() => clearInterval(childControlRefreshTimer))
+onPageHide(
+  commandController.startChildControlPolling({
+    isVisible: pageVisible,
+    onVisible: onPageVisible,
+    onFocus: onWindowFocus,
+  }),
+)
 let projection: UITimeline | undefined
 let listGeneration = 0
 // The window's first node is the session's first, so its first user message titles the task.
@@ -1152,10 +1113,9 @@ async function refreshSessionCatalog(): Promise<void> {
   loopCatalogPending = !newSessionCatalog
   renderControls()
   try {
-    const [catalog, runtime] = await Promise.all([
-      loadNewSessionCatalog(fetch, false),
-      loadRuntimeCatalog().catch(() => undefined),
-    ])
+    const [catalog, runtime] = await measurePreparation('session_catalog', () =>
+      Promise.all([loadNewSessionCatalog(fetch, false), loadRuntimeCatalog().catch(() => undefined)]),
+    )
     if (generation !== sessionCatalogGeneration) return
     newSessionCatalog = catalog
     runtimeCatalog = runtime
@@ -1265,6 +1225,8 @@ let liveApproval:
   | undefined
 
 function updateSidebar(): void {
+  const homeSelected = activeHomeEntry() || pluginUiEntries.getSnapshot().sidebar
+  const currentSession = homeSelected ? undefined : (sessionBinding.session ?? readOnly)
   clientModules.sidebar?.update({
     sessions: sidebarPages.rows(),
     paging: sidebarPages.snapshot(),
@@ -1273,20 +1235,18 @@ function updateSidebar(): void {
     labels: sessionLabels,
     locale: clientModules.locale.getSnapshot(),
     // While a home page shows, the page's entry is the selected item, not the session behind it.
-    ...(activeHomeEntry()
-      ? {}
-      : sessionBinding.session
-        ? { currentId: sessionBinding.session.id }
-        : readOnly
-          ? { currentId: readOnly.id }
-          : {}),
+    ...(currentSession ? { currentId: currentSession.id } : {}),
     sessionPending,
     newDisabled: !connected || submissions.sending || sessionPending || workspaceController.creating,
   })
 }
 
 // Opening or leaving a home page, or losing its entry, moves the sidebar's selection.
-const stopHomeSelection = [watchActiveHomeEntry(updateSidebar), homeEntries.subscribe(updateSidebar)]
+const stopHomeSelection = [
+  watchActiveHomeEntry(updateSidebar),
+  homeEntries.subscribe(updateSidebar),
+  watchPluginUiSidebar(updateSidebar),
+]
 
 const SESSION_WATCH_STOP_TIMEOUT_MS: number = 3000
 function stopWithTimeout(stop: (() => Promise<void>) | undefined): Promise<boolean> {
@@ -1302,10 +1262,16 @@ const settings = createSettingsController({
       history.pushState(null, '', address.href([settingsRegion.form()?.dataset.settingsSection ?? 'model']))
   },
   onClose: () => {
+    pluginUiEntries.close('settings')
     if (isDeferredCloudSettings()) return
     startupSettingsDismissed = true
     clearSettingsLink()
   },
+})
+const stopPluginUiConfiguration = bindPluginUiConfiguration(() => {
+  if (settings.isOpen()) settings.close()
+  pluginUiEntries.close('sidebar')
+  openPlugins('plugins')
 })
 const restoreSettingsLocation = () => {
   if (isDeferredCloudSettings()) return
@@ -1458,6 +1424,7 @@ const sessionSearch = mountSessionSearch({
   titleOf: (id) => sessionRows.find((row) => row.sessionId === id)?.title || sessionLabels.get(id),
   open: (id) =>
     run(async () => {
+      pluginUiEntries.close('sidebar')
       homeNavigation.close()
       // A live session opened from search has to be visible in the list behind it.
       const row = sessionRows.find((item) => item.sessionId === id)
@@ -1598,6 +1565,9 @@ function clearSessionRecovery(nextSessionId?: string): void {
 }
 function setConnection(value: 'connecting' | 'connected' | 'reconnecting' | 'closed'): void {
   connected = value === 'connected'
+  if (!connected) pluginUiConnection.disconnect()
+  skinConnectionChanged?.(connected)
+  if (clientRoster.setOnline(connected) && !connected) scheduleClientRosterRead()
   const currentSessionId = clientModules.session.sessionId
   if (currentSessionId && clientModules.session.readiness.getSnapshot().status !== 'history-only')
     clientModules.session.setReadiness(
@@ -1715,9 +1685,11 @@ function open(
     initialModel?: KnownSessionModel
   } = {},
 ): Promise<void> {
+  pluginUiEntries.close('sidebar')
   return sessionController.open(id, options)
 }
 function forkSidebar(id: string, title: string): Promise<void> {
+  pluginUiEntries.close('sidebar')
   homeNavigation.close()
   return sessionController.forkSidebar(id, title)
 }
@@ -1746,8 +1718,10 @@ async function beginNewDraft(
   showWorkspacePicker = true,
   workspace?: WorkspaceEntry,
   supersedeSessionLoad = false,
+  initialPrompt?: string,
 ): Promise<void> {
   if (submissions.sending || (sessionPending && !(supersedeSessionLoad && sessionBinding.targetId))) return
+  pluginUiEntries.close('sidebar')
   // A new draft the current filter would hide reads as a lost session: show the live list first.
   if (sessionInventory.getSnapshot().mode === 'archived') sessionInventory.setMode('active')
   sessionInventory.invalidate()
@@ -1760,7 +1734,6 @@ async function beginNewDraft(
   const { binding: epoch, previous } = sessionBinding.begin()
   references.clear()
   if (previous.session && knownSessionModel) rememberWebComposer({ model: knownSessionModel })
-  const inherited = selectionFromMemory(runtimeModels, accountProvider)
   const stop = previous.stop
   moduleSessionId = undefined
   clientModules.session.setSession(undefined)
@@ -1774,7 +1747,7 @@ async function beginNewDraft(
   draftPermission = undefined
   draftBundles = []
   pendingSessionKey = crypto.randomUUID()
-  knownSessionModel = inherited.model ? modelDefaults(inherited.model) : undefined
+  knownSessionModel = defaultDraftModel()
   syncDraftPermission()
   permissionRefreshPending = false
   initialPermissionPending = undefined
@@ -1789,6 +1762,7 @@ async function beginNewDraft(
   url.hash = settingsHash
   history.replaceState(null, '', preserveRouteParams(url))
   topbarRuntime.setTaskTitle(t('app.newSession.defaultTitle'))
+  if (initialPrompt) composerRuntime.setDraft(initialPrompt)
   render()
   if (!selectedWorkspace?.available && showWorkspacePicker) workspaceController.open(true)
   else composerRuntime.focus()
@@ -1800,20 +1774,7 @@ async function beginNewDraft(
   const catalogReady = (async () => {
     await refreshSessionCatalog()
     if (sessionBinding.isCurrent(epoch) && draftingNew && !draftModelExplicit && !draftModelSettingsEdited) {
-      const adminModel = newSessionCatalog && defaultModelAdapter(newSessionCatalog.defaults)
-      const preferred = adminModel
-        ? runtimeModels.find(
-            (model) =>
-              model.id === adminModel.model &&
-              newSessionCatalog?.modelAdapters.some(
-                (adapter) =>
-                  adapter.id === adminModel.id &&
-                  adapter.version === adminModel.version &&
-                  adapter.models.some((entry) => entry.id === model.id && entry.route === model.route),
-              ),
-          )
-        : undefined
-      if (preferred) knownSessionModel = modelDefaults(preferred)
+      knownSessionModel = defaultDraftModel()
     }
   })().catch((error: unknown) => {
     cleanupError = error
@@ -1850,16 +1811,32 @@ function selectComposerDraft(id?: string, options: { preserve?: boolean; carry?:
 }
 let modelReadGeneration = 0
 let modelAppliedGeneration = 0
+/** All draft entry points use the same permitted defaults; an existing session keeps its own model. */
+function defaultDraftModel(): KnownSessionModel | undefined {
+  const models = runtimeModels.filter((model) => modelCatalogSource.available(runtimeModels, model))
+  const remembered = selectionFromMemory(models, accountProvider).model
+  const admin = newSessionCatalog && defaultModelAdapter(newSessionCatalog.defaults)
+  const preferred =
+    admin &&
+    models.find(
+      (model) =>
+        model.id === admin.model &&
+        newSessionCatalog?.modelAdapters.some(
+          (adapter) =>
+            adapter.id === admin.id &&
+            adapter.version === admin.version &&
+            adapter.models.some((entry) => entry.id === model.id && entry.route === model.route),
+        ),
+    )
+  const chosen = preferred ?? remembered ?? (modelCatalogSource.active() ? models[0] : undefined)
+  return chosen ? modelDefaults(chosen) : undefined
+}
 async function refreshModels(catalogReady?: Promise<void>): Promise<ModelPickerOption[]> {
   const generation = ++modelReadGeneration
-  const apis = await client.apis()
+  const apis = await measurePreparation('models', () => client.apis())
   // Start the model read immediately; defaults and labels must settle before selection is applied.
   await catalogReady
-  const models = modelCatalogSource.visible(
-    namedModels(apis.profile.models ?? [], configuredAccounts ?? []),
-    knownSessionModel,
-    !!sessionBinding.session,
-  )
+  const models = modelCatalogSource.visible(namedModels(apis.profile.models ?? [], configuredAccounts ?? []))
   if (generation > modelAppliedGeneration) {
     modelAppliedGeneration = generation
     runtimeModels = models
@@ -1871,25 +1848,7 @@ async function refreshModels(catalogReady?: Promise<void>): Promise<ModelPickerO
       !modelChangePending &&
       !permissionChangePending
     ) {
-      const next = selectionFromMemory(runtimeModels, accountProvider)
-      const adminDefault = newSessionCatalog && defaultModelAdapter(newSessionCatalog.defaults)
-      const preferred = adminDefault
-        ? models.find(
-            (model) =>
-              model.id === adminDefault.model &&
-              newSessionCatalog?.modelAdapters.some(
-                (adapter) =>
-                  adapter.id === adminDefault.id &&
-                  adapter.version === adminDefault.version &&
-                  adapter.models.some((entry) => entry.id === model.id && entry.route === model.route),
-              ),
-          )
-        : undefined
-      knownSessionModel = preferred
-        ? modelDefaults(preferred)
-        : next.model
-          ? modelDefaults(next.model)
-          : undefined
+      knownSessionModel = defaultDraftModel()
       syncDraftPermission()
     }
     renderControls()
@@ -2103,10 +2062,19 @@ onWindowFocus(() => {
 })
 const { appearance, skins: skinGroup } = createAppearanceController({
   locale: clientModules.locale,
-  // The roster source reads the profile before config.get() has reported it.
-  profile: () => profileName,
+  profile: () => (connected ? profileName : ''),
+  backendIdentity: frontendBackendIdentity,
   listSkins: (profile) => client.skins.list(profile),
+  async selectSkin(profile, revision, choice, isCurrent) {
+    const context = await PluginAdminApi.context()
+    if (!isCurrent() || context.profile !== profile) throw new Error('Skin selection scope changed')
+    await new PluginAdminApi(context).selectSkin(revision, choice)
+  },
 })
+skinConnectionChanged = (ready) => {
+  if (!ready) skinGroup.invalidate()
+  else if (profileName) void skinGroup.refresh()
+}
 clientModules.locale.subscribe(() => {
   renderControls()
   updateSidebar()
@@ -2131,16 +2099,6 @@ function refreshSessionControls(session: Session): Promise<void> {
 function readSessionControls(session: Session): Promise<ApplySessionControls> {
   return commandController.readSessionControls(session)
 }
-function handleChildControl(id: string, action: 'stop' | 'continue', text?: string): Promise<void> {
-  return commandController.handleChildControl(id, action, text)
-}
-function handlePauseResume(): void {
-  commandController.handlePauseResume()
-}
-function handleEditQueued(itemId: string, text: string): Promise<void> {
-  return commandController.handleEditQueued(itemId, text)
-}
-
 function handleComposerDraftChange(value: string): void {
   composerDrafts.setReferences(composerRuntime.getDraftReferences())
   composerController.handleComposerDraftChange(value)
@@ -2215,9 +2173,14 @@ client.on('notice', (payload) => {
   if (incoming.kind !== 'packages_changed' && incoming.kind !== 'tree_changed') return
   const detail =
     typeof incoming.detail === 'object' && incoming.detail !== null
-      ? (incoming.detail as { profile?: unknown })
+      ? (incoming.detail as { profile?: unknown; packageId?: unknown; reason?: unknown })
       : undefined
-  if (profileName && detail?.profile === profileName) packageNotices.request()
+  if (incoming.kind === 'packages_changed') pluginUiConnection.packagesChanged(detail)
+  if (profileName && detail?.profile === profileName) {
+    clientModules.reconciler.retirePending()
+    skinGroup.invalidate()
+    packageNotices.request()
+  }
 })
 onPageVisible(() => {
   reconnect.resume()
@@ -2248,7 +2211,7 @@ onHistoryNavigation(() => {
   })
 })
 async function refreshModelConfiguration(): Promise<void> {
-  const snapshot = await client.config.get()
+  const snapshot = await measurePreparation('profile', () => pluginUiConnection.readProfile())
   accountProvider = snapshot.provider
   configuredAccounts = snapshot.accounts
   const catalogReady = refreshSessionCatalog()
@@ -2305,6 +2268,8 @@ onPageHide(() => {
   unmountAppShell()
   modelRefresh.stop()
   packageNotices.stop()
+  pluginUiConnection.close()
+  stopPluginUiConfiguration()
   stopSessionConfiguration()
   reconnect.cancel()
   titleRefresh.close()
@@ -2318,7 +2283,7 @@ const startup = backendFrameStartup(async () => {
   if (!wsUrl) throw new Error(t('app.ws.unavailable'))
   // A first connection that fails never reports `closed`; the page may hold a stale daemon address.
   try {
-    runtimePlatform = (await client.initialize()).platform
+    runtimePlatform = (await measurePreparation('connection', () => client.initialize())).platform
   } catch (error) {
     if (!intentionalClose) reconnect.start()
     throw error
@@ -2326,7 +2291,7 @@ const startup = backendFrameStartup(async () => {
   setConnection('connected')
   reconnect.reset()
   void workspaceController.refreshPicker()
-  const snapshot = await client.config.get()
+  const snapshot = await measurePreparation('profile', () => pluginUiConnection.readProfile())
   accountProvider = snapshot.provider
   profileName = snapshot.profile
   void skinGroup.refresh()
@@ -2339,7 +2304,7 @@ const startup = backendFrameStartup(async () => {
     () => ({ status: 'fulfilled' as const }),
     (reason: unknown) => ({ status: 'rejected' as const, reason }),
   )
-  const [workspaces, sessions] = await Promise.allSettled([client.workspace.list(), list()])
+  const [workspaces, sessions] = await readPreparationLists(client.workspace, list)
   if (workspaces.status === 'fulfilled') {
     workspaceController.apply(workspaces.value)
     // A link that names a workspace selects it, unless the reader has already chosen one.
@@ -2405,17 +2370,17 @@ const startup = backendFrameStartup(async () => {
     !homeNavigation.getSnapshot() &&
     !currentAddress.get('session') &&
     needsFirstRun(snapshot)
-  // A user selection made while startup was loading owns the current view.
-  if (!sessionBinding.isCurrent(startupSelection)) return
   const selected = currentAddress.get('session')
   // A link can restore a draft underneath a home page or the settings dialog.
   const startNew = currentAddress.get('new') === '1'
   if (startNew && !currentAddress.has('settings') && !homeNavigation.getSnapshot()) {
-    await awaitModels()
-    if (!sessionBinding.isCurrent(startupSelection)) return
     requestNewSession()
     sessionPending = false
-    await beginNewDraft(configured)
+    const draftReady = beginNewDraft(configured, undefined, false, requestedPrompt || undefined)
+    const draftSelection = sessionBinding.capture()
+    const finishPreparation = sessionBinding.holdPreparation()
+    await Promise.all([draftReady, awaitModels()])
+    if (!sessionBinding.isCurrent(draftSelection) || !draftingNew) return
     if (requestedLoop) {
       const match = newSessionCatalog?.loops.find((entry) => `${entry.id}@${entry.version}` === requestedLoop)
       if (!match) throw new Error(settingsText('notAllowed'))
@@ -2445,7 +2410,7 @@ const startup = backendFrameStartup(async () => {
         throw new Error(settingsText('bundleUnavailable'))
       draftBundles = requestedBundles
     }
-    if (requestedPrompt) composerRuntime.setDraft(requestedPrompt)
+    finishPreparation()
     renderControls()
     await firstRun.initialize(snapshot, true)
     showModelNotice()
@@ -2470,19 +2435,19 @@ const startup = backendFrameStartup(async () => {
       renderControls()
     }
   } else if (first && !startNew) await open(first.sessionId)
-  else if (empty || startNew) {
-    await awaitModels()
-    if (!sessionBinding.isCurrent(startupSelection)) return
+  else if (
+    empty ||
+    startNew ||
+    (backendFrame() && !currentAddress.has('settings') && !homeNavigation.getSnapshot())
+  ) {
     // Finishing or skipping the guide already starts a draft. Its Host catalogs must not
     // delay account setup; that draft still waits for the same catalogs before submission.
     if (!guided) {
-      if (startNew) sessionPending = false
+      if (backendFrame() && !startNew) requestNewSession()
+      if (startNew || (backendFrame() && !sessionBinding.targetId)) sessionPending = false
       await beginNewDraft(
         configured && !startupSection && !startupTerminal && !startupMoved && !homeNavigation.getSnapshot(),
       )
-    } else {
-      // The guide opens over the shell: its sidebar and composer still come from the profile roster.
-      scheduleClientRosterRead(true)
     }
   } else {
     scheduleClientRosterRead(true)
@@ -2500,7 +2465,16 @@ const startup = backendFrameStartup(async () => {
     snapshot,
     !empty || Boolean(startupSection || startupTerminal || startupMoved || homeNavigation.getSnapshot()),
   )
-  if (guided && !shown) await beginNewDraft(true)
+  if (
+    guided &&
+    sessionBinding.isCurrent(startupSelection) &&
+    !homeNavigation.getSnapshot() &&
+    !settings.isOpen()
+  ) {
+    // The visible guide still needs the profile roster for the shell beneath it.
+    if (shown) scheduleClientRosterRead(true)
+    else await beginNewDraft(true)
+  }
   if (startupMoved && !isDeferredCloudSettings())
     openMovedSettingsLink(startupSettings, {
       searchSessions: () => sessionSearch.open(),

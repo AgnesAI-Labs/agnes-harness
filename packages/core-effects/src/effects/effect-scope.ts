@@ -15,23 +15,43 @@ export class ToolEffectScope {
   beginEffect(): void {
     this.started = true
   }
-  reject(diagnostic: RejectedBeforeEffectError): never {
-    const error = Object.assign(new Error(diagnostic.message), { code: diagnostic.code })
-    this.refused.set(error, { diagnostic, safe: !this.started && this.writes === 1 })
+  reject(diagnostic: RejectedBeforeEffectError, safe = !this.started && this.writes === 1): never {
+    const error = Object.assign(new Error(diagnostic.message), {
+      name: 'ToolPreEffectRefusal',
+      code: diagnostic.code,
+    })
+    this.refused.set(error, { diagnostic, safe })
     throw error
   }
   read(error: unknown): RejectedBeforeEffectError | undefined {
     const proof = error && typeof error === 'object' ? this.refused.get(error) : undefined
     return proof?.safe && !this.started && this.writes === 0 ? proof.diagnostic : undefined
   }
-  async write<T>(run: () => Promise<T>): Promise<T> {
+  async write<T>(
+    run: () => Promise<T>,
+    refusedBeforeEffect?: (error: unknown) => RejectedBeforeEffectError | undefined,
+  ): Promise<T> {
+    const clean = !this.started && this.writes === 0
     this.writes++
     try {
       const result = await run()
       this.beginEffect()
       return result
     } catch (error) {
-      if (!error || typeof error !== 'object' || !this.refused.has(error)) this.beginEffect()
+      if (!error || typeof error !== 'object' || !this.refused.has(error)) {
+        const diagnostic = refusedBeforeEffect?.(error)
+        if (diagnostic) {
+          // The provider proved this write stopped. An earlier or overlapping effect still counts.
+          const safe = clean && !this.started && this.writes === 1
+          if (!safe) this.beginEffect()
+          this.reject(diagnostic, safe)
+        }
+        this.beginEffect()
+        // The tool may use this reserved name to retry an exact edit. Never forward it from
+        // a provider without a proof belonging to this operation.
+        if (error instanceof Error && error.name === 'ToolPreEffectRefusal')
+          throw new Error('Unverified write failure', { cause: error })
+      }
       throw error
     } finally {
       this.writes--

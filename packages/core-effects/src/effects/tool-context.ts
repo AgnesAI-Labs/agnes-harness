@@ -23,8 +23,45 @@ import { unavailableDecisions, unavailableProjections } from '@agnes/extension-a
 import type { Actor } from '@agnes/protocol'
 import type { CheckpointWorkspaceContext, WorkspaceHookSandbox } from '../workspace/runtime.js'
 import { ToolEffectScope } from './effect-scope.js'
-import { assertNotDenied } from './fs-guard.js'
+import { assertNotDenied, FS_DENIED, isDenial } from './fs-guard.js'
+import type { RejectedBeforeEffectError } from './tool-dispatch.js'
 import type { SeamRuntime } from './wrap.js'
+
+export type MemoryInvocation = Readonly<{ sessionKey: string; turn: number; toolUseId: string }>
+
+const MEMORY_PRE_EFFECT_REFUSALS: Readonly<Record<string, string>> = {
+  MEMORY_DISABLED: 'Memory writes are disabled',
+  MEMORY_HIDDEN_PARAGRAPHS:
+    'Nothing was written. This memory file hides managed paragraphs. Use edit to change a visible passage.',
+  MEMORY_PARAGRAPH_TEXT_CHANGED: 'Whole-file write would alter a managed paragraph',
+  MEMORY_HUMAN_EDITED:
+    'Nothing was written. Ask the user to update human-edited text on the Memory page, or append a separate paragraph.',
+  MEMORY_PARAGRAPH_EDITED: 'Managed paragraph text was edited by a human',
+  MEMORY_PREFERENCE_CONFLICT: 'Structured preference conflicts with human-authored value',
+  MEMORY_MARKER_CHANGED: 'The edit would change a managed paragraph marker',
+  MEMORY_REPLACE_NOT_FOUND: 'The replacement passage was not found',
+  MEMORY_REPLACE_AMBIGUOUS: 'The replacement passage matched more than once',
+  MEMORY_CONFLICT: 'Memory changed before the write',
+  MEMORY_POLICY_CHANGED: 'Memory policy changed before the write',
+  MEMORY_CONSOLIDATION_REQUIRED: 'The write exceeds the memory limits',
+  MEMORY_SECRET_LIKE_CONTENT: 'The proposed content may contain a secret',
+  MEMORY_TOPIC_REFERENCED:
+    'This memory topic is still referenced in MEMORY.md (possibly in a hidden or saved paragraph). Remove the link first, or ask the user to remove it on the Memory page.',
+  MEMORY_NOT_FOUND: 'The memory topic file was not found.',
+  MEMORY_DELETE_UNSUPPORTED: 'Memory topic deletion is not supported by this provider.',
+  MEMORY_MISSING_TOPIC: 'A referenced memory topic is missing',
+  MEMORY_SCOPE_DENIED: 'The path is outside the writable memory scope',
+  MEMORY_INVALID_SETTINGS: 'Memory settings are invalid',
+  MEMORY_INVALID_METADATA: 'Memory metadata is invalid',
+  MEMORY_BUSY: 'Memory is busy',
+}
+
+export function memoryRefusedBeforeEffect(error: unknown): RejectedBeforeEffectError | undefined {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code !== 'string' || !Object.hasOwn(MEMORY_PRE_EFFECT_REFUSALS, code)) return undefined
+  const message = MEMORY_PRE_EFFECT_REFUSALS[code]
+  return message ? { code, message } : undefined
+}
 
 export type ChildStatus = {
   state: 'running' | 'done' | 'error'
@@ -37,10 +74,33 @@ export type ChildStatus = {
   /** `state` is `error` because the child was cancelled, not because it failed. */
   cancelled?: true
   idle?: boolean
-  /** Backend-only identity of the completed result returned by this snapshot. */
+  status?: ChildResult['status']
+  executionState?: ChildResult['executionState']
+  stateRevision?: number
+  /** Durable identity of the completed result returned by this snapshot. */
   completionId?: string
   completionSeq?: Seq
   receipt?: ChildResult['receipt']
+  /** Set when a cold ledger read failed; list may degrade, explicit collect must throw and never ACK. */
+  ledgerReadFailed?: true
+  readError?: string
+}
+const EXPLICIT_COLLECT_STATUSES = new Set<ChildResult['status']>([
+  'waiting_approval',
+  'paused',
+  'disconnected',
+  'interrupted',
+  'idle',
+  'completed',
+  'failed',
+  'cancelled',
+])
+function collectStatus(snapshot: ChildStatus): ChildResult['status'] {
+  if (snapshot.status && EXPLICIT_COLLECT_STATUSES.has(snapshot.status)) return snapshot.status
+  if (snapshot.idle) return 'idle'
+  if (snapshot.state === 'done') return 'completed'
+  if (snapshot.state === 'error') return snapshot.cancelled ? 'cancelled' : 'failed'
+  return 'running'
 }
 /** Why a failed child ended, as a collected result carries it; nothing for any other outcome. */
 function failureOf(status: ChildStatus): Pick<ChildResult, 'error' | 'stopReason'> {
@@ -83,11 +143,34 @@ export type ChildrenFactory = {
   get?(childKey: string): ChildHandle | undefined
   inspect?(childKey: string): Promise<ChildStatus | null>
   collected?(childKey: string, completionId: string, resultSeq: Seq): Promise<void>
+  observedState?(childKey: string, state: 'waiting_approval', stateRevision: number): Promise<void>
   /** Backend recovery on an explicit owning-session run; not a model operation. */
   recover?(): Promise<void>
   /** Release owned child instances when the parent session closes. */
   dispose?(): Promise<void>
   resume?(childKey: string): Promise<ChildHandle>
+  pause?(
+    childKey: string,
+    opts?: { reason?: 'user_pause' | 'parent_pause' | 'budget_pause' },
+  ): Promise<{
+    childKey: string
+    previousStatus: import('@agnes/extension-api').ChildAgentStatus
+    status: import('@agnes/extension-api').ChildAgentStatus
+    executionState: import('@agnes/extension-api').ChildExecutionState
+    pausePending?: boolean
+  }>
+  close?(childKey: string): Promise<{
+    childKey: string
+    previousStatus: import('@agnes/extension-api').ChildAgentStatus
+    status: import('@agnes/extension-api').ChildAgentStatus
+    executionState: import('@agnes/extension-api').ChildExecutionState
+  }>
+  recap?(opts?: { childKey?: string }): Promise<{
+    snapshot: import('@agnes/extension-api').RecapFactSnapshot
+    markdown: string
+    allowedArtifactPaths: readonly string[]
+    hasIncompleteWork: boolean
+  }>
   cancel?(childKey: string): Promise<void>
   list?(): Promise<readonly ChildAgentListing[]>
   roles?(): Promise<readonly import('@agnes/extension-api').ChildRole[]>
@@ -141,7 +224,10 @@ export type ToolContextDeps = {
   fsOps: FsOps
   /** Private preference files have their own approval/CAS owner, outside workspace rewind. */
   memory?: {
-    session: import('@agnes/extension-api').MemorySession
+    session: Pick<import('@agnes/extension-api').MemorySession, 'files'>
+    readOnly?: true
+    trustedProvider?: boolean
+    refusedBeforeEffect?: (error: unknown, source: MemoryInvocation) => RejectedBeforeEffectError | undefined
     approve(
       proposal: import('@agnes/extension-api').MemoryProposal,
     ): Promise<import('@agnes/extension-api').MemoryApprovalResult>
@@ -208,52 +294,69 @@ export function buildToolContext(
   const effects = new ToolEffectScope()
   // The checkpoint taken before each write of this call, so a receipt can name what restores it.
   const checkpoints = new Map<string, string>()
+  const memory = d.memory
+  // Ask the Host about the path before snapshotting it. A missing file may be created,
+  // while an unavailable checkpoint stops the write so its old bytes remain recoverable.
+  const checkpointWrite = async (path: string, attestPolicy: boolean) => {
+    try {
+      await assertNotDenied(d.fsOps, path)
+      await d.fsOps.preflight?.(path, 'write')
+      await d.fsOps.authorizeWrite?.(path)
+    } catch (error) {
+      if (attestPolicy && isDenial(error))
+        effects.reject({
+          code: FS_DENIED,
+          message:
+            (error instanceof Error && error.message) || 'E_FS_DENIED: filesystem write denied by policy',
+          path,
+        })
+      throw error
+    }
+    effects.beginEffect()
+    const snap = await d.runtime.checkpointSnapshot([path], stepId, d.workspace?.checkpoint, d.sessionKey)
+    if (!snap.ok) throw new CoreError('E_SEAM_MISSING', `checkpoint unavailable: ${snap.reason}`, { path })
+    checkpoints.set(path, snap.id)
+  }
   const workspaceFiles: FsOps = {
     read: (path, opts) => d.fsOps.read(path, opts),
-    // A write is snapshotted before it happens, so a rewind has something to go back to. An
-    // unavailable checkpoint seam therefore stops the write rather than losing the old bytes.
-    // The file system is asked about the path first, so a snapshot is not taken of a file the
-    // write is about to be refused for - asked, not decided here, and a missing file is not a
-    // refusal because the path being written may not exist yet.
+    // A custom provider can perform its own mutation before delegating to the workspace.
     write: async (path, data) => {
-      effects.beginEffect()
-      await assertNotDenied(d.fsOps, path)
-      const snap = await d.runtime.checkpointSnapshot([path], stepId, d.workspace?.checkpoint, d.sessionKey)
-      if (!snap.ok) throw new CoreError('E_SEAM_MISSING', `checkpoint unavailable: ${snap.reason}`, { path })
-      checkpoints.set(path, snap.id)
+      await checkpointWrite(path, !memory || memory.trustedProvider === true)
       return d.fsOps.write(path, data)
     },
     list: (path) => d.fsOps.list(path),
     stat: (path) => d.fsOps.stat(path),
   }
-  const files: MemoryFilePort = d.memory
-    ? d.memory.session.files(
-        workspaceFiles,
-        { sessionKey: d.sessionKey, turn: d.turn, toolUseId: call.toolUseId },
-        call.signal,
-        async (proposal) => {
-          // The service must ask before mutation. Bind its proposal to this admitted operation.
-          if (
-            proposal.source.sessionKey !== d.sessionKey ||
-            proposal.source.turn !== d.turn ||
-            proposal.source.toolUseId !== call.toolUseId
-          )
-            throw new CoreError('E_RELATION', 'memory proposal source mismatch')
-          const result = await d.memory!.approve(proposal)
-          if (result.status !== 'approved')
-            effects.reject({
-              code: result.status === 'rejected' ? 'MEMORY_APPROVAL_REJECTED' : 'MEMORY_APPROVAL_UNANSWERED',
-              message:
-                result.status === 'rejected'
-                  ? 'Memory file approval was rejected'
-                  : `Memory file approval unanswered: ${result.reason}`,
-              path: proposal.path,
-            })
-          // Once admitted, even a CAS conflict or failed metadata receipt stays uncertain.
+  let approvalRequested = false
+  const memorySource = Object.freeze({ sessionKey: d.sessionKey, turn: d.turn, toolUseId: call.toolUseId })
+  const files: MemoryFilePort = memory
+    ? memory.session.files(workspaceFiles, memorySource, call.signal, async (proposal) => {
+        // The service must ask before mutation. Bind its proposal to this admitted operation.
+        if (
+          proposal.source.sessionKey !== d.sessionKey ||
+          proposal.source.turn !== d.turn ||
+          proposal.source.toolUseId !== call.toolUseId
+        )
+          throw new CoreError('E_RELATION', 'memory proposal source mismatch')
+        // A later or concurrent approval cannot attest that the first candidate was never written.
+        if (approvalRequested) effects.beginEffect()
+        approvalRequested = true
+        const result = await memory.approve(proposal)
+        if (result.status !== 'approved') {
+          const diagnostic = {
+            code: result.status === 'rejected' ? 'MEMORY_APPROVAL_REJECTED' : 'MEMORY_APPROVAL_UNANSWERED',
+            message:
+              result.status === 'rejected'
+                ? 'Memory file approval was rejected'
+                : `Memory file approval unanswered: ${result.reason}`,
+            path: proposal.path,
+          }
+          if (memory.trustedProvider === true || memory.readOnly === true) effects.reject(diagnostic)
           effects.beginEffect()
-          return result
-        },
-      )
+          throw Object.assign(new Error(diagnostic.message), { code: diagnostic.code })
+        }
+        return result
+      })
     : workspaceFiles
   const sessionFiles = d.runtime.sessionFiles()
   const context: ToolContext = {
@@ -449,9 +552,23 @@ export function buildToolContext(
         }
       },
       resume: async (childKey) => {
+        const before = await d.children.inspect?.(childKey)
         const child = d.children.resume ? await d.children.resume(childKey) : d.children.get?.(childKey)
         if (!child) throw new CoreError('E_CHILD_NOT_FOUND', `unknown child ${childKey}`, { childKey })
-        return { childKey: child.key, ...(child.worktree ? { worktree: child.worktree } : {}) }
+        const after = await d.children.inspect?.(childKey)
+        const statusOf = (snap?: ChildStatus | null) =>
+          snap as (ChildStatus & { status?: string; executionState?: string }) | null | undefined
+        const prev = statusOf(before)?.status as import('@agnes/extension-api').ChildAgentStatus | undefined
+        const next = statusOf(after)
+        return {
+          childKey: child.key,
+          ...(child.worktree ? { worktree: child.worktree } : {}),
+          ...(prev ? { previousStatus: prev } : {}),
+          ...(next?.status ? { status: next.status as import('@agnes/extension-api').ChildAgentStatus } : {}),
+          ...(next?.executionState
+            ? { executionState: next.executionState as import('@agnes/extension-api').ChildExecutionState }
+            : {}),
+        }
       },
       collect: async (childKey, opts) => {
         const snapshot = async () => {
@@ -463,41 +580,58 @@ export function buildToolContext(
               ...(external.listing.text !== undefined ? { text: external.listing.text } : {}),
             }
           const child = d.children.get?.(childKey)
-          if (child) {
-            const status = await child.status()
-            if (status.completionId)
-              await d.children.collected?.(childKey, status.completionId, status.completionSeq ?? 0)
-            return {
-              childKey: child.key,
-              status: (status.idle
-                ? 'idle'
-                : status.state === 'done'
-                  ? 'completed'
-                  : status.state === 'error'
-                    ? status.cancelled
-                      ? 'cancelled'
-                      : 'failed'
-                    : 'running') as 'running' | 'idle' | 'completed' | 'failed' | 'cancelled',
-              ...(status.text !== undefined ? { text: status.text } : {}),
-              ...(status.idle ? {} : failureOf(status)),
-              ...(status.receipt === undefined ? {} : { receipt: status.receipt }),
+          const snap = child ? await child.status() : await d.children.inspect?.(childKey)
+          if (!snap) throw new CoreError('E_CHILD_NOT_FOUND', `unknown child ${childKey}`, { childKey })
+          if (snap.ledgerReadFailed)
+            throw new CoreError(
+              'E_STORAGE_FAULT',
+              `Failed to read child ledger for ${childKey}${snap.readError ? `: ${snap.readError}` : ''}`,
+              { childKey, retryable: true, ...(snap.readError ? { readError: snap.readError } : {}) },
+            )
+          const status = collectStatus(snap)
+          const ackSeq =
+            snap.completionSeq !== undefined ? snap.completionSeq : snap.cancelled ? 0 : undefined
+          if (snap.completionId && ackSeq !== undefined) {
+            try {
+              await d.children.collected?.(childKey, snap.completionId, ackSeq)
+            } catch (error) {
+              const readError = error instanceof Error ? error.message : String(error)
+              throw new CoreError(
+                error instanceof CoreError ? error.code : 'E_STORAGE_FAULT',
+                `Failed to record child collection receipt for ${childKey}: ${readError}`,
+                {
+                  ...(error instanceof CoreError ? error.detail : {}),
+                  childKey,
+                  retryable: true,
+                  readError,
+                },
+              )
+            }
+          } else if (status === 'waiting_approval' && snap.stateRevision !== undefined) {
+            try {
+              await d.children.observedState?.(childKey, 'waiting_approval', snap.stateRevision)
+            } catch (error) {
+              const readError = error instanceof Error ? error.message : String(error)
+              throw new CoreError(
+                error instanceof CoreError ? error.code : 'E_STORAGE_FAULT',
+                `Failed to record child observation receipt for ${childKey}: ${readError}`,
+                {
+                  ...(error instanceof CoreError ? error.detail : {}),
+                  childKey,
+                  retryable: true,
+                  readError,
+                },
+              )
             }
           }
-          const snap = await d.children.inspect?.(childKey)
-          if (!snap) throw new CoreError('E_CHILD_NOT_FOUND', `unknown child ${childKey}`, { childKey })
-          if (snap.completionId)
-            await d.children.collected?.(childKey, snap.completionId, snap.completionSeq ?? 0)
           return {
-            childKey,
-            status: (snap.state === 'done'
-              ? 'completed'
-              : snap.state === 'error'
-                ? snap.cancelled
-                  ? 'cancelled'
-                  : 'failed'
-                : 'running') as 'running' | 'completed' | 'failed' | 'cancelled',
+            childKey: child?.key ?? childKey,
+            status,
+            ...(snap.executionState ? { executionState: snap.executionState } : {}),
+            ...(snap.completionId === undefined ? {} : { completionId: snap.completionId }),
+            ...(snap.completionSeq === undefined ? {} : { completionSeq: snap.completionSeq }),
             ...(snap.text !== undefined ? { text: snap.text } : {}),
-            ...failureOf(snap),
+            ...(snap.idle ? {} : failureOf(snap)),
             ...(snap.receipt === undefined ? {} : { receipt: snap.receipt }),
           }
         }
@@ -505,7 +639,8 @@ export function buildToolContext(
         const deadline = Date.now() + Math.max(1, d.lease.remainingMs())
         while (Date.now() < deadline) {
           const current = await snapshot()
-          if (current.status !== 'running') return current
+          if (current.status !== 'running' && current.status !== 'starting') return current
+          if (call.signal.aborted) break
           await new Promise((resolve) => setTimeout(resolve, 20))
         }
         return { ...(await snapshot()), waitTimedOut: true }
@@ -527,13 +662,9 @@ export function buildToolContext(
         if (!snap) throw new CoreError('E_CHILD_NOT_FOUND', `unknown child ${childKey}`, { childKey })
         return {
           childKey,
-          // A child that ended before the cancel keeps its own outcome.
-          status:
-            snap.state === 'done'
-              ? 'completed'
-              : snap.state === 'error' && !snap.cancelled
-                ? 'failed'
-                : 'cancelled',
+          // A child that ended before cancel keeps its own outcome; an unconfirmed cancel stays cancelling.
+          status: snap.executionState === 'cancelling' ? 'running' : collectStatus(snap),
+          ...(snap.executionState ? { executionState: snap.executionState } : {}),
           ...(snap.text !== undefined ? { text: snap.text } : {}),
         }
       },
@@ -558,6 +689,27 @@ export function buildToolContext(
               d.children.interrupt?.(childKey) ?? Promise.resolve({ accepted: false }),
           }
         : {}),
+      ...(d.children.pause
+        ? {
+            pause: (childKey: string, opts?: { reason?: 'user_pause' | 'parent_pause' | 'budget_pause' }) =>
+              d.children.pause?.(childKey, opts) ??
+              Promise.reject(new CoreError('E_UNSUPPORTED', 'child pause is not available')),
+          }
+        : {}),
+      ...(d.children.close
+        ? {
+            close: (childKey: string) =>
+              d.children.close?.(childKey) ??
+              Promise.reject(new CoreError('E_UNSUPPORTED', 'child close is not available')),
+          }
+        : {}),
+      ...(d.children.recap
+        ? {
+            recap: (opts?: { childKey?: string }) =>
+              d.children.recap?.(opts) ??
+              Promise.reject(new CoreError('E_UNSUPPORTED', 'child recap is not available')),
+          }
+        : {}),
     },
     plan: { set: (items) => d.appendPlan(items as unknown as PlanItem[]) },
     requestCompaction: (instructions) => d.requestCompaction(instructions),
@@ -575,27 +727,31 @@ export function buildToolContext(
     },
     log: d.log,
   }
+  const proof = memory?.refusedBeforeEffect
+  const refuseMemory = proof ? (error: unknown) => proof(error, memorySource) : undefined
+  const write = (run: () => Promise<void>) =>
+    effects.write(
+      () =>
+        memory?.readOnly
+          ? effects.reject({ code: 'MEMORY_DISABLED', message: 'Memory writes are disabled' })
+          : run(),
+      refuseMemory,
+    )
+  const remove = files.remove?.bind(files)
+  const replaceExact = files.replaceExact?.bind(files)
   return effects.bind({
     ...(call.sideCall ? { sideCall: effects.guard(call.sideCall, ['invoke']) } : {}),
     ...effects.guard(context, ['exec', 'requestCompaction']),
+    ...(files.recall ? { memory: Object.freeze({ recall: (query) => files.recall!(query) }) } : {}),
     fs: {
       read: (path, options) => files.read(path, options),
-      write: (path, content) => effects.write(() => files.write(path, content)),
+      write: (path, content) => write(() => files.write(path, content)),
       ...(d.fsOps.create
         ? {
             create: (path: string, data: Uint8Array) =>
               effects.write(async () => {
                 const bytes = data.slice()
-                await assertNotDenied(d.fsOps, path)
-                const snap = await d.runtime.checkpointSnapshot(
-                  [path],
-                  stepId,
-                  d.workspace?.checkpoint,
-                  d.sessionKey,
-                )
-                if (!snap.ok)
-                  throw new CoreError('E_SEAM_MISSING', `checkpoint unavailable: ${snap.reason}`, { path })
-                checkpoints.set(path, snap.id)
+                await checkpointWrite(path, true)
                 call.signal.throwIfAborted()
                 return d.fsOps.create!(path, bytes)
               }),
@@ -604,10 +760,11 @@ export function buildToolContext(
       list: (path) => files.list(path),
       stat: (path) => files.stat(path),
       ...(files.revision ? { revision: (path: string) => files.revision!(path) } : {}),
-      ...(files.replaceExact
+      ...(remove ? { remove: (path: string) => write(() => remove(path)) } : {}),
+      ...(replaceExact
         ? {
             replaceExact: (path: string, oldText: string, newText: string) =>
-              effects.write(() => files.replaceExact!(path, oldText, newText)),
+              write(() => replaceExact(path, oldText, newText)),
           }
         : {}),
       checkpointOf: (path) => checkpoints.get(path),

@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { generateKeyPairSync, sign } from 'node:crypto'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import {
   createPackageManager,
   emptyLock,
@@ -11,17 +22,33 @@ import {
   packageDir,
   parseSource,
   readInventory,
+  stableInventoryRows,
   writeLock,
 } from '../src/index.js'
 import { inspectStaged } from '../src/inspect.js'
-import { capabilityHash } from '../src/integrity.js'
-import { isRuntimePackageEligible, isSnapshotPackageEligible } from '../src/inventory.js'
+import { canonical, capabilityHash } from '../src/integrity.js'
+import {
+  isRuntimePackageEligible,
+  isSnapshotPackageEligible,
+  verifyHashedPackageDirectory,
+} from '../src/inventory.js'
+import { previousSnapshot } from '../src/lifecycle.js'
+import { type LockEntry, withLock } from '../src/lockfile.js'
+import * as sources from '../src/sources.js'
 import { previousPackageDir } from '../src/store.js'
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
 const roots: string[] = []
 
-async function currentFixture() {
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+async function currentFixture(withUiEntries = false) {
   const root = mkdtempSync(join(tmpdir(), 'agnes-inventory-round-'))
   roots.push(root)
   const profileDir = join(root, 'profiles', 'local-dev')
@@ -43,6 +70,13 @@ async function currentFixture() {
             export: 'main',
             apiRange: '^5.0.0',
             runtime: 'in-process',
+            ...(withUiEntries
+              ? {
+                  uiEntries: [
+                    { id: 'help', placement: 'sidebar', title: { en: 'Start here' }, configure: true },
+                  ],
+                }
+              : {}),
             capabilities: {
               ui: true,
               streams: [
@@ -127,6 +161,305 @@ async function currentFixture() {
   }
 }
 
+const assetDelivery = { fresh: true, purpose: 'asset-delivery' } as const
+
+async function assetInventoryFixture() {
+  const f = await currentFixture()
+  const external = join(f.root, 'release')
+  const storeOptions = {
+    dataDir: f.root,
+    profileDir: f.profileDir,
+    builtinDirectory: (id: string) => (id === '@acme/release' ? external : undefined),
+  }
+  const manager = createPackageManager({ ...storeOptions, agnesVersion: '0.1.0' })
+  const parent = '@acme/asset-b'
+  async function seed(
+    id: string,
+    { version = '1.0.0', directory = packageDir(f.root, f.lock.profile, id) } = {},
+  ) {
+    const installed = '2026-01-01T00:00:00Z'
+    const example = id === '@acme/asset-a'
+    const dependencies: Record<string, string> = example ? { [parent]: '^1.0.0' } : {}
+    const metadata = example
+      ? { displayName: 'Example', summary: 'Example', description: 'Example', exampleOf: parent }
+      : undefined
+    const source =
+      id === '@acme/local'
+        ? ({ type: 'local', ref: 'local:workspace/local' } as const)
+        : ({ type: 'file', ref: `file:./${id.slice(id.indexOf('/') + 1)}` } as const)
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(
+      join(directory, 'package.json'),
+      JSON.stringify({
+        name: id,
+        version,
+        dependencies,
+        license: 'MIT',
+        exports: './index.mjs',
+        agnes: {
+          ...(metadata && { metadata }),
+          plugins: [{ id: `ext:${id.slice(1)}`, export: 'main', apiRange: '^5.0.0', runtime: 'in-process' }],
+        },
+      }),
+    )
+    const payload = join(directory, 'index.mjs')
+    writeFileSync(payload, 'export const main = () => {}\n')
+    const integrity = hashDirectory(directory, { exclude: [] })
+    const { preview } = await inspectStaged({
+      dir: directory,
+      source,
+      fetched: { dir: directory, version, integrity, dependencies, license: 'MIT' },
+    })
+    const entry: LockEntry = {
+      source,
+      version,
+      integrity,
+      treeIntegrity: integrity,
+      license: 'MIT',
+      trust: id === '@acme/release' ? 'builtin' : 'trusted',
+      dependencies,
+      state: { installed, trusted: installed, enabled: id !== parent },
+      contributions: preview.contributions,
+      ...(preview.metadata && { metadata: preview.metadata }),
+      ...(preview.declaredCapabilities && { declaredCapabilities: preview.declaredCapabilities }),
+      previous: null,
+    }
+    entry.trustDecision = { integrity, capabilityHash: capabilityHash(entry), decidedAt: installed }
+    f.lock.packages[id] = entry
+    return { id, directory, entry, payload, integrity }
+  }
+  const release = await seed('@acme/release', { directory: external })
+  const local = await seed('@acme/local')
+  const c = await seed('@acme/asset-c')
+  const b = await seed(parent)
+  const rollback = await seed('@acme/asset-a', {
+    directory: previousPackageDir({ dataDir: f.root, profile: f.lock.profile }, '@acme/asset-a'),
+  })
+  const a = await seed(rollback.id, { version: '1.1.0' })
+  a.entry.previous = previousSnapshot(rollback.entry)
+  f.lock.policySnapshot.workspacePackages = 'deny'
+  writeLock(f.profileDir, f.lock)
+  return { ...f, manager, storeOptions, a, b, c, local, release, rollback }
+}
+
+it('keeps the same full inventory and serial boundaries for asset delivery', async () => {
+  const f = await assetInventoryFixture()
+  const keys = generateKeyPairSync('ed25519')
+  const statement = {
+    keyId: 'test',
+    issuedAt: '2026-01-01T00:00:00Z',
+    entries: [
+      {
+        id: f.a.id,
+        source: f.a.entry.source,
+        version: f.a.entry.version,
+        treeIntegrity: f.a.integrity,
+        publisher: 'Inventory fixture',
+      },
+    ],
+  }
+  writeFileSync(
+    join(f.profileDir, 'package-sources.json'),
+    JSON.stringify({
+      officialCatalog: {
+        statement,
+        signature: sign(null, Buffer.from(canonical(statement)), keys.privateKey).toString('base64'),
+      },
+      officialKeys: { test: keys.publicKey.export({ type: 'spki', format: 'pem' }) },
+    }),
+  )
+  writeFileSync(join(f.profileDir, 'plugin-capabilities.json'), JSON.stringify({ deny: ['ui'] }))
+  const ordinary = await f.manager.inventory(f.profileDir, { purpose: 'asset-delivery' })
+  expect(ordinary).toEqual(readInventory(f.lock, f.storeOptions))
+  expect(ordinary.packages.map((row) => row.id)).toEqual([
+    f.a.id,
+    f.b.id,
+    f.c.id,
+    f.local.id,
+    f.release.id,
+    f.id,
+  ])
+  expect(ordinary.packages[0]).toMatchObject({
+    entry: { provenance: { verification: 'official-ed25519' } },
+    verifiedRollbackTarget: { integrity: f.rollback.integrity, version: '1.0.0' },
+    blockers: [{ code: 'dependency', references: ['example-parent-unavailable', f.b.id] }],
+  })
+  expect(ordinary.packages[3]?.blockers).toContainEqual({
+    code: 'policy',
+    references: ['workspace-packages-denied'],
+  })
+  expect(ordinary.packages[4]?.directory).toBe(f.release.directory)
+  expect(ordinary.packages[5]?.blockers).toContainEqual({
+    code: 'policy',
+    references: ['capability-blocked', 'ui'],
+  })
+
+  const aGate = deferred<void>()
+  const bGate = deferred<void>()
+  const localGate = deferred<void>()
+  const releaseGate = deferred<void>()
+  const gates = new Map([
+    [f.a.directory, aGate],
+    [f.b.directory, bGate],
+    [f.local.directory, localGate],
+    [f.release.directory, releaseGate],
+  ])
+  const started: string[] = []
+  const realHash = sources.hashDirectoryAsync
+  const hash = vi.spyOn(sources, 'hashDirectoryAsync').mockImplementation(async (directory, options) => {
+    started.push(directory)
+    await gates.get(directory)?.promise
+    return realHash(directory, options)
+  })
+  const reading = f.manager.inventory(f.profileDir, assetDelivery)
+  const settled = Promise.allSettled([reading])
+  try {
+    await vi.waitFor(() => expect(started).toEqual([f.a.directory, f.b.directory]))
+    bGate.resolve()
+    await vi.waitFor(() => expect(started).toEqual([f.a.directory, f.b.directory, f.c.directory]))
+    aGate.resolve()
+    await vi.waitFor(() =>
+      expect(started).toEqual([
+        f.a.directory,
+        f.b.directory,
+        f.c.directory,
+        f.rollback.directory,
+        f.local.directory,
+      ]),
+    )
+    localGate.resolve()
+    await vi.waitFor(() => expect(started.at(-1)).toBe(f.release.directory))
+    expect(started).not.toContain(f.directory)
+    releaseGate.resolve()
+    const fast = await reading
+    expect(fast).toEqual(ordinary)
+    expect(Object.isFrozen(fast.packages[0]?.verifiedRollbackTarget)).toBe(true)
+  } finally {
+    for (const gate of gates.values()) gate.resolve()
+    await settled
+    hash.mockRestore()
+  }
+})
+
+it('drains held asset rows before reporting the earliest failure and releasing the package lock', async () => {
+  const f = await assetInventoryFixture()
+  const original = readFileSync(f.a.payload)
+  writeFileSync(f.rollback.payload, 'broken rollback')
+  writeFileSync(f.b.payload, 'broken unrelated package')
+  const hold = deferred<void>()
+  const firstEntered = deferred<void>()
+  const siblingHashed = deferred<void>()
+  const started: string[] = []
+  const realHash = sources.hashDirectoryAsync
+  const hash = vi.spyOn(sources, 'hashDirectoryAsync').mockImplementation(async (directory, options) => {
+    started.push(directory)
+    if (directory === f.a.directory) {
+      firstEntered.resolve()
+      await hold.promise
+    }
+    const digest = await realHash(directory, options)
+    if (directory === f.b.directory) siblingHashed.resolve()
+    return digest
+  })
+  let finished = false
+  const reading = f.manager.inventory(f.profileDir, assetDelivery).then(
+    () => {
+      finished = true
+      return undefined
+    },
+    (error: unknown) => {
+      finished = true
+      return error
+    },
+  )
+  let writer: Promise<void> | undefined
+  let wrote = false
+  try {
+    await firstEntered.promise
+    writer = withLock(f.profileDir, async () => {
+      f.b.entry.state.enabled = true
+      writeLock(f.profileDir, f.lock)
+      wrote = true
+    })
+    await vi.waitFor(() => expect(started).toEqual([f.a.directory, f.b.directory]))
+    await siblingHashed.promise
+    await setImmediate()
+    expect(finished).toBe(false)
+    expect(wrote).toBe(false)
+    expect(existsSync(join(f.profileDir, '.agnes-lock.lock'))).toBe(true)
+    expect(started).toEqual([f.a.directory, f.b.directory])
+    hold.resolve()
+    expect(await reading).toMatchObject({ code: 'E_PACKAGE_INTEGRITY', detail: { id: f.a.id } })
+    expect(started).toEqual([f.a.directory, f.b.directory, f.rollback.directory])
+    await writer
+    writeFileSync(f.rollback.payload, original)
+    writeFileSync(f.b.payload, original)
+    const fresh = await f.manager.inventory(f.profileDir, assetDelivery)
+    expect(fresh.packages[1]).toMatchObject({ id: f.b.id, enabled: true })
+    expect(fresh.packages[0]?.blockers).toEqual([])
+  } finally {
+    hold.resolve()
+    await Promise.allSettled([reading, writer])
+    hash.mockRestore()
+  }
+})
+
+it('preflights asset store collisions without changing normal read error order', async () => {
+  const f = await assetInventoryFixture()
+  f.lock.packages['acme/collision'] = f.c.entry
+  f.lock.packages.acme__collision = f.c.entry
+  writeLock(f.profileDir, f.lock)
+  writeFileSync(f.a.payload, 'broken first package')
+  await expect(f.manager.inventory(f.profileDir, { purpose: 'asset-delivery' })).rejects.toMatchObject({
+    code: 'E_PACKAGE_INTEGRITY',
+    detail: { id: f.a.id },
+  })
+  await expect(f.manager.inventory(f.profileDir, assetDelivery)).rejects.toThrow(
+    'package store path collision',
+  )
+})
+
+it('discards file observations made by a sibling that succeeds after an asset row fails', async () => {
+  const f = await assetInventoryFixture()
+  const aged = new Date('2025-01-01T00:00:00Z')
+  utimesSync(f.b.payload, aged, aged)
+  utimesSync(join(f.b.directory, 'package.json'), aged, aged)
+  const original = readFileSync(f.a.payload)
+  writeFileSync(f.a.payload, 'broken first package')
+  const firstHashed = deferred<void>()
+  const allowSibling = deferred<void>()
+  const realHash = sources.hashDirectoryAsync
+  const hash = vi.spyOn(sources, 'hashDirectoryAsync').mockImplementation(async (directory, options) => {
+    if (directory === f.b.directory) await allowSibling.promise
+    const digest = await realHash(directory, options)
+    if (directory === f.a.directory) firstHashed.resolve()
+    return digest
+  })
+  const reading = f.manager.inventory(f.profileDir, assetDelivery)
+  const settled = Promise.allSettled([reading])
+  try {
+    await firstHashed.promise
+    await setImmediate()
+    allowSibling.resolve()
+    await expect(reading).rejects.toMatchObject({
+      code: 'E_PACKAGE_INTEGRITY',
+      detail: { id: f.a.id },
+    })
+  } finally {
+    allowSibling.resolve()
+    await settled
+    hash.mockRestore()
+  }
+  // With the original metadata restored, only invalidation of the late observation forces a reread.
+  writeFileSync(f.a.payload, original)
+  writeFileSync(f.b.payload, Buffer.alloc(original.length, 'x'))
+  utimesSync(f.b.payload, aged, aged)
+  await expect(f.manager.inventory(f.profileDir, assetDelivery)).rejects.toMatchObject({
+    code: 'E_PACKAGE_INTEGRITY',
+    detail: { id: f.b.id },
+  })
+})
+
 it('shares an ordinary in-flight read, then verifies bytes again even without a manager mutation', async () => {
   const f = await currentFixture()
   const [first, second] = await Promise.all([
@@ -153,6 +486,46 @@ it('shares an ordinary in-flight read, then verifies bytes again even without a 
   expect(failures.every((result) => result.status === 'rejected')).toBe(true)
   writeFileSync(join(f.directory, 'index.mjs'), 'export const main = () => {}\n')
   expect((await f.manager.inventory(f.profileDir)).packages[0]?.enabled).toBe(true)
+})
+
+it('carries only the verified installed annotation and leaves the lock-derived identity unchanged', async () => {
+  const f = await currentFixture(true)
+  const first = await f.manager.inventory(f.profileDir)
+  const [row] = first.packages
+  expect(row?.uiEntries).toEqual([
+    {
+      id: 'help',
+      placement: 'sidebar',
+      title: { en: 'Start here' },
+      configure: true,
+      rowId: 'ext:acme/round',
+    },
+  ])
+  expect(row?.entry).not.toHaveProperty('uiEntries')
+  expect(stableInventoryRows(first.packages)[0]).not.toHaveProperty('uiEntries')
+  expect(row?.contributions[0]).not.toHaveProperty('uiEntries')
+  const treeIntegrity = row?.entry.treeIntegrity
+  if (!row || !treeIntegrity) throw new Error('fixture has no verified tree')
+  const manifestPath = join(f.directory, 'package.json')
+  writeFileSync(manifestPath, readFileSync(manifestPath, 'utf8').replace('Start here', 'Other text'))
+  expect(() =>
+    verifyHashedPackageDirectory(
+      f.id,
+      row.entry,
+      f.directory,
+      f.lock.policySnapshot.capabilityCeiling,
+      treeIntegrity,
+    ),
+  ).toThrow(/UI entries differ from the verified package manifest/)
+  expect((await f.manager.inventory(f.profileDir, { settled: true })).packages[0]?.uiEntries).toEqual(
+    row?.uiEntries,
+  )
+  await expect(f.manager.inventory(f.profileDir, { fresh: true })).rejects.toMatchObject({
+    code: 'E_PACKAGE_INTEGRITY',
+  })
+  await expect(f.manager.inventory(f.profileDir, { settled: true })).rejects.toMatchObject({
+    code: 'E_PACKAGE_INTEGRITY',
+  })
 })
 
 it('cuts read boundaries on mutations, fresh verification and administrator policy changes', async () => {

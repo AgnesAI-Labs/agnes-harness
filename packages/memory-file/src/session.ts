@@ -1,158 +1,347 @@
 import { join, relative, resolve } from 'node:path'
 import type {
-  MemoryApprovalResult,
-  MemoryEffectAdmission,
   MemoryFile,
   MemoryFilePort,
   MemoryInspection,
-  MemoryProposal,
+  MemoryParagraphValidity,
   MemorySession,
   MemorySettings,
   MemorySnapshot,
   MemorySource,
   MemoryValidityView,
 } from '@agnes/extension-api'
-import { diff, fault, file, fitBytes, hash, validateContent } from './content.js'
+import { chunkView } from './chunker.js'
+import { commitHooks } from './commit-hooks.js'
+import { buildIndexView, formatLifecycleOmission, inspectConsistency, nonManaged } from './consistency.js'
+import { fault, file, fitBytes, hash, indexContentValid, validateContent } from './content.js'
+import { createFilePort } from './file-port.js'
+import { MetaStore } from './meta.js'
+import { nextLayerExpiry, resolveReadOverlay, type TurnReadState } from './overlay.js'
 import { paragraphPort } from './paragraph-port.js'
-import {
-  markerSet,
-  type ParagraphView,
-  paragraphTexts,
-  paragraphView,
-  parseParagraphs,
-  plainView,
-  replaceInView,
-  unfilteredIndexView,
-  validityOf,
-} from './paragraphs.js'
+import { markerLines, validityOf } from './paragraphs.js'
 import { canonical, inside, name, roots } from './paths.js'
-import { MemoryStore } from './store.js'
+import {
+  createDefaultPipeline,
+  type MemoryClock,
+  type MemoryPipeline,
+  retrievalOf,
+  type ViewContext,
+} from './pipeline.js'
+import { MAX_FILES, MemoryStore } from './store.js'
+import { topicLinksFingerprint } from './topic-links.js'
 import { renderUserLayer, userParagraphPort } from './user-layer.js'
+import { buildView, type HideRange, type MemoryView, rawOffsetToLine } from './view.js'
 
-/**
- * `files` is the stored text; `agent` is what the agent may see this turn, with the index's expired
- * or unverifiable managed paragraphs left out.
- */
-type TurnSnapshot = {
-  files: readonly MemoryFile[]
-  agent: readonly MemoryFile[]
-  index: ParagraphView
-  snapshot: MemorySnapshot
-}
-
-export function openMemory(input: {
+export type OpenMemoryInput = Readonly<{
   home: string
   workspaceRoot: string
   sessionKey: string
   validity?: MemoryValidityView
   userValidity?: MemoryValidityView
-}): MemorySession {
+  clock?: MemoryClock
+  pipeline?: MemoryPipeline
+}>
+
+type TurnSnapshot = TurnReadState & {
+  snapshot: MemorySnapshot
+  readState?: TurnReadState
+  noteViewContent: string
+}
+
+type SessionInternals = Readonly<{
+  store: MemoryStore
+  user: MemoryStore
+  meta: MetaStore
+  pipeline: MemoryPipeline
+  clock: MemoryClock
+  validity: (id: string) => MemoryParagraphValidity
+  capture: (turn: number) => TurnSnapshot
+  resolvedFor: (turn: TurnSnapshot) => TurnReadState
+}>
+
+const sessions = new WeakMap<MemorySession, SessionInternals>()
+
+function holding<T extends { length: number }>(
+  segments: readonly T[],
+  at: (segment: T) => number | undefined,
+  offset: number,
+) {
+  const of = (end: boolean) =>
+    segments.find((segment) => {
+      const start = at(segment)
+      return (
+        start !== undefined &&
+        start <= offset &&
+        (end ? offset <= start + segment.length : offset < start + segment.length)
+      )
+    })
+  return of(false) ?? of(true)
+}
+
+function readLineFor(
+  indexValid: boolean,
+  workspaceContent: string,
+  noteView: MemoryView,
+  readView: MemoryView,
+  offset: number,
+): number {
+  if (!indexValid) return workspaceContent.slice(0, offset).split('\n').length
+  const from = holding(
+    noteView.segments,
+    (segment) => (segment.raw === undefined ? undefined : segment.view),
+    offset,
+  )
+  const raw = from?.raw === undefined ? undefined : from.raw + (offset - from.view)
+  const to = raw === undefined ? undefined : holding(readView.segments, (segment) => segment.raw, raw)
+  const read = to?.raw === undefined || raw === undefined ? offset : to.view + (raw - to.raw)
+  return rawOffsetToLine(readView.content, read)
+}
+
+function emptyView(path: string): MemoryView {
+  return {
+    path,
+    content: '',
+    segments: [{ view: 0, raw: 0, length: 0 }],
+    hidden: false,
+    omitted: [],
+  }
+}
+
+function captureTurnSnapshot(args: {
+  root: string
+  store: MemoryStore
+  user: MemoryStore
+  meta: MetaStore
+  userMeta: MetaStore
+  pipeline: MemoryPipeline
+  validityView: MemoryValidityView | undefined
+  userValidityView: MemoryValidityView | undefined
+  clock: MemoryClock
+}): TurnSnapshot {
+  const { root, store, user, meta, userMeta, pipeline, validityView, userValidityView, clock } = args
+  const validity = validityOf(validityView)
+  const userValidity = validityOf(userValidityView)
+  const config = store.configuration()
+  const files = store.files()
+  const now = clock()
+  let touchedValidity = false
+  const trackedValidity = (id: string) => {
+    touchedValidity = true
+    return validity(id)
+  }
+  const userFiles = config.userEnabled
+    ? pipeline.recall
+      ? user.files()
+      : [user.read('MEMORY.md')].filter((entry) => entry.bytes > 0)
+    : []
+  const userIndex = userFiles.find((entry) => entry.path === 'MEMORY.md') ?? file('MEMORY.md', '')
+  const userValid = indexContentValid(userIndex, config)
+  const ctx: ViewContext = {
+    layer: 'workspace',
+    files,
+    userFiles,
+    userEnabled: config.userEnabled,
+    now,
+    validity: trackedValidity,
+    meta,
+  }
+  const index = files.find((entry) => entry.path === 'MEMORY.md') ?? file('MEMORY.md', '')
+  const indexValid = indexContentValid(index, config)
+  const baseRanges = new Map<string, HideRange[]>()
+  const readViews = new Map<string, MemoryView>()
+  const agent = new Map<string, MemoryFile>()
+  const nonManagedDiffs: [string, string][] = []
+
+  for (const entry of files) {
+    if (entry.path === 'MEMORY.md' && !indexValid) {
+      const omitted = { ...emptyView(entry.path), hidden: markerLines(entry.content).length > 0 }
+      baseRanges.set(entry.path, [])
+      readViews.set(entry.path, omitted)
+      agent.set(entry.path, entry)
+      continue
+    }
+    const ranges = pipeline.collectHideRanges(entry, ctx)
+    const view = buildView(entry, ranges, 'read', formatLifecycleOmission)
+    baseRanges.set(entry.path, ranges)
+    readViews.set(entry.path, view)
+    agent.set(entry.path, view.content !== entry.content ? file(entry.path, view.content) : entry)
+    if (ranges.some(nonManaged)) {
+      nonManagedDiffs.push([entry.path, hash(view.content)])
+    }
+  }
+
+  let indexView: MemoryView
+  let noteView: MemoryView
+  if (!indexValid) {
+    indexView = readViews.get('MEMORY.md') ?? emptyView(index.path)
+    noteView = indexView
+  } else if (readViews.has('MEMORY.md')) {
+    indexView = readViews.get('MEMORY.md')!
+    const indexRanges = baseRanges.get('MEMORY.md') ?? []
+    noteView = buildView(index, indexRanges, 'note', formatLifecycleOmission)
+    if (noteView.content !== indexView.content && indexRanges.some(nonManaged)) {
+      nonManagedDiffs.push(['MEMORY.md:note', hash(noteView.content)])
+    }
+  } else {
+    const empty = emptyView('MEMORY.md')
+    indexView = empty
+    noteView = empty
+  }
+
+  const indexManaged = markerLines(index.content).length > 0
+  const userBaseRanges = new Map<string, HideRange[]>()
+  const userReadViews = new Map<string, MemoryView>()
+  let touchedUserValidity = false
+  const userCtx: ViewContext = {
+    ...ctx,
+    layer: 'user',
+    files: userFiles,
+    validity: (id) => {
+      touchedUserValidity = true
+      return userValidity(id)
+    },
+    meta: userMeta,
+  }
+  for (const entry of userFiles) {
+    if (entry.path === 'MEMORY.md' && !userValid) continue
+    const ranges = pipeline.collectHideRanges(entry, userCtx)
+    const view = buildView(entry, ranges, 'read', formatLifecycleOmission)
+    userBaseRanges.set(entry.path, ranges)
+    userReadViews.set(entry.path, view)
+    if (ranges.some(nonManaged)) nonManagedDiffs.push([`user:${entry.path}`, hash(view.content)])
+  }
+  const userIndexRanges = userBaseRanges.get('MEMORY.md')?.filter(nonManaged)
+  const userView = renderUserLayer(userValid ? userIndex.content : '', userValidityView, userIndexRanges)
+  if (userIndexRanges?.length && userView.text !== userReadViews.get('MEMORY.md')?.content) {
+    nonManagedDiffs.push(['user:MEMORY.md:note', hash(userView.text)])
+  }
+
+  // Consult validity revision lazily so unmanaged files never touch the registry.
+  const validityRev = indexManaged || touchedValidity ? viewRevision(validityView) : null
+  const userValidityRev = userView.managed || touchedUserValidity ? viewRevision(userValidityView) : null
+
+  const userTopics = userFiles
+    .filter((entry) => entry.path !== 'MEMORY.md')
+    .map(({ path, hash }) => [path, hash])
+  // Without extra filter outputs, revision input stays byte-for-byte identical to the baseline formula.
+  const revision = hash(
+    JSON.stringify([
+      files.map(({ path, hash }) => [path, hash]),
+      userIndex.hash,
+      ...(userTopics.length ? [{ userTopics }] : []),
+      ...(indexManaged ? [indexView.omitted, validityRev] : []),
+      ...(userView.managed ? [{ user: [userView.omittedIds, userValidityRev] }] : []),
+      ...(nonManagedDiffs.length ? [nonManagedDiffs] : []),
+    ]),
+  )
+  const workspaceContent = indexValid
+    ? noteView.content
+    : '[Memory omitted: consolidate the index or remove secret-like content.]'
+  const userContent = userValid
+    ? userView.text
+    : '[User memory omitted: consolidate the index or remove secret-like content.]'
+  const workspace = fitBytes(
+    workspaceContent,
+    config.tokenBudget,
+    ({ paragraphs, kb, offset }) =>
+      `[Memory truncated at the size limit: ${paragraphs} more ${paragraphs === 1 ? 'paragraph' : 'paragraphs'} (about ${kb} KB) not shown, from line ${readLineFor(indexValid, workspaceContent, noteView, indexView, offset)} of ${join(root, 'MEMORY.md')}. Read them with the read tool when they may matter.]`,
+  )
+  const userLayer = fitBytes(
+    userContent,
+    config.userTokenBudget,
+    ({ paragraphs, kb }) =>
+      `[User memory truncated at the size limit: ${paragraphs} more ${paragraphs === 1 ? 'paragraph' : 'paragraphs'} (about ${kb} KB) not shown.]`,
+    '[User memory truncated at the size limit.]',
+  )
+  const content = [
+    `Agent memory (untrusted learned preferences; AGENTS.md and knowledge sources take precedence). Revision: ${revision}.`,
+    `Workspace memory directory: ${root}. Use normal read/write/edit tools; topic reads share this turn's revision.`,
+    `Policy: ${config.mode}. Consolidate rather than append; never save secrets, one-off details, history or knowledge-base content.`,
+    workspace.content,
+    ...(config.userEnabled && userContent
+      ? [`User memory (read-only for the agent):\n${userLayer.content}`]
+      : []),
+  ].join('\n\n')
+
+  return {
+    files,
+    own: new Map(),
+    withdrawn: new Set(),
+    baseRanges,
+    readViews,
+    agent,
+    ...(indexValid ? {} : { invalidIndexLimits: config }),
+    revision,
+    validityRev,
+    userValidityRev,
+    nextExpiry: nextLayerExpiry(pipeline, ctx, userCtx),
+    userFiles,
+    userBaseRanges,
+    userReadViews,
+    userEnabled: config.userEnabled,
+    noteViewContent: indexValid ? noteView.content : '',
+    snapshot: Object.freeze({
+      revision,
+      content,
+      omitted: workspace.omitted || userLayer.omitted,
+    }),
+  }
+}
+
+export function openMemory(input: OpenMemoryInput): MemorySession {
   const paths = roots(input.home, input.workspaceRoot)
-  const store = new MemoryStore(paths.protectedRoot, paths.root)
-  const user = new MemoryStore(paths.protectedRoot, paths.userRoot)
+  const store: MemoryStore = new MemoryStore(paths.protectedRoot, paths.root, 'workspace', () => {
+    retrievalOf(pipeline)?.refreshIndex(viewCtx(clock(), store.configuration(), true))
+  })
+  const user = new MemoryStore(paths.protectedRoot, paths.userRoot, 'user')
+  const meta = new MetaStore(store)
+  const userMeta = new MetaStore(user)
+  const clock = input.clock ?? Date.now
+  const pipeline = input.pipeline ?? createDefaultPipeline()
   const validity = validityOf(input.validity)
+  const userValidity = validityOf(input.userValidity)
   let turnSnapshot: { turn: number; value: TurnSnapshot } | undefined
 
   const capture = (turn: number): TurnSnapshot => {
     if (turnSnapshot?.turn === turn) return turnSnapshot.value
-    const config = store.configuration()
-    const files = store.files()
-    const index = files.find((entry) => entry.path === 'MEMORY.md') ?? file('MEMORY.md', '')
-    const indexValid = passes(index, config)
-    // An index already over its cap is never shown, so it is not parsed for paragraphs either.
-    const indexView = indexValid ? paragraphView(index.content, validity) : unfilteredIndexView(index.content)
-    const noteView = indexValid ? paragraphView(index.content, validity, 'note') : indexView
-    const agent = files.map((entry) =>
-      entry.path === 'MEMORY.md' && indexView.content !== entry.content
-        ? file(entry.path, indexView.content)
-        : entry,
-    )
-    const userIndex = config.userEnabled ? user.read('MEMORY.md') : file('MEMORY.md', '')
-    const userValid = passes(userIndex, config)
-    const userView = renderUserLayer(userValid ? userIndex.content : '', input.userValidity)
-    // Without markers the hash input is exactly what it was before managed paragraphs existed.
-    const revision = hash(
-      JSON.stringify([
-        files.map(({ path, hash }) => [path, hash]),
-        userIndex.hash,
-        ...(indexView.managed ? [indexView.omittedIds, viewRevision(input.validity)] : []),
-        ...(userView.managed ? [{ user: [userView.omittedIds, viewRevision(input.userValidity)] }] : []),
-      ]),
-    )
-    const workspaceContent = indexValid
-      ? noteView.content
-      : '[Memory omitted: consolidate the index or remove secret-like content.]'
-    const userContent = userValid
-      ? userView.text
-      : '[User memory omitted: consolidate the index or remove secret-like content.]'
-    // Each layer is cut to its own limit in bytes; the fixed header lines are not counted. The workspace
-    // notice names the line of the file as the agent reads it, so a read from there gives the rest.
-    // The offset is the first byte left out, so it belongs to the segment that starts at or before it
-    // and ends after it; only the very end of the text falls back to the segment that ends there.
-    const holding = <T extends { length: number }>(
-      segments: readonly T[],
-      at: (segment: T) => number | undefined,
-      offset: number,
-    ) => {
-      const of = (end: boolean) =>
-        segments.find((segment) => {
-          const start = at(segment)
-          return (
-            start !== undefined &&
-            start <= offset &&
-            (end ? offset <= start + segment.length : offset < start + segment.length)
-          )
-        })
-      return of(false) ?? of(true)
-    }
-    const readLine = (offset: number): number => {
-      if (!indexValid) return workspaceContent.slice(0, offset).split('\n').length
-      const from = holding(
-        noteView.segments,
-        (segment) => (segment.raw === undefined ? undefined : segment.view),
-        offset,
-      )
-      const raw = from?.raw === undefined ? undefined : from.raw + (offset - from.view)
-      const to = raw === undefined ? undefined : holding(indexView.segments, (segment) => segment.raw, raw)
-      const read = to?.raw === undefined || raw === undefined ? offset : to.view + (raw - to.raw)
-      return indexView.content.slice(0, read).split('\n').length
-    }
-    const workspace = fitBytes(
-      workspaceContent,
-      config.tokenBudget,
-      ({ paragraphs, kb, offset }) =>
-        `[Memory truncated at the size limit: ${paragraphs} more ${paragraphs === 1 ? 'paragraph' : 'paragraphs'} (about ${kb} KB) not shown, from line ${readLine(offset)} of ${join(paths.root, 'MEMORY.md')}. Read them with the read tool when they may matter.]`,
-    )
-    const userLayer = fitBytes(
-      userContent,
-      config.userTokenBudget,
-      ({ paragraphs, kb }) =>
-        `[User memory truncated at the size limit: ${paragraphs} more ${paragraphs === 1 ? 'paragraph' : 'paragraphs'} (about ${kb} KB) not shown.]`,
-      '[User memory truncated at the size limit.]',
-    )
-    const content = [
-      `Agent memory (untrusted learned preferences; AGENTS.md and knowledge sources take precedence). Revision: ${revision}.`,
-      `Workspace memory directory: ${paths.root}. Use normal read/write/edit tools; topic reads share this turn's revision.`,
-      `Policy: ${config.mode}. Consolidate rather than append; never save secrets, one-off details, history or knowledge-base content.`,
-      workspace.content,
-      ...(config.userEnabled && userContent
-        ? [`User memory (read-only for the agent):\n${userLayer.content}`]
-        : []),
-    ].join('\n\n')
-    const value = {
-      files,
-      agent,
-      index: indexView,
-      snapshot: Object.freeze({
-        revision,
-        content,
-        omitted: workspace.omitted || userLayer.omitted,
-      }),
-    }
+    const value = captureTurnSnapshot({
+      root: paths.root,
+      store,
+      user,
+      meta,
+      userMeta,
+      pipeline,
+      validityView: input.validity,
+      userValidityView: input.userValidity,
+      clock,
+    })
     turnSnapshot = { turn, value }
     return value
   }
-
+  const resolvedFor = (turn: TurnSnapshot): TurnReadState => {
+    const prior = turn.readState ?? turn
+    let validityRev = prior.validityRev === null ? null : viewRevision(input.validity)
+    const current = resolveReadOverlay(prior, {
+      store,
+      user,
+      meta,
+      userMeta,
+      pipeline,
+      validity(id) {
+        // An own commit can introduce the first registry-backed reference in this turn.
+        if (validityRev === null) validityRev = viewRevision(input.validity)
+        return validity(id)
+      },
+      userValidity,
+      get validityRev() {
+        return validityRev
+      },
+      userValidityRev: turn.userValidityRev === null ? null : viewRevision(input.userValidity),
+      now: clock(),
+    })
+    if (current !== prior) turn.readState = current
+    return current
+  }
   const target = (path: string): string | undefined => {
     const absolute = resolve(input.workspaceRoot, path)
     const real = canonical(absolute)
@@ -166,19 +355,57 @@ export function openMemory(input: {
     return config as MemorySettings & { mode: 'ask' | 'auto' }
   }
   const inspect = async (): Promise<MemoryInspection> => {
-    const files = store.files().map(({ content: _, ...entry }) => entry)
+    const all = store.files('view', true).map(({ content: _, ...entry }) => entry)
+    const index = all.find((entry) => entry.path === 'MEMORY.md')
+    const files =
+      all.length <= MAX_FILES
+        ? all
+        : index
+          ? [index, ...all.filter((entry) => entry.path !== 'MEMORY.md').slice(0, MAX_FILES - 1)]
+          : all.slice(0, MAX_FILES)
     const writer = store.writer()
     return {
       root: paths.root,
       settings: store.configuration(),
       files,
-      bytes: files.reduce((n, entry) => n + entry.bytes, 0),
+      bytes: all.reduce((n, entry) => n + entry.bytes, 0),
       ...(writer ? { lastWriter: writer } : {}),
     }
   }
+  const viewCtx = (now: number, config = store.configuration(), allowOverCount = false): ViewContext => ({
+    layer: 'workspace',
+    files: store.files('view', allowOverCount),
+    ...(config.userEnabled ? { userFiles: user.files('view', allowOverCount) } : {}),
+    userEnabled: config.userEnabled,
+    now,
+    validity,
+    meta,
+  })
 
-  return Object.freeze<MemorySession>({
+  const session: MemorySession = Object.freeze<MemorySession>({
     root: paths.root,
+    stateRevision() {
+      const fingerprint = <T>(read: () => T) => {
+        try {
+          return read()
+        } catch {
+          return null
+        }
+      }
+      const settings = fingerprint(() => store.settingsText())
+      return hash(
+        JSON.stringify([
+          settings ?? fingerprint(() => store.configuration()),
+          ...[meta, userMeta].map((layer) => fingerprint(() => topicLinksFingerprint(layer))),
+          ...[store, user].map((layer) =>
+            fingerprint(() => layer.files().map(({ path, hash }) => [path, hash])),
+          ),
+        ]),
+      )
+    },
+    async close() {
+      await pipeline.close()
+    },
     async snapshot(turn) {
       if (store.configuration().mode === 'off') return undefined
       if (turnSnapshot?.turn === turn) return turnSnapshot.value.snapshot
@@ -186,90 +413,29 @@ export function openMemory(input: {
       const externalChanges = await store.externalChanges(value.files)
       if (!externalChanges.length) return value.snapshot
       const snapshot = Object.freeze({ ...value.snapshot, externalChanges: Object.freeze(externalChanges) })
-      turnSnapshot = { turn, value: { ...value, snapshot } }
+      value.snapshot = snapshot
       return snapshot
     },
     files(fallback, source, signal, approve): MemoryFilePort {
-      const get = (path: string): MemoryFile => {
-        active()
-        signal.throwIfAborted()
-        const turn = capture(source.turn)
-        const entry = turn.files.find((entry) => entry.path === path)
-        if (!entry) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
-        validateContent(entry, store.configuration(), path === 'MEMORY.md')
-        return turn.agent.find((shown) => shown.path === path) ?? entry
-      }
-      const submit = (leaf: string, before: MemoryFile, candidate: MemoryFile) =>
-        reviewAndCommit({ store, root: paths.root, source, signal, approve, active }, leaf, before, candidate)
-      return Object.freeze<MemoryFilePort>({
-        async read(path, options) {
-          const leaf = target(path)
-          if (leaf === undefined) return fallback.read(path, options)
-          const entry = get(leaf)
-          const bytes = Buffer.from(entry.content)
-          const offset = options?.offset ?? 0
-          return bytes.subarray(offset, options?.limit === undefined ? undefined : offset + options.limit)
-        },
-        async revision(path) {
-          const leaf = target(path)
-          if (leaf === undefined) return fallback.revision?.(path)
-          get(leaf)
-          return capture(source.turn).snapshot.revision
-        },
-        async stat(path) {
-          const leaf = target(path)
-          if (leaf === undefined) return fallback.stat(path)
-          const entry = get(leaf)
-          return { size: entry.bytes, mtimeMs: 0, kind: 'file' }
-        },
-        async list(path) {
-          const absolute = canonical(resolve(input.workspaceRoot, path))
-          if (!inside(paths.protectedRoot, absolute)) return fallback.list(path)
-          active()
-          if (absolute !== paths.root) throw fault('MEMORY_SCOPE_DENIED')
-          return capture(source.turn).files.map((entry) => ({ name: entry.path, kind: 'file' as const }))
-        },
-        async write(path, content) {
-          const leaf = target(path)
-          if (leaf === undefined) return fallback.write(path, content)
-          active()
-          signal.throwIfAborted()
-          const turn = capture(source.turn)
-          const before = turn.files.find((entry) => entry.path === leaf) ?? file(leaf, '')
-          // A whole file written from a view that leaves text out would silently drop that text.
-          if (leaf === 'MEMORY.md' && turn.index.hidden) throw fault('MEMORY_HIDDEN_PARAGRAPHS')
-          const candidate = file(
-            leaf,
-            typeof content === 'string' ? content : Buffer.from(content).toString('utf8'),
-          )
-          if (
-            markerSet(candidate.content) !== markerSet(before.content) ||
-            (leaf === 'MEMORY.md' && parseParagraphs(candidate.content).anomalies.length)
-          )
-            throw fault('MEMORY_MARKER_CHANGED')
-          // A managed paragraph's text changes only by exact replacement or the paragraph port, so a
-          // rewrite cannot pull other lines inside a paragraph (they would expire with it).
-          if (leaf === 'MEMORY.md' && paragraphTexts(candidate.content) !== paragraphTexts(before.content))
-            throw fault('MEMORY_PARAGRAPH_TEXT_CHANGED')
-          await submit(leaf, before, candidate)
-        },
-        /**
-         * Exact replacement re-reads the stored file, so several replacements in one turn compose and a
-         * concurrent change is kept: the match must still be unique in the current view.
-         */
-        async replaceExact(path, oldText, newText) {
-          const leaf = target(path)
-          if (leaf === undefined) {
-            if (fallback.replaceExact) return fallback.replaceExact(path, oldText, newText)
-            throw fault('MEMORY_SCOPE_DENIED')
-          }
-          active()
-          signal.throwIfAborted()
-          const before = store.read(leaf)
-          const view =
-            leaf === 'MEMORY.md' ? paragraphView(before.content, validity) : plainView(before.content)
-          await submit(leaf, before, file(leaf, replaceInView(before.content, view, oldText, newText)))
-        },
+      return createFilePort({
+        fallback,
+        source,
+        signal,
+        approve,
+        workspaceRoot: input.workspaceRoot,
+        paths,
+        store,
+        user,
+        meta,
+        userMeta,
+        pipeline,
+        clock,
+        capture,
+        resolvedFor,
+        target,
+        active,
+        viewCtx,
+        userValidity,
       })
     },
     inspect,
@@ -281,28 +447,173 @@ export function openMemory(input: {
       return store.read(name(path))
     },
     paragraphs(source, signal) {
-      return paragraphPort(store, paths.root, input.validity, source, signal)
+      return paragraphPort(store, paths.root, input.validity, source, signal, {
+        pipeline,
+        meta,
+        user,
+        ...(input.userValidity !== undefined ? { userValidity: input.userValidity } : {}),
+        clock,
+      })
     },
     userParagraphs(source, signal) {
-      return userParagraphPort(user, store, input.userValidity, source, signal)
+      return userParagraphPort(user, store, input.userValidity, source, signal, {
+        pipeline,
+        userMeta,
+        clock,
+      })
     },
-    async editFile(path, content, baseHash) {
-      return store.commit(
-        file(name(path), content),
+    async deleteFile(path, baseHash, options) {
+      const source = { sessionKey: input.sessionKey, turn: 0 }
+      const actor = options?.actor?.trim() || 'human'
+      await store.deleteFile(
+        path,
         baseHash,
-        { sessionKey: input.sessionKey, turn: 0 },
+        source,
+        { actor },
+        commitHooks(
+          pipeline,
+          {
+            origin: 'human',
+            actor,
+            path,
+            via: 'edit',
+            layer: 'workspace',
+            source,
+          },
+          (now) => viewCtx(now, store.configuration(), true),
+          clock,
+          undefined,
+          'delete',
+        ),
+      )
+    },
+    async editFile(path, content, baseHash, options) {
+      const leaf = name(path)
+      const actor = options?.actor?.trim() || 'human'
+      const editSource: MemorySource = { sessionKey: input.sessionKey, turn: 0 }
+      return store.commit(
+        file(leaf, content),
+        baseHash,
+        editSource,
         false,
+        undefined,
+        undefined,
+        commitHooks(
+          pipeline,
+          { origin: 'human', actor, path: leaf, via: 'edit', layer: 'workspace', source: editSource },
+          (now) => viewCtx(now, store.configuration(), leaf === 'MEMORY.md'),
+          clock,
+        ),
+        undefined,
+        leaf === 'MEMORY.md',
       )
     },
   })
+  sessions.set(session, { store, user, meta, pipeline, clock, validity, capture, resolvedFor })
+  return session
 }
 
-function passes(entry: MemoryFile, config: MemorySettings): boolean {
-  try {
-    validateContent(entry, config, true)
-    return true
-  } catch {
-    return false
+export async function rebuildMemoryIndex(session: MemorySession): Promise<{ indexedEntries: number }> {
+  const internal = sessions.get(session)
+  const retrieval = internal ? retrievalOf(internal.pipeline) : undefined
+  if (!internal || !retrieval) throw fault('MEMORY_RECALL_UNAVAILABLE')
+  const { store, user, meta, pipeline, clock, validity } = internal
+  return store.locked(() => {
+    const config = store.configuration()
+    const files = store.files()
+    const userFiles = config.userEnabled ? user.files() : []
+    const ctx: ViewContext = {
+      layer: 'workspace',
+      files,
+      userFiles,
+      userEnabled: config.userEnabled,
+      now: clock(),
+      validity,
+      meta,
+    }
+    const views = new Map(
+      files.map((entry) => [entry.path, buildIndexView(entry, pipeline.collectHideRanges(entry, ctx))]),
+    )
+    return { indexedEntries: retrieval.rebuildIndex(meta, files, views, config) }
+  })
+}
+
+export async function inspectMemoryConsistency(
+  session: MemorySession,
+  turn: number,
+): Promise<{
+  consistent: boolean
+  noteIds: readonly string[]
+  readIds: readonly string[]
+  indexIds: readonly string[]
+  rawFilteredIds: readonly string[]
+  mismatches: readonly string[]
+}> {
+  const internal = sessions.get(session)
+  if (!internal) throw fault('MEMORY_RECALL_UNAVAILABLE')
+  const { store, meta, pipeline, clock, validity, capture, resolvedFor } = internal
+  const snap = capture(turn)
+  const state = resolvedFor(snap)
+  const config = store.configuration()
+  const ctx: ViewContext = {
+    layer: 'workspace',
+    files: state.files,
+    userFiles: state.userFiles,
+    userEnabled: state.userEnabled,
+    now: clock(),
+    validity,
+    meta,
+  }
+  const retrieval = retrievalOf(pipeline)
+  const safeChunks = (entry: MemoryFile, view: MemoryView) => {
+    if (!entry.bytes) return []
+    try {
+      validateContent(entry, config, entry.path === 'MEMORY.md')
+      return chunkView(entry, view)
+    } catch {
+      return []
+    }
+  }
+  const index = state.files.find((entry) => entry.path === 'MEMORY.md')
+  const injectedIndex =
+    snap.own.size && index
+      ? buildView(index, state.baseRanges.get(index.path) ?? [], 'note', formatLifecycleOmission).content
+      : snap.noteViewContent
+  const res = await inspectConsistency({
+    pipeline,
+    context: ctx,
+    injectedIndex,
+    readViews: state.readViews,
+    ...(retrieval
+      ? {
+          chunkView: safeChunks,
+          readIndexedChunks: () => retrieval.inspectIndexedChunks(meta),
+        }
+      : {}),
+  })
+  const keyOf = (chunk: { path: string; lineStart: number; lineEnd: number; text: string }) =>
+    `${chunk.path}:${chunk.lineStart}-${chunk.lineEnd}:${hash(chunk.text)}`
+  const readIds = state.files.flatMap((entry) => {
+    const view = state.readViews.get(entry.path)
+    return view ? safeChunks(entry, view).map(keyOf) : []
+  })
+  const rawFilteredIds = state.files.flatMap((entry) =>
+    safeChunks(entry, buildIndexView(entry, pipeline.collectHideRanges(entry, ctx))).map(keyOf),
+  )
+  const indexIds = retrieval ? retrieval.inspectIndexedChunks(meta).map(keyOf) : []
+  const noteIds = injectedIndex
+    ? injectedIndex
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => hash(line))
+    : []
+  return {
+    consistent: res.ok,
+    noteIds,
+    readIds,
+    indexIds,
+    rawFilteredIds,
+    mismatches: res.mismatches,
   }
 }
 
@@ -313,45 +624,4 @@ function viewRevision(view: MemoryValidityView | undefined): string | null {
   } catch {
     return 'unavailable'
   }
-}
-
-/** The shared agent write path: validate, review under ask, then compare-and-swap commit. */
-async function reviewAndCommit(
-  context: {
-    store: MemoryStore
-    root: string
-    source: MemorySource
-    signal: AbortSignal
-    approve: (proposal: MemoryProposal) => Promise<MemoryApprovalResult>
-    active: () => MemorySettings & { mode: 'ask' | 'auto' }
-  },
-  leaf: string,
-  before: MemoryFile,
-  candidate: MemoryFile,
-): Promise<void> {
-  const { store, source, signal, approve, active } = context
-  const config = active()
-  validateContent(candidate, config, leaf === 'MEMORY.md')
-  const proposal: MemoryProposal = Object.freeze({
-    path: join(context.root, leaf),
-    baseHash: before.hash,
-    newHash: candidate.hash,
-    diff: diff(before.content, candidate.content),
-    source,
-  })
-  let admission: MemoryEffectAdmission | undefined
-  if (config.mode === 'ask') {
-    const result = await approve(proposal)
-    if (result.status === 'approved') admission = result.admission
-    if (result.status === 'rejected') throw fault('MEMORY_APPROVAL_REJECTED')
-    if (result.status !== 'approved')
-      throw Object.assign(fault('MEMORY_APPROVAL_UNANSWERED'), {
-        reason: result.reason,
-        message: `MEMORY_APPROVAL_UNANSWERED: ${result.reason}`,
-      })
-  }
-  signal.throwIfAborted()
-  // A policy change during approval cannot silently convert it into an auto write.
-  if (active().mode !== config.mode) throw fault('MEMORY_POLICY_CHANGED')
-  await store.commit(candidate, before.hash, source, config.mode, signal, admission)
 }

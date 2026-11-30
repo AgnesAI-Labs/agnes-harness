@@ -430,12 +430,14 @@ describe('W3b projected message DOM', () => {
       save('g', { reason: 'conflict', initiator: 'auto' }),
       save('h', { reason: 'unavailable' }),
       save('i', { reason: 'some-later-reason' as never }),
+      save('j', { reason: 'human-edited' }),
+      save('k', { reason: 'preference-conflict' }),
     ]
     await act(async () => root.render(createElement(ConversationMessages, { t, nodes })))
     const lines = [...host.querySelectorAll('[data-testid="refinement-save-notice"]')].map(
       (line) => line.textContent ?? '',
     )
-    expect(lines).toHaveLength(9)
+    expect(lines).toHaveLength(11)
     const reason = (key: string) =>
       t('timeline.refinement.reason', { reason: t(`timeline.refinementSave.reason.${key}`) })
     expect(lines[0]).toBe(
@@ -455,6 +457,8 @@ describe('W3b projected message DOM', () => {
     expect(lines[6]).toContain(reason('conflict'))
     expect(lines[7]).toContain(reason('unavailable'))
     expect(lines[8]).toContain(t('timeline.refinement.reason', { reason: 'some-later-reason' }))
+    expect(lines[9]).toMatch(/原文已保留.*记忆文件/)
+    expect(lines[10]).toMatch(/原有偏好已保留.*记忆文件/)
     expect(lines.join(' ')).not.toContain('timeline.refinement')
   })
 
@@ -1234,6 +1238,40 @@ it.each([
     )
   },
 )
+
+it('formats child-batch-completed notices without leaking raw UUIDs or batch state instructions', async () => {
+  const node: UINode = {
+    kind: 'user',
+    id: 'batch-notice',
+    seq: 2,
+    commandId: 'child-batch:1',
+    content: [
+      {
+        type: 'text',
+        text: 'Background child p/01M86JE4DZ253VTFWEW2KF1W9G cancelled. [Batch State: completed=2/6] DO NOT report overall batch completion.',
+      },
+    ],
+    origin: 'system',
+    system: {
+      source: 'agnes/child',
+      type: 'child-batch-completed',
+      summary:
+        'Background child p/01M86JE4DZ253VTFWEW2KF1W9G cancelled. [Batch State: completed=2/6] DO NOT report overall batch completion.',
+      data: {
+        children: [
+          { childKey: 'p/01M86JE4DZ253VTFWEW2KF1W9G', status: 'cancelled' },
+          { childKey: 'p/01M86JPX0RFR168K7JKXSMBA0A', status: 'cancelled' },
+        ],
+      },
+    },
+  }
+  const store = createConversationProjectionStore({ sessionId: 's', nodes: [node] })
+  await act(async () => root.render(createElement(Harness, { store })))
+  expect(host.querySelector('.delegation-notice')).not.toBeNull()
+  expect(host.querySelector('[role=status]')?.textContent).toBe('后台任务已取消：KF1W9G / SMBA0A')
+  expect(host.querySelector('[role=status]')?.textContent).not.toContain('Batch State')
+  expect(host.querySelector('.system-input-trace')?.hasAttribute('open')).toBe(false)
+})
 
 it.each([
   ['an app delivered', { kind: 'bundled-app', appId: '@agnes/superagent/superagent' }],

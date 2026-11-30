@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type {
@@ -132,6 +132,59 @@ describe('parseParagraphs', () => {
 })
 
 describe('file memory managed paragraphs', () => {
+  it('preserves only pre-existing invalid spans during managed removals', async () => {
+    const f = await fixture()
+    try {
+      await f.session.configure({ mode: 'auto' })
+      const port = f.paragraphs()
+      const remove = async () =>
+        port.commit(
+          await port.propose([
+            { op: 'remove', id: B },
+            { op: 'remove', id: A },
+          ]),
+        )
+      const mid = block(A, 'First') + block(B, 'Second')
+      for (const [before, after, code] of [
+        ['password\n', ': synthetic-example\n', 'MEMORY_SECRET_LIKE_CONTENT'],
+        ['[broken]:\n', 'missing.md\n', 'MEMORY_MISSING_TOPIC'],
+      ] as const) {
+        const stored = before + block(A, 'First') + after
+        await writeFile(f.index, stored)
+        await expect(f.session.editFile('MEMORY.md', before + after, sha(stored))).rejects.toMatchObject({
+          code,
+        })
+        expect(await f.raw()).toBe(stored)
+      }
+      const invalidUtf8 = Buffer.concat([Buffer.from([0xff, 0x0a]), Buffer.from(block(A, 'First'))])
+      await writeFile(f.index, invalidUtf8)
+      const decoded = await f.session.readFile('MEMORY.md')
+      await expect(f.session.editFile('MEMORY.md', '\uFFFD\n', decoded.hash)).rejects.toMatchObject({
+        code: 'MEMORY_CONFLICT',
+      })
+      expect(await readFile(f.index)).toEqual(invalidUtf8)
+      await writeFile(f.index, '')
+      await port.commit(
+        await port.propose([
+          { op: 'put', id: A, text: 'First' },
+          { op: 'put', id: B, text: 'Second' },
+        ]),
+      )
+      const before = 'password=synthetic-example\r\n\n'
+      const after = '\n[broken](missing.md)\n'
+      await writeFile(f.index, before + mid + after)
+      await remove()
+      expect(await f.raw()).toBe(before.slice(0, -1) + after)
+      const files = f.files(1)
+      await expect(files.write(f.index, before)).rejects.toMatchObject({ code: 'MEMORY_SECRET_LIKE_CONTENT' })
+      await expect(files.replaceExact!(f.index, 'broken', 'edited')).rejects.toMatchObject({
+        code: 'MEMORY_SECRET_LIKE_CONTENT',
+      })
+    } finally {
+      await f.session.close?.()
+    }
+  })
+
   it('a file without markers gives the same snapshot bytes and revision as before', async () => {
     const plain = await fixture()
     await plain.session.configure({ mode: 'auto' })
@@ -192,7 +245,9 @@ describe('file memory managed paragraphs', () => {
     const f = await fixture({ validity: view({ [B]: 'delivered' }).view })
     await f.session.configure({ mode: 'auto' })
     const stored = `Top\n${block(B, 'Saved lesson.')}Bottom\n`
-    await writeFile(f.index, stored)
+    const port = f.paragraphs()
+    await port.commit(await port.propose({ op: 'put', id: B, text: 'Saved lesson.' }))
+    await f.files(0).write(f.index, stored)
     const files = f.files(1)
     await files.replaceExact?.(f.index, 'Bottom', 'Bottom line')
     expect(await f.raw()).toBe(`Top\n${block(B, 'Saved lesson.')}Bottom line\n`)
@@ -275,10 +330,19 @@ describe('file memory managed paragraphs', () => {
   })
 
   it('editing visible paragraph A keeps hidden paragraph B byte for byte', async () => {
-    const f = await fixture({ validity: view({ [A]: 'valid', [B]: 'expired' }).view })
+    const tracked = view({ [A]: 'valid', [B]: 'valid' })
+    const f = await fixture({ validity: tracked.view })
     await f.session.configure({ mode: 'auto' })
     const hidden = block(B, 'Hidden: use the legacy build.\r\n  odd   spacing kept')
-    await writeFile(f.index, `Top\n${block(A, 'Use pnpm.')}\n${hidden}\nBottom\n`)
+    const port = f.paragraphs()
+    await port.commit(
+      await port.propose([
+        { op: 'put', id: A, text: 'Use pnpm.' },
+        { op: 'put', id: B, text: 'Hidden: use the legacy build.\r\n  odd   spacing kept' },
+      ]),
+    )
+    await f.files(0).write(f.index, `Top\n${block(A, 'Use pnpm.')}\n${hidden}\nBottom\n`)
+    tracked.set(B, 'expired')
     const files = f.files(1)
     await files.replaceExact?.(f.index, 'Use pnpm.', 'Use pnpm 10.')
     await files.replaceExact?.(f.index, 'Bottom', 'Bottom line')
@@ -310,7 +374,9 @@ describe('file memory managed paragraphs', () => {
     const f = await fixture({ validity: view({ [A]: 'valid', [B]: 'valid' }).view })
     await f.session.configure({ mode: 'auto' })
     const stored = `Note\n${block(A, 'Alpha')}`
-    await writeFile(f.index, stored)
+    const port = f.paragraphs()
+    await port.commit(await port.propose({ op: 'put', id: A, text: 'Alpha' }))
+    await f.files(0).write(f.index, stored)
     const files = f.files(1)
     for (const candidate of [
       `${stored}${block(B, 'Beta')}`,
@@ -334,7 +400,9 @@ describe('file memory managed paragraphs', () => {
     const f = await fixture({ validity: view({ [A]: 'valid' }).view })
     await f.session.configure({ mode: 'auto' })
     const stored = `${block(A, 'Alpha')}Human line\n`
-    await writeFile(f.index, stored)
+    const port = f.paragraphs()
+    await port.commit(await port.propose({ op: 'put', id: A, text: 'Alpha' }))
+    await f.session.editFile('MEMORY.md', stored, sha(await f.raw()))
     const files = f.files(1)
     // Moving the closing marker below a human line would make that line expire with the paragraph.
     await expect(
@@ -383,11 +451,14 @@ describe('file memory managed paragraphs', () => {
   })
 
   it('a byte order mark before the first marker is kept and does not damage the paragraph', async () => {
-    const tracked = view({ [B]: 'expired' })
+    const tracked = view({ [B]: 'valid' })
     const f = await fixture({ validity: tracked.view })
     await f.session.configure({ mode: 'auto' })
     const stored = `\uFEFF${block(B, 'expired body')}human\n`
-    await writeFile(f.index, stored)
+    const seedPort = f.paragraphs()
+    await seedPort.commit(await seedPort.propose({ op: 'put', id: B, text: 'expired body' }))
+    await f.session.editFile('MEMORY.md', stored, sha(await f.raw()))
+    tracked.set(B, 'expired')
     const files = f.files(1)
     expect(text(await files.read(f.index))).toBe(`\uFEFF${OMITTED(1)}\nhuman\n`)
     expect((await f.session.snapshot(1))?.content).not.toContain('expired body')
@@ -397,7 +468,9 @@ describe('file memory managed paragraphs', () => {
     tracked.set(B, 'valid')
     expect(text(await f.files(2).read(f.index))).toBe(stored)
     const port = f.paragraphs()
-    expect((await port.list()).paragraphs).toEqual([{ id: B, text: 'expired body', validity: 'valid' }])
+    expect((await port.list()).paragraphs).toEqual([
+      { id: B, text: 'expired body', visibleText: 'expired body', validity: 'valid' },
+    ])
     await port.commit(await port.propose({ op: 'remove', id: B }))
     expect(await f.raw()).toBe('\uFEFFhuman\n')
   })
@@ -453,10 +526,15 @@ describe('file memory managed paragraphs', () => {
   })
 
   it('replaceExact goes through the exact-proposal approval and refuses a stale approval', async () => {
-    const f = await fixture({ validity: view({ [A]: 'expired' }).view })
-    await f.session.configure({ mode: 'ask' })
+    const tracked = view({ [A]: 'valid' })
+    const f = await fixture({ validity: tracked.view })
+    await f.session.configure({ mode: 'auto' })
     const stored = `Keep\n${block(A, 'Hidden')}`
-    await writeFile(f.index, stored)
+    const port = f.paragraphs()
+    await port.commit(await port.propose({ op: 'put', id: A, text: 'Hidden' }))
+    await f.files(0).write(f.index, stored)
+    tracked.set(A, 'expired')
+    await f.session.configure({ mode: 'ask' })
     const proposals: MemoryProposal[] = []
     await expect(
       f
@@ -536,7 +614,8 @@ describe('file memory paragraph port', () => {
     const port = f.paragraphs()
     expect(await port.list()).toEqual({
       hash: sha(original),
-      paragraphs: [{ id: B, text: 'Hidden beta', validity: 'expired' }],
+      content: original,
+      paragraphs: [{ id: B, text: 'Hidden beta', visibleText: 'Hidden beta', validity: 'expired' }],
     })
     const added = await port.commit(await port.propose({ op: 'put', id: A, text: 'Alpha' }))
     expect(await f.raw()).toBe(`${original}\n${block(A, 'Alpha')}`)
@@ -675,5 +754,72 @@ describe('the truncation notice and delivered paragraphs', () => {
       expect(content, `limit ${limit}`).not.toContain(`${named}\n`)
     }
     expect(checked).toBeGreaterThan(100)
+  })
+})
+
+describe('paragraph-level CAS (expectTextHash)', () => {
+  it('accepts put when expectTextHash matches and rejects MEMORY_PARAGRAPH_EDITED when stale or missing', async () => {
+    const f = await fixture({ validity: view({ [A]: 'valid' }).view })
+    await f.session.configure({ mode: 'auto' })
+    const port = f.paragraphs()
+    await port.commit(await port.propose({ op: 'put', id: A, text: 'Alpha' }))
+    await port.commit(await port.propose({ op: 'put', id: A, text: 'Beta', expectTextHash: sha('Alpha') }))
+    expect(parseParagraphs(await f.raw()).paragraphs.find((p) => p.id === A)?.text).toBe('Beta')
+    await expect(
+      port.propose({ op: 'put', id: A, text: 'Gamma', expectTextHash: sha('Alpha') }),
+    ).rejects.toMatchObject({ code: 'MEMORY_PARAGRAPH_EDITED' })
+    await expect(
+      port.propose({ op: 'put', id: B, text: 'New', expectTextHash: sha('New') }),
+    ).rejects.toMatchObject({ code: 'MEMORY_PARAGRAPH_EDITED' })
+    expect(parseParagraphs(await f.raw()).paragraphs.find((p) => p.id === A)?.text).toBe('Beta')
+  })
+
+  it('protects manual edits with either form of CAS and permits withdrawal and promotion on the Memory page', async () => {
+    const f = await fixture({ validity: view({ [A]: 'valid' }).view })
+    await f.session.configure({ mode: 'auto' })
+    const port = f.paragraphs()
+    await port.commit(await port.propose({ op: 'put', id: A, text: 'Alpha' }))
+    await port.commit(await port.propose({ op: 'put', id: A, text: 'Beta' }))
+    const manual = await f.session.editFile('MEMORY.md', block(A, 'BETA'), sha(await f.raw()))
+    for (const expectTextHash of [undefined, sha('Beta'), sha('BETA')]) {
+      const change = {
+        op: 'put' as const,
+        id: A,
+        text: 'Gamma',
+        ...(expectTextHash ? { expectTextHash } : {}),
+      }
+      await expect(port.propose(change)).rejects.toMatchObject({ code: 'MEMORY_PARAGRAPH_EDITED' })
+    }
+    expect(await f.raw()).toBe(manual.content)
+    await f.session.editFile('MEMORY.md', '', manual.hash)
+    expect(await f.raw()).toBe('')
+    await port.commit(await port.propose({ op: 'put', id: A, text: 'New lesson' }))
+    await f.session.editFile('MEMORY.md', 'New lesson', sha(await f.raw()))
+    await expect(f.files(1).write(f.index, 'Different lesson')).rejects.toMatchObject({
+      code: 'MEMORY_HUMAN_EDITED',
+    })
+    expect(await f.raw()).toBe('New lesson')
+  })
+
+  it('allows verified workspace withdrawal with pre-existing out-of-scope links or over-count user topics', async () => {
+    const f = await fixture({ validity: view({ [A]: 'valid' }).view })
+    try {
+      await f.session.configure({ mode: 'auto', userEnabled: true })
+      const port = f.paragraphs()
+      await port.commit(await port.propose({ op: 'put', id: A, text: 'Withdraw me' }))
+      const userDir = join(f.home, 'memory', 'user')
+      await mkdir(userDir, { recursive: true })
+      for (let i = 0; i < 129; i++) await writeFile(join(userDir, `topic-${i}.md`), '')
+      const external = 'See [guide](docs/setup.md).\n\n'
+      await writeFile(f.index, `${external}${block(A, 'Withdraw me')}`)
+      await port.commit(await port.propose({ op: 'remove', id: A }))
+      expect(await f.raw()).toBe('See [guide](docs/setup.md).\n')
+      await writeFile(f.index, `${external}${block(A, 'Withdraw me')}`)
+      const before = await f.session.readFile('MEMORY.md')
+      await f.session.editFile('MEMORY.md', 'See [guide](docs/setup.md).\n', before.hash)
+      expect(await f.raw()).toBe('See [guide](docs/setup.md).\n')
+    } finally {
+      await f.session.close?.()
+    }
   })
 })

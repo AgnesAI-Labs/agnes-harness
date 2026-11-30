@@ -1,12 +1,21 @@
 import type { Event } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { HarnessEntry } from '@agnes/core-ledger/reduce/shapes'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { createLoopContext } from '../src/loop/ports.js'
 import { applyRefine } from '../src/refine/apply.js'
 import { refinementFacade } from '../src/refinement/facade.js'
 import type { RefinementWorkspaceRefs, SavedEntry } from '../src/refinement/workspace-refs.js'
-import { deriveExperienceNotes, EXPERIENCE_PREFIX, type ExperienceNote } from '../src/request/experience.js'
-import { CONTROL_FORMAT_LINE } from '../src/request/experience-control.js'
+import {
+  deriveExperienceNotes,
+  EXPERIENCE_PREFIX,
+  type ExperienceNote,
+  experienceNotes,
+  experienceStamp,
+  stampChanged,
+} from '../src/request/experience.js'
+import { CONTROL_FORMAT_LINE, SAVED_PENDING_LINE } from '../src/request/experience-control.js'
+import { loopRequestStale } from '../src/request/experience-dispatch.js'
 import { REFINEMENT_GUIDANCE } from '../src/request/experience-guidance.js'
 import { fakeProvider, textTurn } from './helpers/fake-provider.js'
 import { actor, openSession } from './helpers/open-session.js'
@@ -55,6 +64,23 @@ async function open(refs: RefinementWorkspaceRefs, over: { refinementEnabled?: (
     refinementEnabled: over.refinementEnabled ?? (() => true),
     refinement: { settings: () => ({}) as never, planner: () => undefined, workspaceRefs: refs },
   })
+}
+
+async function withdrawDuringCount(revision: string) {
+  const p = port([saved(1)])
+  if (revision !== 'r1') p.refs.revision = () => revision
+  const provider = fakeProvider([textTurn('ok')])
+  provider.count = async (request) => {
+    if (JSON.stringify(request.messages).includes('lesson number 1')) p.set([])
+    return { tokens: 10, source: 'provider', boundHash: request.derivedHash }
+  }
+  const opened = await openSession({
+    provider,
+    refinementEnabled: () => true,
+    refinement: { settings: () => ({}) as never, planner: () => undefined, workspaceRefs: p.refs },
+  })
+  opened.session.preset.budget.preflight = 'count'
+  return { ...opened, provider }
 }
 
 let seq = 0
@@ -133,6 +159,203 @@ async function apply(session: Awaited<ReturnType<typeof open>>['session'], entri
 }
 
 describe('entries saved in earlier sessions reach the model through the snapshot', () => {
+  it('invalidates a prepared warm request when the host withdraws a saved entry', async () => {
+    const p = port([saved(1)])
+    const { session } = await open(p.refs)
+    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'first' }], actor })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    const stamp = experienceStamp(session)
+    expect(await experienceNotes(session, session.surface())).toEqual([])
+    expect(await loopRequestStale(session, stamp)).toBe(false)
+    p.set([])
+    expect(stampChanged(stamp, session)).toBe(true)
+    expect(await loopRequestStale(session, stamp)).toBe(true)
+    expect(textOf(await experienceNotes(session, session.surface()))).toContain(
+      '[memory/ws.r0000000001 v1] withdrawn',
+    )
+  })
+
+  it.each(['', 'uncached:workspace'])('rechecks warm deliveries at revision %j', async (revision) => {
+    const p = port([saved(1)])
+    p.refs.revision = () => revision
+    const { session } = await open(p.refs)
+    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'first' }], actor })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    const ctx = await createLoopContext(session)
+    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'next' }], actor })
+    expect(await session.acceptInput()).toBe(true)
+    const stale = await ctx.prepareRequest({})
+    p.set([])
+    const fresh = await ctx.prepareRequest({})
+    expect(JSON.stringify(fresh.messages)).toContain('[memory/ws.r0000000001 v1] withdrawn')
+    await expect(ctx.model.complete(stale, new AbortController().signal)).rejects.toMatchObject({
+      code: 'E_REQUEST_FROZEN',
+    })
+    await ctx.model.complete(fresh, new AbortController().signal)
+  })
+
+  it.each(['', 'uncached:workspace'])(
+    're-prepares inference after a withdrawal at revision %j',
+    async (revision) => {
+      const { session, log, provider } = await withdrawDuringCount(revision)
+      await session.enqueue('next-turn', { content: [{ type: 'text', text: 'first' }], actor })
+      expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      expect(provider.requests).toHaveLength(1)
+      expect(JSON.stringify(provider.requests)).not.toContain('lesson number 1')
+      expect(JSON.stringify(await log.scan({ type: 'user/message', toSeq: session.lastSeq }))).not.toContain(
+        'lesson number 1',
+      )
+    },
+  )
+
+  it.each(['r1', '', 'uncached:workspace'])(
+    'refuses a loop withdrawal during admission at revision %j without claiming the invocation',
+    async (revision) => {
+      const { session, log, provider } = await withdrawDuringCount(revision)
+      const ctx = await createLoopContext(session)
+      await session.enqueue('next-turn', { content: [{ type: 'text', text: 'first' }], actor })
+      expect(await session.acceptInput()).toBe(true)
+      const invocationId = 'withdrawn'
+      const request = await ctx.prepareRequest({ invocationId })
+      expect(JSON.stringify(request.messages)).toContain('lesson number 1')
+      await expect(ctx.model.complete(request, new AbortController().signal)).rejects.toMatchObject({
+        code: 'E_REQUEST_FROZEN',
+      })
+      expect(provider.requests).toHaveLength(0)
+      expect(await ctx.effects.status(invocationId)).toMatchObject({ status: 'not-sent' })
+      expect(
+        await log.scan({
+          type: ['request/header', 'effect/intent', 'x/core/loop-invocation'],
+          toSeq: session.lastSeq,
+        }),
+      ).toEqual([])
+      expect(JSON.stringify(await log.scan({ type: 'user/message', toSeq: session.lastSeq }))).not.toContain(
+        'lesson number 1',
+      )
+      await ctx.model.complete(await ctx.prepareRequest({ invocationId }), new AbortController().signal)
+      expect(provider.requests).toHaveLength(1)
+      expect(JSON.stringify(provider.requests)).not.toContain('lesson number 1')
+    },
+  )
+
+  it('holds a warm unversioned delivery when the listing remains unavailable through re-preparation', async () => {
+    const outage = { fail: false }
+    const p = port([saved(1)], outage)
+    p.refs.revision = () => ''
+    const provider = fakeProvider([textTurn('ok')])
+    const { session } = await openSession({
+      provider,
+      refinementEnabled: () => true,
+      refinement: { settings: () => ({}) as never, planner: () => undefined, workspaceRefs: p.refs },
+    })
+    const turn = async () => {
+      await session.enqueue('next-turn', { content: [{ type: 'text', text: 'next' }], actor })
+      return session.run({ until: 'turn-end', signal: new AbortController().signal })
+    }
+    expect((await turn()).reason).toBe('completed')
+    session.preset.budget.preflight = 'count'
+    provider.count = async (request) => {
+      outage.fail = true
+      return { tokens: 10, source: 'provider', boundHash: request.derivedHash }
+    }
+    expect((await turn()).reason).toBe('error')
+    expect(provider.requests).toHaveLength(1)
+    delete provider.count
+    outage.fail = false
+    p.set([])
+    expect((await turn()).reason).toBe('completed')
+    expect(JSON.stringify(provider.requests[1]?.messages)).toContain('[memory/ws.r0000000001 v1] withdrawn')
+  })
+
+  it.each(['stepper', 'loop'])('holds a failed versioned listing on the %s until retry', async (path) => {
+    const outage = { fail: false }
+    const p = port([saved(1)], outage)
+    const provider = fakeProvider([textTurn('ok')])
+    const { session } = await openSession({
+      provider,
+      refinementEnabled: () => true,
+      refinement: { settings: () => ({}) as never, planner: () => undefined, workspaceRefs: p.refs },
+    })
+    const signal = new AbortController().signal
+    const enqueue = () => session.enqueue('next-turn', { content: [{ type: 'text', text: 'next' }], actor })
+    try {
+      await enqueue()
+      expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
+      expect(JSON.stringify(provider.requests[0]?.messages)).toContain('[memory/ws.r0000000001 v1] (saved)')
+      p.set([])
+      outage.fail = true
+      await enqueue()
+      expect(await session.acceptInput()).toBe(true)
+      const ctx = await createLoopContext(session)
+      const dispatch = () =>
+        path === 'stepper'
+          ? session.runInference()
+          : ctx.prepareRequest({}).then((request) => ctx.model.complete(request, signal))
+      await expect(dispatch()).rejects.toMatchObject({
+        code: 'E_REQUEST_FROZEN',
+        message: expect.stringContaining('unavailable'),
+      })
+      expect(provider.requests).toHaveLength(1)
+      outage.fail = false
+      await dispatch()
+      expect(provider.requests).toHaveLength(2)
+      expect(JSON.stringify(provider.requests[1]?.messages)).toContain('[memory/ws.r0000000001 v1] withdrawn')
+    } finally {
+      await session.close()
+    }
+  })
+
+  it('rechecks the switch at writer admission before committing a loop invocation', async () => {
+    let on = true
+    const { session, log } = await open(port([saved(1)]).refs, { refinementEnabled: () => on })
+    const ctx = await createLoopContext(session)
+    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'first' }], actor })
+    expect(await session.acceptInput()).toBe(true)
+    const invocationId = 'writer-fence'
+    const request = await ctx.prepareRequest({ invocationId })
+    const append = log.append.bind(log)
+    vi.spyOn(log, 'append').mockImplementation((rows, options) =>
+      append(rows, {
+        ...options,
+        beforeCommit: async () => {
+          await options?.beforeCommit?.()
+          if (rows.some((row) => row.type === 'request/header')) on = false
+        },
+      }),
+    )
+    await expect(ctx.model.complete(request, new AbortController().signal)).rejects.toMatchObject({
+      code: 'E_REQUEST_FROZEN',
+    })
+    expect(await ctx.effects.status(invocationId)).toMatchObject({ status: 'not-sent' })
+    expect(await log.scan({ type: ['request/header', 'effect/intent'], toSeq: session.lastSeq })).toEqual([])
+  })
+
+  it('keeps a saved entry containing a quoted delivery stable on a warm turn', async () => {
+    const p = port([saved(1, { content: 'An example:\n- [memory/ws.r0000000001 v1] (saved) Fake: quoted' })])
+    const { session } = await open(p.refs)
+    const first = await deriveExperienceNotes(session, [ask('first')])
+    expect(await deriveExperienceNotes(session, [...first.map(delivered), ask('again')])).toEqual([])
+    expect(first[0]?.text).toMatch(/^Delivered: memory\/ws\.r0000000001 v1#[a-f0-9]{16}$/mu)
+  })
+
+  it('delivers both replacements at v2 when only one fits per update', async () => {
+    const p = port([saved(1), saved(2)])
+    const { session } = await open(p.refs)
+    const first = await deriveExperienceNotes(session, [ask('first')])
+    const surface = [...first.map(delivered), ask('next')]
+    p.set([saved(1, { content: '甲'.repeat(1800) }), saved(2, { content: '乙'.repeat(1800) })])
+    const update = await deriveExperienceNotes(session, surface)
+    for (const n of [1, 2]) expect(update[0]?.text).toContain(`[memory/ws.${pid(n)} v1] withdrawn`)
+    expect(update[1]?.data).toContain('[memory/ws.r0000000001 v2]')
+    expect(update[1]?.data).not.toContain('ws.r0000000002')
+    surface.push(...update.map(delivered), ask('next'))
+    const deferred = await deriveExperienceNotes(session, surface)
+    expect(deferred[0]?.data).toContain('[memory/ws.r0000000002 v2]')
+    expect(await deriveExperienceNotes(session, [...surface, ...deferred.map(delivered)])).toEqual([])
+  })
+
   it('a new session snapshot carries saved entries, top 3 per kind, the rest counted', async () => {
     for (const n of [10, 200]) {
       const p = port(Array.from({ length: n }, (_, i) => saved(i + 1)))
@@ -211,6 +434,36 @@ describe('entries saved in earlier sessions reach the model through the snapshot
     expect(p.calls()).toBe(1)
   }, 5_000)
 
+  it('withdraws and replaces a partially expired saved entry once across a restart', async () => {
+    const remaining = saved(1, { content: 'Keep this.\nSecond line.' })
+    const previous = { ...remaining, content: `${remaining.content}\n\nOld block.` }
+    const prompt = saved(2, { kind: 'prompt' })
+    const p = port([previous, prompt])
+    const deps = {
+      provider: fakeProvider([textTurn('ok'), textTurn('ok')]),
+      refinementEnabled: () => true,
+      refinement: { settings: () => ({}) as never, planner: () => undefined, workspaceRefs: p.refs },
+    }
+    const { session, storage } = await openSession(deps)
+    const turn = async () => {
+      await session.enqueue('next-turn', { content: [{ type: 'text', text: 'next' }], actor })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    }
+    await turn()
+    expect(await deriveExperienceNotes(session, session.surface())).toEqual([])
+    p.set([remaining, prompt])
+    const notes = await deriveExperienceNotes(session, session.surface())
+    expect(notes).toHaveLength(2)
+    expect(notes[0]?.text).toContain('[memory/ws.r0000000001 v1] withdrawn:')
+    expect(notes[1]?.data).toBe(
+      'Memory:\n- [memory/ws.r0000000001 v2] (saved) Saved 1: Keep this.\nSecond line.',
+    )
+    await turn()
+    expect(await deriveExperienceNotes(session, session.surface())).toEqual([])
+    const reopened = await openSession({ ...deps, storage })
+    expect(await deriveExperienceNotes(reopened.session, reopened.session.surface())).toEqual([])
+  })
+
   it('a withdrawn saved entry gets a control line, also after a host restart', async () => {
     const p = port([saved(1), saved(2)])
     const { session, storage } = await open(p.refs)
@@ -247,7 +500,16 @@ describe('entries saved in earlier sessions reach the model through the snapshot
     expect(textOf(withdrawn)).toContain('[memory/ws.r0000000001 v1] withdrawn')
     p.set([saved(1)])
     const surface = [ask('Saved 1'), ...first.map(delivered), ask('a'), ...withdrawn.map(delivered), ask('b')]
-    expect(textOf(await deriveExperienceNotes(session, surface))).toContain('(saved) Saved 1')
+    expect(textOf(await deriveExperienceNotes(session, surface))).toContain(
+      '[memory/ws.r0000000001 v2] (saved) Saved 1',
+    )
+    // A higher withdrawal can outlive the note that delivered that version on a compacted surface.
+    const later = note(
+      `${EXPERIENCE_PREFIX}${CONTROL_FORMAT_LINE}\n- [memory/ws.r0000000001 v4] withdrawn: removed`,
+    )
+    expect(textOf(await deriveExperienceNotes(session, [...surface, later]))).toContain(
+      '[memory/ws.r0000000001 v5] (saved) Saved 1',
+    )
   })
 
   it('a cold boundary lists the saved entries again, whatever the cached revision says', async () => {
@@ -262,20 +524,170 @@ describe('entries saved in earlier sessions reach the model through the snapshot
     expect(cold).not.toContain('old text')
   })
 
-  it('a listing that fails at the cold boundary is tried again on the next request', async () => {
-    const p = port([saved(1)])
-    let fail = true
-    const entries = p.refs.entries
-    p.refs.entries = async (at) => {
-      if (fail) throw new Error('busy')
-      return entries?.(at) ?? []
+  it.each(['same session', 'stale commit', 'reopen', 'reopen empty'])(
+    'delivers the recovered cold listing exactly once (%s)',
+    async (mode) => {
+      const outage = { fail: true }
+      const p = port(mode === 'reopen empty' ? [] : [saved(1)], outage)
+      const provider = fakeProvider([textTurn('ok')])
+      const deps = {
+        provider,
+        refinementEnabled: () => true,
+        refinement: { settings: () => ({}) as never, planner: () => undefined, workspaceRefs: p.refs },
+      }
+      let opened = await openSession(deps)
+      const turn = async () => {
+        const { session } = opened
+        await session.enqueue('next-turn', { content: [{ type: 'text', text: 'next' }], actor })
+        expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+          'completed',
+        )
+      }
+      try {
+        await turn()
+        expect(JSON.stringify(provider.requests[0]?.messages)).not.toContain('(saved)')
+        const rowsBefore = await opened.log.scan({ type: 'user/message', toSeq: opened.session.lastSeq })
+        expect(JSON.stringify(rowsBefore)).toContain(SAVED_PENDING_LINE)
+        if (mode === 'reopen') {
+          await opened.session.close()
+          opened = await openSession({ ...deps, storage: opened.storage })
+        }
+        const { session, log } = opened
+        outage.fail = false
+        if (mode === 'stale commit') {
+          const append = log.append.bind(log)
+          vi.spyOn(log, 'append').mockImplementation((rows, options) =>
+            append(rows, {
+              ...options,
+              beforeCommit: async () => {
+                await options?.beforeCommit?.()
+                if (
+                  rows.some(
+                    (row) =>
+                      row.type === 'user/message' && JSON.stringify(row.data).includes('lesson number 1'),
+                  )
+                )
+                  p.set([saved(1, { content: 'revised before dispatch' })])
+              },
+            }),
+          )
+        }
+        const beforeRecovery = p.calls()
+        await turn()
+        const afterRecovery = p.calls()
+        expect(afterRecovery).toBeGreaterThan(beforeRecovery)
+        const body = `(saved) Saved 1: ${mode === 'stale commit' ? 'revised before dispatch' : 'lesson number 1'}`
+        const deliveries = mode === 'reopen empty' ? 0 : 1
+        expect(JSON.stringify(provider.requests[1]?.messages).split(body)).toHaveLength(1 + deliveries)
+        if (mode === 'reopen empty') {
+          await session.close()
+          opened = await openSession({ ...deps, storage: opened.storage })
+          outage.fail = true
+        }
+        await turn()
+        expect(provider.requests).toHaveLength(3)
+        expect(p.calls()).toBe(afterRecovery)
+        // Later requests still see the already-delivered note in history, exactly once.
+        expect(JSON.stringify(provider.requests[2]?.messages).split(body)).toHaveLength(1 + deliveries)
+        const rows = await opened.log.scan({ type: 'user/message', toSeq: opened.session.lastSeq })
+        expect(rows.filter((row) => JSON.stringify(row.data).includes('(saved)'))).toHaveLength(deliveries)
+      } finally {
+        await opened.session.close()
+      }
+    },
+  )
+
+  it('discards a listing that crosses revisions so ABA never reuses a stale cache', async () => {
+    let rev = 'r-present'
+    let entries: SavedEntry[] = [saved(1)]
+    let phase: 'initial' | 'armed' | 'crossed' | 'done' = 'initial'
+    const provider = fakeProvider([textTurn('ok'), textTurn('ok')])
+    const refs: RefinementWorkspaceRefs = {
+      list: async () => [],
+      renew: async () => false,
+      revision: () => {
+        if (phase === 'crossed') {
+          // Return the changed revision to savedFor, then flip back to r-absent before commit/retry (ABA).
+          phase = 'done'
+          const current = rev
+          rev = 'r-absent'
+          return current
+        }
+        return rev
+      },
+      entries: async () => {
+        if (phase === 'armed') {
+          phase = 'crossed'
+          rev = 'r-present'
+          return [saved(1)]
+        }
+        return entries
+      },
     }
-    const { session } = await open(p.refs)
-    const first = await deriveExperienceNotes(session, [ask('Saved 1')])
-    expect(textOf(first)).not.toContain('(saved)')
-    fail = false
-    const next = await deriveExperienceNotes(session, [ask('Saved 1'), ...first.map(delivered), ask('again')])
-    expect(textOf(next)).toContain('(saved) Saved 1')
+    const opened = await openSession({
+      provider,
+      refinementEnabled: () => true,
+      refinement: { settings: () => ({}) as never, planner: () => undefined, workspaceRefs: refs },
+    })
+    try {
+      const turn = async () => {
+        await opened.session.enqueue('next-turn', { content: [{ type: 'text', text: 'next' }], actor })
+        expect(
+          (await opened.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason,
+        ).toBe('completed')
+      }
+      await turn()
+      expect(JSON.stringify(provider.requests[0]?.messages)).toContain('[memory/ws.r0000000001 v1] (saved)')
+      entries = []
+      rev = 'r-absent'
+      phase = 'armed'
+      await turn()
+      expect(JSON.stringify(provider.requests[1]?.messages)).toContain(
+        '[memory/ws.r0000000001 v1] withdrawn:',
+      )
+    } finally {
+      await opened.session.close()
+    }
+  })
+
+  it.each(['permuted', 'changing'])('bounds preparation for a %s unversioned listing', async (mode) => {
+    const p = port([])
+    delete p.refs.revision
+    let revision = 0
+    p.refs.entries = () => {
+      revision++
+      const list = [saved(1), saved(2), saved(3, { savedAt: saved(2).savedAt })]
+      if (mode === 'changing') return [saved(1, { content: `revision ${revision}` })]
+      return revision % 2 === 1 ? list : list.reverse()
+    }
+    const provider = fakeProvider([textTurn('ok')])
+    const { session, log } = await openSession({
+      provider,
+      refinementEnabled: () => true,
+      refinement: { settings: () => ({}) as never, planner: () => undefined, workspaceRefs: p.refs },
+    })
+    try {
+      await session.enqueue('next-turn', { content: [{ type: 'text', text: 'first' }], actor })
+      expect(await session.acceptInput()).toBe(true)
+      if (mode === 'permuted') {
+        await session.runInference()
+        expect(provider.requests).toHaveLength(1)
+        expect(JSON.stringify(provider.requests[0]?.messages)).toContain('(saved) Saved 1')
+      } else {
+        // A finite driver also terminates if the retry ceiling regresses.
+        const prepare = async () => {
+          for (let attempt = 0; attempt < 10; attempt++) await session.runInference()
+        }
+        await expect(prepare()).rejects.toMatchObject({
+          code: 'E_REQUEST_FROZEN',
+          message: expect.stringContaining('repeatedly'),
+        })
+        expect(provider.requests).toEqual([])
+        expect(await log.scan({ type: 'request/header', toSeq: session.lastSeq })).toEqual([])
+      }
+    } finally {
+      await session.close()
+    }
   })
 
   it('a format 1 surface with nothing saved lists the saved entries once, not on every request', async () => {
@@ -284,6 +696,18 @@ describe('entries saved in earlier sessions reach the model through the snapshot
     const legacy = note(`${EXPERIENCE_PREFIX}Task experience snapshot, format 1.\nOld guidance.`)
     for (const text of ['a', 'b', 'c']) await deriveExperienceNotes(session, [legacy, ask(text)])
     expect(p.calls()).toBe(1)
+  })
+
+  it('withdraws a stale delivery even when its replacement cannot fit the update', async () => {
+    const p = port([saved(1)])
+    const { session } = await open(p.refs)
+    const snapshot = await deriveExperienceNotes(session, [ask('first')])
+    p.set([saved(1, { content: '这是一条很长的经验。'.repeat(500) })])
+    const surface = [...snapshot.map(delivered), ask('next')]
+    const notes = await deriveExperienceNotes(session, surface)
+    expect(notes).toHaveLength(1)
+    expect(notes[0]?.text).toContain('[memory/ws.r0000000001 v1] withdrawn:')
+    expect(await deriveExperienceNotes(session, [...surface, ...notes.map(delivered)])).toEqual([])
   })
 
   it('a reset notice gives the saved entries still in force again', async () => {
@@ -296,7 +720,7 @@ describe('entries saved in earlier sessions reach the model through the snapshot
       `${EXPERIENCE_PREFIX}Task experience update, format 1.`,
       all.map((e) => `- [memory/${e.ref} v1] (saved) ${e.title}: ${e.content}`).join('\n'),
     )
-    p.set([saved(15)])
+    p.set([saved(15, { content: 'Remaining block' })])
     const notes = await deriveExperienceNotes(session, [
       ask('x'),
       ...snapshot.map(delivered),
@@ -304,7 +728,7 @@ describe('entries saved in earlier sessions reach the model through the snapshot
       ask('y'),
     ])
     expect(textOf(notes)).toContain('No task-experience note before this one applies any longer')
-    expect(textOf(notes)).toContain('(saved) Saved 15')
+    expect(textOf(notes)).toContain('[memory/ws.r0000000015 v2] (saved) Saved 15: Remaining block')
   })
 
   it("another session's new save waits for the next cold boundary", async () => {
@@ -321,8 +745,13 @@ describe('entries saved in earlier sessions reach the model through the snapshot
 
   it('sends no saved entries while refinement is off', async () => {
     const p = port([saved(1)])
+    const revision = vi.spyOn(p.refs, 'revision')
     const { session } = await open(p.refs, { refinementEnabled: () => false })
-    expect(await deriveExperienceNotes(session, [ask('Saved 1')])).toEqual([])
+    const stamp = experienceStamp(session)
+    expect(await experienceNotes(session, [ask('Saved 1')])).toEqual([])
+    p.set([])
+    expect(stampChanged(stamp, session)).toBe(false)
+    expect(revision).not.toHaveBeenCalled()
     expect(p.calls()).toBe(0)
   })
 
@@ -380,10 +809,18 @@ describe('saved entries through the inspect and propose tools, and the snapshot 
 
   it('harness_inspect lists and reads saved entries', async () => {
     const t = await withTurn(port([saved(1), saved(2)]).refs)
+    const update = note(
+      `${EXPERIENCE_PREFIX}Task experience update, format 1.`,
+      '- [memory/ws.r0000000001 v4] (saved) Saved 1: lesson number 1',
+    )
+    await t.log.append([t.session.ev('user/message', update.event.data, { trust: 'untrusted' })])
     expect(await t.facade.inspect({ op: 'list', kind: 'memory' })).toMatchObject({
       op: 'list',
       total: 2,
-      entries: [{ id: 'ws.r0000000001' }, { id: 'ws.r0000000002' }],
+      entries: [
+        { id: 'ws.r0000000001', version: 4 },
+        { id: 'ws.r0000000002', version: 1 },
+      ],
     })
     expect(await t.facade.inspect({ op: 'get', kind: 'memory', id: 'ws.r0000000002' })).toMatchObject({
       op: 'get',

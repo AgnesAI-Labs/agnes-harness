@@ -92,7 +92,7 @@ export function createWebDocumentResponder(options: {
             )
             .replace(
               /connect-src ([^;]+)/,
-              'connect-src $1 blob:',
+              `connect-src $1 ${options.frameOrigin} blob:`,
             )}; img-src 'self' blob: https://cos-agent-default.agnes-ai.cn https://cos-agent-default.agnes-ai.com; frame-src 'self' blob: ${options.frameOrigin}`
         : contentSecurityPolicy
     // This page's explicit backend selection grants only that exact HTTP(S)/WS(S) origin.
@@ -111,6 +111,7 @@ export function createWebDocumentResponder(options: {
         .replace("script-src 'self'", `script-src 'self' ${remote}`)
         .replace("style-src 'self'", `style-src 'self' ${remote}`)
         .replace("img-src 'self'", `img-src 'self' ${remote}`)
+      documentCsp += `; font-src 'self' ${remote}`
     }
     const responseCsp = documentNonce
       ? documentCsp.replace("style-src 'self'", `style-src 'self' 'nonce-${documentNonce}'`)
