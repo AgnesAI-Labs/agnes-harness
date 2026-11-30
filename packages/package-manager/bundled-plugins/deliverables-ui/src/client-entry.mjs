@@ -210,9 +210,11 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
         style: {
           display: 'flex',
           flexDirection: 'column',
-          gap: '8px',
-          maxWidth: isVideo ? '560px' : '480px',
-          marginTop: '6px',
+          gap: '10px',
+          width: '100%',
+          maxWidth: isVideo ? '584px' : '504px',
+          padding: '12px',
+          boxSizing: 'border-box',
         },
       },
       preview?.url
