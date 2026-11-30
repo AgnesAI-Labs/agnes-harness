@@ -116,7 +116,6 @@ export function SettingsModelPane({
           data-loading-text={t('accounts.loading')}
         />
       </SettingsBlock>
-      <div id="config-media-models" />
       <SettingsTechnicalDetails
         title={
           t('settings-shell.advancedModels') === 'settings-shell.advancedModels'

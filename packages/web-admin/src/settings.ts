@@ -47,7 +47,7 @@ import {
   showSettingsDialog,
 } from './settings/dialog.js'
 import { reportAccountSaved } from './settings/feedback.js'
-import { mediaModelsPanel } from './settings/media-models.js'
+import { setMediaSettingsBinding } from './settings/media-models.js'
 import { modelSlotsPanel } from './settings/model-slots.js'
 import { isSideProvider } from './settings/side-models/model.js'
 import { sideModelsPanel } from './settings/side-models.js'
@@ -831,7 +831,19 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
   let renderedSlots: HTMLElement | undefined
   let renderedSideModels: HTMLElement | undefined
-  let renderedMediaModels: HTMLElement | undefined
+  const publishMediaBinding = (): void => {
+    setMediaSettingsBinding({
+      client: options.client.config,
+      configuration,
+      canSave: connected && !savePending && !testPending,
+      onSaved: async (saved: ConfigSnapshot) => {
+        await options.onSaved(saved)
+        configuration = saved
+        renderAccounts()
+      },
+    })
+  }
+  publishMediaBinding()
   const renderAccounts = (): void => {
     const slotsHost = optionalElement('config-auxiliary-models', 'div')
     if (renderedSlots && renderedSlots !== slotsHost) unmountRegion(renderedSlots)
@@ -847,10 +859,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         renderAccounts()
       },
     }
-    const mediaHost = optionalElement('config-media-models', 'div')
-    if (renderedMediaModels && renderedMediaModels !== mediaHost) unmountRegion(renderedMediaModels)
-    renderedMediaModels = mediaHost
-    if (mediaHost) renderRegion(mediaHost, mediaModelsPanel(sideProps))
+    publishMediaBinding()
     const sideHost = optionalElement('config-side-models', 'div')
     if (renderedSideModels && renderedSideModels !== sideHost) unmountRegion(renderedSideModels)
     renderedSideModels = sideHost
