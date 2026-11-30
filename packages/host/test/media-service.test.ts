@@ -164,4 +164,170 @@ describe('MediaCapabilityResolver & MediaService', () => {
     expect(await service.deleteHistory(item.id)).toBe(true)
     expect(await service.listHistory({})).toEqual([])
   })
+
+  it('resolves video candidates and executes async Studio video job to gallery persistence', async () => {
+    const videoAccount: ConfigAccount = {
+      accountId: 'acct-sora',
+      label: 'OpenAI Video',
+      providerId: 'openai',
+      route: 'account-acct-sora',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o',
+      models: [
+        { id: 'gpt-4o', name: 'GPT-4o' },
+        { id: 'sora-2', name: 'Sora 2' },
+      ],
+      enabled: true,
+      credentialConfigured: true,
+    }
+    const candidates = resolveMediaCandidates([videoAccount])
+    expect(candidates.map((c) => [c.model, c.mediaKind, c.source, c.wire])).toEqual([
+      ['sora-2', 'video', 'existing-auto', 'openai-videos'],
+    ])
+
+    const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+    let polls = 0
+    const service = new MediaService({
+      dataDir: tempDir(),
+      sleep: async () => undefined,
+      configuration: {
+        get: async () => ({
+          profile: 'local-dev',
+          revision: 1,
+          configured: true,
+          provider: null,
+          accounts: [videoAccount],
+          defaultAccountId: 'acct-sora',
+          effect: 'new-sessions',
+        }),
+        modelSlots: async () => ({ revision: 1, slots: {} }),
+        resolveRouteCredential: async (route: string) =>
+          route === 'account-acct-sora'
+            ? { baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-video', providerId: 'openai' }
+            : undefined,
+      },
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const target = String(url)
+        if (target.endsWith('/videos') && init?.method === 'POST') {
+          return new Response(JSON.stringify({ id: 'vid_job_1' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (target.endsWith('/videos/vid_job_1') && init?.method === 'GET') {
+          polls++
+          return new Response(
+            JSON.stringify({
+              id: 'vid_job_1',
+              status: polls === 1 ? 'in_progress' : 'completed',
+              progress: polls === 1 ? 50 : 100,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (target.endsWith('/videos/vid_job_1/content')) {
+          return new Response(mp4Bytes, { status: 200, headers: { 'content-type': 'video/mp4' } })
+        }
+        return new Response('not found', { status: 404 })
+      }) as typeof globalThis.fetch,
+    })
+
+    expect(await service.hasCapability('video')).toBe(true)
+    const started = await service.generateForStudio(
+      { kind: 'video', prompt: 'ocean waves at dawn', aspectRatio: '16:9', durationSec: 4 },
+      new AbortController().signal,
+    )
+    expect(started.items).toEqual([])
+    expect(started.job?.status).toBe('submitted')
+    const jobId = started.job!.jobId
+
+    // Wait briefly for the detached async runner to complete with instant sleep.
+    let final = service.getJob(jobId)
+    for (let i = 0; i < 30 && final && final.status !== 'succeeded'; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+      final = service.getJob(jobId)
+    }
+    expect(final?.status).toBe('succeeded')
+    expect(final?.item?.kind).toBe('video')
+    expect(final?.item?.mimeType).toBe('video/mp4')
+    expect(final?.item?.durationSec).toBe(4)
+
+    const videos = await service.listHistory({ kind: 'video' })
+    expect(videos).toHaveLength(1)
+    expect(videos[0]?.id).toBe(final?.item?.id)
+  })
+
+  it('cancels an active async Studio video job', async () => {
+    const videoAccount: ConfigAccount = {
+      accountId: 'acct-sora',
+      label: 'OpenAI Video',
+      providerId: 'agnes-media-image',
+      route: 'account-acct-sora',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'sora-2',
+      models: [{ id: 'sora-2', name: 'Sora 2', mediaCapabilities: ['video'], mediaWire: 'openai-videos' }],
+      enabled: true,
+      credentialConfigured: true,
+    }
+    const cancelledUpstream: string[] = []
+    const service = new MediaService({
+      dataDir: tempDir(),
+      sleep: (ms, signal) =>
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, Math.min(ms, 5000))
+          signal.addEventListener('abort', () => {
+            clearTimeout(t)
+            resolve()
+          })
+        }),
+      configuration: {
+        get: async () => ({
+          profile: 'local-dev',
+          revision: 1,
+          configured: true,
+          provider: null,
+          accounts: [videoAccount],
+          defaultAccountId: 'acct-sora',
+          effect: 'new-sessions',
+        }),
+        modelSlots: async () => ({ revision: 1, slots: {} }),
+        resolveRouteCredential: async () => ({
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: 'sk-video',
+          providerId: 'agnes-media-image',
+        }),
+      },
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const target = String(url)
+        if (target.endsWith('/videos') && init?.method === 'POST') {
+          return new Response(JSON.stringify({ id: 'vid_cancel' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (target.endsWith('/videos/vid_cancel') && init?.method === 'GET') {
+          return new Response(JSON.stringify({ id: 'vid_cancel', status: 'in_progress', progress: 20 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (target.endsWith('/videos/vid_cancel') && init?.method === 'DELETE') {
+          cancelledUpstream.push(target)
+          return new Response(null, { status: 204 })
+        }
+        return new Response('unexpected', { status: 500 })
+      }) as typeof globalThis.fetch,
+    })
+
+    const started = await service.generateForStudio(
+      { kind: 'video', prompt: 'cancel test' },
+      new AbortController().signal,
+    )
+    const jobId = started.job!.jobId
+    await new Promise((r) => setTimeout(r, 20))
+    const cancelled = service.cancelJob(jobId)
+    expect(cancelled?.status).toBe('cancelled')
+    await new Promise((r) => setTimeout(r, 30))
+    expect(cancelledUpstream).toEqual(['https://api.openai.com/v1/videos/vid_cancel'])
+  })
 })

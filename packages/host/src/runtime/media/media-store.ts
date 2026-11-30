@@ -81,6 +81,7 @@ export class MediaLibraryStore {
     model: string
     modelLabel?: string
     aspectRatio?: string
+    durationSec?: number
     mimeType: string
     bytes: Uint8Array
   }): Promise<MediaHistoryItem> {
@@ -99,6 +100,7 @@ export class MediaLibraryStore {
         model: input.model,
         ...(input.modelLabel ? { modelLabel: input.modelLabel } : {}),
         ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
+        ...(input.durationSec === undefined ? {} : { durationSec: input.durationSec }),
         mimeType: input.mimeType,
         size: input.bytes.byteLength,
         sha256,

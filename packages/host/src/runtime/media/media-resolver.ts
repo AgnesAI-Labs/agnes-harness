@@ -1,4 +1,4 @@
-import { KNOWN_IMAGE_MODELS, MEDIA_IMAGE_WIRE_API } from '@agnes/ai'
+import { KNOWN_IMAGE_MODELS, KNOWN_VIDEO_MODELS, MEDIA_IMAGE_WIRE_API } from '@agnes/ai'
 import type {
   AuxiliaryModelSlots,
   ConfigAccount,
@@ -39,19 +39,20 @@ function candidateFor(
     source,
     mediaKind: kind,
     wire,
-    supportsReferenceImage: kind === 'image',
+    supportsReferenceImage: true,
   }
 }
 
 /**
  * Unifies all configured media generation candidates across three layers:
- * 1) Existing accounts whose models match known built-in multimodal image models (`existing-auto`),
+ * 1) Existing accounts whose models match known built-in image/video models (`existing-auto`),
  * 2) Existing accounts with explicit `mediaCapabilities` checkboxes (`existing-manual`),
  * 3) Dedicated payload-only media accounts (`dedicated`, providerId `agnes-media-image`).
  */
 export function resolveMediaCandidates(
   accounts: readonly ConfigAccount[],
   knownImageModels: ReadonlySet<string> = KNOWN_IMAGE_MODELS,
+  knownVideoModels: ReadonlySet<string> = KNOWN_VIDEO_MODELS,
 ): MediaCandidate[] {
   const out: MediaCandidate[] = []
   const seen = new Set<string>()
@@ -66,7 +67,11 @@ export function resolveMediaCandidates(
     if (!account.enabled || !account.credentialConfigured) continue
     if (account.providerId === MEDIA_IMAGE_WIRE_API) {
       for (const model of account.models) {
-        const caps = model.mediaCapabilities?.length ? model.mediaCapabilities : (['image'] as const)
+        const caps = model.mediaCapabilities?.length
+          ? model.mediaCapabilities
+          : model.mediaWire === 'openai-videos'
+            ? (['video'] as const)
+            : (['image'] as const)
         for (const kind of caps) push(candidateFor(account, model, kind, 'dedicated'))
       }
       continue
@@ -80,6 +85,9 @@ export function resolveMediaCandidates(
       }
       if (knownImageModels.has(model.id)) {
         push(candidateFor(account, model, 'image', 'existing-auto'))
+      }
+      if (knownVideoModels.has(model.id)) {
+        push(candidateFor(account, model, 'video', 'existing-auto'))
       }
     }
   }
@@ -118,8 +126,9 @@ export function buildMediaCatalog(
   accounts: readonly ConfigAccount[],
   slots: AuxiliaryModelSlots | undefined,
   knownImageModels: ReadonlySet<string> = KNOWN_IMAGE_MODELS,
+  knownVideoModels: ReadonlySet<string> = KNOWN_VIDEO_MODELS,
 ): MediaCatalogResult {
-  const candidates = resolveMediaCandidates(accounts, knownImageModels)
+  const candidates = resolveMediaCandidates(accounts, knownImageModels, knownVideoModels)
   const image = selectMediaCandidate(candidates, 'image', slots)
   const video = selectMediaCandidate(candidates, 'video', slots)
   return {

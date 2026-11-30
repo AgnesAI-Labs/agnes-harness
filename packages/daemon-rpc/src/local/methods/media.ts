@@ -5,6 +5,8 @@ import {
   type MediaHistoryDeleteParams,
   type MediaHistoryListParams,
   type MediaHistoryReadParams,
+  type MediaJobCancelParams,
+  type MediaJobStatusParams,
   rpcError,
 } from '@agnes/protocol'
 
@@ -40,6 +42,22 @@ export function registerMedia(ep: LocalEndpoint, deps: { service: MediaService }
     } catch (error) {
       throw mediaRpcError(error)
     }
+  })
+
+  ep.register('_agnes/v1/media.job.list', async () => ({ jobs: deps.service.listJobs() }))
+
+  ep.register('_agnes/v1/media.job.status', async (params) => {
+    const p = params as MediaJobStatusParams
+    const job = deps.service.getJob(p.jobId)
+    if (!job) throw rpcError('SEMANTIC_REJECTED', { reason: 'MEDIA_JOB_NOT_FOUND' })
+    return { job }
+  })
+
+  ep.register('_agnes/v1/media.job.cancel', async (params) => {
+    const p = params as MediaJobCancelParams
+    const job = deps.service.cancelJob(p.jobId)
+    if (!job) throw rpcError('SEMANTIC_REJECTED', { reason: 'MEDIA_JOB_NOT_FOUND' })
+    return { job }
   })
 
   ep.register('_agnes/v1/media.history.list', async (params) => {
