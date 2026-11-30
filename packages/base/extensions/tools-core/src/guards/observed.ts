@@ -24,6 +24,13 @@ export function observedVersion(sessionKey: string, abs: string): string | undef
   return table.get(keyOf(sessionKey, abs))
 }
 
+export function observedPaths(sessionKey: string): string[] {
+  const prefix = `${sessionKey}\0`
+  const paths: string[] = []
+  for (const key of table.keys()) if (key.startsWith(prefix)) paths.push(key.slice(prefix.length))
+  return paths
+}
+
 /** Records what `sessionKey` now knows of `abs`; `undefined` forgets it. */
 export function observe(sessionKey: string, abs: string, version: string | undefined): void {
   const key = keyOf(sessionKey, abs)

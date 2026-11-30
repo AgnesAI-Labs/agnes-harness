@@ -393,6 +393,30 @@ it.each(['flat', 'absolute'])(
   },
 )
 
+it.each([1, 2])(
+  'defers recreation to a new turn for a topic first written in turn %i',
+  async (writtenTurn) => {
+    const { session, path, port } = await setup()
+    await port(writtenTurn).write(path, 'quartz preference')
+    const current = port(2)
+    await current.remove!('prefs.md')
+    await expect(current.write(path, 'quartz recreated')).rejects.toMatchObject({
+      code: 'MEMORY_CONFLICT',
+      message: expect.stringContaining('next turn'),
+    })
+    expect(existsSync(path)).toBe(false)
+    await expect(current.read(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(current.revision!(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await current.list(session.root)).toEqual([])
+    expect((await current.recall!({ query: 'quartz' })).hits).toEqual([])
+
+    const next = port(3)
+    await next.write(path, 'quartz recreated')
+    expect((await next.read(path)).toString()).toBe('quartz recreated')
+    expect(await next.list(session.root)).toEqual([{ name: 'prefs.md', kind: 'file' }])
+  },
+)
+
 it.each([
   ['', 'MEMORY_HUMAN_EDITED'],
   [' \n\t', 'MEMORY_HUMAN_EDITED'],

@@ -110,13 +110,18 @@ export function createFilePort<TTurn extends TurnReadState>(deps: FilePortDeps<T
       leaf,
       () => {
         const turn = capture(source.turn)
+        if (operation === 'write' && turn.deleted.has(leaf))
+          throw Object.assign(fault('MEMORY_CONFLICT'), {
+            message:
+              'MEMORY_CONFLICT: This memory topic was deleted in this turn. Recreate it in the next turn, or use write/edit instead of memory_delete to replace content in place.',
+          })
         const change = prepare(turn)
         return {
           ...change,
           committed() {
             if (operation === 'delete') {
               turn.own.delete(leaf)
-              turn.withdrawn.add(leaf)
+              turn.deleted.add(leaf)
             } else turn.own.set(leaf, change.candidate)
             resolvedFor(turn)
           },

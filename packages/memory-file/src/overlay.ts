@@ -9,6 +9,7 @@ import { buildView, type HideRange, type MemoryView, retainedEditRanges } from '
 export type TurnReadState = Readonly<{
   files: readonly MemoryFile[]
   own: Map<string, MemoryFile>
+  deleted: Set<string>
   withdrawn: Set<string>
   baseRanges: ReadonlyMap<string, readonly HideRange[]>
   readViews: ReadonlyMap<string, MemoryView>
@@ -41,7 +42,7 @@ type LiveOverlayInputs = Readonly<{
 function survivingFiles(
   store: MemoryStore,
   entries: readonly MemoryFile[],
-  workspace?: Pick<TurnReadState, 'own' | 'withdrawn'>,
+  workspace?: Pick<TurnReadState, 'own' | 'deleted' | 'withdrawn'>,
 ): readonly MemoryFile[] {
   const pinned = new Map(entries.map((entry) => [entry.path, entry]))
   const paths = new Set([...pinned.keys(), ...(workspace?.own.keys() ?? [])])
@@ -49,6 +50,7 @@ function survivingFiles(
   for (const path of paths) {
     let entry = pinned.get(path)
     // An explicitly deleted topic stays absent even if recreated before the next read.
+    if (workspace?.deleted.has(path)) continue
     // A previously observed truncation retains its pinned empty-file view.
     if (workspace?.withdrawn.has(path) && entry?.bytes !== 0) continue
     if (store.provisionallyDeleted(path)) {

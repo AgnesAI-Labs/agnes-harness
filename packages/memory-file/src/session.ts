@@ -266,6 +266,7 @@ function captureTurnSnapshot(args: {
   return {
     files,
     own: new Map(),
+    deleted: new Set(),
     withdrawn: new Set(),
     baseRanges,
     readViews,

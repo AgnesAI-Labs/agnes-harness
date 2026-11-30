@@ -56,10 +56,20 @@ const MEMORY_PRE_EFFECT_REFUSALS: Readonly<Record<string, string>> = {
   MEMORY_BUSY: 'Memory is busy',
 }
 
+const MEMORY_CONFLICT_SAFE_MESSAGES = new Set([
+  'MEMORY_CONFLICT: This memory topic was deleted in this turn. Recreate it in the next turn, or use write/edit instead of memory_delete to replace content in place.',
+])
+
 export function memoryRefusedBeforeEffect(error: unknown): RejectedBeforeEffectError | undefined {
   const code = (error as { code?: unknown } | null)?.code
   if (typeof code !== 'string' || !Object.hasOwn(MEMORY_PRE_EFFECT_REFUSALS, code)) return undefined
-  const message = MEMORY_PRE_EFFECT_REFUSALS[code]
+  const rawMessage = (error as { message?: unknown } | null)?.message
+  const message =
+    code === 'MEMORY_CONFLICT' &&
+    typeof rawMessage === 'string' &&
+    MEMORY_CONFLICT_SAFE_MESSAGES.has(rawMessage)
+      ? rawMessage
+      : MEMORY_PRE_EFFECT_REFUSALS[code]
   return message ? { code, message } : undefined
 }
 

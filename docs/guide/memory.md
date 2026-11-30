@@ -26,6 +26,8 @@ To remove a topic, first remove its links from `MEMORY.md` and save the index. C
 
 The agent can call `memory_delete` with a flat topic filename or its workspace memory path. It can delete only an unreferenced topic. The index, empty topics, and topics containing hidden, managed or human-authored content are protected even in ask mode. After deletion the topic immediately disappears from the agent’s file reads, directory listings and `memory_recall` results in the same turn.
 
+The agent can recreate the topic starting on the next turn.
+
 The session checks tool permission for the destructive `memory_delete` call. In ask mode the memory provider also requires approval for the exact file revision.
 
 | Memory mode | Manual permission | Auto-review | Full access |
