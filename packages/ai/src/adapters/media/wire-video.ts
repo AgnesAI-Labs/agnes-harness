@@ -164,7 +164,7 @@ async function throwHttpFailure(
 ): Promise<never> {
   const body = (await readCapped(res, 16_384, signal)) ?? ''
   const classified = classifyHttpStatus(res.status)
-  const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'), clock)
+  const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'), clock())
   const msg = extractMessage(body) ?? `Video provider HTTP ${res.status}`
   throw new MediaVideoWireError(classified.code, msg, {
     status: res.status,
@@ -196,11 +196,11 @@ export class OpenAiVideosClient implements VideoClient {
   private readonly clock: () => number
 
   constructor(private readonly opts: OpenAiVideoClientOptions) {
-    try {
-      this.base = checkedPayloadBase(opts.baseUrl)
-    } catch (e) {
-      throw new MediaVideoWireError('FORMAT', e instanceof Error ? e.message : 'Invalid media base URL')
+    const checked = checkedPayloadBase(opts.baseUrl)
+    if (typeof checked === 'string') {
+      throw new MediaVideoWireError('FORMAT', checked)
     }
+    this.base = checked
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch
     this.clock = opts.clock ?? Date.now
   }

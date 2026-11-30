@@ -33,6 +33,7 @@ function reference(kind: RightbarDocument['kind'], content = 'Loaded', id: strin
     markdown: 'text/markdown',
     html: 'text/html',
     image: 'image/png',
+    video: 'video/mp4',
     pdf: 'application/pdf',
   }[kind]
   return {

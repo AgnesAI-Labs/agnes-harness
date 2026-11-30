@@ -51,6 +51,8 @@ const BUILTIN_IMAGE_MODEL_HINTS = new Set([
   'gemini-3.1-flash-image',
 ])
 
+const BUILTIN_VIDEO_MODEL_HINTS = new Set(['sora-2', 'sora-2-pro'])
+
 type MediaOption = Readonly<{
   route: string
   model: string
@@ -67,10 +69,16 @@ function collectOptions(accounts: readonly ConfigAccount[], kind: MediaKind): Me
     for (const model of account.models) {
       const caps = model.mediaCapabilities
       const eligible = dedicated
-        ? (caps?.length ? caps.includes(kind) : kind === 'image')
+        ? caps?.length
+          ? caps.includes(kind)
+          : model.mediaWire === 'openai-videos'
+            ? kind === 'video'
+            : kind === 'image'
         : caps?.length
           ? caps.includes(kind)
-          : kind === 'image' && BUILTIN_IMAGE_MODEL_HINTS.has(model.id)
+          : kind === 'image'
+            ? BUILTIN_IMAGE_MODEL_HINTS.has(model.id)
+            : BUILTIN_VIDEO_MODEL_HINTS.has(model.id)
       if (!eligible) continue
       const key = `${account.route}\0${model.id}`
       if (seen.has(key)) continue

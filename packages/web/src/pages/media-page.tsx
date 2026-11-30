@@ -5,6 +5,10 @@ import type {
   MediaHistoryItem,
   MediaHistoryListResult,
   MediaHistoryReadResult,
+  MediaJobCancelResult,
+  MediaJobListResult,
+  MediaJobSnapshot,
+  MediaKind,
   MediaReferenceImage,
 } from '@agnes/protocol'
 import type { UiExtensionContext } from '@agnes/web-client'
@@ -14,6 +18,7 @@ import type { HomePageData } from './host.js'
 import { HomePageFrame } from './page-frame.js'
 
 const ASPECT_RATIOS = ['', '1:1', '16:9', '9:16', '4:3', '3:4'] as const
+const VIDEO_DURATIONS = [4, 8, 12] as const
 const READ_CHUNK_BYTES = 512 * 1024
 
 function decodeBase64Bytes(value: string): Uint8Array {
@@ -65,6 +70,38 @@ function readFileAsReference(file: File): Promise<MediaReferenceImage | undefine
   })
 }
 
+function extForMediaMime(mimeType: string): string {
+  switch (mimeType.toLowerCase()) {
+    case 'image/jpeg':
+      return 'jpg'
+    case 'image/webp':
+      return 'webp'
+    case 'video/mp4':
+      return 'mp4'
+    case 'video/webm':
+      return 'webm'
+    default:
+      return 'png'
+  }
+}
+
+function jobStatusLabel(status: MediaJobSnapshot['status'], zh: boolean): string {
+  switch (status) {
+    case 'submitted':
+      return zh ? '排队中' : 'Queued'
+    case 'running':
+      return zh ? '生成中' : 'Generating'
+    case 'succeeded':
+      return zh ? '已完成' : 'Completed'
+    case 'cancelled':
+      return zh ? '已取消' : 'Cancelled'
+    case 'expired':
+      return zh ? '已超时' : 'Timed out'
+    default:
+      return zh ? '失败' : 'Failed'
+  }
+}
+
 function MediaGalleryCard({
   item,
   call,
@@ -84,6 +121,7 @@ function MediaGalleryCard({
 }) {
   const [url, setUrl] = useState<string>()
   const [failed, setFailed] = useState(false)
+  const isVideo = item.kind === 'video'
 
   useEffect(() => {
     const controller = new AbortController()
@@ -110,8 +148,7 @@ function MediaGalleryCard({
     if (!url) return
     const a = document.createElement('a')
     a.href = url
-    const ext = item.mimeType === 'image/jpeg' ? 'jpg' : item.mimeType === 'image/webp' ? 'webp' : 'png'
-    a.download = `agh-media-${item.id.slice(0, 8)}.${ext}`
+    a.download = `agh-media-${item.id.slice(0, 8)}.${extForMediaMime(item.mimeType)}`
     a.click()
   }
 
@@ -128,35 +165,53 @@ function MediaGalleryCard({
       }}
     >
       <div
-        role={url ? 'button' : undefined}
-        tabIndex={url ? 0 : undefined}
-        onClick={() => url && onOpen(url, item)}
+        role={!isVideo && url ? 'button' : undefined}
+        tabIndex={!isVideo && url ? 0 : undefined}
+        onClick={() => !isVideo && url && onOpen(url, item)}
         onKeyDown={(e) => {
-          if (url && (e.key === 'Enter' || e.key === ' ')) {
+          if (!isVideo && url && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault()
             onOpen(url, item)
           }
         }}
         style={{
-          aspectRatio: '4 / 3',
+          aspectRatio: isVideo ? '16 / 9' : '4 / 3',
           background: 'var(--surface-muted, rgba(127,127,127,0.08))',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          cursor: url ? 'zoom-in' : 'default',
+          cursor: !isVideo && url ? 'zoom-in' : 'default',
           overflow: 'hidden',
         }}
       >
         {url ? (
-          <img
-            src={url}
-            alt={item.prompt.slice(0, 80)}
-            loading="lazy"
-            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-          />
+          isVideo ? (
+            <video
+              src={url}
+              controls
+              playsInline
+              preload="metadata"
+              style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000', display: 'block' }}
+            />
+          ) : (
+            <img
+              src={url}
+              alt={item.prompt.slice(0, 80)}
+              loading="lazy"
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+            />
+          )
         ) : (
           <span style={{ fontSize: '12px', opacity: 0.65 }}>
-            {failed ? (zh ? '图片加载失败' : 'Failed to load') : zh ? '加载中…' : 'Loading…'}
+            {failed
+              ? zh
+                ? isVideo
+                  ? '视频加载失败'
+                  : '图片加载失败'
+                : 'Failed to load'
+              : zh
+                ? '加载中…'
+                : 'Loading…'}
           </span>
         )}
       </div>
@@ -179,9 +234,22 @@ function MediaGalleryCard({
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {item.modelLabel ?? item.model}
           </span>
-          <span>{item.aspectRatio || `${Math.max(1, Math.round(item.size / 1024))} KB`}</span>
+          <span>
+            {[
+              item.durationSec ? `${item.durationSec}s` : undefined,
+              item.aspectRatio,
+              `${Math.max(1, Math.round(item.size / 1024))} KB`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: 'auto' }}>
+          {isVideo && url && (
+            <Button size="small" onClick={() => onOpen(url, item)}>
+              {zh ? '全屏播放' : 'Expand'}
+            </Button>
+          )}
           <Button size="small" disabled={!url} onClick={download}>
             {zh ? '下载' : 'Download'}
           </Button>
@@ -204,36 +272,49 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
   const data = context.data as HomePageData | undefined
   const zh =
     typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('zh')
-  const [mode, setMode] = useState<'image' | 'video'>('image')
+  const [mode, setMode] = useState<MediaKind>('image')
   const [catalog, setCatalog] = useState<MediaCatalogResult>()
-  const [selectedModel, setSelectedModel] = useState<string>('')
+  const [selectedByMode, setSelectedByMode] = useState<Record<MediaKind, string>>({ image: '', video: '' })
   const [prompt, setPrompt] = useState('')
   const [aspectRatio, setAspectRatio] = useState<string>('')
+  const [durationSec, setDurationSec] = useState<number>(4)
   const [refs, setRefs] = useState<MediaReferenceImage[]>([])
   const [history, setHistory] = useState<MediaHistoryItem[]>([])
+  const [jobs, setJobs] = useState<MediaJobSnapshot[]>([])
   const [loading, setLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [lightbox, setLightbox] = useState<{ url: string; item: MediaHistoryItem }>()
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const completedJobIdsRef = useRef<Set<string>>(new Set())
 
   const refresh = useCallback(async () => {
     if (!data) return
     setLoading(true)
     try {
-      const [cat, list] = await Promise.all([
+      const [cat, list, jobRes] = await Promise.all([
         data.call<MediaCatalogResult>('_agnes/v1/media.catalog', {}),
-        data.call<MediaHistoryListResult>('_agnes/v1/media.history.list', { kind: 'image', limit: 60 }),
+        data.call<MediaHistoryListResult>('_agnes/v1/media.history.list', { kind: mode, limit: 60 }),
+        data.call<MediaJobListResult>('_agnes/v1/media.job.list', {}),
       ])
       setCatalog(cat)
       setHistory(list.items)
-      setSelectedModel((prev) => {
-        const imageCandidates = cat.candidates.filter((c) => c.mediaKind === 'image')
-        if (prev && imageCandidates.some((c) => JSON.stringify([c.route, c.model]) === prev)) return prev
-        if (cat.image) return JSON.stringify([cat.image.route, cat.image.model])
-        if (imageCandidates[0]) return JSON.stringify([imageCandidates[0].route, imageCandidates[0].model])
-        return ''
+      setJobs(jobRes.jobs)
+      for (const j of jobRes.jobs) {
+        if (j.status === 'succeeded') completedJobIdsRef.current.add(j.jobId)
+      }
+      setSelectedByMode((prev) => {
+        const pick = (kind: MediaKind) => {
+          const candidates = cat.candidates.filter((c) => c.mediaKind === kind)
+          const cur = prev[kind]
+          if (cur && candidates.some((c) => JSON.stringify([c.route, c.model]) === cur)) return cur
+          const slot = kind === 'image' ? cat.image : cat.video
+          if (slot) return JSON.stringify([slot.route, slot.model])
+          if (candidates[0]) return JSON.stringify([candidates[0].route, candidates[0].model])
+          return ''
+        }
+        return { image: pick('image'), video: pick('video') }
       })
       setError('')
     } catch (err) {
@@ -241,7 +322,7 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
     } finally {
       setLoading(false)
     }
-  }, [data, zh])
+  }, [data, mode, zh])
 
   useEffect(() => {
     void refresh()
@@ -250,35 +331,74 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
     return () => window.removeEventListener('agnes:model-slots-changed', onChanged)
   }, [refresh])
 
-  const imageCandidates = useMemo(
-    () => (catalog?.candidates ?? []).filter((c) => c.mediaKind === 'image'),
-    [catalog],
+  const hasActiveJobs = useMemo(
+    () => jobs.some((j) => j.status === 'submitted' || j.status === 'running'),
+    [jobs],
+  )
+
+  useEffect(() => {
+    if (!data || !hasActiveJobs) return
+    const timer = window.setInterval(() => {
+      void data
+        .call<MediaJobListResult>('_agnes/v1/media.job.list', {})
+        .then((res) => {
+          setJobs(res.jobs)
+          const newlyCompleted: MediaHistoryItem[] = []
+          for (const j of res.jobs) {
+            if (j.status === 'succeeded' && j.item && !completedJobIdsRef.current.has(j.jobId)) {
+              completedJobIdsRef.current.add(j.jobId)
+              newlyCompleted.push(j.item)
+            }
+          }
+          if (newlyCompleted.length > 0) {
+            setHistory((prev) => {
+              const existingIds = new Set(prev.map((x) => x.id))
+              const toAdd = newlyCompleted.filter((x) => x.kind === mode && !existingIds.has(x.id))
+              return toAdd.length ? [...toAdd, ...prev] : prev
+            })
+            setNotice(zh ? '视频生成完成，已保存至作品库。' : 'Video generation completed and saved to gallery.')
+          }
+        })
+        .catch(() => undefined)
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [data, hasActiveJobs, mode, zh])
+
+  const activeCandidates = useMemo(
+    () => (catalog?.candidates ?? []).filter((c) => c.mediaKind === mode),
+    [catalog, mode],
   )
   const existingCandidates = useMemo(
-    () => imageCandidates.filter((c) => c.source !== 'dedicated'),
-    [imageCandidates],
+    () => activeCandidates.filter((c) => c.source !== 'dedicated'),
+    [activeCandidates],
   )
   const dedicatedCandidates = useMemo(
-    () => imageCandidates.filter((c) => c.source === 'dedicated'),
-    [imageCandidates],
+    () => activeCandidates.filter((c) => c.source === 'dedicated'),
+    [activeCandidates],
   )
+  const selectedModel = selectedByMode[mode]
+  const maxRefs = mode === 'video' ? 1 : 4
 
   const onSelectFiles = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
     if (!files.length) return
     const loaded: MediaReferenceImage[] = []
-    for (const file of files.slice(0, 4 - refs.length)) {
+    for (const file of files.slice(0, maxRefs - refs.length)) {
       const parsed = await readFileAsReference(file)
       if (parsed) loaded.push(parsed)
     }
-    if (loaded.length) setRefs((prev) => [...prev, ...loaded].slice(0, 4))
+    if (loaded.length) setRefs((prev) => [...prev, ...loaded].slice(0, maxRefs))
   }
 
   const handleGenerate = async () => {
     if (!data || generating || !prompt.trim()) return
     if (!selectedModel) {
-      setError(zh ? '请先选择一个可用的生图模型，或点击右上角配置新模型。' : 'Select or configure an image model first.')
+      setError(
+        zh
+          ? `请先选择一个可用的${mode === 'video' ? '生视频' : '生图'}模型，或点击右上角配置新模型。`
+          : `Select or configure a ${mode} model first.`,
+      )
       return
     }
     const [route, model] = JSON.parse(selectedModel) as [string, string]
@@ -287,14 +407,18 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
     setNotice('')
     try {
       const res = await data.call<MediaGenerateResult>('_agnes/v1/media.generate', {
-        kind: 'image',
+        kind: mode,
         prompt: prompt.trim(),
         route,
         model,
         ...(aspectRatio ? { aspectRatio } : {}),
-        ...(refs.length ? { referenceImages: refs } : {}),
+        ...(mode === 'video' ? { durationSec } : {}),
+        ...(refs.length ? { referenceImages: refs.slice(0, maxRefs) } : {}),
       })
-      if (res.items.length) {
+      if (res.job) {
+        setJobs((prev) => [res.job!, ...prev.filter((j) => j.jobId !== res.job!.jobId)])
+        setNotice(zh ? '视频任务已提交，正在后台生成中…' : 'Video generation job submitted…')
+      } else if (res.items.length) {
         setHistory((prev) => [...res.items, ...prev])
         setNotice(zh ? `已生成 ${res.items.length} 张图像` : `Generated ${res.items.length} image(s)`)
       }
@@ -303,6 +427,17 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
       setError(msg || (zh ? '生成失败，请检查模型配置与密钥。' : 'Generation failed.'))
     } finally {
       setGenerating(false)
+    }
+  }
+
+  const handleCancelJob = async (jobId: string) => {
+    if (!data) return
+    try {
+      const res = await data.call<MediaJobCancelResult>('_agnes/v1/media.job.cancel', { jobId })
+      setJobs((prev) => prev.map((j) => (j.jobId === jobId ? res.job : j)))
+      setNotice(zh ? '已取消视频任务。' : 'Video job cancelled.')
+    } catch {
+      setError(zh ? '取消任务失败。' : 'Failed to cancel video job.')
     }
   }
 
@@ -330,10 +465,11 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
   }
 
   const handleSendToChat = (item: MediaHistoryItem) => {
+    const noun = item.kind === 'video' ? (zh ? '这段视频' : 'video') : zh ? '这张图片' : 'image'
     data?.startDraft(
       zh
-        ? `请基于这张我刚生成的图片继续创作或修改（模型：${item.model}，原始提示词：${item.prompt}）：`
-        : `Continue working on this generated image (model: ${item.model}, prompt: ${item.prompt}): `,
+        ? `请基于我刚生成的${noun}继续创作或优化（模型：${item.model}，原始提示词：${item.prompt}）：`
+        : `Continue working on this generated ${noun} (model: ${item.model}, prompt: ${item.prompt}): `,
     )
   }
 
@@ -344,6 +480,8 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
       {c.accountLabel} · {c.label}
     </option>
   )
+
+  const modeJobs = useMemo(() => jobs.filter((j) => j.kind === mode).slice(0, 8), [jobs, mode])
 
   return (
     <HomePageFrame
@@ -370,7 +508,10 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
             role="tab"
             aria-selected={mode === 'image'}
             type={mode === 'image' ? 'primary' : 'default'}
-            onClick={() => setMode('image')}
+            onClick={() => {
+              setMode('image')
+              setError('')
+            }}
           >
             <Icon name="sparkles" /> {zh ? '图像生成' : 'Image generation'}
           </Button>
@@ -378,260 +519,427 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
             role="tab"
             aria-selected={mode === 'video'}
             type={mode === 'video' ? 'primary' : 'default'}
-            onClick={() => setMode('video')}
+            onClick={() => {
+              setMode('video')
+              setRefs((prev) => prev.slice(0, 1))
+              setError('')
+            }}
           >
-            {zh ? '视频生成（二期）' : 'Video generation (Phase 2)'}
+            <Icon name="sparkles" /> {zh ? '视频生成' : 'Video generation'}
           </Button>
         </div>
       }
     >
-      {mode === 'video' ? (
-        <section style={{ padding: '24px 0' }}>
-          <EmptyState
-            icon="sparkles"
-            title={zh ? '视频生成将在二期开放' : 'Video generation arrives in Phase 2'}
-            description={
-              zh
-                ? '二期将接入 OpenAI /v1/videos 兼容异步协议（支持提交、实时进度、取消与站内播放）。您现在已可以在「设置 → 模型与账号 → 图像与视频生成」中预先配置视频模型槽位。'
-                : 'Phase 2 adds OpenAI /v1/videos async submit/poll/cancel and inline playback. You can already pre-configure your video slot in Settings → Models & accounts.'
-            }
-            actions={
-              <Button onClick={openModelSettings}>
-                {zh ? '前往模型设置' : 'Open model settings'}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        {!loading && activeCandidates.length === 0 && (
+          <Banner
+            tone="info"
+            action={
+              <Button size="small" onClick={openModelSettings}>
+                {zh ? '立即配置模型' : 'Configure now'}
               </Button>
             }
-          />
-        </section>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          {!loading && imageCandidates.length === 0 && (
-            <Banner
-              tone="info"
-              action={
-                <Button size="small" onClick={openModelSettings}>
-                  {zh ? '立即配置模型' : 'Configure now'}
-                </Button>
-              }
-            >
-              {zh
+          >
+            {mode === 'video'
+              ? zh
+                ? '暂未检测到可用的生视频模型。您可以启用已有 OpenAI 账号中的 Sora 模型、在自定义模型上勾选「支持视频生成」，或新增一个 OpenAI Videos (/v1/videos) 兼容端点。'
+                : 'No video-capable model detected yet. Enable a Sora model on an existing account, mark a custom model as video-capable, or add an OpenAI Videos (/v1/videos) endpoint.'
+              : zh
                 ? '暂未检测到可用的生图模型。您可以启用已有账号（如 OpenRouter）中的多模态生图模型、在自定义模型上勾选「支持图像生成」，或新增一个专用生图模型。'
                 : 'No image-capable model detected yet. Enable an image model on an existing account (e.g. OpenRouter), mark a custom model as image-capable, or add a dedicated image model.'}
-            </Banner>
-          )}
-          {error && <Banner tone="error">{error}</Banner>}
-          {notice && <Banner tone="info">{notice}</Banner>}
+          </Banner>
+        )}
+        {error && <Banner tone="error">{error}</Banner>}
+        {notice && <Banner tone="info">{notice}</Banner>}
 
-          <section
+        <section
+          style={{
+            border: '1px solid var(--border, #e5e7eb)',
+            borderRadius: '14px',
+            padding: '16px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '14px',
+          }}
+        >
+          <div
             style={{
-              border: '1px solid var(--border, #e5e7eb)',
-              borderRadius: '14px',
-              padding: '16px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '14px',
+              display: 'grid',
+              gridTemplateColumns:
+                mode === 'video'
+                  ? 'minmax(220px, 2fr) minmax(130px, 1fr) minmax(110px, 1fr)'
+                  : 'minmax(240px, 2fr) minmax(140px, 1fr)',
+              gap: '12px',
             }}
           >
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(240px, 2fr) minmax(140px, 1fr)', gap: '12px' }}>
-              <Field label={zh ? '生图模型' : 'Image model'}>
+            <Field label={mode === 'video' ? (zh ? '生视频模型' : 'Video model') : zh ? '生图模型' : 'Image model'}>
+              <SettingsSelect
+                data-testid="media-studio-model"
+                value={selectedModel}
+                disabled={generating || activeCandidates.length === 0}
+                onChange={(event) => {
+                  const next = event.currentTarget.value
+                  setSelectedByMode((prev) => ({ ...prev, [mode]: next }))
+                }}
+              >
+                {activeCandidates.length === 0 && (
+                  <option value="">
+                    {mode === 'video'
+                      ? zh
+                        ? '请先配置生视频模型'
+                        : 'No video model configured'
+                      : zh
+                        ? '请先配置生图模型'
+                        : 'No image model configured'}
+                  </option>
+                )}
+                {existingCandidates.length > 0 && (
+                  <optgroup label={zh ? '已配置模型（复用已有账号）' : 'Existing accounts (reused)'}>
+                    {existingCandidates.map(renderModelOption)}
+                  </optgroup>
+                )}
+                {dedicatedCandidates.length > 0 && (
+                  <optgroup label={zh ? '专用媒体模型' : 'Dedicated media models'}>
+                    {dedicatedCandidates.map(renderModelOption)}
+                  </optgroup>
+                )}
+              </SettingsSelect>
+            </Field>
+            <Field label={zh ? '画幅比例' : 'Aspect ratio'}>
+              <SettingsSelect
+                data-testid="media-studio-ratio"
+                value={aspectRatio}
+                disabled={generating}
+                onChange={(event) => setAspectRatio(event.currentTarget.value)}
+              >
+                {ASPECT_RATIOS.map((ratio) => (
+                  <option key={ratio || 'auto'} value={ratio}>
+                    {ratio || (zh ? '自动（模型默认）' : 'Auto (model default)')}
+                  </option>
+                ))}
+              </SettingsSelect>
+            </Field>
+            {mode === 'video' && (
+              <Field label={zh ? '视频时长' : 'Duration'}>
                 <SettingsSelect
-                  data-testid="media-studio-model"
-                  value={selectedModel}
-                  disabled={generating || imageCandidates.length === 0}
-                  onChange={(event) => setSelectedModel(event.currentTarget.value)}
-                >
-                  {imageCandidates.length === 0 && (
-                    <option value="">{zh ? '请先配置生图模型' : 'No model configured'}</option>
-                  )}
-                  {existingCandidates.length > 0 && (
-                    <optgroup label={zh ? '已配置模型（复用已有账号）' : 'Existing accounts (reused)'}>
-                      {existingCandidates.map(renderModelOption)}
-                    </optgroup>
-                  )}
-                  {dedicatedCandidates.length > 0 && (
-                    <optgroup label={zh ? '专用媒体模型' : 'Dedicated media models'}>
-                      {dedicatedCandidates.map(renderModelOption)}
-                    </optgroup>
-                  )}
-                </SettingsSelect>
-              </Field>
-              <Field label={zh ? '画幅比例' : 'Aspect ratio'}>
-                <SettingsSelect
-                  data-testid="media-studio-ratio"
-                  value={aspectRatio}
+                  data-testid="media-studio-duration"
+                  value={String(durationSec)}
                   disabled={generating}
-                  onChange={(event) => setAspectRatio(event.currentTarget.value)}
+                  onChange={(event) => setDurationSec(Number(event.currentTarget.value))}
                 >
-                  {ASPECT_RATIOS.map((ratio) => (
-                    <option key={ratio || 'auto'} value={ratio}>
-                      {ratio || (zh ? '自动（模型默认）' : 'Auto (model default)')}
+                  {VIDEO_DURATIONS.map((sec) => (
+                    <option key={sec} value={String(sec)}>
+                      {zh ? `${sec} 秒` : `${sec}s`}
                     </option>
                   ))}
                 </SettingsSelect>
               </Field>
-            </div>
+            )}
+          </div>
 
-            <Field
-              label={zh ? '提示词 (Prompt)' : 'Prompt'}
-              hint={zh ? '支持 Ctrl/Cmd + Enter 快捷生成；上传参考图可进行图生图编辑。' : 'Press Ctrl/Cmd + Enter to generate. Attach reference images for editing.'}
-            >
-              <textarea
-                data-testid="media-studio-prompt"
-                rows={4}
-                value={prompt}
-                disabled={generating}
-                onChange={(event) => setPrompt(event.target.value)}
-                onKeyDown={onPromptKeyDown}
-                placeholder={
-                  zh
+          <Field
+            label={zh ? '提示词 (Prompt)' : 'Prompt'}
+            hint={
+              mode === 'video'
+                ? zh
+                  ? '支持 Ctrl/Cmd + Enter 快捷提交；可选上传 1 张首帧参考图，提交后可在下方查看进度或随时取消。'
+                  : 'Press Ctrl/Cmd + Enter to submit. Optionally attach 1 reference image; track progress or cancel below.'
+                : zh
+                  ? '支持 Ctrl/Cmd + Enter 快捷生成；上传参考图可进行图生图编辑。'
+                  : 'Press Ctrl/Cmd + Enter to generate. Attach reference images for editing.'
+            }
+          >
+            <textarea
+              data-testid="media-studio-prompt"
+              rows={4}
+              value={prompt}
+              disabled={generating}
+              onChange={(event) => setPrompt(event.currentTarget.value)}
+              onKeyDown={onPromptKeyDown}
+              placeholder={
+                mode === 'video'
+                  ? zh
+                    ? '描述视频画面主体、运镜方式、动作节奏与光影氛围…'
+                    : 'Describe the scene, motion, camera movement, and atmosphere…'
+                  : zh
                     ? '描述你想生成的画面细节、构图、光影和风格…'
                     : 'Describe the subject, composition, lighting, and style…'
-                }
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  borderRadius: '10px',
-                  border: '1px solid var(--border, #d1d5db)',
-                  background: 'var(--input-bg, transparent)',
-                  color: 'inherit',
-                  fontFamily: 'inherit',
-                  fontSize: '14px',
-                  resize: 'vertical',
-                }}
-              />
-            </Field>
+              }
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: '1px solid var(--border, #d1d5db)',
+                background: 'var(--input-bg, transparent)',
+                color: 'inherit',
+                fontFamily: 'inherit',
+                fontSize: '14px',
+                resize: 'vertical',
+              }}
+            />
+          </Field>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  multiple
-                  hidden
-                  onChange={(event) => void onSelectFiles(event)}
-                />
-                <Button
-                  size="small"
-                  disabled={generating || refs.length >= 4}
-                  onClick={() => fileInputRef.current?.click()}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '10px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                multiple={mode === 'image'}
+                hidden
+                onChange={(event) => void onSelectFiles(event)}
+              />
+              <Button
+                size="small"
+                disabled={generating || refs.length >= maxRefs}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {zh
+                  ? `${mode === 'video' ? '首帧参考图' : '添加参考图'} (${refs.length}/${maxRefs})`
+                  : `${mode === 'video' ? 'Reference frame' : 'Reference image'} (${refs.length}/${maxRefs})`}
+              </Button>
+              {refs.map((ref, idx) => (
+                <span
+                  key={idx}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '2px 8px 2px 3px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border, #d1d5db)',
+                    fontSize: '12px',
+                  }}
                 >
-                  {zh ? `添加参考图 (${refs.length}/4)` : `Reference image (${refs.length}/4)`}
-                </Button>
-                {refs.map((ref, idx) => (
-                  <span
-                    key={idx}
+                  <img
+                    src={`data:${ref.mimeType};base64,${ref.data}`}
+                    alt={`ref-${idx + 1}`}
+                    style={{ width: '24px', height: '24px', objectFit: 'cover', borderRadius: '4px' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setRefs((prev) => prev.filter((_, i) => i !== idx))}
+                    style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit' }}
+                    aria-label={zh ? '移除参考图' : 'Remove reference'}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+            <Button
+              type="primary"
+              data-testid="media-studio-generate"
+              disabled={generating || !prompt.trim() || activeCandidates.length === 0}
+              onClick={() => void handleGenerate()}
+            >
+              <Icon name={generating ? 'loader-circle' : 'sparkles'} />{' '}
+              {generating
+                ? zh
+                  ? mode === 'video'
+                    ? '正在提交…'
+                    : '正在生成…'
+                  : mode === 'video'
+                    ? 'Submitting…'
+                    : 'Generating…'
+                : mode === 'video'
+                  ? zh
+                    ? '生成视频'
+                    : 'Generate video'
+                  : zh
+                    ? '生成图像'
+                    : 'Generate image'}
+            </Button>
+          </div>
+        </section>
+
+        {mode === 'video' && modeJobs.length > 0 && (
+          <section style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <h2 style={{ margin: 0, fontSize: '15px' }}>
+              {zh ? `视频任务队列 (${modeJobs.length})` : `Video jobs (${modeJobs.length})`}
+            </h2>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {modeJobs.map((job) => {
+                const active = job.status === 'submitted' || job.status === 'running'
+                const pct = Math.max(0, Math.min(100, Math.round(job.progress ?? (active ? 10 : 100))))
+                return (
+                  <div
+                    key={job.jobId}
+                    data-testid="media-video-job-row"
                     style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
+                      border: '1px solid var(--border, #e5e7eb)',
+                      borderRadius: '10px',
+                      padding: '10px 12px',
+                      display: 'flex',
+                      flexDirection: 'column',
                       gap: '6px',
-                      padding: '2px 8px 2px 3px',
-                      borderRadius: '8px',
-                      border: '1px solid var(--border, #d1d5db)',
-                      fontSize: '12px',
                     }}
                   >
-                    <img
-                      src={`data:${ref.mimeType};base64,${ref.data}`}
-                      alt={`ref-${idx + 1}`}
-                      style={{ width: '24px', height: '24px', objectFit: 'cover', borderRadius: '4px' }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setRefs((prev) => prev.filter((_, i) => i !== idx))}
-                      style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit' }}
-                      aria-label={zh ? '移除参考图' : 'Remove reference'}
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '10px',
+                      }}
                     >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <Button
-                type="primary"
-                data-testid="media-studio-generate"
-                disabled={generating || !prompt.trim() || imageCandidates.length === 0}
-                onClick={() => void handleGenerate()}
-              >
-                <Icon name={generating ? 'loader-circle' : 'sparkles'} />{' '}
-                {generating ? (zh ? '正在生成…' : 'Generating…') : zh ? '生成图像' : 'Generate image'}
-              </Button>
+                      <span
+                        style={{
+                          fontSize: '13px',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={job.prompt}
+                      >
+                        <strong>[{jobStatusLabel(job.status, zh)}]</strong> {job.prompt}
+                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                        <span style={{ fontSize: '12px', opacity: 0.75 }}>
+                          {job.modelLabel ?? job.model}
+                          {active && job.progress !== undefined ? ` · ${pct}%` : ''}
+                        </span>
+                        {active && (
+                          <Button size="small" onClick={() => void handleCancelJob(job.jobId)}>
+                            {zh ? '取消' : 'Cancel'}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                    {active && (
+                      <div
+                        style={{
+                          height: '4px',
+                          borderRadius: '999px',
+                          background: 'var(--surface-muted, rgba(127,127,127,0.18))',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: `${pct}%`,
+                            height: '100%',
+                            background: 'var(--accent, #2563eb)',
+                            transition: 'width 200ms ease',
+                          }}
+                        />
+                      </div>
+                    )}
+                    {job.error && (
+                      <span style={{ fontSize: '12px', color: 'var(--danger, #dc2626)' }}>{job.error}</span>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           </section>
+        )}
 
-          <section style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h2 style={{ margin: 0, fontSize: '16px' }}>
-                {zh ? `创作历史 (${history.length})` : `Gallery (${history.length})`}
-              </h2>
-            </div>
-            {history.length === 0 ? (
-              <EmptyState
-                icon="sparkles"
-                title={zh ? '还没有生成记录' : 'No creations yet'}
-                description={
-                  zh
+        <section style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <h2 style={{ margin: 0, fontSize: '16px' }}>
+              {mode === 'video'
+                ? zh
+                  ? `视频作品库 (${history.length})`
+                  : `Video gallery (${history.length})`
+                : zh
+                  ? `创作历史 (${history.length})`
+                  : `Gallery (${history.length})`}
+            </h2>
+          </div>
+          {history.length === 0 ? (
+            <EmptyState
+              icon="sparkles"
+              title={zh ? '还没有生成记录' : 'No creations yet'}
+              description={
+                mode === 'video'
+                  ? zh
+                    ? '在上方输入提示词提交你的第一个视频任务，生成完成后会自动保存在这里并支持站内播放。'
+                    : 'Enter a prompt above to submit your first video job. Completed videos will appear here for playback.'
+                  : zh
                     ? '在上方输入提示词生成你的第一张图像，所有独立创作记录都会自动保存在这里。'
                     : 'Enter a prompt above to generate your first image. Your creations will appear here.'
-                }
-              />
-            ) : (
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-                  gap: '14px',
-                }}
-              >
-                {history.map((item) => (
-                  <MediaGalleryCard
-                    key={item.id}
-                    item={item}
-                    call={data!.call}
-                    zh={zh}
-                    onOpen={(url, opened) => setLightbox({ url, item: opened })}
-                    onCopyPrompt={handleCopyPrompt}
-                    onSendToChat={handleSendToChat}
-                    onDelete={(id) => void handleDelete(id)}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
-
-          {lightbox && (
+              }
+            />
+          ) : (
             <div
-              role="dialog"
-              aria-modal="true"
-              onClick={() => setLightbox(undefined)}
               style={{
-                position: 'fixed',
-                inset: 0,
-                zIndex: 1000,
-                background: 'rgba(0, 0, 0, 0.8)',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: '24px',
-                gap: '12px',
+                display: 'grid',
+                gridTemplateColumns:
+                  mode === 'video'
+                    ? 'repeat(auto-fill, minmax(300px, 1fr))'
+                    : 'repeat(auto-fill, minmax(240px, 1fr))',
+                gap: '14px',
               }}
             >
+              {history.map((item) => (
+                <MediaGalleryCard
+                  key={item.id}
+                  item={item}
+                  call={data!.call}
+                  zh={zh}
+                  onOpen={(url, opened) => setLightbox({ url, item: opened })}
+                  onCopyPrompt={handleCopyPrompt}
+                  onSendToChat={handleSendToChat}
+                  onDelete={(id) => void handleDelete(id)}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+
+        {lightbox && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setLightbox(undefined)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 1000,
+              background: 'rgba(0, 0, 0, 0.85)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '24px',
+              gap: '12px',
+            }}
+          >
+            {lightbox.item.kind === 'video' ? (
+              <video
+                src={lightbox.url}
+                controls
+                autoPlay
+                playsInline
+                onClick={(e) => e.stopPropagation()}
+                style={{ maxWidth: '92vw', maxHeight: '80vh', borderRadius: '10px', background: '#000' }}
+              />
+            ) : (
               <img
                 src={lightbox.url}
                 alt={lightbox.item.prompt}
                 onClick={(e) => e.stopPropagation()}
                 style={{ maxWidth: '92vw', maxHeight: '80vh', borderRadius: '10px', objectFit: 'contain' }}
               />
-              <p
-                onClick={(e) => e.stopPropagation()}
-                style={{ color: '#fff', maxWidth: '720px', textAlign: 'center', fontSize: '13px', margin: 0 }}
-              >
-                {lightbox.item.prompt}
-              </p>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+            <p
+              onClick={(e) => e.stopPropagation()}
+              style={{ color: '#fff', maxWidth: '720px', textAlign: 'center', fontSize: '13px', margin: 0 }}
+            >
+              {lightbox.item.prompt}
+            </p>
+          </div>
+        )}
+      </div>
     </HomePageFrame>
   )
 }

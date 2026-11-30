@@ -237,6 +237,7 @@ export type AdapterPreset = Readonly<{
     | 'stepfun'
     | 'media-openrouter'
     | 'media-openai'
+    | 'media-openai-video'
     | 'media-custom'
   provider: SideProviderId
   nameKey: string
@@ -343,6 +344,25 @@ export const ADAPTER_PRESETS: readonly AdapterPreset[] = [
         maxTokens: '4096',
         mediaCapabilities: ['image'],
         mediaWire: 'openai-images',
+      },
+    ],
+  },
+  {
+    id: 'media-openai-video',
+    provider: 'agnes-media-image',
+    nameKey: 'side.preset.media-openai-video',
+    labelKey: 'side.prefillLabel.media-openai-video',
+    baseUrl: 'https://api.openai.com/v1',
+    fixedLimits: VOICE_LIMITS,
+    models: () => [
+      {
+        ...blankModel(),
+        id: 'sora-2',
+        name: 'Sora 2',
+        contextWindow: '65536',
+        maxTokens: '4096',
+        mediaCapabilities: ['video'],
+        mediaWire: 'openai-videos',
       },
     ],
   },
