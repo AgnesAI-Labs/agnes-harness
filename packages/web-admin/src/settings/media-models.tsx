@@ -239,13 +239,13 @@ export function MediaModelsPanel({ client, configuration, canSave, onSaved }: Me
   }
 
   return (
-    <div id="media-generation-settings" data-testid="media-generation-settings" style={{ marginTop: '20px' }}>
+    <div id="media-generation-settings" data-testid="media-generation-settings">
       <SettingsSection
         title={zh ? '图像与视频生成' : 'Image & video generation'}
         description={
           zh
-            ? '支持直接复用已有账号中具备生图/生视频能力的模型，也支持在下方自主配置新的专用媒体模型（可复用已有账号凭据）。'
-            : 'Reuse image/video-capable models from your existing accounts or add dedicated media models below.'
+            ? '配置后，在对话中发出画图或生成视频指令即可自动调用对应模型。支持复用已有账号中的生图/生视频模型，也可在下方新增专用媒体模型（可复用已有账号凭据）。'
+            : 'Configured models are automatically used when you ask to generate images or videos in conversation. Reuse capable models from existing accounts or add dedicated media models below.'
         }
       >
         {error && <Banner tone="error">{error}</Banner>}

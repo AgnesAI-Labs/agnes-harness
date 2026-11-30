@@ -16,7 +16,7 @@ import {
   setSettingsSelectOptions,
   unmountRegion,
 } from '@agnes/web-ui'
-import { createElement, Fragment } from 'react'
+import { createElement } from 'react'
 import { oauthControls } from './oauth-controls.js'
 import { createAccountPickers } from './provider-picker.js'
 import { catalogueErrorText, compatibleModelsPanel } from './settings/account-compatible.js'
@@ -831,35 +831,30 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
   let renderedSlots: HTMLElement | undefined
   let renderedSideModels: HTMLElement | undefined
+  let renderedMediaModels: HTMLElement | undefined
   const renderAccounts = (): void => {
     const slotsHost = optionalElement('config-auxiliary-models', 'div')
     if (renderedSlots && renderedSlots !== slotsHost) unmountRegion(renderedSlots)
     renderedSlots = slotsHost
     if (slotsHost) renderRegion(slotsHost, modelSlotsPanel(configuration, tr))
+    const sideProps = {
+      client: options.client.config,
+      configuration,
+      canSave: connected && !savePending && !testPending,
+      onSaved: async (saved: ConfigSnapshot) => {
+        await options.onSaved(saved)
+        configuration = saved
+        renderAccounts()
+      },
+    }
+    const mediaHost = optionalElement('config-media-models', 'div')
+    if (renderedMediaModels && renderedMediaModels !== mediaHost) unmountRegion(renderedMediaModels)
+    renderedMediaModels = mediaHost
+    if (mediaHost) renderRegion(mediaHost, mediaModelsPanel(sideProps))
     const sideHost = optionalElement('config-side-models', 'div')
     if (renderedSideModels && renderedSideModels !== sideHost) unmountRegion(renderedSideModels)
     renderedSideModels = sideHost
-    if (sideHost) {
-      const sideProps = {
-        client: options.client.config,
-        configuration,
-        canSave: connected && !savePending && !testPending,
-        onSaved: async (saved: ConfigSnapshot) => {
-          await options.onSaved(saved)
-          configuration = saved
-          renderAccounts()
-        },
-      }
-      renderRegion(
-        sideHost,
-        createElement(
-          Fragment,
-          null,
-          sideModelsPanel(sideProps),
-          mediaModelsPanel(sideProps),
-        ),
-      )
-    }
+    if (sideHost) renderRegion(sideHost, sideModelsPanel(sideProps))
     const guard = optionalElement('config-account-guard', 'p')
     if (guard) guard.hidden = !editingId || editingId !== configuration?.defaultAccountId
     const currentAccountList = accountList()
