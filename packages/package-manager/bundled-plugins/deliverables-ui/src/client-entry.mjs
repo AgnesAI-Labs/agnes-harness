@@ -806,11 +806,13 @@ export function mountPresentation(ctx) {
         component: ({ card }) =>
           h(FileCard, {
             ctx: cardContext,
+            inline: card.data.placement === 'inline',
             file: {
               ...card.data.file,
               id: card.data.file.artifact.sha256,
               sessionId: card.data.sessionId,
               laneId: card.data.laneId,
+              workbench: Boolean(card.data.workbench),
               source: { owner: 'artifact' },
             },
           }),
