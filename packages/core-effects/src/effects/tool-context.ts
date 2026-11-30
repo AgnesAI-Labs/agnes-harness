@@ -771,6 +771,9 @@ export function buildToolContext(
       stat: (path) => files.stat(path),
       ...(files.revision ? { revision: (path: string) => files.revision!(path) } : {}),
       ...(remove ? { remove: (path: string) => write(() => remove(path)) } : {}),
+      ...(memory && 'root' in memory.session && typeof memory.session.root === 'string'
+        ? { [Symbol.for('agnes.fs.memoryRoot')]: memory.session.root }
+        : {}),
       ...(replaceExact
         ? {
             replaceExact: (path: string, oldText: string, newText: string) =>

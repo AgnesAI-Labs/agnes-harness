@@ -5,6 +5,14 @@ import { normalizeWorkspacePath } from '../paths.js'
 import { isAttestedPreEffect } from './hidden-paragraphs.js'
 import { MemoryDeleteParams } from './schemas.js'
 
+function isWithinMemoryRoot(abs: string, memoryRoot: string): boolean {
+  const root = memoryRoot.replace(/\/+$/, '')
+  const norm = abs.replace(/\/+$/, '')
+  if (norm.toLowerCase().startsWith(`${root.toLowerCase()}/`)) return true
+  const unprivate = root.startsWith('/private/') ? root.slice('/private'.length) : undefined
+  return unprivate !== undefined && norm.toLowerCase().startsWith(`${unprivate.toLowerCase()}/`)
+}
+
 export const memoryDeleteTool = defineTool({
   name: 'memory_delete',
   description:
@@ -28,14 +36,19 @@ export const memoryDeleteTool = defineTool({
         content: [{ type: 'text', text: 'Memory topic deletion is unavailable.' }],
       }
     const revision = ctx.fs.revision?.bind(ctx.fs)
+    const rawMemoryRoot = (ctx.fs as Record<symbol, unknown>)[Symbol.for('agnes.fs.memoryRoot')]
+    const memoryRoot =
+      typeof rawMemoryRoot === 'string' && rawMemoryRoot
+        ? normalizeWorkspacePath(rawMemoryRoot, ctx.cwd).abs
+        : undefined
     const fullPath = /[\\/]/.test(args.path) ? normalizeWorkspacePath(args.path, ctx.cwd).abs : undefined
     const leaf = args.path.split(/[\\/]/).at(-1)?.toLowerCase() ?? ''
-    // Match the explicit path plus same-leaf observed paths (bare-name deletions and symlink/case
-    // aliases). When revision() is available, it proves provider ownership; otherwise stat() proves
-    // an observed file disappeared across remove(), leaving unrelated files untouched.
+    // Only clear observations scoped to the active memory provider: prefer revision() when it
+    // identifies the file, and fall back to stat() strictly inside memoryRoot so concurrent
+    // workspace changes can never clear a workspace stale-read observation.
     const candidateSet = new Set<string>()
     if (fullPath !== undefined) candidateSet.add(fullPath)
-    if (leaf) {
+    if (leaf && (revision || memoryRoot)) {
       for (const path of observedPaths(ctx.session.key)) {
         const entryLeaf = path.split('/').at(-1)?.toLowerCase() ?? ''
         if (entryLeaf === leaf) candidateSet.add(path)
@@ -47,21 +60,28 @@ export const memoryDeleteTool = defineTool({
       const seen = observedVersion(ctx.session.key, candidate)
       if (seen === undefined) continue
       const probe = fullPath !== undefined && candidate === fullPath ? args.path : candidate
+      const inMemoryRoot = memoryRoot !== undefined && isWithinMemoryRoot(candidate, memoryRoot)
       if (revision) {
         try {
-          if ((await revision(probe)) !== undefined)
+          if ((await revision(probe)) !== undefined) {
             targets.set(candidate, { seen, probe, confirm: 'revision' })
+            continue
+          }
         } catch {
-          // An unreadable candidate cannot identify an existing memory topic.
+          // An unreadable candidate cannot identify an existing memory topic via revision().
         }
-        continue
       }
-      try {
-        await ctx.fs.stat(probe)
-        targets.set(candidate, { seen, probe, confirm: 'stat' })
-      } catch {
-        if (fullPath !== undefined && candidate === fullPath)
-          targets.set(candidate, { seen, probe, confirm: 'explicit-remove' })
+      if (
+        inMemoryRoot ||
+        (!revision && memoryRoot === undefined && fullPath !== undefined && candidate === fullPath)
+      ) {
+        try {
+          await ctx.fs.stat(probe)
+          targets.set(candidate, { seen, probe, confirm: 'stat' })
+        } catch {
+          if (fullPath !== undefined && candidate === fullPath)
+            targets.set(candidate, { seen, probe, confirm: 'explicit-remove' })
+        }
       }
     }
     try {

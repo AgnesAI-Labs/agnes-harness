@@ -124,12 +124,13 @@ it('clears symlink or case-variant full-path observations confirmed missing whil
   expect(observedVersion(ctx.session.key, workspaceAbs)).toBe('ws-v1')
 })
 
-it.each(['omit-revision', 'undefined-on-missing'] as const)(
+it.each(['omit-revision', 'undefined-on-missing', 'undefined-always'] as const)(
   'clears bare-name deleted topic observation for custom providers (%s) without affecting workspace or surviving variants',
   async (mode) => {
     const workspaceAbs = '/work/proj/prefs.md'
-    const memoryTopic = '/memory/workspaces/ws/prefs.md'
-    const survivingCaseVariant = '/memory/workspaces/ws/Prefs.md'
+    const memoryRoot = '/memory/workspaces/ws'
+    const memoryTopic = `${memoryRoot}/prefs.md`
+    const survivingCaseVariant = `${memoryRoot}/Prefs.md`
     const ctx = fakeToolContext({
       sessionKey: `memory-delete-custom-${mode}`,
       files: {
@@ -143,19 +144,32 @@ it.each(['omit-revision', 'undefined-on-missing'] as const)(
     observe(ctx.session.key, survivingCaseVariant, 'sha256:v2')
     const remove = async () => {
       ctx.mem.files.delete(memoryTopic)
+      // Simulate an unrelated workspace file disappearing concurrently during remove/approval.
+      ctx.mem.files.delete(workspaceAbs)
     }
     const revision =
       mode === 'undefined-on-missing'
         ? async (target: string) =>
             target === workspaceAbs ? undefined : ctx.mem.files.has(target) ? 'rev-1' : undefined
-        : undefined
+        : mode === 'undefined-always'
+          ? async () => undefined
+          : undefined
     const result = await memoryDeleteTool.execute(
       { path: 'prefs.md' },
-      { ...ctx, fs: { ...ctx.fs, remove, ...(revision ? { revision } : {}) } },
+      {
+        ...ctx,
+        fs: {
+          ...ctx.fs,
+          [Symbol.for('agnes.fs.memoryRoot')]: memoryRoot,
+          remove,
+          ...(revision ? { revision } : {}),
+        },
+      },
     )
     expect(result.isError).toBeUndefined()
     expect(observedVersion(ctx.session.key, memoryTopic)).toBeUndefined()
     expect(observedVersion(ctx.session.key, survivingCaseVariant)).toBe('sha256:v2')
+    // Workspace stale-read observation stays intact even when the workspace file disappears concurrently.
     expect(observedVersion(ctx.session.key, workspaceAbs)).toBe('ws-v1')
   },
 )

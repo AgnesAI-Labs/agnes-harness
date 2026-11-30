@@ -417,6 +417,35 @@ it.each([1, 2])(
   },
 )
 
+it('blocks same-turn case-variant recreation on case-insensitive volumes while keeping distinct files on case-sensitive volumes', async () => {
+  const { session, path, port } = await setup()
+  const variant = join(session.root, 'Prefs.md')
+  await port(1).write(path, 'quartz preference')
+  // Probe the volume's actual case sensitivity before unlinking.
+  let caseInsensitive = false
+  try {
+    await port(1).read(variant)
+    caseInsensitive = true
+  } catch {
+    caseInsensitive = false
+  }
+  const current = port(2)
+  await current.remove!('prefs.md')
+  if (caseInsensitive) {
+    await expect(current.write(variant, 'case bypass')).rejects.toMatchObject({
+      code: 'MEMORY_CONFLICT',
+      message: expect.stringContaining('next turn'),
+    })
+    expect(existsSync(variant)).toBe(false)
+    expect(await current.list(session.root)).toEqual([])
+    await port(3).write(variant, 'recreated next turn')
+    expect((await port(3).read(variant)).toString()).toBe('recreated next turn')
+  } else {
+    await current.write(variant, 'distinct case file')
+    expect((await current.read(variant)).toString()).toBe('distinct case file')
+  }
+})
+
 it.each([
   ['', 'MEMORY_HUMAN_EDITED'],
   [' \n\t', 'MEMORY_HUMAN_EDITED'],

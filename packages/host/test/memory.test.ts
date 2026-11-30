@@ -1187,7 +1187,7 @@ it('preserves topic observation on rejected ask-mode deletion and clears it once
   }
 })
 
-it.each(['omit-revision', 'undefined-on-missing'] as const)(
+it.each(['omit-revision', 'undefined-on-missing', 'undefined-always'] as const)(
   'recreates a bare-name deleted topic next turn on a custom memory provider (%s)',
   async (mode) => {
     const home = await realpath(await mkdtemp(join(tmpdir(), `agh-memory-custom-${mode}-`)))
@@ -1222,6 +1222,13 @@ it.each(['omit-revision', 'undefined-on-missing'] as const)(
                 const port = inner.files(fallback, source, signal, approve)
                 const { revision: baseRevision, ...withoutRevision } = port
                 if (mode === 'omit-revision') return withoutRevision
+                if (mode === 'undefined-always')
+                  return {
+                    ...withoutRevision,
+                    async revision() {
+                      return undefined
+                    },
+                  }
                 return {
                   ...withoutRevision,
                   async revision(path) {
