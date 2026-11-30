@@ -5,6 +5,7 @@ export const homeLocaleCatalog: LocaleCatalog = {
   en: {
     'home.entries.nav': 'Home',
     'home.entry.agents': 'Agents',
+    'home.entry.media': 'Media',
     'home.entry.plugins': 'Plugins',
     'home.entry.plugins.pending': '{count} to review',
     'home.entry.automation': 'Automation',
@@ -55,6 +56,7 @@ export const homeLocaleCatalog: LocaleCatalog = {
   'zh-CN': {
     'home.entries.nav': '主页',
     'home.entry.agents': '智能体',
+    'home.entry.media': '创作',
     'home.entry.plugins': '插件',
     'home.entry.plugins.pending': '{count} 项待审阅',
     'home.entry.automation': '自动化',

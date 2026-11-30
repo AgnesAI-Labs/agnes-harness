@@ -5,15 +5,16 @@ import {
   MediaImageWireError,
 } from '@agnes/ai'
 import type { MediaGenerationPort, MediaImageOutput, MediaImageRequest } from '@agnes/extension-api'
-import type { ConfigurationService } from '@agnes/host-infrastructure'
 import type {
   AiErrorCode,
+  ConfigSnapshot,
   MediaCatalogResult,
   MediaGenerateParams,
   MediaGenerateResult,
   MediaHistoryItem,
   MediaHistoryReadResult,
   MediaKind,
+  ModelSlotsSnapshot,
 } from '@agnes/protocol'
 import { buildMediaCatalog, selectMediaCandidate } from './media-resolver.js'
 import { MediaLibraryStore } from './media-store.js'
@@ -31,12 +32,20 @@ export class MediaServiceError extends Error {
   }
 }
 
+export type MediaConfigurationReader = Readonly<{
+  get(): Promise<ConfigSnapshot>
+  modelSlots?: (() => Promise<ModelSlotsSnapshot>) | undefined
+  resolveRouteCredential?:
+    | ((route: string) => Promise<Readonly<{ baseUrl: string; apiKey: string; providerId: string }> | undefined>)
+    | undefined
+}>
+
 export type MediaServiceDeps = Readonly<{
-  configuration?: Pick<ConfigurationService, 'get' | 'modelSlots' | 'resolveRouteCredential'>
+  configuration?: MediaConfigurationReader | undefined
   dataDir: string
-  fetchImpl?: typeof globalThis.fetch
-  knownImageModels?: ReadonlySet<string>
-  timeoutMs?: number
+  fetchImpl?: typeof globalThis.fetch | undefined
+  knownImageModels?: ReadonlySet<string> | undefined
+  timeoutMs?: number | undefined
 }>
 
 const DEFAULT_IMAGE_TIMEOUT_MS = 180_000
@@ -83,7 +92,7 @@ export class MediaService {
       this.deps.configuration.get(),
       this.deps.configuration.modelSlots?.() ?? Promise.resolve(undefined),
     ])
-    return buildMediaCatalog(config.accounts, slotsSnap?.slots, this.knownImageModels)
+    return buildMediaCatalog(config.accounts ?? [], slotsSnap?.slots, this.knownImageModels)
   }
 
   async hasCapability(kind: MediaKind): Promise<boolean> {
@@ -103,7 +112,7 @@ export class MediaService {
       this.deps.configuration.get(),
       this.deps.configuration.modelSlots?.() ?? Promise.resolve(undefined),
     ])
-    const cat = buildMediaCatalog(config.accounts, slotsSnap?.slots, this.knownImageModels)
+    const cat = buildMediaCatalog(config.accounts ?? [], slotsSnap?.slots, this.knownImageModels)
     const selection = selectMediaCandidate(cat.candidates, 'image', slotsSnap?.slots, req.target)
     if (!selection.ok) {
       if (selection.reason === 'ambiguous') {

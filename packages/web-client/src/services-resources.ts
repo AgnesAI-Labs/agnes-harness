@@ -172,29 +172,28 @@ export class ClientResourceService extends Service {
       throw new TypeError('document resource reference is invalid')
 
     if (input.kind === 'image' && IMAGE_MIMES.has(input.artifact.mime) && input.artifact.size > MAX_DEFAULT_PREVIEW_BYTES) {
-      const blob = await downloadArtifact({
-        call: (method, params) => this.client.call(method, params),
+      const downloaded = await downloadArtifact(
+        this.client,
         sessionId,
-        laneId: input.laneId,
-        artifact: input.artifact,
-        signal: this.closed.signal,
-      })
-      if (!this.active || this.session.sessionId !== sessionId)
+        input.laneId,
+        input.artifact,
+        this.closed.signal,
+      )
+      if (!this.active || this.session.sessionId !== sessionId) {
+        downloaded.release()
         throw new Error('document resource session changed')
-      const createObjectUrl = globalThis.URL?.createObjectURL
-      if (!createObjectUrl) throw new Error('document resource URLs are unavailable')
-      const url = createObjectUrl(blob)
-      this.objectUrls.add(url)
+      }
+      this.objectUrls.add(downloaded.url)
       let released = false
       return Object.freeze({
         artifact: input.artifact,
         kind: input.kind,
-        url,
+        url: downloaded.url,
         release: () => {
           if (released) return
           released = true
-          this.objectUrls.delete(url)
-          globalThis.URL.revokeObjectURL(url)
+          this.objectUrls.delete(downloaded.url)
+          downloaded.release()
         },
       })
     }

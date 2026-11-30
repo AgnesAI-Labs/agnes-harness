@@ -3,7 +3,7 @@ import {
   Banner,
   Field,
   reportSuccess,
-  SettingsBlock,
+  SettingsSection,
   SettingsSelect,
 } from '@agnes/web-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -232,7 +232,7 @@ export function MediaModelsPanel({ client, configuration, canSave, onSaved }: Me
 
   return (
     <div id="media-generation-settings" data-testid="media-generation-settings" style={{ marginTop: '20px' }}>
-      <SettingsBlock
+      <SettingsSection
         title={zh ? '图像与视频生成' : 'Image & video generation'}
         description={
           zh
@@ -245,7 +245,7 @@ export function MediaModelsPanel({ client, configuration, canSave, onSaved }: Me
           {renderSlotSelect('image', imageOptions)}
           {renderSlotSelect('video', videoOptions)}
         </div>
-      </SettingsBlock>
+      </SettingsSection>
       <div style={{ marginTop: '12px' }}>
         <SideModelsPanel
           kind="media"

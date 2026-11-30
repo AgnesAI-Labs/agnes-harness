@@ -52,7 +52,7 @@ const LIST = {
   media: {
     id: 'media-models',
     add: 'media-model-add',
-    icon: 'image',
+    icon: 'sparkles',
     heading: 'side.mediaList.title',
     note: 'side.mediaList.note',
     emptyTitle: 'side.mediaList.emptyTitle',

@@ -284,7 +284,9 @@ function SideModels({
       const mediaRows = current.models.map((row) => ({
         ...row,
         name: row.name.trim() || row.id.trim(),
-        mediaCapabilities: row.mediaCapabilities?.length ? row.mediaCapabilities : (['image'] as const),
+        mediaCapabilities: row.mediaCapabilities?.length
+          ? [...row.mediaCapabilities]
+          : (['image'] as NonNullable<ConfigModel['mediaCapabilities']>),
       }))
       const models = readModels(mediaRows, VOICE_LIMITS)
       return models && { models }

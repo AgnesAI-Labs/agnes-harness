@@ -124,7 +124,7 @@ describe('MediaCapabilityResolver & MediaService', () => {
           effect: 'new-sessions',
         }),
         modelSlots: async () => slots,
-        resolveRouteCredential: async (route) =>
+        resolveRouteCredential: async (route: string) =>
           route === 'account-acct-or'
             ? { baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'sk-test', providerId: 'openrouter' }
             : undefined,

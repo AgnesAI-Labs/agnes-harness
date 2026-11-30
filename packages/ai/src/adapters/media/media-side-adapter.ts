@@ -100,8 +100,12 @@ export class MediaImageSideAdapter extends PayloadWireAdapter<MediaImageSidePayl
     return headers.get('x-request-id') ?? undefined
   }
 
-  protected async answer(response: Response, _req: RequestBody, _payload: MediaImageSidePayload, signal: AbortSignal): Promise<WireEvent[]> {
-    const raw = await readCapped(response, MAX_GENERATED_IMAGE_BYTES * 2, signal)
+  protected async read(
+    response: Response,
+    _payload: MediaImageSidePayload,
+    ctx: { req: RequestBody; signal: AbortSignal; requestId: string | undefined },
+  ): Promise<WireEvent[]> {
+    const raw = await readCapped(response, MAX_GENERATED_IMAGE_BYTES * 2, ctx.signal)
     if (!raw) throw new WireFailure('FORMAT')
     return [{ type: 'text_delta', delta: raw }]
   }

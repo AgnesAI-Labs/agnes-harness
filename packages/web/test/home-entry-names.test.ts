@@ -227,6 +227,7 @@ describe('home entry names', () => {
         ).toEqual([
           'home-entry-console',
           'home-entry-agents',
+          'home-entry-media',
           'home-entry-automation',
           'home-entry-mhs',
           'home-entry-rsi',
@@ -240,6 +241,7 @@ describe('home entry names', () => {
         ).toEqual([
           'home-entry-plugins',
           'home-entry-agents',
+          'home-entry-media',
           'home-entry-automation',
           'home-entry-console',
           'home-entry-mhs',

@@ -32,9 +32,9 @@ function mediaRpcError(error: unknown): unknown {
 
 /** Registers `_agnes/v1/media.*` client RPC methods for the standalone Media Studio page. */
 export function registerMedia(ep: LocalEndpoint, deps: { service: MediaService }): void {
-  ep.handle('_agnes/v1/media.catalog', async () => deps.service.catalog())
+  ep.register('_agnes/v1/media.catalog', async () => deps.service.catalog())
 
-  ep.handle('_agnes/v1/media.generate', async (params, ctx) => {
+  ep.register('_agnes/v1/media.generate', async (params, ctx) => {
     try {
       return await deps.service.generateForStudio(params as MediaGenerateParams, ctx.signal)
     } catch (error) {
@@ -42,7 +42,7 @@ export function registerMedia(ep: LocalEndpoint, deps: { service: MediaService }
     }
   })
 
-  ep.handle('_agnes/v1/media.history.list', async (params) => {
+  ep.register('_agnes/v1/media.history.list', async (params) => {
     const p = (params ?? {}) as MediaHistoryListParams
     const items = await deps.service.listHistory({
       ...(p.kind ? { kind: p.kind } : {}),
@@ -51,14 +51,14 @@ export function registerMedia(ep: LocalEndpoint, deps: { service: MediaService }
     return { items }
   })
 
-  ep.handle('_agnes/v1/media.history.read', async (params) => {
+  ep.register('_agnes/v1/media.history.read', async (params) => {
     const p = params as MediaHistoryReadParams
     const chunk = await deps.service.readHistory(p.id, p.offset, p.length)
-    if (!chunk) throw rpcError('NOT_FOUND', { reason: 'MEDIA_NOT_FOUND' })
+    if (!chunk) throw rpcError('SEMANTIC_REJECTED', { reason: 'MEDIA_NOT_FOUND' })
     return chunk
   })
 
-  ep.handle('_agnes/v1/media.history.delete', async (params) => {
+  ep.register('_agnes/v1/media.history.delete', async (params) => {
     const p = params as MediaHistoryDeleteParams
     const deleted = await deps.service.deleteHistory(p.id)
     return { deleted }

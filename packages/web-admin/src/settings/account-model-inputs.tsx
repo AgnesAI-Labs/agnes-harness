@@ -5,7 +5,7 @@ import { renderRegion, SettingsCheckbox, SettingsSelect } from '@agnes/web-ui'
 type ModelOverride = {
   input?: NonNullable<ConfigModel['input']>
   mediaCapabilities?: MediaKind[]
-  mediaWire?: MediaWire
+  mediaWire?: MediaWire | undefined
 }
 
 const isZh = () =>

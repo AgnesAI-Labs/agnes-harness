@@ -5,6 +5,7 @@ import { homeAdmin } from './admin-api.js'
 import { deferHomePage } from './deferred.js'
 
 const AgentsPage = deferHomePage(async () => ({ default: (await import('./agents-page.js')).AgentsPage }))
+const MediaPage = deferHomePage(async () => ({ default: (await import('./media-page.js')).MediaPage }))
 const AutomationPage = deferHomePage(async () => ({
   default: (await import('./automation-page.js')).AutomationPage,
 }))
@@ -17,7 +18,7 @@ const builtinEntries = new WeakSet<object>()
 export const isBuiltinHomeEntry = (entry: object): boolean => builtinEntries.has(entry)
 
 /** Built-in IDs for callers that need labels; placement follows the shared registry. */
-export const BUILTIN_HOME_ENTRIES: readonly string[] = ['plugins', 'agents', 'automation', 'mhs', 'rsi']
+export const BUILTIN_HOME_ENTRIES: readonly string[] = ['plugins', 'agents', 'media', 'automation', 'mhs', 'rsi']
 
 /** Drafts waiting for review: the count beside the plugins entry. */
 function pendingReviewBadge(): HomeEntryBadge & { refresh(): void } {
@@ -68,6 +69,14 @@ export function registerBuiltinHomeEntries(ownerCall?: OwnerInputCall): () => vo
       icon: 'bot',
       titleKey: 'home.entry.agents',
       component: AgentsPage,
+    }),
+    homeEntries.register({
+      id: 'media',
+      order: 25,
+      placement: 'primary',
+      icon: 'sparkles',
+      titleKey: 'home.entry.media',
+      component: MediaPage,
     }),
     homeEntries.register({
       id: 'plugins',

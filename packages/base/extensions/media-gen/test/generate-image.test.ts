@@ -53,10 +53,9 @@ describe('agnes/media-gen extension', () => {
         mime: meta.mime ?? 'image/png',
       }),
     )
-    const writeBytes = vi.fn(async () => undefined)
+    const write = vi.fn(async () => undefined)
     const imageInput = vi.fn(async () => ({
-      ref: { sha256: 'b'.repeat(64), size: 8, mime: 'image/png' },
-      mime: 'image/png',
+      content: [{ type: 'image' as const, ref: { sha256: 'b'.repeat(64), size: 8, mime: 'image/png' }, mime: 'image/png' }],
     }))
     const port: MediaGenerationPort = {
       hasCapability: async () => true,
@@ -75,7 +74,7 @@ describe('agnes/media-gen extension', () => {
     const makeCtx = () => ({
       signal: new AbortController().signal,
       artifacts: { put },
-      fs: { writeBytes, readBytes: vi.fn() },
+      fs: { write, read: vi.fn() },
       tools: { list: () => [] },
       session: { lane: 'main', toolUseId: 'tu-1', imageInput },
     })
@@ -83,11 +82,11 @@ describe('agnes/media-gen extension', () => {
     const resNoPath = await tool.execute({ prompt: 'a cat' }, makeCtx() as never)
     expect(resNoPath.isError).toBeUndefined()
     expect(put).toHaveBeenCalledTimes(1)
-    expect(writeBytes).not.toHaveBeenCalled()
+    expect(write).not.toHaveBeenCalled()
     expect(imageInput).toHaveBeenCalledTimes(1)
     expect(resNoPath.content.some((c) => c.type === 'image')).toBe(true)
 
     await tool.execute({ prompt: 'a cat', outputPath: 'out/cat.png' }, makeCtx() as never)
-    expect(writeBytes).toHaveBeenCalledWith('out/cat.png', pngBytes)
+    expect(write).toHaveBeenCalledWith('out/cat.png', pngBytes)
   })
 })

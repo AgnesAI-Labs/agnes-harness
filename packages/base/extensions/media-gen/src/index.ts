@@ -86,7 +86,7 @@ export function createGenerateImageTool(mediaProvider: MediaGenerationPort) {
       isDestructive: false,
       isConcurrencySafe: true,
       isOpenWorld: true,
-      replay: 'none',
+      replay: 'never',
       costHint: {},
       deferLoading: false,
       requiresApproval: 'never',
@@ -103,7 +103,7 @@ export function createGenerateImageTool(mediaProvider: MediaGenerationPort) {
               isError: true,
             }
           }
-          const bytes = await ctx.fs.readBytes(refPath, { maxBytes: MAX_REF_IMAGE_BYTES })
+          const bytes = await ctx.fs.read(refPath, { limit: MAX_REF_IMAGE_BYTES })
           if (bytes.byteLength === 0 || bytes.byteLength > MAX_REF_IMAGE_BYTES) {
             return {
               content: [{ type: 'text', text: `Reference image is empty or exceeds 10 MiB: ${refPath}` }],
@@ -154,7 +154,7 @@ export function createGenerateImageTool(mediaProvider: MediaGenerationPort) {
               i === 0
                 ? args.outputPath
                 : args.outputPath.replace(/(\.[^.]+)?$/, `-${i + 1}${extForImageMime(out.mimeType)}`)
-            await ctx.fs.writeBytes(destPath, out.bytes)
+            await ctx.fs.write(destPath, out.bytes)
             savedPaths.push(destPath)
           }
 
@@ -170,8 +170,8 @@ export function createGenerateImageTool(mediaProvider: MediaGenerationPort) {
                 mimeType: out.mimeType,
                 name,
               })
-              if (feedback?.ref) {
-                content.push({ type: 'image', ref: feedback.ref, mime: feedback.mime ?? out.mimeType })
+              for (const block of feedback.content) {
+                if (block.type === 'image') content.push(block)
               }
             } catch {
               // Optional visual feedback failure does not invalidate the generated artifact.
