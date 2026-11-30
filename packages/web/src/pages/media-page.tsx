@@ -44,9 +44,12 @@ async function loadHistoryBlobUrl(
       length: READ_CHUNK_BYTES,
     })
     mimeType = chunk.mimeType
-    if (chunk.data) parts.push(decodeBase64Bytes(chunk.data) as BlobPart)
+    const decoded = chunk.data ? decodeBase64Bytes(chunk.data) : undefined
+    if (decoded) parts.push(decoded as BlobPart)
     if (chunk.eof) break
-    offset = chunk.offset + (chunk.data ? Math.floor((chunk.data.length * 3) / 4) : 0)
+    const step = decoded?.byteLength ?? 0
+    if (step === 0) break
+    offset = chunk.offset + step
     if (offset >= chunk.size) break
   }
   return URL.createObjectURL(new Blob(parts, { type: mimeType }))
