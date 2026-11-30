@@ -164,13 +164,18 @@ async function childRecord(dataDir: string, childKey: string) {
 
 const listChildren = toolCall('subagent_list', {})
 
+function extractListedChild(listed: string | undefined): string | undefined {
+  // A deferred worktree child is collectable while its follow-up controls are still starting;
+  // rows may optionally carry a trailing task label (" — <label>").
+  return listed?.match(/^(subagent-parent\/[A-Z0-9]+) \w+(?: continuable)?(?: — .+)?$/m)?.[1]
+}
+
 function listedChild(req: RequestBody): string {
   // Read only model-visible tool content, never Host state or UI-only receipt details.
   const result = req.messages.filter((message) => message.role === 'tool_result').at(-1)
   expect(result?.isError).toBe(false)
   const listed = result?.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('')
-  // A deferred worktree child is collectable while its follow-up controls are still starting.
-  const childKey = listed?.match(/^(subagent-parent\/[A-Z0-9]+) \w+(?: continuable)?$/m)?.[1]
+  const childKey = extractListedChild(listed)
   if (!childKey) throw new Error(`subagent_list did not expose a child: ${listed}`)
   return childKey
 }
@@ -180,6 +185,14 @@ function collectListed(req: RequestBody): InferenceEvent[] {
 }
 
 describe('subagents in a workspace-bound Host session', () => {
+  it('reads child IDs from both labeled and unlabeled subagent_list rows', () => {
+    expect(extractListedChild('subagent-parent/01ABC running continuable')).toBe('subagent-parent/01ABC')
+    expect(extractListedChild('subagent-parent/01ABC running continuable — summarise the workspace')).toBe(
+      'subagent-parent/01ABC',
+    )
+    expect(extractListedChild('subagent-parent/01DEF idle — count the files')).toBe('subagent-parent/01DEF')
+    expect(extractListedChild('subagent-parent/01DEF idle')).toBe('subagent-parent/01DEF')
+  })
   it('collects a forked child turn and leaves it idle for follow-ups', {
     timeout: WORKSPACE_TURN_TIMEOUT,
   }, async () => {
