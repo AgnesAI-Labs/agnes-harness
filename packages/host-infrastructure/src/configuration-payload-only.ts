@@ -325,6 +325,7 @@ export async function testPayloadOnlyAccount(
     api: string
     baseUrl: string
     model: string | undefined
+    apiKey?: string | undefined
     credentialRef: string | undefined
     row: Readonly<{ model: string; models: ConfigModel[]; credentialRef: string }> | undefined
   },
@@ -332,18 +333,49 @@ export async function testPayloadOnlyAccount(
     request: typeof globalThis.fetch
     signal: AbortSignal
     readCredential: (ref: string) => Promise<{ kind: string; provider: string; value?: string } | null>
+    list?: (
+      api: string,
+      baseUrl: string,
+      credential: string | undefined,
+    ) => Promise<
+      | Readonly<{ ids: readonly string[] }>
+      | Readonly<{ failure: NonNullable<ConfigTestResult['catalogueError']> }>
+    >
   },
 ): Promise<ConfigTestResult> {
   const models = args.row?.models.map((model) => structuredClone(model)) ?? []
-  const ref = args.credentialRef ?? args.row?.credentialRef
-  const stored = ref === undefined ? null : await deps.readCredential(ref)
-  const key =
-    stored?.kind === 'api-key' &&
-    (args.api === MEDIA_IMAGE_WIRE_API || stored.provider === 'generic') &&
-    typeof stored.value === 'string' &&
-    /\P{C}/u.test(stored.value.trim())
-      ? stored.value
-      : undefined
+  let key: string | undefined
+  if (args.api === MEDIA_IMAGE_WIRE_API && args.apiKey !== undefined) {
+    key = /\P{C}/u.test(args.apiKey.trim()) ? args.apiKey : undefined
+  } else {
+    const ref = args.credentialRef ?? args.row?.credentialRef
+    const stored = ref === undefined ? null : await deps.readCredential(ref)
+    key =
+      stored?.kind === 'api-key' &&
+      (args.api === MEDIA_IMAGE_WIRE_API || stored.provider === 'generic') &&
+      typeof stored.value === 'string' &&
+      /\P{C}/u.test(stored.value.trim())
+        ? stored.value
+        : undefined
+  }
+  if (args.api === MEDIA_IMAGE_WIRE_API && deps.list) {
+    if (key === undefined) return { models, verified: false }
+    const listing = await deps.list('openai-completions', args.baseUrl, key)
+    if ('failure' in listing) return { models, verified: false, catalogueError: listing.failure }
+    const savedById = new Map(models.map((model) => [model.id, model]))
+    return {
+      models: listing.ids.map(
+        (id) =>
+          savedById.get(id) ?? {
+            id,
+            name: id,
+            contextWindow: 128_000,
+            maxTokens: 8_192,
+          },
+      ),
+      verified: true,
+    }
+  }
   const model = args.model ?? args.row?.model
   if (key === undefined || model === undefined) return { models, verified: false }
   const outcome = await probePayloadRoute(args.api, {

@@ -2072,3 +2072,42 @@ it.each(['https://litellm-sa.agnes-ai.cn/sys1/v1', 'https://agrouter-sg.agnes-ai
     })
   },
 )
+
+it('lists image and video models for dedicated media accounts using either raw apiKey or reused account credential', async () => {
+  const server = await fixture([{ id: 'gpt-image-2' }, { id: 'sora-2' }, { id: 'dall-e-3' }])
+  const root = await home()
+  const service = createConfigurationService({ home: root, profile: 'local-dev' })
+
+  const direct = await service.test({
+    providerId: 'agnes-media-image',
+    baseUrl: server.baseUrl,
+    apiKey: 'media-test-key',
+  })
+  expect(direct.verified).toBe(true)
+  expect(direct.models.map((m) => m.id)).toEqual(['gpt-image-2', 'sora-2', 'dall-e-3'])
+
+  await service.save({
+    providerId: 'openai-compatible',
+    accountId: 'relay',
+    baseUrl: server.baseUrl,
+    apiKey: 'relay-test-key',
+    model: 'gpt-image-2',
+    models: [{ id: 'gpt-image-2', name: 'gpt-image-2' }],
+  })
+  const reused = await service.test({
+    providerId: 'agnes-media-image',
+    baseUrl: server.baseUrl,
+    credentialRef: 'account://relay',
+  })
+  expect(reused.verified).toBe(true)
+  expect(reused.models.map((m) => m.id)).toEqual(['gpt-image-2', 'sora-2', 'dall-e-3'])
+
+  await expect(
+    service.test({
+      providerId: 'agnes-media-image',
+      baseUrl: server.baseUrl,
+      apiKey: 'media-test-key',
+      credentialRef: 'account://relay',
+    }),
+  ).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
+})

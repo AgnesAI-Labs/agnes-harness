@@ -12,6 +12,7 @@ import {
   getSubscriptionProvider,
   isChatModelId,
   knownModel,
+  MEDIA_IMAGE_WIRE_API,
   readModelCatalogueFacts,
   SUBSCRIPTION_PROVIDER_REGISTRY,
   type SubscriptionProviderEntry,
@@ -332,8 +333,13 @@ function parseTestInput(value: unknown): {
   if (entry.id === CODEX_ID && input.apiKey !== undefined)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
   // Each credential spelling belongs to one side: a raw key for chat, a reference for payload-only.
-  if (isPayloadOnlyEntry(entry) ? input.apiKey !== undefined : input.credentialRef !== undefined)
+  // Dedicated media accounts may test with either a raw key (before saving) or a stored/reused reference.
+  if (entry.api === MEDIA_IMAGE_WIRE_API) {
+    if (input.apiKey !== undefined && input.credentialRef !== undefined)
+      throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  } else if (isPayloadOnlyEntry(entry) ? input.apiKey !== undefined : input.credentialRef !== undefined) {
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  }
   const apiKey = input.apiKey === undefined ? undefined : parseApiKey(input.apiKey)
   return {
     entry,
@@ -883,11 +889,6 @@ export function createConfigurationService(
     const baseUrl = input.baseUrl === undefined ? (row?.baseUrl ?? parsed.baseUrl) : parsed.baseUrl
     validateEndpoint(parsed.entry, baseUrl)
     await requireEndpointCredential(baseUrl, row, parsed, readCredential)
-    if (isPayloadOnlyEntry(parsed.entry))
-      return testPayloadOnlyAccount(
-        { api: parsed.entry.api, baseUrl, model: parsed.model, credentialRef: parsed.credentialRef, row },
-        { request, signal: callerSignal ?? new AbortController().signal, readCredential },
-      )
     const list = (api: string, url: string, credential: string | undefined) =>
       fetchProviderModels({
         api,
@@ -900,6 +901,18 @@ export function createConfigurationService(
           throw new ConfigurationError('CONFIG_CREDENTIAL_REJECTED')
         throw error
       })
+    if (isPayloadOnlyEntry(parsed.entry))
+      return testPayloadOnlyAccount(
+        {
+          api: parsed.entry.api,
+          baseUrl,
+          model: parsed.model,
+          apiKey: parsed.apiKey,
+          credentialRef: parsed.credentialRef,
+          row,
+        },
+        { request, signal: callerSignal ?? new AbortController().signal, readCredential, list },
+      )
     if (compatible.isCompatibleEntry(parsed.entry))
       return chatModels.testCompatibleAccount(
         { entry: parsed.entry, baseUrl, apiKey: parsed.apiKey, row },
