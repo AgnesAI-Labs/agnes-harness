@@ -111,7 +111,6 @@ function MediaGalleryCard({
   zh,
   onOpen,
   onCopyPrompt,
-  onSendToChat,
   onDelete,
 }: {
   item: MediaHistoryItem
@@ -119,7 +118,6 @@ function MediaGalleryCard({
   zh: boolean
   onOpen(url: string, item: MediaHistoryItem): void
   onCopyPrompt(prompt: string): void
-  onSendToChat(item: MediaHistoryItem): void
   onDelete(id: string): void
 }) {
   const [url, setUrl] = useState<string>()
@@ -258,9 +256,6 @@ function MediaGalleryCard({
           </Button>
           <Button size="small" onClick={() => onCopyPrompt(item.prompt)}>
             {zh ? '复制提示词' : 'Copy prompt'}
-          </Button>
-          <Button size="small" onClick={() => onSendToChat(item)}>
-            {zh ? '发到对话' : 'To chat'}
           </Button>
           <Button size="small" onClick={() => onDelete(item.id)}>
             {zh ? '删除' : 'Delete'}
@@ -476,15 +471,6 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
   const handleCopyPrompt = (text: string) => {
     void navigator.clipboard?.writeText(text)
     setNotice(zh ? '提示词已复制' : 'Prompt copied')
-  }
-
-  const handleSendToChat = (item: MediaHistoryItem) => {
-    const noun = item.kind === 'video' ? (zh ? '这段视频' : 'video') : zh ? '这张图片' : 'image'
-    data?.startDraft(
-      zh
-        ? `请基于我刚生成的${noun}继续创作或优化（模型：${item.model}，原始提示词：${item.prompt}）：`
-        : `Continue working on this generated ${noun} (model: ${item.model}, prompt: ${item.prompt}): `,
-    )
   }
 
   const openModelSettings = () => data?.openSettings('model')
@@ -902,7 +888,6 @@ export function MediaPage({ context }: { context: UiExtensionContext }) {
                   zh={zh}
                   onOpen={(url, opened) => setLightbox({ url, item: opened })}
                   onCopyPrompt={handleCopyPrompt}
-                  onSendToChat={handleSendToChat}
                   onDelete={(id) => void handleDelete(id)}
                 />
               ))}
