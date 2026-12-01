@@ -43,7 +43,7 @@ function accountStatus(account: ConfigAccount, unverified?: ReadonlySet<string>)
   return unverified?.has(account.accountId) ? 'unverified' : 'ready'
 }
 
-function summaryKeyFor(status: AccountStatus): string | null {
+function summaryKeyFor(status: AccountStatus, credentialConfigured: boolean): string | null {
   switch (status) {
     case 'ready':
       return null
@@ -52,7 +52,7 @@ function summaryKeyFor(status: AccountStatus): string | null {
     case 'unverified':
       return 'accounts.summaryUnverified'
     case 'inactive':
-      return 'accounts.summaryInactive'
+      return credentialConfigured ? 'accounts.summaryInactive' : 'accounts.summaryInactiveNeedsKey'
   }
 }
 
@@ -156,8 +156,13 @@ export function SettingsAccounts({
           ) : null}
         </span>
         <div className="config-account-actions">
-          {status === 'missing' && (
-            <Button size="small" onClick={() => onEdit(account.accountId)} disabled={disabled}>
+          {(status === 'missing' || !account.credentialConfigured) && (
+            <Button
+              size="small"
+              data-testid={`account-repair-${account.accountId}`}
+              onClick={() => onEdit(account.accountId)}
+              disabled={disabled}
+            >
               {t('accounts.repair')}
             </Button>
           )}
@@ -308,39 +313,42 @@ export function SettingsAccounts({
                   </Tag>
                 </div>
                 {(() => {
-                  const key = summaryKeyFor(primaryStatus)
+                  const key = summaryKeyFor(primaryStatus, primaryAccount.credentialConfigured)
                   return key ? <p data-testid="accounts-primary-summary-note">{t(key)}</p> : null
                 })()}
               </div>
               <div className="config-accounts-summary-controls">
-                {primaryAccount.models.length > 1 && onSelectPrimaryModel && primaryStatus !== 'missing' && (
-                  <SettingsPickerSelect
-                    id="accounts-primary-model-select"
-                    data-testid="accounts-primary-model-select"
-                    label={t('accounts.primaryModelAria')}
-                    aria-label={t('accounts.primaryModelAria')}
-                    value={primaryAccount.model}
-                    disabled={disabled}
-                    onChange={(event) => {
-                      const nextModel = event.target.value
-                      if (nextModel && nextModel !== primaryAccount.model)
-                        onSelectPrimaryModel(primaryAccount, nextModel)
-                    }}
-                  >
-                    {primaryAccount.models.map((entry) => (
-                      <option key={entry.id} value={entry.id}>
-                        {entry.name || entry.id}
-                      </option>
-                    ))}
-                  </SettingsPickerSelect>
-                )}
+                {primaryAccount.models.length > 1 &&
+                  onSelectPrimaryModel &&
+                  primaryAccount.credentialConfigured && (
+                    <SettingsPickerSelect
+                      id="accounts-primary-model-select"
+                      data-testid="accounts-primary-model-select"
+                      label={t('accounts.primaryModelAria')}
+                      aria-label={t('accounts.primaryModelAria')}
+                      value={primaryAccount.model}
+                      disabled={disabled}
+                      onChange={(event) => {
+                        const nextModel = event.target.value
+                        if (nextModel && nextModel !== primaryAccount.model)
+                          onSelectPrimaryModel(primaryAccount, nextModel)
+                      }}
+                    >
+                      {primaryAccount.models.map((entry) => (
+                        <option key={entry.id} value={entry.id}>
+                          {entry.name || entry.id}
+                        </option>
+                      ))}
+                    </SettingsPickerSelect>
+                  )}
                 <Button
                   size="small"
                   htmlType="button"
+                  data-testid="accounts-primary-summary-action"
                   disabled={disabled}
                   onClick={() => onEdit(primaryAccount.accountId)}
                 >
-                  {t(primaryStatus === 'missing' ? 'accounts.repair' : 'accounts.summaryEdit')}
+                  {t(!primaryAccount.credentialConfigured ? 'accounts.repair' : 'accounts.summaryEdit')}
                 </Button>
               </div>
             </div>

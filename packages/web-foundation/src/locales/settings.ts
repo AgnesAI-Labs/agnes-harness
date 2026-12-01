@@ -50,6 +50,8 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.summaryLabel': 'Primary chat model',
     'accounts.summaryUnverified': 'Saved (connection verified on first chat) · default for new chats',
     'accounts.summaryInactive': 'Disabled · turn on below to use for new chats',
+    'accounts.summaryInactiveNeedsKey':
+      'Disabled and missing credentials · repair credentials before enabling',
     'accounts.unverifiedBadge': 'Unverified',
     'accounts.summaryNeedsKey': 'API key required before chatting',
     'accounts.summaryEmpty': 'No primary model configured yet',
@@ -329,6 +331,7 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.summaryLabel': '当前主对话模型',
     'accounts.summaryUnverified': '已保存（待首次对话验证连接） · 新对话默认使用',
     'accounts.summaryInactive': '已停用 · 在下方开启后即可用于新对话',
+    'accounts.summaryInactiveNeedsKey': '已停用且缺少凭据 · 先修复凭据再启用',
     'accounts.unverifiedBadge': '待验证',
     'accounts.summaryNeedsKey': '需要重新填写 API Key 后才能对话',
     'accounts.summaryEmpty': '尚未配置主对话模型',

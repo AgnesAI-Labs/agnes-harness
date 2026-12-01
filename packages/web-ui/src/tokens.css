@@ -1466,7 +1466,7 @@
       pointer-events: none;
     }
     body:has(main:not([data-home-page]) :is(#composer, #composer-mount)):not(
-        :has(.client-ui-preparation)
+        :has(.client-ui-preparation[aria-busy="false"])
       ):not(:has(#view-trace[aria-selected="true"]))
       .agnes-doctor-notice {
       bottom: calc(max(1rem, env(safe-area-inset-bottom)) + 9rem);

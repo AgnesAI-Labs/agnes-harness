@@ -2557,13 +2557,14 @@
     padding-inline: var(--s4);
   }
   .agnes-settings-block-label > h3 {
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    min-width: 0;
     margin: 0;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .agnes-settings-block-actions {
     display: inline-flex;

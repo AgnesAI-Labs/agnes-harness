@@ -367,24 +367,48 @@ it('lists accounts as rows: logo, default model and count, state tags, fix, and 
 })
 
 it.each([
-  ['ready', { enabled: true, credentialConfigured: true }, false, null],
-  ['missing', { enabled: true, credentialConfigured: false }, false, 'API key required before chatting'],
+  ['ready', { enabled: true, credentialConfigured: true }, 'acc-1', false, 'ready', null, false],
+  [
+    'missing',
+    { enabled: true, credentialConfigured: false },
+    'acc-1',
+    false,
+    'missing',
+    'API key required before chatting',
+    true,
+  ],
   [
     'unverified',
     { enabled: true, credentialConfigured: true },
+    'acc-1',
     true,
+    'unverified',
     'Saved (connection verified on first chat) · default for new chats',
+    false,
   ],
   [
     'inactive',
     { enabled: false, credentialConfigured: true },
+    'acc-1',
     false,
+    'inactive',
     'Disabled · turn on below to use for new chats',
+    false,
+  ],
+  [
+    'inactive-missing',
+    { enabled: false, credentialConfigured: false },
+    null,
+    false,
+    'inactive',
+    'Disabled and missing credentials · repair credentials before enabling',
+    true,
   ],
 ] as const)(
-  'maps primary account summary accurately for %s without falling into unverified copy',
-  async (expectedState, overrides, markUnverified, expectedNote) => {
+  'maps primary account summary and repair entry accurately for %s',
+  async (_caseName, overrides, defaultAccountId, markUnverified, expectedState, expectedNote, needsRepair) => {
     const { SettingsAccounts } = await import('../src/index.js')
+    const edits: string[] = []
     const host = await render(
       createElement(SettingsAccounts, {
         accounts: [
@@ -399,10 +423,10 @@ it.each([
             ...overrides,
           },
         ] as never,
-        defaultAccountId: 'acc-1',
+        defaultAccountId,
         unverifiedAccountIds: markUnverified ? new Set(['acc-1']) : undefined,
         disabled: false,
-        onEdit: () => {},
+        onEdit: (id: string) => edits.push(id),
         onAction: () => {},
         onCancelRemove: () => {},
       }),
@@ -413,6 +437,19 @@ it.each([
     if (expectedNote === null) expect(note).toBeNull()
     else expect(note?.textContent).toBe(expectedNote)
     if (expectedState === 'inactive') expect(summary?.textContent).not.toContain('verified on first chat')
+    const summaryAction = summary?.querySelector<HTMLButtonElement>(
+      '[data-testid="accounts-primary-summary-action"]',
+    )
+    const rowRepair = host.querySelector<HTMLButtonElement>('[data-testid="account-repair-acc-1"]')
+    if (needsRepair) {
+      expect(summaryAction?.textContent).toBe('Re-enter API key')
+      expect(rowRepair?.textContent).toBe('Re-enter API key')
+      await act(async () => rowRepair?.click())
+      expect(edits).toEqual(['acc-1'])
+    } else {
+      expect(summaryAction?.textContent).toBe('Configure')
+      expect(rowRepair).toBeNull()
+    }
   },
 )
 
