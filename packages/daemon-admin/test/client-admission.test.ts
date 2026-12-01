@@ -24,6 +24,14 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
+function deferred() {
+  let resolve = () => {}
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 async function fixture(
   clients: ClientContribution[],
   services = false,
@@ -198,102 +206,99 @@ it.each([
   'composition',
   'other-composition',
   'close',
-] as const)(
-  'checks published document bytes when the final observation changes: %s',
-  async (change) => {
-    const client: ClientContribution = { id: 'approved', lifetime: 'profile', entry: 'entry.js' }
-    const { root, row, inventory } = await fixture([client])
-    const rowId = `web:${row.id}`
-    let visible = true
-    let otherModule = false
-    let grantsAvailable = true
-    let activation = 1
-    const registry = createClientModuleRegistry({
-      snapshotDirectory: (_profile, directory) => join(directory, 'snapshots'),
-      activationEpoch: () => activation,
-      composition: () => ({
-        shell: {
-          modules: visible ? [rowId, ...(otherModule ? ['web:another/panel'] : [])] : ['web:another/panel'],
-        },
-      }),
+] as const)('checks published document bytes when the final observation changes: %s', async (change) => {
+  const client: ClientContribution = { id: 'approved', lifetime: 'profile', entry: 'entry.js' }
+  const { root, row, inventory } = await fixture([client])
+  const rowId = `web:${row.id}`
+  let visible = true
+  let otherModule = false
+  let grantsAvailable = true
+  let activation = 1
+  const registry = createClientModuleRegistry({
+    snapshotDirectory: (_profile, directory) => join(directory, 'snapshots'),
+    activationEpoch: () => activation,
+    composition: () => ({
+      shell: {
+        modules: visible ? [rowId, ...(otherModule ? ['web:another/panel'] : [])] : ['web:another/panel'],
+      },
+    }),
+  })
+  const input = {
+    profile: inventory.profile,
+    profileDirectory: root,
+    inventory,
+    actual: async () => undefined,
+    refreshInventory: async () => inventory,
+    presentation: async () => ({
+      revision: 7,
+      grants: grantsAvailable
+        ? [
+            {
+              rowId,
+              packageId: row.id,
+              clientId: 'approved',
+              declarationDigest: admissionDigest(client),
+              consent: 'reviewed',
+              roles: [],
+              pages: ['home'],
+            },
+          ]
+        : [],
+      // An unavailable reviewed dependency can remove grants without rewriting persisted consent.
+      current: async () => true,
+    }),
+  }
+  const atFreshInventory = deferred()
+  const finishFreshInventory = deferred()
+  try {
+    const path = `/plugins/${row.id}/${row.entry.integrity}/entry.js`
+    const asset = { ...input, path, purpose: 'document' as const }
+    const bytes = {
+      found: true,
+      base64: Buffer.from('export { shared } from "./shared.js"').toString('base64'),
+    }
+    const admitted = await registry.list(input)
+    expect(admitted.rows?.[0]?.entryUrl).toBe(path)
+    expect(await registry.read(asset)).toEqual(bytes)
+    expect(await registry.read({ ...asset, inventory: { ...inventory } })).toEqual(bytes)
+    const notices: unknown[] = []
+    registry.subscribe((event) => notices.push(event))
+    const pending = registry.read({
+      ...asset,
+      refreshInventory: async () => {
+        atFreshInventory.resolve()
+        await finishFreshInventory.promise
+        if (change === 'inventory') throw new Error('An installed package failed integrity verification')
+        if (change === 'inventory-mismatch') return { ...inventory, hash: 'changed' }
+        return inventory
+      },
     })
-    const input = {
-      profile: inventory.profile,
-      profileDirectory: root,
-      inventory,
-      actual: async () => undefined,
-      refreshInventory: async () => inventory,
-      presentation: async () => ({
-        revision: 7,
-        grants: grantsAvailable
-          ? [
-              {
-                rowId,
-                packageId: row.id,
-                clientId: 'approved',
-                declarationDigest: admissionDigest(client),
-                consent: 'reviewed',
-                roles: [],
-                pages: ['home'],
-              },
-            ]
-          : [],
-        // An unavailable reviewed dependency can remove grants without rewriting persisted consent.
-        current: async () => true,
+    await Promise.race([
+      atFreshInventory.promise,
+      pending.then(() => {
+        throw new Error('Published bytes settled without a fresh inventory observation')
       }),
-    }
-    const atFreshInventory = Promise.withResolvers<void>()
-    const finishFreshInventory = Promise.withResolvers<void>()
-    try {
-      const path = `/plugins/${row.id}/${row.entry.integrity}/entry.js`
-      const asset = { ...input, path, purpose: 'document' as const }
-      const bytes = {
-        found: true,
-        base64: Buffer.from('export { shared } from "./shared.js"').toString('base64'),
-      }
-      const admitted = await registry.list(input)
-      expect(admitted.rows?.[0]?.entryUrl).toBe(path)
-      expect(await registry.read(asset)).toEqual(bytes)
-      expect(await registry.read({ ...asset, inventory: { ...inventory } })).toEqual(bytes)
-      const notices: unknown[] = []
-      registry.subscribe((event) => notices.push(event))
-      const pending = registry.read({
-        ...asset,
-        refreshInventory: async () => {
-          atFreshInventory.resolve()
-          await finishFreshInventory.promise
-          if (change === 'inventory') throw new Error('An installed package failed integrity verification')
-          if (change === 'inventory-mismatch') return { ...inventory, hash: 'changed' }
-          return inventory
-        },
+    ])
+    if (change === 'grants') grantsAvailable = false
+    if (change === 'activation') activation++
+    if (change === 'composition') visible = false
+    if (change === 'other-composition') otherModule = true
+    if (change === 'close') registry.close()
+    finishFreshInventory.resolve()
+    expect(await pending).toEqual(change === 'other-composition' ? bytes : { found: false })
+    if (change === 'inventory' || change === 'inventory-mismatch' || change === 'grants')
+      expect(notices).toContainEqual({
+        profile: inventory.profile,
+        revision: expect.stringMatching(/^sha256-[a-f0-9]{64}$/),
+        reason: 'resources',
       })
-      await Promise.race([
-        atFreshInventory.promise,
-        pending.then(() => {
-          throw new Error('Published bytes settled without a fresh inventory observation')
-        }),
-      ])
-      if (change === 'grants') grantsAvailable = false
-      if (change === 'activation') activation++
-      if (change === 'composition') visible = false
-      if (change === 'other-composition') otherModule = true
-      if (change === 'close') registry.close()
-      finishFreshInventory.resolve()
-      expect(await pending).toEqual(change === 'other-composition' ? bytes : { found: false })
-      if (change === 'inventory' || change === 'inventory-mismatch' || change === 'grants')
-        expect(notices).toContainEqual({
-          profile: inventory.profile,
-          revision: expect.stringMatching(/^sha256-[a-f0-9]{64}$/),
-          reason: 'resources',
-        })
-      if (change === 'other-composition' || change === 'close')
-        expect(notices).not.toContainEqual(expect.objectContaining({ reason: 'resources' }))
-    } finally {
-      finishFreshInventory.resolve()
-      registry.close()
-    }
-  },
-)
+    if (change === 'other-composition' || change === 'close')
+      expect(notices).not.toContainEqual(expect.objectContaining({ reason: 'resources' }))
+  } finally {
+    finishFreshInventory.resolve()
+    registry.close()
+  }
+})
 
 it('uses each request’s approval adapter when adjacent reads have different authority', async () => {
   const client: ClientContribution = { id: 'approved', lifetime: 'profile', entry: 'entry.js' }
@@ -409,10 +414,10 @@ it.each([0, 1])(
       const { atime, mtime } = await stat(path)
       await writeFile(path, 'export const sibling = null')
       await utimes(path, atime, mtime)
-      const atProof = Promise.withResolvers<void>()
-      const finishDamaged = Promise.withResolvers<void>()
-      const damagedChecked = Promise.withResolvers<void>()
-      const finishSibling = Promise.withResolvers<void>()
+      const atProof = deferred()
+      const finishDamaged = deferred()
+      const damagedChecked = deferred()
+      const finishSibling = deferred()
       const hashDirectoryAsync = packageManager.hashDirectoryAsync
       const proof = vi
         .spyOn(packageManager, 'hashDirectoryAsync')

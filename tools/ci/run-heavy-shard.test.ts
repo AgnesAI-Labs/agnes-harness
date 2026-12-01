@@ -7,6 +7,7 @@ import { afterEach, expect, it } from 'vitest'
 import { heavyShard } from './run-heavy-shard.mjs'
 
 const browsers = [
+  'packages/web/test/mhs-embed.e2e.test.ts',
   'packages/web/test/multi-tab-transport.e2e.test.ts',
   'tools/e2e-web/agent-sweep.e2e.test.ts',
 ]
