@@ -17,8 +17,39 @@ export const DEFAULT_VIDEO_TIMEOUT_MS = 15 * 60 * 1000
 const MAX_VIDEO_META_BYTES = 2 * 1024 * 1024
 const ALLOWED_VIDEO_MIMES = new Set(['video/mp4', 'video/webm'])
 
-/** Built-in model IDs known to natively generate videos via OpenAI `/v1/videos`. */
-export const KNOWN_VIDEO_MODELS: ReadonlySet<string> = new Set(['sora-2', 'sora-2-pro'])
+/** Built-in model IDs known to natively generate videos via OpenAI `/v1/videos` or Agnes Video. */
+export const KNOWN_VIDEO_MODELS: ReadonlySet<string> = new Set([
+  'sora-2',
+  'sora-2-pro',
+  'agnes-video-2.5',
+  'agnes-video-2.5-flash',
+])
+
+const AGNES_VIDEO_TIERS = new Set(['720P', '1080P', '1K', '2K'])
+const AGNES_ASPECT_RATIOS = new Set(['16:9', '9:16', '21:9', '4:3', '3:4', '1:1'])
+
+function isAgnesVideoModel(model: string): boolean {
+  return /(?:^|\/)agnes-video-/i.test(model.trim())
+}
+
+function resolveAgnesVideoSize(model: string, size?: string): string {
+  if (/flash$/i.test(model.trim())) return '720P'
+  const raw = size?.trim().toUpperCase()
+  if (raw && AGNES_VIDEO_TIERS.has(raw)) return raw
+  if (raw === '1920X1080' || raw === '1080X1920') return '1080P'
+  return '720P'
+}
+
+function resolveAgnesVideoSeconds(durationSec?: number): string {
+  if (durationSec === undefined || !Number.isFinite(durationSec)) return '5'
+  const clamped = Math.max(4, Math.min(12, Math.round(durationSec)))
+  return String(clamped)
+}
+
+function resolveAgnesAspectRatio(aspectRatio?: string): string {
+  const raw = aspectRatio?.trim()
+  return raw && AGNES_ASPECT_RATIOS.has(raw) ? raw : '16:9'
+}
 
 export type OpenAiVideoClientOptions = Readonly<{
   baseUrl: string
@@ -207,6 +238,7 @@ export class OpenAiVideosClient implements VideoClient {
 
   async submit(req: { prompt: string; idempotencyKey: string }, signal: AbortSignal): Promise<{ jobId: string }> {
     const url = appendPath(this.base, '/videos').href
+    const agnesVideo = isAgnesVideoModel(this.opts.model)
     const size = resolveVideoSize(this.opts.size, this.opts.aspectRatio)
     const headers: Record<string, string> = {
       authorization: `Bearer ${this.opts.apiKey}`,
@@ -214,7 +246,23 @@ export class OpenAiVideosClient implements VideoClient {
       'idempotency-key': req.idempotencyKey,
     }
     let body: BodyInit
-    if (this.opts.referenceImage) {
+    if (agnesVideo) {
+      if (this.opts.referenceImage) {
+        throw new MediaVideoWireError(
+          'FORMAT',
+          'Agnes Video 2.5 requires publicly reachable image URLs for keyframe/reference mode; local image upload is not supported yet.',
+        )
+      }
+      headers['content-type'] = 'application/json'
+      body = JSON.stringify({
+        model: this.opts.model,
+        prompt: req.prompt,
+        mode: 'text',
+        seconds: resolveAgnesVideoSeconds(this.opts.durationSec),
+        size: resolveAgnesVideoSize(this.opts.model, this.opts.size),
+        aspect_ratio: resolveAgnesAspectRatio(this.opts.aspectRatio),
+      })
+    } else if (this.opts.referenceImage) {
       const form = new FormData()
       form.append('model', this.opts.model)
       form.append('prompt', req.prompt)
@@ -259,17 +307,31 @@ export class OpenAiVideosClient implements VideoClient {
     }
     const obj = plain(parsed) ? parsed : undefined
     const nested = obj && plain(obj.data) ? obj.data : undefined
-    const jobId =
-      (typeof obj?.id === 'string' && obj.id) ||
-      (typeof obj?.job_id === 'string' && obj.job_id) ||
-      (typeof nested?.id === 'string' && nested.id) ||
-      ''
+    const jobId = agnesVideo
+      ? (typeof obj?.video_id === 'string' && obj.video_id) ||
+        (typeof nested?.video_id === 'string' && nested.video_id) ||
+        (typeof obj?.id === 'string' && obj.id) ||
+        (typeof obj?.job_id === 'string' && obj.job_id) ||
+        (typeof nested?.id === 'string' && nested.id) ||
+        ''
+      : (typeof obj?.id === 'string' && obj.id) ||
+        (typeof obj?.job_id === 'string' && obj.job_id) ||
+        (typeof nested?.id === 'string' && nested.id) ||
+        ''
     if (!jobId) throw new MediaVideoWireError('FORMAT', 'Video submit response missing job id')
     return { jobId }
   }
 
   async poll(jobId: string, signal: AbortSignal): Promise<VideoPollResult> {
-    const url = appendPath(this.base, `/videos/${encodeURIComponent(jobId)}`).href
+    let url: string
+    if (isAgnesVideoModel(this.opts.model)) {
+      const pollUrl = new URL('/agnesapi', this.base.origin)
+      pollUrl.searchParams.set('video_id', jobId)
+      pollUrl.searchParams.set('model_name', this.opts.model)
+      url = pollUrl.href
+    } else {
+      url = appendPath(this.base, `/videos/${encodeURIComponent(jobId)}`).href
+    }
     let res: Response
     try {
       res = await this.fetchImpl(url, {

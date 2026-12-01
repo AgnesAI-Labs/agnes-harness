@@ -57,7 +57,12 @@ const BUILTIN_IMAGE_MODEL_HINTS = new Set([
   'gemini-3.1-flash-image',
 ])
 
-const BUILTIN_VIDEO_MODEL_HINTS = new Set(['sora-2', 'sora-2-pro'])
+const BUILTIN_VIDEO_MODEL_HINTS = new Set([
+  'sora-2',
+  'sora-2-pro',
+  'agnes-video-2.5',
+  'agnes-video-2.5-flash',
+])
 
 type MediaOption = Readonly<{
   route: string

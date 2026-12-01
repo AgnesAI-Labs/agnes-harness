@@ -407,6 +407,85 @@ describe('wire-video OpenAI /v1/videos', () => {
     ])
   })
 
+  it('adapts Agnes Video 2.5 Flash submit mode/size/aspect_ratio, video_id polling via /agnesapi, and CDN download', async () => {
+    const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+    const calls: string[] = []
+    let submitBody: Record<string, unknown> | undefined
+    let cdnAuthHeader: string | null = null
+    let polls = 0
+
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      calls.push(`${init?.method ?? 'GET'} ${target}`)
+      if (target === 'https://apihub.agnes-ai.com/v1/videos' && init?.method === 'POST') {
+        submitBody = JSON.parse(String(init.body)) as Record<string, unknown>
+        return new Response(
+          JSON.stringify({
+            id: 'task_999',
+            task_id: 'task_999',
+            video_id: 'video_abc',
+            status: 'queued',
+            progress: 0,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (target === 'https://apihub.agnes-ai.com/agnesapi?video_id=video_abc&model_name=agnes-video-2.5-flash') {
+        polls += 1
+        return new Response(
+          JSON.stringify(
+            polls === 1
+              ? { id: 'task_999', status: 'in_progress', progress: 50 }
+              : {
+                  id: 'task_999',
+                  status: 'completed',
+                  progress: 100,
+                  url: 'https://cdn.agnes-ai.com/out/video_abc.mp4',
+                },
+          ),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (target === 'https://cdn.agnes-ai.com/out/video_abc.mp4') {
+        cdnAuthHeader = new Headers(init?.headers).get('authorization')
+        return new Response(mp4Bytes, { status: 200, headers: { 'content-type': 'video/mp4' } })
+      }
+      return new Response('unexpected', { status: 404 })
+    }) as typeof globalThis.fetch
+
+    const res = await generateOpenAiVideo({
+      baseUrl: 'https://apihub.agnes-ai.com/v1',
+      apiKey: 'sk-agnes-test',
+      model: 'agnes-video-2.5-flash',
+      prompt: 'kitten yawning on sunny windowsill',
+      size: '2K',
+      aspectRatio: '16:9',
+      durationSec: 4,
+      signal: new AbortController().signal,
+      fetchImpl,
+      sleep: async () => undefined,
+    })
+
+    expect(submitBody).toEqual({
+      model: 'agnes-video-2.5-flash',
+      prompt: 'kitten yawning on sunny windowsill',
+      mode: 'text',
+      seconds: '4',
+      size: '720P',
+      aspect_ratio: '16:9',
+    })
+    expect(res.jobId).toBe('video_abc')
+    expect(res.mimeType).toBe('video/mp4')
+    expect(res.bytes).toEqual(mp4Bytes)
+    expect(cdnAuthHeader).toBeNull()
+    expect(calls).toEqual([
+      'POST https://apihub.agnes-ai.com/v1/videos',
+      'GET https://apihub.agnes-ai.com/agnesapi?video_id=video_abc&model_name=agnes-video-2.5-flash',
+      'GET https://apihub.agnes-ai.com/agnesapi?video_id=video_abc&model_name=agnes-video-2.5-flash',
+      'GET https://cdn.agnes-ai.com/out/video_abc.mp4',
+    ])
+  })
+
   it('cancels upstream job when signal aborts', async () => {
     const cancelled: string[] = []
     const ac = new AbortController()
