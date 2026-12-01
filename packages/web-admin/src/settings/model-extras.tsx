@@ -1,31 +1,33 @@
 import type { ConfigAccount, ConfigSnapshot } from '@agnes/protocol'
 import {
   createDocumentLocaleSource,
+  renderRegion,
   SettingsBlock,
   SettingsDrill,
   SettingsGroup,
   SettingsInfo,
   SettingsTag,
+  type Translate,
   UiLocaleProvider,
   type UiLocaleSource,
+  unmountRegion,
   useUiText,
   WEB_UI_LOCALE_NAMESPACE,
   webUiLocaleCatalog,
 } from '@agnes/web-ui'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { optionalElement } from './dialog.js'
 import {
   getMediaSettingsBinding,
   MediaModelsPanel,
+  type MediaSettingsBinding,
+  setMediaSettingsBinding,
   subscribeMediaSettingsBinding,
 } from './media-models.js'
-import { ModelSlotsPanel, type ModelSlotsState, modelSlotsSettings } from './model-slots.js'
+import { ModelSlotsPanel, type ModelSlotsState, modelSlotsPanel, modelSlotsSettings } from './model-slots.js'
 import { KIND_PROVIDERS } from './side-models/model.js'
-import { SideModelsPanel } from './side-models.js'
-import {
-  getVoiceSettingsBinding,
-  subscribeVoiceSettingsBinding,
-  VoiceSettingsPanel,
-} from './voice.js'
+import { SideModelsPanel, sideModelsPanel } from './side-models.js'
+import { getVoiceSettingsBinding, subscribeVoiceSettingsBinding, VoiceSettingsPanel } from './voice.js'
 
 let documentLocale: UiLocaleSource | undefined
 
@@ -83,6 +85,7 @@ function SpecializedModelsInner() {
     }
   }, [])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: account removals can prune slots on the backend.
   useEffect(() => {
     const controller = new AbortController()
     void refreshSlots(controller.signal)
@@ -94,6 +97,7 @@ function SpecializedModelsInner() {
     }
   }, [refreshSlots, effectiveConfig?.revision])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh voice selection summary when accounts change.
   useEffect(() => {
     if (!voice) return
     let live = true
@@ -114,7 +118,15 @@ function SpecializedModelsInner() {
   }, [voice, effectiveConfig?.revision])
 
   const decisionAccounts = useMemo(() => countByKind(accounts, 'decision'), [accounts])
+  const readyDecisionAccounts = useMemo(
+    () => decisionAccounts.filter((row) => row.enabled && row.credentialConfigured),
+    [decisionAccounts],
+  )
   const voiceAccounts = useMemo(() => countByKind(accounts, 'voice'), [accounts])
+  const readyVoiceAccounts = useMemo(
+    () => voiceAccounts.filter((row) => row.enabled && row.credentialConfigured),
+    [voiceAccounts],
+  )
 
   const auxiliaryHint = useMemo(() => {
     if (!slotsState) {
@@ -132,9 +144,7 @@ function SpecializedModelsInner() {
           ? '未设置'
           : 'Not set'
     const verifierText = modelLabel(slotsState.slots.verifier, accounts) ?? (zh ? '未设置' : 'Not set')
-    return zh
-      ? `快速：${fastText} · 验证：${verifierText}`
-      : `Fast: ${fastText} · Verifier: ${verifierText}`
+    return zh ? `快速：${fastText} · 验证：${verifierText}` : `Fast: ${fastText} · Verifier: ${verifierText}`
   }, [slotsState, accounts, zh])
 
   const auxiliaryExplicit = !!(slotsState?.slots.fast || slotsState?.slots.verifier)
@@ -152,9 +162,9 @@ function SpecializedModelsInner() {
 
   const voiceHint = useMemo(() => {
     const selected = voiceAccountRoute
-      ? voiceAccounts.find((row) => row.route === voiceAccountRoute)
-      : voiceAccounts.length === 1
-        ? voiceAccounts[0]
+      ? readyVoiceAccounts.find((row) => row.route === voiceAccountRoute)
+      : readyVoiceAccounts.length === 1
+        ? readyVoiceAccounts[0]
         : undefined
     if (selected) {
       return zh
@@ -169,7 +179,7 @@ function SpecializedModelsInner() {
     return zh
       ? '配置语音模型账户、语音输入与朗读偏好'
       : 'Configure voice model accounts, voice input and read-aloud preferences'
-  }, [voiceAccountRoute, voiceAccounts, zh])
+  }, [voiceAccountRoute, readyVoiceAccounts, voiceAccounts.length, zh])
 
   return (
     <SettingsBlock
@@ -201,7 +211,7 @@ function SpecializedModelsInner() {
             </SettingsTag>
           }
         >
-          <ModelSlotsPanel key={effectiveConfig?.revision ?? 'loading'} inline t={t} accounts={accounts} />
+          <ModelSlotsPanel inline t={t} accounts={accounts} />
         </SettingsDrill>
 
         <SettingsDrill
@@ -211,14 +221,13 @@ function SpecializedModelsInner() {
           label={zh ? '决策模型' : 'Decision models'}
           hint={decisionHint}
           value={
-            <SettingsTag tone={decisionAccounts.length > 0 ? 'ok' : 'muted'}>
-              {decisionAccounts.length > 0 ? (zh ? '已配置' : 'Configured') : zh ? '未配置' : 'Not set'}
+            <SettingsTag tone={readyDecisionAccounts.length > 0 ? 'ok' : 'muted'}>
+              {readyDecisionAccounts.length > 0 ? (zh ? '已配置' : 'Configured') : zh ? '未配置' : 'Not set'}
             </SettingsTag>
           }
         >
           {binding && (
             <SideModelsPanel
-              key={effectiveConfig?.revision ?? 'loading'}
               kind="decision"
               client={binding.client}
               configuration={effectiveConfig}
@@ -236,8 +245,8 @@ function SpecializedModelsInner() {
           label={zh ? '语音模型' : 'Voice models'}
           hint={voiceHint}
           value={
-            <SettingsTag tone={voiceAccounts.length > 0 ? 'ok' : 'muted'}>
-              {voiceAccounts.length > 0 ? (zh ? '已配置' : 'Configured') : zh ? '未配置' : 'Not set'}
+            <SettingsTag tone={readyVoiceAccounts.length > 0 ? 'ok' : 'muted'}>
+              {readyVoiceAccounts.length > 0 ? (zh ? '已配置' : 'Configured') : zh ? '未配置' : 'Not set'}
             </SettingsTag>
           }
         >
@@ -246,7 +255,6 @@ function SpecializedModelsInner() {
           ) : (
             binding && (
               <SideModelsPanel
-                key={`voice-${effectiveConfig?.revision ?? 'loading'}`}
                 kind="voice"
                 client={binding.client}
                 configuration={effectiveConfig}
@@ -275,4 +283,21 @@ export function SettingsModelExtras() {
       <SpecializedModelsInner />
     </UiLocaleProvider>
   )
+}
+
+/** Publishes the shared binding and mounts legacy side/auxiliary regions when present in standalone fixtures. */
+export function createSideRegionsMount(tr: Translate) {
+  let renderedSlots: HTMLElement | undefined
+  let renderedSideModels: HTMLElement | undefined
+  return (binding: MediaSettingsBinding): void => {
+    setMediaSettingsBinding(binding)
+    const slotsHost = optionalElement('config-auxiliary-models', 'div')
+    if (renderedSlots && renderedSlots !== slotsHost) unmountRegion(renderedSlots)
+    renderedSlots = slotsHost
+    if (slotsHost) renderRegion(slotsHost, modelSlotsPanel(binding.configuration, tr))
+    const sideHost = optionalElement('config-side-models', 'div')
+    if (renderedSideModels && renderedSideModels !== sideHost) unmountRegion(renderedSideModels)
+    renderedSideModels = sideHost
+    if (sideHost) renderRegion(sideHost, sideModelsPanel(binding))
+  }
 }

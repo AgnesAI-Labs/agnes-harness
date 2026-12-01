@@ -6,11 +6,19 @@ import { hasPendingCloudBoot, localLocationUrl } from './backends/local-workbenc
 export const isDeferredCloudSettings = (): boolean =>
   !backendFrame() && (hasPendingCloudBoot() || new URLSearchParams(location.search).has('remote'))
 
+const FRAME_DETAIL_COLLAPSE: Readonly<Record<string, string>> = {
+  'model/account': 'model',
+  'model/image-models/image-account': 'model/image-models',
+  'model/video-models/video-account': 'model/video-models',
+  'model/decision-models/side-model': 'model/decision-models',
+  'model/voice-models/voice-account': 'model/voice-models',
+}
+
 export function redirectFrameSettingsLink(
   section: string | null = new URLSearchParams(location.search).get('settings'),
 ): boolean {
   if (!backendFrame() || !section) return false
-  const relayed = section === 'model/account' ? 'model' : section
+  const relayed = FRAME_DETAIL_COLLAPSE[section] ?? section
   if (!requestLocalManagement({ kind: 'settings', section: relayed })) return false
   clearSettingsLink()
   return true
@@ -23,6 +31,9 @@ function normalizeSettingsLevels(levels: readonly string[]): string[] {
   if (head === 'media') return ['model', ...rest]
   if (head === 'auxiliary-models') return ['model', 'auxiliary-models', ...rest]
   if (head === 'side-models') return ['model', 'decision-models', ...rest]
+  if (head === 'model' && (rest[0] === 'side-model' || rest[0] === 'add-side-model')) {
+    return ['model', 'decision-models', ...rest]
+  }
   return [settingsRoute(head).id, ...rest]
 }
 
@@ -159,7 +170,10 @@ export function consumeSettingsLink(): { id: string; anchor: string } {
   const currentHref = `${location.pathname}${location.search}${location.hash}`
   if (!deferred && requested) {
     const nextHref = address.href(normalizeSettingsLevels(levels))
-    if (nextHref !== currentHref) history.replaceState(history.state, '', nextHref)
+    if (nextHref !== currentHref) {
+      history.replaceState(history.state, '', nextHref)
+      window.dispatchEvent(new Event(SETTINGS_ROUTE_EVENT))
+    }
   }
   if (!deferred && subsection && !requested) {
     const normalized = localLocationUrl()

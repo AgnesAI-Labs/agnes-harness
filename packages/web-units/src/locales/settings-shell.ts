@@ -49,7 +49,8 @@ export const settingsShellLocaleCatalog: LocaleCatalog = {
     'settings-shell.page.diagnostics': 'Run diagnostics',
     'settings-shell.page.discover': 'Discover',
     'settings-shell.page.installed': 'Installed',
-    'settings-shell.keywords.accounts': 'model account provider key connection',
+    'settings-shell.keywords.accounts':
+      'model account provider key connection voice speech audio read aloud tts stt image video auxiliary decision specialized',
     'settings-shell.keywords.plugins': 'plugin install discover examples agent',
     'settings-shell.keywords.skills': 'skill review feedback publish',
     'settings-shell.keywords.tools': 'MCP web search computer use connection',
@@ -181,7 +182,8 @@ export const settingsShellLocaleCatalog: LocaleCatalog = {
     'settings-shell.page.diagnostics': '运行诊断',
     'settings-shell.page.discover': '发现',
     'settings-shell.page.installed': '已安装',
-    'settings-shell.keywords.accounts': '模型 账户 提供商 密钥 连接',
+    'settings-shell.keywords.accounts':
+      '模型 账户 提供商 密钥 连接 语音 朗读 语音输入 图像 生图 视频 生视频 辅助 决策 专项',
     'settings-shell.keywords.plugins': '插件 安装 发现 官方示例 agent',
     'settings-shell.keywords.skills': '技能 待审阅 反馈 发布',
     'settings-shell.keywords.tools': 'MCP 网页搜索 电脑操作 连接',

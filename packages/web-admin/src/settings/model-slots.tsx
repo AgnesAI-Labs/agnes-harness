@@ -16,6 +16,7 @@ import {
 } from '@agnes/web-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PluginAdminApi } from '../admin/plugins/api.js'
+import { refreshMediaSettingsRevision } from './media-models.js'
 
 /** A save refused because the settings changed elsewhere since they were read. */
 class ModelSlotsConflict extends Error {}
@@ -173,6 +174,7 @@ export function ModelSlotsPanel({
       const next = await modelSlotsSettings({ revision: state.revision, slots }, lifetime.current?.signal)
       if (lifetime.current?.signal.aborted) return
       setState(next)
+      refreshMediaSettingsRevision()
       reportSuccess('model-slots', t('modelSettings.slots.saved'))
       window.dispatchEvent(new Event('agnes:model-slots-changed'))
     } catch (cause) {

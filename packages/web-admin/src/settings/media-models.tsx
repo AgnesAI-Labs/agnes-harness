@@ -233,11 +233,17 @@ export function MediaModelsPanel({
     [zh],
   )
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: account removals can prune media slots on the backend.
   useEffect(() => {
     const controller = new AbortController()
     abortRef.current = controller
     void loadSlots(controller.signal)
-    return () => controller.abort()
+    const onSlotsChanged = () => void loadSlots(controller.signal)
+    window.addEventListener('agnes:model-slots-changed', onSlotsChanged)
+    return () => {
+      controller.abort()
+      window.removeEventListener('agnes:model-slots-changed', onSlotsChanged)
+    }
   }, [loadSlots, effectiveConfig?.revision])
 
   const accounts = effectiveConfig?.accounts ?? []
@@ -290,6 +296,7 @@ export function MediaModelsPanel({
       )
       if (!abortRef.current?.signal.aborted) {
         setSlotsState(saved)
+        refreshMediaSettingsRevision()
         reportSuccess(
           `media-slot-${kind}`,
           kind === 'image'
@@ -304,6 +311,7 @@ export function MediaModelsPanel({
       }
     } catch {
       if (!abortRef.current?.signal.aborted) {
+        void loadSlots(abortRef.current?.signal)
         setError(zh ? '保存失败，请重试。' : 'Could not save media model slot.')
       }
     } finally {
@@ -347,11 +355,8 @@ export function MediaModelsPanel({
     const matched = current
       ? options.find((opt) => opt.route === current.route && opt.model === current.model)
       : undefined
-    const defaultText = matched
-      ? matched.label
-      : current
-        ? `${current.route} · ${current.model}`
-        : options[0]?.label
+    const autoDefault = options.find((opt) => opt.group === 'dedicated')?.label ?? options[0]?.label
+    const defaultText = matched ? matched.label : autoDefault
     const dedicatedText =
       dedicated.length > 0
         ? zh
@@ -412,9 +417,7 @@ export function MediaModelsPanel({
             : 'No eligible model configured'
 
     const requestedId = editingAccountId[kind] ?? readMediaAccountParam()
-    const editingAccount = requestedId
-      ? dedicated.find((row) => row.accountId === requestedId)
-      : dedicated[0]
+    const editingAccount = requestedId ? dedicated.find((row) => row.accountId === requestedId) : dedicated[0]
     const badgeGlyph = isImage ? (zh ? '图' : 'I') : zh ? '视' : 'V'
 
     return (
@@ -486,8 +489,7 @@ export function MediaModelsPanel({
 
         <SettingsBlock
           bare
-          className="side-models"
-          style={{ marginTop: '16px' }}
+          className="side-models media-models-dedicated-block"
           label={
             <>
               {isImage
@@ -587,7 +589,7 @@ export function MediaModelsPanel({
                         </span>
                       </span>
                     </span>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <span className="side-model-row-actions">
                       <StateSwitch
                         label={account.label}
                         checked={account.enabled}
@@ -650,15 +652,6 @@ export function MediaModelsPanel({
                           ]}
                         />
                       )}
-                      <Button
-                        htmlType="button"
-                        appearance="ghost"
-                        aria-label={zh ? `查看 ${account.label} 详情` : `Inspect ${account.label}`}
-                        disabled={!effectiveCanSave || busy}
-                        onClick={() => openDetail(kind, account)}
-                      >
-                        <Icon name="chevron-right" />
-                      </Button>
                     </span>
                   </div>
                 )
@@ -711,7 +704,7 @@ export function MediaModelsPanel({
                       : 'This account may have been removed. Go back to pick another one.'
                   }
                 />
-                <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: '12px' }}>
+                <div className="side-models-empty-actions">
                   <Button htmlType="button" appearance="ghost" onClick={() => subpages.back()}>
                     {zh ? '返回列表' : 'Back to list'}
                   </Button>
@@ -725,13 +718,7 @@ export function MediaModelsPanel({
         <SettingsSubpage
           id={ids.add}
           title={
-            isImage
-              ? zh
-                ? '添加图像模型'
-                : 'Add image model'
-              : zh
-                ? '添加视频模型'
-                : 'Add video model'
+            isImage ? (zh ? '添加图像模型' : 'Add image model') : zh ? '添加视频模型' : 'Add video model'
           }
         >
           <MediaAccountEditor
@@ -821,4 +808,13 @@ export function subscribeMediaSettingsBinding(listener: () => void) {
 export function setMediaSettingsBinding(binding: MediaSettingsBinding | undefined): void {
   activeBinding = binding
   for (const listener of bindingListeners) listener()
+}
+
+export function refreshMediaSettingsRevision(): void {
+  const binding = activeBinding
+  if (!binding) return
+  void binding.client.get().then(
+    (saved) => binding.onSaved(saved),
+    () => undefined,
+  )
 }

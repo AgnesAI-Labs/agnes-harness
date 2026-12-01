@@ -119,7 +119,7 @@ export function accountModelInputs(host: HTMLElement | undefined, changed: () =>
                 />
               ))}
               {mediaCaps.length > 0 && (
-                <div style={{ marginTop: '8px' }}>
+                <div className="account-media-protocol-wrap">
                   <SettingsSelect
                     aria-label={zh ? '媒体生成协议' : 'Media protocol'}
                     value={mediaWire}
@@ -130,9 +130,15 @@ export function accountModelInputs(host: HTMLElement | undefined, changed: () =>
                     }}
                   >
                     <option value="">{zh ? '协议：自动识别' : 'Protocol: Auto'}</option>
-                    <option value="openrouter-images">OpenRouter / Chat Modalities</option>
-                    <option value="openai-images">OpenAI Images (/v1/images/generations)</option>
-                    <option value="openai-videos">OpenAI Videos (/v1/videos)</option>
+                    <option value="openrouter-images">
+                      {zh ? 'OpenRouter / 对话多模态输出' : 'OpenRouter / Chat Modalities'}
+                    </option>
+                    <option value="openai-images">
+                      {zh ? 'OpenAI Images 兼容（/v1/images）' : 'OpenAI Images (/v1/images/generations)'}
+                    </option>
+                    <option value="openai-videos">
+                      {zh ? 'OpenAI Videos 兼容（/v1/videos）' : 'OpenAI Videos (/v1/videos)'}
+                    </option>
                   </SettingsSelect>
                 </div>
               )}

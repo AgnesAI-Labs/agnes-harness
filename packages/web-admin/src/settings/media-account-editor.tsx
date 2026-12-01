@@ -190,16 +190,22 @@ export function MediaAccountEditor({
   const [formError, setFormError] = useState('')
   const fallbackIdRef = useRef(crypto.randomUUID().slice(0, 8))
   const probeSeqRef = useRef(0)
+  const createdCredRef = useRef<{ key: string; id: string }>()
+
+  useEffect(
+    () => () => {
+      probeSeqRef.current += 1
+    },
+    [],
+  )
 
   const trimmedUrl = baseUrl.trim()
   const trimmedKey = apiKey.trim()
   const reusedRef = credMode === 'reuse' && reusedAccountId ? `account://${reusedAccountId}` : ''
   const endpointChanged =
     account !== undefined && trimmedUrl.replace(/\/$/, '') !== account.baseUrl.replace(/\/$/, '')
-  const hasUsableCredential =
-    credMode === 'reuse'
-      ? reusedRef !== ''
-      : trimmedKey !== '' || (account !== undefined && !endpointChanged)
+  const hasSavedKey = account !== undefined && account.credentialConfigured && !endpointChanged
+  const hasUsableCredential = credMode === 'reuse' ? reusedRef !== '' : trimmedKey !== '' || hasSavedKey
 
   const activePreset = presets.find((p) => p.wire === wire) ?? presets[0]!
 
@@ -212,11 +218,7 @@ export function MediaAccountEditor({
         providerId: 'agnes-media-image',
         baseUrl: trimmedUrl,
         ...(account ? { accountId: account.accountId } : {}),
-        ...(credMode === 'reuse'
-          ? { credentialRef: reusedRef }
-          : trimmedKey
-            ? { apiKey: trimmedKey }
-            : {}),
+        ...(credMode === 'reuse' ? { credentialRef: reusedRef } : trimmedKey ? { apiKey: trimmedKey } : {}),
       })
       if (seq !== probeSeqRef.current) return
       if (result.catalogueError) {
@@ -270,23 +272,36 @@ export function MediaAccountEditor({
 
   // Automatically test connection & fetch models after filling Base URL + credential.
   useEffect(() => {
-    if (!endpointOk(trimmedUrl) || !hasUsableCredential) return
+    if (!endpointOk(trimmedUrl) || !hasUsableCredential) {
+      probeSeqRef.current += 1
+      setProbe((prev) => (prev.state === 'loading' ? { state: 'idle' } : prev))
+      return
+    }
     const timer = setTimeout(() => {
       void runProbe()
     }, 450)
     return () => clearTimeout(timer)
   }, [hasUsableCredential, runProbe, trimmedUrl])
 
+  const clearFetchedAutoSelection = () => {
+    if (account) return
+    const prevListed = new Set(listedIds)
+    setListedIds([])
+    setSelectedIds((prev) => prev.filter((id) => !prevListed.has(id)))
+  }
+
   const handleWireChange = (nextWire: MediaWire) => {
     const prevDefault = presets.find((p) => p.wire === wire)?.baseUrl
     const nextDefault = presets.find((p) => p.wire === nextWire)?.baseUrl
     setWire(nextWire)
     if (!account && nextDefault && (!trimmedUrl || trimmedUrl === prevDefault)) {
+      clearFetchedAutoSelection()
       setBaseUrl(nextDefault)
     }
   }
 
   const handleReuseSelect = (nextAccountId: string) => {
+    clearFetchedAutoSelection()
     setReusedAccountId(nextAccountId)
     const chosen = reusableAccounts.find((row) => row.accountId === nextAccountId)
     if (chosen && !account) {
@@ -353,28 +368,47 @@ export function MediaAccountEditor({
       if (credMode === 'reuse') {
         credentialRef = reusedRef
       } else if (trimmedKey) {
-        const created = await credStore.create(finalLabel, trimmedKey)
-        credentialRef = created.id
+        const cacheKey = `${finalLabel}\0${trimmedKey}`
+        if (createdCredRef.current?.key === cacheKey) {
+          credentialRef = createdCredRef.current.id
+        } else {
+          const created = await credStore.create(finalLabel, trimmedKey)
+          createdCredRef.current = { key: cacheKey, id: created.id }
+          credentialRef = created.id
+        }
       }
 
       const takenIds = new Set((configuration?.accounts ?? []).map((row) => row.accountId))
       const accountId = account?.accountId ?? accountIdFor(finalLabel, takenIds, fallbackIdRef.current)
+      const selectedSet = new Set(selectedIds)
+      const existingById = new Map((account?.models ?? []).map((m) => [m.id, m]))
       // Preserve models of the opposite capability if editing a legacy mixed media account.
       const preservedOther: ConfigModel[] = account
-        ? account.models.filter((m) => {
-            const caps = m.mediaCapabilities
-            if (caps?.length) return !caps.includes(kind)
-            return kind === 'video' ? m.mediaWire !== 'openai-videos' : m.mediaWire === 'openai-videos'
+        ? account.models.flatMap((m) => {
+            if (selectedSet.has(m.id)) return []
+            const otherCaps = (
+              m.mediaCapabilities?.length
+                ? m.mediaCapabilities
+                : m.mediaWire === 'openai-videos'
+                  ? (['video'] as const)
+                  : (['image'] as const)
+            ).filter((c) => c !== kind)
+            return otherCaps.length > 0 ? [{ ...m, mediaCapabilities: otherCaps }] : []
           })
         : []
-      const kindModels: ConfigModel[] = selectedIds.map((id) => ({
-        id,
-        name: id,
-        contextWindow: MEDIA_LIMITS.contextWindow,
-        maxTokens: MEDIA_LIMITS.maxTokens,
-        mediaCapabilities: [kind],
-        mediaWire: wire,
-      }))
+      const kindModels: ConfigModel[] = selectedIds.map((id) => {
+        const prev = existingById.get(id)
+        const otherCaps = (prev?.mediaCapabilities ?? []).filter((c) => c !== kind)
+        return {
+          id,
+          name: prev?.name || id,
+          contextWindow: prev?.contextWindow ?? MEDIA_LIMITS.contextWindow,
+          maxTokens: prev?.maxTokens ?? MEDIA_LIMITS.maxTokens,
+          ...(prev?.cost ? { cost: prev.cost } : {}),
+          mediaCapabilities: [...otherCaps, kind],
+          mediaWire: wire,
+        }
+      })
       const models = [...kindModels, ...preservedOther]
       const saved = await client.save({
         providerId: 'agnes-media-image',
@@ -403,7 +437,9 @@ export function MediaAccountEditor({
       if (code === 'CONFIG_REVISION_CONFLICT') {
         const fresh = await client.get().catch(() => undefined)
         if (fresh) await onSaved(fresh)
-        setFormError(zh ? '配置已被其他操作更新，请重新点击保存。' : 'Configuration changed; try saving again.')
+        setFormError(
+          zh ? '配置已被其他操作更新，请重新点击保存。' : 'Configuration changed; try saving again.',
+        )
       } else if (code === 'CONFIG_CREDENTIAL_REJECTED') {
         setFormError(zh ? '凭据验证未通过，请检查 API Key。' : 'Credential was rejected.')
       } else {
@@ -498,11 +534,7 @@ export function MediaAccountEditor({
 
           <Field
             label={zh ? '服务地址' : 'Base URL'}
-            hint={
-              zh
-                ? '接口地址，通常以 /v1 结尾'
-                : 'Endpoint address, usually ending with /v1'
-            }
+            hint={zh ? '接口地址，通常以 /v1 结尾' : 'Endpoint address, usually ending with /v1'}
           >
             <SettingsInput
               className="side-editor-mono"
@@ -535,9 +567,10 @@ export function MediaAccountEditor({
             </Field>
           ) : (
             <Field
-              label="API Key"
+              label={zh ? 'API 密钥' : 'API Key'}
+              htmlFor={`media-editor-apikey-${kind}`}
               hint={
-                account && !endpointChanged
+                hasSavedKey
                   ? zh
                     ? '留空则保留当前已保存的密钥；填写新密钥会自动测试并更新。'
                     : 'Leave blank to keep the saved key; enter a new key to test and replace it.'
@@ -546,13 +579,14 @@ export function MediaAccountEditor({
                     : 'Stored encrypted locally and tested automatically.'
               }
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <div className="media-apikey-row">
                 <SettingsInput
+                  id={`media-editor-apikey-${kind}`}
                   type={showKey ? 'text' : 'password'}
                   autoComplete="off"
                   data-testid={`media-editor-apikey-${kind}`}
                   placeholder={
-                    account && !endpointChanged
+                    hasSavedKey
                       ? zh
                         ? '输入新密钥或留空保持不变'
                         : 'Enter a new key or keep current'
@@ -599,7 +633,9 @@ export function MediaAccountEditor({
               size="small"
               htmlType="button"
               data-testid={`media-editor-fetch-${kind}`}
-              disabled={saving || probe.state === 'loading' || !endpointOk(trimmedUrl) || !hasUsableCredential}
+              disabled={
+                saving || probe.state === 'loading' || !endpointOk(trimmedUrl) || !hasUsableCredential
+              }
               onClick={() => void runProbe()}
             >
               {probe.state === 'loading'
@@ -614,6 +650,7 @@ export function MediaAccountEditor({
 
           {listedIds.length > 12 && (
             <SettingsInput
+              aria-label={zh ? '筛选已拉取的模型 ID' : 'Filter fetched model IDs'}
               data-testid={`media-editor-filter-${kind}`}
               placeholder={zh ? '搜索拉取到的模型 ID…' : 'Filter fetched model IDs…'}
               value={filterText}
@@ -675,22 +712,12 @@ export function MediaAccountEditor({
 
       {formError && <Banner tone="error">{formError}</Banner>}
 
-      <div
-        className="side-editor-actions"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '12px',
-          marginTop: '16px',
-          paddingTop: '12px',
-          borderTop: '1px solid var(--agnes-line-primary)',
-        }}
-      >
+      <div className="side-editor-actions">
         <div>
-          {account && onDelete && (
-            confirmDelete ? (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+          {account &&
+            onDelete &&
+            (confirmDelete ? (
+              <span className="side-model-row-actions">
                 <Button
                   htmlType="button"
                   appearance="danger"
@@ -722,10 +749,9 @@ export function MediaAccountEditor({
               >
                 {zh ? '删除账户' : 'Remove account'}
               </Button>
-            )
-          )}
+            ))}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div className="side-editor-actions-group">
           <Button htmlType="button" appearance="ghost" disabled={saving} onClick={onCancel}>
             {zh ? '取消' : 'Cancel'}
           </Button>

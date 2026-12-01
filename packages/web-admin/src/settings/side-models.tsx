@@ -6,16 +6,16 @@ import {
   EmptyState,
   Icon,
   preserveRouteParams,
-  SIDE_MODEL_PAGE_IDS,
   SettingsGroup,
   SettingsSubpage,
+  SIDE_MODEL_PAGE_IDS,
   SUBPAGE_CLOSE_EVENT,
   setSettingsSideModelPage,
   UiLocaleProvider,
   useSettingsSubpages,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { captureRequest, useRequestScope } from './async-request.js'
 import { configurationField } from './dialog.js'
@@ -69,7 +69,7 @@ export function SideModelsPanel({ credentials, ...props }: PanelProps) {
 
 /** Mount helper for the settings controller's renderRegion, mirroring modelSlotsPanel. */
 export function sideModelsPanel(props: PanelProps) {
-  return <SideModelsPanel key={props.configuration?.revision ?? 'loading'} {...props} />
+  return <SideModelsPanel {...props} />
 }
 
 const closePage = (page: HTMLElement | undefined) =>
@@ -198,12 +198,12 @@ function SideModels({
   }, [credentials, editorOpen])
 
   const revision = configuration?.revision ?? 0
-  const takenIds = new Set(accounts.map((row) => row.accountId))
-  const resetMessages = () => {
+  const takenIds = new Set((configuration?.accounts ?? []).map((row) => row.accountId))
+  const resetMessages = useCallback(() => {
     setStatus('')
     setFieldError(undefined)
     setTestState('')
-  }
+  }, [])
   /** What a preset fills in: its label, endpoint and models. The credential is the user's to pick. */
   const presetFields = (preset: AdapterPreset) => ({
     providerId: preset.provider,
@@ -261,10 +261,16 @@ function SideModels({
   accountsRef.current = accounts
   const addDraftRef = useRef(addDraft)
   addDraftRef.current = addDraft
+  const wasVoiceEditRef = useRef(false)
+  const pendingAttachModeRef = useRef<'add' | 'edit'>()
   useEffect(() => {
     if (!voicePaged) return
     const top = subpages.stack.at(-1)
     if (top === VOICE_SUBPAGE_IDS.add) {
+      if (wasVoiceEditRef.current) {
+        wasVoiceEditRef.current = false
+        syncSideAccountParam(undefined)
+      }
       setPaged(true)
       if (!draftRef.current || !draftRef.current.isNew) {
         resetMessages()
@@ -273,12 +279,14 @@ function SideModels({
       return
     }
     if (top === VOICE_SUBPAGE_IDS.edit) {
+      wasVoiceEditRef.current = true
       setPaged(true)
       const currentDraft = draftRef.current
       if (currentDraft && !currentDraft.isNew) {
         syncSideAccountParam(currentDraft.accountId)
         return
       }
+      if (configuration === undefined) return
       const requestedId = readSideAccountParam()
       const matched = requestedId
         ? accountsRef.current.find((row) => row.accountId === requestedId)
@@ -293,29 +301,35 @@ function SideModels({
       }
       return
     }
+    if (wasVoiceEditRef.current) {
+      wasVoiceEditRef.current = false
+      if (top !== 'account' && top !== 'side-model' && top !== 'image-account' && top !== 'video-account') {
+        syncSideAccountParam(undefined)
+      }
+    }
     if (draftRef.current) {
       editorEpoch.current++
       setBusy(false)
       setDraft(undefined)
     }
     setPaged(false)
-  }, [voicePaged, subpages.stack, configuration?.revision])
+  }, [voicePaged, subpages.stack, configuration, resetMessages])
 
   // The pane lends its page while it is open. A page opened by a link or by history has no draft:
-  // the add page starts one, the edit page restores by `?account=<id>` (or closes if none matches).
+  // the add page starts one, the edit page restores by `?account=<id>` once configuration is loaded.
   const attach = useRef<(node: HTMLElement, mode: 'add' | 'edit') => () => void>(() => () => {})
   attach.current = (node, mode) => {
     setPage(node)
     setPaged(true)
+    pendingAttachModeRef.current = mode
     if (!draftRef.current) {
       if (mode === 'add') {
+        syncSideAccountParam(undefined)
         resetMessages()
         setDraft(addDraft())
-      } else {
+      } else if (configuration !== undefined) {
         const requestedId = readSideAccountParam()
-        const matched = requestedId
-          ? accounts.find((row) => row.accountId === requestedId)
-          : undefined
+        const matched = requestedId ? accounts.find((row) => row.accountId === requestedId) : undefined
         const restored = matched ? savedDraft(matched) : undefined
         if (restored) {
           resetMessages()
@@ -328,11 +342,27 @@ function SideModels({
     }
     return () => {
       editorEpoch.current++
+      pendingAttachModeRef.current = undefined
       setBusy(false)
       setPage((current) => (current === node ? undefined : current))
       setDraft(undefined)
+      syncSideAccountParam(undefined)
     }
   }
+  useEffect(() => {
+    if (kind !== 'decision' || !page || pendingAttachModeRef.current !== 'edit') return
+    if (draftRef.current || configuration === undefined) return
+    const requestedId = readSideAccountParam()
+    const matched = requestedId ? accountsRef.current.find((row) => row.accountId === requestedId) : undefined
+    const restored = matched ? savedDraft(matched) : undefined
+    if (restored) {
+      resetMessages()
+      setDraft(restored)
+      syncSideAccountParam(restored.accountId)
+    } else {
+      queueMicrotask(() => closePage(page))
+    }
+  }, [kind, page, configuration, resetMessages])
   useEffect(() => {
     if (kind !== 'decision') return
     setSettingsSideModelPage({ attach: (node, mode) => attach.current(node, mode) })
@@ -628,37 +658,29 @@ function SideModels({
       </SideModelList>
       {voicePaged ? (
         <>
-          <SettingsSubpage
-            id={VOICE_SUBPAGE_IDS.edit}
-            title={zh ? '账户详情' : 'Account details'}
-          >
-            {draft && !draft.isNew ? (
-              editor
-            ) : (
-              configuration !== undefined && (
-                <SettingsGroup className="side-models-empty">
-                  <EmptyState
-                    icon={<Icon name="mic" />}
-                    title={zh ? '未找到对应的语音账户' : 'Voice account not found'}
-                    description={
-                      zh
-                        ? '该账户可能已被删除，请返回列表重新选择。'
-                        : 'This account may have been removed. Go back to pick another one.'
-                    }
-                  />
-                  <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: '12px' }}>
-                    <Button htmlType="button" appearance="ghost" onClick={() => subpages.back()}>
-                      {zh ? '返回列表' : 'Back to list'}
-                    </Button>
-                  </div>
-                </SettingsGroup>
-              )
-            )}
+          <SettingsSubpage id={VOICE_SUBPAGE_IDS.edit} title={zh ? '账户详情' : 'Account details'}>
+            {draft && !draft.isNew
+              ? editor
+              : configuration !== undefined && (
+                  <SettingsGroup className="side-models-empty">
+                    <EmptyState
+                      icon={<Icon name="mic" />}
+                      title={zh ? '未找到对应的语音账户' : 'Voice account not found'}
+                      description={
+                        zh
+                          ? '该账户可能已被删除，请返回列表重新选择。'
+                          : 'This account may have been removed. Go back to pick another one.'
+                      }
+                    />
+                    <div className="side-models-empty-actions">
+                      <Button htmlType="button" appearance="ghost" onClick={() => subpages.back()}>
+                        {zh ? '返回列表' : 'Back to list'}
+                      </Button>
+                    </div>
+                  </SettingsGroup>
+                )}
           </SettingsSubpage>
-          <SettingsSubpage
-            id={VOICE_SUBPAGE_IDS.add}
-            title={zh ? '添加语音模型' : 'Add voice model'}
-          >
+          <SettingsSubpage id={VOICE_SUBPAGE_IDS.add} title={zh ? '添加语音模型' : 'Add voice model'}>
             {draft?.isNew ? editor : null}
           </SettingsSubpage>
         </>

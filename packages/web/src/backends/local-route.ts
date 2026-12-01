@@ -61,8 +61,11 @@ export function localWorkbenchRoute(value: unknown): string | undefined {
   if (
     (settings?.[0] === 'model' &&
       (settings[1] === 'account' ||
+        settings[1] === 'side-model' ||
         (settings.length >= 3 && MODEL_DETAIL_SUBPAGES.has(settings[2] ?? '')))) ||
-    (settings?.[0] === 'media' && (settings[2] === 'image-account' || settings[2] === 'video-account'))
+    (settings?.[0] === 'media' && (settings[2] === 'image-account' || settings[2] === 'video-account')) ||
+    (settings?.[0] === 'voice' && settings[1] === 'voice-account') ||
+    (settings?.[0] === 'side-models' && settings[1] === 'side-model')
   )
     copy('account', (id) => bounded(id, 512))
   const hash = settings && settingsAnchor.test(url.hash) ? url.hash : ''

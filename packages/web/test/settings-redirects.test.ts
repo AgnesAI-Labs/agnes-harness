@@ -1,5 +1,6 @@
 /** @vitest-environment happy-dom */
 
+import { SETTINGS_ROUTE_EVENT } from '@agnes/web-ui'
 import { settingsRoute } from '@agnes/web-units'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
@@ -150,9 +151,20 @@ it('keeps a settings address readable across repeated startup reads', () => {
   expect(consumeSettingsLink()).toEqual({ id: 'diagnostics', anchor: '' })
   expect(new URL(location.href).searchParams.get('settings')).toBe('diagnostics/otlp')
   history.replaceState(null, '', '/?session=s1&settings=voice')
-  expect(consumeSettingsLink()).toEqual({ id: 'model', anchor: 'voice-models' })
-  expect(new URL(location.href).searchParams.get('settings')).toBe('model/voice-models')
-  history.replaceState(null, '', '/?session=s1&settings=media/video-models/video-account&account=v1')
-  expect(consumeSettingsLink()).toEqual({ id: 'model', anchor: '' })
-  expect(new URL(location.href).searchParams.get('settings')).toBe('model/video-models/video-account')
+  const routeEvents = vi.fn()
+  window.addEventListener(SETTINGS_ROUTE_EVENT, routeEvents)
+  try {
+    expect(consumeSettingsLink()).toEqual({ id: 'model', anchor: 'voice-models' })
+    expect(new URL(location.href).searchParams.get('settings')).toBe('model/voice-models')
+    expect(routeEvents).toHaveBeenCalledOnce()
+    history.replaceState(null, '', '/?session=s1&settings=media/video-models/video-account&account=v1')
+    expect(consumeSettingsLink()).toEqual({ id: 'model', anchor: '' })
+    expect(new URL(location.href).searchParams.get('settings')).toBe('model/video-models/video-account')
+    expect(routeEvents).toHaveBeenCalledTimes(2)
+    history.replaceState(null, '', '/?session=s1&settings=model/side-model&account=dec-1')
+    expect(consumeSettingsLink()).toEqual({ id: 'model', anchor: '' })
+    expect(new URL(location.href).searchParams.get('settings')).toBe('model/decision-models/side-model')
+  } finally {
+    window.removeEventListener(SETTINGS_ROUTE_EVENT, routeEvents)
+  }
 })

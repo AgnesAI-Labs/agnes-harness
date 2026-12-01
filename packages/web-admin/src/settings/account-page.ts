@@ -50,6 +50,11 @@ export function bindAccountPage(
         delete form.dataset.page
         const ours = closing
         closing = false
+        const url = new URL(location.href)
+        if (url.searchParams.get('settings') === 'model' && url.searchParams.has('account')) {
+          url.searchParams.delete('account')
+          history.replaceState(history.state, '', preserveRouteParams(url))
+        }
         if (!ours)
           queueMicrotask(() => {
             // React is still committing the departing page here. Only its living parent may
@@ -78,6 +83,7 @@ export function bindAccountPage(
       }
       return true
     },
+    isOpen: (): boolean => !!host && !closing,
     /** Leave the account page if it is open; false when the form is in the fallback dialog. */
     leave(): boolean {
       if (!host || closing) return !!host
