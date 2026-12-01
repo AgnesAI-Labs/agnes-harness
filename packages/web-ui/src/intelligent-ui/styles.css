@@ -1062,8 +1062,12 @@
   }
   .deliverable-media-img-trigger {
     display: block;
+    width: auto;
+    height: auto;
     padding: 0;
+    margin: 0;
     border: 0;
+    line-height: 0;
     background: transparent;
     cursor: pointer;
     max-width: 100%;

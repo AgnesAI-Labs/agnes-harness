@@ -1,6 +1,6 @@
-import { Button } from '../ui/button.js'
-import { IconButton } from '../ui/icon-button.js'
 import { StatusMessage } from '../feedback.js'
+import { Button } from '../ui/button.js'
+import { Icon } from '../ui/icon.js'
 
 export type InlineMediaOpenDetail = Readonly<{
   url: string
@@ -81,31 +81,34 @@ export function InlineMediaCard({
           </div>
         ) : (
           <div className="deliverable-media-card" data-testid="deliverable-image-card">
-            <Button
-              appearance="ghost"
+            <button
+              type="button"
               className="deliverable-media-img-trigger"
               onClick={openEditor}
               aria-label={`${zh ? '编辑图像' : 'Edit image'}: ${name}`}
             >
               <img className="deliverable-media-img" src={url} alt={description || name} decoding="async" />
-            </Button>
+            </button>
             <div className="deliverable-media-overlay">
-              <Button
-                appearance="ghost"
+              <button
+                type="button"
                 className="deliverable-media-edit-btn"
                 data-testid="deliverable-image-edit"
                 onClick={openEditor}
               >
                 {zh ? '编辑' : 'Edit'}
-              </Button>
-              <IconButton
-                name="download"
+              </button>
+              <button
+                type="button"
                 className="deliverable-media-download-btn"
                 data-testid="deliverable-image-download"
-                label={zh ? '下载原图' : 'Download'}
+                aria-label={zh ? '下载原图' : 'Download'}
+                title={zh ? '下载原图' : 'Download'}
                 disabled={busy}
                 onClick={onDownload}
-              />
+              >
+                <Icon name="download" size={16} />
+              </button>
             </div>
           </div>
         )
