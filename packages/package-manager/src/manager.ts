@@ -142,7 +142,7 @@ export interface PackageManager {
    * and gives up noticing hand edits to installed bytes until the next ordinary or fresh read. */
   inventory(
     profileDir: string,
-    opts?: Readonly<{ fresh?: boolean; settled?: boolean }>,
+    opts?: Readonly<{ fresh?: boolean; settled?: boolean; purpose?: 'asset-delivery' }>,
   ): Promise<InstalledInventory>
   /** Lock-free, validated snapshot read for a worker while daemon package effects hold the lock. */
   runtimePluginSnapshots(profileDir: string): Promise<readonly RuntimePluginSnapshot[]>
@@ -717,31 +717,28 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
         const clear = () => {
           if (inventoryReads.get(key)?.promise === reading) inventoryReads.delete(key)
         }
-        const read = async () => {
+        const scan = async (purpose?: 'asset-delivery') => {
+          // Let requests already arriving together join before the tree walk starts.
+          await setImmediate()
           try {
             const lock = load(profileDir)
-            return projectLocal(
-              await readInventoryAsync(lock, {
-                ...storeFor(profileDir),
-                ceiling: ceiling(lock),
-                ...(options.builtinDirectory ? { builtinDirectory: options.builtinDirectory } : {}),
-                // Static manifest interpretation is reusable only after this read verifies
-                // every file again. Fresh admission still has its own digest boundary.
-                verificationCache,
-              }),
-            )
+            const verification = {
+              ...storeFor(profileDir),
+              ceiling: ceiling(lock),
+              ...(options.builtinDirectory ? { builtinDirectory: options.builtinDirectory } : {}),
+              // Static manifest interpretation is reusable only after this read verifies
+              // every file again. Fresh admission still has its own digest boundary.
+              verificationCache,
+            }
+            return projectLocal(await readInventoryAsync(lock, verification, purpose))
           } finally {
             // No reader may join a finished verification, even before Promise settlement is observed.
             clear()
           }
         }
-        const scan = async () => {
-          // Let requests already arriving together join before the synchronous tree walk starts.
-          await setImmediate()
-          return read()
-        }
+        const purpose = opts.fresh ? opts.purpose : undefined
         reading = (
-          existsSync(profileDir) ? locked(profileDir, scan, {}, !opts.fresh, false) : scan()
+          existsSync(profileDir) ? locked(profileDir, () => scan(purpose), {}, !opts.fresh, false) : scan()
         ).finally(clear)
         // Ordinary readers may join this unfinished verification, including a fresh one.
         // A fresh admission still discards any prior read above and starts independently.

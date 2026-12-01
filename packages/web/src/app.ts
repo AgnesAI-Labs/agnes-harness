@@ -44,6 +44,7 @@ import { backendFrameStartup, installBackendFrameBridge } from './backends/frame
 import { backendFrame, requestDiagnosticBackend } from './backends/frame-context.js'
 import { localLocationUrl, localStartupSearchParams } from './backends/local-workbench-bus.js'
 import { ComposerDrafts, switchComposerDraft } from './composer-drafts.js'
+import { measurePreparation, readPreparationLists } from './preparation-timing.js'
 import { frontendBackendIdentity } from './remote-frontend.js'
 import '@agnes/web-admin/settings/registry'
 import type {
@@ -562,7 +563,7 @@ const appSessionContext: AppSessionContext = {
     sessionControls = value
   },
   get sessionPending() {
-    return sessionPending
+    return sessionPending || sessionBinding.preparing
   },
   set sessionPending(value: typeof sessionPending) {
     sessionPending = value
@@ -729,7 +730,6 @@ let profileName = ''
 const pluginUiConnection = bindPluginUiConnection(client, () => connected)
 let skinConnectionChanged: ((connected: boolean) => void) | undefined
 let moduleSessionId: string | undefined
-let initialProfileRoster: Promise<void> | undefined
 const clientRoster = createBrowserClientRoster(client, () => ({
   profile: profileName,
   sessionId: moduleSessionId,
@@ -848,9 +848,9 @@ const clientModules = await startClientModules({
     onAttachmentsChange: renderControls,
     prepareUploadSession: prepareAttachmentSession,
     onCancel: handleComposerCancel,
-    onChildControl: handleChildControl,
-    onPauseResume: handlePauseResume,
-    onEditQueued: handleEditQueued,
+    onChildControl: commandController.handleChildControl,
+    onPauseResume: commandController.handlePauseResume,
+    onEditQueued: commandController.handleEditQueued,
     onDraftChange: handleComposerDraftChange,
     onError: showError,
     onModelSelect: selectModel,
@@ -1028,19 +1028,13 @@ const controlsHistory = new Map<
   string,
   { through: number; facts: NonNullable<SessionControlStateResult['facts']> }
 >()
-const childControlRefreshTimer = setInterval(() => {
-  const session = sessionBinding.session
-  if (
-    connected &&
-    session &&
-    !sessionPending &&
-    sessionControls?.value.children?.some((child) =>
-      ['starting', 'running', 'interrupted'].includes(child.status),
-    )
-  )
-    void refreshSessionControls(session).catch(showError)
-}, 1500)
-onPageHide(() => clearInterval(childControlRefreshTimer))
+onPageHide(
+  commandController.startChildControlPolling({
+    isVisible: pageVisible,
+    onVisible: onPageVisible,
+    onFocus: onWindowFocus,
+  }),
+)
 let projection: UITimeline | undefined
 let listGeneration = 0
 // The window's first node is the session's first, so its first user message titles the task.
@@ -1121,10 +1115,9 @@ async function refreshSessionCatalog(): Promise<void> {
   loopCatalogPending = !newSessionCatalog
   renderControls()
   try {
-    const [catalog, runtime] = await Promise.all([
-      loadNewSessionCatalog(fetch, false),
-      loadRuntimeCatalog().catch(() => undefined),
-    ])
+    const [catalog, runtime] = await measurePreparation('session_catalog', () =>
+      Promise.all([loadNewSessionCatalog(fetch, false), loadRuntimeCatalog().catch(() => undefined)]),
+    )
     if (generation !== sessionCatalogGeneration) return
     newSessionCatalog = catalog
     runtimeCatalog = runtime
@@ -1727,6 +1720,7 @@ async function beginNewDraft(
   showWorkspacePicker = true,
   workspace?: WorkspaceEntry,
   supersedeSessionLoad = false,
+  initialPrompt?: string,
 ): Promise<void> {
   if (submissions.sending || (sessionPending && !(supersedeSessionLoad && sessionBinding.targetId))) return
   pluginUiEntries.close('sidebar')
@@ -1742,7 +1736,6 @@ async function beginNewDraft(
   const { binding: epoch, previous } = sessionBinding.begin()
   references.clear()
   if (previous.session && knownSessionModel) rememberWebComposer({ model: knownSessionModel })
-  const inherited = selectionFromMemory(runtimeModels, accountProvider)
   const stop = previous.stop
   moduleSessionId = undefined
   clientModules.session.setSession(undefined)
@@ -1756,7 +1749,7 @@ async function beginNewDraft(
   draftPermission = undefined
   draftBundles = []
   pendingSessionKey = crypto.randomUUID()
-  knownSessionModel = inherited.model ? modelDefaults(inherited.model) : undefined
+  knownSessionModel = defaultDraftModel()
   syncDraftPermission()
   permissionRefreshPending = false
   initialPermissionPending = undefined
@@ -1771,6 +1764,7 @@ async function beginNewDraft(
   url.hash = settingsHash
   history.replaceState(null, '', preserveRouteParams(url))
   topbarRuntime.setTaskTitle(t('app.newSession.defaultTitle'))
+  if (initialPrompt) composerRuntime.setDraft(initialPrompt)
   render()
   if (!selectedWorkspace?.available && showWorkspacePicker) workspaceController.open(true)
   else composerRuntime.focus()
@@ -1782,32 +1776,16 @@ async function beginNewDraft(
   const catalogReady = (async () => {
     await refreshSessionCatalog()
     if (sessionBinding.isCurrent(epoch) && draftingNew && !draftModelExplicit && !draftModelSettingsEdited) {
-      const adminModel = newSessionCatalog && defaultModelAdapter(newSessionCatalog.defaults)
-      const preferred = adminModel
-        ? runtimeModels.find(
-            (model) =>
-              model.id === adminModel.model &&
-              newSessionCatalog?.modelAdapters.some(
-                (adapter) =>
-                  adapter.id === adminModel.id &&
-                  adapter.version === adminModel.version &&
-                  adapter.models.some((entry) => entry.id === model.id && entry.route === model.route),
-              ),
-          )
-        : undefined
-      if (preferred) knownSessionModel = modelDefaults(preferred)
+      knownSessionModel = defaultDraftModel()
     }
   })().catch((error: unknown) => {
     cleanupError = error
   })
   // The binding and module identity already belong to the draft. Its roster can share
   // in-flight catalog checks while the old subscription is being closed.
-  const rosterReady =
-    (!previous.session && initialProfileRoster) ||
-    clientModules.reconciler.reconcileNow().catch((error: unknown) => {
-      cleanupError ??= error
-    })
-  initialProfileRoster = undefined
+  const rosterReady = clientModules.reconciler.reconcileNow().catch((error: unknown) => {
+    cleanupError ??= error
+  })
   try {
     const stopped = await stopWithTimeout(stop)
     if (!stopped) {
@@ -1835,16 +1813,32 @@ function selectComposerDraft(id?: string, options: { preserve?: boolean; carry?:
 }
 let modelReadGeneration = 0
 let modelAppliedGeneration = 0
+/** All draft entry points use the same permitted defaults; an existing session keeps its own model. */
+function defaultDraftModel(): KnownSessionModel | undefined {
+  const models = runtimeModels.filter((model) => modelCatalogSource.available(runtimeModels, model))
+  const remembered = selectionFromMemory(models, accountProvider).model
+  const admin = newSessionCatalog && defaultModelAdapter(newSessionCatalog.defaults)
+  const preferred =
+    admin &&
+    models.find(
+      (model) =>
+        model.id === admin.model &&
+        newSessionCatalog?.modelAdapters.some(
+          (adapter) =>
+            adapter.id === admin.id &&
+            adapter.version === admin.version &&
+            adapter.models.some((entry) => entry.id === model.id && entry.route === model.route),
+        ),
+    )
+  const chosen = preferred ?? remembered ?? (modelCatalogSource.active() ? models[0] : undefined)
+  return chosen ? modelDefaults(chosen) : undefined
+}
 async function refreshModels(catalogReady?: Promise<void>): Promise<ModelPickerOption[]> {
   const generation = ++modelReadGeneration
-  const apis = await client.apis()
+  const apis = await measurePreparation('models', () => client.apis())
   // Start the model read immediately; defaults and labels must settle before selection is applied.
   await catalogReady
-  const models = modelCatalogSource.visible(
-    namedModels(apis.profile.models ?? [], configuredAccounts ?? []),
-    knownSessionModel,
-    !!sessionBinding.session,
-  )
+  const models = modelCatalogSource.visible(namedModels(apis.profile.models ?? [], configuredAccounts ?? []))
   if (generation > modelAppliedGeneration) {
     modelAppliedGeneration = generation
     runtimeModels = models
@@ -1856,25 +1850,7 @@ async function refreshModels(catalogReady?: Promise<void>): Promise<ModelPickerO
       !modelChangePending &&
       !permissionChangePending
     ) {
-      const next = selectionFromMemory(runtimeModels, accountProvider)
-      const adminDefault = newSessionCatalog && defaultModelAdapter(newSessionCatalog.defaults)
-      const preferred = adminDefault
-        ? models.find(
-            (model) =>
-              model.id === adminDefault.model &&
-              newSessionCatalog?.modelAdapters.some(
-                (adapter) =>
-                  adapter.id === adminDefault.id &&
-                  adapter.version === adminDefault.version &&
-                  adapter.models.some((entry) => entry.id === model.id && entry.route === model.route),
-              ),
-          )
-        : undefined
-      knownSessionModel = preferred
-        ? modelDefaults(preferred)
-        : next.model
-          ? modelDefaults(next.model)
-          : undefined
+      knownSessionModel = defaultDraftModel()
       syncDraftPermission()
     }
     renderControls()
@@ -2125,16 +2101,6 @@ function refreshSessionControls(session: Session): Promise<void> {
 function readSessionControls(session: Session): Promise<ApplySessionControls> {
   return commandController.readSessionControls(session)
 }
-function handleChildControl(id: string, action: 'stop' | 'continue', text?: string): Promise<void> {
-  return commandController.handleChildControl(id, action, text)
-}
-function handlePauseResume(): void {
-  commandController.handlePauseResume()
-}
-function handleEditQueued(itemId: string, text: string): Promise<void> {
-  return commandController.handleEditQueued(itemId, text)
-}
-
 function handleComposerDraftChange(value: string): void {
   composerDrafts.setReferences(composerRuntime.getDraftReferences())
   composerController.handleComposerDraftChange(value)
@@ -2247,7 +2213,7 @@ onHistoryNavigation(() => {
   })
 })
 async function refreshModelConfiguration(): Promise<void> {
-  const snapshot = await pluginUiConnection.readProfile()
+  const snapshot = await measurePreparation('profile', () => pluginUiConnection.readProfile())
   accountProvider = snapshot.provider
   configuredAccounts = snapshot.accounts
   const catalogReady = refreshSessionCatalog()
@@ -2319,7 +2285,7 @@ const startup = backendFrameStartup(async () => {
   if (!wsUrl) throw new Error(t('app.ws.unavailable'))
   // A first connection that fails never reports `closed`; the page may hold a stale daemon address.
   try {
-    runtimePlatform = (await client.initialize()).platform
+    runtimePlatform = (await measurePreparation('connection', () => client.initialize())).platform
   } catch (error) {
     if (!intentionalClose) reconnect.start()
     throw error
@@ -2327,19 +2293,30 @@ const startup = backendFrameStartup(async () => {
   setConnection('connected')
   reconnect.reset()
   void workspaceController.refreshPicker()
-  const snapshot = await pluginUiConnection.readProfile()
-  ;({ provider: accountProvider, profile: profileName, accounts: configuredAccounts } = snapshot)
+  const snapshot = await measurePreparation('profile', () => pluginUiConnection.readProfile())
+  accountProvider = snapshot.provider
+  profileName = snapshot.profile
   void skinGroup.refresh()
-  if (!startupRequest.get('session')) initialProfileRoster = scheduleClientRosterRead(true)
-  const models = Promise.allSettled([refreshModels()]).then(([result]) => result)
-  try {
-    workspaceController.apply(await client.workspace.list())
-    if (!selectedWorkspace && sessionBinding.isCurrent(startupSelection))
-      selectedWorkspace = workspaceRows.find((row) => row.workspaceId === startupRequest.get('workspaceId'))
-  } catch (cause) {
-    showError(new Error(t('app.workspaceList.unreadable'), { cause }))
-  }
-  const page = await list()
+  // A session selection reads its own roster. Defer the profile-only read until we know there
+  // is no session to open, so startup never verifies and imports the same modules twice.
+  configuredAccounts = snapshot.accounts
+  // Existing conversations do not need a model catalog to open. Keep its read in flight while
+  // the session and workspace lists resolve; only new-draft defaults depend on its result.
+  const models = refreshModels().then(
+    () => ({ status: 'fulfilled' as const }),
+    (reason: unknown) => ({ status: 'rejected' as const, reason }),
+  )
+  const [workspaces, sessions] = await readPreparationLists(client.workspace, list)
+  if (workspaces.status === 'fulfilled') {
+    workspaceController.apply(workspaces.value)
+    // A link that names a workspace selects it, unless the reader has already chosen one.
+    const workspaceId = startupRequest.get('workspaceId')
+    const requested = workspaceRows.find((row) => row.workspaceId === workspaceId)
+    if (requested && !selectedWorkspace && sessionBinding.isCurrent(startupSelection))
+      selectedWorkspace = requested
+  } else showError(new Error(t('app.workspaceList.unreadable'), { cause: workspaces.reason }))
+  if (sessions.status === 'rejected') throw sessions.reason
+  const page = sessions.value
   const sidebar = sidebarPages.snapshot()
   const sidebarReady = sidebar.ready && !sidebar.loading && !sidebar.error
   // Unloaded/failed pages are not evidence of an empty account. Summary counts own emptiness.
@@ -2395,17 +2372,17 @@ const startup = backendFrameStartup(async () => {
     !homeNavigation.getSnapshot() &&
     !currentAddress.get('session') &&
     needsFirstRun(snapshot)
-  // A user selection made while startup was loading owns the current view.
-  if (!sessionBinding.isCurrent(startupSelection)) return
   const selected = currentAddress.get('session')
   // A link can restore a draft underneath a home page or the settings dialog.
   const startNew = currentAddress.get('new') === '1'
   if (startNew && !currentAddress.has('settings') && !homeNavigation.getSnapshot()) {
-    await awaitModels()
-    if (!sessionBinding.isCurrent(startupSelection)) return
     requestNewSession()
     sessionPending = false
-    await beginNewDraft(configured)
+    const draftReady = beginNewDraft(configured, undefined, false, requestedPrompt || undefined)
+    const draftSelection = sessionBinding.capture()
+    const finishPreparation = sessionBinding.holdPreparation()
+    await Promise.all([draftReady, awaitModels()])
+    if (!sessionBinding.isCurrent(draftSelection) || !draftingNew) return
     if (requestedLoop) {
       const match = newSessionCatalog?.loops.find((entry) => `${entry.id}@${entry.version}` === requestedLoop)
       if (!match) throw new Error(settingsText('notAllowed'))
@@ -2435,7 +2412,7 @@ const startup = backendFrameStartup(async () => {
         throw new Error(settingsText('bundleUnavailable'))
       draftBundles = requestedBundles
     }
-    if (requestedPrompt) composerRuntime.setDraft(requestedPrompt)
+    finishPreparation()
     renderControls()
     await firstRun.initialize(snapshot, true)
     showModelNotice()
@@ -2460,19 +2437,22 @@ const startup = backendFrameStartup(async () => {
       renderControls()
     }
   } else if (first && !startNew) await open(first.sessionId)
-  else if (empty || startNew) {
-    await awaitModels()
-    if (!sessionBinding.isCurrent(startupSelection)) return
+  else if (
+    empty ||
+    startNew ||
+    (backendFrame() && !currentAddress.has('settings') && !homeNavigation.getSnapshot())
+  ) {
     // Finishing or skipping the guide already starts a draft. Its Host catalogs must not
     // delay account setup; that draft still waits for the same catalogs before submission.
     if (!guided) {
-      if (startNew) sessionPending = false
+      if (backendFrame() && !startNew) requestNewSession()
+      if (startNew || (backendFrame() && !sessionBinding.targetId)) sessionPending = false
       await beginNewDraft(
         configured && !startupSection && !startupTerminal && !startupMoved && !homeNavigation.getSnapshot(),
       )
-    } else if (!initialProfileRoster) scheduleClientRosterRead(true)
+    }
   } else {
-    if (!initialProfileRoster) scheduleClientRosterRead(true)
+    scheduleClientRosterRead(true)
     sessionPending = false
     renderControls()
   }
@@ -2487,7 +2467,16 @@ const startup = backendFrameStartup(async () => {
     snapshot,
     !empty || Boolean(startupSection || startupTerminal || startupMoved || homeNavigation.getSnapshot()),
   )
-  if (guided && !shown) await beginNewDraft(true)
+  if (
+    guided &&
+    sessionBinding.isCurrent(startupSelection) &&
+    !homeNavigation.getSnapshot() &&
+    !settings.isOpen()
+  ) {
+    // The visible guide still needs the profile roster for the shell beneath it.
+    if (shown) scheduleClientRosterRead(true)
+    else await beginNewDraft(true)
+  }
   if (startupMoved && !isDeferredCloudSettings())
     openMovedSettingsLink(startupSettings, {
       searchSessions: () => sessionSearch.open(),

@@ -41,6 +41,7 @@ export function DoctorGroups({
   locale,
   onNavigate,
   onProbe,
+  header,
   footer,
 }: {
   report?: DoctorResult | undefined
@@ -50,6 +51,7 @@ export function DoctorGroups({
   node?: string | undefined
   t: Translate
   locale: string
+  header?: ReactNode
   footer?: ReactNode
   onProbe?(): void
   onNavigate(destination: string): void
@@ -95,6 +97,7 @@ export function DoctorGroups({
   return (
     <>
       <div className="agnes-doctor-card" data-checking={busy}>
+        {header}
         <div className="agnes-doctor-groups">
           {GROUPS.map((group) => {
             const rows = items.filter((item) => group.checks.some((id) => id === item.id))

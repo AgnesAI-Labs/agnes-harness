@@ -48,6 +48,21 @@ Extension API 5.5.0 新增有效性答案 `delivered` 和可选的 `MemoryValidi
 - 视图 `delivers` 时，写入用户记忆的段落不占智能体看到的内容，`propose` 不会因为用户记忆预算拒绝它；索引的大小和行数上限照旧。
 - 早于 5.5.0 的 provider 把 `delivered` 当作 `unknown`，略去该段落并加省略行；Host 照样交付它。
 
+## 已保存段落的可见性与版本（5.24.0）
+
+工作区和用户段落端口都可以通过 `visibleText` 返回过滤后的正文。对完整索引应用可见性规则，包括标记外的到期注释、已撤回的引用、过时或缺失的主题摘要。如果整个正文都已隐藏，返回 `null`。如果到期注释会改变段落可见性，用 `nextExpiry` 返回最早的到期时间（Unix 毫秒）。Host 只投递登记仍有效且提供方判定为 `valid` 或 `delivered` 的段落。
+
+省略 `visibleText` 的提供方可以返回与 `hash`、`paragraphs` 同次读取的完整索引文本 `content`。Host 核对文件字节和标记，再检查段落周围的引用和到期注释。工作区段落也可通过哈希匹配的 `readFile('MEMORY.md')` 验证。
+
+`MemorySession.stateRevision()` 同步返回指纹。设置、工作区或用户层的索引和主题文件发生变化时，指纹应随之变化。省略此方法时，Host 每次请求都重新读取当前条目。
+
+## 可选的按需召回与人工编辑保护（5.23.0）
+
+Extension API 5.23.0 新增可选的只读 `MemoryFilePort.recall?(query)`（仅当所选 provider 提供它时由 Core 作为 `ToolContext.memory` 传入）、人工编辑方法 `MemorySession.editFile` 上可选的 `options?: Readonly<{ actor?: string }>`，以及 `MemoryParagraphChange`（`op: 'put'`）上可选的 `expectTextHash?: string`。
+
+- **同轮读写绑定语义**：同一轮重复调用 `snapshot(turn)` 仍返回同一修订。智能体读取（`read`/`list`/`stat`/`revision`）与 `recall` 会立即排除轮中变为失效的内容（有效性丧失、到达过期标注时间、引用对象已撤回、文件被删或清空），新增/修改内容从下一轮开始可见。整文件 `write` 的 CAS 基准继续绑定本轮快照（遇到并发人工编辑仍报 `MEMORY_CONFLICT`）；`replaceExact` 读取当前存储文件与当前读取视图。
+- **提交前受保护拒绝**：在调用审批之前，文件端口或段落端口可无副作用地拒绝写入并返回 `MEMORY_HUMAN_EDITED`（智能体/后台试图修改或删除人工段落）、`MEMORY_PARAGRAPH_EDITED`（`expectTextHash` 或历史记录不匹配）或 `MEMORY_PREFERENCE_CONFLICT`（结构化偏好与人工值冲突），以及任意带隐藏读取内容文件上的 `MEMORY_HIDDEN_PARAGRAPHS`。Host 验证文件 provider 的提交前证明，并核对会话、轮次和工具调用后，Core 才将该诊断记录为无效果拒绝。
+
 - Agent 默认关闭。询问模式在写入前审批精确文件候选，绑定 `baseHash`、`newHash`、完整 diff、会话/轮次；full-access 自动允许并记录每项精确提案，其他预设的宽泛授权不能代替该审批。拒绝、取消、冲突的候选不能注入。
 - 同轮请求保持索引与主题修订。主题正文按需进入模型上下文；人工修改下轮可见。关闭在下次请求生效，即使该轮之前已生成快照。
 - 存储上限与注入预算独立；每层有自己的字节上限，固定头不计入。超限时按整行截断，并用可见的结尾行说明还有多少没显示、去哪里读。超限整合失败不能截断索引文件。
@@ -58,3 +73,9 @@ Extension API 5.5.0 新增有效性答案 `delivered` 和可选的 `MemoryValidi
 官方 **remembering** Skill 是通过公开 Skills 服务注册的官方运行时贡献，指导普通文件工具，不建立逐条记忆管理 API。AGENTS.md 与权威知识源优先，会话历史仍由 session-query 搜索。上限、编辑与隐私见[用户指南](../guide/memory.zh-CN.md)，生命周期见[插件注册](quickstart.zh-CN.md)。
 
 `open` 应保持轻量；可选的 `close()` 在会话工作排空或管理操作结束后释放延迟打开的资源。
+
+## 删除工作区记忆主题（5.25.0）
+
+所有者可通过可选方法 `MemorySession.deleteFile(path, baseHash)` 删除指定版本的 Markdown 主题文件。记忆管理请求接受 `{ cwd, deleteFile: { path, baseHash } }`，并返回更新后的文件列表及设置。删除前须从原始 `MEMORY.md` 中移除对该主题的所有引用，包括隐藏段落和已保存段落中的链接。
+
+智能体工具 `memory_delete` 接受主题文件名或其在工作区记忆目录内的绝对路径。文件提供程序会保护索引、隐藏内容、托管标记及人工编写的内容。在 ask 模式下，审核者会看到删除的差异。删除成功后，本轮的读取、列表和检索立即隐藏该主题，下一轮采用更新后的注入快照。

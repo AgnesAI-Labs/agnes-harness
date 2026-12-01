@@ -1,3 +1,4 @@
+import { publicErrorCode } from '@agnes/protocol'
 import type { AdminMemoryResult, MemoryFile, MemorySettings } from '@agnes/protocol/gen/app-server'
 import {
   appServerErrorMessage,
@@ -18,6 +19,8 @@ import { useEffect, useRef, useState } from 'react'
 import { captureRequest } from './async-request.js'
 import { contextRequest } from './context.js'
 import { memoryRequest } from './memory-api.js'
+import { MemoryEntriesBlock } from './memory-entries-block.js'
+import { MemoryExpiryStatus } from './memory-expiry.js'
 import { memoryCatalog } from './memory-locale.js'
 import { SavedParagraphsBlock } from './memory-saved.js'
 
@@ -34,13 +37,17 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
   const [workspaces, setWorkspaces] = useState<{ path: string; available: boolean }[]>([])
   const [cwd, setCwd] = useState('')
   const selectedCwd = useRef('')
-  const [snapshot, setSnapshot] = useState<AdminMemoryResult>()
+  const [snapshotState, setSnapshotState] = useState<{ cwd: string; result: AdminMemoryResult }>()
+  const snapshot = snapshotState?.cwd === cwd ? snapshotState.result : undefined
   const [file, setFile] = useState<MemoryFile>()
   const [content, setContent] = useState('')
+  const editorEpoch = useRef(0)
+  const epoch = editorEpoch.current
   const [busy, setBusy] = useState(true)
   const [readFailed, setReadFailed] = useState(false)
   // A failed change is offered again from the group label; a failed file save shows in the editor.
   const [failedChange, setFailedChange] = useState<Request>()
+  const [confirmDelete, setConfirmDelete] = useState<{ cwd: string; path: string; baseHash: string }>()
   const [fileError, setFileError] = useState<unknown>()
   const [reads, setReads] = useState(0)
   // biome-ignore lint/correctness/useExhaustiveDependencies: reads is an explicit retry.
@@ -50,8 +57,11 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
     setBusy(true)
     setReadFailed(false)
     setFailedChange(undefined)
+    setConfirmDelete(undefined)
     setFileError(undefined)
     setFile(undefined)
+    setContent('')
+    setSnapshotState(undefined)
     void trackPageRequest(contextRequest({}, fetch, abort.signal))
       .then(async ({ workspaces }) => {
         if (abort.signal.aborted) return
@@ -63,7 +73,7 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
         selectedCwd.current = path
         setCwd(path)
         const value = await memoryRequest({ cwd: path }, abort.signal)
-        if (!abort.signal.aborted) setSnapshot(value)
+        if (!abort.signal.aborted) setSnapshotState({ cwd: path, result: value })
       })
       .catch(() => {
         if (!abort.signal.aborted) setReadFailed(true)
@@ -71,7 +81,7 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
       .finally(() => {
         if (!abort.signal.aborted) setBusy(false)
       })
-    return () => abort.abort()
+    return () => lifetime.current?.abort()
   }, [reads, canSave])
 
   // Settings stay mounted while closed. On a later visit, re-read what an agent may have written
@@ -87,17 +97,23 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
   }, [visit])
 
   async function request(input: Request, kind: 'read' | 'change' | 'file' = 'read') {
-    if (busy) return
+    if (busy || !input.cwd || input.cwd !== selectedCwd.current) return
+    editorEpoch.current++
     const request = captureRequest(lifetime)
     setBusy(true)
+    setReadFailed(false)
     if (kind === 'change') setFailedChange(undefined)
+    setConfirmDelete(undefined)
     setFileError(undefined)
     try {
       const result = await memoryRequest(input, request.signal)
       if (!request.isCurrent()) return
-      setSnapshot(result)
+      setSnapshotState({ cwd: input.cwd, result })
       if (kind !== 'read') reportSuccess('memory', fallbackT('ui.settingsSaved'))
-      if (result.file) {
+      if (input.deleteFile && input.deleteFile.path === file?.path) {
+        setFile(undefined)
+        setContent('')
+      } else if (result.file) {
         setFile(result.file)
         setContent(result.file.content)
       }
@@ -111,16 +127,11 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
     }
   }
   const inspection = snapshot?.inspection
+  const index = inspection?.files.find((entry) => entry.path === 'MEMORY.md')
   const numbers = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 })
-  const used = numbers.format(
-    (inspection?.files.find((entry) => entry.path === 'MEMORY.md')?.bytes ?? 0) / 1024,
-  )
+  const used = numbers.format((index?.bytes ?? 0) / 1024)
   const limit = numbers.format((inspection?.settings.indexMaxBytes ?? 0) / 1024)
   const files = inspection ? [...new Set(['MEMORY.md', ...inspection.files.map((entry) => entry.path)])] : []
-  const sizeOf = (path: string) => {
-    const bytes = inspection?.files.find((entry) => entry.path === path)?.bytes
-    return bytes === undefined ? t('fileEmpty') : `${numbers.format(bytes / 1024)} KB`
-  }
   const mode = failedChange?.settings?.mode ?? inspection?.settings.mode
   const noWorkspace = !busy && !workspaces.some((workspace) => workspace.available)
   return (
@@ -148,7 +159,14 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
               const path = event.target.value
               selectedCwd.current = path
               setCwd(path)
+              lifetime.current?.abort()
+              lifetime.current = new AbortController()
+              setSnapshotState(undefined)
               setFile(undefined)
+              setContent('')
+              setConfirmDelete(undefined)
+              setFileError(undefined)
+              setFailedChange(undefined)
               void request({ cwd: path })
             }}
           >
@@ -214,31 +232,70 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
           }}
         >
           <SettingsBlock data-testid="memory-files">
-            {files.map((path) => (
-              <SettingsItem
-                key={path}
-                icon="file"
-                label={<span translate="no">{path}</span>}
-                description={sizeOf(path)}
-              >
-                <Button
-                  size="small"
-                  data-testid={path === 'MEMORY.md' ? 'memory-open-index' : 'memory-open-file'}
-                  disabled={busy || file?.path === path}
-                  onClick={() => void request({ cwd, file: path })}
+            {files.map((path) => {
+              const entry = inspection.files.find((item) => item.path === path)
+              const deleteDisabled =
+                !canSave || busy || !entry?.hash || (file?.path === path && content !== file.content)
+              return (
+                <SettingsItem
+                  key={path}
+                  icon="file"
+                  label={<span translate="no">{path}</span>}
+                  description={entry ? `${numbers.format(entry.bytes / 1024)} KB` : t('fileEmpty')}
                 >
-                  {t(file?.path === path ? 'opened' : 'openFile')}
-                </Button>
-              </SettingsItem>
-            ))}
+                  <Button
+                    size="small"
+                    data-testid={path === 'MEMORY.md' ? 'memory-open-index' : 'memory-open-file'}
+                    disabled={busy || file?.path === path}
+                    onClick={() => void request({ cwd, file: path })}
+                  >
+                    {t(file?.path === path ? 'opened' : 'openFile')}
+                  </Button>
+                  {path !== 'MEMORY.md' &&
+                    (confirmDelete?.path === path ? (
+                      <>
+                        <Button
+                          size="small"
+                          data-testid="memory-delete-confirm"
+                          disabled={deleteDisabled}
+                          onClick={() => {
+                            if (confirmDelete.cwd !== cwd || snapshotState?.cwd !== cwd) return
+                            const { path, baseHash } = confirmDelete
+                            void request({ cwd: confirmDelete.cwd, deleteFile: { path, baseHash } }, 'file')
+                          }}
+                        >
+                          {t('confirmDelete')}
+                        </Button>
+                        <Button
+                          size="small"
+                          data-testid="memory-delete-cancel"
+                          onClick={() => setConfirmDelete(undefined)}
+                        >
+                          {t('cancel')}
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        size="small"
+                        data-testid="memory-delete-file"
+                        disabled={deleteDisabled}
+                        onClick={() => entry?.hash && setConfirmDelete({ cwd, path, baseHash: entry.hash })}
+                      >
+                        {t('deleteFile')}
+                      </Button>
+                    ))}
+                </SettingsItem>
+              )
+            })}
           </SettingsBlock>
+          {Boolean(fileError) && (
+            <Banner tone="error" role="alert" data-testid="memory-error">
+              {appServerErrorMessage(fileError, locale) ?? t('failed')}
+              {publicErrorCode(fileError) === 'MEMORY_MISSING_TOPIC' && ` ${t('entries.missingTopic')}`}
+            </Banner>
+          )}
           {file && (
             <SettingsBlock bare label={<span translate="no">{file.path}</span>} data-testid="memory-actions">
-              {Boolean(fileError) && (
-                <Banner tone="error" role="alert" data-testid="memory-error">
-                  {appServerErrorMessage(fileError, locale) ?? t('failed')}
-                </Banner>
-              )}
               <SettingsTextArea
                 id="memory-content"
                 data-testid="memory-content"
@@ -247,19 +304,43 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
                 rows={10}
                 value={content}
                 disabled={!canSave || busy}
-                onChange={(event) => setContent(event.target.value)}
+                onChange={(event) => {
+                  editorEpoch.current++
+                  setContent(event.target.value)
+                }}
               />
+              <MemoryExpiryStatus content={content} memoryOff={inspection.settings.mode === 'off'} />
             </SettingsBlock>
+          )}
+          {file && (
+            <MemoryEntriesBlock
+              key={JSON.stringify([cwd, file.path, file.hash])}
+              content={file.content}
+              disabled={!canSave || busy}
+              dirty={content !== file.content}
+              memoryOff={inspection.settings.mode === 'off'}
+              onSave={(next) =>
+                void request({ cwd, file: file.path, content: next, baseHash: file.hash }, 'file')
+              }
+            />
           )}
           {file && cwd && (
             <SavedParagraphsBlock
               key={cwd}
+              refreshKey={`${index?.hash ?? ''}:${file.hash}:${visit}`}
+              indexContent={file.path === 'MEMORY.md' ? file.content : undefined}
+              memoryOff={inspection.settings.mode === 'off'}
               cwd={cwd}
               canSave={canSave}
               locale={locale}
               t={t}
               onFileChanged={() => {
-                if (file.path === 'MEMORY.md' && content === file.content)
+                if (
+                  editorEpoch.current === epoch &&
+                  selectedCwd.current === cwd &&
+                  file.path === 'MEMORY.md' &&
+                  content === file.content
+                )
                   void request({ cwd, file: file.path })
               }}
             />
@@ -267,6 +348,7 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
           {file && cwd && (
             <SavedParagraphsBlock
               key={`${cwd}:user`}
+              refreshKey={`${visit}:${file.hash}:${inspection.settings.userEnabled}`}
               cwd={cwd}
               canSave={canSave}
               locale={locale}

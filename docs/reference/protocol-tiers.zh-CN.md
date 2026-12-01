@@ -350,3 +350,10 @@
 - `_agnes/v1/schedules.archive`
 - `_agnes/v1/schedules.control`
 - `_agnes/v1/schedules.history`
+
+运行版本检查（admin；仅允许经过认证的本机 Unix 管理请求）：
+
+- `_agnes/v1/runtime.version.get`
+- `_agnes/v1/runtime.update.check`
+
+两个方法均只接受空对象。本机后端匿名比较运行构建内嵌提交与固定官方仓库的 `main` 引用，不调用 GitHub REST API、不使用凭据，也不要求安装 Git。没有更新说明或安装方法。

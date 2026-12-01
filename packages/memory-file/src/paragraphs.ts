@@ -1,5 +1,6 @@
 import type { MemoryParagraphValidity, MemoryValidityView } from '@agnes/extension-api'
-import { fault, omissionLine } from './content.js'
+import { fault, hash, omissionLine, type PreservedSlice } from './content.js'
+import { buildView, type HideRange, replaceInMemoryView, type Segment } from './view.js'
 
 /**
  * Managed paragraphs: text the Host saved into the workspace index, wrapped in one marker line before
@@ -128,8 +129,6 @@ export function parseParagraphs(text: string): {
   return { paragraphs, anomalies }
 }
 
-type Segment = Readonly<{ view: number; raw?: number; length: number }>
-
 /** What the agent sees of a stored file, and how its offsets map back onto the stored text. */
 export type ParagraphView = Readonly<{
   content: string
@@ -157,23 +156,6 @@ export function validityOf(view: MemoryValidityView | undefined): (id: string) =
   }
 }
 
-/**
- * An index that already fails its size or content check is not filtered: the agent cannot read it
- * and the snapshot omits it whole. Any marker still counts as hidden text, so a whole-file write
- * cannot drop it.
- */
-export function unfilteredIndexView(text: string): ParagraphView {
-  const markers = markerLines(text)
-  return {
-    content: text,
-    managed: markers.length > 0,
-    omittedIds: [],
-    hidden: markers.length > 0,
-    markers,
-    segments: [{ view: 0, raw: 0, length: text.length }],
-  }
-}
-
 /** The whole stored text, for files whose markers are not managed (topic files). */
 export function plainView(text: string): ParagraphView {
   return {
@@ -186,6 +168,47 @@ export function plainView(text: string): ParagraphView {
   }
 }
 
+export function managedParagraphRanges(
+  text: string,
+  validity: (id: string) => MemoryParagraphValidity,
+): { managed: boolean; markers: readonly MarkerLine[]; ranges: HideRange[] } {
+  const markers = markerLines(text)
+  if (!markers.length) return { managed: false, markers, ranges: [] }
+  const { paragraphs, anomalies } = parseParagraphs(text)
+  const ranges: HideRange[] = []
+  for (const anomaly of anomalies) {
+    ranges.push({
+      start: anomaly.start,
+      end: anomaly.end,
+      appliesTo: 'both',
+      reason: 'managed-omitted',
+      mergeGroup: 'managed',
+      ...(anomaly.id ? { omittedIds: [anomaly.id] } : {}),
+    })
+  }
+  for (const paragraph of paragraphs) {
+    const answer = validity(paragraph.id)
+    if (answer !== 'valid' && answer !== 'delivered') {
+      ranges.push({
+        start: paragraph.start,
+        end: paragraph.end,
+        appliesTo: 'both',
+        reason: 'managed-omitted',
+        mergeGroup: 'managed',
+        omittedIds: [paragraph.id],
+      })
+    } else if (answer === 'delivered') {
+      ranges.push({
+        start: paragraph.start,
+        end: paragraph.end,
+        appliesTo: 'note',
+        reason: 'managed-delivered',
+      })
+    }
+  }
+  return { managed: true, markers, ranges }
+}
+
 /**
  * What the agent is shown of a stored index. `read` (files the agent opens) shows a `delivered`
  * paragraph like a `valid` one; `note` (the memory snapshot) leaves it out without an omission line,
@@ -196,54 +219,21 @@ export function paragraphView(
   validity: (id: string) => MemoryParagraphValidity,
   use: 'note' | 'read' = 'read',
 ): ParagraphView {
-  const markers = markerLines(text)
-  if (!markers.length) return plainView(text)
-  const { paragraphs, anomalies } = parseParagraphs(text)
-  const shown = (id: string) => {
-    const answer = validity(id)
-    return answer === 'valid' || answer === 'delivered'
-  }
-  const left = [...anomalies, ...paragraphs.filter((paragraph) => !shown(paragraph.id))]
-  const silent =
-    use === 'note' ? paragraphs.filter((paragraph) => validity(paragraph.id) === 'delivered') : []
-  const regions = [
-    ...left.map(({ start, end }) => ({ start, end, silent: false })),
-    ...silent.map(({ start, end }) => ({ start, end, silent: true })),
-  ]
-    .sort((a, b) => a.start - b.start || b.end - a.end)
-    .filter((region, index, all) => index === 0 || region.start >= all[index - 1]!.end)
-  const ids = new Set(left.flatMap((entry) => (entry.id ? [entry.id] : [])))
-  const segments: Segment[] = []
-  let content = ''
-  let cursor = 0
-  const keep = (from: number, to: number) => {
-    if (to > from) segments.push({ view: content.length, raw: from, length: to - from })
-    content += text.slice(from, to)
-  }
-  for (let i = 0; i < regions.length; ) {
-    keep(cursor, regions[i]!.start)
-    if (regions[i]!.silent) {
-      cursor = regions[i]!.end
-      i++
-      continue
-    }
-    let j = i
-    while (j + 1 < regions.length && !regions[j + 1]!.silent && regions[j + 1]!.start === regions[j]!.end) j++
-    const end = regions[j]!.end
-    const note = omissionLine(j - i + 1) + (text[end - 1] === '\n' ? '\n' : '')
-    segments.push({ view: content.length, length: note.length })
-    content += note
-    cursor = end
-    i = j + 1
-  }
-  keep(cursor, text.length)
+  const { managed, markers, ranges } = managedParagraphRanges(text, validity)
+  if (!managed) return plainView(text)
+  const built = buildView(
+    { path: 'MEMORY.md', content: text, hash: '', bytes: Buffer.byteLength(text), lines: 0 },
+    ranges,
+    use,
+    (group, count) => (group === 'managed' ? omissionLine(count) : ''),
+  )
   return {
-    content,
+    content: built.content,
     managed: true,
-    omittedIds: [...ids].sort(),
-    hidden: regions.some((region) => !region.silent),
+    omittedIds: built.omitted,
+    hidden: built.hidden,
     markers,
-    segments,
+    segments: built.segments,
   }
 }
 
@@ -273,23 +263,25 @@ export function markerSet(text: string): string {
  * lie in text the view shows as stored (not on an omission line) and touch no marker line.
  */
 export function replaceInView(stored: string, view: ParagraphView, oldText: string, newText: string): string {
-  const first = oldText ? view.content.indexOf(oldText) : -1
-  if (first === -1) throw fault('MEMORY_REPLACE_NOT_FOUND')
-  if (view.content.indexOf(oldText, first + 1) !== -1) throw fault('MEMORY_REPLACE_AMBIGUOUS')
-  const segment = view.segments.find(
-    (entry) => first >= entry.view && first + oldText.length <= entry.view + entry.length,
+  return replaceInMemoryView(
+    stored,
+    {
+      path: 'MEMORY.md',
+      content: view.content,
+      segments: view.segments,
+      hidden: view.hidden,
+      omitted: view.omittedIds,
+    },
+    view.markers,
+    oldText,
+    newText,
+    markerSet,
   )
-  if (segment?.raw === undefined) throw fault('MEMORY_HIDDEN_PARAGRAPHS')
-  const start = segment.raw + (first - segment.view)
-  const end = start + oldText.length
-  if (view.markers.some((marker) => start < marker.end && end > marker.start))
-    throw fault('MEMORY_MARKER_CHANGED')
-  const result = stored.slice(0, start) + newText + stored.slice(end)
-  if (markerSet(result) !== markerSet(stored)) throw fault('MEMORY_MARKER_CHANGED')
-  return result
 }
 
-export type ParagraphChange = Readonly<{ op: 'put'; id: string; text: string } | { op: 'remove'; id: string }>
+export type ParagraphChange = Readonly<
+  { op: 'put'; id: string; text: string; expectTextHash?: string } | { op: 'remove'; id: string }
+>
 
 const wrap = (id: string, text: string, newline: boolean) =>
   `<!-- refinement:${id} -->\n${text}\n<!-- /refinement:${id} -->${newline ? '\n' : ''}`
@@ -308,6 +300,14 @@ const wrap = (id: string, text: string, newline: boolean) =>
  * as the append left it; callers must not rely on an undo restoring an earlier hash.
  */
 export function applyParagraphChanges(stored: string, changes: readonly ParagraphChange[]): string {
+  return changeParagraphs(stored, changes)
+}
+
+function changeParagraphs(
+  stored: string,
+  changes: readonly ParagraphChange[],
+  onRemove?: (start: number, end: number) => void,
+): string {
   if (!changes.length) throw fault('MEMORY_PARAGRAPH_INVALID')
   const ids = new Set<string>()
   for (const change of changes) {
@@ -316,6 +316,11 @@ export function applyParagraphChanges(stored: string, changes: readonly Paragrap
     ids.add(change.id)
     if (change.op === 'put') {
       if (typeof change.text !== 'string') throw fault('MEMORY_PARAGRAPH_INVALID')
+      if (
+        change.expectTextHash !== undefined &&
+        (typeof change.expectTextHash !== 'string' || !change.expectTextHash)
+      )
+        throw fault('MEMORY_PARAGRAPH_INVALID')
       if (markerLines(change.text).length) throw fault('MEMORY_MARKER_CHANGED')
     } else if (change.op !== 'remove') throw fault('MEMORY_PARAGRAPH_INVALID')
   }
@@ -325,6 +330,8 @@ export function applyParagraphChanges(stored: string, changes: readonly Paragrap
     if (anomalies.some((anomaly) => anomaly.id === change.id)) throw fault('MEMORY_PARAGRAPH_ANOMALY')
     const found = paragraphs.find((paragraph) => paragraph.id === change.id)
     if (change.op === 'put') {
+      if (change.expectTextHash !== undefined && (!found || hash(found.text) !== change.expectTextHash))
+        throw fault('MEMORY_PARAGRAPH_EDITED')
       if (found)
         text =
           text.slice(0, found.start) +
@@ -336,11 +343,60 @@ export function applyParagraphChanges(stored: string, changes: readonly Paragrap
       continue
     }
     if (!found) throw fault('MEMORY_PARAGRAPH_NOT_FOUND')
-    let before = text.slice(0, found.start)
-    const after = text.slice(found.end)
-    if (after === '' && text[found.end - 1] !== '\n' && before.endsWith('\n\n')) before = before.slice(0, -2)
-    else if (before.endsWith('\n\n') && (after === '' || after.startsWith('\n'))) before = before.slice(0, -1)
-    text = before + after
+    const start = removalStart(text, found)
+    onRemove?.(start, found.end)
+    text = text.slice(0, start) + text.slice(found.end)
   }
   return text
+}
+
+function removalStart(text: string, { start, end }: ParsedParagraph): number {
+  if (!text.endsWith('\n\n', start)) return start
+  if (end === text.length && text[end - 1] !== '\n') return start - 2
+  if (end === text.length || text[end] === '\n') return start - 1
+  return start
+}
+
+/** Track which ranges still come from the original file after each successive cut. */
+export function applyParagraphRemovalsWithSlices(stored: string, ids: readonly string[]) {
+  let slices: PreservedSlice[] = [{ dstStart: 0, srcStart: 0, length: stored.length }]
+  const changes = ids.map((id) => ({ op: 'remove' as const, id }))
+  const content = changeParagraphs(stored, changes, (start, end) => {
+    const kept: PreservedSlice[] = []
+    for (const { dstStart, srcStart, length } of slices) {
+      const left = Math.min(dstStart + length, start) - dstStart
+      if (left > 0) kept.push({ dstStart, srcStart, length: left })
+      const right = Math.max(dstStart, end)
+      if (right < dstStart + length)
+        kept.push({
+          dstStart: right - (end - start),
+          srcStart: srcStart + (right - dstStart),
+          length: dstStart + length - right,
+        })
+    }
+    slices = kept
+  })
+  return { content, slices }
+}
+
+export function verifiedSingleParagraphRemoval(
+  stored: string,
+  candidate: string,
+): PreservedSlice[] | undefined {
+  const removed = stored.length - candidate.length
+  if (removed <= 0) return undefined
+  // Compare the common prefix and suffix once, including when many paragraphs have the same length.
+  let prefixEnd = 0
+  while (prefixEnd < candidate.length && stored[prefixEnd] === candidate[prefixEnd]) prefixEnd++
+  let suffixStart = candidate.length
+  while (suffixStart > 0 && stored[suffixStart + removed - 1] === candidate[suffixStart - 1]) suffixStart--
+  for (const paragraph of parseParagraphs(stored).paragraphs) {
+    const start = removalStart(stored, paragraph)
+    if (paragraph.end - start === removed && start <= prefixEnd && start >= suffixStart)
+      return [
+        { dstStart: 0, srcStart: 0, length: start },
+        { dstStart: start, srcStart: paragraph.end, length: stored.length - paragraph.end },
+      ]
+  }
+  return undefined
 }

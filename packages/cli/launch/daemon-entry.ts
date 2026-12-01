@@ -7,6 +7,8 @@ import { homeVersionMessage } from '@agnes/host'
 import { trimNativeHeap } from '@agnes/system-node'
 import { publishStartupDiagnostic } from '../src/boot/startup-diagnostic.js'
 import { startupFailure } from '../src/commands/first-run-locales.js'
+import { runtimeBuildInfo } from '../src/runtime-update/build-info.js'
+import { createVersionQuery } from '../src/runtime-update/version-query.js'
 
 type LocalWeb = { addr: string; origin: string }
 
@@ -64,6 +66,7 @@ export async function runDaemonEntry(argv: readonly string[] = process.argv.slic
             throw new Error('Agnes local worker entry is unavailable; rebuild the production distribution')
           })()
     await runAgnesd(parsed.args, {
+      runtimeVersion: createVersionQuery(runtimeBuildInfo()),
       workerEntry,
       ...(workerEntry.endsWith('.ts') ? { workerExecArgv: ['--import', 'tsx'] } : {}),
       ...(parsed.localWeb ? { localWeb: parsed.localWeb } : {}),

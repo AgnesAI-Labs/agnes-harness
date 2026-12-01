@@ -133,19 +133,23 @@
     border-radius: 50%;
     background: var(--agnes-status-success-text);
   }
-  .agnes-doctor-group [data-state="warn"] .agnes-doctor-dot {
+  .agnes-doctor-group [data-state="warn"] .agnes-doctor-dot,
+  .agnes-runtime-version-state[data-state="warn"] .agnes-doctor-dot {
     background: var(--agnes-status-warning-text);
   }
-  .agnes-doctor-group [data-state="fail"] .agnes-doctor-dot {
+  .agnes-doctor-group [data-state="fail"] .agnes-doctor-dot,
+  .agnes-runtime-version-state[data-state="fail"] .agnes-doctor-dot {
     background: var(--agnes-status-danger-text);
   }
-  .agnes-doctor-group [data-state="pending"] .agnes-doctor-dot {
+  .agnes-doctor-group [data-state="pending"] .agnes-doctor-dot,
+  .agnes-runtime-version-state[data-state="pending"] .agnes-doctor-dot {
     background: var(--agnes-line-hairline);
   }
   .agnes-doctor-group [data-state="idle"] .agnes-doctor-dot {
     background: var(--agnes-text-tertiary);
   }
-  .agnes-doctor-group [data-state="unavailable"] .agnes-doctor-dot {
+  .agnes-doctor-group [data-state="unavailable"] .agnes-doctor-dot,
+  .agnes-runtime-version-state[data-state="unavailable"] .agnes-doctor-dot {
     background: transparent;
     border: 1px solid var(--agnes-text-tertiary);
   }

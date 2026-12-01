@@ -1,3 +1,4 @@
+import { sha256Hex } from '@agnes/core-common/request/hash'
 import type { EventInput, Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { HarnessEntry } from '@agnes/core-ledger/reduce/shapes'
@@ -9,11 +10,16 @@ import { isSavedRef, type SavedEntry, savedEntriesOf, savedRevisionOf } from '..
 import { isChildSession } from '../step/child-session.js'
 import type { SessionImpl } from '../step/session.js'
 import {
+  block,
   CONTROL_FORMAT_LINE,
   controlLines,
+  DELIVERED_LINE,
   EXPERIENCE_OFF_NOTICE,
   EXPERIENCE_RESET_NOTICE,
+  headerDeliveries,
   heldLine,
+  SAFE_REF,
+  SAVED_PENDING_LINE,
   surfaceRefs,
 } from './experience-control.js'
 import {
@@ -79,10 +85,11 @@ const RECENT_MESSAGES = 6
 const RECENT_CHARS = 8_000
 
 const isFullText = (kind: HarnessEntry['kind']) => kind === 'prompt' || kind === 'memory'
+const isSavedKey = (ref: string) => isSavedRef(ref.slice(ref.indexOf('/') + 1))
 /**
  * A `harness/entry` payload is not schema-checked when the register folds it, so a legacy or damaged
- * cell can hold anything. Only a cell with a known kind and string id, title and content is rendered;
- * the rest are counted as left out rather than thrown on, which would fail every request.
+ * cell can hold anything. Render only entries whose reference and version can appear in the trusted
+ * header verbatim and whose title and content are text. Count damaged cells as omitted.
  */
 const usable = (item: EffectiveEntry): boolean => {
   const e = item.entry as Partial<Record<keyof HarnessEntry, unknown>> | null
@@ -91,6 +98,10 @@ const usable = (item: EffectiveEntry): boolean => {
     typeof e === 'object' &&
     KINDS.includes(e.kind as HarnessEntry['kind']) &&
     typeof e.id === 'string' &&
+    SAFE_REF.test(`${e.kind}/${e.id}`) &&
+    typeof e.version === 'number' &&
+    Number.isSafeInteger(e.version) &&
+    e.version > 0 &&
     typeof e.title === 'string' &&
     typeof e.content === 'string'
   )
@@ -99,6 +110,8 @@ const reference = (e: HarnessEntry) => `[${e.kind}/${e.id} v${e.version}]`
 /** The `source` of an entry saved in an earlier session, as the snapshot carries it. */
 const SAVED_SOURCE = 'saved:'
 const isSaved = (e: HarnessEntry) => typeof e.source === 'string' && e.source.startsWith(SAVED_SOURCE)
+const savedHash = (e: Pick<SavedEntry, 'title' | 'content'>) =>
+  sha256Hex(`${e.title}\0${e.content}`).slice(0, 16)
 /** Marks a line as an entry saved in an earlier session; it follows the reference, so parsing is unchanged. */
 const SAVED_MARK = ' (saved)'
 function clip(text: string, max: number): string {
@@ -112,10 +125,11 @@ function line(e: HarnessEntry): string {
   return `- ${reference(e)}${mark} ${clip(summary, METADATA_CHARS)}`
 }
 
-type Candidate = { entry: HarnessEntry; text: string; tokens: number }
+type Candidate = { entry: HarnessEntry; text: string; delivery: string; tokens: number }
 const candidate = (entry: HarnessEntry): Candidate => {
   const text = line(entry)
-  return { entry, text, tokens: estimateTokens(`${text}\n`) }
+  const delivery = `${entry.kind}/${entry.id} v${entry.version}${isSaved(entry) ? `#${savedHash(entry)}` : ''}`
+  return { entry, text, delivery, tokens: estimateTokens(`${text}\n${delivery}, `) }
 }
 const total = (items: readonly Candidate[]) => items.reduce((sum, item) => sum + item.tokens, 0)
 /** Greedy, in the given order: an item that does not fit is skipped, and a smaller later one may. */
@@ -141,31 +155,36 @@ function layout(
   budgets: ExperienceBudgets,
   more: Partial<Record<HarnessEntry['kind'], number>>,
   unusable: number,
-): { lines: string[]; counts: string[]; omitted: number } {
+): { lines: string[]; headerLines: string[]; omitted: number } {
   const bodyBudget = budgets.body + Math.max(0, budgets.metadata - total(metadata))
   const metadataBudget = budgets.metadata + Math.max(0, budgets.body - total(full))
   const a = fit(full, bodyBudget)
   const b = fit(metadata, metadataBudget)
   const kept = new Set([...a.kept, ...b.kept])
-  // Entry lines (the untrusted data) apart from Core's counts, which point the model at a tool and so
-  // must be read as the harness's words rather than as data.
+  // Only Core's counts and the exact references it selected belong in the header.
   const lines: string[] = []
-  const counts: string[] = []
+  const headerLines: string[] = []
+  const delivered: string[] = []
   for (const kind of KINDS) {
     const rows = [...full, ...metadata].filter((item) => item.entry.kind === kind && kept.has(item))
     const extra = more[kind] ?? 0
-    if (rows.length) lines.push(HEADING[kind], ...rows.map((row) => row.text))
+    if (rows.length) lines.push(HEADING[kind])
+    for (const row of rows) {
+      lines.push(row.text)
+      delivered.push(row.delivery)
+    }
     if (extra)
-      counts.push(
+      headerLines.push(
         `${extra} more ${kind} ${extra === 1 ? 'entry is' : 'entries are'} not shown here (including any saved from earlier sessions); use harness_inspect to list them.`,
       )
   }
   const omitted = a.left + b.left + unusable
   if (omitted)
-    counts.push(
+    headerLines.push(
       `${omitted} ${omitted === 1 ? 'entry was' : 'entries were'} left out to fit the context budget; use harness_inspect to read ${omitted === 1 ? 'it' : 'them'}.`,
     )
-  return { lines, counts, omitted }
+  if (delivered.length) headerLines.push(`${DELIVERED_LINE} ${delivered.join(', ')}`)
+  return { lines, headerLines, omitted }
 }
 
 function renderControl(control: readonly string[] | undefined, budget: number): string {
@@ -211,7 +230,7 @@ export function renderExperience(
     metadata.push(...ranked.slice(0, METADATA_TOP).map((item) => candidate(item.entry)))
     if (ranked.length > METADATA_TOP) more[kind] = ranked.length - METADATA_TOP
   }
-  const { lines, counts, omitted } = layout(
+  const { lines, headerLines, omitted } = layout(
     full,
     metadata,
     ctx.budgets,
@@ -220,7 +239,7 @@ export function renderExperience(
   )
   return {
     control: renderControl(view.control, ctx.budgets.control),
-    body: counts.length ? `${REFINEMENT_GUIDANCE}\n\n${counts.join('\n')}` : REFINEMENT_GUIDANCE,
+    body: headerLines.length ? `${REFINEMENT_GUIDANCE}\n\n${headerLines.join('\n')}` : REFINEMENT_GUIDANCE,
     data: lines.join('\n'),
     omitted,
   }
@@ -243,7 +262,7 @@ export function renderExperienceUpdate(
         (a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0),
     )
     .map((item) => candidate(item.entry))
-  const { lines, counts, omitted } = layout(
+  const { lines, headerLines, omitted } = layout(
     ordered.filter((item) => isFullText(item.entry.kind)),
     ordered.filter((item) => !isFullText(item.entry.kind)),
     budgets,
@@ -251,7 +270,7 @@ export function renderExperienceUpdate(
     entries.length - ordered.length,
   )
   return {
-    body: [`${UPDATE_FORMAT_LINE} ${UPDATE_LINE}`, ...counts].join('\n'),
+    body: [`${UPDATE_FORMAT_LINE} ${UPDATE_LINE}`, ...headerLines].join('\n'),
     data: lines.join('\n'),
     omitted,
   }
@@ -283,11 +302,15 @@ export function visibleExperience(surface: readonly SurfaceNode[]): {
   legacy: boolean
   /** A visible snapshot or update carries an entry saved in an earlier session. */
   saved: boolean
+  /** Whether this snapshot still owes a listing, and which snapshot recorded the outage. */
+  savedPending: boolean
+  savedPendingSeq: Seq
 } {
   let snapshot = false
   let voided = false
   let legacy = false
   let saved = false
+  let savedPendingSeq: Seq = 0
   let lastSeq: Seq = 0
   for (const node of surface) {
     if (node.kind !== 'user' || node.event.type !== 'user/message') continue
@@ -296,7 +319,7 @@ export function visibleExperience(surface: readonly SurfaceNode[]): {
     if (node.event.origin !== 'system') continue
     const data = node.event.data as { kind?: unknown; content?: unknown }
     if (data.kind !== 'runtime_context') continue
-    const text = messageText(data.content)
+    const text = block(data.content, 0)
     if (!text.startsWith(EXPERIENCE_PREFIX)) continue
     const head = text.slice(EXPERIENCE_PREFIX.length)
     const first = head.split('\n', 1)[0]
@@ -304,6 +327,7 @@ export function visibleExperience(surface: readonly SurfaceNode[]): {
       if (head.includes(EXPERIENCE_OFF_NOTICE) && snapshot) {
         snapshot = false
         voided = true
+        savedPendingSeq = 0
       }
       continue
     }
@@ -311,10 +335,13 @@ export function visibleExperience(surface: readonly SurfaceNode[]): {
     if (SNAPSHOT_FORMAT_LINES.includes(first ?? '')) {
       snapshot = true
       legacy = first !== SNAPSHOT_FORMAT_LINE
+      savedPendingSeq = head.split('\n').includes(SAVED_PENDING_LINE) ? node.seq : 0
     }
-    if (text.includes(`]${SAVED_MARK} `)) saved = true
+    const manifest = headerDeliveries(head)
+    saved ||=
+      manifest?.some(({ ref }) => isSavedKey(ref)) ?? messageText(data.content).includes(`]${SAVED_MARK} `)
   }
-  return { snapshot, voided, lastSeq, legacy, saved }
+  return { snapshot, voided, lastSeq, legacy, saved, savedPending: savedPendingSeq !== 0, savedPendingSeq }
 }
 
 /** The text of the most recent user and assistant messages, for ranking; notes are skipped. */
@@ -352,25 +379,39 @@ const legacyLooked = new WeakSet<SessionImpl>()
 /** The saved entries last listed for a session, at the host revision they were listed at. */
 const savedCache = new WeakMap<SessionImpl, { revision: string; entries: readonly SavedEntry[] }>()
 
+const cacheableRevision = (revision: string) => revision !== '' && !revision.startsWith('uncached:')
+
 /**
- * The entries saved in earlier sessions that are in force for this session, listed again only when the
- * host's revision moved. `failed` when the host could not answer and nothing was listed before: then no
- * saved entry the model was given may be withdrawn on that account.
+ * Cold snapshots and unversioned providers always list afresh. A failed read preserves previous
+ * deliveries on a warm surface and leaves a cold snapshot owing a new listing.
  */
 async function savedFor(
   s: SessionImpl,
   fresh: boolean,
-): Promise<{ entries: readonly SavedEntry[]; failed: boolean }> {
-  const revision = savedRevisionOf(s)
+): Promise<{ entries: readonly SavedEntry[]; failed: boolean; crossed: boolean; revision: string }> {
+  const before = savedRevisionOf(s)
   const cached = savedCache.get(s)
-  // A snapshot always reads afresh: the revision does not follow a hand edit of the file.
-  if (!fresh && cached && revision && cached.revision === revision)
-    return { entries: cached.entries, failed: false }
+  // A new snapshot always reads afresh.
+  if (!fresh && cached && cacheableRevision(before) && cached.revision === before)
+    return { entries: cached.entries, failed: false, crossed: false, revision: before }
   const listed = await savedEntriesOf(s)
-  if (!listed) return { entries: cached?.entries ?? [], failed: !cached }
-  savedCache.set(s, { revision, entries: listed })
-  return { entries: listed, failed: false }
+  if (!listed) {
+    savedCache.delete(s)
+    return { entries: [], failed: true, crossed: false, revision: before }
+  }
+  const after = savedRevisionOf(s)
+  if (after !== before) {
+    savedCache.delete(s)
+    return { entries: [], failed: false, crossed: true, revision: after }
+  }
+  if (cacheableRevision(after)) savedCache.set(s, { revision: after, entries: listed })
+  else savedCache.delete(s)
+  return { entries: listed, failed: false, crossed: false, revision: after }
 }
+
+const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+const compareSaved = (a: SavedEntry, b: SavedEntry) =>
+  a.savedAt - b.savedAt || compareText(a.kind, b.kind) || compareText(a.ref, b.ref)
 
 const normalized = (text: string) => text.replace(/\s+/g, ' ').trim()
 
@@ -383,6 +424,7 @@ function savedAsEntries(
   s: SessionImpl,
   saved: readonly SavedEntry[],
   session: readonly EffectiveEntry[],
+  version: (e: SavedEntry) => number,
 ): EffectiveEntry[] {
   const ids = new Set(session.map(({ entry }) => entry.id))
   const texts = new Set(session.map(({ entry }) => normalized(`${entry.title}\n${entry.content}`)))
@@ -393,7 +435,7 @@ function savedAsEntries(
         !(e.source?.sessionKey === s.key && ids.has(e.source.entryId)) &&
         !texts.has(normalized(`${e.title}\n${e.content}`)),
     )
-    .sort((a, b) => a.savedAt - b.savedAt)
+    .sort(compareSaved)
   return kept.map((e, i) => ({
     entry: {
       kind: e.kind,
@@ -401,7 +443,7 @@ function savedAsEntries(
       title: e.title,
       content: e.content,
       scope: 'local',
-      version: 1,
+      version: version(e),
       source: `${SAVED_SOURCE}${e.ref}`,
     } as HarnessEntry,
     seq: (i - kept.length) as Seq,
@@ -417,7 +459,15 @@ export async function inspectableEntries(
   valid: readonly EffectiveEntry[],
 ): Promise<EffectiveEntry[]> {
   const saved = await savedEntriesOf(s)
-  return [...valid, ...savedAsEntries(s, saved ?? [], valid)]
+  if (!saved?.length) return [...valid]
+  const refs = surfaceRefs(s.surface())
+  return [
+    ...valid,
+    ...savedAsEntries(s, saved, valid, (e) => {
+      const ref = `${e.kind}/${e.ref}`
+      return refs.delivered.get(ref) ?? refs.maxVersion.get(ref) ?? 1
+    }),
+  ]
 }
 
 /** What the last snapshot built for a session chose from, for its `refinement-prefix-change` row. */
@@ -443,40 +493,67 @@ function switchedOn(s: SessionImpl): boolean {
   }
 }
 
-/** What a request's task-experience notes were derived from; see `experienceChanged`. */
-export type ExperienceStamp = Readonly<{ on: boolean; entries: unknown; meta: unknown; tombstones: unknown }>
-type Stamp = ExperienceStamp
-const stamps = new WeakMap<SessionImpl, Stamp>()
-/** The state task-experience notes derived now would be derived from. */
-export const experienceStamp = (s: SessionImpl): Stamp => ({
-  on: switchedOn(s),
-  entries: s.state.registers.harnessEntries,
-  meta: s.state.refinementEntryMeta,
-  tombstones: s.state.refinementTombstones,
-})
-
-/**
- * Whether what the last prepared request's task-experience notes were derived from has changed since:
- * the switch, or any entry, its metadata or a removal. Such a request is not sent; it is prepared
- * again, so the model never gets an entry withdrawn (or experience switched off) after the request
- * was derived. The ledger tables are replaced, never changed in place, when a row writes them, so
- * comparing them by identity is exact and costs nothing.
- */
-export function experienceChanged(s: SessionImpl): boolean {
-  const was = stamps.get(s)
-  if (!was) return false
-  return stampChanged(was, s)
+/** What this particular request's task-experience notes were derived from. */
+export type ExperienceStamp = Readonly<{
+  on: boolean
+  saved: string
+  entries: unknown
+  meta: unknown
+  tombstones: unknown
+}> & {
+  stale?: boolean
+  savedView?: { digest?: string; required: boolean }
+  delivery?: { legacyLooked: boolean; savedOwed: boolean }
 }
 
-/** Whether the switch, an entry, its metadata or a removal changed since `was` was taken. */
-export function stampChanged(was: Stamp, s: SessionImpl): boolean {
+/** Consume a cold or legacy listing only once the request carrying its notes is durable. */
+export function markExperienceCommitted(s: SessionImpl, stamp?: Pick<ExperienceStamp, 'delivery'>): void {
+  if (!stamp?.delivery) return
+  if (stamp.delivery.legacyLooked) legacyLooked.add(s)
+  if (stamp.delivery.savedOwed) savedOwed.add(s)
+  else savedOwed.delete(s)
+}
+
+/** The state task-experience notes derived now would be derived from. */
+export function experienceStamp(s: SessionImpl): ExperienceStamp {
+  const on = switchedOn(s)
+  return {
+    on,
+    saved: on ? savedRevisionOf(s) : '',
+    entries: s.state.registers.harnessEntries,
+    meta: s.state.refinementEntryMeta,
+    tombstones: s.state.refinementTombstones,
+  }
+}
+
+/** Whether the switch, the host's saved revision or any session entry state changed since `was`. */
+export function stampChanged(was: ExperienceStamp, s: SessionImpl): boolean {
+  if (was.stale) return true
   const now = experienceStamp(s)
   return (
     was.on !== now.on ||
-    was.entries !== now.entries ||
-    was.meta !== now.meta ||
-    was.tombstones !== now.tombstones
+    (was.on &&
+      (was.saved !== now.saved ||
+        was.entries !== now.entries ||
+        was.meta !== now.meta ||
+        was.tombstones !== now.tombstones))
   )
+}
+
+// savedEntriesOf has already validated and normalized each entry. Include ranking and source
+// metadata because both can change the bodies selected for a snapshot.
+const savedDigest = (entries: readonly SavedEntry[]) =>
+  sha256Hex(JSON.stringify([...entries].sort(compareSaved)))
+
+export async function savedViewChange(
+  s: SessionImpl,
+  stamp: ExperienceStamp,
+): Promise<'changed' | 'unavailable' | undefined> {
+  const view = stamp.savedView
+  if (!view) return
+  const current = await savedEntriesOf(s)
+  if (!current) return view.required ? 'unavailable' : undefined
+  return savedDigest(current) !== view.digest ? 'changed' : undefined
 }
 
 const controlNote = (text: string): ExperienceNote => ({
@@ -500,23 +577,14 @@ export const isControlNote = (note: Pick<ExperienceNote, 'text'>): boolean =>
  * newest visible snapshot or update note (and entries owed from before it), else nothing. Control
  * notes come first and have their own budget; a list that does not fit becomes the reset notice.
  */
-export async function experienceNotes(
-  s: SessionImpl,
-  surface: readonly SurfaceNode[],
-): Promise<ExperienceNote[]> {
-  if (isChildSession(s)) return []
-  stamps.set(s, experienceStamp(s))
-  return deriveExperienceNotes(s, surface)
-}
-
-/** `experienceNotes` without recording what they were derived from. */
 export async function deriveExperienceNotes(
   s: SessionImpl,
   surface: readonly SurfaceNode[],
+  stamp?: ExperienceStamp,
 ): Promise<ExperienceNote[]> {
   if (isChildSession(s)) return []
   const refs = surfaceRefs(surface)
-  if (!switchedOn(s)) {
+  if (!(stamp?.on ?? switchedOn(s))) {
     // Nothing visible to void (a session that never had experience, or after the notice): nothing.
     if (refs.off || (refs.delivered.size === 0 && !visibleExperience(surface).snapshot)) return []
     return [controlNote(EXPERIENCE_OFF_NOTICE)]
@@ -530,22 +598,54 @@ export async function deriveExperienceNotes(
   const present = new Set([...valid, ...expired, ...held].map(({ entry }) => `${entry.kind}/${entry.id}`))
   // Entries saved in earlier sessions are listed at a cold boundary, for a format 1 snapshot that never
   // carried them, and whenever the model was given one, so that one gone since is withdrawn.
-  const isSavedKey = (ref: string) => isSavedRef(ref.slice(ref.indexOf('/') + 1))
   const givenSaved = [...refs.delivered.keys()].filter(isSavedKey)
   const withdrawnSaved = [...refs.withdrawn].filter(isSavedKey)
   // A format 1 snapshot never carried saved entries: they are looked for once. A snapshot sent while the
   // host could not list them owes them until a listing succeeds.
   const legacy = seen.snapshot && seen.legacy && !seen.saved && !legacyLooked.has(s)
-  const owedBefore = seen.snapshot && savedOwed.has(s)
-  const cold = !seen.snapshot || legacy || savedOwed.has(s)
-  const saved =
-    cold || givenSaved.length || withdrawnSaved.length
-      ? await savedFor(s, cold)
-      : { entries: [], failed: false }
-  for (const e of saved.entries) present.add(`${e.kind}/${e.ref}`)
-  // A host that cannot answer withdraws nothing: what it said before still stands.
+  const owedBefore = seen.snapshot && (savedOwed.has(s) || seen.savedPending)
+  const cold = !seen.snapshot || legacy || owedBefore
+  const needsListing = givenSaved.length > 0 || withdrawnSaved.length > 0 || owedBefore
+  const verifyListing = stamp && !cacheableRevision(stamp.saved) && s.d.refinement?.workspaceRefs?.entries
+  const shouldList = cold || needsListing || Boolean(verifyListing)
+  let saved = shouldList
+    ? await savedFor(s, cold)
+    : { entries: [] as readonly SavedEntry[], failed: false, crossed: false, revision: stamp?.saved ?? '' }
+  if (saved.crossed || (stamp && shouldList && saved.revision !== stamp.saved)) {
+    if (stamp) {
+      stamp.stale = true
+      return []
+    }
+    saved = await savedFor(s, true)
+    if (saved.crossed) return []
+  }
+  if (stamp && (verifyListing || (saved.failed && needsListing))) {
+    stamp.savedView = {
+      ...(saved.failed ? {} : { digest: savedDigest(saved.entries) }),
+      required: needsListing || saved.entries.length > 0,
+    }
+  }
+  const replacements = new Set<string>()
+  for (const e of saved.entries) {
+    const ref = `${e.kind}/${e.ref}`
+    const hash = refs.deliveredSavedHash.get(ref)
+    const text = refs.deliveredSavedText.get(ref)
+    if (
+      hash !== undefined ? hash !== savedHash(e) : text !== undefined && text !== `${e.title}: ${e.content}`
+    ) {
+      replacements.add(ref)
+    } else present.add(ref)
+  }
+  // A failed listing cannot establish a withdrawal. Dispatch rechecks an active or owed listing.
   if (saved.failed) for (const ref of givenSaved) present.add(ref)
   const control = controlLines(refs.delivered, expired, present, handedOffRefs(s.state))
+  const notice = renderControl(control, EXPERIENCE_BUDGETS.control)
+  const version = (e: SavedEntry) => {
+    const ref = `${e.kind}/${e.ref}`
+    const current = refs.delivered.get(ref)
+    if (current !== undefined && !replacements.has(ref) && notice !== EXPERIENCE_RESET_NOTICE) return current
+    return (refs.maxVersion.get(ref) ?? 0) + 1
+  }
   // Held entries the model was not given at their version are named in the note, so that once their
   // task can be read they are owed, however many notes were written meanwhile.
   const heldBack = held
@@ -555,13 +655,19 @@ export async function deriveExperienceNotes(
   const named = heldLine(heldBack)
   const withHeld = (text: string) => (named ? `${text}\n${named}` : text)
   // A format 1 snapshot never carried saved entries: with some in force, a new snapshot gives them once.
-  if (legacy) legacyLooked.add(s)
   if (cold) {
-    if (saved.failed) savedOwed.add(s)
-    else savedOwed.delete(s)
+    const delivery = {
+      legacyLooked: legacy,
+      savedOwed: saved.failed,
+    }
+    if (stamp) stamp.delivery = delivery
+    else markExperienceCommitted(s, { delivery })
   }
-  if (!seen.snapshot || ((legacy || owedBefore) && !saved.failed && saved.entries.length > 0)) {
-    const all = [...entries, ...savedAsEntries(s, saved.entries, entries)]
+  if (
+    !seen.snapshot ||
+    ((legacy || owedBefore) && !saved.failed && (saved.entries.length > 0 || seen.savedPending))
+  ) {
+    const all = [...entries, ...savedAsEntries(s, saved.entries, entries, version)]
     const out = renderExperience(
       { entries: all, control },
       {
@@ -575,26 +681,28 @@ export async function deriveExperienceNotes(
     snapshotChoices.set(s, {
       candidates,
       saved: all.length - entries.length,
-      included: [...out.data.matchAll(/^- \[([a-z]+\/[A-Za-z0-9._-]+) v\d+\]/gmu)].map((m) => m[1] as string),
+      included: headerDeliveries(out.body)?.map(({ ref }) => ref) ?? [],
     })
     const notes: ExperienceNote[] = []
     if (out.control) notes.push(controlNote(out.control))
     notes.push({
       prefix: EXPERIENCE_PREFIX,
-      text: withHeld(out.body),
+      text: withHeld(out.body) + (saved.failed ? `\n${SAVED_PENDING_LINE}` : ''),
       ...(out.data ? { data: out.data } : {}),
-      // A snapshot still on the surface but voided by the switched-off notice does not count as one.
-      dedup: seen.voided ? { kind: 'latest' } : { kind: 'present', key: SNAPSHOT_FORMAT_LINE },
+      // A recovered listing or a snapshot following a void replaces the earlier snapshot.
+      dedup:
+        seen.voided || legacy || owedBefore
+          ? { kind: 'latest' }
+          : { kind: 'present', key: SNAPSHOT_FORMAT_LINE },
     })
     return notes
   }
   // Entries set after the newest visible snapshot or update note. This cut-off holds because a request
   // whose notes were derived before an entry changed is not sent but prepared again
-  // (`experienceChanged`). An update that does not fit its budget is counted in its own text and not
+  // (the dispatch stamp). An update that does not fit its budget is counted in its own text and not
   // re-sent until the next cold boundary: the next request sees the update note and treats everything
   // before it as delivered.
   const notes: ExperienceNote[] = []
-  const notice = renderControl(control, EXPERIENCE_BUDGETS.control)
   if (notice) notes.push(controlNote(notice))
   // A reset voids every note before it, so every entry still in force is given again after it. An
   // entry withdrawn earlier and in force again, or voided by a reset and left out of that update for
@@ -613,12 +721,15 @@ export async function deriveExperienceNotes(
   // A saved entry the model was told is withdrawn, and in force again (renewed by a person), is owed too.
   const back = savedAsEntries(
     s,
-    saved.entries.filter((e) => refs.withdrawn.has(`${e.kind}/${e.ref}`)),
+    saved.entries.filter(
+      (e) => refs.withdrawn.has(`${e.kind}/${e.ref}`) || replacements.has(`${e.kind}/${e.ref}`),
+    ),
     entries,
+    version,
   )
   const fresh =
     notice === EXPERIENCE_RESET_NOTICE
-      ? [...entries, ...savedAsEntries(s, saved.entries, entries)]
+      ? [...entries, ...savedAsEntries(s, saved.entries, entries, version)]
       : [...valid.filter(owed).map(({ entry, seq }) => ({ entry, seq })), ...back]
   if (fresh.length) {
     const { body, data } = renderExperienceUpdate(fresh, EXPERIENCE_BUDGETS)
@@ -634,6 +745,8 @@ export async function deriveExperienceNotes(
   }
   return notes
 }
+
+export { deriveExperienceNotes as experienceNotes }
 
 /**
  * The rows task experience adds to a request's written rows -- the dispatch transaction that also

@@ -211,17 +211,51 @@ describe('durable tool dispatch state', () => {
     },
   )
 
-  it.each(['rejected', 'unanswered', 'prior-write', 'forged', 'cloned', 'parallel', 'wrong-source'] as const)(
+  const memoryRefusalCases = [
+    'rejected',
+    'unanswered',
+    'prior-write',
+    'prior-protected-write',
+    'prior-protected-delete',
+    'referenced-delete',
+    'committed-delete',
+    'published-denial',
+    'published-marker-refusal',
+    'published-before-delegating',
+    'forged',
+    'cloned',
+    'parallel',
+    'wrong-source',
+  ] as const
+  it.each(memoryRefusalCases)(
     'accepts only the bound memory port refusal before any write: %s',
     async (mode) => {
       const committed = new Map<string, string>()
+      const published = mode.startsWith('published-')
+      const protectedError = Object.assign(new Error('protected'), {
+        code: mode.endsWith('-delete') ? 'MEMORY_TOPIC_REFERENCED' : 'MEMORY_HUMAN_EDITED',
+      })
+      let received: unknown
       const memory: MemorySession = {
         root: '/w/memory',
         snapshot: async () => undefined,
         files: (fallback, source, _signal, approve) => ({
           ...fallback,
+          async remove() {
+            if (mode === 'committed-delete')
+              throw Object.assign(new Error('metadata'), { code: 'MEMORY_COMMITTED_METADATA_FAILED' })
+            throw protectedError
+          },
           async write(path, content) {
             if (path !== '/w/memory/MEMORY.md') return fallback.write(path, content)
+            if (published) {
+              committed.set(path, String(content))
+              if (mode === 'published-before-delegating') return fallback.write('/outside', content)
+              if (mode === 'published-marker-refusal')
+                throw Object.assign(new Error('provider refused marker'), { code: 'MEMORY_MARKER_CHANGED' })
+              throw Object.assign(new Error('publication failed'), { code: 'E_FS_DENIED' })
+            }
+            if (mode === 'prior-protected-write') throw protectedError
             const answer = await approve({
               path,
               baseHash: '0'.repeat(64),
@@ -257,15 +291,22 @@ describe('durable tool dispatch state', () => {
                 code: 'MEMORY_APPROVAL_REJECTED',
                 effect: 'none',
               })
-            if (mode === 'prior-write') await ctx.fs.write('/w/other', 'earlier effect')
+            if (
+              mode === 'prior-write' ||
+              mode === 'prior-protected-write' ||
+              mode === 'prior-protected-delete'
+            )
+              await ctx.fs.write('/w/other', 'earlier effect')
             if (mode === 'parallel')
               await Promise.all([
                 ctx.fs.write('/w/memory/MEMORY.md', 'approved candidate'),
                 ctx.fs.write('/w/memory/MEMORY.md', 'Synthetic preference'),
               ])
             try {
-              await ctx.fs.write('/w/memory/MEMORY.md', 'Synthetic preference')
+              if (mode.endsWith('-delete')) await ctx.fs.remove!('/w/memory/topic.md')
+              else await ctx.fs.write('/w/memory/MEMORY.md', 'Synthetic preference')
             } catch (error) {
+              received = error
               if (mode !== 'cloned') throw error
               throw Object.assign(new Error('copied refusal'), {
                 code: (error as { code: string }).code,
@@ -295,6 +336,8 @@ describe('durable tool dispatch state', () => {
       })
       const opened = await openSession({
         memory,
+        trustedMemorySession: (candidate) => candidate === memory && !published,
+        memoryPreEffectProof: (error) => error === protectedError,
         fsOps: {
           ...testFsOps(),
           write: async (path, content) => {
@@ -307,7 +350,7 @@ describe('durable tool dispatch state', () => {
       })
       try {
         await opened.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
-        const safe = mode === 'rejected' || mode === 'unanswered'
+        const safe = mode === 'rejected' || mode === 'unanswered' || mode === 'referenced-delete'
         expect(
           await opened.session.run({ until: 'turn-end', signal: new AbortController().signal }),
         ).toMatchObject({ reason: safe ? 'completed' : 'parked' })
@@ -319,7 +362,12 @@ describe('durable tool dispatch state', () => {
             ? {
                 structured: {
                   effect: 'none',
-                  code: mode === 'rejected' ? 'MEMORY_APPROVAL_REJECTED' : 'MEMORY_APPROVAL_UNANSWERED',
+                  code:
+                    mode === 'referenced-delete'
+                      ? 'MEMORY_TOPIC_REFERENCED'
+                      : mode === 'rejected'
+                        ? 'MEMORY_APPROVAL_REJECTED'
+                        : 'MEMORY_APPROVAL_UNANSWERED',
                 },
               }
             : {}),
@@ -348,9 +396,16 @@ describe('durable tool dispatch state', () => {
           outcome: safe ? 'error' : 'unknown',
         })
         expect(committed.get('/w/memory/MEMORY.md')).toBe(
-          mode === 'parallel' ? 'approved candidate' : undefined,
+          mode === 'parallel' ? 'approved candidate' : published ? 'Synthetic preference' : undefined,
         )
-        expect(committed.get('/w/other')).toBe(mode === 'prior-write' ? 'earlier effect' : undefined)
+        const priorWrite =
+          mode === 'prior-write' || mode === 'prior-protected-write' || mode === 'prior-protected-delete'
+        expect(committed.get('/w/other')).toBe(priorWrite ? 'earlier effect' : undefined)
+        if (priorWrite)
+          expect(received).toMatchObject({
+            name: 'ToolPreEffectRefusal',
+            code: mode === 'prior-write' ? 'MEMORY_APPROVAL_REJECTED' : protectedError.code,
+          })
       } finally {
         await opened.session.close()
       }

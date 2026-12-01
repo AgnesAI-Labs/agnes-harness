@@ -7,12 +7,19 @@ import {
   type WorkflowRunView,
   type WorkspaceSaveRequest,
 } from '@agnes/core'
-import type { MemoryParagraphPort, MemoryProposal, MemorySession, MemorySource } from '@agnes/extension-api'
+import type {
+  MemoryParagraphList,
+  MemoryParagraphPort,
+  MemoryProposal,
+  MemorySession,
+  MemorySource,
+} from '@agnes/extension-api'
 import {
   APPROVAL_TTL_MS,
   normalizedContentHash,
   PROMOTION_CONFIRMATIONS,
   type RefinementRegistry,
+  type RegistryParagraph,
   type RegistryRecords,
   type RegistrySnapshot,
   revocationMatches,
@@ -20,17 +27,27 @@ import {
   type SaveRefusal,
   type SaveSource,
 } from '@agnes/host-infrastructure/refinement-registry'
-import { paragraphPortOf, reconcileWorkspace } from './reconcile.js'
+import { sha256Hex } from '@agnes/protocol'
+import {
+  fileRevisionGuard,
+  liveTargetDeadline,
+  paragraphVisibility,
+  targetDeadline,
+} from './paragraph-visibility.js'
+import { paragraphPortOf, reconcileWorkspace, recordedTextHash } from './reconcile.js'
 import { paragraphText, sourceRuleProblem } from './save-rules.js'
 import { reconcileSkillDeletions, saveSkillChange, type WorkspaceSkills } from './skill-update.js'
 import { normalizedWorkflowHash, workflowTextProblem } from './workflow-runs.js'
 import {
   code,
   commitParagraph,
-  holdsContent,
+  type ExistingParagraph,
+  failedRules,
   INTENT_SETTLE_MS,
+  type ParagraphCommit,
   pendingIntent,
   putReceipt,
+  recordExisting,
   refusalOf,
   resumeSaves,
   writeFresh,
@@ -44,7 +61,10 @@ export type PendingParagraph = Readonly<{
   workspaceRoot: string
   /** The receipt recorded for it, outcome `awaiting-approval`, naming the paragraph and the file hash. */
   receipt: SaveReceipt
-  paragraph: { id: string; text: string }
+  paragraph: ParagraphCommit['paragraph']
+  /** Whether the source explicitly requested a rewrite of an in-force paragraph. */
+  requiresActiveTarget?: boolean
+  targetReviewAfter?: number
   /** The memory source the proposal was made for. */
   source: MemorySource
   settingsRevision: string
@@ -181,6 +201,13 @@ export function createWorkspaceSave(deps: WorkspaceSaveDeps): WorkspaceSave {
             return await judge({ request, base, registry, memory, run })
           } catch (error) {
             const failure = code(error)
+            if (failure === 'REFINEMENT_SWITCH_CHANGED')
+              return {
+                ...base,
+                outcome: 'refused',
+                reason: 'refinement-off',
+                steps: steps({ switch: 'fail' }),
+              }
             if (failure === 'REGISTRY_REVISION_CONFLICT' && attempt === 0) continue
             const reason: SaveRefusal =
               failure === 'REGISTRY_REVISION_CONFLICT' ? 'conflict' : refusalOf(error)
@@ -345,8 +372,10 @@ export function createWorkspaceSave(deps: WorkspaceSaveDeps): WorkspaceSave {
     }
     const port = memory ? paragraphPortOf(memory, source, new AbortController().signal) : undefined
     if (!memory || !port) return refused('unsupported-provider', 'memory-mode')
+    let assertFileCurrent: ReturnType<typeof fileRevisionGuard>
     let mode: string
     try {
+      assertFileCurrent = fileRevisionGuard(memory, 'REFINEMENT_SAVE_STALE')
       mode = (await memory.inspect()).settings.mode
     } catch {
       return refused('unavailable', 'memory-mode')
@@ -356,54 +385,68 @@ export function createWorkspaceSave(deps: WorkspaceSaveDeps): WorkspaceSave {
     if (mode === 'ask' && !deps.approvals) return refused('unavailable', 'memory-mode')
     verdicts['memory-mode'] = 'pass'
     const text = paragraphText(request.entry)
-    let inFile: ReadonlyMap<string, string>
+    let listed: MemoryParagraphList
+    let visible: Awaited<ReturnType<typeof paragraphVisibility>>
     try {
-      inFile = new Map((await port.list()).paragraphs.map((entry) => [entry.id, entry.text] as const))
+      listed = await port.list()
+      visible = await paragraphVisibility(memory, 'workspace', listed, registry, deps.clock)
     } catch {
       return refused('unavailable', 'capacity')
     }
     // A rewrite belongs to the layer its paragraph is in: one of a user-memory section is never appended here.
     if (request.entry.replaces?.layer === 'user') return refused('conflict', 'capacity')
     const replaces = request.entry.replaces?.paragraphId
-    const placed = placement(snapshot, base.source, text, deps.clock(), inFile, replaces)
+    const placed = placement(
+      snapshot,
+      base.source,
+      text,
+      deps.clock(),
+      listed,
+      'workspace',
+      replaces,
+      visible,
+    )
     if (placed === 'busy' || placed === 'gone') return refused('conflict', 'capacity')
-    if ('existing' in placed) {
-      const receipt: SaveReceipt = {
-        ...base,
-        outcome: 'saved',
-        steps: steps({ ...verdicts, capacity: 'pass' }),
-        target: {
-          kind: 'memory-paragraph',
-          paragraphId: placed.existing.id,
-          fileHash: placed.existing.fileHash,
-        },
-      }
-      writeFresh(registry, (draft) => {
-        override?.(draft)
-        putReceipt(draft, receipt)
-      })
-      return receipt
+    if (placed === 'human-edited') return refused('human-edited', 'rules')
+    const decision = {
+      registry,
+      decided: { revision: snapshot.revision },
+      clock: deps.clock,
+      switchCurrent: () => switchAt(request.settingsRevision),
+      receipt: { ...base, steps: steps({ ...verdicts, capacity: 'pass' }) },
+      ...(override ? { onSaved: override } : {}),
     }
-    const paragraph = { id: placed.id, text }
-    const decided = { revision: snapshot.revision }
-    // Under ask the person sees the exact change; otherwise only the user's own save may replace text
-    // a person has edited in place.
-    if (mode === 'ask') return ask({ request, base, registry, port, paragraph, source, decided, verdicts })
-    // A rewrite of a saved paragraph never overwrites a person's edit, whoever asks for it.
-    const untouched = request.initiator !== 'user' || replaces ? placed.untouched : undefined
+    if ('existing' in placed) {
+      if (!assertFileCurrent) return refused('conflict', 'capacity')
+      return recordExisting({ ...decision, assertFileCurrent }, placed.existing)
+    }
+    const verifyTarget =
+      replaces === undefined
+        ? undefined
+        : liveTargetDeadline(memory, 'workspace', port, registry, replaces, deps.clock)
+
+    // Under ask the person sees the exact change after the provider's protection checks pass.
+    if (mode === 'ask')
+      return ask({
+        request,
+        base,
+        registry,
+        port,
+        paragraph: placed.paragraph,
+        ...(placed.targetReviewAfter === undefined ? {} : { targetReviewAfter: placed.targetReviewAfter }),
+        baseHash: listed.hash,
+        source,
+        decided: decision.decided,
+        verdicts,
+      })
     // 6. Capacity is known once the change is proposed; the commit records the rest.
     const result = await commitParagraph({
-      registry,
+      ...decision,
+      ...placed,
       memory,
       port,
       mode,
-      paragraph,
-      receipt: { ...base, steps: steps({ ...verdicts, capacity: 'pass' }) },
-      switchCurrent: () => switchAt(request.settingsRevision),
-      clock: deps.clock,
-      decided,
-      ...(override ? { onSaved: override } : {}),
-      ...(untouched ? { untouched } : {}),
+      ...(verifyTarget ? { verifyTarget } : {}),
       inFlight,
     })
     if ('stale' in result) return refused('conflict', 'capacity')
@@ -419,7 +462,9 @@ export function createWorkspaceSave(deps: WorkspaceSaveDeps): WorkspaceSave {
     base: SaveReceipt
     registry: RefinementRegistry
     port: MemoryParagraphPort
-    paragraph: { id: string; text: string }
+    paragraph: ParagraphCommit['paragraph']
+    targetReviewAfter?: number
+    baseHash: string
     source: MemorySource
     decided: { revision: string }
     verdicts: Partial<Record<Step, 'pass' | 'fail' | 'skip'>>
@@ -427,11 +472,12 @@ export function createWorkspaceSave(deps: WorkspaceSaveDeps): WorkspaceSave {
     const { request, base, registry, paragraph, verdicts } = input
     let proposal: MemoryProposal
     try {
-      proposal = await input.port.propose({ op: 'put', id: paragraph.id, text: paragraph.text })
+      proposal = await input.port.propose({ ...paragraph, op: 'put' }, input.baseHash)
     } catch (error) {
       const reason = refusalOf(error)
       return refuse(registry, base, reason, {
         ...verdicts,
+        ...(failedRules(reason) ? { rules: 'fail' } : {}),
         capacity: reason === 'memory-full' ? 'fail' : 'skip',
       })
     }
@@ -441,6 +487,8 @@ export function createWorkspaceSave(deps: WorkspaceSaveDeps): WorkspaceSave {
       steps: steps({ ...verdicts, capacity: 'pass' }),
       target: { kind: 'memory-paragraph', paragraphId: paragraph.id, fileHash: proposal.newHash },
     }
+    if (deps.clock() >= (input.targetReviewAfter ?? Infinity))
+      return refuse(registry, base, 'conflict', { ...verdicts, capacity: 'fail' })
     registry.update((draft) => putReceipt(draft, waiting), input.decided.revision)
     let kept: SaveReceipt
     try {
@@ -448,6 +496,8 @@ export function createWorkspaceSave(deps: WorkspaceSaveDeps): WorkspaceSave {
         workspaceRoot: request.session.workspaceRoot,
         receipt: waiting,
         paragraph,
+        requiresActiveTarget: request.entry.replaces !== undefined,
+        ...(input.targetReviewAfter === undefined ? {} : { targetReviewAfter: input.targetReviewAfter }),
         source: input.source,
         settingsRevision: request.settingsRevision,
       })
@@ -553,6 +603,16 @@ export function createWorkspaceSave(deps: WorkspaceSaveDeps): WorkspaceSave {
           // they did not ask for themselves.
           const revoked = snap.revocations.some((record) => revocationMatches(record, stored.source))
           if (revoked && stored.initiator !== 'user') return settle(without('user-revoked', 'revocation'))
+          const target = snap.paragraphs.find((p) => p.id === input.paragraph.id)
+          // Older approval rows do not distinguish a lineage update from an explicit rewrite.
+          const requiresActiveTarget = input.requiresActiveTarget ?? target !== undefined
+          const verifyTarget = requiresActiveTarget
+            ? liveTargetDeadline(memory, 'workspace', port, registry, input.paragraph.id, deps.clock)
+            : undefined
+          const deadline = verifyTarget
+            ? Math.min(input.targetReviewAfter ?? Infinity, await verifyTarget())
+            : undefined
+          if (deadline !== undefined && deps.clock() >= deadline) return settle(without('conflict'))
           const override = revoked
             ? (draft: RegistryRecords) => {
                 draft.revocations = draft.revocations.filter(
@@ -573,6 +633,9 @@ export function createWorkspaceSave(deps: WorkspaceSaveDeps): WorkspaceSave {
               decided: { revision: snap.revision },
               ...(override ? { onSaved: override } : {}),
               approved: input.approved,
+              ...(verifyTarget && deadline !== undefined
+                ? { verifyTarget, targetReviewAfter: deadline }
+                : {}),
               inFlight,
             })
           } catch {
@@ -632,11 +695,9 @@ export function refuse(
 /**
  * Where a paragraph goes:
  * - the active paragraph that already holds exactly this text: nothing is written twice;
- * - this source entry's active paragraph: a new version replaces it in place; `untouched` tells an
- *   edit a person made since (the text is neither what the registry recorded nor what is being saved);
+ * - this source entry's active paragraph: a new version replaces its verified bytes in place;
  * - the paragraph of an earlier save of this entry that was settled as not known but is still in the
- *   file (`inFile`): put in place, so a re-save never adds a second copy; `untouched` requires that it
- *   still holds that save's content;
+ *   file: reuse its id when the previous bytes can be verified;
  * - else a new id.
  * `busy` while another process may still be saving this entry.
  */
@@ -645,13 +706,16 @@ export function placement(
   source: SaveSource,
   text: string,
   now: number,
-  inFile: ReadonlyMap<string, string>,
-  replaces?: string,
+  listed: MemoryParagraphList,
+  layer: 'workspace' | 'user',
+  replaces: string | undefined,
+  visible: Awaited<ReturnType<typeof paragraphVisibility>>,
 ):
-  | { existing: { id: string; fileHash: string } }
-  | { id: string; untouched?: (currentText: string) => boolean }
+  | { existing: ExistingParagraph }
+  | Pick<ParagraphCommit, 'paragraph' | 'baseHash' | 'targetReviewAfter'>
   | 'busy'
-  | 'gone' {
+  | 'gone'
+  | 'human-edited' {
   const same = (other: SaveSource) =>
     other.sessionKey === source.sessionKey && other.kind === source.kind && other.entryId === source.entryId
   if (
@@ -661,31 +725,72 @@ export function placement(
   )
     return 'busy'
   const active = snapshot.paragraphs.filter((paragraph) => paragraph.state === 'active')
+  const inFile = new Map(listed.paragraphs.map((entry) => [entry.id, entry]))
   const hash = normalizedContentHash(text)
-  // Only a paragraph the file shows counts as already saved; one under a damaged marker is hidden.
-  const existing = active.find((paragraph) => paragraph.contentHash === hash && inFile.has(paragraph.id))
-  if (existing) return { existing: { id: existing.id, fileHash: existing.fileHash } }
-  // Text already equal to what is being saved loses nothing a person wrote.
-  const already = (currentText: string) => normalizedContentHash(currentText) === hash
-  // A rewrite of a saved paragraph goes into that paragraph only, and only while it is in force there.
-  if (replaces !== undefined) {
-    const target = active.find(
-      (paragraph) => paragraph.id === replaces && now < paragraph.reviewAfter && inFile.has(paragraph.id),
+  const proof = (p: RegistryParagraph) => {
+    const entry = inFile.get(p.id)
+    const projection = entry && visible(entry)
+    const deadline = targetDeadline(snapshot, entry, projection)
+    return projection && now < deadline ? { deadline, projection } : undefined
+  }
+  const existing = (p: RegistryParagraph) => {
+    if (
+      inFile.get(p.id)?.text !== text ||
+      p.contentHash !== hash ||
+      (p.exactHash !== undefined ? p.exactHash !== sha256Hex(text) : p.fileHash !== listed.hash)
     )
-    if (!target) return 'gone'
+      return
+    const eligible = proof(p)
+    if (!eligible) return
+    const { refs, nextExpiry } = eligible.projection
     return {
-      id: target.id,
-      untouched: (currentText) =>
-        normalizedContentHash(currentText) === target.contentHash || already(currentText),
+      existing: {
+        id: p.id,
+        fileHash: listed.hash,
+        refs,
+        ...(nextExpiry === undefined ? {} : { nextExpiry }),
+      },
     }
   }
-  const lineage = active.find((paragraph) => same(paragraph.source))
-  if (lineage)
+  const matchesInterruptedIntent = (id: string, currentHash: string) =>
+    snapshot.receipts.some(
+      (r) =>
+        r.outcome === 'unknown' &&
+        same(r.source) &&
+        r.target?.kind === 'memory-paragraph' &&
+        r.target.paragraphId === id &&
+        snapshot.intentTextHashes?.[r.receiptId] === currentHash,
+    )
+  const replace = (p: RegistryParagraph, targetReviewAfter?: number) => {
+    const current = inFile.get(p.id)?.text
+    if (current === undefined) return 'gone'
+    const expected = p.exactHash ?? recordedTextHash(snapshot, listed.hash, p.id, current)
+    // Workspace recovery can also confirm a change that already landed byte for byte.
+    const currentHash = sha256Hex(current)
+    const expectTextHash =
+      layer === 'workspace' && current === text && matchesInterruptedIntent(p.id, currentHash)
+        ? currentHash
+        : expected
+    if (currentHash !== expectTextHash) return 'human-edited'
     return {
-      id: lineage.id,
-      untouched: (currentText) =>
-        normalizedContentHash(currentText) === lineage.contentHash || already(currentText),
+      paragraph: { id: p.id, text, expectTextHash },
+      ...(p.exactHash === undefined ? { baseHash: listed.hash } : {}),
+      ...(targetReviewAfter === undefined ? {} : { targetReviewAfter }),
     }
+  }
+  // A rewrite of a saved paragraph goes into that paragraph only, and only while it is in force there.
+  if (replaces !== undefined) {
+    const target = active.find((p) => p.id === replaces)
+    const eligible = target && proof(target)
+    if (!target || !eligible) return 'gone'
+    return existing(target) ?? replace(target, eligible.deadline)
+  }
+  for (const p of active) {
+    const match = existing(p)
+    if (match) return match
+  }
+  const lineage = active.find((paragraph) => same(paragraph.source))
+  if (lineage) return replace(lineage)
   const left = snapshot.receipts.findLast(
     (receipt) =>
       receipt.outcome === 'unknown' &&
@@ -695,14 +800,19 @@ export function placement(
       inFile.has(receipt.target.paragraphId) &&
       !active.some((paragraph) => paragraph.id === (receipt.target as { paragraphId: string }).paragraphId),
   )
-  if (left?.target?.kind === 'memory-paragraph')
-    return {
-      id: left.target.paragraphId,
-      // Nobody vouched for this text: it must still hold that save's content.
-      untouched: (currentText) => holdsContent(currentText, left.source.contentHash) || already(currentText),
-    }
+  if (left?.target?.kind === 'memory-paragraph') {
+    const id = left.target.paragraphId
+    const current = inFile.get(id)?.text
+    if (current === undefined) return 'gone'
+    if (left.target.fileHash === listed.hash)
+      return { paragraph: { id, text, expectTextHash: sha256Hex(current) }, baseHash: listed.hash }
+    const currentHash = sha256Hex(current)
+    if (snapshot.intentTextHashes?.[left.receiptId] === currentHash)
+      return { paragraph: { id, text, expectTextHash: currentHash } }
+    return 'human-edited'
+  }
   const taken = new Set([...snapshot.paragraphs.map((paragraph) => paragraph.id), ...inFile.keys()])
   let id = paragraphId()
   while (taken.has(id)) id = paragraphId()
-  return { id }
+  return { paragraph: { id, text } }
 }

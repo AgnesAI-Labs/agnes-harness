@@ -9,6 +9,11 @@ export const homeLocaleCatalog: LocaleCatalog = {
     'home.entry.plugins.pending': '{count} to review',
     'home.entry.automation': 'Scheduled tasks',
     'home.entry.mhs': 'MHS',
+    'home.mhs.networkHint':
+      'Loads the online MHS website and requires internet access. If it does not appear, open it in your browser.',
+    'home.mhs.offlineHint':
+      'You appear to be offline, so the online MHS website cannot load. Reconnect or open it in your browser.',
+    'home.mhs.openInBrowser': 'Open in browser',
     'home.entry.rsi': 'RSI',
     'home.entry.ownerInputs': 'Owner inputs',
     'home.entry.more': 'More',
@@ -59,6 +64,9 @@ export const homeLocaleCatalog: LocaleCatalog = {
     'home.entry.plugins.pending': '{count} 项待审阅',
     'home.entry.automation': '定时任务',
     'home.entry.mhs': 'MHS',
+    'home.mhs.networkHint': '此页面实时加载在线 MHS 站点，需要联网访问；若无法显示，可在浏览器中打开。',
+    'home.mhs.offlineHint': '当前处于断网状态，无法加载在线 MHS 站点。请检查网络连接，或在浏览器中打开。',
+    'home.mhs.openInBrowser': '在浏览器中打开',
     'home.entry.rsi': 'RSI',
     'home.entry.ownerInputs': '主人输入',
     'home.entry.more': '更多',

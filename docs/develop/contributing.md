@@ -44,10 +44,33 @@ Report vulnerabilities privately through the [security policy](../../SECURITY.md
 1. Prepare the [source build](../guide/install.md) and use the [demo](../guide/demo.md) to understand existing behavior.
 2. Locate the owning module through the [source map](source-map.md), then inspect neighboring examples and tests.
 3. State the problem and scope before changing code or documentation. Discuss new public contracts, security boundaries, or cross-module behavior first.
-4. Run relevant checks, record failures and untested environments, and update affected guides.
+4. Select the checks that match the change, record failures and untested environments, and update affected guides. See [pre-submission verification](#pre-submission-verification).
 5. Prepare a reviewable diff describing the problem, new behavior, reproduction steps, and verification. Keep unrelated changes separate.
 
 Project-authored code uses [Apache-2.0](../../LICENSE); see [licensing](../maintainers/provenance.md) for third-party and example exceptions. Contributions intentionally submitted for inclusion are covered by Apache-2.0 contribution terms unless explicitly stated otherwise. Use the repository's collaboration and review process, and keep private repository URLs, accounts, and internal task records out of public reports. Accepting external PRs would be a separate policy decision.
+
+<a id="提交前验证"></a>
+
+## Pre-submission verification
+
+On a feature branch, run the tests for the behavior you are changing. Before requesting review of a code PR, run `lint`, `typecheck`, and the affected module tests through the repository toolchain. Use every row below that applies to the final diff. [Commands and environment setup](../maintainers/verification.md)
+
+**When you change a public interface, a status, an event, tool output, or a default that callers rely on, exercise at least one existing caller through its normal entry point.** Record what the caller did with the result. For example, if a service can now report a new status, verify the action a client takes on receiving it.
+
+| Change | What to verify |
+| --- | --- |
+| Feature or bug fix | Cover normal use and a relevant boundary or failure. For a fix, confirm a regression test fails before the change and passes afterward. Prefer extending an existing test. |
+| Protocol, SDK or plugin API | Test the provider and a supported caller together. For optional capabilities, check the fallback or refusal when a supported older implementation omits one. Run `gen:check` when schemas or generated artifacts change. |
+| Task lifecycle or concurrency | Start a task and collect its outcome from the caller. Exercise the retry, cancellation, pause/resume or restart paths the change affects. Check the final state and resulting side effects. |
+| Storage, memory, cache or permissions | Run the affected operations in sequence, such as deleting and recreating an entry. Check persisted state after a restart, data after a refusal, or isolation between workspaces when those behaviors change. |
+| Web, CLI, daemon or worker | Exercise the user entry point and check the resulting state. Run the relevant browser spec with `e2e:web` for Web interactions or a real-process test for CLI, daemon or worker behavior. |
+| Packaging, dependencies or versions | Build and load the deliverable in a clean home and exercise a capability. For bundled plugins, compare the manifest and catalog versions with the built package. For upgrade changes, test a supported starting version. |
+| Performance, cost or quality claims | Compare the base and proposed revisions using the same inputs and environment. Report the sample size and the measured values with units. |
+| Documentation only | Run the documentation link and example checks. Follow any changed commands or instructions as a reader would. |
+
+Before merging a PR into `develop` or `main`, check that `CI result` and all required checks pass for its latest revision. When updating a snapshot or relaxing an assertion, explain which expected behavior changed.
+
+The author fixes regressions introduced by the PR. If a failure appears to predate it, run the same case on the target branch under the same conditions and link both results. Report unexpected skips, cancellations and runs that matched zero tests as verification gaps.
 
 <a id="提供一个有用的问题报告"></a>
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, stat } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join, posix } from 'node:path'
 import { clientModuleRowIdForContribution } from '@agnes/daemon-foundation/composite-desired'
 import { type CompositionPatch, CompositionSessionStore, compositionModuleAllowed } from '@agnes/host'
@@ -12,7 +12,6 @@ import {
   type InstalledPackage,
   isRuntimePackageEligible,
   RuntimeGenerationSnapshotStore,
-  resolveClientModuleAsset,
   type VerifiedClientTree,
 } from '@agnes/package-manager'
 import type { RuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
@@ -34,12 +33,27 @@ import {
   type PresentationObservation,
   type ReleaseEvidence,
 } from './client-admission.js'
+import {
+  type AssetPurpose,
+  createPublishedAssetReads,
+  MAX_BATCH_READS,
+  type ObservationStatus,
+  type PendingRead,
+  type ReadInput,
+  type RowAssets,
+  readAssetBatch,
+  assetRoute as route,
+  runtimeObservation,
+  type SelectedAsset,
+  type SourceTreeProof,
+  sameActivation,
+  sameReadAdapters,
+} from './client-asset-reads.js'
 import { cleanRelative, collectSnapshotFiles } from './client-asset-references.js'
 import { createClientGenerations } from './client-generations.js'
 import {
   digest,
   emptyState,
-  encodedRevision,
   type PackageState,
   type ProfileState,
   pruneUntracked,
@@ -127,7 +141,9 @@ type ClientRegistryInput = {
   profileDirectory: string
   inventory: InstalledInventory
   actual(packageId: string): Promise<PackageActivationObservation | undefined>
-  refreshInventory(): Promise<InstalledInventory>
+  refreshInventory(purpose?: 'asset-delivery'): Promise<InstalledInventory>
+  /** Server-owned identity when adjacent requests create equivalent adapter closures. */
+  assetAdapterScope?: object
   presentation?(inventory: InstalledInventory): Promise<PresentationObservation>
   archive?: Readonly<{
     id: string
@@ -139,23 +155,6 @@ type ClientRegistryInput = {
 }
 
 type NativeOrIsolated = Exclude<ClientAdmission, { kind: 'denied' }>
-type AssetPurpose = ClientModuleReadParams['purpose']
-type RowAssets = {
-  rowId: string
-  packageId: string
-  revision: string
-  purpose: AssetPurpose
-  admission: NativeOrIsolated
-  files: readonly VerifiedAsset[]
-}
-
-type ObservationStatus = 'current' | 'presentation-changed' | 'runtime-changed'
-type SelectedAsset = {
-  file: VerifiedAsset
-  packageId: string
-  revision: string
-  expiresAt?: number
-}
 
 type Reconciled = {
   roster: ClientModuleListResult
@@ -163,6 +162,8 @@ type Reconciled = {
   state: ProfileState
   checkCurrent(includePresentation: boolean): Promise<ObservationStatus>
 }
+
+type ReadBatch = { input: ReadInput; reads: PendingRead[]; tail: Promise<void> | undefined }
 
 export type ClientModuleRegistry = Readonly<{
   list(input: ClientRegistryInput): Promise<ClientModuleListResult>
@@ -177,14 +178,6 @@ export type ClientModuleRegistry = Readonly<{
   subscribe(listener: (event: ClientModulesChanged) => void): () => void
   close(): void
 }>
-
-function route(packageId: string, revision: string, path: string): string {
-  const encodedPath = path
-    .split('/')
-    .map((segment) => encodeURIComponent(segment))
-    .join('/')
-  return `/plugins/${packageId}/${encodedRevision(revision)}/${encodedPath}`
-}
 
 function declarations(row: ClientRegistryPackage): readonly ClientDeclaration[] {
   const extensions = row.contributions.filter(
@@ -423,17 +416,6 @@ function supportsClientSlots(client: ClientContribution): boolean {
   )
 }
 
-function runtimeObservation(
-  artifacts: ReturnType<NonNullable<ClientModuleRegistryOptions['runtimeArtifacts']>>,
-) {
-  return JSON.stringify([
-    artifacts?.desired?.digest,
-    artifacts?.previous?.digest,
-    artifacts?.lastGood?.digest,
-    [...(artifacts?.activeBackendRows ?? [])].sort(),
-  ])
-}
-
 function rosterRevision(
   value: Pick<ClientModuleListResult, 'modules' | 'statuses' | 'rows' | 'rowAliases'>,
 ): string {
@@ -516,19 +498,13 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
   if (options.changed) listeners.add(options.changed)
   const lastRevision = new Map<string, string>()
   const tails = new Map<string, Promise<void>>()
-  const assetPreparations = new Map<
-    string,
-    {
-      inventory: InstalledInventory
-      archiveId: string | undefined
-      directory: string
-      tail: Promise<void> | undefined
-      promise: Promise<Reconciled>
-    }
-  >()
+  const queuedReads = new Map<string, ReadBatch>()
+  const pendingReads = new Set<PendingRead>()
+  let closed = false
   const inputs = new Map<string, Parameters<ClientModuleRegistry['list']>[0]>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const resourceFailures = new Map<string, boolean>()
+  const publishedReads = createPublishedAssetReads(options, () => clock().getTime())
 
   const emit = (event: ClientModulesChanged): void => {
     for (const listener of listeners) {
@@ -559,6 +535,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     tails.set(profile, queued)
     await previous
     try {
+      if (closed) throw new Error('Client module registry is closed')
       return await task()
     } finally {
       release()
@@ -567,6 +544,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
   }
 
   const scheduleExpiry = (profile: string, state: ProfileState): void => {
+    if (closed) return
     const current = timers.get(profile)
     if (current) clearTimeout(current)
     timers.delete(profile)
@@ -585,6 +563,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         if (!remembered) return
         void serialize(profile, async () => {
           const inventory = await remembered.refreshInventory()
+          if (closed) return
           const fresh = { ...remembered, inventory }
           inputs.set(profile, fresh)
           await reconcile(fresh, true)
@@ -600,6 +579,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     input: Parameters<ClientModuleRegistry['list']>[0],
     announce: boolean,
   ): Promise<Reconciled> => {
+    if (!input.archive) publishedReads.invalidate(input.profile)
     const root = options.snapshotDirectory(input.profile, input.profileDirectory)
     await mkdir(root, { recursive: true, mode: 0o700 })
     const now = clock()
@@ -626,6 +606,11 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
       ? undefined
       : await input.presentation?.(input.inventory).catch(() => undefined)
     const observations = new Map<string, PackageActivationObservation>()
+    const observedActual = presentation
+      ? new Map<string, PackageActivationObservation | undefined>()
+      : undefined
+    const observedSources: SourceTreeProof[] = []
+    let activationUnavailable = false
     const checkCurrent = async (includePresentation: boolean): Promise<ObservationStatus> => {
       try {
         if (!input.archive) {
@@ -633,15 +618,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           if (fresh.profile !== input.inventory.profile || fresh.hash !== input.inventory.hash)
             return 'runtime-changed'
         }
-        for (const [id, prior] of observations) {
-          const actual = await input.actual(id)
-          if (
-            actual?.actual !== prior.actual ||
-            actual.actualIntegrity !== prior.actualIntegrity ||
-            actual.actualVersion !== prior.actualVersion
-          )
-            return 'runtime-changed'
-        }
+        for (const [id, prior] of observations)
+          if (!sameActivation(await input.actual(id), prior)) return 'runtime-changed'
         if (input.archive) return (await input.archive.current()) ? 'current' : 'runtime-changed'
         const presentationCurrent =
           !includePresentation || (await presentation?.current().catch(() => false)) === true
@@ -794,8 +772,9 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
       let observation: PackageActivationObservation | undefined
       try {
         observation = await input.actual(row.id)
+        observedActual?.set(row.id, observation)
       } catch {
-        observation = undefined
+        activationUnavailable = true
       }
       const requiresBackend = activeDeclarations.some((item) => item.requiresBackend)
       const backendRevision = requiresBackend ? (observation?.actualIntegrity ?? null) : null
@@ -968,6 +947,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         resourceFailure = true
         continue
       }
+      if (observedActual)
+        observedSources.push({ directory: tree.directory, treeIntegrity: tree.treeIntegrity })
       if (publication === 'published' && liveRow && selectedRevision === installedRevision) {
         const prior = state.packages[row.id]
         publications.add(liveRow, async () => {
@@ -1149,6 +1130,31 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
       serverTime: now.toISOString(),
       ...(Object.keys(selectedAliases).length ? { rowAliases: selectedAliases } : {}),
     }
+    if (
+      !closed &&
+      !resourceFailure &&
+      !activationUnavailable &&
+      freshness === 'current' &&
+      presentation &&
+      observedActual &&
+      allowed.some(
+        ({ admission }) => admission.kind === 'native' && admission.source === 'approved-presentation',
+      )
+    ) {
+      try {
+        const selection = options.composition?.(input.profile)
+        const visible = new Set(filterRoster(result, selection).rows?.map(({ rowId }) => rowId))
+        publishedReads.remember(input, root, state, allowed, selection, visible, {
+          runtime: observedRuntime,
+          epoch: activationEpoch,
+          presentation,
+          actual: observedActual,
+          sources: observedSources,
+        })
+      } catch {
+        publishedReads.invalidate(input.profile)
+      }
+    }
     const previous = lastRevision.get(input.profile)
     lastRevision.set(input.profile, result.revision)
     if (announce) {
@@ -1225,11 +1231,118 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     return undefined
   }
 
+  const settleRead = (read: PendingRead, result?: ClientModuleReadResult): void => {
+    if (pendingReads.delete(read)) read.resolve(result ?? { found: false })
+  }
+
+  const delivery = { closed: () => closed, settle: settleRead, now: () => clock().getTime() }
+
+  const readBatch = (reads: readonly PendingRead[], prepared: Reconciled): Promise<void> =>
+    readAssetBatch(
+      reads,
+      async (input) => {
+        const root = options.snapshotDirectory(input.profile, input.profileDirectory)
+        const visible = options.composition?.(input.profile)
+        const rows = new Set(
+          filterRoster(prepared.roster, visible)
+            .rows?.filter((row) => !input.archive || historicalContribution(row))
+            .map(({ rowId }) => rowId),
+        )
+        let approved: SelectedAsset | undefined
+        for (const grant of prepared.assets) {
+          if (grant.purpose !== input.purpose || !rows.has(grant.rowId)) continue
+          const { packageId, revision } = grant
+          const file = grant.files.find(({ path }) => route(packageId, revision, path) === input.path)
+          if (!file) continue
+          const asset = { file, packageId, revision }
+          if (grant.admission.kind !== 'native' || grant.admission.source !== 'approved-presentation')
+            return { root, asset, kind: 'current' }
+          approved = asset
+        }
+        if (approved) return { root, asset: approved, kind: 'approved' }
+        if (input.purpose === 'document') {
+          const asset = await retainedAsset(input, prepared.state, visible)
+          if (asset) return { root, asset, kind: 'retained' }
+        }
+      },
+      prepared.checkCurrent,
+      delivery,
+    )
+
+  const queueRead = (read: PendingRead): void => {
+    const { input } = read
+    const { profile } = input
+    const queued = queuedReads.get(profile)
+    if (
+      !input.archive &&
+      queued?.input.inventory === input.inventory &&
+      queued.input.profileDirectory === input.profileDirectory &&
+      queued.input.sessionId === input.sessionId &&
+      sameReadAdapters(queued.input, input) &&
+      queued.tail === tails.get(profile)
+    ) {
+      queued.reads.push(read)
+      if (queued.reads.length === MAX_BATCH_READS) queuedReads.delete(profile)
+      return
+    }
+    const reads = [read]
+    void serialize(profile, async () => {
+      if (queuedReads.get(profile)?.reads === reads) queuedReads.delete(profile)
+      try {
+        await pruneGenerationAssets(input)
+        if (closed) return
+        inputs.set(profile, input)
+        const published = await publishedReads.batch(input, reads)
+        if (closed) return
+        let selected = input
+        let remaining = reads
+        if (published) {
+          await readAssetBatch(reads, published.select, published.checkCurrent, delivery)
+          if (closed) return
+          const failure = published.failure()
+          if (!failure) return
+          if (failure.kind === 'terminal') {
+            emitResourceFailure(input)
+            return
+          }
+          remaining = reads.filter(
+            (member) => pendingReads.has(member) && failure.paths.has(member.input.path),
+          )
+          if (!remaining.length) return
+          selected = { ...input, inventory: failure.inventory }
+          inputs.set(profile, selected)
+        }
+        const prepared = await reconcile(selected, true)
+        await readBatch(remaining, prepared)
+      } finally {
+        for (const member of reads) settleRead(member)
+      }
+    }).catch(() => undefined)
+    // Only callers adjacent at the profile's queue tail may share this preparation.
+    if (!input.archive) queuedReads.set(profile, { input, reads, tail: tails.get(profile) })
+  }
+
+  const readGeneration = async (
+    input: ReadInput,
+    generationId: string,
+    path: string,
+  ): Promise<ClientModuleReadResult> => {
+    if (input.archive) return { found: false }
+    await serialize(input.profile, () => pruneGenerationAssets(input))
+    if (closed) return { found: false }
+    const selected = await generationInput(input, generationId)
+    if (closed) {
+      selected.registry.close()
+      return { found: false }
+    }
+    return selected.registry.read({ ...selected.input, path: `/plugins/${path}`, purpose: input.purpose })
+  }
+
   return {
     list: async (input) => {
-      await pruneGenerationAssets(input)
-      inputs.set(input.profile, input)
       return serialize(input.profile, async () => {
+        await pruneGenerationAssets(input)
+        inputs.set(input.profile, input)
         const pin = input.sessionId
           ? new RuntimeGenerationSnapshotStore(input.profileDirectory).session(input.sessionId)
           : undefined
@@ -1288,109 +1401,38 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         emitResourceFailure(input)
         throw error
       }),
-    read: async (input) => {
-      try {
-        const generationPath = /^\/plugins\/generations\/([a-f0-9-]{36})\/(.+)$/.exec(input.path)
-        if (generationPath?.[1] && generationPath[2]) {
-          if (input.archive) return { found: false }
-          await serialize(input.profile, () => pruneGenerationAssets(input))
-          const selected = await generationInput(input, generationPath[1])
-          return await selected.registry.read({
-            ...selected.input,
-            path: `/plugins/${generationPath[2]}`,
-            purpose: input.purpose,
-          })
-        }
-        const prior = assetPreparations.get(input.profile)
-        let preparation: Promise<Reconciled>
-        if (
-          prior?.inventory === input.inventory &&
-          prior.archiveId === input.archive?.id &&
-          prior.directory === input.profileDirectory &&
-          prior.tail === tails.get(input.profile)
-        )
-          preparation = prior.promise
-        else {
-          preparation = serialize(input.profile, async () => {
-            await pruneGenerationAssets(input)
-            inputs.set(input.profile, input)
-            return reconcile(input, true)
-          })
-          const pending = {
-            inventory: input.inventory,
-            archiveId: input.archive?.id,
-            directory: input.profileDirectory,
-            tail: tails.get(input.profile),
-            promise: preparation,
-          }
-          assetPreparations.set(input.profile, pending)
-          const clear = () => {
-            if (assetPreparations.get(input.profile) === pending) assetPreparations.delete(input.profile)
-          }
-          preparation.then(clear, clear)
-        }
-        const prepared = await preparation
-        return await serialize(input.profile, async (): Promise<ClientModuleReadResult> => {
-          const root = options.snapshotDirectory(input.profile, input.profileDirectory)
-          const visible = options.composition?.(input.profile)
-          const rows = new Set(
-            filterRoster(prepared.roster, visible)
-              .rows?.filter((row) => !input.archive || historicalContribution(row))
-              .map(({ rowId }) => rowId),
-          )
-          let selected: SelectedAsset | undefined
-          let approved = false
-          for (const grant of prepared.assets) {
-            if (grant.purpose !== input.purpose || !rows.has(grant.rowId)) continue
-            const { packageId, revision } = grant
-            const file = grant.files.find(({ path }) => route(packageId, revision, path) === input.path)
-            if (!file) continue
-            selected = { file, packageId, revision }
-            approved = grant.admission.kind === 'native' && grant.admission.source === 'approved-presentation'
-            if (!approved) break
-          }
-          if (!selected && input.purpose === 'document')
-            selected = await retainedAsset(input, prepared.state, visible)
-          if (!selected) return { found: false }
-          const { file, packageId, revision } = selected
-          const snapshot = await verifySnapshot(root, packageId, revision)
-          if (
-            !sameAsset(
-              snapshot?.manifest.files.find((item) => item.path === file.path),
-              file,
+    read: (input) => {
+      if (closed) return Promise.resolve({ found: false })
+      return new Promise<ClientModuleReadResult>((resolve) => {
+        const read = { input, resolve }
+        pendingReads.add(read)
+        try {
+          const generation = /^\/plugins\/generations\/([a-f0-9-]{36})\/(.+)$/.exec(input.path)
+          if (generation?.[1] && generation[2])
+            void readGeneration(input, generation[1], generation[2]).then(
+              (result) => settleRead(read, result),
+              () => settleRead(read),
             )
-          )
-            return { found: false }
-          const resolved = resolveClientModuleAsset(root, input.path)
-          if (!resolved) return { found: false }
-          const info = await stat(resolved)
-          if (!info.isFile() || info.size !== file.bytes) return { found: false }
-          const bytes = await readFile(resolved)
-          if (
-            bytes.length !== file.bytes ||
-            digest(bytes) !== file.sha256 ||
-            (await prepared.checkCurrent(approved)) !== 'current'
-          )
-            return { found: false }
-          if (selected.expiresAt !== undefined && clock().getTime() >= selected.expiresAt)
-            return { found: false }
-          return { found: true, base64: bytes.toString('base64') }
-        })
-      } catch {
-        return { found: false }
-      }
+          else queueRead(read)
+        } catch {
+          settleRead(read)
+        }
+      })
     },
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
     close() {
+      closed = true
+      for (const read of pendingReads) settleRead(read)
       generations.close()
       for (const timer of timers.values()) clearTimeout(timer)
       timers.clear()
       inputs.clear()
       resourceFailures.clear()
-      assetPreparations.clear()
+      queuedReads.clear()
+      publishedReads.clear()
       listeners.clear()
     },
   }

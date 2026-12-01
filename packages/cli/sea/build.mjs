@@ -17,6 +17,7 @@ import { build } from 'esbuild'
 import postject from 'postject'
 import { checkGlibc } from '../../../tools/native/check-glibc.mjs'
 import { presentationEntries, verifyPresentation } from '../../../tools/presentation-build.mjs'
+import { buildInfo } from '../tools/build-info.mjs'
 import { bundledManifests } from '../tools/bundled-manifests.mjs'
 import { PUBLIC_PACKAGE_VERSION } from '../tools/release-version.mjs'
 
@@ -107,6 +108,7 @@ async function buildSea(name, entry, destination) {
     outfile: bundle,
     plugins: [bundleJitiTransform],
     define: {
+      AGNES_BUILD_INFO: JSON.stringify(buildInfo(join(root, '../..'), String(version), 'sea')),
       AGNES_VERSION: JSON.stringify(String(version)),
       AGNES_DISTRIBUTION: JSON.stringify('sea'),
       AGNES_BUNDLED_RIPGREP_PATH: JSON.stringify(

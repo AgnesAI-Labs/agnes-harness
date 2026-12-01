@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import type { DiagnosticsExportResult } from '@agnes/protocol'
-import type { DoctorResult } from '@agnes/protocol/gen/app-server'
+import type { DoctorResult, RuntimeUpdateCheck, RuntimeVersionSnapshot } from '@agnes/protocol/gen/app-server'
 import { SettingsSubpageFrame } from '@agnes/web-ui'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -11,6 +11,7 @@ import { DiagnosticsPanel } from '../src/settings/diagnostics.js'
 import { DiagnosticsRequestError, diagnosticsApi } from '../src/settings/diagnostics-api.js'
 import { errorDrillId, groupErrors } from '../src/settings/diagnostics-errors.js'
 import { errorKind } from '../src/settings/diagnostics-kinds.js'
+import { type VersionApi, VersionRequestError } from '../src/settings/version-api.js'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const roots: Root[] = []
@@ -22,14 +23,17 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 beforeEach(() => {
+  const version = runtimeApi()
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () =>
-      Response.json({
+    vi.fn(async (url) => {
+      if (String(url).endsWith('/runtime/version')) return Response.json(await version.get())
+      if (String(url).endsWith('/runtime/check')) return Response.json(await version.check())
+      return Response.json({
         settings: { enabled: true, endpoint: 'http://collector.example:4318', redaction: 'content' },
         health: { status: 'idle', queued: 0, dropped: 0, failures: 0 },
-      }),
-    ),
+      })
+    }),
   )
 })
 const diagnosticId = '11111111-1111-4111-8111-111111111111'
@@ -55,6 +59,7 @@ async function mount(
   api: ReturnType<typeof diagnosticsApi>,
   download = vi.fn(),
   frame: { rootTitle?: string; routeId?: string } = {},
+  versionApi?: VersionApi,
 ) {
   const host = document.createElement('form')
   host.id = 'config-form'
@@ -66,7 +71,7 @@ async function mount(
       createElement(
         SettingsSubpageFrame,
         { header: null, ...frame },
-        createElement(DiagnosticsPanel, { api, download }),
+        createElement(DiagnosticsPanel, { api, download, ...(versionApi ? { versionApi } : {}) }),
       ),
     ),
   )
@@ -603,6 +608,123 @@ function healthApi(report: DoctorResult, worker = 'unavailable', service = 'ok')
     ),
   )
 }
+
+function runtimeApi() {
+  let lastCheck: RuntimeUpdateCheck | null = null
+  const observation: RuntimeUpdateCheck = {
+    checkId: 'fixture',
+    checkedAt: '2026-12-01T00:00:00Z',
+    runningSha: 'a'.repeat(40),
+    targetSha: 'b'.repeat(40),
+    status: 'different',
+  }
+  const get = vi.fn(
+    async (): Promise<RuntimeVersionSnapshot> => ({
+      build: {
+        schemaVersion: 1,
+        version: '0.1.0',
+        commit: observation.runningSha,
+        builtAt: observation.checkedAt,
+        buildId: 'fixture',
+        distribution: 'source',
+      },
+      node: 'v24.20.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      canCheck: true,
+      canInstall: false,
+      lastCheck,
+      lastError: null,
+    }),
+  )
+  const check = vi.fn(async () => {
+    lastCheck = { ...observation }
+    return lastCheck
+  })
+  return { get, check, observation }
+}
+
+it.each(['same', 'different', 'version-failure', 'doctor-failure'] as const)(
+  'uses one status check action for independent health and version results (%s)',
+  async (outcome) => {
+    const api = healthApi(healthy)
+    const version = runtimeApi()
+    if (outcome === 'same') {
+      version.observation.status = 'same'
+      version.observation.targetSha = version.observation.runningSha!
+    }
+    const host = await mount(api, vi.fn(), {}, version)
+    const card = host.querySelector('.agnes-doctor-card')
+    expect(card?.firstElementChild?.getAttribute('data-testid')).toBe('runtime-version-block')
+    expect(card?.querySelectorAll('[data-doctor-group]')).toHaveLength(4)
+    expect(card?.querySelector('[data-testid="runtime-version-commit"]')?.textContent).toBe('aaaaaaa')
+    expect(card?.querySelector('[data-testid="runtime-version-block"]')?.textContent).not.toContain('0.1.0')
+    expect(host.querySelector('[data-testid="runtime-version-check"]')).toBeNull()
+    expect(version.check).not.toHaveBeenCalled()
+    let finishDoctor: () => void = () => {}
+    let finishVersion: () => void = () => {}
+    const checkVersion = version.check.getMockImplementation()!
+    api.doctor = vi.fn(
+      () =>
+        new Promise<DoctorResult>((resolve, reject) => {
+          finishDoctor = () =>
+            outcome === 'doctor-failure' ? reject(new Error('private failure')) : resolve(healthy)
+        }),
+    )
+    version.check.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          finishVersion = () => {
+            if (outcome === 'version-failure') reject(new VersionRequestError('github-timeout'))
+            else void checkVersion().then(resolve, reject)
+          }
+        }),
+    )
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="diagnostics-doctor-run"]')!
+    await act(async () => {
+      button.click()
+      button.click()
+    })
+    expect(api.doctor).toHaveBeenCalledOnce()
+    expect(version.check).toHaveBeenCalledOnce()
+    expect(button.disabled).toBe(true)
+    expect(card?.querySelector('[role="status"]')?.textContent).toContain('Checking the official version')
+    const versionFirst = outcome === 'doctor-failure' || outcome === 'different'
+    await act(async () => (versionFirst ? finishVersion() : finishDoctor()))
+    expect(button.disabled).toBe(true)
+    expect(host.querySelector('[data-testid="doctor-announcement"]')?.textContent).toBe('')
+    await act(async () => (versionFirst ? finishDoctor() : finishVersion()))
+    expect(button.disabled).toBe(false)
+    const result = card?.querySelector('[data-testid="runtime-version-result"]')
+    expect(result?.textContent).toContain(
+      outcome === 'same'
+        ? 'matches official main'
+        : outcome === 'version-failure'
+          ? 'Connecting to GitHub timed out'
+          : 'official version differs',
+    )
+    expect(result?.querySelector('[data-testid="runtime-version-repository"]') !== null).toBe(
+      outcome !== 'same',
+    )
+    expect(host.querySelector('[data-testid="doctor-retry"]') !== null).toBe(outcome === 'doctor-failure')
+  },
+)
+
+it('keeps the shared version check available when the daemon has no doctor capability', async () => {
+  const api = diagnosticsApi(async () => Response.json({ bundle, doctorAvailable: false }))
+  const version = runtimeApi()
+  const host = await mount(api, vi.fn(), {}, version)
+  expect(
+    host.querySelector('[data-testid="diagnostics-worker-only"] [data-testid="runtime-version-block"]'),
+  ).not.toBeNull()
+  expect(version.check).not.toHaveBeenCalled()
+  await click(host, 'diagnostics-doctor-run')
+  expect(version.check).toHaveBeenCalledOnce()
+  expect(host.querySelector('[data-testid="runtime-version-result"]')?.textContent).toContain(
+    'official version differs',
+  )
+})
+
 it('groups each check once, excludes unavailable workers, and shows only supplied values and actionable fixes', async () => {
   const report: DoctorResult = {
     ...healthy,
@@ -720,16 +842,18 @@ it('keeps pending groups in place, announces completion, refreshes time, probes 
     expect(account.getAttribute('title')).toBeNull()
     vi.mocked(api.doctor).mockRejectedValueOnce(new Error('private failure'))
     await act(async () => run.click())
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    expect(host.querySelector('[data-testid="diagnostics-doctor"] [role="alert"]')?.textContent).toContain(
       'Diagnostics could not be loaded. Try again.',
     )
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="doctor-retry"]')?.click())
     await act(async () => finish?.(healthy))
-    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(host.querySelector('[data-testid="diagnostics-doctor"] [role="alert"]')).toBeNull()
     const failedApi = healthApi(healthy)
     failedApi.doctor = vi.fn().mockRejectedValue(new Error('private failure'))
     const failed = await mount(failedApi)
-    expect(failed.querySelector('[role="alert"]')?.textContent).toContain('Diagnostics could not be loaded')
+    expect(failed.querySelector('[data-testid="diagnostics-doctor"] [role="alert"]')?.textContent).toContain(
+      'Diagnostics could not be loaded',
+    )
     expect(failed.querySelectorAll('[data-state="pending"]')).toHaveLength(12)
     expect(failed.querySelector('[data-testid="doctor-fix"]')).toBeNull()
     expect(failed.querySelector('[data-testid="doctor-checked-at"]')).toBeNull()

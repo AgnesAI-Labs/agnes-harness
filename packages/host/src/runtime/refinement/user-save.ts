@@ -1,21 +1,27 @@
 import { namesWorkspace, type RefinementSettingsView, type WorkspaceSaveRequest } from '@agnes/core'
-import type { MemoryParagraphPort, MemorySession, MemorySource } from '@agnes/extension-api'
+import type {
+  MemoryParagraphList,
+  MemoryParagraphPort,
+  MemorySession,
+  MemorySource,
+} from '@agnes/extension-api'
 import {
   PROMOTION_CONFIRMATIONS,
   type RefinementRegistry,
   type SaveReceipt,
   type SaveRefusal,
 } from '@agnes/host-infrastructure/refinement-registry'
+import { fileRevisionGuard, liveTargetDeadline, paragraphVisibility } from './paragraph-visibility.js'
 import { reconcileParagraphs, WORKSPACE_MEMORY_KEY } from './reconcile.js'
 import { paragraphText, sourceRuleProblem } from './save-rules.js'
 import {
   code,
   commitParagraph,
+  fault,
   pendingIntent,
-  putReceipt,
+  recordExisting,
   refusalOf,
   resumeSaves,
-  writeFresh,
 } from './workspace-commit.js'
 import { placement, receiptBase, refuse, type Step, steps, type WorkspaceSave } from './workspace-save.js'
 
@@ -177,8 +183,12 @@ export function createUserSave(deps: UserSaveDeps): UserSave {
     if (repeated) return repeated
     // 2. Revocation: taken back from user memory, or from this workspace.
     const local = deps.workspaceRegistry(request.session.workspaceRoot)
-    if (registry.revoked(base.source) || local.revoked(base.source))
-      return refused('user-revoked', 'revocation')
+    const assertWorkspaceAllowed = () => {
+      if (typeof local.unreadable === 'function' && local.unreadable()) throw fault('REFINEMENT_SAVE_STALE')
+      if (local.revoked(base.source)) throw fault('REFINEMENT_USER_REVOKED')
+    }
+    assertWorkspaceAllowed()
+    if (registry.revoked(base.source)) return refused('user-revoked', 'revocation')
     verdicts.revocation = 'pass'
     // 3. Confirmations: only the automatic promotion needs them; a request skips the count.
     if (request.initiator === 'auto') {
@@ -201,8 +211,10 @@ export function createUserSave(deps: UserSaveDeps): UserSave {
     }
     const port = memory ? userPortOf(memory, source, new AbortController().signal) : undefined
     if (!memory || !port) return refused('unsupported-provider', 'memory-mode')
+    let assertFileCurrent: ReturnType<typeof fileRevisionGuard>
     let read: SaveReceipt
     try {
+      assertFileCurrent = fileRevisionGuard(memory, 'REFINEMENT_SAVE_STALE')
       const { settings } = await memory.inspect()
       read = { ...base, userMemoryRead: settings.mode !== 'off' && settings.userEnabled === true }
     } catch {
@@ -210,42 +222,44 @@ export function createUserSave(deps: UserSaveDeps): UserSave {
     }
     verdicts['memory-mode'] = 'pass'
     // 6. Capacity, known once the change is proposed.
-    let inFile: ReadonlyMap<string, string>
+    let listed: MemoryParagraphList
+    let visible: Awaited<ReturnType<typeof paragraphVisibility>>
     try {
-      inFile = new Map((await port.list()).paragraphs.map((entry) => [entry.id, entry.text] as const))
+      listed = await port.list()
+      visible = await paragraphVisibility(memory, 'user', listed, registry, deps.clock)
     } catch {
       return refuse(registry, read, 'unavailable', { ...verdicts, capacity: 'fail' })
     }
     if (request.entry.replaces?.layer === 'workspace')
       return refuse(registry, read, 'conflict', { ...verdicts, capacity: 'fail' })
     const replaces = request.entry.replaces?.paragraphId
-    const placed = placement(snapshot, base.source, text, deps.clock(), inFile, replaces)
+    const placed = placement(snapshot, base.source, text, deps.clock(), listed, 'user', replaces, visible)
     if (placed === 'busy' || placed === 'gone')
       return refuse(registry, read, 'conflict', { ...verdicts, capacity: 'fail' })
-    if ('existing' in placed) {
-      const receipt: SaveReceipt = {
-        ...read,
-        outcome: 'saved',
-        steps: steps({ ...verdicts, capacity: 'pass' }),
-        target: {
-          kind: 'memory-paragraph',
-          paragraphId: placed.existing.id,
-          fileHash: placed.existing.fileHash,
-        },
-      }
-      writeFresh(registry, (draft) => putReceipt(draft, receipt))
-      return receipt
-    }
-    const result = await commitParagraph({
+    if (placed === 'human-edited') return refuse(registry, read, placed, { ...verdicts, rules: 'fail' })
+    const decision = {
       registry,
+      decided: { revision: snapshot.revision },
+      clock: deps.clock,
+      switchCurrent: () => switchAt(request.settingsRevision),
+      receipt: { ...read, steps: steps({ ...verdicts, capacity: 'pass' }) },
+      assertAllowed: assertWorkspaceAllowed,
+    }
+    if ('existing' in placed) {
+      if (!assertFileCurrent) return refuse(registry, read, 'conflict', { ...verdicts, capacity: 'fail' })
+      return recordExisting({ ...decision, assertFileCurrent }, placed.existing)
+    }
+    const verifyTarget =
+      replaces === undefined
+        ? undefined
+        : liveTargetDeadline(memory, 'user', port, registry, replaces, deps.clock)
+
+    const result = await commitParagraph({
+      ...decision,
+      ...placed,
       memory,
       port,
-      paragraph: { id: placed.id, text },
-      receipt: { ...read, steps: steps({ ...verdicts, capacity: 'pass' }) },
-      switchCurrent: () => switchAt(request.settingsRevision),
-      clock: deps.clock,
-      decided: { revision: snapshot.revision },
-      ...(placed.untouched ? { untouched: placed.untouched } : {}),
+      ...(verifyTarget ? { verifyTarget } : {}),
       inFlight,
     })
     if ('stale' in result) return refuse(registry, read, 'conflict', { ...verdicts, capacity: 'fail' })
@@ -268,6 +282,15 @@ export function createUserSave(deps: UserSaveDeps): UserSave {
               return await judge(request, base, registry, memory)
             } catch (error) {
               const failure = code(error)
+              if (failure === 'REFINEMENT_SWITCH_CHANGED')
+                return {
+                  ...base,
+                  outcome: 'refused',
+                  reason: 'refinement-off',
+                  steps: steps({ switch: 'fail' }),
+                }
+              if (failure === 'REFINEMENT_USER_REVOKED' || failure === 'REFINEMENT_SAVE_STALE')
+                return refuse(registry, base, refusalOf(error), { switch: 'pass', revocation: 'fail' })
               if (failure === 'REGISTRY_REVISION_CONFLICT' && attempt === 0) continue
               const reason: SaveRefusal =
                 failure === 'REGISTRY_REVISION_CONFLICT' ? 'conflict' : refusalOf(error)

@@ -29,6 +29,17 @@ const SCHEDULE_TOOL_NAMES = new Set([
   'schedule_update',
 ])
 
+const INTERACTIVE_CHILD_DENIED_TOOL_NAMES = new Set([
+  'present',
+  'ui_guide',
+  'ui_render',
+  'ui_update',
+  'ui_close',
+  'ask_user_question',
+])
+
+const DENIED_CHILD_TOOL_NAMES = new Set([...SCHEDULE_TOOL_NAMES, ...INTERACTIVE_CHILD_DENIED_TOOL_NAMES])
+
 const discoveryNames = (delegate: string) => [...SCHEDULE_TOOL_NAMES, delegate]
 const discover = (delegate: string): InferenceEvent[] => [
   sent(),
@@ -51,12 +62,14 @@ function toolName(tool: unknown): string | undefined {
   return undefined
 }
 
-/** Delegated children keep the parent prefix except the four schedule tools the subagent filter denies. */
-function withoutScheduleTools(tools: unknown): unknown {
-  return Array.isArray(tools) ? tools.filter((tool) => !SCHEDULE_TOOL_NAMES.has(toolName(tool) ?? '')) : tools
+/** Delegated children keep the parent prefix except the schedule and interactive UI tools the subagent filter denies. */
+function withoutDeniedChildTools(tools: unknown): unknown {
+  return Array.isArray(tools)
+    ? tools.filter((tool) => !DENIED_CHILD_TOOL_NAMES.has(toolName(tool) ?? ''))
+    : tools
 }
 
-/** The same four denied tools must disappear from the deferred discovery catalogue too. */
+/** The four deferred schedule tools must disappear from the deferred discovery catalogue too. */
 function withoutScheduleDiscovery(value: unknown, removed: string[]): unknown {
   if (typeof value === 'string')
     return value.replace(
@@ -81,9 +94,13 @@ function expectForkExtends(
 ): void {
   const parentTools = (previous.body as { tools?: unknown }).tools
   const childTools = (next.body as { tools?: unknown }).tools
-  expect(withoutScheduleTools(parentTools)).toEqual(childTools)
+  expect(withoutDeniedChildTools(parentTools)).toEqual(childTools)
   expect(
     Array.isArray(parentTools) && parentTools.some((tool) => SCHEDULE_TOOL_NAMES.has(toolName(tool) ?? '')),
+  ).toBe(true)
+  expect(
+    Array.isArray(parentTools) &&
+      parentTools.some((tool) => INTERACTIVE_CHILD_DENIED_TOOL_NAMES.has(toolName(tool) ?? '')),
   ).toBe(true)
   const visible = (request: CapturedRequest) =>
     renderedParts(request).filter((part) => {
@@ -259,10 +276,18 @@ describe('delegated child wire prefixes', () => {
         const child = requests.find((request) => request.sessionKey !== parentKey)
         expect(parent).toBeDefined()
         expect(child).toBeDefined()
-        expect(withoutScheduleTools(parent?.tools)).toEqual(child?.tools)
+        expect(withoutDeniedChildTools(parent?.tools)).toEqual(child?.tools)
         expect((parent?.tools ?? []).some((tool) => SCHEDULE_TOOL_NAMES.has(toolName(tool) ?? ''))).toBe(true)
+        expect(
+          (parent?.tools ?? []).some((tool) => INTERACTIVE_CHILD_DENIED_TOOL_NAMES.has(toolName(tool) ?? '')),
+        ).toBe(true)
         const removed: string[] = []
-        expect(child?.system).toBe(withoutScheduleDiscovery(parent?.system, removed))
+        const deliveryGuidance =
+          '\n\nYour final answer is delivered automatically to the parent. The parent does not see your intermediate tool outputs. Include findings, evidence, and verified file paths in your final answer. Name risks and unfinished work. Work efficiently within a tight step budget: batch related shell checks into one script instead of many small commands, stop retrying blocked or captcha-gated sources, and return a concise answer as soon as key facts are verified.'
+        expect(child?.system).toContain(deliveryGuidance)
+        expect(child?.system?.replace(deliveryGuidance, '')).toBe(
+          withoutScheduleDiscovery(parent?.system, removed),
+        )
         expect(removed.sort()).toEqual([...SCHEDULE_TOOL_NAMES].sort())
       } finally {
         await host.close()

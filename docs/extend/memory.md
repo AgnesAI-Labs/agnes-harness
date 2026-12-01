@@ -48,6 +48,21 @@ Extension API 5.5.0 adds the validity answer `delivered` and the optional `Memor
 - While the view `delivers`, a section put into user memory takes no room in what the agent is shown, so `propose` does not refuse it for the user memory budget; the index size and line caps still apply.
 - A provider that predates 5.5.0 treats `delivered` as `unknown` and leaves the paragraph out with its omission line; the Host still delivers it.
 
+## Saved paragraph visibility and freshness (5.24.0)
+
+Both paragraph ports can return `visibleText` alongside each stored body. Apply the full index's visibility filters, including expiry annotations outside the markers, withdrawn references and stale or missing topic summaries. Return `null` for a fully hidden body. Supply `nextExpiry` in epoch milliseconds when a future annotation can change the visible body. The Host uses these fields for workspace and user memory. It delivers paragraphs whose provider validity is `valid` or `delivered` and whose registry record is in force.
+
+For providers that omit `visibleText`, return full-index `content` from the same read as `hash` and `paragraphs`. The Host verifies the bytes and marker pairs before applying surrounding references and expiry annotations. For workspace paragraphs it can also read `MEMORY.md` and verify the listing hash.
+
+Implement `MemorySession.stateRevision()` with a synchronous fingerprint that changes with settings and the index and topic files in both layers. When the method is absent, the Host reads live entries on every request.
+
+## Optional memory recall and human-edit guards (5.23.0)
+
+Extension API 5.23.0 adds optional read-only `MemoryFilePort.recall?(query)` (exposed by Core as `ToolContext.memory` only when the selected provider offers it), optional `options?: Readonly<{ actor?: string }>` on human `MemorySession.editFile`, and optional `expectTextHash?: string` on `MemoryParagraphChange` (`op: 'put'`).
+
+- **Same-turn read and write bindings**: Repeated `snapshot(turn)` calls in one turn still return the same revision. Agent reads (`read`/`list`/`stat`/`revision`) and `recall` immediately exclude content invalidated mid-turn (validity loss, elapsed expiry annotation, withdrawn reference target, deleted/emptied file), while new/modified content becomes visible on the next turn. Whole-file `write` keeps its compare-and-swap baseline pinned to the turn snapshot (`MEMORY_CONFLICT` on concurrent human edit). `replaceExact` reads the current stored file and current agent read view.
+- **Pre-commit protected refusals**: Before invoking approval, a memory port or paragraph port may refuse a write without side effects using `MEMORY_HUMAN_EDITED` (agent/host edit touching human-authored blocks), `MEMORY_PARAGRAPH_EDITED` (`expectTextHash` or recorded host text mismatch), or `MEMORY_PREFERENCE_CONFLICT` (structured key conflicting with human preference), in addition to `MEMORY_HIDDEN_PARAGRAPHS` on any memory file with hidden read content. Core accepts a protected diagnostic when the Host verifies the file provider’s pre-commit proof for the same session, turn and tool call.
+
 - Default agent permission off; ask reviews an exact file-level proposal before any mutation. Bind approval to `baseHash`, `newHash`, full diff and session/turn. Full access automatically allows and records the exact proposal; broad grants under other presets cannot approve it. Reject/cancel/conflict never inject a candidate.
 - Preserve a turn's index and topic revision across repeated model requests. Topic content is on demand in the model context. Human changes become visible next turn. Off takes effect on the next request even when that turn had an earlier snapshot.
 - Keep storage caps independent of context allocation; give each layer its own byte limit, leaving the fixed header lines out of it. Cut a layer at a whole line and close it with a visible marker that says how much was left out and where to read it. Reject over-cap consolidation without truncating the stored index.
@@ -56,3 +71,9 @@ Extension API 5.5.0 adds the validity answer `delivered` and the optional `Memor
 - Reject common credential-like content and document the detector's limits. Keep candidates, indices, topic text and echoed memory out of diagnostics/telemetry. Preserve only structural counts/sizes and writer identity. Do not reinterpret persisted memory as authorization.
 
 The official **remembering** Skill is an official runtime registration through the public Skills service, guiding ordinary file tools rather than creating a separate memory-entry API. AGENTS.md and authoritative knowledge-base facts override learned preferences; session-query remains the conversation-history search. See the [user guide](../guide/memory.md) for limits, privacy and editor semantics, and [plugin registration](quickstart.md) for lifecycle contracts.
+
+## Workspace topic deletion (5.25.0)
+
+The optional owner operation `MemorySession.deleteFile(path, baseHash)` removes one flat Markdown topic at its reviewed revision. The admin memory request accepts `{ cwd, deleteFile: { path, baseHash } }` and returns a refreshed inspection. Remove every reference to the topic from the stored `MEMORY.md` first, including links in hidden or saved paragraphs.
+
+The agent tool `memory_delete` accepts a flat topic name or its absolute path in the workspace memory directory. The file provider protects the index, hidden content, managed markers and human-authored blocks. In ask mode the reviewer sees the deletion diff. Successful deletion immediately withdraws the topic from this turn’s reads, listings and recall. The next turn receives the refreshed injected snapshot.

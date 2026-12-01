@@ -8,6 +8,7 @@ export type MemorySource = Readonly<import('@agnes/protocol/gen/app-server').Mem
 export type MemoryFile = Readonly<import('@agnes/protocol/gen/app-server').MemoryFile>
 /** The exact file candidate, never an injected context contribution. */
 export type MemoryProposal = Readonly<{
+  operation?: 'write' | 'delete'
   path: string
   baseHash: string
   newHash: string
@@ -24,6 +25,26 @@ export type MemorySnapshot = Readonly<{
    */
   externalChanges?: readonly string[]
 }>
+export type MemoryRecallQuery = Readonly<{
+  query: string
+  limit?: number
+  maxBytes?: number
+  includeUser?: boolean
+}>
+export type MemoryRecallHit = Readonly<{
+  layer: 'workspace' | 'user'
+  path: string
+  lineStart: number
+  lineEnd: number
+  text: string
+  score: number
+}>
+export type MemoryRecallResult = Readonly<{
+  revision: string
+  hits: readonly MemoryRecallHit[]
+  truncated: boolean
+}>
+
 export type MemoryFilePort = Readonly<{
   read(path: string, options?: { offset?: number; limit?: number }): Promise<Uint8Array>
   write(path: string, content: Uint8Array | string): Promise<void>
@@ -36,6 +57,12 @@ export type MemoryFilePort = Readonly<{
    * write takes the same review, approval and compare-and-swap path as `write`.
    */
   replaceExact?(path: string, oldText: string, newText: string): Promise<void>
+  /** Delete an agent-authored workspace memory topic. Only available for memory files. */
+  remove?(path: string): Promise<void>
+  /**
+   * Optional since 5.23.0. Read-only search over what this tool call may read.
+   */
+  recall?(query: MemoryRecallQuery): Promise<MemoryRecallResult>
 }>
 export type MemoryInspection = Readonly<import('@agnes/protocol/gen/app-server').MemoryInspection>
 
@@ -80,15 +107,37 @@ export interface MemoryValidityView {
 }
 
 /** A managed paragraph of the stored memory file, as stored. */
-export type MemoryParagraph = Readonly<{ id: string; text: string; validity: MemoryParagraphValidity }>
+export type MemoryParagraph = Readonly<{
+  id: string
+  text: string
+  validity: MemoryParagraphValidity
+  /** Optional since 5.24.0. Body after provider visibility filters, including expiry, withdrawn
+   * references and unverified topic summaries. Null when the entire body is hidden. */
+  visibleText?: string | null
+  /** Optional since 5.24.0. Earliest future epoch millisecond at which an expiry annotation,
+   * including one outside the markers, can change the visibility of this body. */
+  nextExpiry?: number
+}>
 
 /** Put inserts a new paragraph or replaces one with the same id in place; remove deletes it. */
 export type MemoryParagraphChange = Readonly<
-  { op: 'put'; id: string; text: string } | { op: 'remove'; id: string }
+  | {
+      op: 'put'
+      id: string
+      text: string
+      /** Optional since 5.23.0: refuse with `MEMORY_PARAGRAPH_EDITED` when stored text hash differs. */
+      expectTextHash?: string
+    }
+  | { op: 'remove'; id: string }
 >
 
 /** The managed paragraphs of the stored file and the hash of the file they were read from. */
-export type MemoryParagraphList = Readonly<{ hash: string; paragraphs: readonly MemoryParagraph[] }>
+export type MemoryParagraphList = Readonly<{
+  hash: string
+  /** Optional since 5.24.0. Exact stored index text corresponding to this hash and paragraph list. */
+  content?: string
+  paragraphs: readonly MemoryParagraph[]
+}>
 
 /**
  * Optional since 5.2.0. Paragraph-level access to managed memory outside any turn. It always reads
@@ -115,6 +164,9 @@ export type MemoryParagraphPort = Readonly<{
 /** One implementation pinned to a session. Settings are live; revision snapshots are per turn. */
 export interface MemorySession {
   readonly root: string
+  /** Optional since 5.24.0. Synchronous fingerprint of workspace and user indexes, referenced topics and settings.
+   * Providers without this method are read afresh on each request. Renewal and duplicate-save receipts require this check at registry commit. */
+  stateRevision?(): string
   /** Release resources opened lazily by this session; called after in-flight work drains. */
   close?(): void | Promise<void>
   snapshot(turn: number): Promise<MemorySnapshot | undefined>
@@ -128,7 +180,15 @@ export interface MemorySession {
   inspect(): Promise<MemoryInspection>
   configure(settings: Partial<MemorySettings>): Promise<MemoryInspection>
   readFile(path: string): Promise<MemoryFile>
-  editFile(path: string, content: string, baseHash: string): Promise<MemoryFile>
+  /** Owner deletion of one topic at its exact stored revision. Optional since 5.25.0. */
+  deleteFile?(path: string, baseHash: string, options?: Readonly<{ actor?: string }>): Promise<void>
+  /** Always a human edit (editor or memory-page action). `options` optional since 5.23.0. */
+  editFile(
+    path: string,
+    content: string,
+    baseHash: string,
+    options?: Readonly<{ actor?: string }>,
+  ): Promise<MemoryFile>
   /**
    * Optional since 5.2.0. Its presence is the provider's statement that it keeps managed paragraphs
    * and honours the validity view; the Host does not save managed paragraphs to a provider without it.

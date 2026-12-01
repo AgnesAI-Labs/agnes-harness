@@ -8218,6 +8218,86 @@ const webhookRuleSample = {
 }
 const webhookConfigSample = { enabled: false, path: '/hooks/events', maxPayloadBytes: 262144 }
 const AppSamples: Record<string, Sample> = {
+  RuntimeVersionEmpty: {
+    valid: {},
+    invalid: [null, { extra: true }],
+    note: 'Read-only runtime version boundary',
+  },
+  RuntimeBuildInfo: {
+    valid: {
+      schemaVersion: 1,
+      version: '0.1.0',
+      buildId: null,
+      commit: null,
+      builtAt: null,
+      distribution: 'unknown',
+    },
+    invalid: [null, { extra: true }],
+    note: 'Read-only runtime version boundary',
+  },
+  RuntimeUpdateCheck: {
+    valid: {
+      checkId: 'fixture',
+      checkedAt: '2026-12-01T00:00:00Z',
+      runningSha: null,
+      targetSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      status: 'unknown',
+    },
+    invalid: [
+      null,
+      { extra: true },
+      {
+        checkId: 'fixture',
+        checkedAt: '2026-12-01T00:00:00Z',
+        runningSha: null,
+        targetSha: 'short',
+        status: 'unknown',
+      },
+    ],
+    note: 'Read-only runtime version boundary',
+  },
+  RuntimeVersionSnapshot: {
+    valid: {
+      build: {
+        schemaVersion: 1,
+        version: '0.1.0',
+        buildId: null,
+        commit: null,
+        builtAt: null,
+        distribution: 'unknown',
+      },
+      node: 'v24.20.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      canCheck: true,
+      canInstall: false,
+      lastCheck: null,
+      lastError: null,
+    },
+    invalid: [
+      null,
+      { extra: true },
+      {
+        build: {
+          schemaVersion: 1,
+          version: '0.1.0',
+          buildId: null,
+          commit: null,
+          builtAt: null,
+          distribution: 'unknown',
+        },
+        node: 'v24.20.0',
+        platform: 'darwin',
+        arch: 'arm64',
+        canCheck: true,
+        canInstall: 'invalid',
+        lastCheck: null,
+        lastError: null,
+      },
+    ],
+    note: 'Read-only runtime version boundary',
+  },
+
   ManagedWorkspaceGrantsListParams: {
     note: 'Owner workspace grants, optionally for one package.',
     valid: { packageId: '@example/companion' },
@@ -8814,7 +8894,31 @@ const AppSamples: Record<string, Sample> = {
     invalid: [null],
     note: 'Exporter settings and health',
   },
-  AdminMemoryParams: { valid: { cwd: '/tmp' }, invalid: [null], note: 'File memory boundary shape' },
+  AdminMemoryParams: {
+    valid: { cwd: '/tmp', deleteFile: { path: 'prefs.md', baseHash: 'e'.repeat(64) } },
+    invalid: [
+      null,
+      ...['settings', 'saved', 'file', 'content', 'baseHash'].map((field) => ({
+        cwd: '/tmp',
+        deleteFile: { path: 'prefs.md', baseHash: 'e'.repeat(64) },
+        [field]: (
+          {
+            settings: {},
+            saved: { action: 'list' },
+            file: 'prefs.md',
+            content: '',
+            baseHash: 'e'.repeat(64),
+          } as Record<string, unknown>
+        )[field],
+      })),
+      ...[
+        { path: '../prefs.md', baseHash: 'e'.repeat(64) },
+        { path: 'prefs.md', baseHash: 'invalid' },
+        { path: 'prefs.md', baseHash: 'e'.repeat(64), cascade: true },
+      ].map((deleteFile) => ({ cwd: '/tmp', deleteFile })),
+    ],
+    note: 'Deletion requires one flat topic and one exact revision, exclusively.',
+  },
   AdminMemoryResult: {
     valid: {
       workspaces: [],
@@ -9385,6 +9489,17 @@ describe('McpServerDescriptor: authorizationStatus field', () => {
 type MethodDefRef = { fileId: string; params: string; result?: string }
 
 const METHOD_DEF: Record<MethodName, MethodDefRef> = {
+  '_agnes/v1/runtime.version.get': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'RuntimeVersionEmpty',
+    result: 'RuntimeVersionSnapshot',
+  },
+  '_agnes/v1/runtime.update.check': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'RuntimeVersionEmpty',
+    result: 'RuntimeUpdateCheck',
+  },
+
   '_agnes/v1/admin.cloud.authorize': {
     fileId: 'https://agnes.ai/schema/app-server-v1',
     params: 'AdminCloudAuthorize',
@@ -10507,6 +10622,20 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
 }
 
 const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
+  '_agnes/v1/runtime.version.get': {
+    valid: {},
+    invalid: [{ repository: 'elsewhere' }],
+    note: 'Local runtime facts only',
+  },
+  '_agnes/v1/runtime.update.check': {
+    valid: {},
+    invalid: [
+      { ref: 'develop' },
+      { token: 'secret' },
+      { credentialRef: 'secret://generic/11111111-1111-1111-1111-111111111111' },
+    ],
+    note: 'Anonymous fixed official main only; no credentials or arbitrary targets',
+  },
   '_agnes/v1/admin.cloud.authorize': {
     valid: {
       origin: 'http://cloud.fixture:8443',
@@ -11581,6 +11710,8 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
 }
 
 const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
+  '_agnes/v1/runtime.version.get': AppSamples.RuntimeVersionSnapshot as Sample,
+  '_agnes/v1/runtime.update.check': AppSamples.RuntimeUpdateCheck as Sample,
   '_agnes/v1/admin.cloud.authorize': AppSamples.AdminCloudAuthorization!,
   '_agnes/v1/channels.catalog': {
     valid: { providers: [] },

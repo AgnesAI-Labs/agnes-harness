@@ -33,6 +33,9 @@ import { DIAGNOSTICS_NAMESPACE, diagnosticsCatalog } from './diagnostics-locale.
 import { DoctorRows } from './doctor.js'
 import { ObservabilityPanel } from './observability.js'
 import { useSettingsOverlay } from './overlay.js'
+import { useVersionCheck } from './use-version-check.js'
+import type { VersionApi } from './version-api.js'
+import { VersionCheck } from './version-check.js'
 
 const browserApi = diagnosticsApi()
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
@@ -48,15 +51,18 @@ export function DiagnosticsPanel({
   download = downloadDiagnostics,
   integrations,
   maintenance,
+  versionApi,
 }: {
   api?: DiagnosticsApi
   download?: (bundle: DiagnosticsExportResult) => void
   /** More rows of Integrations (the runtime details), given by the page. */
   integrations?: ReactNode
   maintenance?: ReactNode
+  versionApi?: VersionApi
 }) {
   const { t } = useUiText(DIAGNOSTICS_NAMESPACE, diagnosticsCatalog)
   const { t: doctorText } = useUiText(FIRST_RUN_NAMESPACE, firstRunCatalog)
+  const runtimeVersion = useVersionCheck(versionApi)
   const [doctorChecks, setDoctorChecks] = useState<DoctorResult['checks']>()
   const [bundle, setBundle] = useState<DiagnosticsExportResult>()
   const [doctorAvailable, setDoctorAvailable] = useState(false)
@@ -230,6 +236,9 @@ export function DiagnosticsPanel({
       )}
       {doctorAvailable ? (
         <DoctorRows
+          header={<VersionCheck state={runtimeVersion} />}
+          onRecheck={() => void runtimeVersion.recheck()}
+          rechecking={runtimeVersion.busy}
           footerActions={footerActions}
           label={t('doctor')}
           load={loadChecks}
@@ -245,13 +254,33 @@ export function DiagnosticsPanel({
           }}
         />
       ) : (
-        <SettingsBlock label={t('doctor')} data-testid="diagnostics-worker-only">
-          <div className="agnes-doctor-footer">{footerActions}</div>
-          <SettingsItem label={t('worker')}>
-            <span className="agnes-settings-value" data-testid="diagnostics-worker">
-              {workerIdle ? t('workerIdle') : t(`state.${workerStatus ?? 'unavailable'}`)}
-            </span>
-          </SettingsItem>
+        <SettingsBlock
+          bare
+          label={t('doctor')}
+          className="agnes-doctor"
+          data-testid="diagnostics-worker-only"
+          actions={
+            <Button
+              size="small"
+              data-testid="diagnostics-doctor-run"
+              loading={runtimeVersion.busy}
+              disabled={busy}
+              onClick={() => void runtimeVersion.recheck()}
+            >
+              <Icon name="refresh-cw" />
+              {doctorText('doctor.run')}
+            </Button>
+          }
+        >
+          <div className="agnes-doctor-card">
+            <VersionCheck state={runtimeVersion} />
+            <SettingsItem label={t('worker')}>
+              <span className="agnes-settings-value" data-testid="diagnostics-worker">
+                {workerIdle ? t('workerIdle') : t(`state.${workerStatus ?? 'unavailable'}`)}
+              </span>
+            </SettingsItem>
+            <div className="agnes-doctor-footer">{footerActions}</div>
+          </div>
         </SettingsBlock>
       )}
       {/* One titled group for the rows that are about a problem rather than a status, so the page

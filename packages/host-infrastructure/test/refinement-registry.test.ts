@@ -164,6 +164,8 @@ describe('RefinementRegistry', () => {
       '{}',
       good.replace('"version":1', '"version":2'),
       good.replace('"state":"active"', '"state":"forever"'),
+      good.replace('"state":"active"', `"state":"active","exactHash":"${'A'.repeat(64)}"`),
+      good.replace('"state":"active"', `"state":"active","exactHash":"${'a'.repeat(63)}"`),
       good.replace('"reviewAfter":', '"reviewAfter":"soon","x":'),
       good.replace('"revision":"1', '"revision":1'),
       good.replace('"skills":[]', '"skills":{}'),
@@ -292,9 +294,7 @@ describe('RefinementRegistry', () => {
     ).toMatchObject({ action: 'skill-uninstalled' })
 
     // no match
-    expect(
-      registry.revoked({ sessionKey: 's1', kind: 'memory', entryId: 'e-fresh', contentHash: 'h-fresh' }),
-    ).toBeUndefined()
+    expect(registry.revoked(source({ entryId: 'e-fresh', contentHash: 'h-fresh' }))).toBeUndefined()
     // the same entry id in another session is another lineage
     expect(
       registry.revoked({ sessionKey: 's2', kind: 'memory', entryId: 'e-lineage', contentHash: 'h-new' }),
@@ -359,9 +359,13 @@ describe('RefinementRegistry', () => {
   })
 
   it('renew refuses what it cannot renew', () => {
-    const { registry } = make()
+    const { registry, clock } = make()
     registry.update((draft) => {
-      draft.paragraphs.push(paragraph({ id: 'gone', state: 'removed' }))
+      draft.paragraphs.push(
+        paragraph(),
+        paragraph({ id: 'dependency', reviewAfter: T0 + 20 }),
+        paragraph({ id: 'gone', state: 'removed' }),
+      )
       draft.skills.push(skill({ name: 'old', state: 'uninstalled' }))
     }, registry.read().revision)
     const revision = registry.read().revision
@@ -374,6 +378,13 @@ describe('RefinementRegistry', () => {
       expect(() => registry.renew(target)).toThrowError(
         expect.objectContaining({ code: 'REGISTRY_ENTRY_NOT_RENEWABLE' }),
       )
+    }
+    lockFault.open = () => clock.set(T0 + 20)
+    for (const proof of [{ before: T0 + 20 }, { dependencyIds: ['dependency'] }]) {
+      clock.set(T0 + 19)
+      expect(() =>
+        registry.renew({ paragraphId: 'p1' }, { ...proof, expectedRevision: revision }),
+      ).toThrowError(expect.objectContaining({ code: 'REGISTRY_ENTRY_NOT_RENEWABLE' }))
     }
     expect(registry.read().revision).toBe(revision)
   })
@@ -403,11 +414,8 @@ describe('RefinementRegistry', () => {
   })
 
   it('a registry opened by workspace id is the one opened by its root', () => {
-    const dir = tempDir()
-    const byRoot = new RefinementRegistry(dir, '/work/a', clockAt())
-    byRoot.update((draft) => {
-      draft.skills.push(skill())
-    }, byRoot.read().revision)
+    const { dir, registry: byRoot } = make()
+    byRoot.update((draft) => draft.skills.push(skill()), byRoot.read().revision)
     const byId = new RefinementRegistry(dir, { workspaceId: sha256('/work/a') }, clockAt())
     expect(byId.read()).toEqual(byRoot.read())
     for (const workspaceId of ['', '../x', 'A'.repeat(64), sha256('x').slice(1)])
@@ -425,10 +433,10 @@ describe('RefinementRegistry', () => {
       revision: 'rev-2',
       actor: 'local-owner',
     })
-    registry.update((draft) => {
-      draft.revocations.push(record)
-    }, registry.read().revision)
-    expect(new RefinementRegistry(dir, '/work/a', clockAt()).read().revocations).toEqual([record])
+    const legacy = revocation({ action: 'memory-withdrawn' })
+    registry.update((draft) => draft.revocations.push(legacy, record), registry.read().revision)
+    expect(legacy).not.toHaveProperty('actor')
+    expect(new RefinementRegistry(dir, '/work/a', clockAt()).read().revocations).toEqual([legacy, record])
     const revision = registry.read().revision
     for (const bad of [{ revision: '' }, { actor: 7 }, { revision: 'x'.repeat(5000) }])
       expect(() =>
@@ -525,6 +533,15 @@ describe('RefinementRegistry', () => {
         receipt({ receiptId: 'settled-unknown', outcome: 'unknown', reason: 'conflict', at: 2 }),
       )
     }, registry.read().revision)
+    const hash = 'a'.repeat(64)
+    registry.update((draft) => {
+      draft.receipts.push(
+        receipt({ receiptId: 'saved', outcome: 'saved' }),
+        receipt({ receiptId: 'refused', outcome: 'refused' }),
+      )
+      draft.intentTextHashes = { intent: hash, 'settled-unknown': hash, saved: hash, refused: hash }
+    }, registry.read().revision)
+    expect(registry.read().intentTextHashes).toEqual({ intent: hash, 'settled-unknown': hash })
     for (let batch = 0; batch < 6; batch++)
       registry.update((draft) => {
         for (let i = 0; i < 100; i++)
@@ -540,6 +557,7 @@ describe('RefinementRegistry', () => {
     const receipts = registry.read().receipts
     expect(receipts).toHaveLength(500)
     expect(receipts.slice(0, 2).map((r) => r.receiptId)).toEqual(['waiting', 'intent'])
+    expect(registry.read().intentTextHashes).toEqual({ intent: hash })
     // The settled ones went oldest first.
     expect(receipts.some((r) => r.receiptId === 'settled-unknown')).toBe(false)
     expect(receipts.at(-1)?.receiptId).toBe('n5-99')

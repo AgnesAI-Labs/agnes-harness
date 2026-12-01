@@ -44,6 +44,7 @@ import type { acquireOwnerLock } from './owner-lock.js'
 import type { SessionViewRead } from './session-reads.js'
 
 export type StartSupervisorOptions = {
+  runtimeVersion?: import('@agnes/protocol').RuntimeVersionQueryPort
   config: DaemonConfig
   profile: ResolvedProfile
   /** `join(home, 'profiles', profile.name)`. Not derivable from `profile.dataDir`: a profile's
