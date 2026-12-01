@@ -5,6 +5,7 @@ import { CapabilityDetail } from './capabilities.js'
 import { ExternalLifecyclePage } from './external-lifecycle.js'
 import { ExternalPackagePages } from './external-packages.js'
 import { InstallReviewPage } from './install-page.js'
+import { McpMarketPages } from './mcp-market-page.js'
 import { PluginPages } from './plugin-pages.js'
 import {
   CAPABILITIES,
@@ -15,6 +16,7 @@ import {
   pluginPageTab,
 } from './route.js'
 import type { CapabilitySummaries } from './summaries.js'
+import type { useMcpMarket } from './use-mcp-market.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 
@@ -27,12 +29,14 @@ type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => s
 export function PluginsPushPages({
   route,
   view,
+  mcp,
   t,
   summaries,
   computerUse,
 }: {
   route: PluginsRoute
   view: PluginView | undefined
+  mcp?: ReturnType<typeof useMcpMarket>
   t: Text
   summaries: CapabilitySummaries
   /** Drawn only while the computer-use page is open. */
@@ -77,6 +81,7 @@ export function PluginsPushPages({
         />
       ))}
       <PluginPages view={view} />
+      {mcp && <McpMarketPages mcp={mcp} t={t} />}
       <ExternalPackagePages view={view} t={t} />
       <ExternalLifecyclePage view={view} t={t} />
       <InstallReviewPage view={view} />

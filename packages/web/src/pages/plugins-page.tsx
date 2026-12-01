@@ -17,15 +17,15 @@ import {
   usePageProgress,
   usePluginAdmin,
 } from './plugins/admin-view.js'
-import { MarketTab } from './plugins/market-tab.js'
 import { PLUGINS_PAGE_NAMESPACE, pluginsPageCatalog } from './plugins/page-locale.js'
 import { PluginStatus, PluginsTab } from './plugins/plugins-tab.js'
 import { PluginsPushPages } from './plugins/push-pages.js'
 import { ResourcesTab } from './plugins/resources-tab.js'
 import { ReviewTab } from './plugins/review-tab.js'
-import { openPlugins, PLUGIN_TABS, type PluginTab, pluginsRoute } from './plugins/route.js'
+import { DEFAULT_SEGMENT, openPlugins, PLUGIN_TABS, type PluginTab, pluginsRoute } from './plugins/route.js'
 import { SkillInstallDialog } from './plugins/skill-import.js'
 import { useCapabilitySummaries } from './plugins/summaries.js'
+import { useMcpMarket } from './plugins/use-mcp-market.js'
 
 const noSkillsWorkspace = { subscribe: () => () => undefined, getSnapshot: () => undefined }
 
@@ -100,6 +100,8 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const data = context.data as HomePageData
   const { t } = useUiText(PLUGINS_PAGE_NAMESPACE, pluginsPageCatalog)
   const route = pluginsRoute(context.selection)
+  const segment = route.segment ?? DEFAULT_SEGMENT[route.tab]
+  const mcpMarket = useMcpMarket(route.tab === 'plugins')
   const workspace = data.plugins?.skillsWorkspace ?? noSkillsWorkspace
   const sessionWorkspace = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
   const skillsWorkspace = skillsWorkspaceId(new URLSearchParams(location.search)) ?? sessionWorkspace
@@ -157,7 +159,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   useEffect(() => () => computerUse.dispose(), [computerUse])
   // The controller keeps one list: the installed inventory, or the catalog behind the marketplace.
   const listed = view?.tab
-  const wanted = route.tab === 'market' ? 'discover' : 'installed'
+  const wanted = route.tab === 'plugins' && segment === 'market' ? 'discover' : 'installed'
   const selectTab = view?.selectTab
   useEffect(() => {
     if (!selectTab || !listed || listed === wanted) return
@@ -241,11 +243,9 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
         }}
       />
     ) : !view ? null : tab === 'plugins' ? (
-      <PluginsTab view={view} t={t} summaries={summaries} />
-    ) : tab === 'review' ? (
-      <ReviewTab view={view} t={t} pending={pending} sources={sources} />
+      <PluginsTab view={view} t={t} summaries={summaries} segment={segment} mcp={mcpMarket} />
     ) : (
-      <MarketTab view={view} t={t} />
+      <ReviewTab view={view} t={t} pending={pending} sources={sources} />
     )
   if (configure && exactRow && route.tab === 'plugins' && !rejected) {
     return (
@@ -298,17 +298,19 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
                   disabled={!view || view.state.loading}
                   onClick={() => {
                     void view?.refresh()
+                    if (route.tab === 'plugins') void mcpMarket.load(true)
                     window.dispatchEvent(new Event('agnes:candidates-changed'))
                   }}
                 />
               )}
-              {route.tab === 'plugins' || route.tab === 'market' ? add : null}
+              {route.tab === 'plugins' ? add : null}
             </>
           }
         >
           <PluginsPushPages
             route={route}
             view={view}
+            mcp={mcpMarket}
             t={t}
             summaries={summaries}
             computerUse={() => computerUse.renderCapability()}

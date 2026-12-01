@@ -1,0 +1,207 @@
+/** @vitest-environment happy-dom */
+
+import type { McpMarketEntry, McpServerDescriptor } from '@agnes/resource-control-web/types'
+import { PushStack } from '@agnes/web-ui'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { PluginView } from '../src/pages/plugins/admin-view.js'
+import { catalogCategories, groupCatalog } from '../src/pages/plugins/catalog-order.js'
+import { pickRecommendedItems } from '../src/pages/plugins/market-recommendations.js'
+import { mcpDefinitionOf, mcpInstallCommand } from '../src/pages/plugins/mcp-market-logic.js'
+import { PluginsTab } from '../src/pages/plugins/plugins-tab.js'
+import type { useMcpMarket } from '../src/pages/plugins/use-mcp-market.js'
+
+afterEach(() => document.body.replaceChildren())
+
+describe('marketplace pure helpers', () => {
+  it('picks recommended items preferring declared recommendCards sorted by sort over category fallback', () => {
+    const items = [
+      { id: 'a', category: 'business', sort: 3 },
+      { id: 'b', category: 'business', sort: 2, recommendCards: ['plugin-business'] },
+      { id: 'c', category: 'productivity', sort: 1, recommendCards: ['plugin-business'] },
+      { id: 'd', category: 'business' },
+    ]
+    expect(pickRecommendedItems(items, 'business', 'plugin-business').map((i) => i.id)).toEqual(['c', 'b'])
+    expect(pickRecommendedItems(items, 'business', 'other-card').map((i) => i.id)).toEqual(['a', 'b'])
+  })
+
+  it('orders categories deterministically and groups uncategorized items at the end', () => {
+    const rows = [
+      { id: '1', category: 'development', label: '开发工具' },
+      { id: '2', category: 'productivity', label: '办公效率' },
+      { id: '3', category: undefined, label: '' },
+    ]
+    const cats = catalogCategories(
+      rows,
+      (row) => row.category,
+      (row, id) => row.label || id,
+    )
+    expect(cats.map((c) => c.id)).toEqual(['productivity', 'development'])
+    const groups = groupCatalog(rows, cats, (row) => row.category, '其他')
+    expect(groups.map((g) => g.key)).toEqual(['productivity', 'development', 'uncategorized'])
+  })
+
+  it('builds MCP server definitions for stdio env and http bearer/header bindings', () => {
+    const stdioEntry: McpMarketEntry = {
+      id: 'apify',
+      name: 'Apify',
+      description: { en: 'Actors' },
+      transport: { kind: 'stdio', executable: 'npx', args: ['-y', '@apify/actors-mcp-server'] },
+      env: [{ name: 'APIFY_TOKEN', required: true }],
+      headers: [],
+    }
+    expect(mcpInstallCommand(stdioEntry)).toBe('npx -y @apify/actors-mcp-server')
+    expect(mcpDefinitionOf(stdioEntry, { APIFY_TOKEN: 'secret://local/apify' })).toMatchObject({
+      serverId: 'apify',
+      secretBinding: { kind: 'stdio-env', env: { APIFY_TOKEN: 'secret://local/apify' } },
+    })
+
+    const httpEntry: McpMarketEntry = {
+      id: 'remote',
+      name: 'Remote',
+      description: { en: 'Remote HTTP' },
+      transport: { kind: 'http', url: 'https://mcp.example.com/mcp' },
+      env: [],
+      headers: [{ name: 'Authorization', required: true }],
+    }
+    expect(mcpDefinitionOf(httpEntry, { Authorization: 'secret://local/remote' })).toMatchObject({
+      serverId: 'remote',
+      secretBinding: { kind: 'http-bearer', credentialRef: 'secret://local/remote' },
+    })
+  })
+})
+
+describe('PluginsTab dual-segment market and installed view', () => {
+  const sampleEntries: McpMarketEntry[] = [
+    {
+      id: 'fetch',
+      name: 'Fetch',
+      description: { en: 'Web fetch', 'zh-CN': '网页抓取' },
+      transport: { kind: 'stdio', executable: 'uvx', args: ['mcp-server-fetch'] },
+      env: [],
+      headers: [],
+      category: 'business',
+      categoryLabel: { en: 'Business', 'zh-CN': '商业运营' },
+      recommendCards: ['plugin-business'],
+      sort: 1,
+    },
+  ]
+  const sampleServer = {
+    serverId: 'fetch',
+    displayName: 'Fetch',
+    revision: 'rev-1',
+    desired: 'enabled',
+    actual: 'ready',
+    trust: 'trusted',
+  } as unknown as McpServerDescriptor
+
+  const makeView = () =>
+    ({
+      tab: 'discover',
+      query: '',
+      queryRaw: '',
+      kind: '',
+      locale: { getSnapshot: () => 'zh-CN' },
+      state: {
+        loading: false,
+        inventoryAuthoritative: true,
+        installed: [],
+        catalog: [],
+        operations: new Map(),
+        community: {
+          state: 'ready',
+          items: [],
+          lastSuccessAt: null,
+          nextAttemptAt: null,
+          error: null,
+          totalReported: 0,
+        },
+      },
+      can: () => true,
+      canEffect: () => true,
+      filteredInstalled: () => [],
+      refreshCommunity: vi.fn(async () => undefined),
+      render: vi.fn(),
+      t: (k: string) => k,
+      purposeText: (k: string) => k,
+      primaryAction: () => ({ disabled: false, run: vi.fn() }),
+      inspecting: () => false,
+      inspectFailure: () => undefined,
+      packageBusy: () => false,
+      runtimeState: () => undefined,
+      presentationOf: () => undefined,
+      surfaceLinks: () => [],
+      detailActions: () => [],
+      selectItem: vi.fn(),
+      confirmEnable: vi.fn(),
+      confirmDisable: vi.fn(),
+      loadCatalog: vi.fn(),
+    }) as unknown as PluginView
+
+  const makeMcp = (servers: McpServerDescriptor[] = []): ReturnType<typeof useMcpMarket> => ({
+    state: {
+      entries: sampleEntries,
+      marketStatus: 'ok',
+      servers,
+      loading: false,
+    },
+    canManage: true,
+    load: vi.fn(async () => undefined),
+    install: vi.fn(async () => undefined),
+    toggle: vi.fn(async () => undefined),
+    remove: vi.fn(async () => undefined),
+  })
+
+  it('defaults to plugin market segment and renders recommendation cards and categorized MCP entries', async () => {
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            PushStack,
+            { rootLabel: 'Plugins' },
+            createElement(PluginsTab, {
+              view: makeView(),
+              t: (k: string) => k,
+              summaries: {},
+              mcp: makeMcp(),
+            }),
+          ),
+        )
+      })
+      expect(host.querySelector('[data-testid="plugins-segment-toolbar"]')).not.toBeNull()
+      expect(host.querySelector('[data-testid="market-recommend-card"]')).not.toBeNull()
+      expect(host.querySelector('[data-testid="mcp-market-card"]')?.textContent).toContain('Fetch')
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
+  it('renders installed MCP servers alongside built-in capabilities on the installed segment', async () => {
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            PushStack,
+            { rootLabel: 'Plugins' },
+            createElement(PluginsTab, {
+              view: makeView(),
+              t: (k: string) => k,
+              summaries: {},
+              segment: 'installed',
+              mcp: makeMcp([sampleServer]),
+            }),
+          ),
+        )
+      })
+      expect(host.querySelector('[data-testid="plugin-capability-settings"]')).not.toBeNull()
+      expect(host.querySelector('[data-testid="installed-mcp-card"]')?.textContent).toContain('Fetch')
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+})
