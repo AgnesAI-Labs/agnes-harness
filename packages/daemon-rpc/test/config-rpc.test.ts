@@ -253,6 +253,24 @@ it('accepts enabled dedicated media accounts for image/video slots while still r
         slots: { fast: { route: 'account-video-dedicated', model: 'agnes-video-2.5-flash' } },
       }),
     ).toMatchObject({ error: { data: { reason: 'CONFIG_MODEL_UNAVAILABLE' } } })
+
+    configuration.modelSlots = vi.fn(async () => ({
+      revision: 5,
+      slots: { image: { route: 'account-disabled-image', model: 'dead-img' } },
+    }))
+    expect(
+      await request(local, '_agnes/v1/config.modelSlots.save', {
+        revision: 5,
+        slots: {
+          fast: { route: 'account-chat', model: 'gpt-4o' },
+          image: { route: 'account-disabled-image', model: 'dead-img' },
+        },
+      }),
+    ).toMatchObject({
+      result: {
+        slots: { fast: { route: 'account-chat', model: 'gpt-4o' } },
+      },
+    })
   } finally {
     await local.close()
   }

@@ -1,4 +1,4 @@
-import { KNOWN_IMAGE_MODELS, KNOWN_VIDEO_MODELS, MEDIA_IMAGE_WIRE_API } from '@agnes/ai'
+import { KNOWN_IMAGE_MODELS, KNOWN_VIDEO_MODELS, MEDIA_IMAGE_WIRE_API } from '@agnes/host-infrastructure'
 import type {
   AuxiliaryModelSlots,
   ConfigAccount,
@@ -126,7 +126,7 @@ export function selectMediaCandidate(
   if (slotTarget) {
     const found = matching.find((c) => c.route === slotTarget.route && c.model === slotTarget.model)
     if (found) return { ok: true, candidate: found, automatic: false }
-    return { ok: false, reason: 'credential-missing' }
+    if (matching.length === 0) return { ok: false, reason: 'credential-missing' }
   }
   if (slotTarget === null) return { ok: false, reason: 'unconfigured' }
   if (matching.length === 0) return { ok: false, reason: 'unconfigured' }

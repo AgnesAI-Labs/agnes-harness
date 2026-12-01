@@ -98,6 +98,20 @@ describe('MediaCapabilityResolver & MediaService', () => {
       model: 'google/gemini-2.5-flash-image',
       automatic: false,
     })
+
+    // Disabled/removed explicit slot falls back to remaining candidates, or credential-missing if none remain
+    const fallback = buildMediaCatalog([openRouterAccount, dedicatedAccount], {
+      image: { route: 'account-removed', model: 'dead-image-model' },
+    })
+    expect(fallback.image).toEqual({
+      route: 'account-acct-media',
+      model: 'black-forest-labs/flux.2-pro',
+      automatic: true,
+    })
+    const noneLeft = buildMediaCatalog([], {
+      image: { route: 'account-removed', model: 'dead-image-model' },
+    })
+    expect(noneLeft.imageReason).toBe('credential-missing')
   })
 
   it('generates images through MediaGenerationPort using resolved route credentials', async () => {

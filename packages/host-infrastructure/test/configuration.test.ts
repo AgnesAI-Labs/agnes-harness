@@ -2128,10 +2128,22 @@ it('lists image and video models for dedicated media accounts using either raw a
     enabled: true,
   })
   const runtime = await reopened.profileInput()
-  expect(runtime.provider?.routes?.find((row) => row.route === 'account-media-reused')?.credentialRef).toMatch(
-    /^secret:\/\//,
-  )
+  expect(
+    runtime.provider?.routes?.find((row) => row.route === 'account-media-reused')?.credentialRef,
+  ).toMatch(/^secret:\/\//)
   await expect(reopened.telemetrySecrets()).resolves.toContain('relay-test-key')
+
+  const slotsSaved = await reopened.saveModelSlots({
+    revision: reloaded.revision,
+    slots: { image: { route: 'account-media-reused', model: 'gpt-image-2' } },
+  })
+  expect(slotsSaved.slots.image).toEqual({ route: 'account-media-reused', model: 'gpt-image-2' })
+  await reopened.account({
+    accountId: 'relay',
+    action: 'remove',
+    expectedRevision: slotsSaved.revision,
+  })
+  await expect(reopened.modelSlots()).resolves.toMatchObject({ slots: {} })
 
   await expect(
     service.test({

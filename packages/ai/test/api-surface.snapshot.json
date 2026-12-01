@@ -51,6 +51,7 @@
   "callChatModalitiesImage",
   "callOpenAiImages",
   "classifyModelFailure",
+  "clearImageEditStrategyCache",
   "codexAuth",
   "compareDeclaration",
   "createApiKeyProviderAdapters",

@@ -1,3 +1,10 @@
+import type {
+  MediaGenerationPort,
+  MediaImageOutput,
+  MediaImageRequest,
+  MediaVideoOutput,
+  MediaVideoRequest,
+} from '@agnes/extension-api'
 import {
   callChatModalitiesImage,
   callOpenAiImages,
@@ -7,14 +14,7 @@ import {
   KNOWN_VIDEO_MODELS,
   MediaImageWireError,
   MediaVideoWireError,
-} from '@agnes/ai'
-import type {
-  MediaGenerationPort,
-  MediaImageOutput,
-  MediaImageRequest,
-  MediaVideoOutput,
-  MediaVideoRequest,
-} from '@agnes/extension-api'
+} from '@agnes/host-infrastructure'
 import type {
   AiErrorCode,
   ConfigSnapshot,
@@ -30,7 +30,11 @@ export class MediaServiceError extends Error {
   constructor(
     readonly code: MediaServiceFailure,
     message: string,
-    readonly detail: Readonly<{ providerCode?: AiErrorCode; retryable?: boolean; retryAfterMs?: number }> = {},
+    readonly detail: Readonly<{
+      providerCode?: AiErrorCode
+      retryable?: boolean
+      retryAfterMs?: number
+    }> = {},
   ) {
     super(message)
     this.name = 'MediaServiceError'
@@ -41,7 +45,9 @@ export type MediaConfigurationReader = Readonly<{
   get(): Promise<ConfigSnapshot>
   modelSlots?: (() => Promise<ModelSlotsSnapshot>) | undefined
   resolveRouteCredential?:
-    | ((route: string) => Promise<Readonly<{ baseUrl: string; apiKey: string; providerId: string }> | undefined>)
+    | ((
+        route: string,
+      ) => Promise<Readonly<{ baseUrl: string; apiKey: string; providerId: string }> | undefined>)
     | undefined
 }>
 
@@ -153,10 +159,7 @@ export class MediaService {
     return { candidate, access }
   }
 
-  async generateImagesRaw(
-    req: MediaImageRequest,
-    signal: AbortSignal,
-  ): Promise<readonly MediaImageOutput[]> {
+  async generateImagesRaw(req: MediaImageRequest, signal: AbortSignal): Promise<readonly MediaImageOutput[]> {
     const { candidate, access } = await this.resolveCandidateAndAccess('image', req.target)
     const modelTag = candidate.label ? `${candidate.model} (${candidate.label})` : candidate.model
     const timeoutSignal = AbortSignal.timeout(this.timeoutMs)

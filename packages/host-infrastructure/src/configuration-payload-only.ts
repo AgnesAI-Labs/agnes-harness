@@ -2,14 +2,35 @@ import {
   AGNES_SYS1_WIRE_API,
   AgnesSys1Adapter,
   API_KEY_PROVIDER_REGISTRY,
+  callChatModalitiesImage,
+  callOpenAiImages,
+  DEFAULT_VIDEO_TIMEOUT_MS,
+  generateOpenAiVideo,
   getApiKeyProvider,
   JEV_WIRE_API,
   JevAdapter,
+  KNOWN_IMAGE_MODELS,
+  KNOWN_VIDEO_MODELS,
   MEDIA_IMAGE_WIRE_API,
+  MediaImageWireError,
+  MediaVideoWireError,
   OPENAI_AUDIO_WIRE_API,
   probeOpenAiAudioEndpoint,
   type WireEvent,
 } from '@agnes/ai'
+
+export {
+  callChatModalitiesImage,
+  callOpenAiImages,
+  DEFAULT_VIDEO_TIMEOUT_MS,
+  generateOpenAiVideo,
+  KNOWN_IMAGE_MODELS,
+  KNOWN_VIDEO_MODELS,
+  MEDIA_IMAGE_WIRE_API,
+  MediaImageWireError,
+  MediaVideoWireError,
+}
+
 import type {
   ConfigModel,
   ConfigSaveInput,
@@ -45,6 +66,41 @@ export function parsePayloadOnlyCredentialRef(value: unknown, api?: string): str
       (api === MEDIA_IMAGE_WIRE_API && ACCOUNT_CREDENTIAL_REF.test(value)))
   if (!ok) throw new ConfigurationError('CONFIG_INVALID_INPUT')
   return value
+}
+
+/** Resolves an `account://<accountId>` credential reference against saved accounts without allowing chains. */
+export function resolveLinkedCredentialRef(
+  ref: string,
+  accounts: readonly Readonly<{ accountId: string; credentialRef: string }>[] | undefined,
+): string | undefined {
+  if (!ref.startsWith('account://')) return ref
+  const source = accounts?.find((a) => a.accountId === ref.slice('account://'.length))
+  return source && !source.credentialRef.startsWith('account://') ? source.credentialRef : undefined
+}
+
+/** Clears fast/verifier/image/video slots bound to a removed account (or to a media account sharing its credential). */
+export function pruneRemovedAccountSlots<
+  T extends {
+    fast?: { route: string }
+    verifier?: { route: string } | null
+    image?: { route: string } | null
+    video?: { route: string } | null
+  },
+>(
+  slots: T | undefined,
+  removedId: string,
+  removedRoute: string,
+  accounts: readonly Readonly<{ route: string; credentialRef: string }>[],
+): void {
+  if (!slots) return
+  const deadRoutes = new Set([
+    removedRoute,
+    ...accounts.filter((a) => a.credentialRef === `account://${removedId}`).map((a) => a.route),
+  ])
+  if (slots.fast && deadRoutes.has(slots.fast.route)) delete slots.fast
+  if (slots.verifier && deadRoutes.has(slots.verifier.route)) slots.verifier = null
+  if (slots.image && deadRoutes.has(slots.image.route)) delete slots.image
+  if (slots.video && deadRoutes.has(slots.video.route)) delete slots.video
 }
 
 /**
@@ -360,7 +416,7 @@ export async function testPayloadOnlyAccount(
   }
   if (args.api === MEDIA_IMAGE_WIRE_API && deps.list) {
     if (key === undefined) return { models, verified: false }
-    const listing = await deps.list('openai-completions', args.baseUrl, key)
+    const listing = await deps.list(args.api, args.baseUrl, key)
     if ('failure' in listing) return { models, verified: false, catalogueError: listing.failure }
     const savedById = new Map(models.map((model) => [model.id, model]))
     return {

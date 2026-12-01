@@ -60,11 +60,7 @@ import {
 } from '@agnes/protocol'
 import { deploymentFetch, ensureDeploymentProxy } from '@agnes/system-node/deployment-network'
 import { subscriptionCredentials } from './adapters/codex-credentials.js'
-import {
-  createCredentialStore,
-  isSubscriptionCredential,
-  type StoredCredential,
-} from './adapters/credential-store.js'
+import { createCredentialStore, isSubscriptionCredential } from './adapters/credential-store.js'
 import { type CodexLoginDependencies, createCodexLogin } from './codex-login.js'
 import { automaticFastModel } from './configuration-auto-slots.js'
 import * as compatible from './configuration-compatible.js'
@@ -102,6 +98,8 @@ import {
   payloadOnlyAccountRow,
   payloadOnlyApiCapabilities,
   payloadOnlyRoute,
+  pruneRemovedAccountSlots,
+  resolveLinkedCredentialRef,
   testPayloadOnlyAccount,
 } from './configuration-payload-only.js'
 import { presentationSnapshot, updatePresentation } from './configuration-presentation.js'
@@ -702,14 +700,10 @@ export function createConfigurationService(
 
   const rawReadCredential = configurationCredentialReader(home, credentialStore)
   const readCredential = async (ref: string) => {
-    if (ref.startsWith('account://')) {
-      const targetId = ref.slice('account://'.length)
-      const state = await loadState()
-      const source = state?.accounts.find((a) => a.accountId === targetId)
-      if (!source || source.credentialRef.startsWith('account://')) return null
-      return rawReadCredential(source.credentialRef)
-    }
-    return rawReadCredential(ref)
+    const target = ref.startsWith('account://')
+      ? resolveLinkedCredentialRef(ref, (await loadState())?.accounts)
+      : ref
+    return target ? rawReadCredential(target) : null
   }
 
   const credentialFailure = (error: unknown, operation: 'read' | 'write') =>
@@ -1183,13 +1177,8 @@ export function createConfigurationService(
           ? { ...entry, enabled: input.action === 'enable' }
           : entry,
       )
-    // A removed account's route never comes back, so clear the slots on it as settings would:
-    // fast follows the default account again, the verifier becomes an explicit "none".
     const modelSlots = structuredClone(state.modelSlots)
-    if (input.action === 'remove' && modelSlots) {
-      if (modelSlots.fast?.route === row.route) delete modelSlots.fast
-      if (modelSlots.verifier?.route === row.route) modelSlots.verifier = null
-    }
+    if (input.action === 'remove') pruneRemovedAccountSlots(modelSlots, id, row.route, accounts)
     const next: StoredConfiguration = {
       ...state,
       revision: state.revision + 1,
@@ -1364,9 +1353,9 @@ export function createConfigurationService(
       return slotsSnapshot(await loadState())
     },
     /** Backend-only credential resolver for a configured account route; never exposed over RPC. */
-    async resolveRouteCredential(route: string): Promise<
-      Readonly<{ baseUrl: string; apiKey: string; providerId: string }> | undefined
-    > {
+    async resolveRouteCredential(
+      route: string,
+    ): Promise<Readonly<{ baseUrl: string; apiKey: string; providerId: string }> | undefined> {
       const state = await loadState()
       const row = state?.accounts.find((account) => account.route === route && account.enabled)
       if (!row) return undefined
@@ -1473,15 +1462,9 @@ export function createConfigurationService(
         enabled.map(async (row) => {
           const entry = providerFor(row.id, row.authType)
           if (!(await credentialAvailability(row)).credentialConfigured) return []
-          // A payload-only account has no provider catalogue to resolve against; its declared
-          // models render through the fixed payload template instead.
           if (isPayloadOnlyEntry(entry)) {
-            const effectiveRef = row.credentialRef.startsWith('account://')
-              ? state.accounts.find((a) => a.accountId === row.credentialRef.slice('account://'.length))
-                  ?.credentialRef
-              : row.credentialRef
-            if (!effectiveRef || effectiveRef.startsWith('account://')) return []
-            return [payloadOnlyRoute({ ...row, credentialRef: effectiveRef }, entry.api)]
+            const effectiveRef = resolveLinkedCredentialRef(row.credentialRef, state.accounts)
+            return effectiveRef ? [payloadOnlyRoute({ ...row, credentialRef: effectiveRef }, entry.api)] : []
           }
           if (compatible.isCompatibleEntry(entry))
             return [chatModels.compatibleRoute(row, entry.api, await catalogInputs(entry.api, row.baseUrl))]

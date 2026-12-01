@@ -137,7 +137,9 @@ export function registerConfiguration(
         throw Object.assign(new Error('invalid model slots'), { code: 'CONFIG_INVALID_INPUT' })
       const input = params as ModelSlotsSnapshot
       const entries = Object.entries(input.slots).filter(
-        (entry): entry is [string, NonNullable<ModelSlotsSnapshot['slots'][keyof ModelSlotsSnapshot['slots']]>] =>
+        (
+          entry,
+        ): entry is [string, NonNullable<ModelSlotsSnapshot['slots'][keyof ModelSlotsSnapshot['slots']]>] =>
           entry[1] != null,
       )
       const catalog = entries.length ? await modelSlotCatalog?.() : []
@@ -146,25 +148,27 @@ export function registerConfiguration(
         ? ((await s.get()).accounts ?? [])
             .filter(
               (account) =>
-                account.providerId === 'agnes-media-image' &&
-                account.enabled &&
-                account.credentialConfigured,
+                account.providerId === 'agnes-media-image' && account.enabled && account.credentialConfigured,
             )
             .flatMap((account) => account.models.map((model) => ({ route: account.route, id: model.id })))
         : []
-      if (
-        entries.some(([slot, target]) => {
-          if (catalog?.some((model) => model.route === target.route && model.id === target.model)) {
-            return false
+      const currentSlots = hasMediaTarget && s.modelSlots ? (await s.modelSlots()).slots : undefined
+      const sanitizedSlots = { ...input.slots }
+      for (const [slot, target] of entries) {
+        if (catalog?.some((model) => model.route === target.route && model.id === target.model)) continue
+        if (slot === 'image' || slot === 'video') {
+          if (dedicatedMedia.some((model) => model.route === target.route && model.id === target.model)) {
+            continue
           }
-          if (slot === 'image' || slot === 'video') {
-            return !dedicatedMedia.some((model) => model.route === target.route && model.id === target.model)
+          const prev = currentSlots?.[slot]
+          if (prev && prev.route === target.route && prev.model === target.model) {
+            delete sanitizedSlots[slot]
+            continue
           }
-          return true
-        })
-      )
+        }
         throw Object.assign(new Error('model unavailable'), { code: 'CONFIG_MODEL_UNAVAILABLE' })
-      return s.saveModelSlots(input)
+      }
+      return s.saveModelSlots({ ...input, slots: sanitizedSlots })
     }),
   )
   endpoint.register('_agnes/v1/config.providers', (_params, context) => invoke(context, (s) => s.providers()))
