@@ -85,7 +85,7 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
       if (owner.live) setBusy(false)
     }
   }
-  // Automatically load raster images and videos inline inside conversation turns (ChatGPT-style).
+  // Automatically load raster images and videos inline inside conversation turns.
   // biome-ignore lint/correctness/useExhaustiveDependencies: load once per immutable artifact snapshot.
   useEffect(() => {
     if (!autoInlineMedia) return

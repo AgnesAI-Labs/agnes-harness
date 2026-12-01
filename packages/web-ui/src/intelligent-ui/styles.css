@@ -1030,7 +1030,7 @@
     margin: 0 auto;
   }
 
-  /* ChatGPT-style inline generated image & video cards */
+  /* Inline generated image & video cards */
   .deliverable-file.deliverable-inline-media {
     width: fit-content;
     max-width: min(100%, 30rem);

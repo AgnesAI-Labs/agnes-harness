@@ -25,7 +25,7 @@ export type InlineMediaCardProps = Readonly<{
 }>
 
 /**
- * ChatGPT-style inline image & video deliverable card.
+ * Inline image & video deliverable card with floating edit and download controls.
  * Images render full-bleed inside a rounded frame with a bottom-left "编辑" pill (opens the
  * rightbar image editor) and a bottom-right circular download button.
  */

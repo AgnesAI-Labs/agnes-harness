@@ -169,7 +169,7 @@ function compositeGuidePng(
 }
 
 /**
- * Right-side interactive image editor modeled after ChatGPT's image canvas:
+ * Right-side interactive image editor canvas:
  * - Zoomable image preview on an alpha-checkerboard stage
  * - Draggable floating dark pill toolbar hovered over the image
  * - Annotate (brush), Add Comment (numbered pins), Remove Background (1-click), Erase (mask brush),
