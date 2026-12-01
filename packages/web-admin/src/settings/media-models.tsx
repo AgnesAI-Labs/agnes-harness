@@ -1,18 +1,22 @@
 import type { ConfigAccount, ConfigAccountInput, ConfigSnapshot, MediaKind } from '@agnes/protocol'
 import { settingsSections } from '@agnes/web-client'
 import {
-  Badge,
   Banner,
   Button,
   EmptyState,
   Field,
   Icon,
+  Menu,
   reportSuccess,
   SettingsBlock,
+  SettingsDrill,
   SettingsGroup,
+  SettingsInfo,
   SettingsSelect,
+  SettingsSubpage,
   SettingsTag,
   StateSwitch,
+  useSettingsSubpages,
 } from '@agnes/web-ui'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { MediaAccountEditor } from './media-account-editor.js'
@@ -63,6 +67,11 @@ const BUILTIN_VIDEO_MODEL_HINTS = new Set([
   'agnes-video-2.5',
   'agnes-video-2.5-flash',
 ])
+
+const SUBPAGE_IDS = {
+  image: { list: 'image-models', detail: 'image-account', add: 'add-image-model' },
+  video: { list: 'video-models', detail: 'video-account', add: 'add-video-model' },
+} as const
 
 type MediaOption = Readonly<{
   route: string
@@ -135,9 +144,10 @@ export type MediaModelsPanelProps = {
 }
 
 /**
- * Top-level Settings → Models → Image & Video tab (`id: 'media'`, `group: 'accounts'`).
- * Separates image generation and video generation into two independent sections, each with its
- * own default model selector and dedicated model accounts editor.
+ * Three-level hierarchical Settings → Models → Image & Video tab (`id: 'media'`, `group: 'accounts'`):
+ * - Level 1 (`图像与视频`): Two clean drill-down entries (`图像模型`, `视频模型`) with live status summary
+ * - Level 2 (`图像与视频 > 图像模型` / `视频模型`): Default slot selector + dedicated accounts list
+ * - Level 3 (`图像与视频 > 图像模型 > 账户详情 / 添加图像模型`): Dedicated model detail & creation page
  */
 export function MediaModelsPanel({
   client,
@@ -147,11 +157,12 @@ export function MediaModelsPanel({
   onSaved,
 }: MediaModelsPanelProps) {
   const zh = isZh()
+  const subpages = useSettingsSubpages()
   const [localConfig, setLocalConfig] = useState<ConfigSnapshot | undefined>(configuration)
   const [slotsState, setSlotsState] = useState<ModelSlotsState>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [editor, setEditor] = useState<{ kind: MediaKind; account?: ConfigAccount } | undefined>()
+  const [editingAccountId, setEditingAccountId] = useState<Partial<Record<MediaKind, string>>>({})
   const [removingId, setRemovingId] = useState<string | undefined>()
   const abortRef = useRef<AbortController>()
 
@@ -263,26 +274,76 @@ export function MediaModelsPanel({
       })
       await handleSaved(saved)
       setRemovingId(undefined)
-      reportSuccess('media-account-action', zh ? '已更新专用媒体配置' : 'Updated dedicated media model')
+      reportSuccess('media-account-action', zh ? '已更新专用媒体账户' : 'Updated dedicated media account')
     } catch (err) {
       if (failureCode(err) === 'CONFIG_REVISION_CONFLICT') {
         const fresh = await client.get().catch(() => undefined)
         if (fresh) await handleSaved(fresh)
         setError(zh ? '配置已被更新，请重试。' : 'Configuration changed; try again.')
       } else {
-        setError(zh ? '操作失败，请重试。' : 'Could not update this media model.')
+        setError(zh ? '操作失败，请重试。' : 'Could not update this media account.')
       }
+      throw err
     } finally {
       setBusy(false)
     }
   }
 
-  const renderSection = (
+  const summaryHint = (
+    kind: MediaKind,
+    options: readonly MediaOption[],
+    dedicated: readonly ConfigAccount[],
+  ): string => {
+    const current = slotsState?.slots[kind]
+    const matched = current
+      ? options.find((opt) => opt.route === current.route && opt.model === current.model)
+      : undefined
+    const defaultText = matched
+      ? matched.label
+      : current
+        ? `${current.route} · ${current.model}`
+        : options[0]?.label
+    const dedicatedText =
+      dedicated.length > 0
+        ? zh
+          ? `${dedicated.length} 个专用账户`
+          : `${dedicated.length} dedicated`
+        : zh
+          ? '尚未添加专用账户'
+          : 'No dedicated accounts'
+    if (defaultText) {
+      return zh ? `默认：${defaultText} · ${dedicatedText}` : `Default: ${defaultText} · ${dedicatedText}`
+    }
+    return kind === 'image'
+      ? zh
+        ? '点击配置默认生图模型或添加专用图像模型账户'
+        : 'Configure default image model or add dedicated image accounts'
+      : zh
+        ? '点击配置默认生视频模型或添加专用视频模型账户'
+        : 'Configure default video model or add dedicated video accounts'
+  }
+
+  const openDetail = (kind: MediaKind, account: ConfigAccount) => {
+    setEditingAccountId((prev) => ({ ...prev, [kind]: account.accountId }))
+    subpages.open(SUBPAGE_IDS[kind].detail)
+  }
+
+  const openAdd = (kind: MediaKind) => {
+    setEditingAccountId((prev) => {
+      const next = { ...prev }
+      delete next[kind]
+      return next
+    })
+    subpages.open(SUBPAGE_IDS[kind].add)
+  }
+
+  const renderLevel2 = (
     kind: MediaKind,
     options: readonly MediaOption[],
     dedicated: readonly ConfigAccount[],
   ) => {
     const isImage = kind === 'image'
+    const ids = SUBPAGE_IDS[kind]
     const current = slotsState?.slots[kind]
     const value = current ? JSON.stringify([current.route, current.model]) : ''
     const existingOpts = options.filter((o) => o.group === 'existing')
@@ -301,21 +362,14 @@ export function MediaModelsPanel({
             ? '未配置可用模型'
             : 'No eligible model configured'
 
-    const editingThisKind = editor?.kind === kind
+    const editingAccount = dedicated.find((row) => row.accountId === editingAccountId[kind])
+    const badgeGlyph = isImage ? (zh ? '图' : 'I') : zh ? '视' : 'V'
 
     return (
-      <SettingsBlock
-        key={kind}
-        bare
-        className="side-models"
-        data-testid={`media-section-${kind}`}
-        label={
-          <span>
-            {isImage ? (zh ? '图像生成' : 'Image generation') : zh ? '视频生成' : 'Video generation'}
-          </span>
-        }
-      >
-        <div className="side-editor-fields" style={{ marginBottom: '12px' }}>
+      <div data-testid={`media-section-${kind}`}>
+        {error && <Banner tone="error">{error}</Banner>}
+
+        <SettingsBlock bare>
           <Field
             label={
               isImage
@@ -329,11 +383,11 @@ export function MediaModelsPanel({
             hint={
               isImage
                 ? zh
-                  ? '在对话中发出画图或改图指令时自动调用。可直接复用已有账户模型，或在下方单独添加专用生图模型。'
-                  : 'Used automatically when generating or editing images in conversation. Reuse an existing account model or add a dedicated image model below.'
+                  ? '对话中发出画图或改图指令时自动调用，可选已有账户模型或下方专用图像模型。'
+                  : 'Used automatically for image generation and editing. Choose from existing or dedicated accounts.'
                 : zh
-                  ? '在对话中发出生成视频指令时自动调用。可复用已有账户模型，或在下方单独添加专用生视频模型。'
-                  : 'Used automatically when generating videos in conversation. Reuse an existing account model or add a dedicated video model below.'
+                  ? '对话中发出生成视频指令时自动调用，可选已有账户模型或下方专用视频模型。'
+                  : 'Used automatically for video generation. Choose from existing or dedicated accounts.'
             }
           >
             <SettingsSelect
@@ -351,10 +405,10 @@ export function MediaModelsPanel({
                   label={
                     isImage
                       ? zh
-                        ? '专用生图模型'
+                        ? '专用图像模型'
                         : 'Dedicated image models'
                       : zh
-                        ? '专用生视频模型'
+                        ? '专用视频模型'
                         : 'Dedicated video models'
                   }
                 >
@@ -376,177 +430,292 @@ export function MediaModelsPanel({
               )}
             </SettingsSelect>
           </Field>
-        </div>
+        </SettingsBlock>
 
-        <SettingsGroup className={dedicated.length === 0 && !editingThisKind ? 'side-models-empty' : 'config-account-list'}>
-          {dedicated.length === 0 && !editingThisKind ? (
-            <EmptyState
-              data-testid={`media-dedicated-empty-${kind}`}
-              icon={<Icon name="sparkles" />}
-              title={
-                isImage
-                  ? zh
-                    ? '尚未添加专用生图模型'
-                    : 'No dedicated image models yet'
-                  : zh
-                    ? '尚未添加专用生视频模型'
-                    : 'No dedicated video models yet'
-              }
-              description={
-                isImage
-                  ? zh
-                    ? '可单独配置 OpenAI Images、OpenRouter 或自定义生图接口，填写地址和密钥后自动拉取可用模型。'
-                    : 'Add an OpenAI Images, OpenRouter, or custom image endpoint. Models are fetched automatically.'
-                  : zh
-                    ? '可单独配置 OpenAI Videos 兼容接口，填写地址和密钥后自动拉取可用生视频模型。'
-                    : 'Add an OpenAI Videos compatible endpoint. Available video models are fetched automatically.'
-              }
-            />
-          ) : (
-            dedicated.map((account) => {
-              const kindModels = account.models.filter((m) => modelMatchesKind(m, true, kind))
-              const modelSummary =
-                kindModels.length === 1
-                  ? kindModels[0]!.name || kindModels[0]!.id
-                  : zh
-                    ? `${kindModels.length} 个模型`
-                    : `${kindModels.length} models`
-              const confirming = removingId === `${kind}:${account.accountId}`
-              return (
-                <div
-                  key={account.accountId}
-                  className="agnes-settings-item config-account side-model"
-                  data-testid={`media-account-${kind}-${account.accountId}`}
-                  data-enabled={account.enabled}
-                >
-                  <span className="agnes-settings-logo" aria-hidden="true">
-                    <Icon name="sparkles" />
-                  </span>
-                  <span className="agnes-settings-item-copy">
-                    <span className="side-model-name">
-                      <Button
-                        htmlType="button"
-                        className="config-account-select"
-                        appearance="ghost"
-                        disabled={!effectiveCanSave || busy}
-                        onClick={() => setEditor({ kind, account })}
-                      >
-                        {account.label}
-                      </Button>
-                      <Badge>{isImage ? (zh ? '生图' : 'Image') : zh ? '生视频' : 'Video'}</Badge>
-                      {!account.credentialConfigured && (
-                        <SettingsTag tone="warn">{zh ? '缺少凭据' : 'Missing key'}</SettingsTag>
-                      )}
-                      {!account.enabled && (
-                        <SettingsTag tone="muted">{zh ? '已停用' : 'Disabled'}</SettingsTag>
-                      )}
+        <SettingsBlock
+          bare
+          className="side-models"
+          label={
+            <>
+              {isImage
+                ? zh
+                  ? '专用图像模型账户'
+                  : 'Dedicated image accounts'
+                : zh
+                  ? '专用视频模型账户'
+                  : 'Dedicated video accounts'}
+              <SettingsInfo
+                text={
+                  isImage
+                    ? zh
+                      ? '专用图像账户仅用于生图与改图，不会混入普通对话模型选择器。'
+                      : 'Dedicated image accounts are used only for image generation and stay out of the chat picker.'
+                    : zh
+                      ? '专用视频账户仅用于生成视频，不会混入普通对话模型选择器。'
+                      : 'Dedicated video accounts are used only for video generation and stay out of the chat picker.'
+                }
+              />
+            </>
+          }
+        >
+          <SettingsGroup className={dedicated.length === 0 ? 'side-models-empty' : 'config-account-list'}>
+            {dedicated.length === 0 ? (
+              <EmptyState
+                data-testid={`media-dedicated-empty-${kind}`}
+                icon={<Icon name={isImage ? 'sparkles' : 'play'} />}
+                title={
+                  isImage
+                    ? zh
+                      ? '尚未添加专用图像模型'
+                      : 'No dedicated image accounts yet'
+                    : zh
+                      ? '尚未添加专用视频模型'
+                      : 'No dedicated video accounts yet'
+                }
+                description={
+                  isImage
+                    ? zh
+                      ? '点击下方按钮添加 OpenAI Images、OpenRouter 或自定义兼容接口，自动拉取可用模型。'
+                      : 'Add an OpenAI Images, OpenRouter, or custom endpoint; available models are fetched automatically.'
+                    : zh
+                      ? '点击下方按钮添加视频生成兼容接口，填写地址与密钥后自动拉取可用模型。'
+                      : 'Add a video generation endpoint; available models are fetched automatically.'
+                }
+              />
+            ) : (
+              dedicated.map((account) => {
+                const kindModels = account.models.filter((m) => modelMatchesKind(m, true, kind))
+                const firstModel = kindModels[0]?.name || kindModels[0]?.id || ''
+                const modelSummary =
+                  kindModels.length === 1
+                    ? firstModel
+                    : zh
+                      ? `${firstModel} · ${kindModels.length} 个模型`
+                      : `${firstModel} · ${kindModels.length} models`
+                const isDefaultAccount = current?.route === account.route
+                const confirming = removingId === `${kind}:${account.accountId}`
+                return (
+                  <div
+                    key={account.accountId}
+                    className="agnes-settings-item config-account side-model"
+                    data-testid={`media-account-${kind}-${account.accountId}`}
+                    data-enabled={account.enabled}
+                  >
+                    <span className="agnes-settings-logo" aria-hidden="true">
+                      {badgeGlyph}
                     </span>
-                    <span className="agnes-settings-item-description config-account-meta">
-                      <span>{modelSummary}</span>
-                      <span aria-hidden="true">·</span>
-                      <span translate="no" title={account.baseUrl}>
-                        {endpointHost(account.baseUrl)}
+                    <span className="agnes-settings-item-copy">
+                      <span className="side-model-name">
+                        <Button
+                          htmlType="button"
+                          className="config-account-select"
+                          appearance="ghost"
+                          data-testid={`media-account-open-${kind}-${account.accountId}`}
+                          disabled={!effectiveCanSave || busy}
+                          onClick={() => openDetail(kind, account)}
+                        >
+                          {account.label}
+                        </Button>
+                        {isDefaultAccount && (
+                          <SettingsTag tone="muted">{zh ? '默认' : 'Default'}</SettingsTag>
+                        )}
+                        {!account.credentialConfigured && (
+                          <SettingsTag tone="warn">{zh ? '缺少凭据' : 'Missing key'}</SettingsTag>
+                        )}
+                        {!account.enabled && (
+                          <SettingsTag tone="muted">{zh ? '已停用' : 'Disabled'}</SettingsTag>
+                        )}
+                      </span>
+                      <span className="agnes-settings-item-description config-account-meta">
+                        <span>{modelSummary}</span>
+                        <span aria-hidden="true">·</span>
+                        <span translate="no" title={account.baseUrl}>
+                          {endpointHost(account.baseUrl)}
+                        </span>
                       </span>
                     </span>
-                  </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                    <StateSwitch
-                      label={account.label}
-                      checked={account.enabled}
-                      disabled={!effectiveCanSave || busy}
-                      onToggle={(enabled) =>
-                        void runAccountAction(account.accountId, enabled ? 'enable' : 'disable')
-                      }
-                    />
-                    <Button
-                      htmlType="button"
-                      appearance="ghost"
-                      size="small"
-                      disabled={!effectiveCanSave || busy}
-                      onClick={() => setEditor({ kind, account })}
-                    >
-                      {zh ? '编辑' : 'Edit'}
-                    </Button>
-                    {confirming ? (
-                      <>
-                        <Button
-                          htmlType="button"
-                          appearance="danger"
-                          size="small"
-                          disabled={!effectiveCanSave || busy}
-                          onClick={() => void runAccountAction(account.accountId, 'remove')}
-                        >
-                          {zh ? '确认删除' : 'Confirm'}
-                        </Button>
-                        <Button
-                          htmlType="button"
-                          appearance="ghost"
-                          size="small"
-                          disabled={busy}
-                          onClick={() => setRemovingId(undefined)}
-                        >
-                          {zh ? '取消' : 'Cancel'}
-                        </Button>
-                      </>
-                    ) : (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <StateSwitch
+                        label={account.label}
+                        checked={account.enabled}
+                        disabled={!effectiveCanSave || busy}
+                        onToggle={(enabled) =>
+                          void runAccountAction(account.accountId, enabled ? 'enable' : 'disable').catch(
+                            () => undefined,
+                          )
+                        }
+                      />
+                      {confirming ? (
+                        <>
+                          <Button
+                            htmlType="button"
+                            appearance="danger"
+                            size="small"
+                            disabled={!effectiveCanSave || busy}
+                            onClick={() =>
+                              void runAccountAction(account.accountId, 'remove').catch(() => undefined)
+                            }
+                          >
+                            {zh ? '确认删除' : 'Confirm'}
+                          </Button>
+                          <Button
+                            htmlType="button"
+                            appearance="ghost"
+                            size="small"
+                            disabled={busy}
+                            onClick={() => setRemovingId(undefined)}
+                          >
+                            {zh ? '取消' : 'Cancel'}
+                          </Button>
+                        </>
+                      ) : (
+                        <Menu
+                          label={account.label}
+                          trigger={
+                            <Button
+                              appearance="ghost"
+                              aria-label={zh ? `${account.label} 的操作` : `Actions for ${account.label}`}
+                              data-testid={`media-account-menu-${kind}-${account.accountId}`}
+                            >
+                              <Icon name="ellipsis" />
+                            </Button>
+                          }
+                          items={[
+                            {
+                              id: 'edit',
+                              label: zh ? '查看 / 编辑' : 'View / Edit',
+                              disabled: !effectiveCanSave || busy,
+                              onSelect: () => openDetail(kind, account),
+                            },
+                            {
+                              id: 'remove',
+                              label: zh ? '删除' : 'Remove',
+                              danger: true,
+                              disabled: !effectiveCanSave || busy,
+                              onSelect: () => setRemovingId(`${kind}:${account.accountId}`),
+                            },
+                          ]}
+                        />
+                      )}
                       <Button
                         htmlType="button"
                         appearance="ghost"
-                        size="small"
+                        aria-label={zh ? `查看 ${account.label} 详情` : `Inspect ${account.label}`}
                         disabled={!effectiveCanSave || busy}
-                        onClick={() => setRemovingId(`${kind}:${account.accountId}`)}
+                        onClick={() => openDetail(kind, account)}
                       >
-                        {zh ? '删除' : 'Remove'}
+                        <Icon name="chevron-right" />
                       </Button>
-                    )}
-                  </span>
-                </div>
-              )
-            })
-          )}
-          <Button
-            type="text"
-            className="config-account-add"
-            data-testid={`media-dedicated-add-${kind}`}
-            disabled={!effectiveCanSave || busy}
-            onClick={() => setEditor({ kind })}
-          >
-            <Icon name="plus" />
-            {isImage
-              ? zh
-                ? '添加专用生图模型'
-                : 'Add dedicated image model'
-              : zh
-                ? '添加专用生视频模型'
-                : 'Add dedicated video model'}
-          </Button>
-        </SettingsGroup>
+                    </span>
+                  </div>
+                )
+              })
+            )}
+            <Button
+              type="text"
+              className="config-account-add"
+              data-testid={`media-dedicated-add-${kind}`}
+              disabled={!effectiveCanSave || busy}
+              onClick={() => openAdd(kind)}
+            >
+              <Icon name="plus" />
+              {isImage
+                ? zh
+                  ? '添加专用图像模型'
+                  : 'Add dedicated image model'
+                : zh
+                  ? '添加专用视频模型'
+                  : 'Add dedicated video model'}
+            </Button>
+          </SettingsGroup>
+        </SettingsBlock>
 
-        {editingThisKind && (
+        {/* Level 3: Account detail (edit/view) subpage */}
+        <SettingsSubpage id={ids.detail} title={zh ? '账户详情' : 'Account details'}>
+          {editingAccount && (
+            <MediaAccountEditor
+              key={editingAccount.accountId}
+              kind={kind}
+              zh={zh}
+              client={client}
+              configuration={effectiveConfig}
+              account={editingAccount}
+              canSave={effectiveCanSave}
+              credentials={credentials}
+              onSaved={handleSaved}
+              onDelete={(accountId) => runAccountAction(accountId, 'remove')}
+              onCancel={() => subpages.close()}
+            />
+          )}
+        </SettingsSubpage>
+
+        {/* Level 3: Add new dedicated account subpage */}
+        <SettingsSubpage
+          id={ids.add}
+          title={
+            isImage
+              ? zh
+                ? '添加图像模型'
+                : 'Add image model'
+              : zh
+                ? '添加视频模型'
+                : 'Add video model'
+          }
+        >
           <MediaAccountEditor
-            key={editor.account?.accountId ?? `new-${kind}`}
+            key={`new-${kind}`}
             kind={kind}
             zh={zh}
             client={client}
             configuration={effectiveConfig}
-            account={editor.account}
             canSave={effectiveCanSave}
             credentials={credentials}
             onSaved={handleSaved}
-            onCancel={() => setEditor(undefined)}
+            onCancel={() => subpages.close()}
           />
-        )}
-      </SettingsBlock>
+        </SettingsSubpage>
+      </div>
     )
   }
 
   return (
     <div id="media-generation-settings" data-testid="media-generation-settings">
       {error && <Banner tone="error">{error}</Banner>}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-        {renderSection('image', imageOptions, imageDedicated)}
-        {renderSection('video', videoOptions, videoDedicated)}
-      </div>
+      <p className="agnes-settings-note">
+        {zh
+          ? '在对话中发出画图、改图或生视频指令时自动调用对应模型，点击下方入口分别管理。'
+          : 'Configured models are called automatically when you generate images or videos in conversation. Select a category below to manage.'}
+      </p>
+      <SettingsGroup>
+        <SettingsDrill
+          id={SUBPAGE_IDS.image.list}
+          data-testid="media-drill-image"
+          icon="sparkles"
+          label={zh ? '图像模型' : 'Image models'}
+          hint={summaryHint('image', imageOptions, imageDedicated)}
+          value={
+            <SettingsTag tone={imageOptions.length > 0 ? 'ok' : 'muted'}>
+              {imageOptions.length > 0 ? (zh ? '已配置' : 'Configured') : zh ? '未配置' : 'Not set'}
+            </SettingsTag>
+          }
+        >
+          {renderLevel2('image', imageOptions, imageDedicated)}
+        </SettingsDrill>
+        <SettingsDrill
+          id={SUBPAGE_IDS.video.list}
+          data-testid="media-drill-video"
+          icon="play"
+          label={zh ? '视频模型' : 'Video models'}
+          hint={summaryHint('video', videoOptions, videoDedicated)}
+          value={
+            <SettingsTag tone={videoOptions.length > 0 ? 'ok' : 'muted'}>
+              {videoOptions.length > 0 ? (zh ? '已配置' : 'Configured') : zh ? '未配置' : 'Not set'}
+            </SettingsTag>
+          }
+        >
+          {renderLevel2('video', videoOptions, videoDedicated)}
+        </SettingsDrill>
+      </SettingsGroup>
     </div>
   )
 }

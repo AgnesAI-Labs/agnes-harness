@@ -4,9 +4,11 @@ import {
   Banner,
   Button,
   Field,
+  IconButton,
   reportSuccess,
   SettingsChips,
   SettingsChipToggle,
+  SettingsGroup,
   SettingsInput,
   SettingsSection,
   SettingsSelect,
@@ -30,6 +32,8 @@ type MediaWirePreset = Readonly<{
   baseUrl: string
   labelZh: string
   labelEn: string
+  shortZh: string
+  shortEn: string
 }>
 
 const WIRE_PRESETS: Readonly<Record<MediaKind, readonly MediaWirePreset[]>> = {
@@ -39,18 +43,24 @@ const WIRE_PRESETS: Readonly<Record<MediaKind, readonly MediaWirePreset[]>> = {
       baseUrl: 'https://api.openai.com/v1',
       labelZh: 'OpenAI Images 兼容（/v1/images）',
       labelEn: 'OpenAI Images compatible (/v1/images)',
+      shortZh: 'OpenAI Images 兼容',
+      shortEn: 'OpenAI Images',
     },
     {
       wire: 'openrouter-images',
       baseUrl: 'https://openrouter.ai/api/v1',
       labelZh: 'OpenRouter 图像模型（/v1/chat/completions）',
       labelEn: 'OpenRouter image models (/v1/chat/completions)',
+      shortZh: 'OpenRouter 图像模型',
+      shortEn: 'OpenRouter Images',
     },
     {
       wire: 'chat-modalities',
       baseUrl: 'https://api.openai.com/v1',
       labelZh: '自定义多模态对话接口（/v1/chat/completions）',
       labelEn: 'Custom multimodal chat (/v1/chat/completions)',
+      shortZh: '自定义多模态接口',
+      shortEn: 'Custom Multimodal',
     },
   ],
   video: [
@@ -59,6 +69,8 @@ const WIRE_PRESETS: Readonly<Record<MediaKind, readonly MediaWirePreset[]>> = {
       baseUrl: 'https://api.openai.com/v1',
       labelZh: 'OpenAI Videos 兼容（/v1/videos）',
       labelEn: 'OpenAI Videos compatible (/v1/videos)',
+      shortZh: 'OpenAI Videos 兼容',
+      shortEn: 'OpenAI Videos',
     },
   ],
 }
@@ -124,6 +136,7 @@ export type MediaAccountEditorProps = {
   canSave: boolean
   credentials?: SideModelsCredentials | undefined
   onSaved(snapshot: ConfigSnapshot): Promise<void> | void
+  onDelete?(accountId: string): Promise<void>
   onCancel(): void
 }
 
@@ -135,9 +148,9 @@ type ProbeStatus =
   | { state: 'error'; text: string }
 
 /**
- * Simplified dedicated image/video model editor modeled after the standard OpenAI-compatible
- * account flow: enter Base URL + API Key (or reuse an existing account's credential), automatically
- * test the connection and fetch available remote models, pick via chip toggles or add IDs manually.
+ * Level 3 dedicated image/video model detail & creation subpage:
+ * Mirrors the native Account details layout with summary header card, 2-column connection grid,
+ * automatic connection test & model discovery, chip toggle selection, and footer actions.
  */
 export function MediaAccountEditor({
   kind,
@@ -148,6 +161,7 @@ export function MediaAccountEditor({
   canSave,
   credentials,
   onSaved,
+  onDelete,
   onCancel,
 }: MediaAccountEditorProps) {
   const [credStore] = useState<SideModelsCredentials>(() => credentials ?? new CredentialsApi())
@@ -164,6 +178,7 @@ export function MediaAccountEditor({
   const [baseUrl, setBaseUrl] = useState<string>(() => account?.baseUrl ?? presets[0]!.baseUrl)
   const [credMode, setCredMode] = useState<'key' | 'reuse'>('key')
   const [apiKey, setApiKey] = useState('')
+  const [showKey, setShowKey] = useState(false)
   const [reusedAccountId, setReusedAccountId] = useState('')
   const [label, setLabel] = useState<string>(() => account?.label ?? '')
   const [listedIds, setListedIds] = useState<string[]>([])
@@ -171,6 +186,7 @@ export function MediaAccountEditor({
   const [filterText, setFilterText] = useState('')
   const [probe, setProbe] = useState<ProbeStatus>({ state: 'idle' })
   const [saving, setSaving] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [formError, setFormError] = useState('')
   const fallbackIdRef = useRef(crypto.randomUUID().slice(0, 8))
   const probeSeqRef = useRef(0)
@@ -184,6 +200,8 @@ export function MediaAccountEditor({
     credMode === 'reuse'
       ? reusedRef !== ''
       : trimmedKey !== '' || (account !== undefined && !endpointChanged)
+
+  const activePreset = presets.find((p) => p.wire === wire) ?? presets[0]!
 
   const runProbe = useCallback(async () => {
     if (!endpointOk(trimmedUrl) || !hasUsableCredential) return
@@ -244,13 +262,13 @@ export function MediaAccountEditor({
               ? 'API Key 认证失败，请检查密钥是否正确。'
               : 'API key was rejected by the endpoint.'
             : zh
-              ? '无法连接到该地址，请检查 Base URL 或网络。'
+              ? '无法连接到该地址，请检查服务地址或网络。'
               : 'Could not reach the endpoint. Check the Base URL or network.',
       })
     }
   }, [account, client, credMode, hasUsableCredential, kind, reusedRef, trimmedKey, trimmedUrl, zh])
 
-  // Automatically test connection & fetch models after the user finishes filling Base URL + credential.
+  // Automatically test connection & fetch models after filling Base URL + credential.
   useEffect(() => {
     if (!endpointOk(trimmedUrl) || !hasUsableCredential) return
     const timer = setTimeout(() => {
@@ -301,7 +319,7 @@ export function MediaAccountEditor({
     if (!endpointOk(trimmedUrl)) {
       setFormError(
         zh
-          ? '请输入有效的 Base URL（仅支持 https:// 或本机 http://localhost）。'
+          ? '请输入有效的服务地址（仅支持 https:// 或本机 http://localhost）。'
           : 'Enter a valid Base URL (https:// or local http://localhost).',
       )
       return
@@ -323,9 +341,7 @@ export function MediaAccountEditor({
       return
     }
     if (selectedIds.length === 0) {
-      setFormError(
-        zh ? '请至少选择或输入一个模型 ID。' : 'Select or enter at least one model ID.',
-      )
+      setFormError(zh ? '请至少选择或输入一个模型 ID。' : 'Select or enter at least one model ID.')
       return
     }
 
@@ -343,7 +359,7 @@ export function MediaAccountEditor({
 
       const takenIds = new Set((configuration?.accounts ?? []).map((row) => row.accountId))
       const accountId = account?.accountId ?? accountIdFor(finalLabel, takenIds, fallbackIdRef.current)
-      // Preserve any models of the opposite capability if editing a legacy mixed media account.
+      // Preserve models of the opposite capability if editing a legacy mixed media account.
       const preservedOther: ConfigModel[] = account
         ? account.models.filter((m) => {
             const caps = m.mediaCapabilities
@@ -375,10 +391,10 @@ export function MediaAccountEditor({
         `media-account-${kind}`,
         kind === 'image'
           ? zh
-            ? '已保存专用生图模型'
+            ? '已保存专用图像模型'
             : 'Saved dedicated image model'
           : zh
-            ? '已保存专用生视频模型'
+            ? '已保存专用视频模型'
             : 'Saved dedicated video model',
       )
       onCancel()
@@ -398,58 +414,75 @@ export function MediaAccountEditor({
     }
   }
 
+  const handleDelete = async () => {
+    if (!account || !onDelete || saving || !canSave) return
+    setSaving(true)
+    setFormError('')
+    try {
+      await onDelete(account.accountId)
+      onCancel()
+    } catch {
+      setFormError(zh ? '删除失败，请重试。' : 'Could not remove this account.')
+    } finally {
+      setSaving(false)
+      setConfirmDelete(false)
+    }
+  }
+
+  const badgeGlyph = kind === 'image' ? (zh ? '图' : 'I') : zh ? '视' : 'V'
+
   return (
-    <div
-      className="side-editor"
-      data-testid={`media-editor-${kind}`}
-      style={{
-        marginTop: '12px',
-        padding: '16px',
-        border: '1px solid var(--agnes-border)',
-        borderRadius: '10px',
-      }}
-    >
-      <SettingsSection
-        title={
-          account
-            ? kind === 'image'
-              ? zh
-                ? '编辑专用生图模型'
-                : 'Edit dedicated image model'
-              : zh
-                ? '编辑专用生视频模型'
-                : 'Edit dedicated video model'
-            : kind === 'image'
-              ? zh
-                ? '添加专用生图模型'
-                : 'Add dedicated image model'
-              : zh
-                ? '添加专用生视频模型'
-                : 'Add dedicated video model'
-        }
-        description={
-          zh
-            ? '填写服务地址与 API Key 后会自动测试连接并拉取可用模型，勾选需要的模型即可保存。'
-            : 'Enter Base URL and API Key to test the connection and fetch models automatically, then pick the models to enable.'
-        }
-      >
-        <div className="side-editor-fields">
-          {presets.length > 1 && (
-            <Field label={zh ? '接口协议' : 'Protocol'}>
-              <SettingsSelect
-                data-testid={`media-editor-wire-${kind}`}
-                value={wire}
-                disabled={saving}
-                onChange={(event) => handleWireChange(event.currentTarget.value as MediaWire)}
-              >
-                {presets.map((preset) => (
-                  <option key={preset.wire} value={preset.wire}>
-                    {zh ? preset.labelZh : preset.labelEn}
-                  </option>
-                ))}
-              </SettingsSelect>
-            </Field>
-          )}
+    <div className="side-editor" data-testid={`media-editor-${kind}`}>
+      <p className="agnes-settings-note">
+        {kind === 'image'
+          ? zh
+            ? '填写服务地址与 API Key 后自动测试连接并拉取模型，勾选需要的图像模型保存。'
+            : 'Enter Base URL and API Key to test the connection and fetch models automatically, then pick the image models to enable.'
+          : zh
+            ? '填写服务地址与 API Key 后自动测试连接并拉取模型，勾选需要的视频模型保存。'
+            : 'Enter Base URL and API Key to test the connection and fetch models automatically, then pick the video models to enable.'}
+      </p>
+
+      {/* Account / Protocol summary card matching native Account details page */}
+      <SettingsGroup>
+        <div className="agnes-settings-item config-account">
+          <span className="agnes-settings-logo" aria-hidden="true">
+            {badgeGlyph}
+          </span>
+          <span className="agnes-settings-item-copy">
+            <span className="agnes-settings-item-label">
+              {label.trim() || (zh ? activePreset.shortZh : activePreset.shortEn)}
+            </span>
+            <span className="agnes-settings-item-description" translate="no">
+              {hostOf(trimmedUrl) || activePreset.baseUrl}
+            </span>
+          </span>
+        </div>
+      </SettingsGroup>
+
+      <SettingsSection title={zh ? '连接' : 'Connection'}>
+        <div
+          className="side-editor-fields"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+            gap: '12px',
+          }}
+        >
+          <Field label={zh ? '接口协议' : 'Protocol'}>
+            <SettingsSelect
+              data-testid={`media-editor-wire-${kind}`}
+              value={wire}
+              disabled={saving || presets.length === 1}
+              onChange={(event) => handleWireChange(event.currentTarget.value as MediaWire)}
+            >
+              {presets.map((preset) => (
+                <option key={preset.wire} value={preset.wire}>
+                  {zh ? preset.labelZh : preset.labelEn}
+                </option>
+              ))}
+            </SettingsSelect>
+          </Field>
 
           {reusableAccounts.length > 0 && (
             <Field label={zh ? '凭据来源' : 'Credential source'}>
@@ -462,15 +495,34 @@ export function MediaAccountEditor({
                   setFormError('')
                 }}
               >
-                <option value="key">
-                  {zh ? '输入独立 API Key' : 'Enter a dedicated API key'}
-                </option>
+                <option value="key">{zh ? '输入独立 API Key' : 'Enter a dedicated API key'}</option>
                 <option value="reuse">
                   {zh ? '复用已有账户的 API Key' : 'Reuse an existing account API key'}
                 </option>
               </SettingsSelect>
             </Field>
           )}
+
+          <Field
+            label={zh ? '服务地址' : 'Base URL'}
+            hint={
+              zh
+                ? '接口地址，通常以 /v1 结尾'
+                : 'Endpoint address, usually ending with /v1'
+            }
+          >
+            <SettingsInput
+              className="side-editor-mono"
+              data-testid={`media-editor-baseurl-${kind}`}
+              placeholder="https://api.openai.com/v1"
+              value={baseUrl}
+              disabled={saving}
+              onChange={(event) => {
+                setBaseUrl(event.target.value)
+                setFormError('')
+              }}
+            />
+          </Field>
 
           {credMode === 'reuse' ? (
             <Field label={zh ? '复用账户' : 'Account to reuse'}>
@@ -497,198 +549,204 @@ export function MediaAccountEditor({
                     ? '留空则保留当前已保存的密钥；填写新密钥会自动测试并更新。'
                     : 'Leave blank to keep the saved key; enter a new key to test and replace it.'
                   : zh
-                    ? '密钥会加密保存在本地凭据库中，填写后自动测试连接。'
-                    : 'Stored encrypted in the local credential store and tested automatically.'
+                    ? '加密保存在本地凭据库中，填写后自动测试连接。'
+                    : 'Stored encrypted locally and tested automatically.'
               }
             >
-              <SettingsInput
-                type="password"
-                autoComplete="off"
-                data-testid={`media-editor-apikey-${kind}`}
-                placeholder={
-                  account && !endpointChanged
-                    ? zh
-                      ? '输入新密钥或留空保持不变'
-                      : 'Enter a new key or keep current'
-                    : 'sk-...'
-                }
-                value={apiKey}
-                disabled={saving}
-                onChange={(event) => {
-                  setApiKey(event.target.value)
-                  setFormError('')
-                }}
-              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <SettingsInput
+                  type={showKey ? 'text' : 'password'}
+                  autoComplete="off"
+                  data-testid={`media-editor-apikey-${kind}`}
+                  placeholder={
+                    account && !endpointChanged
+                      ? zh
+                        ? '输入新密钥或留空保持不变'
+                        : 'Enter a new key or keep current'
+                      : 'sk-...'
+                  }
+                  value={apiKey}
+                  disabled={saving}
+                  onChange={(event) => {
+                    setApiKey(event.target.value)
+                    setFormError('')
+                  }}
+                />
+                <IconButton
+                  name={showKey ? 'eye-off' : 'eye'}
+                  label={showKey ? (zh ? '隐藏密钥' : 'Hide key') : zh ? '显示密钥' : 'Show key'}
+                  onClick={() => setShowKey((prev) => !prev)}
+                />
+              </div>
             </Field>
           )}
-
-          <Field
-            label={zh ? '服务地址 (Base URL)' : 'Base URL'}
-            hint={
-              zh
-                ? '通常以 /v1 结尾，例如 https://api.openai.com/v1'
-                : 'Usually ends with /v1, e.g. https://api.openai.com/v1'
-            }
-          >
-            <SettingsInput
-              className="side-editor-mono"
-              data-testid={`media-editor-baseurl-${kind}`}
-              placeholder="https://api.openai.com/v1"
-              value={baseUrl}
-              disabled={saving}
-              onChange={(event) => {
-                setBaseUrl(event.target.value)
-                setFormError('')
-              }}
-            />
-          </Field>
-
-          <div className="account-field account-compatible-models">
-            <div className="account-field-head">
-              <Field
-                className="form-field account-group-heading"
-                label={
-                  kind === 'image'
-                    ? zh
-                      ? '可用生图模型'
-                      : 'Image models'
-                    : zh
-                      ? '可用生视频模型'
-                      : 'Video models'
-                }
-              />
-              <Button
-                appearance="link"
-                size="small"
-                htmlType="button"
-                data-testid={`media-editor-fetch-${kind}`}
-                disabled={saving || probe.state === 'loading' || !endpointOk(trimmedUrl) || !hasUsableCredential}
-                onClick={() => void runProbe()}
-              >
-                {probe.state === 'loading'
-                  ? zh
-                    ? '正在拉取…'
-                    : 'Fetching…'
-                  : zh
-                    ? '测试并拉取模型'
-                    : 'Test & fetch models'}
-              </Button>
-            </div>
-
-            {probe.state === 'loading' && (
-              <p className="field-hint" role="status" data-testid={`media-editor-probe-${kind}`}>
-                {zh ? '正在测试连接并拉取可用模型…' : 'Testing connection and fetching models…'}
-              </p>
-            )}
-            {probe.state === 'ok' && (
-              <p
-                className="field-hint"
-                data-tone="success"
-                role="status"
-                data-testid={`media-editor-probe-${kind}`}
-              >
-                {zh
-                  ? `连接成功，拉取到 ${probe.count} 个模型（已优先置顶推荐模型，点击勾选）。`
-                  : `Connected — fetched ${probe.count} models (likely matches sorted first).`}
-              </p>
-            )}
-            {probe.state === 'warn' && (
-              <p
-                className="field-hint"
-                data-tone="warn"
-                role="status"
-                data-testid={`media-editor-probe-${kind}`}
-              >
-                {probe.text}
-              </p>
-            )}
-            {probe.state === 'error' && (
-              <p
-                className="field-hint"
-                data-tone="error"
-                role="alert"
-                data-testid={`media-editor-probe-${kind}`}
-              >
-                {probe.text}
-              </p>
-            )}
-
-            {listedIds.length > 12 && (
-              <SettingsInput
-                data-testid={`media-editor-filter-${kind}`}
-                placeholder={zh ? '搜索拉取到的模型 ID…' : 'Filter fetched model IDs…'}
-                value={filterText}
-                disabled={saving}
-                onChange={(event) => setFilterText(event.target.value)}
-              />
-            )}
-
-            {visibleListedIds.length > 0 && (
-              <SettingsChipToggle
-                label={zh ? '从接口拉取的模型' : 'Models from endpoint'}
-                options={visibleListedIds.map((id) => ({ value: id, label: id }))}
-                values={selectedIds.filter((id) => visibleListedIds.includes(id))}
-                disabled={saving}
-                onChange={(nextVisible) => {
-                  const keptHidden = selectedIds.filter(
-                    (id) => listedIds.includes(id) && !visibleListedIds.includes(id),
-                  )
-                  updateSelected([...keptHidden, ...nextVisible, ...manualIds])
-                }}
-              />
-            )}
-
-            <SettingsChips
-              label={zh ? '手动添加模型 ID' : 'Add model IDs manually'}
-              addLabel={zh ? '添加' : 'Add'}
-              placeholder={
-                kind === 'image'
-                  ? zh
-                    ? '例如 gpt-image-2、dall-e-3'
-                    : 'e.g. gpt-image-2, dall-e-3'
-                  : zh
-                    ? '例如 sora-2、sora-2-pro'
-                    : 'e.g. sora-2, sora-2-pro'
-              }
-              values={manualIds}
-              disabled={saving}
-              onChange={(nextManual) =>
-                updateSelected([...selectedIds.filter((id) => listedIds.includes(id)), ...nextManual])
-              }
-            />
-          </div>
-
-          <Field
-            label={zh ? '名称（可选）' : 'Name (optional)'}
-            hint={zh ? `留空将自动命名为「${derivedLabel}」` : `Defaults to "${derivedLabel}"`}
-          >
-            <SettingsInput
-              data-testid={`media-editor-label-${kind}`}
-              placeholder={derivedLabel}
-              value={label}
-              disabled={saving}
-              onChange={(event) => setLabel(event.target.value)}
-            />
-          </Field>
-
-          {formError && <Banner tone="error">{formError}</Banner>}
-
-          <div className="side-editor-actions" style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-            <Button htmlType="button" appearance="ghost" disabled={saving} onClick={onCancel}>
-              {zh ? '取消' : 'Cancel'}
-            </Button>
-            <Button
-              htmlType="button"
-              appearance="primary"
-              data-testid={`media-editor-save-${kind}`}
-              disabled={!canSave || saving || selectedIds.length === 0}
-              onClick={() => void handleSave()}
-            >
-              {saving ? (zh ? '保存中…' : 'Saving…') : zh ? '保存配置' : 'Save'}
-            </Button>
-          </div>
         </div>
       </SettingsSection>
+
+      <SettingsSection title={zh ? '模型' : 'Models'}>
+        <div className="account-field account-compatible-models">
+          <div className="account-field-head">
+            <span className="field-hint" data-testid={`media-editor-probe-${kind}`} role="status">
+              {probe.state === 'loading'
+                ? zh
+                  ? '正在测试连接并拉取可用模型…'
+                  : 'Testing connection and fetching models…'
+                : probe.state === 'ok'
+                  ? zh
+                    ? `✓ 连接成功，拉取到 ${probe.count} 个模型（已优先置顶推荐模型，点击勾选）`
+                    : `✓ Connected — fetched ${probe.count} models`
+                  : probe.state === 'warn' || probe.state === 'error'
+                    ? probe.text
+                    : zh
+                      ? '填写服务地址与密钥后自动获取，或点击右侧手动拉取。'
+                      : 'Fetched automatically once URL and key are set.'}
+            </span>
+            <Button
+              appearance="link"
+              size="small"
+              htmlType="button"
+              data-testid={`media-editor-fetch-${kind}`}
+              disabled={saving || probe.state === 'loading' || !endpointOk(trimmedUrl) || !hasUsableCredential}
+              onClick={() => void runProbe()}
+            >
+              {probe.state === 'loading'
+                ? zh
+                  ? '正在获取…'
+                  : 'Fetching…'
+                : zh
+                  ? '获取模型'
+                  : 'Fetch models'}
+            </Button>
+          </div>
+
+          {listedIds.length > 12 && (
+            <SettingsInput
+              data-testid={`media-editor-filter-${kind}`}
+              placeholder={zh ? '搜索拉取到的模型 ID…' : 'Filter fetched model IDs…'}
+              value={filterText}
+              disabled={saving}
+              onChange={(event) => setFilterText(event.target.value)}
+            />
+          )}
+
+          {visibleListedIds.length > 0 && (
+            <SettingsChipToggle
+              label={zh ? '从接口拉取的模型' : 'Models from endpoint'}
+              options={visibleListedIds.map((id) => ({ value: id, label: id }))}
+              values={selectedIds.filter((id) => visibleListedIds.includes(id))}
+              disabled={saving}
+              onChange={(nextVisible) => {
+                const keptHidden = selectedIds.filter(
+                  (id) => listedIds.includes(id) && !visibleListedIds.includes(id),
+                )
+                updateSelected([...keptHidden, ...nextVisible, ...manualIds])
+              }}
+            />
+          )}
+
+          <SettingsChips
+            label={zh ? '手动添加模型 ID' : 'Add model IDs manually'}
+            addLabel={zh ? '添加' : 'Add'}
+            placeholder={
+              kind === 'image'
+                ? zh
+                  ? '例如 gpt-image-2、dall-e-3'
+                  : 'e.g. gpt-image-2, dall-e-3'
+                : zh
+                  ? '例如 agnes-video-2.5-flash、sora-2'
+                  : 'e.g. agnes-video-2.5-flash, sora-2'
+            }
+            values={manualIds}
+            disabled={saving}
+            onChange={(nextManual) =>
+              updateSelected([...selectedIds.filter((id) => listedIds.includes(id)), ...nextManual])
+            }
+          />
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title={zh ? '账户名称' : 'Account name'}>
+        <Field
+          label={zh ? '显示名称（可选）' : 'Display name (optional)'}
+          hint={zh ? `留空将自动命名为「${derivedLabel}」` : `Defaults to "${derivedLabel}"`}
+        >
+          <SettingsInput
+            data-testid={`media-editor-label-${kind}`}
+            placeholder={derivedLabel}
+            value={label}
+            disabled={saving}
+            onChange={(event) => setLabel(event.target.value)}
+          />
+        </Field>
+      </SettingsSection>
+
+      {formError && <Banner tone="error">{formError}</Banner>}
+
+      <div
+        className="side-editor-actions"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '12px',
+          marginTop: '16px',
+          paddingTop: '12px',
+          borderTop: '1px solid var(--agnes-line-primary)',
+        }}
+      >
+        <div>
+          {account && onDelete && (
+            confirmDelete ? (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <Button
+                  htmlType="button"
+                  appearance="danger"
+                  size="small"
+                  data-testid={`media-editor-delete-confirm-${kind}`}
+                  disabled={saving || !canSave}
+                  onClick={() => void handleDelete()}
+                >
+                  {zh ? '确认删除账户' : 'Confirm remove'}
+                </Button>
+                <Button
+                  htmlType="button"
+                  appearance="ghost"
+                  size="small"
+                  disabled={saving}
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  {zh ? '取消' : 'Cancel'}
+                </Button>
+              </span>
+            ) : (
+              <Button
+                htmlType="button"
+                appearance="danger"
+                size="small"
+                data-testid={`media-editor-delete-${kind}`}
+                disabled={saving || !canSave}
+                onClick={() => setConfirmDelete(true)}
+              >
+                {zh ? '删除账户' : 'Remove account'}
+              </Button>
+            )
+          )}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <Button htmlType="button" appearance="ghost" disabled={saving} onClick={onCancel}>
+            {zh ? '取消' : 'Cancel'}
+          </Button>
+          <Button
+            htmlType="button"
+            appearance="primary"
+            data-testid={`media-editor-save-${kind}`}
+            disabled={!canSave || saving || selectedIds.length === 0}
+            onClick={() => void handleSave()}
+          >
+            {saving ? (zh ? '保存中…' : 'Saving…') : zh ? '保存配置' : 'Save'}
+          </Button>
+        </div>
+      </div>
     </div>
   )
 }
