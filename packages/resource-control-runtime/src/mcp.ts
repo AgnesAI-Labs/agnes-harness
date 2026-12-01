@@ -573,7 +573,7 @@ export function createMcpResourceManager(options: Options) {
     try {
       connection = await options.connect(config, {
         signal,
-        timeoutMs: options.connectTimeoutMs ?? 10_000,
+        timeoutMs: options.connectTimeoutMs ?? (config.transport === 'stdio' ? 30_000 : 10_000),
         ...(authorize ? { authorize } : {}),
       })
       if (signal.aborted) throw new DOMException('operation aborted', 'AbortError')

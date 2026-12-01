@@ -10,15 +10,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { mcpDefinitionOf, requiredMcpFields } from './mcp-market-logic.js'
 
 const POLL_DELAYS = [150, 300, 500, 800, 1200, 1600, 2000]
+const ENABLE_POLL_DELAYS = [250, 500, 1000, 2000, 4000, 5000]
 
-async function waitForOperation(api: ResourceAdminApi, operationId: string): Promise<void> {
-  for (let attempt = 0; attempt < 25; attempt += 1) {
+async function waitForOperation(
+  api: ResourceAdminApi,
+  operationId: string,
+  delays: readonly number[] = POLL_DELAYS,
+  maxAttempts = 25,
+): Promise<void> {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const op = await api.operation(operationId)
     if (op.state === 'succeeded') return
     if (op.state === 'failed' || op.state === 'cancelled') {
       throw new Error(op.lastSafeError?.message || op.lastSafeError?.code || 'Operation failed')
     }
-    const delay = POLL_DELAYS[Math.min(attempt, POLL_DELAYS.length - 1)] ?? 2000
+    const delay = delays[Math.min(attempt, delays.length - 1)] ?? 2000
     await new Promise((resolve) => setTimeout(resolve, delay))
   }
   throw new Error('Operation timed out')
@@ -120,10 +126,11 @@ export function useMcpMarket(enabled: boolean) {
         }
         if (context.permissions.includes('mcp.activate')) {
           const enableReceipt = await api.mcpEnable(server.serverId, server.revision)
-          await waitForOperation(api, enableReceipt.operationId)
+          await waitForOperation(api, enableReceipt.operationId, ENABLE_POLL_DELAYS, 15)
         }
         await load(false)
       } catch (error) {
+        await load(false).catch(() => undefined)
         throw new Error(error instanceof Error ? error.message : resourceAdminError(error).message)
       } finally {
         if (activeRef.current)
@@ -142,7 +149,12 @@ export function useMcpMarket(enabled: boolean) {
         const receipt = next
           ? await api.mcpEnable(server.serverId, server.revision)
           : await api.mcpDisable(server.serverId, server.revision)
-        await waitForOperation(api, receipt.operationId)
+        await waitForOperation(
+          api,
+          receipt.operationId,
+          next ? ENABLE_POLL_DELAYS : POLL_DELAYS,
+          next ? 15 : 25,
+        )
         await load(false)
       } finally {
         if (activeRef.current)
@@ -160,6 +172,10 @@ export function useMcpMarket(enabled: boolean) {
       const api = new ResourceAdminApi(context)
       setState((current) => ({ ...current, busyId: server.serverId }))
       try {
+        if (server.desired === 'enabled') {
+          const disableReceipt = await api.mcpDisable(server.serverId, server.revision)
+          await waitForOperation(api, disableReceipt.operationId)
+        }
         const receipt = await api.mcpRemove(server.serverId, server.revision)
         await waitForOperation(api, receipt.operationId)
         await load(false)

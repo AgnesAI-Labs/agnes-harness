@@ -20,6 +20,7 @@ export function seatbeltConfine(
     denyPaths: policy.denyPaths,
     ...(jobControl ? {} : { jobControl: false }),
     ...(policy.readPaths ? { readPaths: policy.readPaths } : {}),
+    ...(policy.readMetadataPaths ? { readMetadataPaths: policy.readMetadataPaths } : {}),
     ...(policy.network ? { network: policy.network } : {}),
   })
 }

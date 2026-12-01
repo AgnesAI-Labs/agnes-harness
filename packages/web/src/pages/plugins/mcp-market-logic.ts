@@ -25,9 +25,16 @@ export function mcpInstallCommand(entry: McpMarketEntry): string {
     : entry.transport.url
 }
 
+function isWindowsHost(platform?: string): boolean {
+  if (platform !== undefined) return /^win/i.test(platform)
+  if (typeof navigator === 'undefined') return false
+  return /^win/i.test(navigator.platform) || /\bwindows\b/i.test(navigator.userAgent)
+}
+
 export function mcpDefinitionOf(
   entry: McpMarketEntry,
   refs: Readonly<Record<string, string>>,
+  options?: Readonly<{ platform?: string }>,
 ): McpServerDefinitionInput {
   if (entry.transport.kind === 'stdio') {
     const env = entry.env.filter((field) => field.required)
@@ -35,6 +42,7 @@ export function mcpDefinitionOf(
       serverId: entry.id,
       displayName: entry.name,
       transport: entry.transport,
+      sandboxProfile: isWindowsHost(options?.platform) ? 'off-with-warning' : 'network',
       secretBinding:
         env.length === 0
           ? { kind: 'none' }

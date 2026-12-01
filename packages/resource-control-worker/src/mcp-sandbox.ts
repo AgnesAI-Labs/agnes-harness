@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { constants, existsSync } from 'node:fs'
-import { access, lstat, mkdir, readlink, realpath, stat } from 'node:fs/promises'
+import { access, lstat, mkdir, open, readlink, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -195,6 +195,125 @@ async function executablePath(executable: string, path: string): Promise<string>
   throw unavailable()
 }
 
+/**
+ * Package launchers such as `npx` and `npm` are JavaScript entry points: the kernel runs them
+ * through a Node binary, and Node then loads its own modules and the launcher's package tree.
+ * Grant exactly the interpreter's bin directory and the launcher package root.
+ */
+export async function nodeLauncherReadPaths(executable: string, path: string): Promise<string[]> {
+  let shebang = ''
+  try {
+    const handle = await open(executable, 'r')
+    try {
+      const head = Buffer.alloc(160)
+      const { bytesRead } = await handle.read(head, 0, head.length, 0)
+      shebang = head.subarray(0, bytesRead).toString('utf8')
+    } finally {
+      await handle.close().catch(() => undefined)
+    }
+  } catch {
+    return []
+  }
+  if (!/^#![^\n]*\bnode\b/.test(shebang)) return []
+  let interpreter: string
+  try {
+    interpreter = await executablePath('node', path)
+  } catch {
+    return []
+  }
+  let entryFile: string
+  try {
+    entryFile = await realpath(executable)
+  } catch {
+    return []
+  }
+  const read = [dirname(interpreter)]
+  for (let directory = dirname(entryFile), depth = 0; depth < 8; depth++) {
+    if (existsSync(join(directory, 'package.json'))) {
+      read.push(directory)
+      break
+    }
+    const parent = dirname(directory)
+    if (parent === directory) break
+    directory = parent
+  }
+  return [...new Set(read)]
+}
+
+async function canonicalRootSet(paths: readonly string[]): Promise<string[]> {
+  const expanded = await Promise.all(
+    paths.map(async (root) => {
+      const normalized = resolve(root)
+      try {
+        const real = await realpath(normalized)
+        return real === normalized ? [normalized] : [normalized, real]
+      } catch {
+        return [normalized]
+      }
+    }),
+  )
+  return [...new Set(expanded.flat())]
+}
+
+async function resolveReadableDir(
+  entry: string,
+  allowedRoots: readonly string[],
+  deniedRoots: readonly string[],
+): Promise<string | undefined> {
+  if (!entry || !isAbsolute(entry)) return undefined
+  let canonical: string
+  try {
+    if (!(await stat(entry)).isDirectory()) return undefined
+    canonical = await realpath(entry)
+  } catch {
+    return undefined
+  }
+  if (!allowedRoots.some((root) => below(root, canonical))) return undefined
+  if (deniedRoots.some((root) => below(root, canonical))) return undefined
+  return canonical
+}
+
+/** Restrict the child PATH to directories the sandbox actually permits reading. */
+export async function confinedPath(
+  hostPath: string | undefined,
+  readPaths: readonly string[],
+  denyPaths: readonly string[],
+  extraDirs: readonly string[] = [],
+): Promise<string> {
+  const [allowedRoots, deniedRoots] = await Promise.all([
+    canonicalRootSet(readPaths),
+    canonicalRootSet(denyPaths),
+  ])
+  const [resolvedHost, resolvedExtra] = await Promise.all([
+    Promise.all(
+      (hostPath ?? '/usr/bin:/bin')
+        .split(delimiter)
+        .map((entry) => resolveReadableDir(entry, allowedRoots, deniedRoots)),
+    ),
+    Promise.all(extraDirs.map((entry) => resolveReadableDir(entry, allowedRoots, deniedRoots))),
+  ])
+  const hostKept: string[] = []
+  const hostSeen = new Set<string>()
+  for (const dir of resolvedHost) {
+    if (!dir || hostSeen.has(dir)) continue
+    hostSeen.add(dir)
+    hostKept.push(dir)
+  }
+  const prepended: string[] = []
+  const prependedSeen = new Set<string>()
+  for (const dir of resolvedExtra) {
+    if (!dir || hostSeen.has(dir) || prependedSeen.has(dir)) continue
+    prependedSeen.add(dir)
+    prepended.push(dir)
+  }
+  const kept = [...prepended, ...hostKept]
+  if (kept.length > 0) return kept.join(delimiter)
+  const fallback = await Promise.all(
+    ['/usr/bin', '/bin'].map((dir) => resolveReadableDir(dir, allowedRoots, deniedRoots)),
+  )
+  return [...new Set(fallback.filter((dir): dir is string => !!dir))].join(delimiter)
+}
+
 export function mcpSandboxProfile(
   definition: McpServerDefinitionInput,
   context?: McpSandboxContext,
@@ -239,7 +358,9 @@ async function confinedMcpConfig(
   const declaredWorkspace = config.workspacePath ?? context.workspace
   if (declaredWorkspace && !isAbsolute(declaredWorkspace)) throw unavailable()
   const workspace = declaredWorkspace ? await realpath(declaredWorkspace) : dataDir
-  const executable = await executablePath(config.cmd[0], context.path ?? '/usr/bin:/bin')
+  const hostPath = context.path ?? '/usr/bin:/bin'
+  const executable = await executablePath(config.cmd[0], hostPath)
+  const launcherReads = await nodeLauncherReadPaths(executable, hostPath)
   const runtimePaths = [
     '/usr',
     '/bin',
@@ -258,8 +379,9 @@ async function confinedMcpConfig(
   ].filter(existsSync)
   // A shared-library Node build needs its loader dependencies too. Grant individual loaded
   // files only for the Host's own runtime; never grant its installation directory wholesale.
+  const hostNode = await realpath(process.execPath)
   const nodeLibraries: string[] = []
-  if (executable === (await realpath(process.execPath))) {
+  if (executable === hostNode || launcherReads[0] === dirname(hostNode)) {
     const report = process.report.getReport()
     if (typeof report === 'object' && 'sharedObjects' in report && Array.isArray(report.sharedObjects)) {
       for (const file of report.sharedObjects)
@@ -269,7 +391,8 @@ async function confinedMcpConfig(
   const darwin = process.platform === 'darwin' // guards-allow-platform: worker-owned dynamic loader read grants.
   if (darwin && nodeLibraries.length) {
     // Seatbelt checks install-name aliases before dyld resolves their symlinks.
-    const binaries = [executable, ...nodeLibraries.filter((file) => file.endsWith('.dylib'))]
+    const nodeBinary = executable === hostNode ? executable : hostNode
+    const binaries = [nodeBinary, ...nodeLibraries.filter((file) => file.endsWith('.dylib'))]
     for (const binary of new Set(binaries)) {
       if (runtimePaths.some((root) => below(root, binary))) continue
       signal.throwIfAborted()
@@ -300,6 +423,7 @@ async function confinedMcpConfig(
     data,
     dataDir,
     executable,
+    ...launcherReads,
     ...nodeLibraries,
     ...runtimePaths,
     ...(await Promise.all(runtimePaths.map((path) => realpath(path)))),
@@ -320,11 +444,13 @@ async function confinedMcpConfig(
   }
   const home = await realpath(homedir())
   if (workspace === '/' || home === workspace || home.startsWith(workspace + '/')) throw unavailable()
+  const denied = await hardDenyRoots(workspace, readPaths, context)
   const options = {
     cwd: workspace,
     readPaths,
+    readMetadataPaths: ['/var'],
     allowPaths: config.sandboxProfile === 'workspace-write' ? [dataDir, workspace] : [dataDir],
-    ...(await hardDenyRoots(workspace, readPaths, context)),
+    ...denied,
     network: config.sandboxProfile === 'network' ? ('allow' as const) : ('deny' as const),
   }
   signal.throwIfAborted()
@@ -338,12 +464,13 @@ async function confinedMcpConfig(
   })
   signal.throwIfAborted()
   if (backend.name === 'none') throw unavailable()
+  const childPath = await confinedPath(hostPath, readPaths, denied.denyPaths, launcherReads.slice(0, 1))
   return {
     ...config,
     cwd: workspace,
     cmd: backend.confine([executable, ...args], options),
     baseEnv: {
-      PATH: context.path ?? '/usr/bin:/bin',
+      PATH: childPath,
       HOME: dataDir,
       TMPDIR: dataDir,
       // The isolated Node child must not depend on an ambient Homebrew OpenSSL config.

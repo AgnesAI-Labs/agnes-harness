@@ -60,9 +60,18 @@ describe('marketplace pure helpers', () => {
       headers: [],
     }
     expect(mcpInstallCommand(stdioEntry)).toBe('npx -y @apify/actors-mcp-server')
-    expect(mcpDefinitionOf(stdioEntry, { APIFY_TOKEN: 'secret://local/apify' })).toMatchObject({
+    expect(
+      mcpDefinitionOf(stdioEntry, { APIFY_TOKEN: 'secret://local/apify' }, { platform: 'darwin' }),
+    ).toMatchObject({
       serverId: 'apify',
+      sandboxProfile: 'network',
       secretBinding: { kind: 'stdio-env', env: { APIFY_TOKEN: 'secret://local/apify' } },
+    })
+    expect(
+      mcpDefinitionOf(stdioEntry, { APIFY_TOKEN: 'secret://local/apify' }, { platform: 'win32' }),
+    ).toMatchObject({
+      serverId: 'apify',
+      sandboxProfile: 'off-with-warning',
     })
 
     const httpEntry: McpMarketEntry = {

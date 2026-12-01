@@ -95,3 +95,21 @@ it('omits only the terminal job-control grant when asked, and keeps every other 
   expect(compat).not.toContain('TIOCSPGRP')
   expect(compat.split('\n')).toEqual(full.split('\n').filter((line) => !line.includes('TIOCSPGRP')))
 })
+
+it('grants the spelling of a symlink root as metadata only and refuses invalid metadata paths', () => {
+  const args = seatbeltDenyNetworkArgv(['true'], {
+    allowPaths: [],
+    denyPaths: [],
+    readPaths: ['/w'],
+    readMetadataPaths: ['/var'],
+  })
+  expect(args[2]).toContain('(allow file-read-metadata (literal "/var"))')
+  expect(args[2]).not.toContain('(allow file-read* (subpath "/var"))')
+  expect(() =>
+    seatbeltDenyNetworkArgv(['true'], {
+      allowPaths: [],
+      denyPaths: [],
+      readMetadataPaths: ['relative'],
+    }),
+  ).toThrow(/^invalid sandbox policy$/)
+})
