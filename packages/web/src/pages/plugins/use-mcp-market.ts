@@ -13,7 +13,7 @@ const POLL_DELAYS = [150, 300, 500, 800, 1200, 1600, 2000]
 const ENABLE_POLL_DELAYS = [250, 500, 1000, 2000, 4000, 5000]
 
 async function waitForOperation(
-  api: ResourceAdminApi,
+  api: Pick<ResourceAdminApi, 'operation'>,
   operationId: string,
   delays: readonly number[] = POLL_DELAYS,
   maxAttempts = 25,
@@ -28,6 +28,87 @@ async function waitForOperation(
     await new Promise((resolve) => setTimeout(resolve, delay))
   }
   throw new Error('Operation timed out')
+}
+
+export type McpMarketOpsApi = Pick<
+  ResourceAdminApi,
+  'mcpCreate' | 'mcpGet' | 'mcpTrust' | 'mcpEnable' | 'mcpDisable' | 'mcpRemove' | 'operation'
+>
+
+export type McpMarketCredentials = Pick<CredentialsApi, 'create' | 'delete'>
+
+/** Reads latest server state, disables if enabled, and removes the MCP server. */
+export async function removeMcpMarketServer(
+  api: McpMarketOpsApi,
+  serverId: string,
+  delays: readonly number[] = POLL_DELAYS,
+): Promise<void> {
+  let latest: McpServerDescriptor
+  try {
+    latest = await api.mcpGet(serverId)
+  } catch (cause) {
+    if (resourceAdminError(cause).code === 'MCP_NOT_FOUND') return
+    throw cause
+  }
+  if (latest.desired === 'enabled') {
+    const disableReceipt = await api.mcpDisable(latest.serverId, latest.revision)
+    await waitForOperation(api, disableReceipt.operationId, delays)
+    latest = await api.mcpGet(serverId)
+  }
+  const removeReceipt = await api.mcpRemove(latest.serverId, latest.revision)
+  await waitForOperation(api, removeReceipt.operationId, delays)
+}
+
+/**
+ * Installs, trusts and enables a market MCP entry. If creating succeeded but trusting/enabling failed
+ * (for example, the required local runtime like `uvx` is missing), rolls back the half-installed
+ * server and newly created credentials so a failed install never appears as installed/enabled.
+ */
+export async function installMcpMarketEntry(
+  api: McpMarketOpsApi,
+  creds: McpMarketCredentials,
+  permissions: readonly string[],
+  entry: McpMarketEntry,
+  secrets: Readonly<Record<string, string>>,
+  options?: Readonly<{ pollDelays?: readonly number[]; enableDelays?: readonly number[] }>,
+): Promise<void> {
+  const pollDelays = options?.pollDelays ?? POLL_DELAYS
+  const enableDelays = options?.enableDelays ?? ENABLE_POLL_DELAYS
+  const refs: Record<string, string> = {}
+  const createdCredIds: string[] = []
+  let createdServer = false
+  try {
+    const required = requiredMcpFields(entry)
+    for (const field of required) {
+      const raw = (secrets[field.name] ?? '').trim()
+      if (!raw) throw new Error(`Missing required credential: ${field.name}`)
+      const created = await creds.create(`${entry.name} · ${field.name}`, raw)
+      refs[field.name] = created.id
+      createdCredIds.push(created.id)
+    }
+    const definition = mcpDefinitionOf(entry, refs)
+    const createReceipt = await api.mcpCreate(definition)
+    await waitForOperation(api, createReceipt.operationId, pollDelays)
+    createdServer = true
+    let server = await api.mcpGet(entry.id)
+    if (permissions.includes('mcp.trust')) {
+      const trustReceipt = await api.mcpTrust(server.serverId, server.revision, 'trusted')
+      await waitForOperation(api, trustReceipt.operationId, pollDelays)
+      server = await api.mcpGet(entry.id)
+    }
+    if (permissions.includes('mcp.activate')) {
+      const enableReceipt = await api.mcpEnable(server.serverId, server.revision)
+      await waitForOperation(api, enableReceipt.operationId, enableDelays, 25)
+    }
+  } catch (error) {
+    if (createdServer) {
+      await removeMcpMarketServer(api, entry.id, pollDelays).catch(() => undefined)
+    }
+    for (const id of createdCredIds) {
+      await creds.delete({ id }).catch(() => undefined)
+    }
+    throw new Error(error instanceof Error ? error.message : resourceAdminError(error).message)
+  }
 }
 
 export type McpMarketState = Readonly<{
@@ -104,30 +185,7 @@ export function useMcpMarket(enabled: boolean) {
       const api = new ResourceAdminApi(context)
       setState((current) => ({ ...current, busyId: entry.id }))
       try {
-        const refs: Record<string, string> = {}
-        const required = requiredMcpFields(entry)
-        if (required.length > 0) {
-          const creds = new CredentialsApi()
-          for (const field of required) {
-            const raw = (secrets[field.name] ?? '').trim()
-            if (!raw) throw new Error(`Missing required credential: ${field.name}`)
-            const created = await creds.create(`${entry.name} · ${field.name}`, raw)
-            refs[field.name] = created.id
-          }
-        }
-        const definition = mcpDefinitionOf(entry, refs)
-        const createReceipt = await api.mcpCreate(definition)
-        await waitForOperation(api, createReceipt.operationId)
-        let server = await api.mcpGet(entry.id)
-        if (context.permissions.includes('mcp.trust')) {
-          const trustReceipt = await api.mcpTrust(server.serverId, server.revision, 'trusted')
-          await waitForOperation(api, trustReceipt.operationId)
-          server = await api.mcpGet(entry.id)
-        }
-        if (context.permissions.includes('mcp.activate')) {
-          const enableReceipt = await api.mcpEnable(server.serverId, server.revision)
-          await waitForOperation(api, enableReceipt.operationId, ENABLE_POLL_DELAYS, 25)
-        }
+        await installMcpMarketEntry(api, new CredentialsApi(), context.permissions, entry, secrets)
         await load(false)
       } catch (error) {
         await load(false).catch(() => undefined)
@@ -146,11 +204,15 @@ export function useMcpMarket(enabled: boolean) {
       const api = new ResourceAdminApi(context)
       setState((current) => ({ ...current, busyId: server.serverId }))
       try {
+        const latest = await api.mcpGet(server.serverId)
         const receipt = next
-          ? await api.mcpEnable(server.serverId, server.revision)
-          : await api.mcpDisable(server.serverId, server.revision)
+          ? await api.mcpEnable(latest.serverId, latest.revision)
+          : await api.mcpDisable(latest.serverId, latest.revision)
         await waitForOperation(api, receipt.operationId, next ? ENABLE_POLL_DELAYS : POLL_DELAYS, 25)
         await load(false)
+      } catch (error) {
+        await load(false).catch(() => undefined)
+        throw new Error(error instanceof Error ? error.message : resourceAdminError(error).message)
       } finally {
         if (activeRef.current)
           setState((current) =>
@@ -167,13 +229,11 @@ export function useMcpMarket(enabled: boolean) {
       const api = new ResourceAdminApi(context)
       setState((current) => ({ ...current, busyId: server.serverId }))
       try {
-        if (server.desired === 'enabled') {
-          const disableReceipt = await api.mcpDisable(server.serverId, server.revision)
-          await waitForOperation(api, disableReceipt.operationId)
-        }
-        const receipt = await api.mcpRemove(server.serverId, server.revision)
-        await waitForOperation(api, receipt.operationId)
+        await removeMcpMarketServer(api, server.serverId)
         await load(false)
+      } catch (error) {
+        await load(false).catch(() => undefined)
+        throw new Error(error instanceof Error ? error.message : resourceAdminError(error).message)
       } finally {
         if (activeRef.current)
           setState((current) =>

@@ -17,7 +17,12 @@ import {
   skillNeedsUpdate,
 } from '../src/pages/plugins/skill-feed-match.js'
 import { SkillMarketTab } from '../src/pages/plugins/skill-market-view.js'
-import type { useMcpMarket } from '../src/pages/plugins/use-mcp-market.js'
+import {
+  installMcpMarketEntry,
+  type McpMarketOpsApi,
+  removeMcpMarketServer,
+  type useMcpMarket,
+} from '../src/pages/plugins/use-mcp-market.js'
 import type { useSkillMarket } from '../src/pages/plugins/use-skill-market.js'
 
 afterEach(() => document.body.replaceChildren())
@@ -305,5 +310,101 @@ describe('SkillMarketTab dual-segment market and installed matching', () => {
     } finally {
       await act(async () => root.unmount())
     }
+  })
+})
+
+describe('MCP market install rollback and safe removal', () => {
+  it('rolls back newly created server and credentials when enable fails on first install', async () => {
+    const calls: string[] = []
+    let desired: 'enabled' | 'disabled' = 'disabled'
+    let exists = false
+    const api: McpMarketOpsApi = {
+      mcpCreate: vi.fn(async () => {
+        calls.push('create')
+        exists = true
+        return { operationId: 'op-create', state: 'received' as const }
+      }),
+      mcpGet: vi.fn(async (serverId) => {
+        if (!exists) throw new Error('MCP_NOT_FOUND')
+        return {
+          serverId,
+          displayName: 'Beads',
+          revision: 'rev-1',
+          desired,
+          actual: desired === 'enabled' ? 'unavailable' : 'disabled',
+          trust: 'trusted',
+        } as unknown as McpServerDescriptor
+      }),
+      mcpTrust: vi.fn(async () => {
+        calls.push('trust')
+        return { operationId: 'op-trust', state: 'received' as const }
+      }),
+      mcpEnable: vi.fn(async () => {
+        calls.push('enable')
+        desired = 'enabled'
+        return { operationId: 'op-enable', state: 'received' as const }
+      }),
+      mcpDisable: vi.fn(async () => {
+        calls.push('disable')
+        desired = 'disabled'
+        return { operationId: 'op-disable', state: 'received' as const }
+      }),
+      mcpRemove: vi.fn(async () => {
+        calls.push('remove')
+        if (desired === 'enabled') throw new Error('RESOURCE_REMOVE_BLOCKED')
+        exists = false
+        return { operationId: 'op-remove', state: 'received' as const }
+      }),
+      operation: vi.fn(async (operationId) => {
+        if (operationId === 'op-enable') {
+          return {
+            operationId,
+            state: 'failed' as const,
+            lastSafeError: { code: 'MCP_STDIO_RUNTIME_UNAVAILABLE', message: 'uvx not found' },
+          } as never
+        }
+        return { operationId, state: 'succeeded' as const } as never
+      }),
+    }
+    const deletedCreds: string[] = []
+    const creds = {
+      create: vi.fn(async () => ({ id: 'cred-1' }) as never),
+      delete: vi.fn(async ({ id }: { id: string }) => {
+        deletedCreds.push(id)
+        return { deleted: true } as never
+      }),
+    }
+    const entry: McpMarketEntry = {
+      id: 'beads',
+      name: 'Beads',
+      description: { en: 'Beads' },
+      transport: { kind: 'stdio', executable: 'uvx', args: ['beads-mcp'] },
+      env: [{ name: 'TOKEN', required: true }],
+      headers: [],
+    }
+    await expect(
+      installMcpMarketEntry(
+        api,
+        creds,
+        ['mcp.manage', 'mcp.trust', 'mcp.activate'],
+        entry,
+        { TOKEN: 'abc' },
+        {
+          pollDelays: [0],
+          enableDelays: [0],
+        },
+      ),
+    ).rejects.toThrow('uvx not found')
+    expect(calls).toEqual(['create', 'trust', 'enable', 'disable', 'remove'])
+    expect(exists).toBe(false)
+    expect(deletedCreds).toEqual(['cred-1'])
+
+    // Direct removal of an enabled server also reads fresh state, disables first, then removes.
+    exists = true
+    desired = 'enabled'
+    calls.length = 0
+    await removeMcpMarketServer(api, 'beads', [0])
+    expect(calls).toEqual(['disable', 'remove'])
+    expect(exists).toBe(false)
   })
 })

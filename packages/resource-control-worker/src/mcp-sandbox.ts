@@ -77,6 +77,11 @@ const unavailable = () =>
     { code: 'E_MCP_SANDBOX_UNAVAILABLE' },
   )
 
+const runtimeUnavailable = () =>
+  Object.assign(new Error('The local executable, runtime or module could not be loaded.'), {
+    code: 'MCP_STDIO_RUNTIME_UNAVAILABLE',
+  })
+
 // Unlike realpath alone, retain the target of a dangling protected symlink. Future creation at
 // that target must remain protected too. The context is Host-authored, never a child environment.
 async function protectedRoot(path: string): Promise<string> {
@@ -192,7 +197,7 @@ async function executablePath(executable: string, path: string): Promise<string>
       /* try next Host PATH entry */
     }
   }
-  throw unavailable()
+  throw runtimeUnavailable()
 }
 
 /**

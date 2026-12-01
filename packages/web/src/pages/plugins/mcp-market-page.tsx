@@ -131,18 +131,38 @@ function McpMarketDetailBody({
       )}
 
       {error && <Banner tone="error">{error}</Banner>}
+      {!error && server?.lastSafeError?.message && (
+        <Banner tone="warning">{server.lastSafeError.message}</Banner>
+      )}
 
       <div className="home-push-actions">
         {server ? (
           <>
-            <Badge tone={server.desired === 'enabled' ? 'ok' : 'off'}>
-              {server.desired === 'enabled' ? t('mcp.market.statusReady') : t('mcp.market.statusDisabled')}
+            <Badge
+              tone={
+                server.actual === 'unavailable' || server.actual === 'degraded'
+                  ? 'warn'
+                  : server.desired === 'enabled'
+                    ? 'ok'
+                    : 'off'
+              }
+            >
+              {server.actual === 'unavailable' || server.actual === 'degraded'
+                ? t('mcp.market.statusAttention')
+                : server.desired === 'enabled'
+                  ? t('mcp.market.statusReady')
+                  : t('mcp.market.statusDisabled')}
             </Badge>
             <StateSwitch
               label={server.displayName}
               checked={server.desired === 'enabled'}
               disabled={busy || !mcp.canManage}
-              onToggle={(next) => void mcp.toggle(server, next)}
+              onToggle={(next) => {
+                setError('')
+                void mcp.toggle(server, next).catch((cause) => {
+                  setError(cause instanceof Error ? cause.message : String(cause))
+                })
+              }}
             />
             <Button danger disabled={busy || !mcp.canManage} onClick={() => setConfirmRemove(true)}>
               {t('mcp.market.uninstall')}
@@ -169,11 +189,18 @@ function McpMarketDetailBody({
           title={t('mcp.market.uninstall')}
           confirmLabel={t('mcp.market.uninstall')}
           destructive
+          busy={busy}
           onCancel={() => setConfirmRemove(false)}
           onConfirm={async () => {
-            setConfirmRemove(false)
-            await mcp.remove(server)
-            onDone()
+            setError('')
+            try {
+              await mcp.remove(server)
+              setConfirmRemove(false)
+              onDone()
+            } catch (cause) {
+              setConfirmRemove(false)
+              setError(cause instanceof Error ? cause.message : String(cause))
+            }
           }}
         >
           <p>{t('mcp.market.confirmUninstall', { name: server.displayName })}</p>
