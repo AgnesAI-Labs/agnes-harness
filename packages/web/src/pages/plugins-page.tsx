@@ -104,7 +104,8 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const data = context.data as HomePageData
   const { t } = useUiText(PLUGINS_PAGE_NAMESPACE, pluginsPageCatalog)
   const route = pluginsRoute(context.selection)
-  const segment = route.segment ?? DEFAULT_SEGMENT[route.tab]
+  const hasSkillFilter = route.tab === 'skills' && new URLSearchParams(location.search).has('skill')
+  const segment = route.segment ?? (hasSkillFilter ? 'installed' : DEFAULT_SEGMENT[route.tab])
   const workspace = data.plugins?.skillsWorkspace ?? noSkillsWorkspace
   const sessionWorkspace = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
   const skillsWorkspace = skillsWorkspaceId(new URLSearchParams(location.search)) ?? sessionWorkspace
@@ -166,21 +167,6 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const pending = usePendingReviews(view?.api)
   const computerUse = useMemo(() => createComputerUsePaneController({ call: data.call }), [data])
   useEffect(() => () => computerUse.dispose(), [computerUse])
-  // The controller keeps one list: the installed inventory, or the catalog behind the marketplace.
-  const listed = view?.tab
-  const wanted = route.tab === 'plugins' && segment === 'market' ? 'discover' : 'installed'
-  const selectTab = view?.selectTab
-  useEffect(() => {
-    if (!selectTab || !listed || listed === wanted) return
-    let current = true
-    // Switching lists makes the controller commit; let this commit finish first.
-    queueMicrotask(() => {
-      if (current) void selectTab(wanted)
-    })
-    return () => {
-      current = false
-    }
-  }, [selectTab, listed, wanted])
   const canInstall = view?.canEffect('packages.install') ?? false
   const creatorPrompt = view?.settingsText('creatorPrompt')
   const add = (

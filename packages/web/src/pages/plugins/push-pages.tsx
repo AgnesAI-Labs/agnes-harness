@@ -10,6 +10,7 @@ import { McpMarketPages } from './mcp-market-page.js'
 import { PluginPages } from './plugin-pages.js'
 import {
   CAPABILITIES,
+  DEFAULT_SEGMENT,
   openPlugins,
   type PluginsRoute,
   plainPluginsAddress,
@@ -64,6 +65,27 @@ export function PluginsPushPages({
   const topPage = top ? pluginPage(top) : undefined
   const topTab = topPage ? pluginPageTab(topPage) : undefined
   const leave = pages.back
+  const listed = view?.tab
+  const wanted =
+    topPage?.kind === 'plugin'
+      ? 'installed'
+      : topPage?.kind === 'market'
+        ? 'discover'
+        : route.tab === 'plugins' && (route.segment ?? DEFAULT_SEGMENT.plugins) === 'market'
+          ? 'discover'
+          : 'installed'
+  const selectTab = view?.selectTab
+  useEffect(() => {
+    if (!selectTab || !listed || listed === wanted) return
+    let current = true
+    // Switching lists makes the controller commit; let this commit finish first.
+    queueMicrotask(() => {
+      if (current) void selectTab(wanted)
+    })
+    return () => {
+      current = false
+    }
+  }, [selectTab, listed, wanted])
   useEffect(() => {
     if (top && !topPage) leave()
     else if (topTab && topTab !== route.tab) {

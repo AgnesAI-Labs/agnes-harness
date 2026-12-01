@@ -22,7 +22,7 @@ import type { PluginView } from './admin-view.js'
 import { CatalogSections, catalogCategories, groupCatalog } from './catalog-sections.js'
 import { pickRecommendedItems, SKILL_RECOMMENDATIONS } from './market-recommendations.js'
 import { type RecommendationCardView, RecommendationRow } from './recommendation-cards.js'
-import { openPlugins, type PluginSegment, pluginPageId } from './route.js'
+import { openPlugins, type PluginSegment, pluginPage, pluginPageId } from './route.js'
 import {
   skillFeedCategoryLabel,
   skillFeedDescription,
@@ -52,6 +52,10 @@ export function SkillMarketTab({
 }) {
   const { locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const pages = usePushStack()
+  const hasSkillSubpage = pages.stack.some((entry) => {
+    const parsed = pluginPage(entry)
+    return parsed?.kind === 'skill' || parsed?.kind === 'run'
+  })
   const [query, setQuery] = useState('')
   const term = query.trim().toLocaleLowerCase(locale)
   const canInstall = view?.canEffect('packages.install') ?? false
@@ -260,6 +264,7 @@ export function SkillMarketTab({
               {t('skill.market.footerImport')}
             </Button>
           </p>
+          {hasSkillSubpage && <div hidden>{installedPanel}</div>}
         </>
       ) : (
         installedPanel

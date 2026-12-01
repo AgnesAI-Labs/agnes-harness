@@ -54,6 +54,7 @@ export function localWorkbenchRoute(value: unknown): string | undefined {
   if (pageId.test(query.get('page') ?? '')) {
     copy('page', (id) => pageId.test(id))
     copy('tab', (tab) => routeId.test(tab))
+    copy('segment', (segment) => segment === 'market' || segment === 'installed')
     copy('pagePackage', (id) => id.length <= 214 && packageId.test(id))
     copyLevels('view')
   }
