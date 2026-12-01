@@ -116,9 +116,12 @@ export function modelSlotOptions(state: ModelSlotCatalog, accounts: readonly Mod
 export function ModelSlotsPanel({
   t,
   accounts = [],
+  inline = false,
 }: {
   t: Translate
   accounts?: readonly ModelSlotAccount[]
+  /** When true, renders directly inside a dedicated subpage without the collapsible disclosure wrapper. */
+  inline?: boolean
 }) {
   const [state, setState] = useState<ModelSlotsState>()
   const [busy, setBusy] = useState(true)
@@ -195,19 +198,9 @@ export function ModelSlotsPanel({
   const fastUnset = automatic
     ? t('modelSettings.slots.auto', { model: automatic })
     : t('modelSettings.slots.unset')
-  return (
-    <SettingsAdvanced
-      id="auxiliary-models"
-      tabIndex={-1}
-      title={t('modelSettings.slots.title')}
-      data-testid="auxiliary-models"
-      summary={
-        state
-          ? `${t('modelSettings.slots.fast')} ${named(state.slots.fast) ?? fastUnset} · ${t('modelSettings.slots.verifier')} ${named(state.slots.verifier) ?? t('modelSettings.slots.unset')}`
-          : undefined
-      }
-    >
-      <p>{t('modelSettings.slots.help')}</p>
+  const content = (
+    <>
+      <p className={inline ? 'agnes-settings-note' : undefined}>{t('modelSettings.slots.help')}</p>
       {optionsState === 'loading' && (
         <SettingsState tone="loading" data-testid="model-slots-options-loading">
           {t('modelSettings.slots.optionsLoading')}
@@ -265,6 +258,28 @@ export function ModelSlotsPanel({
           {t(`modelSettings.slots.${message}`)}
         </Banner>
       )}
+    </>
+  )
+  if (inline) {
+    return (
+      <div className="agnes-settings-stack" data-testid="auxiliary-models-panel">
+        {content}
+      </div>
+    )
+  }
+  return (
+    <SettingsAdvanced
+      id="auxiliary-models"
+      tabIndex={-1}
+      title={t('modelSettings.slots.title')}
+      data-testid="auxiliary-models"
+      summary={
+        state
+          ? `${t('modelSettings.slots.fast')} ${named(state.slots.fast) ?? fastUnset} · ${t('modelSettings.slots.verifier')} ${named(state.slots.verifier) ?? t('modelSettings.slots.unset')}`
+          : undefined
+      }
+    >
+      {content}
     </SettingsAdvanced>
   )
 }

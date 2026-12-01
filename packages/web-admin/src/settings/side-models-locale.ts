@@ -10,7 +10,7 @@ export const sideModelsCatalog: LocaleCatalog = {
       'Decision models handle specialist requests outside chat. A payload request is structured data sent by a plugin; loop plugins, such as the Jev loop, control each step of an agent’s work.',
     'side.emptyTitle': 'No decision models yet',
     'side.emptyNote':
-      'For chat, configure a conversation model above. A decision model receives structured data (payload requests) from a judgment plugin or a loop plugin, which controls each step of a task, such as the Jev loop. It does not receive chat messages. Voice models are set up on the Voice settings page.',
+      'For chat, configure a conversation model above. A decision model receives structured data (payload requests) from a judgment plugin or a loop plugin, which controls each step of a task, such as the Jev loop. It does not receive chat messages.',
     'side.add': 'Add decision model',
     'side.edit': 'Edit',
     'side.editAria': 'Edit {label}',
@@ -138,7 +138,7 @@ export const sideModelsCatalog: LocaleCatalog = {
       '决策模型处理独立于聊天的专门请求。载荷请求是插件提交的结构化数据；循环插件控制智能体每一步的执行，例如 Jev 循环。',
     'side.emptyTitle': '还没有决策模型',
     'side.emptyNote':
-      '一般聊天只需配置上方的对话模型。决策模型供判断插件和循环插件（控制任务每一步的执行，例如 Jev 循环）调用，接收结构化数据（载荷请求），不接收聊天消息。语音模型在「语音」设置页配置。',
+      '一般聊天只需配置上方的对话模型。决策模型供判断插件和循环插件（控制任务每一步的执行，例如 Jev 循环）调用，接收结构化数据（载荷请求），不接收聊天消息。',
     'side.add': '添加决策模型',
     'side.edit': '编辑',
     'side.editAria': '编辑 {label}',

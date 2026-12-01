@@ -403,7 +403,8 @@ describe('voice button state', () => {
     expect(statusCalls(call)).toBe(5)
   })
 
-  it('registers the voice settings section while installed, with the voice models listed on it', async () => {
+  it('binds voice settings into the Model page while installed, with the voice models listed on it', async () => {
+    const { getVoiceSettingsBinding, VoiceSettingsPanel } = await import('@agnes/web-admin/settings/voice')
     const [mine] = pair()
     const call = vi.fn(async () => ready())
     const get = vi.fn(async () => ({ revision: 1, accounts: [] }) as never)
@@ -412,27 +413,31 @@ describe('voice button state', () => {
       tabId: 'tab-a',
     })
     controllers.push(voice)
-    expect(settingsSections.get('voice')).toMatchObject({
-      group: 'general',
-      titleKey: 'settings-shell.voice',
-    })
-    // The panel the section renders lists the voice models through the configuration client.
-    const Section = settingsSections.get('voice')?.component
-    if (!Section) throw new Error('missing section')
+    expect(settingsSections.get('voice')).toBeUndefined()
+    const binding = getVoiceSettingsBinding()
+    if (!binding) throw new Error('missing voice binding')
+    // The panel rendered inside Models › Voice models lists the voice models through the configuration client.
     call.mockImplementation((async (method: string) =>
       method === '_agnes/v1/voice.settings.get'
         ? { revision: '0'.repeat(64), settings: D }
         : ready()) as never)
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
-    await act(async () => root.render(createElement(Section, { context: { t: (key: string) => key } })))
+    await act(async () =>
+      root.render(
+        createElement(VoiceSettingsPanel, {
+          api: binding.api,
+          ...(binding.models ? { models: binding.models } : {}),
+        }),
+      ),
+    )
     await act(async () => {})
     expect(host.querySelector('[data-testid="voice-models"]')).not.toBeNull()
     expect(host.querySelector('[data-testid="voice-configure"]')).toBeNull()
     expect(get).toHaveBeenCalled()
     await act(async () => root.unmount())
     voice.dispose()
-    expect(settingsSections.get('voice')).toBeUndefined()
+    expect(getVoiceSettingsBinding()).toBeUndefined()
   })
 
   it('tells the other tabs after a settings save', async () => {

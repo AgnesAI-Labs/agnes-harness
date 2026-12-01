@@ -1,12 +1,14 @@
 /** @vitest-environment happy-dom */
 import type { ConfigAccount, ConfigSnapshot, ConfigTestResult } from '@agnes/protocol'
 import { settingsSections } from '@agnes/web-client'
-import { SettingsPage } from '@agnes/web-ui'
+import { SettingsModelPane, SettingsPage } from '@agnes/web-ui'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MediaModelsPanel, setMediaSettingsBinding } from '../src/settings/media-models.js'
+import { SettingsModelExtras } from '../src/settings/model-extras.js'
 import type { SideModelsClient, SideModelsCredentials } from '../src/settings/side-models/model.js'
+import { registerVoiceSettingsSection } from '../src/settings/voice.js'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const roots: Root[] = []
@@ -54,7 +56,12 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
     history.replaceState(null, '', '/')
   })
 
-  it('registers the media tab inside the Models & accounts group alongside 模型 and 运行配置', () => {
+  it('unifies auxiliary, decision, voice, image and video models inside SettingsModelPane under 专项模型 without adding a separate media tab', async () => {
+    document.documentElement.lang = 'zh-CN'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ revision: 1, slots: {}, canSave: true })),
+    )
     const client: SideModelsClient = {
       get: vi.fn(async () => snapshot()),
       save: vi.fn(async () => snapshot()),
@@ -67,14 +74,55 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
       canSave: true,
       onSaved: vi.fn(),
     })
-    expect(settingsSections.get('media')).toMatchObject({
-      id: 'media',
-      group: 'accounts',
-      order: 12,
-      titleKey: 'settings-shell.page.media',
-      groupTitleKey: 'settings-shell.modelNav',
-      runtimeCatalog: false,
+    const disposeVoice = registerVoiceSettingsSection(
+      {
+        read: vi.fn(async () => ({
+          revision: '0'.repeat(64),
+          settings: {
+            account: '',
+            input: { enabled: false, language: '', autoSend: false, maxSeconds: 60 },
+            reading: { enabled: false, voice: '', speed: 1, autoRead: false },
+            conversation: { pauseSeconds: 2 },
+          },
+        })),
+        save: vi.fn(async (settings) => ({ revision: '1'.repeat(64), settings })),
+        accounts: vi.fn(async () => []),
+      },
+      client,
+    )
+    expect(settingsSections.get('media')).toBeUndefined()
+    expect(settingsSections.get('voice')).toBeUndefined()
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    roots.push(root)
+    await act(async () => {
+      root.render(
+        createElement(SettingsModelPane, {
+          beforeAccounts: null,
+          afterAccounts: null,
+          extras: createElement(SettingsModelExtras),
+        }),
+      )
     })
+
+    const group = host.querySelector('[data-testid="specialized-models-group"]')
+    expect(group?.textContent).toContain('辅助模型')
+    expect(group?.textContent).toContain('决策模型')
+    expect(group?.textContent).toContain('语音模型')
+    expect(group?.textContent).toContain('图像模型')
+    expect(group?.textContent).toContain('视频模型')
+    expect(host.textContent).toContain('专项模型')
+
+    await act(async () => {
+      ;(host.querySelector('[data-testid="specialized-drill-voice"]') as HTMLButtonElement).click()
+    })
+    expect(host.querySelector('[data-testid="voice-settings"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="voice-models"]')).not.toBeNull()
+
+    disposeVoice()
+    setMediaSettingsBinding(undefined)
   })
 
   it('drills through 图像与视频 > 图像模型/视频模型 > 添加与账户详情 with auto-fetch and separate saves', async () => {

@@ -1,5 +1,5 @@
 import type { ConfigSnapshot, VoiceSettings, VoiceSettingsSnapshot } from '@agnes/protocol'
-import { settingsSections, type VoiceSettingsApi } from '@agnes/web-client'
+import type { VoiceSettingsApi } from '@agnes/web-client'
 import {
   Banner,
   type ConfigIssue,
@@ -171,6 +171,7 @@ function VoiceFields(props: {
     onSaved: () => {
       props.onSaved()
       reportSuccess('settings:voice', fallbackT('ui.settingsSaved'))
+      window.dispatchEvent(new Event('agnes:voice-settings-changed'))
     },
     save: async (next) => {
       try {
@@ -343,19 +344,39 @@ function VoiceModels({ client, onChanged }: { client: SideModelsClient; onChange
   })
 }
 
+export type VoiceSettingsBinding = Readonly<{
+  api: VoiceSettingsApi
+  models?: SideModelsClient
+}>
+
+let voiceSettingsBinding: VoiceSettingsBinding | undefined
+const voiceBindingListeners = new Set<() => void>()
+
+export function getVoiceSettingsBinding(): VoiceSettingsBinding | undefined {
+  return voiceSettingsBinding
+}
+
+export function subscribeVoiceSettingsBinding(listener: () => void): () => void {
+  voiceBindingListeners.add(listener)
+  return () => {
+    voiceBindingListeners.delete(listener)
+  }
+}
+
+function publishVoiceSettingsBinding(next: VoiceSettingsBinding | undefined): void {
+  voiceSettingsBinding = next
+  for (const listener of voiceBindingListeners) listener()
+}
+
 /**
- * Installed by the voice controller, which owns the settings calls; the section needs no install.
- * With the configuration client the page also lists and edits the voice model accounts.
+ * Installed by the voice controller, which owns the settings calls. Publishes the live voice
+ * settings binding into the unified Model settings page (`模型 › 语音模型`) instead of adding a
+ * separate tab under General.
  */
 export function registerVoiceSettingsSection(api: VoiceSettingsApi, models?: SideModelsClient): () => void {
-  return settingsSections.register({
-    id: 'voice',
-    group: 'general',
-    order: 20,
-    icon: 'mic',
-    runtimeCatalog: false,
-    titleKey: 'settings-shell.voice',
-    groupTitleKey: 'settings-shell.group.general',
-    component: () => <VoiceSettingsPanel api={api} {...(models ? { models } : {})} />,
-  })
+  const binding: VoiceSettingsBinding = models ? { api, models } : { api }
+  publishVoiceSettingsBinding(binding)
+  return () => {
+    if (voiceSettingsBinding === binding) publishVoiceSettingsBinding(undefined)
+  }
 }

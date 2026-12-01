@@ -35,6 +35,8 @@ const merged: Readonly<Record<string, readonly [string, string]>> = {
 export function settingsRoute(id: string): { id: string; anchor?: string; terminal?: boolean } {
   if (id === 'auxiliary-models') return { id: 'model', anchor: 'auxiliary-models' }
   if (id === 'side-models') return { id: 'model', anchor: 'side-models' }
+  if (id === 'voice') return { id: 'model', anchor: 'voice-models' }
+  if (id === 'media') return { id: 'model' }
   if (id === 'terminal' || id === 'jobs') return { id: 'jobs', terminal: true }
   const target = merged[id]
   return target ? { id: target[0], anchor: `settings-subsection-${target[1]}` } : { id }
@@ -140,7 +142,10 @@ export function matchesSettings(query: string, text: string): boolean {
 }
 
 export function revealSettingsAnchor(anchor: string): void {
-  const node = document.getElementById(anchor)
+  const node =
+    document.getElementById(anchor) ??
+    document.getElementById(`settings-subsection-${anchor}`) ??
+    (anchor === 'side-models' ? document.getElementById('settings-subsection-decision-models') : null)
   if (!node) return
   // A row that opens a subpage is revealed by opening that subpage.
   if (node.dataset.settingsDrill !== undefined) {

@@ -25,6 +25,8 @@ export function skillsWorkspaceId(query: URLSearchParams): string | undefined {
   return id && workspaceIdPattern.test(id) && isSkillsRoute(query) && !isDraftRoute(query) ? id : undefined
 }
 
+const MODEL_DETAIL_SUBPAGES = new Set(['image-account', 'video-account', 'side-model', 'voice-account'])
+
 /** Rebuild the local address using only fields consumed by the workbench routers. */
 export function localWorkbenchRoute(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > MAX_ROUTE_LENGTH || !/^\/(?:[?#]|$)/u.test(value)) return
@@ -57,7 +59,9 @@ export function localWorkbenchRoute(value: unknown): string | undefined {
   }
   const settings = copyLevels('settings')
   if (
-    (settings?.[0] === 'model' && settings[1] === 'account') ||
+    (settings?.[0] === 'model' &&
+      (settings[1] === 'account' ||
+        (settings.length >= 3 && MODEL_DETAIL_SUBPAGES.has(settings[2] ?? '')))) ||
     (settings?.[0] === 'media' && (settings[2] === 'image-account' || settings[2] === 'video-account'))
   )
     copy('account', (id) => bounded(id, 512))

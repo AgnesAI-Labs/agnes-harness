@@ -1,5 +1,4 @@
 import type { ConfigAccount, ConfigAccountInput, ConfigSnapshot, MediaKind } from '@agnes/protocol'
-import { settingsSections } from '@agnes/web-client'
 import {
   Banner,
   Button,
@@ -19,7 +18,7 @@ import {
   StateSwitch,
   useSettingsSubpages,
 } from '@agnes/web-ui'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MediaAccountEditor } from './media-account-editor.js'
 import { type ModelSlotsState, modelSlotsSettings } from './model-slots.js'
 import { failureCode, type SideModelsClient, type SideModelsCredentials } from './side-models/model.js'
@@ -161,20 +160,23 @@ export type MediaModelsPanelProps = {
   configuration: ConfigSnapshot | undefined
   canSave: boolean
   credentials?: SideModelsCredentials
+  /** When true, renders only the two `SettingsDrill` rows so they compose into the unified Specialized models group. */
+  embedded?: boolean
   onSaved(snapshot: ConfigSnapshot): Promise<void> | void
 }
 
 /**
- * Three-level hierarchical Settings → Models → Image & Video tab (`id: 'media'`, `group: 'accounts'`):
- * - Level 1 (`图像与视频`): Two clean drill-down entries (`图像模型`, `视频模型`) with live status summary
- * - Level 2 (`图像与视频 > 图像模型` / `视频模型`): Default slot selector + dedicated accounts list
- * - Level 3 (`图像与视频 > 图像模型 > 账户详情 / 添加图像模型`): Dedicated model detail & creation page
+ * Hierarchical Image & Video model drill-downs embedded under Settings → Models (`模型` tab):
+ * - Level 1 (`模型`): `图像模型` & `视频模型` drill-down rows with live status summary
+ * - Level 2 (`模型与账户 > 图像模型` / `视频模型`): Default slot selector + dedicated accounts list
+ * - Level 3 (`模型与账户 > 图像模型 > 账户详情 / 添加图像模型`): Dedicated model detail & creation page
  */
 export function MediaModelsPanel({
   client,
   configuration,
   canSave,
   credentials,
+  embedded = false,
   onSaved,
 }: MediaModelsPanelProps) {
   const zh = isZh()
@@ -244,20 +246,29 @@ export function MediaModelsPanel({
   const imageDedicated = useMemo(() => dedicatedAccountsFor(accounts, 'image'), [accounts])
   const videoDedicated = useMemo(() => dedicatedAccountsFor(accounts, 'video'), [accounts])
 
-  // Keep `?account=<id>` in sync with the open Level 3 detail subpage so F5 reloads recover cleanly.
+  const wasMediaDetailRef = useRef(false)
+  // Keep `?account=<id>` in sync with the open Level 3 detail subpage so F5 reloads recover cleanly,
+  // without touching `?account=` owned by sibling detail subpages (e.g. chat/decision/voice accounts).
   useEffect(() => {
     const top = subpages.stack.at(-1)
     if (top === SUBPAGE_IDS.image.detail) {
+      wasMediaDetailRef.current = true
       const target = editingAccountId.image ?? readMediaAccountParam() ?? imageDedicated[0]?.accountId
       if (target) syncMediaAccountParam(target)
       return
     }
     if (top === SUBPAGE_IDS.video.detail) {
+      wasMediaDetailRef.current = true
       const target = editingAccountId.video ?? readMediaAccountParam() ?? videoDedicated[0]?.accountId
       if (target) syncMediaAccountParam(target)
       return
     }
-    syncMediaAccountParam(undefined)
+    if (wasMediaDetailRef.current) {
+      wasMediaDetailRef.current = false
+      if (top !== 'account' && top !== 'side-model' && top !== 'voice-account') {
+        syncMediaAccountParam(undefined)
+      }
+    }
     setEditingAccountId((prev) => (Object.keys(prev).length > 0 ? {} : prev))
   }, [subpages.stack, editingAccountId, imageDedicated, videoDedicated])
 
@@ -739,6 +750,41 @@ export function MediaModelsPanel({
     )
   }
 
+  const drills = (
+    <>
+      <SettingsDrill
+        id={SUBPAGE_IDS.image.list}
+        data-testid="media-drill-image"
+        icon="sparkles"
+        label={zh ? '图像模型' : 'Image models'}
+        hint={summaryHint('image', imageOptions, imageDedicated)}
+        value={
+          <SettingsTag tone={imageOptions.length > 0 ? 'ok' : 'muted'}>
+            {imageOptions.length > 0 ? (zh ? '已配置' : 'Configured') : zh ? '未配置' : 'Not set'}
+          </SettingsTag>
+        }
+      >
+        {renderLevel2('image', imageOptions, imageDedicated)}
+      </SettingsDrill>
+      <SettingsDrill
+        id={SUBPAGE_IDS.video.list}
+        data-testid="media-drill-video"
+        icon="play"
+        label={zh ? '视频模型' : 'Video models'}
+        hint={summaryHint('video', videoOptions, videoDedicated)}
+        value={
+          <SettingsTag tone={videoOptions.length > 0 ? 'ok' : 'muted'}>
+            {videoOptions.length > 0 ? (zh ? '已配置' : 'Configured') : zh ? '未配置' : 'Not set'}
+          </SettingsTag>
+        }
+      >
+        {renderLevel2('video', videoOptions, videoDedicated)}
+      </SettingsDrill>
+    </>
+  )
+
+  if (embedded) return drills
+
   return (
     <div id="media-generation-settings" data-testid="media-generation-settings">
       {error && <Banner tone="error">{error}</Banner>}
@@ -747,75 +793,32 @@ export function MediaModelsPanel({
           ? '在对话中发出画图、改图或生视频指令时自动调用对应模型，点击下方入口分别管理。'
           : 'Configured models are called automatically when you generate images or videos in conversation. Select a category below to manage.'}
       </p>
-      <SettingsGroup>
-        <SettingsDrill
-          id={SUBPAGE_IDS.image.list}
-          data-testid="media-drill-image"
-          icon="sparkles"
-          label={zh ? '图像模型' : 'Image models'}
-          hint={summaryHint('image', imageOptions, imageDedicated)}
-          value={
-            <SettingsTag tone={imageOptions.length > 0 ? 'ok' : 'muted'}>
-              {imageOptions.length > 0 ? (zh ? '已配置' : 'Configured') : zh ? '未配置' : 'Not set'}
-            </SettingsTag>
-          }
-        >
-          {renderLevel2('image', imageOptions, imageDedicated)}
-        </SettingsDrill>
-        <SettingsDrill
-          id={SUBPAGE_IDS.video.list}
-          data-testid="media-drill-video"
-          icon="play"
-          label={zh ? '视频模型' : 'Video models'}
-          hint={summaryHint('video', videoOptions, videoDedicated)}
-          value={
-            <SettingsTag tone={videoOptions.length > 0 ? 'ok' : 'muted'}>
-              {videoOptions.length > 0 ? (zh ? '已配置' : 'Configured') : zh ? '未配置' : 'Not set'}
-            </SettingsTag>
-          }
-        >
-          {renderLevel2('video', videoOptions, videoDedicated)}
-        </SettingsDrill>
-      </SettingsGroup>
+      <SettingsGroup>{drills}</SettingsGroup>
     </div>
   )
 }
 
-type MediaSettingsBinding = MediaModelsPanelProps
+export type MediaSettingsBinding = Omit<MediaModelsPanelProps, 'embedded'>
 
 let activeBinding: MediaSettingsBinding | undefined
 const bindingListeners = new Set<() => void>()
 
-function subscribeBinding(listener: () => void) {
+export function getMediaSettingsBinding(): MediaSettingsBinding | undefined {
+  return activeBinding
+}
+
+export function subscribeMediaSettingsBinding(listener: () => void) {
   bindingListeners.add(listener)
   return () => {
     bindingListeners.delete(listener)
   }
 }
 
-function BoundMediaModelsPage() {
-  const binding = useSyncExternalStore(subscribeBinding, () => activeBinding)
-  if (!binding) return null
-  return <MediaModelsPanel {...binding} />
-}
-
 /**
- * Registers the `图像与视频` tab in Settings → Models (`模型 | 运行配置 | 图像与视频`) once and
- * updates its live configuration binding whenever the settings controller reloads or saves.
+ * Publishes the live configuration binding used by the unified Specialized models section inside
+ * Settings → Models (`模型` tab).
  */
-export function setMediaSettingsBinding(binding: MediaSettingsBinding): void {
+export function setMediaSettingsBinding(binding: MediaSettingsBinding | undefined): void {
   activeBinding = binding
-  if (!settingsSections.get('media')) {
-    settingsSections.register({
-      id: 'media',
-      group: 'accounts',
-      order: 12,
-      icon: 'sparkles',
-      runtimeCatalog: false,
-      titleKey: 'settings-shell.page.media',
-      groupTitleKey: 'settings-shell.modelNav',
-      component: BoundMediaModelsPage,
-    })
-  }
   for (const listener of bindingListeners) listener()
 }

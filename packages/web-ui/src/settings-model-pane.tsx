@@ -82,10 +82,13 @@ function SideModelPageHost({ mode }: { mode: 'add' | 'edit' }) {
 export function SettingsModelPane({
   beforeAccounts,
   afterAccounts,
+  extras,
   t = fallbackT,
 }: {
   beforeAccounts: ReactNode
   afterAccounts: ReactNode
+  /** Specialized model drill-down rows rendered directly inside the Model page frame. */
+  extras?: ReactNode
   t?: Translate
 }) {
   return (
@@ -116,17 +119,19 @@ export function SettingsModelPane({
           data-loading-text={t('accounts.loading')}
         />
       </SettingsBlock>
-      <SettingsTechnicalDetails
-        title={
-          t('settings-shell.advancedModels') === 'settings-shell.advancedModels'
-            ? fallbackT('ui.advancedModels')
-            : t('settings-shell.advancedModels')
-        }
-        data-testid="advanced-models"
-      >
-        <div id="config-side-models" />
-        <div id="config-auxiliary-models" />
-      </SettingsTechnicalDetails>
+      {extras ?? (
+        <SettingsTechnicalDetails
+          title={
+            t('settings-shell.advancedModels') === 'settings-shell.advancedModels'
+              ? fallbackT('ui.advancedModels')
+              : t('settings-shell.advancedModels')
+          }
+          data-testid="advanced-models"
+        >
+          <div id="config-side-models" />
+          <div id="config-auxiliary-models" />
+        </SettingsTechnicalDetails>
+      )}
       {afterAccounts}
       {/* The two account pages open from the add row and from an account row; their rows stay hidden. */}
       <SettingsDrill
