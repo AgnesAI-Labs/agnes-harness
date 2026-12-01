@@ -435,6 +435,7 @@ export function MediaModelsPanel({
         <SettingsBlock
           bare
           className="side-models"
+          style={{ marginTop: '16px' }}
           label={
             <>
               {isImage

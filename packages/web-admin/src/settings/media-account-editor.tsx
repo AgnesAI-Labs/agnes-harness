@@ -461,14 +461,7 @@ export function MediaAccountEditor({
       </SettingsGroup>
 
       <SettingsSection title={zh ? '连接' : 'Connection'}>
-        <div
-          className="side-editor-fields"
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-            gap: '12px',
-          }}
-        >
+        <div className="side-editor-fields">
           <Field label={zh ? '接口协议' : 'Protocol'}>
             <SettingsSelect
               data-testid={`media-editor-wire-${kind}`}
