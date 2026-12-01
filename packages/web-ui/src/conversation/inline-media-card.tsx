@@ -1,5 +1,4 @@
 import { StatusMessage } from '../feedback.js'
-import { Button } from '../ui/button.js'
 import { Icon } from '../ui/icon.js'
 
 export type InlineMediaOpenDetail = Readonly<{
@@ -64,7 +63,7 @@ export function InlineMediaCard({
     >
       {url ? (
         isVideo ? (
-          <div className="deliverable-media-video-wrap">
+          <div className="deliverable-media-video-card" data-testid="deliverable-video-card">
             <video
               className="deliverable-media-video"
               src={url}
@@ -73,11 +72,17 @@ export function InlineMediaCard({
               preload="metadata"
               aria-label={name}
             />
-            <div className="deliverable-media-video-actions">
-              <Button size="small" disabled={busy} onClick={onDownload}>
-                {zh ? '下载视频' : 'Download'}
-              </Button>
-            </div>
+            <button
+              type="button"
+              className="deliverable-media-download-btn deliverable-media-video-download"
+              data-testid="deliverable-video-download"
+              aria-label={zh ? '下载视频' : 'Download video'}
+              title={zh ? '下载视频' : 'Download video'}
+              disabled={busy}
+              onClick={onDownload}
+            >
+              <Icon name="download" size={16} />
+            </button>
           </div>
         ) : (
           <div className="deliverable-media-card" data-testid="deliverable-image-card">

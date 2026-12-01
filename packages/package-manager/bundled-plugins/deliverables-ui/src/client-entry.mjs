@@ -178,7 +178,7 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
     type === 'html'
       ? 'globe'
       : type === 'video'
-        ? 'video'
+        ? 'play'
         : type === 'image'
           ? 'eye'
           : type === 'file'

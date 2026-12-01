@@ -65,6 +65,28 @@ describe('InlineMediaCard and ImageEditor', () => {
       ])
       ;(host.querySelector('[data-testid="deliverable-image-download"]') as HTMLButtonElement).click()
       expect(onDownload).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        root.render(
+          createElement(InlineMediaCard, {
+            url: 'blob:test-video',
+            name: 'kitten.mp4',
+            sha256: 'c'.repeat(64),
+            mime: 'video/mp4',
+            sessionId: 'sess-1',
+            isVideo: true,
+            busy: false,
+            zh: true,
+            onDownload,
+          }),
+        )
+      })
+      const videoDownload = host.querySelector('[data-testid="deliverable-video-download"]') as HTMLButtonElement
+      expect(videoDownload).toBeTruthy()
+      expect(videoDownload.className).toContain('deliverable-media-download-btn')
+      expect(host.textContent).not.toContain('下载视频')
+      videoDownload.click()
+      expect(onDownload).toHaveBeenCalledTimes(2)
     } finally {
       window.removeEventListener('agnes:image-editor-open', listener)
     }
