@@ -382,76 +382,84 @@ function buildEditMultipart(
   return Buffer.concat(chunks)
 }
 
+export type ImageEditStrategy = 'openai-edits' | 'generations-json' | 'chat-modalities'
+
+const MAX_STRATEGY_CACHE_ENTRIES = 256
+const editStrategyCache = new Map<string, ImageEditStrategy>()
+
+/** Clears the in-process detected image-edit protocol cache (mainly for deterministic tests). */
+export function clearImageEditStrategyCache(): void {
+  editStrategyCache.clear()
+}
+
+function strategyCacheKey(base: URL, model: string): string {
+  return `${base.origin}${base.pathname.replace(/\/+$/, '')}\0${model.trim().toLowerCase()}`
+}
+
+function rememberEditStrategy(key: string, strategy: ImageEditStrategy): void {
+  if (editStrategyCache.size >= MAX_STRATEGY_CACHE_ENTRIES && !editStrategyCache.has(key)) {
+    const oldest = editStrategyCache.keys().next().value
+    if (oldest !== undefined) editStrategyCache.delete(oldest)
+  }
+  editStrategyCache.set(key, strategy)
+}
+
+function isAgnesImageModel(model: string): boolean {
+  return /^agnes-image-/i.test(model.trim())
+}
+
+function prefersGenerationsJsonEdit(model: string): boolean {
+  return /^(agnes-image-|seedream|doubao-seedream)/i.test(model.trim())
+}
+
+const NON_FALLBACK_REASON_RE =
+  /safety|moderation|policy|nsfw|content[\s_-]?filter|violat|quota|credit|balance|billing|insufficient|invalid[\s_-]?api[\s_-]?key|unauthorized/i
+
 /**
- * Generates or edits image(s) over standard OpenAI Images endpoints:
- * - No reference images: `POST <baseUrl>/images/generations`
- * - With reference images: `POST <baseUrl>/images/edits` (multipart/form-data)
+ * Only falls back to another edit protocol when the gateway rejects the route/method/content-type
+ * itself (zero-cost gateway refusal). Never retries on auth key errors (401), rate limits (429),
+ * server faults (5xx), timeouts, or safety/quota refusals.
  */
-export async function callOpenAiImages(input: MediaImageWireInput): Promise<MediaImageWireResult> {
-  const base = checkedPayloadBase(input.baseUrl)
-  if (typeof base === 'string') {
-    throw new MediaImageWireError('CONTRACT_MISMATCH', `openai-images invalid base URL: ${base}`, {
-      retryable: false,
-    })
+function shouldFallbackEditStrategy(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted || !(error instanceof MediaImageWireError)) return false
+  if (
+    error.code === 'ABORTED' ||
+    error.code === 'TIMEOUT' ||
+    error.code === 'RATE_LIMIT' ||
+    error.code === 'QUOTA' ||
+    error.code === 'TRANSPORT'
+  ) {
+    return false
   }
-  const fetchImpl = input.fetchImpl ?? globalThis.fetch
-  const now = input.clock ?? Date.now
-  const effectiveSize = input.size?.trim() || mapAspectRatioToSize(input.aspectRatio)
-  const hasRefs = (input.referenceImages?.length ?? 0) > 0
-  let response: Response
-  if (hasRefs) {
-    const boundary = `agnes-img-${randomUUID()}`
-    const fields: Record<string, string> = {
-      model: input.model,
-      prompt: input.prompt,
-      n: '1',
-      response_format: 'b64_json',
-      ...(effectiveSize ? { size: effectiveSize } : {}),
-    }
-    const body = buildEditMultipart(fields, input.referenceImages!, boundary)
-    response = await fetchChecked(
-      fetchImpl,
-      appendPath(base, '/images/edits').href,
-      {
-        method: 'POST',
-        headers: {
-          'content-type': `multipart/form-data; boundary=${boundary}`,
-          accept: 'application/json',
-          authorization: `Bearer ${input.apiKey}`,
-        },
-        body: Buffer.from(body),
-        signal: input.signal,
-      },
-      'openai-images-edit',
-      now,
-      input.apiKey,
-    )
-  } else {
-    const payload: Record<string, unknown> = {
-      model: input.model,
-      prompt: input.prompt,
-      n: 1,
-      response_format: 'b64_json',
-      ...(effectiveSize ? { size: effectiveSize } : {}),
-    }
-    response = await fetchChecked(
-      fetchImpl,
-      appendPath(base, '/images/generations').href,
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json',
-          authorization: `Bearer ${input.apiKey}`,
-        },
-        body: JSON.stringify(payload),
-        signal: input.signal,
-      },
-      'openai-images',
-      now,
-      input.apiKey,
-    )
-  }
+  const status = error.detail.status
+  if (status === 401 || status === undefined) return false
+  if (NON_FALLBACK_REASON_RE.test(error.message)) return false
+  return (
+    status === 403 ||
+    status === 404 ||
+    status === 405 ||
+    status === 415 ||
+    status === 422 ||
+    status === 501 ||
+    status === 400
+  )
+}
+
+function orderedEditStrategies(base: URL, model: string): readonly ImageEditStrategy[] {
+  const defaults: readonly ImageEditStrategy[] = prefersGenerationsJsonEdit(model)
+    ? ['generations-json', 'openai-edits', 'chat-modalities']
+    : ['openai-edits', 'generations-json', 'chat-modalities']
+  const cached = editStrategyCache.get(strategyCacheKey(base, model))
+  if (!cached) return defaults
+  return [cached, ...defaults.filter((item) => item !== cached)]
+}
+
+async function parseOpenAiImagesResponse(
+  response: Response,
+  input: MediaImageWireInput,
+  fetchImpl: typeof globalThis.fetch,
+  now: () => number,
+): Promise<MediaImageWireResult> {
   let raw: string
   try {
     raw = await readCapped(response, MAX_CHAT_RESPONSE_BYTES, input.signal)
@@ -495,4 +503,149 @@ export async function callOpenAiImages(input: MediaImageWireInput): Promise<Medi
   }
   const requestId = response.headers.get('x-request-id') ?? undefined
   return { images, ...(requestId ? { requestId } : {}) }
+}
+
+/**
+ * Generates or edits image(s) over OpenAI Images compatible endpoints, automatically detecting
+ * the reference-image edit protocol per `(baseUrl, model)`:
+ * - Text-to-image: `POST <baseUrl>/images/generations` (falling back to `/chat/completions` on 404/405/501)
+ * - Image-to-image edits: chooses the preferred strategy (`generations-json` for Agnes Image / Seedream,
+ *   `openai-edits` multipart for standard OpenAI Images), automatically falls back across
+ *   `openai-edits` <-> `generations-json` -> `chat-modalities` on zero-cost gateway rejections,
+ *   and caches the winning strategy per `(baseUrl, model)`.
+ */
+export async function callOpenAiImages(input: MediaImageWireInput): Promise<MediaImageWireResult> {
+  const base = checkedPayloadBase(input.baseUrl)
+  if (typeof base === 'string') {
+    throw new MediaImageWireError('CONTRACT_MISMATCH', `openai-images invalid base URL: ${base}`, {
+      retryable: false,
+    })
+  }
+  const fetchImpl = input.fetchImpl ?? globalThis.fetch
+  const now = input.clock ?? Date.now
+  const effectiveSize = input.size?.trim() || mapAspectRatioToSize(input.aspectRatio)
+  const agnesImage = isAgnesImageModel(input.model)
+  const hasRefs = (input.referenceImages?.length ?? 0) > 0
+
+  if (!hasRefs) {
+    const payload: Record<string, unknown> = {
+      model: input.model,
+      prompt: input.prompt,
+      n: 1,
+      response_format: 'b64_json',
+      ...(agnesImage && input.aspectRatio ? { ratio: input.aspectRatio } : {}),
+      ...(effectiveSize ? { size: effectiveSize } : {}),
+    }
+    try {
+      const response = await fetchChecked(
+        fetchImpl,
+        appendPath(base, '/images/generations').href,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json',
+            authorization: `Bearer ${input.apiKey}`,
+          },
+          body: JSON.stringify(payload),
+          signal: input.signal,
+        },
+        'openai-images',
+        now,
+        input.apiKey,
+      )
+      return await parseOpenAiImagesResponse(response, input, fetchImpl, now)
+    } catch (error) {
+      const status = error instanceof MediaImageWireError ? error.detail.status : undefined
+      if (!input.signal.aborted && (status === 404 || status === 405 || status === 501)) {
+        return await callChatModalitiesImage(input)
+      }
+      throw error
+    }
+  }
+
+  const cacheKey = strategyCacheKey(base, input.model)
+  const strategies = orderedEditStrategies(base, input.model)
+  let primaryError: unknown
+
+  for (let i = 0; i < strategies.length; i++) {
+    const strategy = strategies[i]!
+    try {
+      let result: MediaImageWireResult
+      if (strategy === 'openai-edits') {
+        const boundary = `agnes-img-${randomUUID()}`
+        const fields: Record<string, string> = {
+          model: input.model,
+          prompt: input.prompt,
+          n: '1',
+          response_format: 'b64_json',
+          ...(effectiveSize ? { size: effectiveSize } : {}),
+        }
+        const body = buildEditMultipart(fields, input.referenceImages!, boundary)
+        const response = await fetchChecked(
+          fetchImpl,
+          appendPath(base, '/images/edits').href,
+          {
+            method: 'POST',
+            headers: {
+              'content-type': `multipart/form-data; boundary=${boundary}`,
+              accept: 'application/json',
+              authorization: `Bearer ${input.apiKey}`,
+            },
+            body: Buffer.from(body),
+            signal: input.signal,
+          },
+          'openai-images-edit',
+          now,
+          input.apiKey,
+        )
+        result = await parseOpenAiImagesResponse(response, input, fetchImpl, now)
+      } else if (strategy === 'generations-json') {
+        const payload: Record<string, unknown> = {
+          model: input.model,
+          prompt: input.prompt,
+          n: 1,
+          image: input.referenceImages!.map((ref) => `data:${ref.mimeType};base64,${ref.data}`),
+          response_format: 'b64_json',
+          ...(agnesImage
+            ? {
+                ...(input.aspectRatio ? { ratio: input.aspectRatio } : {}),
+                return_base64: true,
+              }
+            : {}),
+          ...(effectiveSize ? { size: effectiveSize } : {}),
+        }
+        const response = await fetchChecked(
+          fetchImpl,
+          appendPath(base, '/images/generations').href,
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              accept: 'application/json',
+              authorization: `Bearer ${input.apiKey}`,
+            },
+            body: JSON.stringify(payload),
+            signal: input.signal,
+          },
+          'openai-images-json-edit',
+          now,
+          input.apiKey,
+        )
+        result = await parseOpenAiImagesResponse(response, input, fetchImpl, now)
+      } else {
+        result = await callChatModalitiesImage(input)
+      }
+      rememberEditStrategy(cacheKey, strategy)
+      return result
+    } catch (error) {
+      if (primaryError === undefined) primaryError = error
+      const hasNext = i < strategies.length - 1
+      if (!hasNext || !shouldFallbackEditStrategy(error, input.signal)) {
+        throw primaryError
+      }
+    }
+  }
+
+  throw primaryError
 }

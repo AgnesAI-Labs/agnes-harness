@@ -15,6 +15,8 @@ export type {
 export {
   callChatModalitiesImage,
   callOpenAiImages,
+  clearImageEditStrategyCache,
+  type ImageEditStrategy,
   KNOWN_IMAGE_MODELS,
   MAX_GENERATED_IMAGE_BYTES,
   MEDIA_IMAGE_ADAPTER_VERSION,

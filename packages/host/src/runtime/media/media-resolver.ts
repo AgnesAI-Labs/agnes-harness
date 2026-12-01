@@ -17,10 +17,11 @@ function inferWire(account: ConfigAccount, model: ConfigModel, kind: MediaKind):
   if (account.providerId === MEDIA_IMAGE_WIRE_API) {
     if (/openrouter\.ai/i.test(account.baseUrl)) return 'openrouter-images'
     if (KNOWN_IMAGE_MODELS.has(model.id) && model.id.includes('/')) return 'openrouter-images'
+    if (/^gemini-.*image/i.test(model.id)) return 'chat-modalities'
     return 'openai-images'
   }
   if (KNOWN_IMAGE_MODELS.has(model.id) && model.id.includes('/')) return 'openrouter-images'
-  if (/^(gpt-image-|dall-e-)/i.test(model.id)) return 'openai-images'
+  if (/^(gpt-image-|dall-e-|agnes-image-|seedream|doubao-seedream)/i.test(model.id)) return 'openai-images'
   return 'chat-modalities'
 }
 

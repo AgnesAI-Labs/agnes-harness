@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   callChatModalitiesImage,
   callOpenAiImages,
+  clearImageEditStrategyCache,
   generateOpenAiVideo,
   KNOWN_IMAGE_MODELS,
   KNOWN_VIDEO_MODELS,
@@ -340,6 +341,157 @@ describe('wire-image adapters', () => {
       fetchImpl,
     })
     expect(urls[1]).toBe('https://api.openai.com/v1/images/edits')
+  })
+
+  it('sends Agnes Image edits directly to /images/generations JSON with image array, ratio and return_base64', async () => {
+    clearImageEditStrategyCache()
+    const seen: Array<{ url: string; body: Record<string, unknown> }> = []
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      seen.push({
+        url: String(url),
+        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      })
+      return new Response(JSON.stringify({ data: [{ b64_json: pngB64 }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof globalThis.fetch
+
+    const res = await callOpenAiImages({
+      baseUrl: 'https://api.agnes-ai.cn/v1',
+      apiKey: 'sk-test',
+      model: 'agnes-image-2.5-flash',
+      prompt: '把铲子换成树枝',
+      aspectRatio: '4:3',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+
+    expect(res.images).toHaveLength(1)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.url).toBe('https://api.agnes-ai.cn/v1/images/generations')
+    expect(seen[0]?.body).toMatchObject({
+      model: 'agnes-image-2.5-flash',
+      prompt: '把铲子换成树枝',
+      ratio: '4:3',
+      return_base64: true,
+      image: [`data:image/png;base64,${pngB64}`],
+    })
+  })
+
+  it('auto-detects edit protocol on gateway 403/404 refusal, falls back across protocols, and caches per (baseUrl, model)', async () => {
+    clearImageEditStrategyCache()
+    const calls: string[] = []
+    const fetchImpl = (async (url: string | URL | Request) => {
+      const target = String(url)
+      calls.push(target)
+      if (target.endsWith('/images/edits')) {
+        return new Response(JSON.stringify({ error: { message: 'edits endpoint disabled' } }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ data: [{ b64_json: pngB64 }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof globalThis.fetch
+
+    // 1st edit on an unknown model: tries /images/edits -> 403 -> falls back to /images/generations JSON
+    await callOpenAiImages({
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'custom-image-v3',
+      prompt: 'add sunglasses',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+    expect(calls).toEqual([
+      'https://relay.example.com/v1/images/edits',
+      'https://relay.example.com/v1/images/generations',
+    ])
+
+    // 2nd edit hits the cached strategy directly with zero wasted probe
+    calls.length = 0
+    await callOpenAiImages({
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'custom-image-v3',
+      prompt: 'change background',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+    expect(calls).toEqual(['https://relay.example.com/v1/images/generations'])
+
+    // Unknown model rejecting both /images/edits (404) and /images/generations (404) falls back to /chat/completions
+    const chatCalls: string[] = []
+    const chatFallbackFetch = (async (url: string | URL | Request) => {
+      const target = String(url)
+      chatCalls.push(target)
+      if (target.endsWith('/chat/completions')) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { images: [{ image_url: { url: `data:image/png;base64,${pngB64}` } }] } }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ error: { message: 'not found' } }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof globalThis.fetch
+
+    const chatRes = await callOpenAiImages({
+      baseUrl: 'https://chat-only.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'multimodal-image-v1',
+      prompt: 'recolor',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl: chatFallbackFetch,
+    })
+    expect(chatRes.images).toHaveLength(1)
+    expect(chatCalls).toEqual([
+      'https://chat-only.example.com/v1/images/edits',
+      'https://chat-only.example.com/v1/images/generations',
+      'https://chat-only.example.com/v1/chat/completions',
+    ])
+  })
+
+  it('never falls back to another protocol on 401 auth errors, 429 rate limits, 500 server faults, or safety refusals', async () => {
+    for (const [status, body] of [
+      [401, { error: { message: 'invalid api key' } }],
+      [429, { error: { message: 'rate limit exceeded' } }],
+      [500, { error: { message: 'internal server error' } }],
+      [400, { error: { message: 'rejected by safety policy filter' } }],
+    ] as const) {
+      clearImageEditStrategyCache()
+      const calls: string[] = []
+      const fetchImpl = (async (url: string | URL | Request) => {
+        calls.push(String(url))
+        return new Response(JSON.stringify(body), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        })
+      }) as typeof globalThis.fetch
+
+      await expect(
+        callOpenAiImages({
+          baseUrl: 'https://strict.example.com/v1',
+          apiKey: 'sk-test',
+          model: 'gpt-image-2',
+          prompt: 'edit',
+          referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+          signal: new AbortController().signal,
+          fetchImpl,
+        }),
+      ).rejects.toBeInstanceOf(MediaImageWireError)
+      expect(calls).toHaveLength(1)
+    }
   })
 })
 
