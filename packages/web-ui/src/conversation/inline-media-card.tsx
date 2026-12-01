@@ -1,0 +1,122 @@
+import { Button } from '../ui/button.js'
+import { IconButton } from '../ui/icon-button.js'
+import { StatusMessage } from '../feedback.js'
+
+export type InlineMediaOpenDetail = Readonly<{
+  url: string
+  name: string
+  sha256: string
+  mime: string
+  sessionId?: string
+}>
+
+export type InlineMediaCardProps = Readonly<{
+  url?: string
+  name: string
+  description?: string
+  sha256: string
+  mime: string
+  sessionId?: string
+  isVideo: boolean
+  busy: boolean
+  error?: string
+  zh: boolean
+  onDownload(): void
+}>
+
+/**
+ * ChatGPT-style inline image & video deliverable card.
+ * Images render full-bleed inside a rounded frame with a bottom-left "编辑" pill (opens the
+ * rightbar image editor) and a bottom-right circular download button.
+ */
+export function InlineMediaCard({
+  url,
+  name,
+  description,
+  sha256,
+  mime,
+  sessionId,
+  isVideo,
+  busy,
+  error,
+  zh,
+  onDownload,
+}: InlineMediaCardProps) {
+  const openEditor = () => {
+    if (!url || isVideo) return
+    const detail: InlineMediaOpenDetail = {
+      url,
+      name,
+      sha256,
+      mime,
+      ...(sessionId ? { sessionId } : {}),
+    }
+    window.dispatchEvent(new CustomEvent<InlineMediaOpenDetail>('agnes:image-editor-open', { detail }))
+  }
+
+  return (
+    <section
+      className="deliverable-file deliverable-inline-media"
+      data-testid="deliverable-file"
+      data-placement="inline"
+      data-media-kind={isVideo ? 'video' : 'image'}
+      data-open={!!url}
+    >
+      {url ? (
+        isVideo ? (
+          <div className="deliverable-media-video-wrap">
+            <video
+              className="deliverable-media-video"
+              src={url}
+              controls
+              playsInline
+              preload="metadata"
+              aria-label={name}
+            />
+            <div className="deliverable-media-video-actions">
+              <Button size="small" disabled={busy} onClick={onDownload}>
+                {zh ? '下载视频' : 'Download'}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="deliverable-media-card" data-testid="deliverable-image-card">
+            <Button
+              appearance="ghost"
+              className="deliverable-media-img-trigger"
+              onClick={openEditor}
+              aria-label={`${zh ? '编辑图像' : 'Edit image'}: ${name}`}
+            >
+              <img className="deliverable-media-img" src={url} alt={description || name} decoding="async" />
+            </Button>
+            <div className="deliverable-media-overlay">
+              <Button
+                appearance="ghost"
+                className="deliverable-media-edit-btn"
+                data-testid="deliverable-image-edit"
+                onClick={openEditor}
+              >
+                {zh ? '编辑' : 'Edit'}
+              </Button>
+              <IconButton
+                name="download"
+                className="deliverable-media-download-btn"
+                data-testid="deliverable-image-download"
+                label={zh ? '下载原图' : 'Download'}
+                disabled={busy}
+                onClick={onDownload}
+              />
+            </div>
+          </div>
+        )
+      ) : (
+        !error && (
+          <div className="deliverable-media-loading">
+            {zh ? (isVideo ? '正在加载视频…' : '正在加载图片…') : isVideo ? 'Loading video…' : 'Loading image…'}
+          </div>
+        )
+      )}
+      {error && <StatusMessage kind="error">{error}</StatusMessage>}
+    </section>
+  )
+}

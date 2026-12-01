@@ -1030,6 +1030,129 @@
     margin: 0 auto;
   }
 
+  /* ChatGPT-style inline generated image & video cards */
+  .deliverable-file.deliverable-inline-media {
+    width: fit-content;
+    max-width: min(100%, 30rem);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    overflow: visible;
+  }
+  .deliverable-file.deliverable-inline-media[data-media-kind="video"] {
+    width: 100%;
+    max-width: min(100%, 36rem);
+  }
+  .deliverable-media-card {
+    position: relative;
+    display: inline-block;
+    max-width: 100%;
+    border-radius: 16px;
+    overflow: hidden;
+    border: 1px solid var(--agnes-line-primary);
+    background-color: var(--agnes-bg-surface);
+    background-image:
+      linear-gradient(45deg, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 25%, transparent 25%),
+      linear-gradient(-45deg, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 75%),
+      linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  }
+  .deliverable-media-img-trigger {
+    display: block;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    max-width: 100%;
+  }
+  .deliverable-media-img {
+    display: block;
+    max-width: 100%;
+    max-height: 28rem;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+  }
+  .deliverable-media-overlay {
+    position: absolute;
+    inset-inline: 12px;
+    bottom: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  .deliverable-media-edit-btn,
+  .deliverable-media-download-btn {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border: 1px solid color-mix(in srgb, var(--agnes-bg-surface) 18%, transparent);
+    background: color-mix(in srgb, var(--agnes-text-primary) 72%, transparent);
+    color: var(--agnes-bg-surface);
+    backdrop-filter: blur(8px);
+    cursor: pointer;
+    transition: opacity 0.16s ease, transform 0.16s ease;
+  }
+  .deliverable-media-edit-btn {
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 999px;
+    font-size: var(--font-size-sm);
+    font-weight: 500;
+  }
+  .deliverable-media-download-btn {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 999px;
+  }
+  .deliverable-media-edit-btn:hover,
+  .deliverable-media-download-btn:hover {
+    background: color-mix(in srgb, var(--agnes-text-primary) 86%, transparent);
+  }
+  .deliverable-media-edit-btn:focus-visible,
+  .deliverable-media-download-btn:focus-visible {
+    outline: 2px solid var(--agnes-brand-primary);
+    outline-offset: 2px;
+  }
+  .deliverable-media-loading {
+    min-width: 18rem;
+    min-height: 14rem;
+    border-radius: 16px;
+    border: 1px solid var(--agnes-line-primary);
+    background: var(--agnes-bg-card);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: var(--font-size-sm);
+    color: var(--agnes-text-secondary);
+  }
+  .deliverable-media-video-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .deliverable-media-video {
+    width: 100%;
+    max-height: 24rem;
+    border-radius: 16px;
+    background: var(--agnes-text-primary);
+    display: block;
+    border: 1px solid var(--agnes-line-primary);
+  }
+  .deliverable-media-video-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
   /* ask_user_question: a step card docked above the composer. */
   .agnes-question-card {
     display: grid;
