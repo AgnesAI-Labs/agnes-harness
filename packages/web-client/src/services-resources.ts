@@ -181,7 +181,9 @@ export class ClientResourceService extends Service {
 
     if (
       (input.kind === 'video' && VIDEO_MIMES.has(input.artifact.mime)) ||
-      (input.kind === 'image' && IMAGE_MIMES.has(input.artifact.mime) && input.artifact.size > MAX_DEFAULT_PREVIEW_BYTES)
+      (input.kind === 'image' &&
+        IMAGE_MIMES.has(input.artifact.mime) &&
+        input.artifact.size > MAX_DEFAULT_PREVIEW_BYTES)
     ) {
       const downloaded = await downloadArtifact(
         this.client,
@@ -209,7 +211,7 @@ export class ClientResourceService extends Service {
       })
     }
 
-    const { bytes, base64 } = await this.readArtifact(sessionId, input.laneId, input.artifact)
+    const { bytes, base64 } = await this.readArtifact(sessionId, input.laneId, input.artifact, maxBytes)
     const svg = input.kind === 'image' && !IMAGE_MIMES.has(input.artifact.mime)
     if (svg) {
       const parsed = new DOMParser().parseFromString(new TextDecoder().decode(bytes), 'image/svg+xml')
@@ -289,10 +291,15 @@ export class ClientResourceService extends Service {
     })
   }
 
-  private async readArtifact(sessionId: string, laneId: string, artifact: ClientImageArtifact) {
+  private async readArtifact(
+    sessionId: string,
+    laneId: string,
+    artifact: ClientImageArtifact,
+    maxBytes = MAX_DEFAULT_PREVIEW_BYTES,
+  ) {
     if (!this.active || this.session.sessionId !== sessionId)
       throw new Error('document resource session changed')
-    if (!isArtifact(artifact)) throw new TypeError('document resource reference is invalid')
+    if (!isArtifact(artifact, maxBytes)) throw new TypeError('document resource reference is invalid')
     const result = await this.client.call<ArtifactReadResult>('_agnes/v1/artifact.read', {
       sessionId,
       laneId,

@@ -82,7 +82,9 @@ describe('InlineMediaCard and ImageEditor', () => {
           }),
         )
       })
-      const videoDownload = host.querySelector('[data-testid="deliverable-video-download"]') as HTMLButtonElement
+      const videoDownload = host.querySelector(
+        '[data-testid="deliverable-video-download"]',
+      ) as HTMLButtonElement
       expect(videoDownload).toBeTruthy()
       expect(videoDownload.className).toContain('deliverable-media-download-btn')
       expect(host.textContent).not.toContain('下载视频')
@@ -91,6 +93,24 @@ describe('InlineMediaCard and ImageEditor', () => {
       )
       videoDownload.click()
       expect(onDownload).toHaveBeenCalledTimes(2)
+
+      // Ordinary non-model descriptions must not trigger a false-positive AI model badge.
+      await act(async () => {
+        root.render(
+          createElement(InlineMediaCard, {
+            url: 'blob:test-doc-img',
+            name: 'arch.png',
+            description: 'v1.0 · Architecture diagram',
+            sha256: 'd'.repeat(64),
+            mime: 'image/png',
+            isVideo: false,
+            busy: false,
+            zh: true,
+            onDownload,
+          }),
+        )
+      })
+      expect(host.querySelector('[data-testid="deliverable-media-model"]')).toBeNull()
     } finally {
       window.removeEventListener('agnes:image-editor-open', listener)
     }
@@ -101,6 +121,7 @@ describe('InlineMediaCard and ImageEditor', () => {
     const onClose = vi.fn()
     const sha = 'b'.repeat(64)
 
+    let rejectSubmit = false
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
@@ -114,7 +135,11 @@ describe('InlineMediaCard and ImageEditor', () => {
           mime: 'image/png',
           zh: true,
           onClose,
-          onSubmit: (payload) => submitted.push(payload),
+          onSubmit: (payload) => {
+            if (rejectSubmit) return false
+            submitted.push(payload)
+            return true
+          },
         }),
       )
     })
@@ -174,7 +199,7 @@ describe('InlineMediaCard and ImageEditor', () => {
     expect(submitted.at(-1)?.prompt).toContain('左 40%，上 30%')
     expect(submitted.at(-1)?.prompt).toContain('戴上一顶红色毛线帽')
 
-    // 4. Annotate mode
+    // 4. Annotate mode preserves user draft when onSubmit returns false, then resets once accepted
     await act(async () => {
       ;(host.querySelector('[data-testid="image-editor-tool-annotate"]') as HTMLButtonElement).click()
     })
@@ -182,10 +207,19 @@ describe('InlineMediaCard and ImageEditor', () => {
     await act(async () => {
       setInputValue(promptInput, '把背景换成樱花树下')
     })
+    rejectSubmit = true
+    await act(async () => {
+      ;(host.querySelector('[data-testid="image-editor-send"]') as HTMLButtonElement).click()
+    })
+    expect((host.querySelector('[data-testid="image-editor-prompt-input"]') as HTMLInputElement)?.value).toBe(
+      '把背景换成樱花树下',
+    )
+    rejectSubmit = false
     await act(async () => {
       ;(host.querySelector('[data-testid="image-editor-send"]') as HTMLButtonElement).click()
     })
     expect(submitted.at(-1)?.prompt).toContain('把背景换成樱花树下')
     expect(submitted.at(-1)?.prompt).toContain(`artifact://${sha}`)
+    expect(host.querySelector('[data-testid="image-editor-prompt-input"]')).toBeNull()
   })
 })

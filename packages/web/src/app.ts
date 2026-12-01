@@ -2084,8 +2084,8 @@ clientModules.locale.subscribe(() => {
 })
 onPageHide(
   registerImageEditorPanel({
-    onSubmit: (payload) => submissionController.submitImageEdit(payload),
-    isBusy: () => submissions.sending,
+    onSubmit: (payload, targetSessionId) => submissionController.submitImageEdit(payload, targetSessionId),
+    isBusy: () => submissions.sending || stopping || !connected || sessionPending,
   }),
 )
 onPageHide(composerCommands.subscribe(() => queueMicrotask(renderControls)))

@@ -324,16 +324,22 @@ export function createSubmissionController(
   }
 
   /** Submits an image-editor instruction (and optional visual guide image) through the same guarded send path. */
-  function submitImageEdit(payload: {
-    prompt: string
-    guideImageBase64?: string
-    guideImageMime?: 'image/png'
-  }): boolean {
+  function submitImageEdit(
+    payload: {
+      prompt: string
+      guideImageBase64?: string
+      guideImageMime?: 'image/png'
+    },
+    expectedSessionId?: string,
+  ): boolean {
     const text = payload.prompt.trim()
     const session = context.current
+    if (!text) return false
+    if (!session || (expectedSessionId !== undefined && session.id !== expectedSessionId)) {
+      context.showError(new Error(context.t('app.error.sessionChanged')))
+      return false
+    }
     if (
-      !text ||
-      !session ||
       !context.configured ||
       !context.selectedModelAvailable() ||
       context.permissionChangePending ||
@@ -346,8 +352,12 @@ export function createSubmissionController(
         stopping: context.stopping,
         loading: context.sessionPending,
       })
-    )
+    ) {
+      if (!context.connected) context.showError(new Error(context.t('app.error.connectionChanged')))
       return false
+    }
+    const busy = context.projection?.opState !== null && context.projection?.opState !== undefined
+    if (busy && context.sessionControls?.sessionId !== session.id) return false
     const content: ContentBlock[] = [{ type: 'text', text }]
     if (payload.guideImageBase64) {
       const imageBlock: ContentBlock = {
@@ -362,7 +372,7 @@ export function createSubmissionController(
       if (!modelImageInputError(selectedRecord, [{ content: [imageBlock] }])) {
         try {
           decodeSafeImages([imageBlock], USER_MESSAGE_IMAGE_LIMITS)
-          if (imageSubmissionFrameBytes(session.id, [...content, imageBlock], false) <= MAX_FRAME_BYTES) {
+          if (imageSubmissionFrameBytes(session.id, [...content, imageBlock], busy) <= MAX_FRAME_BYTES) {
             content.push(imageBlock)
           }
         } catch {

@@ -961,17 +961,29 @@
     border-radius: var(--radius-lg);
     background: var(--agnes-bg-surface);
   }
-  .turn-deliverables > .turn-deliverables-list:has(.deliverable-inline-media) {
+  .turn-deliverables
+    > .turn-deliverables-list:has(> li > .deliverable-inline-media):not(
+      :has(> li > :not(.deliverable-inline-media))
+    ) {
     overflow: visible;
     border: 0;
     border-radius: 0;
     background: transparent;
   }
-  .turn-deliverables > .turn-deliverables-list:has(.deliverable-inline-media) > li + li {
+  .turn-deliverables
+    > .turn-deliverables-list:has(> li > .deliverable-inline-media):not(
+      :has(> li > :not(.deliverable-inline-media))
+    )
+    > li
+    + li {
     border-top: 0;
     margin-top: var(--s8);
   }
-  .turn-deliverables > .turn-deliverables-list:has(.deliverable-inline-media) .turn-deliverable-earlier {
+  .turn-deliverables
+    > .turn-deliverables-list:has(> li > .deliverable-inline-media):not(
+      :has(> li > :not(.deliverable-inline-media))
+    )
+    .turn-deliverable-earlier {
     padding: var(--s6) 0 0;
   }
   .turn-deliverables-list > li + li {
@@ -1059,19 +1071,43 @@
   }
   .deliverable-media-card {
     position: relative;
-    display: inline-block;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 8.5rem;
+    min-height: 4rem;
     max-width: 100%;
     border-radius: 16px;
     overflow: hidden;
     border: 1px solid var(--agnes-line-primary);
     background-color: var(--agnes-bg-surface);
     background-image:
-      linear-gradient(45deg, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 25%, transparent 25%),
-      linear-gradient(-45deg, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 25%, transparent 25%),
-      linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 75%),
-      linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 75%);
+      linear-gradient(
+        45deg,
+        color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 25%,
+        transparent 25%
+      ),
+      linear-gradient(
+        -45deg,
+        color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 25%,
+        transparent 25%
+      ),
+      linear-gradient(
+        45deg,
+        transparent 75%,
+        color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 75%
+      ),
+      linear-gradient(
+        -45deg,
+        transparent 75%,
+        color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 75%
+      );
     background-size: 16px 16px;
-    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    background-position:
+      0 0,
+      0 8px,
+      8px -8px,
+      -8px 0;
   }
   .deliverable-media-img-trigger {
     display: block;
@@ -1114,7 +1150,9 @@
     color: var(--agnes-bg-surface);
     backdrop-filter: blur(8px);
     cursor: pointer;
-    transition: opacity 0.16s ease, transform 0.16s ease;
+    transition:
+      opacity 0.16s ease,
+      transform 0.16s ease;
   }
   .deliverable-media-edit-btn {
     height: 34px;
@@ -1237,25 +1275,44 @@
     flex: 1 1 auto;
     overflow: auto;
     display: flex;
-    align-items: center;
-    justify-content: center;
     padding: 20px 20px 88px;
   }
   .agnes-image-editor-canvas-wrap {
     position: relative;
     display: inline-block;
+    margin: auto;
     max-width: 100%;
     border-radius: 12px;
     overflow: visible;
     border: 1px solid var(--agnes-line-primary);
     background-color: var(--agnes-bg-surface);
     background-image:
-      linear-gradient(45deg, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 25%, transparent 25%),
-      linear-gradient(-45deg, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 25%, transparent 25%),
-      linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 75%),
-      linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 75%);
+      linear-gradient(
+        45deg,
+        color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 25%,
+        transparent 25%
+      ),
+      linear-gradient(
+        -45deg,
+        color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 25%,
+        transparent 25%
+      ),
+      linear-gradient(
+        45deg,
+        transparent 75%,
+        color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 75%
+      ),
+      linear-gradient(
+        -45deg,
+        transparent 75%,
+        color-mix(in srgb, var(--agnes-text-primary) 6%, transparent) 75%
+      );
     background-size: 16px 16px;
-    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    background-position:
+      0 0,
+      0 8px,
+      8px -8px,
+      -8px 0;
   }
   .agnes-image-editor-img {
     display: block;
@@ -1265,6 +1322,11 @@
     height: auto;
     border-radius: 11px;
     user-select: none;
+  }
+  .agnes-image-editor-canvas-wrap[data-zoomed="true"] .agnes-image-editor-img {
+    width: 100%;
+    max-width: none;
+    max-height: none;
   }
   .agnes-image-editor-overlay {
     position: absolute;
@@ -1289,6 +1351,9 @@
     position: absolute;
     transform: translate(-50%, -50%);
     z-index: 6;
+  }
+  .agnes-image-editor-pin-anchor[data-active="true"] {
+    z-index: 18;
   }
   .agnes-image-editor-pin {
     width: 24px;
@@ -1369,6 +1434,7 @@
     z-index: 15;
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 4px;
     max-width: calc(100% - 16px);
     padding: 6px 8px;
@@ -1503,6 +1569,10 @@
     flex-direction: column;
     gap: 2px;
     z-index: 20;
+  }
+  .agnes-image-editor-ratio-menu[data-direction="down"] {
+    bottom: auto;
+    top: calc(100% + 10px);
   }
   .agnes-image-editor-ratio-item {
     display: flex;
