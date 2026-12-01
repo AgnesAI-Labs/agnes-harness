@@ -185,14 +185,23 @@ const probeExec: BackendProbeExec = async (argv, options) => {
 }
 
 async function executablePath(executable: string, path: string): Promise<string> {
-  if (isAbsolute(executable)) return realpath(executable)
+  if (isAbsolute(executable)) {
+    try {
+      const canonical = await realpath(executable)
+      if ((await stat(canonical)).isFile()) return canonical
+    } catch {
+      /* missing or unreadable executable */
+    }
+    throw runtimeUnavailable()
+  }
   if (executable.includes('/') || executable.includes('\\')) throw unavailable()
   for (const directory of path.split(delimiter)) {
     if (!isAbsolute(directory)) continue
     const file = join(directory, executable)
     try {
       await access(file, constants.X_OK)
-      return await realpath(file)
+      const canonical = await realpath(file)
+      if ((await stat(canonical)).isFile()) return canonical
     } catch {
       /* try next Host PATH entry */
     }
@@ -394,10 +403,17 @@ async function confinedMcpConfig(
     }
   }
   const darwin = process.platform === 'darwin' // guards-allow-platform: worker-owned dynamic loader read grants.
-  if (darwin && nodeLibraries.length) {
+  if (basename(executable) === 'uvx') {
+    const siblingUv = join(dirname(executable), 'uv')
+    if (existsSync(siblingUv)) nodeLibraries.push(siblingUv)
+  }
+  if (darwin && (nodeLibraries.length || !runtimePaths.some((root) => below(root, executable)))) {
     // Seatbelt checks install-name aliases before dyld resolves their symlinks.
-    const nodeBinary = executable === hostNode ? executable : hostNode
-    const binaries = [nodeBinary, ...nodeLibraries.filter((file) => file.endsWith('.dylib'))]
+    const binaries = [
+      ...(executable === hostNode || launcherReads[0] === dirname(hostNode) ? [hostNode] : []),
+      executable,
+      ...nodeLibraries.filter((file) => file.endsWith('.dylib')),
+    ]
     for (const binary of new Set(binaries)) {
       if (runtimePaths.some((root) => below(root, binary))) continue
       signal.throwIfAborted()
@@ -406,18 +422,19 @@ async function confinedMcpConfig(
         maxBuffer: 1024 * 1024,
         signal,
         encoding: 'utf8',
-      })
+      }).catch(() => ({ stdout: '' }))
       for (const line of stdout.split('\n')) {
         const file = line.match(/^\s+(\/.*?) \(compatibility version /)?.[1]
         if (file && existsSync(file) && (await stat(file)).isFile()) {
           const canonical = await realpath(file)
           const directory = await realpath(dirname(file))
-          nodeLibraries.push(
+          for (const candidate of [
             file,
             canonical,
             join(directory, basename(file)),
             join(dirname(file), basename(canonical)),
-          )
+          ])
+            if (existsSync(candidate)) nodeLibraries.push(candidate)
         }
       }
     }

@@ -43,7 +43,7 @@ const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
 const SERVER_ID = /^[a-z][a-z0-9._-]{0,127}$/
 const CARD_ID = /^[a-z][a-z0-9._-]{0,63}$/
 const HEADER_NAME = /^[A-Za-z][A-Za-z0-9-]{0,63}$/
-const COMMAND_TOKEN = /"[^"]*"|'[^']*'|\S+/g
+const COMMAND_TOKEN = /(?:[^\s"']|"[^"]*"|'[^']*')+/g
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -117,9 +117,7 @@ function fields(raw: unknown, pattern: RegExp): readonly McpMarketField[] | unde
 }
 
 function unquote(token: string): string {
-  return (token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'"))
-    ? token.slice(1, -1)
-    : token
+  return token.replace(/"([^"]*)"|'([^']*)'/g, (_, d?: string, s?: string) => d ?? s ?? '')
 }
 
 function stdio(command: string): McpMarketEntry['transport'] | undefined {
@@ -213,5 +211,13 @@ export function isMcpMarketEntry(value: unknown): value is McpMarketEntry {
   } else {
     return false
   }
-  return Array.isArray(value.env) && Array.isArray(value.headers)
+  if (value.link !== undefined && !webUrl(value.link)) return false
+  const isField = (item: unknown): boolean =>
+    record(item) && typeof item.name === 'string' && item.name.length > 0 && typeof item.required === 'boolean'
+  return (
+    Array.isArray(value.env) &&
+    value.env.every(isField) &&
+    Array.isArray(value.headers) &&
+    value.headers.every(isField)
+  )
 }

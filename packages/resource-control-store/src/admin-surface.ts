@@ -176,12 +176,6 @@ export function createResourceAdminSurface(options: ResourceAdminSurfaceOptions)
         error(response, 403, 'E_RESOURCE_ADMIN_ORIGIN', 'The resource admin request origin is not valid.')
         return true
       }
-      if (options.available && !(await options.available())) {
-        reply(response, 503, {
-          error: normalizeRpcError(rpcError('SEMANTIC_REJECTED', { code: 'E_HOST_CLOSED' })),
-        })
-        return true
-      }
       const action = url.pathname.slice(PREFIX.length)
       if ((action === 'mcp/market' || action === 'mcp/market/refresh') && request.method === 'GET') {
         if (!options.mcpMarket) {
@@ -205,6 +199,12 @@ export function createResourceAdminSurface(options: ResourceAdminSurfaceOptions)
         } catch {
           reply(response, 200, { entries: [], status: 'failed' })
         }
+        return true
+      }
+      if (options.available && !(await options.available())) {
+        reply(response, 503, {
+          error: normalizeRpcError(rpcError('SEMANTIC_REJECTED', { code: 'E_HOST_CLOSED' })),
+        })
         return true
       }
       if (action === 'context' && request.method === 'GET') {

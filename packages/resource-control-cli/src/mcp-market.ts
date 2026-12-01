@@ -17,7 +17,6 @@ const READ_TIMEOUT_MS = 10_000
 export function createMcpMarket(base?: string, fetcher?: typeof globalThis.fetch) {
   const loadStatic = marketplaceMcpDocument(base, fetcher)
   let entries: readonly McpMarketEntry[] = []
-  let loaded = false
   let failed = false
   let nextReadAt = 0
   let pending: Promise<void> | undefined
@@ -31,8 +30,12 @@ export function createMcpMarket(base?: string, fetcher?: typeof globalThis.fetch
       try {
         const raw = await loadStatic(AbortSignal.timeout(READ_TIMEOUT_MS))
         if (!Array.isArray(raw)) throw new Error('MCP market document must be an array')
-        entries = parseMcpMarket(raw, (message) => console.warn(message))
-        loaded = true
+        const parsed = parseMcpMarket(raw, (message) => console.warn(message))
+        const hasNonBuiltin = raw.some(
+          (item) => typeof item === 'object' && item !== null && (item as Record<string, unknown>).is_builtin !== true,
+        )
+        if (hasNonBuiltin && parsed.length === 0) throw new Error('MCP market document contained no valid entries')
+        entries = parsed
         failed = false
         nextReadAt = Date.now() + REFRESH_MS
       } catch (error) {
@@ -53,8 +56,7 @@ export function createMcpMarket(base?: string, fetcher?: typeof globalThis.fetch
     current: (): readonly McpMarketEntry[] => entries,
     refresh,
     async readWithStatus(retry = false): Promise<McpMarketSnapshot> {
-      const updated = refresh(retry)
-      if (!loaded || failed || retry) await updated
+      await refresh(retry)
       return {
         entries,
         status: failed ? 'failed' : entries.length > 0 ? 'ok' : 'empty',

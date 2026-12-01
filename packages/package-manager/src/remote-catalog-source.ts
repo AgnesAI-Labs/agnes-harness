@@ -125,13 +125,14 @@ export function marketplaceSkillDocument(
   base = remoteCatalogBase(undefined),
   fetcher: typeof globalThis.fetch = deploymentFetch,
 ): ((signal: AbortSignal) => Promise<unknown>) | undefined {
-  if (base.trim() === '') return undefined
+  const trimmed = base.trim()
+  if (trimmed === '') return undefined
   try {
-    if (/^https?:/i.test(base)) {
-      const url = new URL(base)
+    if (/^https?:/i.test(trimmed)) {
+      const url = new URL(trimmed)
       if (url.search || url.hash) throw new Error('Skill feed base must not contain query or fragment')
     }
-    const target = catalogTarget('skills-manifest.json', base)
+    const target = catalogTarget('skills-manifest.json', trimmed)
     return (signal) =>
       target.kind === 'http'
         ? readRemote(target.url, fetcher, signal, MAX_SKILL_FEED_BYTES, SKILL_FEED_TIMEOUT_MS)
