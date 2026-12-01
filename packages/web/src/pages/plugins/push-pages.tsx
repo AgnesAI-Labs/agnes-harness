@@ -1,3 +1,4 @@
+import type { SkillFeedEntry } from '@agnes/resource-control-web/types'
 import { usePushStack } from '@agnes/web-ui'
 import { type ReactNode, useEffect } from 'react'
 import type { PluginView } from './admin-view.js'
@@ -15,8 +16,10 @@ import {
   pluginPage,
   pluginPageTab,
 } from './route.js'
+import { SkillMarketPages } from './skill-market-page.js'
 import type { CapabilitySummaries } from './summaries.js'
 import type { useMcpMarket } from './use-mcp-market.js'
+import type { useSkillMarket } from './use-skill-market.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 
@@ -30,6 +33,8 @@ export function PluginsPushPages({
   route,
   view,
   mcp,
+  skillMarket,
+  onInstallSkill,
   t,
   summaries,
   computerUse,
@@ -37,6 +42,8 @@ export function PluginsPushPages({
   route: PluginsRoute
   view: PluginView | undefined
   mcp?: ReturnType<typeof useMcpMarket>
+  skillMarket?: ReturnType<typeof useSkillMarket>
+  onInstallSkill?: (entry: SkillFeedEntry) => void
   t: Text
   summaries: CapabilitySummaries
   /** Drawn only while the computer-use page is open. */
@@ -82,6 +89,9 @@ export function PluginsPushPages({
       ))}
       <PluginPages view={view} />
       {mcp && <McpMarketPages mcp={mcp} t={t} />}
+      {skillMarket && onInstallSkill && (
+        <SkillMarketPages skillMarket={skillMarket} view={view} t={t} onInstall={onInstallSkill} />
+      )}
       <ExternalPackagePages view={view} t={t} />
       <ExternalLifecyclePage view={view} t={t} />
       <InstallReviewPage view={view} />
