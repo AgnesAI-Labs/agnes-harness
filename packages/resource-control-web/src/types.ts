@@ -8,6 +8,16 @@ import type {
   ResourceOperationReceipt,
   SkillDescriptor,
 } from '@agnes/protocol'
+import type {
+  McpMarketEntry,
+  McpMarketField,
+  McpMarketSnapshot,
+} from '@agnes/resource-control-contracts/mcp-market'
+import type {
+  SkillFeedEntry,
+  SkillFeedSource,
+  SkillFeedStatus,
+} from '@agnes/resource-control-contracts/skill-feed'
 
 export type ResourceAdminContext = Readonly<{
   profile: string
@@ -21,7 +31,15 @@ export type ResourceAdminError = Readonly<{
   message: string
 }>
 
+export type SkillFeedSnapshot = Readonly<{
+  entries: readonly SkillFeedEntry[]
+  status: SkillFeedStatus
+}>
+
 export type {
+  McpMarketEntry,
+  McpMarketField,
+  McpMarketSnapshot,
   McpServerDefinitionInput,
   McpServerDescriptor,
   McpStatus,
@@ -30,4 +48,7 @@ export type {
   ResourceOperation,
   ResourceOperationReceipt,
   SkillDescriptor,
+  SkillFeedEntry,
+  SkillFeedSource,
+  SkillFeedStatus,
 }

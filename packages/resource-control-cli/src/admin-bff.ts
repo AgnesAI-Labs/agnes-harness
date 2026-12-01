@@ -27,6 +27,8 @@ import type {
   SkillTrustSetParams,
 } from '@agnes/protocol'
 import { type Client, type CreateClientOptions, createClient, memoryJournal, unixTransport } from '@agnes/sdk'
+import { createMcpMarket } from './mcp-market.js'
+import { createSkillFeed } from './skill-feed.js'
 export type LocalResourceBackend = Readonly<{
   socketPath: string
   scope: DaemonScope
@@ -124,11 +126,15 @@ export function localResourceAdmin(backend: LocalResourceBackend, origin: string
         return client.mcp.servers.reconnect(params as McpServerReconnectParams)
     }
   }
+  const mcpMarket = createMcpMarket()
+  const skillFeed = createSkillFeed()
   const surface = createResourceAdminSurface({
     origin,
     profile: backend.scope.profile,
     clientId,
     invoke,
+    mcpMarket: (options) => mcpMarket.readWithStatus(options?.retry),
+    skillFeed: (options) => skillFeed.readWithStatus(options?.force),
     ...(backend.link ? { available: () => backend.link?.ensure() ?? Promise.resolve(true) } : {}),
   })
   return {
