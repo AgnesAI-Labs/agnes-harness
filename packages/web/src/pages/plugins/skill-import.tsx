@@ -19,9 +19,9 @@ function useSkillInstall({
 }: {
   view: PluginView
   initialSource: string | PackageSource
-  enable?: boolean
-  onBeforeCommit?: () => Promise<void>
-  onInstalled?: (result: SkillImportResult) => void
+  enable?: boolean | undefined
+  onBeforeCommit?: (() => Promise<void>) | undefined
+  onInstalled?: ((result: SkillImportResult) => void) | undefined
   t: Text
   onClose(): void
 }) {

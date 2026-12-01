@@ -274,7 +274,7 @@ export function PluginMarketView({
           icon={<CatalogIcon id={item.id} category="plugin" marketCategory={AGH_NATIVE_CATEGORY} />}
           title={name}
           titleLabel={t('market.details', { name })}
-          badge={<Tag tone="info">AGH</Tag>}
+          badge={<Tag tone="info">{t('market.tagAgh')}</Tag>}
           description={purpose?.summary ?? t('market.noPurpose')}
           onOpen={() => view.selectItem(item)}
           actions={
@@ -305,7 +305,7 @@ export function PluginMarketView({
           <CatalogIcon id={String(community.id)} category="plugin" marketCategory={AGH_NATIVE_CATEGORY} />
         }
         title={name}
-        badge={<Tag tone="info">AGH</Tag>}
+        badge={<Tag tone="info">{t('market.tagAgh')}</Tag>}
         description={
           communityText(community.summary, locale) || community.description || t('community.noDescription')
         }

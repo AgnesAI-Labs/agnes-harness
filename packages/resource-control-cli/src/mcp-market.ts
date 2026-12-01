@@ -32,9 +32,13 @@ export function createMcpMarket(base?: string, fetcher?: typeof globalThis.fetch
         if (!Array.isArray(raw)) throw new Error('MCP market document must be an array')
         const parsed = parseMcpMarket(raw, (message) => console.warn(message))
         const hasNonBuiltin = raw.some(
-          (item) => typeof item === 'object' && item !== null && (item as Record<string, unknown>).is_builtin !== true,
+          (item) =>
+            typeof item === 'object' &&
+            item !== null &&
+            (item as Record<string, unknown>).is_builtin !== true,
         )
-        if (hasNonBuiltin && parsed.length === 0) throw new Error('MCP market document contained no valid entries')
+        if (hasNonBuiltin && parsed.length === 0)
+          throw new Error('MCP market document contained no valid entries')
         entries = parsed
         failed = false
         nextReadAt = Date.now() + REFRESH_MS

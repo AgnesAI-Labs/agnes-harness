@@ -294,7 +294,7 @@ function InstalledMcpSection({
               title={server.displayName}
               badge={
                 <>
-                  <Tag tone="info">MCP</Tag>
+                  <Tag tone="info">{t('market.tagMcp')}</Tag>
                   <Badge tone={attention ? 'warn' : enabled ? 'ok' : 'off'}>
                     {attention
                       ? t('mcp.market.statusAttention')

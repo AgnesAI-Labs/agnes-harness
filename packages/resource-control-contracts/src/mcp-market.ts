@@ -213,7 +213,10 @@ export function isMcpMarketEntry(value: unknown): value is McpMarketEntry {
   }
   if (value.link !== undefined && !webUrl(value.link)) return false
   const isField = (item: unknown): boolean =>
-    record(item) && typeof item.name === 'string' && item.name.length > 0 && typeof item.required === 'boolean'
+    record(item) &&
+    typeof item.name === 'string' &&
+    item.name.length > 0 &&
+    typeof item.required === 'boolean'
   return (
     Array.isArray(value.env) &&
     value.env.every(isField) &&

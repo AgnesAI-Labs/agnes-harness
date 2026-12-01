@@ -319,7 +319,11 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
           onInstalled={() => {
             if (!sourceImport && marketSkillInstall) {
               const existing = skillMarket.installedFor(marketSkillInstall)
-              recordMarketSkillVersion(marketSkillInstall.id, marketSkillInstall.version, existing?.resourceId)
+              recordMarketSkillVersion(
+                marketSkillInstall.id,
+                marketSkillInstall.version,
+                existing?.resourceId,
+              )
               void skillMarket.load(false)
             }
           }}

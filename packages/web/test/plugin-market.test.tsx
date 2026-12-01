@@ -183,7 +183,7 @@ describe('PluginsTab dual-segment market and installed view', () => {
         root.render(
           createElement(
             PushStack,
-            { rootLabel: 'Plugins' },
+            { rootTitle: 'Plugins' },
             createElement(PluginsTab, {
               view: makeView(),
               t: (k: string) => k,
@@ -209,7 +209,7 @@ describe('PluginsTab dual-segment market and installed view', () => {
         root.render(
           createElement(
             PushStack,
-            { rootLabel: 'Plugins' },
+            { rootTitle: 'Plugins' },
             createElement(PluginsTab, {
               view: makeView(),
               t: (k: string) => k,
@@ -270,7 +270,7 @@ describe('SkillMarketTab dual-segment market and installed matching', () => {
         root.render(
           createElement(
             PushStack,
-            { rootLabel: 'Skills' },
+            { rootTitle: 'Skills' },
             createElement(SkillMarketTab, {
               segment: 'market',
               skillMarket,
@@ -294,7 +294,7 @@ describe('SkillMarketTab dual-segment market and installed matching', () => {
         root.render(
           createElement(
             PushStack,
-            { rootLabel: 'Skills' },
+            { rootTitle: 'Skills' },
             createElement(SkillMarketTab, {
               segment: 'installed',
               skillMarket,

@@ -200,7 +200,7 @@ export function createSkillImportService(options: {
     mkdirSync(options.directory, { recursive: true, mode: 0o700 })
     const stage = join(options.directory, `source-${randomUUID()}`)
     const archiveSlug =
-      params.source.type === 'archive'
+      params.source.type === 'url' || params.source.type === 'file'
         ? (() => {
             try {
               const pathname = /^https?:/i.test(params.source.ref)

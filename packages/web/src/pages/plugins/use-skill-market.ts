@@ -13,7 +13,8 @@ export async function removeUserSkillForUpdate(skill: SkillDescriptor): Promise<
   while (Date.now() < deadline) {
     const op = await api.operation(receipt.operationId)
     if (op.state === 'succeeded') return
-    if (op.state === 'failed' || op.state === 'cancelled') throw new Error(op.error?.message ?? 'Remove failed')
+    if (op.state === 'failed' || op.state === 'cancelled')
+      throw new Error(op.lastSafeError?.message ?? 'Remove failed')
     await new Promise((resolve) => setTimeout(resolve, 150))
   }
   throw new Error('Timed out removing existing skill')
