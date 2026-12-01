@@ -91,14 +91,6 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
     if (!autoInlineMedia) return
     void loadResource()
   }, [autoInlineMedia, file.artifact.sha256, file.laneId])
-  useEffect(() => {
-    if (!lightboxOpen) return
-    const onKey = (event) => {
-      if (event.key === 'Escape') setLightboxOpen(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [lightboxOpen])
   async function open(ensure = false) {
     if (busy) return
     if (!previewable) {
