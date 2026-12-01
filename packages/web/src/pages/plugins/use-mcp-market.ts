@@ -126,7 +126,7 @@ export function useMcpMarket(enabled: boolean) {
         }
         if (context.permissions.includes('mcp.activate')) {
           const enableReceipt = await api.mcpEnable(server.serverId, server.revision)
-          await waitForOperation(api, enableReceipt.operationId, ENABLE_POLL_DELAYS, 15)
+          await waitForOperation(api, enableReceipt.operationId, ENABLE_POLL_DELAYS, 25)
         }
         await load(false)
       } catch (error) {
@@ -149,12 +149,7 @@ export function useMcpMarket(enabled: boolean) {
         const receipt = next
           ? await api.mcpEnable(server.serverId, server.revision)
           : await api.mcpDisable(server.serverId, server.revision)
-        await waitForOperation(
-          api,
-          receipt.operationId,
-          next ? ENABLE_POLL_DELAYS : POLL_DELAYS,
-          next ? 15 : 25,
-        )
+        await waitForOperation(api, receipt.operationId, next ? ENABLE_POLL_DELAYS : POLL_DELAYS, 25)
         await load(false)
       } finally {
         if (activeRef.current)

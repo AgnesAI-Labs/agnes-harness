@@ -103,7 +103,7 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
     signal: AbortSignal,
   ): Promise<McpStatus> => {
     const link = await sharedWorker(signal)
-    const raw = await link.command(method, { serverId }, { timeoutMs: 50_000 })
+    const raw = await link.command(method, { serverId }, { timeoutMs: 110_000 })
     if (!validateResourceControlData('McpStatus', raw).ok)
       throw new Error('invalid resource MCP status reply')
     return raw as McpStatus
@@ -384,7 +384,7 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
           raw = await link.command(
             'resourceMcpTest',
             { profile, serverId, definition },
-            { timeoutMs: 50_000 },
+            { timeoutMs: 110_000 },
           )
         } finally {
           link.close('resource-test-complete')

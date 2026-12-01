@@ -156,7 +156,7 @@ export function createMcpServerOpener(deps: McpServerOpenerDeps): McpServerOpene
           }
         : {}),
     }
-    const connectTimeoutMs = deps.connectTimeoutMs ?? (candidate.transport === 'stdio' ? 30_000 : undefined)
+    const connectTimeoutMs = deps.connectTimeoutMs ?? (candidate.transport === 'stdio' ? 90_000 : undefined)
     const budget =
       candidate.transport === 'stdio' && candidate.sandboxProfile !== 'off-with-warning'
         ? mcpConnectionBudget(connectTimeoutMs)
