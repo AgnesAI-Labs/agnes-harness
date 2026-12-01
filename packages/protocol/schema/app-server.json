@@ -3,6 +3,146 @@
   "$id": "https://agnes.ai/schema/app-server-v1",
   "title": "AGH App Server v1",
   "$defs": {
+    "RuntimeVersionEmpty": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {}
+    },
+    "RuntimeBuildInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "version", "buildId", "commit", "builtAt", "distribution"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "buildId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "builtAt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "distribution": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "RuntimeUpdateCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checkId", "checkedAt", "runningSha", "targetSha", "status"],
+      "properties": {
+        "checkId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "checkedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "runningSha": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "targetSha": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["same", "different", "unknown"]
+        }
+      }
+    },
+    "RuntimeVersionSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["build", "node", "platform", "arch", "canCheck", "canInstall", "lastCheck", "lastError"],
+      "properties": {
+        "build": {
+          "$ref": "#/$defs/RuntimeBuildInfo"
+        },
+        "node": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "platform": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "arch": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "canCheck": {
+          "type": "boolean"
+        },
+        "canInstall": {
+          "type": "boolean"
+        },
+        "lastCheck": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeUpdateCheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastError": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
     "ChannelCatalogResult": {
       "type": "object",
       "additionalProperties": false,
@@ -4282,6 +4422,11 @@
     }
   },
   "x-methods": {
+    "_agnes/v1/runtime.version.get": { "params": "RuntimeVersionEmpty", "result": "RuntimeVersionSnapshot" },
+    "_agnes/v1/runtime.update.check": {
+      "params": "RuntimeVersionEmpty",
+      "result": "RuntimeUpdateCheck"
+    },
     "_agnes/v1/admin.cloud.authorize": {
       "params": "AdminCloudAuthorize",
       "result": "AdminCloudAuthorization"
