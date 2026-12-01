@@ -24,6 +24,14 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
+function deferred() {
+  let resolve = () => {}
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 async function fixture(
   clients: ClientContribution[],
   services = false,
@@ -240,8 +248,8 @@ it.each([
       current: async () => true,
     }),
   }
-  const atFreshInventory = Promise.withResolvers<void>()
-  const finishFreshInventory = Promise.withResolvers<void>()
+  const atFreshInventory = deferred()
+  const finishFreshInventory = deferred()
   try {
     const path = `/plugins/${row.id}/${row.entry.integrity}/entry.js`
     const asset = { ...input, path, purpose: 'document' as const }
@@ -406,10 +414,10 @@ it.each([0, 1])(
       const { atime, mtime } = await stat(path)
       await writeFile(path, 'export const sibling = null')
       await utimes(path, atime, mtime)
-      const atProof = Promise.withResolvers<void>()
-      const finishDamaged = Promise.withResolvers<void>()
-      const damagedChecked = Promise.withResolvers<void>()
-      const finishSibling = Promise.withResolvers<void>()
+      const atProof = deferred()
+      const finishDamaged = deferred()
+      const damagedChecked = deferred()
+      const finishSibling = deferred()
       const hashDirectoryAsync = packageManager.hashDirectoryAsync
       const proof = vi
         .spyOn(packageManager, 'hashDirectoryAsync')
