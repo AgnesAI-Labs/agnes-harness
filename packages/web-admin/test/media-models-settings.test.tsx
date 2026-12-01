@@ -15,6 +15,8 @@ const roots: Root[] = []
 
 function snapshot(accounts: ConfigAccount[] = []): ConfigSnapshot {
   return {
+    profile: 'local-dev',
+    effect: 'new-sessions',
     configured: accounts.length > 0,
     defaultAccountId: accounts[0]?.accountId ?? null,
     provider: null,
@@ -147,7 +149,12 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
           models: [
             { id: 'gpt-4o', name: 'gpt-4o', contextWindow: 128000, maxTokens: 8192 },
             { id: 'gpt-image-2', name: 'gpt-image-2', contextWindow: 128000, maxTokens: 8192 },
-            { id: 'agnes-video-2.5-flash', name: 'agnes-video-2.5-flash', contextWindow: 128000, maxTokens: 8192 },
+            {
+              id: 'agnes-video-2.5-flash',
+              name: 'agnes-video-2.5-flash',
+              contextWindow: 128000,
+              maxTokens: 8192,
+            },
           ],
         }),
       ),
@@ -216,7 +223,9 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
           apiKey: 'sk-test-image',
         }),
       )
-      expect(host.querySelector('[data-testid="media-editor-probe-image"]')?.textContent).toContain('3 个模型')
+      expect(host.querySelector('[data-testid="media-editor-probe-image"]')?.textContent).toContain(
+        '3 个模型',
+      )
     })
 
     await act(async () => {
@@ -254,7 +263,9 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
     })
 
     await waitUntil(() => {
-      expect(host.querySelector('[data-testid="media-editor-probe-video"]')?.textContent).toContain('3 个模型')
+      expect(host.querySelector('[data-testid="media-editor-probe-video"]')?.textContent).toContain(
+        '3 个模型',
+      )
     })
 
     await act(async () => {

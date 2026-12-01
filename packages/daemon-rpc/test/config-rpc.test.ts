@@ -195,7 +195,15 @@ it('validates auxiliary routes against the live catalog and denies nonlocal writ
 it('accepts enabled dedicated media accounts for image/video slots while still rejecting them for chat slots', async () => {
   const configuration = {
     ...service(),
+    modelSlots: vi.fn(
+      async (): Promise<import('@agnes/protocol').ModelSlotsSnapshot> => ({
+        revision: 4,
+        slots: {},
+      }),
+    ),
     get: vi.fn(async () => ({
+      profile: 'local-dev',
+      effect: 'new-sessions' as const,
       configured: true,
       defaultAccountId: 'chat',
       provider: null,

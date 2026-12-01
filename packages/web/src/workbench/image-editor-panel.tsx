@@ -99,7 +99,7 @@ function ImageEditorWorkbenchView({
   activeSessionId,
 }: {
   options: ImageEditorPanelOptions
-  activeSessionId?: string
+  activeSessionId?: string | undefined
 }) {
   const target = useSyncExternalStore(imageEditorStore.subscribe, imageEditorStore.getSnapshot)
   const zh = useDocumentLanguage() === 'zh-CN'

@@ -32,6 +32,7 @@ export {
 }
 
 import type {
+  AuxiliaryModelSlots,
   ConfigModel,
   ConfigSaveInput,
   ConfigTestResult,
@@ -79,15 +80,8 @@ export function resolveLinkedCredentialRef(
 }
 
 /** Clears fast/verifier/image/video slots bound to a removed account (or to a media account sharing its credential). */
-export function pruneRemovedAccountSlots<
-  T extends {
-    fast?: { route: string }
-    verifier?: { route: string } | null
-    image?: { route: string } | null
-    video?: { route: string } | null
-  },
->(
-  slots: T | undefined,
+export function pruneRemovedAccountSlots(
+  slots: AuxiliaryModelSlots | undefined,
   removedId: string,
   removedRoute: string,
   accounts: readonly Readonly<{ route: string; credentialRef: string }>[],

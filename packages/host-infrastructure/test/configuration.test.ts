@@ -2131,7 +2131,7 @@ it('lists image and video models for dedicated media accounts using either raw a
   expect(
     runtime.provider?.routes?.find((row) => row.route === 'account-media-reused')?.credentialRef,
   ).toMatch(/^secret:\/\//)
-  await expect(reopened.telemetrySecrets()).resolves.toContain('relay-test-key')
+  await expect(reopened.telemetrySecrets?.()).resolves.toContain('relay-test-key')
 
   const slotsSaved = await reopened.saveModelSlots({
     revision: reloaded.revision,

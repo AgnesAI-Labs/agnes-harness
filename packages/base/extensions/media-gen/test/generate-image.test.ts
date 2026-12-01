@@ -73,7 +73,6 @@ describe('agnes/media-gen extension', () => {
               sha256,
               size: bytes.byteLength,
               mime: meta?.mime ?? 'image/png',
-              name: meta?.name ?? 'generated.png',
             }
           },
           get: async (ref: ArtifactRef) => store.get(ref.sha256) ?? new Uint8Array(),
@@ -113,23 +112,19 @@ describe('agnes/media-gen extension', () => {
       }),
     }
     const tool = createGenerateVideoTool(port)
-    const res = await tool.execute(
-      { prompt: 'waves at sunset', durationSec: 8, aspectRatio: '16:9' },
-      {
-        signal: new AbortController().signal,
-        session: { toolUseId: 'call-vid', lane: 'main' },
-        artifacts: {
-          put: async (bytes: Uint8Array, meta?: { mime?: string; name?: string }): Promise<ArtifactRef> => ({
-            sha256: SHA_1,
-            size: bytes.byteLength,
-            mime: meta?.mime ?? 'video/mp4',
-            name: meta?.name ?? 'generated-video.mp4',
-          }),
-        },
-        fs: { write: vi.fn() },
-        tools: { list: () => [] },
-      } as never,
-    )
+    const res = await tool.execute({ prompt: 'waves at sunset', durationSec: 8, aspectRatio: '16:9' }, {
+      signal: new AbortController().signal,
+      session: { toolUseId: 'call-vid', lane: 'main' },
+      artifacts: {
+        put: async (bytes: Uint8Array, meta?: { mime?: string; name?: string }): Promise<ArtifactRef> => ({
+          sha256: SHA_1,
+          size: bytes.byteLength,
+          mime: meta?.mime ?? 'video/mp4',
+        }),
+      },
+      fs: { write: vi.fn() },
+      tools: { list: () => [] },
+    } as never)
     expect(res.isError).toBeUndefined()
     expect(res.content).toHaveLength(1)
     expect(res.content[0]?.type).toBe('text')
