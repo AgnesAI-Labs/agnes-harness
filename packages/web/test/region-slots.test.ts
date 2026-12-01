@@ -105,7 +105,7 @@ describe('migrated empty-state region', () => {
     }, committed)
   })
 
-  it('names the product over its promise without starter cards or suggestion copy', async () => {
+  it('names the product cleanly without tagline, starter cards or suggestion copy', async () => {
     const slots = await registry()
     const section = document.createElement('section')
     section.id = 'empty-state'
@@ -113,7 +113,7 @@ describe('migrated empty-state region', () => {
     mounts.push(mountEmptyStateRegion(slots, section, { locale: zhLocaleService() }))
     await vi.waitFor(() => {
       expect(section.querySelector('#empty-state-title')?.textContent).toBe('Agnes Harness')
-      expect(section.querySelector('.empty-state-copy')?.textContent).toBe('以可信为根基，为真实世界而生。')
+      expect(section.querySelector('.empty-state-copy')).toBeNull()
       expect(
         section.querySelectorAll(
           '[data-testid="agent-suggestion"], [data-testid="task-suggestions"], .empty-state-agents-note',

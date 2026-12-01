@@ -262,7 +262,6 @@ function AgentList({
               </header>
               <p className="agent-card-summary">{card.summary}</p>
               <p className="agent-card-meta">
-                {t('sourcePlugin')}:{' '}
                 {resolvePluginMetadata(card.entry.metadata, locale)?.displayName ?? card.entry.id}
               </p>
               {installed ? (
@@ -312,7 +311,6 @@ export function AgentsPage({ context }: { context: UiExtensionContext }) {
       id="agents"
       title={context.t('home.entry.agents')}
       pushTitle={context.t('home.entry.agents')}
-      description={t('description')}
       actions={
         <IconButton name="refresh-cw" label={t('refresh')} disabled={data.busy} onClick={data.reload} />
       }

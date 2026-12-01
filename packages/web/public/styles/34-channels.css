@@ -127,14 +127,10 @@
     font-size: 1.25rem;
     letter-spacing: -0.025em;
   }
-  .channel-page-heading p,
   .channel-muted {
     color: var(--agnes-text-secondary);
     font-size: 0.875rem;
     line-height: 1.6;
-  }
-  .channel-page-heading p {
-    margin: var(--s8) 0 0;
   }
   .channel-metrics {
     display: flex;

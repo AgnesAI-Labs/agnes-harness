@@ -706,7 +706,7 @@ it('keeps advanced composition reachable behind technical details while leading 
         }),
       ),
     )
-    await vi.waitFor(() => expect(host.textContent).toContain('These settings only affect new sessions'))
+    await vi.waitFor(() => expect(host.textContent).toContain('New session defaults'))
     expect(host.querySelector('[data-testid="run-config-technical"]')).toBeNull()
     await act(async () =>
       document.dispatchEvent(new CustomEvent('agnes:settings-page', { detail: 'diagnostics' })),

@@ -8,14 +8,14 @@ import {
   SlotsProvider,
 } from '@agnes/web-client'
 import type { AntdRoot } from '@agnes/web-ui'
-import { AnimatedTagline, createRegionRenderer } from '@agnes/web-ui'
+import { createRegionRenderer } from '@agnes/web-ui'
 import { Welcome, XProvider } from '@agnes/web-ui/x'
 import { type ReactElement, useSyncExternalStore } from 'react'
 import { EMPTY_STATE_DSH_CHILDREN, EMPTY_STATE_SLOT, type EmptyStateRegionMount } from './contracts.js'
 
 type EmptyStateText = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 
-export function EmptyStateBuiltin({ t = (key) => key }: { t?: EmptyStateText }): ReactElement {
+export function EmptyStateBuiltin(_props: { t?: EmptyStateText } = {}): ReactElement {
   const identity = useSyncExternalStore(applicationIdentity.subscribe, applicationIdentity.getSnapshot)
   const brand = applicationBrand(document.documentElement.lang)
   return (
@@ -58,7 +58,6 @@ export function EmptyStateBuiltin({ t = (key) => key }: { t?: EmptyStateText }):
               </span>
             </span>
           }
-          description={<AnimatedTagline className="empty-state-copy" text={t('app.emptyState.tagline')} />}
         />
       </XProvider>
     </div>

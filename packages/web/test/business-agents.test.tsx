@@ -121,7 +121,8 @@ it('keeps the hero free of cards even when the business-agent catalog is availab
         '[data-testid="agent-suggestion"], [data-testid="task-suggestions"], .empty-state-agents-note',
       ),
     ).toHaveLength(0)
-    expect(host.querySelector('.empty-state-copy')?.textContent).toBe('app.emptyState.tagline')
+    expect(host.querySelector('#empty-state-title')?.textContent).toBe('Agnes Harness')
+    expect(host.querySelector('.empty-state-copy')).toBeNull()
   } finally {
     await act(async () => root.unmount())
     await ctx.fiber.dispose()

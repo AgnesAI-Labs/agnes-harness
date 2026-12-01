@@ -1,6 +1,5 @@
 import { type PackageCatalogDescriptor, resolvePluginMetadata } from '@agnes/protocol'
 import { discoverableAgent } from '@agnes/web-admin/agents'
-import { homeNavigation } from '@agnes/web-client'
 import {
   ADMIN_LIST_LOCALE_NAMESPACE,
   adminListLocaleCatalog,
@@ -101,6 +100,7 @@ function MarketCard({
       <p data-testid="plugin-summary">{purpose?.summary ?? t('market.noPurpose')}</p>
       {alternatives.length > 1 && (
         <SettingsDetails
+          compact
           title={listText('row.versions', { version: item.version })}
           data-testid="plugin-other-versions"
           onOpenChange={(open) => {
@@ -329,16 +329,6 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
           }}
         />
       )}
-      <div ref={marketSurface} className="plugins-page-callout">
-        <IconTile name="bot" />
-        <div>
-          <strong>{t('market.agents.title')}</strong>
-          <span>{t('market.agents.desc')}</span>
-        </div>
-        <Button size="small" data-testid="market-agents" onClick={() => homeNavigation.open('agents')}>
-          {t('market.agents.open')}
-        </Button>
-      </div>
       {(view.state.loading && !entries.length) ||
       (source === 'community' &&
         !entries.length &&
@@ -357,7 +347,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
           )}
         />
       ) : (
-        <div className="plugins-page-gallery" data-testid="market-list">
+        <div ref={marketSurface} className="plugins-page-gallery" data-testid="market-list">
           {entries
             .slice(0, count)
             .map((entry) =>

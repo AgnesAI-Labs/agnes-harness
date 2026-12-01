@@ -207,7 +207,6 @@ export function ModelSlotsPanel({
       data-testid="auxiliary-models"
       label={t('modelSettings.slots.title')}
     >
-      <p className="auxiliary-models-note">{t('modelSettings.slots.help')}</p>
       {optionsState === 'loading' && (
         <SettingsState tone="loading" data-testid="model-slots-options-loading">
           {t('modelSettings.slots.optionsLoading')}

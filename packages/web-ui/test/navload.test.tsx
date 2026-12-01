@@ -361,6 +361,7 @@ describe('startup check notice', () => {
     expect(css).toMatch(
       /@media \(max-width: 900px\) \{\s*\.agnes-doctor-notice \{\s*top: auto;[^}]*bottom: max\(1rem, env\(safe-area-inset-bottom\)\);/,
     )
+    expect(css).toMatch(/body\.sidebar-open \.agnes-doctor-notice \{\s*opacity: 0;\s*visibility: hidden;/)
   })
 })
 

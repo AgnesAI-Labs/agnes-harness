@@ -218,13 +218,13 @@ export function PermissionDefaults({
   return (
     <SettingsBlock
       label={t('defaultPermissions')}
+      actions={<span className="agnes-settings-note">{t('defaultHelp')}</span>}
       bare
       data-testid="security-default-permissions"
       aria-busy={busy}
       state={readFailed ? 'error' : busy && !snapshot ? 'loading' : undefined}
       onReload={() => setRevision((value) => value + 1)}
     >
-      <p className="agnes-settings-note">{t('defaultHelp')}</p>
       {snapshot && lockReason && <Banner data-testid="security-default-locked">{t(lockReason)}</Banner>}
       {snapshot && saved?.preset && !recipes.some((preset) => preset.id === saved.preset) && (
         <Banner data-testid="security-default-other">{t('otherPreset', { name: name(saved.preset) })}</Banner>
@@ -293,12 +293,7 @@ export function PermissionDefaults({
           <SettingsItem
             label={t('defaultRecipe')}
             info={t('defaultRecipeHelp')}
-            description={[
-              t('defaultRecipeHelp'),
-              recipeHelp(more.includes(chosenPreset) ? chosenPreset : defaultRecipe),
-            ]
-              .filter(Boolean)
-              .join(' ')}
+            description={recipeHelp(more.includes(chosenPreset) ? chosenPreset : defaultRecipe) || undefined}
           >
             <SettingsPickerSelect
               data-testid="security-more-presets"

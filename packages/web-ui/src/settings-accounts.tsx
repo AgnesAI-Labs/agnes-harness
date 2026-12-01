@@ -295,15 +295,13 @@ export function SettingsAccounts({
                     {primaryAccount.label}
                   </Tag>
                 </div>
-                <p>
-                  {t(
-                    primaryStatus === 'missing'
-                      ? 'accounts.summaryNeedsKey'
-                      : primaryStatus === 'unverified'
-                        ? 'accounts.summaryUnverified'
-                        : 'accounts.summaryReady',
-                  )}
-                </p>
+                {primaryStatus !== 'ready' && (
+                  <p>
+                    {t(
+                      primaryStatus === 'missing' ? 'accounts.summaryNeedsKey' : 'accounts.summaryUnverified',
+                    )}
+                  </p>
+                )}
               </div>
               <div className="config-accounts-summary-controls">
                 {primaryAccount.models.length > 1 && onSelectPrimaryModel && primaryStatus !== 'missing' && (

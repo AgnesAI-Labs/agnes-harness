@@ -1,4 +1,12 @@
-import { Button, ChannelIcon, Disclosure, SettingsInput, useDocumentLanguage } from '@agnes/web-ui'
+import {
+  Button,
+  ChannelIcon,
+  Disclosure,
+  EmptyState,
+  Icon,
+  SettingsInput,
+  useDocumentLanguage,
+} from '@agnes/web-ui'
 import { useState } from 'react'
 import { ConnectionCard } from './channel-connection.js'
 import { openChannelDialog } from './channel-dialog-state.js'
@@ -46,16 +54,11 @@ export function ChannelsPanel({ data, headerActions }: { data: HomePageData; hea
   }
   return (
     <section className="channel-page" data-testid="channels-panel">
-      <header className="channel-page-heading">
-        <div>
-          <h2>{zh ? '渠道连接' : 'Channel connections'}</h2>
-          <p>
-            {zh
-              ? '查看每个机器人连接的会话与同步状态。'
-              : 'See where each bot connects and what is being shared.'}
-          </p>
-        </div>
-        {!headerActions && (
+      {!headerActions && (
+        <header className="channel-page-heading">
+          <div>
+            <h2>{zh ? '渠道连接' : 'Channel connections'}</h2>
+          </div>
           <div className="channel-page-actions">
             <Button appearance="ghost" onClick={() => openChannelDialog({ dedicated: true })}>
               {zh ? '新建专用连接' : 'Add dedicated connection'}
@@ -64,80 +67,80 @@ export function ChannelsPanel({ data, headerActions }: { data: HomePageData; hea
               {zh ? '新增连接' : 'Add connection'}
             </Button>
           </div>
-        )}
-      </header>
-      <div className="channel-metrics">
-        <span>
-          <strong>{groups.length}</strong>
-          {zh ? '个渠道' : 'channels'}
-        </span>
-        <span>
-          <strong>{instances.length}</strong>
-          {zh ? '个连接' : 'connections'}
-        </span>
-        <span>
-          <strong>{instances.reduce((sum, row) => sum + row.bindings.length, 0)}</strong>
-          {zh ? '个会话绑定' : 'session bindings'}
-        </span>
-      </div>
-      <div className="channel-toolbar">
-        <fieldset className="channel-filters" aria-label={zh ? '筛选渠道' : 'Filter channels'}>
-          <Button
-            appearance="ghost"
-            className="channel-filter-pill"
-            size="small"
-            aria-pressed={filter === 'all'}
-            onClick={() => setFilter('all')}
-          >
-            {zh ? '全部渠道' : 'All channels'}
-          </Button>
-          {groups.map((group) => (
-            <Button
-              key={group.provider.extension}
-              size="small"
-              appearance="ghost"
-              className="channel-filter-pill"
-              aria-pressed={filter === group.provider.extension}
-              onClick={() => setFilter(group.provider.extension)}
-            >
-              {channelName(group.provider.manifest, zh)}
-              <span className="channel-count">{group.instances.length}</span>
-            </Button>
-          ))}
-        </fieldset>
-        <SettingsInput
-          aria-label={zh ? '搜索消息渠道或连接' : 'Search messaging channels or connections'}
-          placeholder={zh ? '搜索消息渠道或连接…' : 'Search messaging channels or connections…'}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-      </div>
+        </header>
+      )}
       {!!groups.length && (
-        <div className="channel-list-tools">
-          <span>
-            {search
-              ? zh
-                ? `找到 ${visibleGroups.reduce((sum, group) => sum + group.instances.filter(matches).length, 0)} 个匹配连接`
-                : `${visibleGroups.reduce((sum, group) => sum + group.instances.filter(matches).length, 0)} matching connections`
-              : zh
-                ? '按渠道分组 · 展开详情以查看完整配置'
-                : 'Grouped by channel · Open details for full configuration'}
-          </span>
-          {search ? (
-            <Button appearance="ghost" size="small" onClick={() => setQuery('')}>
-              {zh ? '清除搜索' : 'Clear search'}
-            </Button>
-          ) : (
-            <div>
-              <Button appearance="ghost" size="small" onClick={() => toggleAll(false)}>
-                {zh ? '全部展开' : 'Expand all'}
+        <>
+          <div className="channel-metrics">
+            <span>
+              <strong>{groups.length}</strong>
+              {zh ? '个渠道' : 'channels'}
+            </span>
+            <span>
+              <strong>{instances.length}</strong>
+              {zh ? '个连接' : 'connections'}
+            </span>
+            <span>
+              <strong>{instances.reduce((sum, row) => sum + row.bindings.length, 0)}</strong>
+              {zh ? '个会话绑定' : 'session bindings'}
+            </span>
+          </div>
+          <div className="channel-toolbar">
+            <fieldset className="channel-filters" aria-label={zh ? '筛选渠道' : 'Filter channels'}>
+              <Button
+                appearance="ghost"
+                className="channel-filter-pill"
+                size="small"
+                aria-pressed={filter === 'all'}
+                onClick={() => setFilter('all')}
+              >
+                {zh ? '全部渠道' : 'All channels'}
               </Button>
-              <Button appearance="ghost" size="small" onClick={() => toggleAll(true)}>
-                {zh ? '全部收起' : 'Collapse all'}
+              {groups.map((group) => (
+                <Button
+                  key={group.provider.extension}
+                  size="small"
+                  appearance="ghost"
+                  className="channel-filter-pill"
+                  aria-pressed={filter === group.provider.extension}
+                  onClick={() => setFilter(group.provider.extension)}
+                >
+                  {channelName(group.provider.manifest, zh)}
+                  <span className="channel-count">{group.instances.length}</span>
+                </Button>
+              ))}
+            </fieldset>
+            <SettingsInput
+              aria-label={zh ? '搜索消息渠道或连接' : 'Search messaging channels or connections'}
+              placeholder={zh ? '搜索消息渠道或连接…' : 'Search messaging channels or connections…'}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </div>
+          <div className="channel-list-tools">
+            <span>
+              {search
+                ? zh
+                  ? `找到 ${visibleGroups.reduce((sum, group) => sum + group.instances.filter(matches).length, 0)} 个匹配连接`
+                  : `${visibleGroups.reduce((sum, group) => sum + group.instances.filter(matches).length, 0)} matching connections`
+                : null}
+            </span>
+            {search ? (
+              <Button appearance="ghost" size="small" onClick={() => setQuery('')}>
+                {zh ? '清除搜索' : 'Clear search'}
               </Button>
-            </div>
-          )}
-        </div>
+            ) : (
+              <div>
+                <Button appearance="ghost" size="small" onClick={() => toggleAll(false)}>
+                  {zh ? '全部展开' : 'Expand all'}
+                </Button>
+                <Button appearance="ghost" size="small" onClick={() => toggleAll(true)}>
+                  {zh ? '全部收起' : 'Collapse all'}
+                </Button>
+              </div>
+            )}
+          </div>
+        </>
       )}
       {error && (
         <p role="alert">
@@ -149,14 +152,16 @@ export function ChannelsPanel({ data, headerActions }: { data: HomePageData; hea
       )}
       {!overview && !error && <p role="status">{zh ? '正在读取连接…' : 'Loading connections…'}</p>}
       {overview && !groups.length && (
-        <div className="channel-empty">
-          <h3>{zh ? '还没有渠道插件' : 'No channel plugins yet'}</h3>
-          <p>
-            {zh
-              ? '安装并启用渠道插件后，它们会自动出现在这里和对话连接面板中。'
-              : 'Installed and enabled channel plugins appear here and in the binding dialog automatically.'}
-          </p>
-        </div>
+        <EmptyState
+          className="admin-empty-state"
+          icon={<Icon name="link" size={48} />}
+          title={zh ? '还没有渠道插件' : 'No channel plugins yet'}
+          description={
+            zh
+              ? '安装并启用渠道插件后，即可在此管理连接。'
+              : 'Install and enable a channel plugin to manage connections here.'
+          }
+        />
       )}
       {!!groups.length && !visibleGroups.length && (
         <div className="channel-empty" role="status">

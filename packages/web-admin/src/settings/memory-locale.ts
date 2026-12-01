@@ -5,8 +5,7 @@ export const memoryCatalog: LocaleCatalog = {
     title: 'Memory',
     permission: 'Remember preferences',
     help: 'Small Markdown files hold stable preferences and conventions. Team rules (AGENTS.md), conversation history and knowledge sources stay separate; team rules and knowledge sources take precedence.',
-    privacy:
-      'Memory content is omitted from telemetry and diagnostics. Files stay in this installation, outside your repository.',
+    privacy: 'Stored locally outside your repository and omitted from telemetry.',
     off: 'Off',
     ask: 'Ask me first',
     auto: 'Automatic',
@@ -21,7 +20,7 @@ export const memoryCatalog: LocaleCatalog = {
     deleteFile: 'Delete',
     confirmDelete: 'Confirm deletion',
     cancel: 'Cancel',
-    opened: 'Open below',
+    opened: 'Open',
     used: 'Used',
     budgetLabel: 'Workspace injection limit',
     budgetValue: '{kb} KB',
@@ -34,7 +33,7 @@ export const memoryCatalog: LocaleCatalog = {
     'entries.missingTopic': 'Check the file for a link to a missing memory topic.',
     'entries.title': 'Memory entries',
     'entries.help':
-      'Editing an entry or changing its expiry marks it as human-authored. The agent cannot overwrite or delete it. Changes to non-empty files take effect on the next turn. Clearing expiry still leaves reference and topic-link hiding in effect.',
+      'Edited entries are marked human-authored so the agent will not overwrite them; changes apply on the next turn.',
     'entries.dirty': 'Save or reload the file before changing an entry.',
     'entries.valid': 'Expiry: valid',
     'entries.invalid': 'Expiry: invalid expiry date',
@@ -61,7 +60,7 @@ export const memoryCatalog: LocaleCatalog = {
     usedShort: '{used} / {limit} KB used',
     'saved.title': 'Saved task experience',
     'saved.help':
-      'Paragraphs saved to MEMORY.md from task experience. Each has a 30-day review date. With workspace memory on, renewing an expired paragraph makes it visible again from the next turn. Withdrawing one removes it and stops automatic and model saves of the same content. Making it ordinary keeps the text without a review date. When workspace memory is full, saves stop and nothing is merged automatically. To free space, remove paragraphs here or in the file.',
+      'Saved with a 30-day review; changes apply on the next turn. When full, nothing is merged automatically—remove items to free space.',
     'saved.off':
       'Workspace memory is off. None of these paragraphs are sent to the agent or available for it to read. Turning memory on takes effect on the next turn.',
     'saved.valid': 'The agent sees it. Review by {date}.',
@@ -81,8 +80,7 @@ export const memoryCatalog: LocaleCatalog = {
     'saved.convert': 'Make ordinary',
     'saved.withdraw': 'Withdraw',
     'saved.user.title': 'Task experience in user memory',
-    'saved.user.help':
-      'Lessons that hold in every workspace, written to user memory automatically. Workspaces that read user memory see current lessons after your own text. Each has a 30-day review date. Renewing an expired lesson makes it visible in those workspaces from the next turn. Withdrawing one removes it and stops the same content being written again.',
+    'saved.user.help': 'Lessons for every workspace with a 30-day review; changes apply on the next turn.',
     'saved.user.hidden':
       'Within its review period until {date}. An expiry annotation, a withdrawn reference, or an outdated or missing topic hides this paragraph from the agent.',
     'saved.user.validUnread':
@@ -95,7 +93,7 @@ export const memoryCatalog: LocaleCatalog = {
     title: '记忆',
     permission: '记住偏好',
     help: '用小型 Markdown 文件保存稳定偏好和约定。团队规则（AGENTS.md）、对话历史和知识来源保持独立；团队规则和知识来源优先。',
-    privacy: '记忆正文不会进入遥测和诊断。文件保存在当前安装目录中，不进入项目仓库。',
+    privacy: '仅保存在本地安装目录，不进入项目仓库与遥测。',
     off: '关闭',
     ask: '先问我',
     auto: '自动',
@@ -109,7 +107,7 @@ export const memoryCatalog: LocaleCatalog = {
     deleteFile: '删除',
     confirmDelete: '确认删除',
     cancel: '取消',
-    opened: '已在下方打开',
+    opened: '当前打开',
     used: '已用',
     budgetLabel: '工作区注入上限',
     budgetValue: '{kb} KB',
@@ -121,8 +119,7 @@ export const memoryCatalog: LocaleCatalog = {
     editor: '记忆文件内容',
     'entries.missingTopic': '请检查文件中是否有链接指向缺失的记忆主题。',
     'entries.title': '记忆条目',
-    'entries.help':
-      '编辑条目或更改到期时间后，该条目会标记为人工编写，智能体无法覆盖或删除它。非空文件的更改在下一轮生效。清除到期时间后，引用和主题链接的隐藏规则仍然有效。',
+    'entries.help': '手动编辑或设置到期后，智能体不会覆盖或删除该条目；更改在下一轮生效。',
     'entries.dirty': '请先保存或重新读取文件，再更改条目。',
     'entries.valid': '有效期：有效',
     'entries.invalid': '有效期：到期日期无效',
@@ -148,8 +145,7 @@ export const memoryCatalog: LocaleCatalog = {
     filesHelp: '查看和编辑智能体记住的内容。',
     usedShort: '已用 {used} / {limit} KB',
     'saved.title': '已保存的任务经验',
-    'saved.help':
-      '从任务经验保存到 MEMORY.md 的段落。每段的复核期限为 30 天。工作区记忆开启时，为过期段落续期将在下一轮生效，智能体就能再次看到它。撤回会删除这一段，并阻止自动和模型再次保存同样的内容。转为普通记忆会保留文字、不再有复核日期。工作区记忆写满时保存会停止，不会自动合并。请在这里或文件里腾出空间。',
+    'saved.help': '复核期 30 天，变更在下一轮生效；写满时不会自动合并，需手动删除以腾出空间。',
     'saved.off': '工作区记忆已关闭。这些段落都不会发送给智能体，智能体也无法读取。开启记忆将在下一轮生效。',
     'saved.valid': '智能体能看到它。复核日期：{date}。',
     'saved.hidden':
@@ -166,8 +162,7 @@ export const memoryCatalog: LocaleCatalog = {
     'saved.convert': '转为普通记忆',
     'saved.withdraw': '撤回',
     'saved.user.title': '用户记忆中的任务经验',
-    'saved.user.help':
-      '适用于所有工作区的经验，会自动写入用户记忆。读取用户记忆的工作区能看到有效的经验，排在你自己写的内容之后。每条的复核期限为 30 天。为过期经验续期将在下一轮生效，这些工作区就能再次看到它。撤回后会删除它，并且相同内容不会再被写入。',
+    'saved.user.help': '适用于所有工作区的经验，复核期 30 天；变更在下一轮生效。',
     'saved.user.hidden':
       '这一段仍在复核期内（截至 {date}）。由于到期标注、引用的记忆已撤回，或关联的主题已更改或删除，智能体目前看不到它。',
     'saved.user.validUnread': '读取用户记忆的其他工作区可见，当前工作区不可见。请在 {date} 前复核。',

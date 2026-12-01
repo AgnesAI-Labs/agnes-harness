@@ -333,10 +333,12 @@
     gap: var(--s24);
   }
   .settings-shell .config-workspace,
+  .settings-shell .settings-content .agnes-settings-subpage-body:not([hidden]),
   #settings-sections-pane > div > .agnes-settings-page .agnes-settings-page-body {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     align-content: start;
+    gap: var(--s20);
   }
   /* An extension slot adds its entries to the page flow; an empty one takes no row. */
   .settings-shell .config-workspace > [data-agnes-dsh-slot],

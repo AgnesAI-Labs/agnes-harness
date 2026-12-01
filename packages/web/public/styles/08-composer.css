@@ -470,45 +470,38 @@
   }
   .composer-child-id {
     flex: none;
-    padding: 0 var(--s4);
-    border-radius: var(--radius-xs);
     color: var(--agnes-text-tertiary);
-    background: var(--agnes-bg-subtle);
     font-family: var(--font-mono);
     font-size: var(--font-size-xs);
     font-variant-numeric: tabular-nums;
     line-height: var(--line-sm);
   }
-  /* The child's state in words; the tag colour only backs the word. */
+  /* Nominal child states read as quiet inline status beside the dot; only attention/failure states take pills. */
   .composer-child-state {
     flex: none;
-    padding: var(--s2) var(--s8);
-    border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-sm);
     color: var(--agnes-text-secondary);
-    background: var(--agnes-bg-fill);
     font-size: var(--font-size-xs);
     font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
     white-space: nowrap;
   }
   .composer-child-state[data-tone="info"] {
-    border-color: var(--agnes-status-info-border);
     color: var(--agnes-status-info-text);
-    background: var(--agnes-status-info-bg);
   }
   .composer-child-state[data-tone="ok"] {
-    border-color: var(--agnes-status-success-border);
     color: var(--agnes-status-success-text);
-    background: var(--agnes-status-success-bg);
   }
   .composer-child-state[data-tone="warn"] {
-    border-color: var(--agnes-status-warning-border);
+    padding: 1px var(--s8);
+    border: 1px solid var(--agnes-status-warning-border);
+    border-radius: var(--radius-pill);
     color: var(--agnes-status-warning-text);
     background: var(--agnes-status-warning-bg);
   }
   .composer-child-state[data-tone="bad"] {
-    border-color: var(--agnes-status-danger-border);
+    padding: 1px var(--s8);
+    border: 1px solid var(--agnes-status-danger-border);
+    border-radius: var(--radius-pill);
     color: var(--agnes-status-danger-text);
     background: var(--agnes-status-danger-bg);
   }

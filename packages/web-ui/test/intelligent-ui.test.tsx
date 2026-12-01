@@ -415,116 +415,132 @@ function localeSource(locale: UiLocale): UiLocaleSource {
 
 describe('expanded preset catalog', () => {
   it.each([
-    ['', 'en', 'Active', '(25%)', 'open', 'info'],
-    ['', 'en', 'Active', '(25%)', 'completed', 'success'],
-    ['', 'en', 'Active', '(25%)', 'needs-review', 'warning'],
-    ['', 'en', 'Active', '(25%)', 'failed', 'error'],
-    ['dark', 'en', 'Active', '(25%)', 'business-state', 'info'],
-    ['', 'zh-CN', '进行中', '（25%）', '已完成', 'success'],
-    ['dark', 'zh-CN', '进行中', '（25%）', '待审核', 'warning'],
-    ['dark', 'zh-CN', '进行中', '（25%）', '已失败', 'error'],
-  ] as const)('renders every new preset in %s %s', async (theme, locale, active, percent, status, tone) => {
-    if (typeof window.matchMedia !== 'function') {
-      Object.defineProperty(window, 'matchMedia', {
-        configurable: true,
-        value: (query: string) => ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addListener() {},
-          removeListener() {},
-          addEventListener() {},
-          removeEventListener() {},
-          dispatchEvent() {
-            return false
-          },
-        }),
-      })
-    }
-    document.documentElement.className = theme
-    const host = document.createElement('div')
-    const root = createRoot(host)
-    try {
-      await act(async () =>
-        root.render(
-          createElement(
-            UiLocaleProvider,
-            { source: localeSource(locale) },
-            createElement(IntelligentCatalog, {
-              surface: {
-                ...presets,
-                data: { ...presets.data, record: { ...(presets.data.record as object), status } },
-              },
-              input: {},
-              selection: {},
-              disabled: false,
-              onInput: vi.fn(),
-              onSelection: vi.fn(),
-              onInvalid: vi.fn(),
-              onAction: vi.fn(),
-            }),
+    ['', 'en', 'Active', '(25%)', 'open', 'open', 'info'],
+    ['', 'en', 'Active', '(25%)', 'completed', 'Completed', 'success'],
+    ['', 'en', 'Active', '(25%)', 'needs-review', 'needs-review', 'warning'],
+    ['', 'en', 'Active', '(25%)', 'failed', 'Failed', 'error'],
+    ['dark', 'en', 'Active', '(25%)', 'business-state', 'business-state', 'info'],
+    ['', 'zh-CN', '进行中', '（25%）', '已完成', '已完成', 'success'],
+    ['dark', 'zh-CN', '进行中', '（25%）', '待审核', '待审核', 'warning'],
+    ['dark', 'zh-CN', '进行中', '（25%）', '已失败', '已失败', 'error'],
+  ] as const)(
+    'renders every new preset in %s %s',
+    async (theme, locale, active, percent, status, label, tone) => {
+      if (typeof window.matchMedia !== 'function') {
+        Object.defineProperty(window, 'matchMedia', {
+          configurable: true,
+          value: (query: string) => ({
+            matches: false,
+            media: query,
+            onchange: null,
+            addListener() {},
+            removeListener() {},
+            addEventListener() {},
+            removeEventListener() {},
+            dispatchEvent() {
+              return false
+            },
+          }),
+        })
+      }
+      document.documentElement.className = theme
+      const host = document.createElement('div')
+      const root = createRoot(host)
+      try {
+        await act(async () =>
+          root.render(
+            createElement(
+              UiLocaleProvider,
+              { source: localeSource(locale) },
+              createElement(IntelligentCatalog, {
+                surface: {
+                  ...presets,
+                  data: { ...presets.data, record: { ...(presets.data.record as object), status } },
+                },
+                input: {},
+                selection: {},
+                disabled: false,
+                onInput: vi.fn(),
+                onSelection: vi.fn(),
+                onInvalid: vi.fn(),
+                onAction: vi.fn(),
+              }),
+            ),
           ),
-        ),
-      )
-      const rootIds = [
-        ...host.querySelectorAll('.agnes-intelligent-catalog > [data-testid^="ui-component-"]'),
-      ].map((node) => node.getAttribute('data-testid'))
-      expect(rootIds).toContain('ui-component-card')
-      expect(rootIds).toContain('ui-component-sections')
-      expect(rootIds).not.toContain('ui-component-note')
-      expect(host.querySelectorAll('[data-testid="ui-component-note"]')).toHaveLength(1)
-      expect(host.querySelector('[data-testid="ui-detail-status-card"]')?.textContent).toBe(status)
-      expect(
-        host.querySelector('[data-testid="ui-detail-status-card"] [data-tone]')?.getAttribute('data-tone'),
-      ).toBe(tone)
-      expect(host.querySelector('[data-testid="ui-detail-field-card-amount"]')?.textContent).toContain('250')
-      expect(host.querySelector('[data-testid="ui-detail-field-card-posted"]')?.textContent).toContain('2026')
-      expect(host.querySelector('[data-testid="ui-detail-secondary-card"]')?.textContent).toBe('Draft')
-      expect(host.querySelector('[data-testid="ui-step-flow-review"]')?.getAttribute('aria-current')).toBe(
-        'step',
-      )
-      expect(
-        host.querySelector('[data-testid="ui-step-flow-review"] .agnes-ui-badge')?.getAttribute('data-tone'),
-      ).toBe('warn')
-      expect(host.textContent).toContain(active)
-      expect(
-        host
-          .querySelector('[data-testid="ui-progress-posted"] [role="progressbar"]')
-          ?.getAttribute('data-percent'),
-      ).toBe('25')
-      expect(host.querySelector('[data-testid="ui-progress-posted"]')?.textContent).toContain(percent)
-      expect(host.querySelector('.agnes-intelligent-progress-fill')?.getAttribute('style')).toContain('width')
-      expect(host.querySelector('.agnes-ui-badge')?.getAttribute('style')).toContain('var(--agnes-')
-      const proof = host.querySelector('[data-testid="ui-image-proof"]')
-      expect(proof?.querySelector('img')).toBeNull()
-      expect(proof?.textContent).toContain(sha)
-      const img = host.querySelector<HTMLImageElement>('[data-testid="ui-image-img-scan"]')
-      expect(img?.alt).toBe('Receipt scan')
-      expect(img?.getAttribute('src') ?? '').toMatch(/^blob:/)
-      for (const node of host.querySelectorAll('img'))
-        expect(node.getAttribute('src') ?? '').not.toMatch(
-          /^(?:https?:|data:|javascript:|file:|agnes-upload:|artifact:)/,
         )
-      expect(host.querySelector('[data-testid="ui-tabpanel-sections-main"]')?.textContent).toContain(
-        'Inside the first tab',
-      )
-      const more = host.querySelector<HTMLElement>('[data-testid="ui-tab-sections-more"]')
-      const tab = more?.closest<HTMLElement>('[role="tab"]') ?? more
-      await act(async () => tab?.click())
-      expect((tab ?? more)?.getAttribute('aria-selected')).toBe('true')
-      expect(host.querySelector<HTMLInputElement>('input[data-format="date"]')?.type).toBe('date')
-      expect(host.querySelector<HTMLInputElement>('input[data-format="date"]')?.value).toBe('2026-10-10')
-      expect(host.querySelector<HTMLInputElement>('input[data-format="date-time"]')?.type).toBe(
-        'datetime-local',
-      )
-      expect(host.querySelector<HTMLInputElement>('input[data-format="date-time"]')?.value).toBe(
-        '2026-10-09T00:00',
-      )
-    } finally {
-      document.documentElement.className = ''
-      await act(async () => root.unmount())
-    }
-  })
+        const rootIds = [
+          ...host.querySelectorAll('.agnes-intelligent-catalog > [data-testid^="ui-component-"]'),
+        ].map((node) => node.getAttribute('data-testid'))
+        expect(rootIds).toContain('ui-component-card')
+        expect(rootIds).toContain('ui-component-sections')
+        expect(rootIds).not.toContain('ui-component-note')
+        expect(host.querySelectorAll('[data-testid="ui-component-note"]')).toHaveLength(1)
+        expect(host.querySelector('[data-testid="ui-detail-status-card"]')?.textContent).toBe(label)
+        expect(
+          host
+            .querySelector('[data-testid="ui-detail-status-card"] [data-state]')
+            ?.getAttribute('data-state'),
+        ).toBe(status.toLowerCase())
+        expect(
+          host.querySelector('[data-testid="ui-detail-status-card"] [data-tone]')?.getAttribute('data-tone'),
+        ).toBe(tone)
+        expect(host.querySelector('[data-testid="ui-detail-field-card-amount"]')?.textContent).toContain(
+          '250',
+        )
+        expect(host.querySelector('[data-testid="ui-detail-field-card-posted"]')?.textContent).toContain(
+          '2026',
+        )
+        expect(host.querySelector('[data-testid="ui-detail-secondary-card"]')?.textContent).toBe('Draft')
+        expect(host.querySelector('[data-testid="ui-step-flow-review"]')?.getAttribute('aria-current')).toBe(
+          'step',
+        )
+        expect(
+          host
+            .querySelector('[data-testid="ui-step-flow-review"] .agnes-ui-badge')
+            ?.getAttribute('data-tone'),
+        ).toBe('warn')
+        expect(host.textContent).toContain(active)
+        expect(
+          host
+            .querySelector('[data-testid="ui-progress-posted"] [role="progressbar"]')
+            ?.getAttribute('data-percent'),
+        ).toBe('25')
+        expect(host.querySelector('[data-testid="ui-progress-posted"]')?.textContent).toContain(percent)
+        expect(host.querySelector('.agnes-intelligent-progress-fill')?.getAttribute('style')).toContain(
+          'width',
+        )
+        expect(host.querySelector('.agnes-ui-badge')?.getAttribute('style')).toContain('var(--agnes-')
+        const proof = host.querySelector('[data-testid="ui-image-proof"]')
+        expect(proof?.querySelector('img')).toBeNull()
+        expect(proof?.textContent).toContain(sha)
+        const img = host.querySelector<HTMLImageElement>('[data-testid="ui-image-img-scan"]')
+        expect(img?.alt).toBe('Receipt scan')
+        expect(img?.getAttribute('src') ?? '').toMatch(/^blob:/)
+        for (const node of host.querySelectorAll('img'))
+          expect(node.getAttribute('src') ?? '').not.toMatch(
+            /^(?:https?:|data:|javascript:|file:|agnes-upload:|artifact:)/,
+          )
+        expect(host.querySelector('[data-testid="ui-tabpanel-sections-main"]')?.textContent).toContain(
+          'Inside the first tab',
+        )
+        const more = host.querySelector<HTMLElement>('[data-testid="ui-tab-sections-more"]')
+        const tab = more?.closest<HTMLElement>('[role="tab"]') ?? more
+        await act(async () => tab?.click())
+        expect((tab ?? more)?.getAttribute('aria-selected')).toBe('true')
+        expect(host.querySelector<HTMLInputElement>('input[data-format="date"]')?.type).toBe('date')
+        expect(host.querySelector<HTMLInputElement>('input[data-format="date"]')?.value).toBe('2026-10-10')
+        expect(host.querySelector<HTMLInputElement>('input[data-format="date-time"]')?.type).toBe(
+          'datetime-local',
+        )
+        expect(host.querySelector<HTMLInputElement>('input[data-format="date-time"]')?.value).toBe(
+          '2026-10-09T00:00',
+        )
+      } finally {
+        document.documentElement.className = ''
+        await act(async () => root.unmount())
+      }
+    },
+  )
 })
 
 const hash = 'ab'.repeat(32)

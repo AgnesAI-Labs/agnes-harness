@@ -303,30 +303,26 @@
   .plugins-page-resources > .admin-notice[hidden] {
     display: none;
   }
-  .plugins-page-callout {
-    display: flex;
-    align-items: center;
-    gap: var(--s12);
-    padding: var(--s12) var(--s16);
-    border: 1px solid color-mix(in srgb, var(--agnes-brand-primary) 26%, var(--agnes-line-primary));
-    border-radius: var(--radius-card);
-    background: var(--agnes-bg-surface-tinted);
-    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  /* Installed rows already speak through their live switch: quiet the built-in origin label and
+     suppress redundant ready/disabled status pills while keeping attention states prominent. */
+  .plugin-row[data-tab="installed"]
+  .agh-tag:has(> [data-testid="plugin-source-badge"][data-origin="builtin"]) {
+    padding-inline: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--agnes-text-tertiary);
+    font-weight: var(--font-weight-regular);
   }
-  .plugins-page-callout > div {
-    min-width: 0;
-    flex: 1;
-    display: grid;
-    gap: var(--s2);
-  }
-  .plugins-page-callout strong {
-    color: var(--agnes-text-primary);
-    font-size: var(--font-size-body);
-    font-weight: var(--font-weight-medium, 500);
-  }
-  .plugins-page-callout span {
-    color: var(--agnes-text-secondary);
-    font-size: var(--font-size-caption);
+  .plugin-row[data-tab="installed"]
+    [data-testid="plugin-primary-status"]:is([data-state="ready"], [data-state="disabled"]):not(
+      :has(button)
+    ) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .plugins-page-gallery {
     display: grid;

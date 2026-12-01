@@ -535,7 +535,7 @@ export function SchedulesPage({
               data-testid="schedules-empty"
               icon={<Icon name="clock" size={48} />}
               title={filtered ? ux('noMatchingTasks') : t('schedulesEmpty')}
-              description={filtered ? ux('changeFilters') : ux('firstTask')}
+              description={filtered ? ux('changeFilters') : undefined}
               actions={
                 filtered ? undefined : (
                   <>

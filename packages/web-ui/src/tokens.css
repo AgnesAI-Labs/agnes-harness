@@ -1460,8 +1460,13 @@
       left: 1rem;
       max-width: none;
     }
-    body:has(main:not([data-home-page]) #composer) .agnes-doctor-notice {
+    body:has(main:not([data-home-page]) :is(#composer, #composer-mount)) .agnes-doctor-notice {
       bottom: calc(max(1rem, env(safe-area-inset-bottom)) + 9rem);
+    }
+    body.sidebar-open .agnes-doctor-notice {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
     }
   }
   /* Onboarding shares the modal vocabulary; familiarity comes from the controls, not glass. */

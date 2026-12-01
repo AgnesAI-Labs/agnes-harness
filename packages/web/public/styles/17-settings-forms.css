@@ -1216,6 +1216,23 @@
     min-width: 9rem;
     max-width: 15rem;
   }
+  @container settings-content (max-width: 520px) {
+    .config-accounts-summary {
+      flex-wrap: wrap;
+      padding: var(--s12) var(--s16);
+    }
+    .config-accounts-summary-controls {
+      flex: 1 0 100%;
+      justify-content: flex-start;
+    }
+    .config-accounts-summary-controls .select-picker-trigger {
+      flex: 1 1 9rem;
+      max-width: none;
+    }
+  }
+  .config-account-list {
+    overflow: hidden;
+  }
   .config-advanced-models-section {
     padding-top: var(--s16);
     border-top: 1px solid var(--agnes-line-subtle);
@@ -1227,7 +1244,7 @@
     min-width: 0;
   }
   #config-auxiliary-models:empty {
-    min-height: 12.25rem;
+    min-height: 11rem;
   }
   #config-side-models:empty {
     min-height: 5.25rem;
@@ -1237,13 +1254,7 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s8);
     min-width: 0;
-    min-height: 12.25rem;
-  }
-  .auxiliary-models-note {
-    margin: 0;
-    color: var(--agnes-text-secondary);
-    font-size: var(--font-size-xs);
-    line-height: 1.5;
+    min-height: 11rem;
   }
   .config-accounts-welcome {
     padding: var(--s16) var(--s20);
@@ -1887,8 +1898,7 @@
     color: var(--agnes-text-secondary);
     font-weight: 400;
   }
-  .side-models-note,
-  .auxiliary-models-note {
+  .side-models-note {
     margin: 0;
     padding-inline: var(--s4);
     color: var(--agnes-text-secondary);

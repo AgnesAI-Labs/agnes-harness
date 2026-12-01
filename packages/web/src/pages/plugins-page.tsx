@@ -342,7 +342,6 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
           id="plugins"
           pushTitle={context.t('home.entry.plugins')}
           title={context.t('home.entry.plugins')}
-          description={context.t('home.plugins.description')}
           actions={
             <div ref={setActionsHost} className="plugins-page-action-slot">
               {route.tab !== 'skills' && route.tab !== 'mcp' ? action : null}

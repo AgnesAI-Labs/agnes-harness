@@ -73,8 +73,9 @@ export function PluginPrimaryStatus({
   const setup = status?.nextAction === 'configure-credential' || status?.reasonCode === 'dependency-missing'
   const reasonKey = `reason.${status?.reasonCode}`
   const reason = t(reasonKey)
+  // Healthy enabled/disabled rows speak through their switch; only non-nominal states carry extra reason copy.
   const explanation =
-    reason !== reasonKey ? reason : state === 'ready' || state === 'disabled' ? '' : t('unconfirmed')
+    state === 'ready' || state === 'disabled' ? '' : reason !== reasonKey ? reason : t('unconfirmed')
   return (
     <div data-testid="plugin-primary-status" data-state={state}>
       <Badge

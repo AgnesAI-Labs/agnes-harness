@@ -277,7 +277,6 @@ function ModelsSettingsSection({
   }, [stage])
   return (
     <>
-      <p className="agnes-settings-note">{t('runConfigIntro')}</p>
       <SettingsGroup>
         <SettingsItem icon="bot" label={t('agentGallery')}>
           <Button appearance="link" onClick={() => c.navigate('examples')}>

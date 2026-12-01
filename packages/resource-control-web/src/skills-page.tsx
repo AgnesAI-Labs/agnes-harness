@@ -92,6 +92,11 @@ export function SkillsPage({
         inputProps={{ id: 'skill-search' }}
         actions={
           <>
+            <Popover trigger="click" content={locations}>
+              <Button appearance="ghost" size="small" data-testid="skill-locations">
+                {t('skills.where')}
+              </Button>
+            </Popover>
             <IconButton
               name="refresh-cw"
               label={t('skills.refresh')}
@@ -106,11 +111,6 @@ export function SkillsPage({
         }
       />
       {children(() => setImporting(true))}
-      <Popover trigger="click" content={locations}>
-        <Button appearance="link" data-testid="skill-locations">
-          {t('skills.where')}
-        </Button>
-      </Popover>
     </>
   )
   const importHelp = importing && (
@@ -138,7 +138,6 @@ export function SkillsPage({
     return (
       <>
         {renderActions?.(create)}
-        <p className="agnes-settings-page-description">{t('skills.description')}</p>
         {mine}
         {importHelp}
       </>

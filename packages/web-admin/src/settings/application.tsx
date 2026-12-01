@@ -4,7 +4,6 @@ import {
   Icon,
   SettingsBlock,
   SettingsGroup,
-  SettingsPageDescription,
   SettingsSection,
   SettingsSubpage,
   SettingsTechnicalDetails,
@@ -101,12 +100,6 @@ export function ApplicationPanel({ api, canSave }: { api?: PluginAdminApi | unde
   }
   return (
     <>
-      <SettingsPageDescription>
-        {tr(
-          'An application changes the name, home page, navigation and available agents. Existing conversations keep their settings.',
-          '应用会改变名称、首页、导航和可选智能体。已有对话保留原来的运行设置。',
-        )}
-      </SettingsPageDescription>
       <div className="application-settings">
         {!state && <SettingsBlock state={error || resource.error ? 'error' : 'loading'} onReload={refresh} />}
         {error && state && <p role="alert">{error}</p>}

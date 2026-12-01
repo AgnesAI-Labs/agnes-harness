@@ -56,28 +56,30 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* The Agent bound to this session: quiet inline metadata separated by a hairline dot, no pill box. */
   .task-heading .topbar-agent {
+    flex: 0 1 auto;
     min-width: 0;
+    max-width: 12rem;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s4);
     overflow: hidden;
     color: var(--agnes-text-tertiary);
     font-size: var(--font-size-xs);
-    line-height: 1.125rem;
-    text-overflow: ellipsis;
+    line-height: 1.25rem;
     white-space: nowrap;
   }
-  /* The Agent bound to this session: a quiet chip, never accent-coloured. */
-  .task-heading .topbar-agent {
-    flex: 0 1 auto;
-    max-width: 12rem;
-    padding: 0 var(--s8);
-    border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-pill);
-    color: var(--agnes-text-secondary);
-    background: var(--agnes-bg-surface);
-    line-height: 1.25rem;
+  .task-heading .topbar-agent::before {
+    content: "·";
+    flex: none;
+    color: var(--agnes-text-tertiary);
   }
   .task-heading .topbar-agent > span {
+    min-width: 0;
+    overflow: hidden;
     color: inherit;
+    text-overflow: ellipsis;
   }
   #status:is(
     [data-state="error"],
@@ -132,6 +134,11 @@
     display: flex;
     align-items: center;
     gap: var(--s4);
+  }
+  /* Reserve the workbench toggle slot width before client mount to eliminate mobile cold-load CLS. */
+  #workbench-controls:empty {
+    min-width: 1.75rem;
+    min-height: 1.75rem;
   }
   /* Compact actions keep the workbench closest to its panel. */
   .topbar-actions :is(.agh-btn--icon, .workbench-toggle) {
