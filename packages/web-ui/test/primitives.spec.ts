@@ -611,3 +611,168 @@ test('one application isolates a region failure, translates retry and preserves 
   const scan = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
   expect(scan.violations).toEqual([])
 })
+
+test('startup check notice geometry, narrow doctor footer wrap and 390px settings headings', async ({
+  page,
+}) => {
+  await page.setContent(`<!doctype html><html lang="en"><head><title>Notice and settings layout</title><style>${css}
+    body { display: block; margin: 0; }
+  </style></head><body>
+    <main id="main-content"></main>
+    <aside class="agnes-doctor-notice" role="status"><p>Check</p></aside>
+  </body></html>`)
+  const visibleAt = (px: number) => ({
+    position: 'fixed',
+    bottom: `${px}px`,
+    viewportBottomGap: px,
+    visibility: 'visible',
+    pointerEvents: 'auto',
+  })
+  const hiddenNotice = { position: 'fixed', visibility: 'hidden', pointerEvents: 'none' }
+  const noticeGeometry = () =>
+    page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>('.agnes-doctor-notice')
+      if (!el) throw new Error('missing doctor notice')
+      const cs = getComputedStyle(el)
+      return {
+        position: cs.position,
+        bottom: cs.bottom,
+        viewportBottomGap: Math.round(window.innerHeight - el.getBoundingClientRect().bottom),
+        visibility: cs.visibility,
+        pointerEvents: cs.pointerEvents,
+      }
+    })
+  const setMain = (html: string, opts?: { home?: string; sidebar?: boolean }) =>
+    page.evaluate(
+      ({ html: nextHtml, opts: nextOpts }) => {
+        document.body.classList.toggle('sidebar-open', Boolean(nextOpts?.sidebar))
+        document.querySelector('dialog')?.remove()
+        const main = document.getElementById('main-content')
+        if (!main) throw new Error('missing main')
+        if (nextOpts?.home) main.setAttribute('data-home-page', nextOpts.home)
+        else main.removeAttribute('data-home-page')
+        main.innerHTML = nextHtml
+      },
+      { html, opts },
+    )
+
+  for (const width of [390, 900]) {
+    await page.setViewportSize({ width, height: 844 })
+    await setMain(
+      '<div class="client-ui-preparation" aria-busy="true"></div><div id="composer-mount" hidden></div>',
+    )
+    const waiting = await noticeGeometry()
+    expect(waiting).toEqual(visibleAt(160))
+    await setMain('<div id="composer-mount"><form id="composer"></form></div>')
+    expect(await noticeGeometry()).toEqual(waiting)
+    await setMain(
+      '<div class="client-ui-preparation" aria-busy="false"></div><div id="composer-mount" hidden></div>',
+    )
+    expect(await noticeGeometry()).toEqual(visibleAt(16))
+    await setMain('<button id="view-trace" aria-selected="true"></button><div id="composer-mount"></div>')
+    expect(await noticeGeometry()).toEqual(visibleAt(16))
+    await setMain('<div id="composer-mount"></div>', { home: 'plugins' })
+    expect(await noticeGeometry()).toEqual(visibleAt(16))
+    // Home push subpage hides notice without dialog or sidebar drawer, and restores when hidden.
+    await setMain(
+      '<section class="home-page-push"><div id="push-body" class="agh-push-body">Detail</div></section>',
+      {
+        home: 'plugins',
+      },
+    )
+    expect(await noticeGeometry()).toMatchObject(hiddenNotice)
+    await page.evaluate(() => {
+      const body = document.getElementById('push-body')
+      if (!body) throw new Error('missing push body')
+      body.hidden = true
+    })
+    expect(await noticeGeometry()).toEqual(visibleAt(16))
+    await setMain('<div id="composer-mount"><form id="composer"></form></div>', { sidebar: true })
+    expect(await noticeGeometry()).toMatchObject(hiddenNotice)
+  }
+
+  // Desktop width (901px) restores corner offset even with sidebar-open, and yields to push subpages and dialogs.
+  await page.setViewportSize({ width: 901, height: 844 })
+  expect(await noticeGeometry()).toEqual(visibleAt(20))
+  await setMain(
+    '<section class="home-page-push"><div id="push-body" class="agh-push-body">Detail</div></section>',
+    {
+      home: 'plugins',
+      sidebar: true,
+    },
+  )
+  expect(await noticeGeometry()).toMatchObject(hiddenNotice)
+  await page.evaluate(() => {
+    const body = document.getElementById('push-body')
+    if (!body) throw new Error('missing push body')
+    body.hidden = true
+  })
+  expect(await noticeGeometry()).toEqual(visibleAt(20))
+  await page.evaluate(() => {
+    const dialog = document.createElement('dialog')
+    dialog.setAttribute('open', '')
+    document.body.append(dialog)
+  })
+  expect(await noticeGeometry()).toMatchObject(hiddenNotice)
+
+  // Narrow doctor card footer actions wrap under @container (max-width: 560px) and 390px headings never overflow.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.setContent(`<!doctype html><html lang="en"><head><title>Narrow layouts</title><style>${css}
+    body { display: block; margin: 0; }
+  </style></head><body>
+    <div class="agnes-doctor" style="width:360px"><div class="agnes-doctor-card"><div class="agnes-doctor-footer">
+      <span class="agnes-doctor-service">Daemon</span>
+      <div class="agnes-doctor-footer-actions" id="doctor-actions"><button type="button">Re-check</button><button type="button">Details</button></div>
+    </div></div></div>
+    <div class="settings-shell" style="width:390px"><div class="settings-content"><div class="agnes-settings-subpage-body" id="subpage">
+      <section class="agnes-settings-block" id="zh-perm"><div class="agnes-settings-block-label">
+        <h3>默认权限</h3>
+        <span class="agnes-settings-block-actions"><span class="agnes-settings-note">只影响新建的会话。正在进行的会话，在输入框旁单独修改。</span></span>
+      </div></section>
+      <section class="agnes-settings-block" id="en-perm"><div class="agnes-settings-block-label">
+        <h3>Default permissions</h3>
+        <span class="agnes-settings-block-actions"><span class="agnes-settings-note">Only affects new sessions. For a session in progress, change it beside the input box.</span></span>
+      </div></section>
+      <section class="agnes-settings-block" id="long-file"><div class="agnes-settings-block-label">
+        <h3><span translate="no">workspace-production-deployment-recovery-environment-notes.md</span></h3>
+      </div></section>
+    </div></div></div>
+  </body></html>`)
+  const layout = await page.evaluate(() => {
+    const actions = document.getElementById('doctor-actions')
+    const subpage = document.getElementById('subpage')
+    if (!actions || !subpage) throw new Error('missing narrow layout fixtures')
+    const sr = subpage.getBoundingClientRect()
+    const measure = (id: string) => {
+      const h3 = document.getElementById(id)?.querySelector<HTMLElement>('h3')
+      if (!h3) throw new Error(`missing h3 in ${id}`)
+      const hr = h3.getBoundingClientRect()
+      const nr = document
+        .getElementById(id)
+        ?.querySelector<HTMLElement>('.agnes-settings-note')
+        ?.getBoundingClientRect()
+      return { h3Height: hr.height, h3Right: hr.right, h3Bottom: hr.bottom, noteTop: nr?.top ?? null }
+    }
+    const cs = getComputedStyle(actions)
+    return {
+      actionsFlexWrap: cs.flexWrap,
+      actionsFlexBasis: cs.flexBasis,
+      subpageRight: sr.right,
+      subpageOverflowX: subpage.scrollWidth - subpage.clientWidth,
+      documentOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      zh: measure('zh-perm'),
+      en: measure('en-perm'),
+      longFile: measure('long-file'),
+    }
+  })
+  expect(layout.actionsFlexWrap).toBe('wrap')
+  expect(layout.actionsFlexBasis).toBe('100%')
+  expect(layout.subpageOverflowX).toBe(0)
+  expect(layout.documentOverflowX).toBe(0)
+  expect(layout.zh.h3Height).toBeLessThanOrEqual(24)
+  expect(layout.zh.noteTop).toBeGreaterThanOrEqual(layout.zh.h3Bottom)
+  expect(layout.en.h3Height).toBeLessThanOrEqual(24)
+  expect(layout.en.noteTop).toBeGreaterThanOrEqual(layout.en.h3Bottom)
+  expect(layout.longFile.h3Height).toBeGreaterThan(24)
+  expect(layout.longFile.h3Right).toBeLessThanOrEqual(layout.subpageRight + 0.5)
+})

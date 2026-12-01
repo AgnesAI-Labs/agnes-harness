@@ -36,6 +36,16 @@ export type SettingsAccountsProps = {
 
 type AccountStatus = 'inactive' | 'ready' | 'unverified' | 'missing'
 
+const OAUTH_ONLY_PROVIDERS = new Set(['openai-codex', 'github-copilot'])
+
+function isOAuthAccount(account: Pick<ConfigAccount, 'authType' | 'providerId'>): boolean {
+  return account.authType === 'oauth' || (!account.authType && OAUTH_ONLY_PROVIDERS.has(account.providerId))
+}
+
+function repairKeyFor(account: Pick<ConfigAccount, 'authType' | 'providerId'>): string {
+  return isOAuthAccount(account) ? 'accounts.repairOAuth' : 'accounts.repair'
+}
+
 /** Indicators distinguish live-verified connections from manually declared endpoints pending first chat. */
 function accountStatus(account: ConfigAccount, unverified?: ReadonlySet<string>): AccountStatus {
   if (!account.enabled) return 'inactive'
@@ -43,16 +53,19 @@ function accountStatus(account: ConfigAccount, unverified?: ReadonlySet<string>)
   return unverified?.has(account.accountId) ? 'unverified' : 'ready'
 }
 
-function summaryKeyFor(status: AccountStatus, credentialConfigured: boolean): string | null {
+function summaryKeyFor(
+  status: AccountStatus,
+  account: Pick<ConfigAccount, 'credentialConfigured' | 'authType' | 'providerId'>,
+): string | null {
   switch (status) {
     case 'ready':
       return null
     case 'missing':
-      return 'accounts.summaryNeedsKey'
+      return isOAuthAccount(account) ? 'accounts.summaryNeedsOAuth' : 'accounts.summaryNeedsKey'
     case 'unverified':
       return 'accounts.summaryUnverified'
     case 'inactive':
-      return credentialConfigured ? 'accounts.summaryInactive' : 'accounts.summaryInactiveNeedsKey'
+      return account.credentialConfigured ? 'accounts.summaryInactive' : 'accounts.summaryInactiveNeedsKey'
   }
 }
 
@@ -146,7 +159,7 @@ export function SettingsAccounts({
         </span>
         <span className="agnes-settings-value">
           {status === 'missing' ? (
-            <Tag tone="bad">{t('accounts.missing')}</Tag>
+            <Tag tone="bad">{t(isOAuthAccount(account) ? 'accounts.missingOAuth' : 'accounts.missing')}</Tag>
           ) : status === 'unverified' ? (
             <Tag tone="warn">{t('accounts.unverifiedBadge')}</Tag>
           ) : isDefault ? (
@@ -163,7 +176,7 @@ export function SettingsAccounts({
               onClick={() => onEdit(account.accountId)}
               disabled={disabled}
             >
-              {t('accounts.repair')}
+              {t(repairKeyFor(account))}
             </Button>
           )}
           {!guarded && (
@@ -313,7 +326,7 @@ export function SettingsAccounts({
                   </Tag>
                 </div>
                 {(() => {
-                  const key = summaryKeyFor(primaryStatus, primaryAccount.credentialConfigured)
+                  const key = summaryKeyFor(primaryStatus, primaryAccount)
                   return key ? <p data-testid="accounts-primary-summary-note">{t(key)}</p> : null
                 })()}
               </div>
@@ -348,7 +361,11 @@ export function SettingsAccounts({
                   disabled={disabled}
                   onClick={() => onEdit(primaryAccount.accountId)}
                 >
-                  {t(!primaryAccount.credentialConfigured ? 'accounts.repair' : 'accounts.summaryEdit')}
+                  {t(
+                    !primaryAccount.credentialConfigured
+                      ? repairKeyFor(primaryAccount)
+                      : 'accounts.summaryEdit',
+                  )}
                 </Button>
               </div>
             </div>

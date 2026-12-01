@@ -367,15 +367,15 @@ it('lists accounts as rows: logo, default model and count, state tags, fix, and 
 })
 
 it.each([
-  ['ready', { enabled: true, credentialConfigured: true }, 'acc-1', false, 'ready', null, false],
+  ['ready', { enabled: true, credentialConfigured: true }, 'acc-1', false, 'ready', null, null],
   [
     'missing',
     { enabled: true, credentialConfigured: false },
     'acc-1',
     false,
     'missing',
-    'API key required before chatting',
-    true,
+    { en: 'API key required before chatting', 'zh-CN': '需要重新填写 API Key 后才能对话' },
+    { en: 'Re-enter API key', 'zh-CN': '重新填写 API key' },
   ],
   [
     'unverified',
@@ -383,8 +383,11 @@ it.each([
     'acc-1',
     true,
     'unverified',
-    'Saved (connection verified on first chat) · default for new chats',
-    false,
+    {
+      en: 'Saved (connection verified on first chat) · default for new chats',
+      'zh-CN': '已保存（待首次对话验证连接） · 新对话默认使用',
+    },
+    null,
   ],
   [
     'inactive',
@@ -392,8 +395,11 @@ it.each([
     'acc-1',
     false,
     'inactive',
-    'Disabled · turn on below to use for new chats',
-    false,
+    {
+      en: 'Disabled · turn on below to use for new chats',
+      'zh-CN': '已停用 · 在下方开启后即可用于新对话',
+    },
+    null,
   ],
   [
     'inactive-missing',
@@ -401,54 +407,113 @@ it.each([
     null,
     false,
     'inactive',
-    'Disabled and missing credentials · repair credentials before enabling',
-    true,
+    {
+      en: 'Disabled and missing credentials · repair credentials before enabling',
+      'zh-CN': '已停用且缺少凭据 · 先修复凭据再启用',
+    },
+    { en: 'Re-enter API key', 'zh-CN': '重新填写 API key' },
+  ],
+  [
+    'inactive-missing-oauth',
+    {
+      enabled: false,
+      credentialConfigured: false,
+      providerId: 'openai-codex',
+      route: 'openai-codex',
+      authType: 'oauth' as const,
+    },
+    null,
+    false,
+    'inactive',
+    {
+      en: 'Disabled and missing credentials · repair credentials before enabling',
+      'zh-CN': '已停用且缺少凭据 · 先修复凭据再启用',
+    },
+    { en: 'Sign in again', 'zh-CN': '重新登录' },
+  ],
+  [
+    'missing-oauth',
+    {
+      enabled: true,
+      credentialConfigured: false,
+      providerId: 'openai-codex',
+      route: 'openai-codex',
+      authType: 'oauth' as const,
+    },
+    'acc-1',
+    false,
+    'missing',
+    { en: 'Sign in required before chatting', 'zh-CN': '需要重新登录后才能对话' },
+    { en: 'Sign in again', 'zh-CN': '重新登录' },
   ],
 ] as const)(
   'maps primary account summary and repair entry accurately for %s',
-  async (_caseName, overrides, defaultAccountId, markUnverified, expectedState, expectedNote, needsRepair) => {
+  async (_caseName, overrides, defaultAccountId, markUnverified, expectedState, expectedNote, expectedRepair) => {
     const { SettingsAccounts } = await import('../src/index.js')
-    const edits: string[] = []
-    const host = await render(
-      createElement(SettingsAccounts, {
-        accounts: [
-          {
-            accountId: 'acc-1',
-            label: 'Primary',
-            providerId: 'openai',
-            route: 'openai',
-            baseUrl: 'https://example.invalid',
-            model: 'gpt-5',
-            models: [{ id: 'gpt-5', name: 'GPT-5' }],
-            ...overrides,
-          },
-        ] as never,
-        defaultAccountId,
-        unverifiedAccountIds: markUnverified ? new Set(['acc-1']) : undefined,
-        disabled: false,
-        onEdit: (id: string) => edits.push(id),
-        onAction: () => {},
-        onCancelRemove: () => {},
-      }),
-    )
-    const summary = host.querySelector<HTMLElement>('[data-testid="accounts-primary-summary"]')
-    expect(summary?.getAttribute('data-state')).toBe(expectedState)
-    const note = summary?.querySelector('[data-testid="accounts-primary-summary-note"]')
-    if (expectedNote === null) expect(note).toBeNull()
-    else expect(note?.textContent).toBe(expectedNote)
-    if (expectedState === 'inactive') expect(summary?.textContent).not.toContain('verified on first chat')
-    const summaryAction = summary?.querySelector<HTMLButtonElement>(
-      '[data-testid="accounts-primary-summary-action"]',
-    )
-    const rowRepair = host.querySelector<HTMLButtonElement>('[data-testid="account-repair-acc-1"]')
-    if (needsRepair) {
-      expect(summaryAction?.textContent).toBe('Re-enter API key')
-      expect(rowRepair?.textContent).toBe('Re-enter API key')
-      await act(async () => rowRepair?.click())
-      expect(edits).toEqual(['acc-1'])
-    } else {
-      expect(summaryAction?.textContent).toBe('Configure')
-      expect(rowRepair).toBeNull()
+    const prevLang = document.documentElement.lang
+    try {
+      for (const locale of ['en', 'zh-CN'] as const) {
+        document.documentElement.lang = locale
+        const edits: string[] = []
+        const actions: string[] = []
+        const host = await render(
+          createElement(SettingsAccounts, {
+            accounts: [
+              {
+                accountId: 'acc-1',
+                label: 'Primary',
+                providerId: 'openai',
+                route: 'openai',
+                baseUrl: 'https://example.invalid',
+                model: 'gpt-5',
+                models: [
+                  { id: 'gpt-5', name: 'GPT-5' },
+                  { id: 'gpt-5-mini', name: 'GPT-5 mini' },
+                ],
+                ...overrides,
+              },
+            ] as never,
+            defaultAccountId,
+            unverifiedAccountIds: markUnverified ? new Set(['acc-1']) : undefined,
+            disabled: false,
+            onEdit: (id: string) => edits.push(id),
+            onSelectPrimaryModel: () => {},
+            onAction: (row: { accountId: string }, action: string) =>
+              actions.push(`${action}:${row.accountId}`),
+            onCancelRemove: () => {},
+          }),
+        )
+        const summary = host.querySelector<HTMLElement>('[data-testid="accounts-primary-summary"]')
+        expect(summary?.getAttribute('data-state')).toBe(expectedState)
+        const note = summary?.querySelector('[data-testid="accounts-primary-summary-note"]')
+        if (expectedNote === null) expect(note).toBeNull()
+        else expect(note?.textContent).toBe(expectedNote[locale])
+        if (expectedState === 'inactive') expect(summary?.textContent).not.toContain('verified on first chat')
+        const summaryAction = summary?.querySelector<HTMLButtonElement>(
+          '[data-testid="accounts-primary-summary-action"]',
+        )
+        const rowRepair = host.querySelector<HTMLButtonElement>('[data-testid="account-repair-acc-1"]')
+        const modelPicker = host.querySelector('[data-testid="accounts-primary-model-select"]')
+        if (expectedRepair) {
+          expect(summaryAction?.textContent).toBe(expectedRepair[locale])
+          expect(rowRepair?.textContent).toBe(expectedRepair[locale])
+          expect(modelPicker).toBeNull()
+          if ('authType' in overrides && overrides.authType === 'oauth') {
+            expect(summaryAction?.textContent).not.toMatch(/API key/i)
+            expect(rowRepair?.textContent).not.toMatch(/API key/i)
+          }
+          await act(async () => summaryAction?.click())
+          await act(async () => rowRepair?.click())
+          expect(edits).toEqual(['acc-1', 'acc-1'])
+          expect(actions).toEqual([])
+        } else {
+          expect(summaryAction?.textContent).toBe(locale === 'zh-CN' ? '管理' : 'Configure')
+          expect(rowRepair).toBeNull()
+          expect(modelPicker).not.toBeNull()
+        }
+      }
+    } finally {
+      document.documentElement.lang = prevLang
     }
   },
 )

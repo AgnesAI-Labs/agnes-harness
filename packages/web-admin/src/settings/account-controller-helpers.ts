@@ -266,7 +266,10 @@ export function buildAccountListCacheKey(params: {
     params.removingId ?? '',
     params.providers.map((p) => p.id).join(','),
     params.accounts
-      .map((a) => `${a.accountId}:${a.enabled}:${a.model}:${a.label}:${a.credentialConfigured}`)
+      .map(
+        (a) =>
+          `${a.accountId}:${a.enabled}:${a.model}:${a.label}:${a.credentialConfigured}:${a.authType ?? ''}`,
+      )
       .join(','),
     [...params.unverified].sort().join(','),
     params.lang,
