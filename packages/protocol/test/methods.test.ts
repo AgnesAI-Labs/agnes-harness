@@ -233,6 +233,8 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/clientModules.read',
         '_agnes/v1/clientModules.uiEntries',
         '_agnes/v1/computerUse.doctor',
+        '_agnes/v1/runtime.version.get',
+        '_agnes/v1/runtime.update.check',
         '_agnes/v1/doctor.run',
         '_agnes/v1/computerUse.operation.cancel',
         '_agnes/v1/computerUse.operation.start',

@@ -54,10 +54,13 @@ export function readWebUiStyleSource(file) {
     source.replace('@import "./components.css";', '') +
     '\n' +
     readUiCss(join(dirname(file), 'components.css'))
+      .replace('@import "./runtime-version.css";', '')
       .replace('@import "./native.css";', '')
       .replace('@import "./doctor-groups.css";', '')
       .replace('@import "./mcp-tool-catalog.css";', '')
       .replace('@import "./refinement.css";', '') +
+    '\n' +
+    readUiCss(join(dirname(file), 'runtime-version.css')) +
     '\n' +
     readUiCss(join(dirname(file), 'native.css')) +
     '\n' +
