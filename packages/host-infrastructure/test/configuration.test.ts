@@ -2102,6 +2102,37 @@ it('lists image and video models for dedicated media accounts using either raw a
   expect(reused.verified).toBe(true)
   expect(reused.models.map((m) => m.id)).toEqual(['gpt-image-2', 'sora-2', 'dall-e-3'])
 
+  await service.save({
+    providerId: 'agnes-media-image',
+    accountId: 'media-reused',
+    label: 'Media Reused',
+    baseUrl: server.baseUrl,
+    credentialRef: 'account://relay',
+    model: 'gpt-image-2',
+    models: [
+      {
+        id: 'gpt-image-2',
+        name: 'gpt-image-2',
+        contextWindow: 128_000,
+        maxTokens: 8_192,
+        mediaCapabilities: ['image'],
+        mediaWire: 'openai-images',
+      },
+    ],
+  })
+  const reopened = createConfigurationService({ home: root, profile: 'local-dev' })
+  const reloaded = await reopened.get()
+  expect(reloaded.accounts?.find((row) => row.accountId === 'media-reused')).toMatchObject({
+    providerId: 'agnes-media-image',
+    credentialConfigured: true,
+    enabled: true,
+  })
+  const runtime = await reopened.profileInput()
+  expect(runtime.provider?.routes?.find((row) => row.route === 'account-media-reused')?.credentialRef).toMatch(
+    /^secret:\/\//,
+  )
+  await expect(reopened.telemetrySecrets()).resolves.toContain('relay-test-key')
+
   await expect(
     service.test({
       providerId: 'agnes-media-image',

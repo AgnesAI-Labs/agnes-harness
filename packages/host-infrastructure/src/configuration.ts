@@ -95,6 +95,7 @@ import {
   supportsModelSettings,
 } from './configuration-models.js'
 import {
+  ACCOUNT_CREDENTIAL_REF,
   GENERIC_CREDENTIAL_REF,
   isPayloadOnlyEntry,
   parsePayloadOnlyCredentialRef,
@@ -550,7 +551,10 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
       return undefined
     const ref = row.credentialRef
     if (typeof ref !== 'string') return undefined
-    const genericRef = isPayloadOnlyEntry(entry) && GENERIC_CREDENTIAL_REF.test(ref)
+    const genericRef =
+      isPayloadOnlyEntry(entry) &&
+      (GENERIC_CREDENTIAL_REF.test(ref) ||
+        (entry.api === MEDIA_IMAGE_WIRE_API && ACCOUNT_CREDENTIAL_REF.test(ref)))
     const prefix = accountRef(entry, profile, row.accountId, 1).replace(/1$/, '')
     const suffix = ref.startsWith(prefix) ? ref.slice(prefix.length) : ''
     const grantSuffix =
@@ -1453,7 +1457,9 @@ export function createConfigurationService(
         return { revision: next.revision, engines: structuredClone(next.childEngines ?? engines) }
       }),
     telemetrySecrets: async () =>
-      telemetryCredentialValues((await loadState())?.accounts ?? [], (ref) => credentialStore.read(ref)),
+      telemetryCredentialValues((await loadState())?.accounts ?? [], (ref) =>
+        ref.startsWith('account://') ? Promise.resolve(null) : credentialStore.read(ref),
+      ),
     async profileInput() {
       const state = await loadState()
       const secrets = { kind: 'file' as const, path: fileSecretsDir(home) }
