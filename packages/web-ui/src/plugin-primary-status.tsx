@@ -1,4 +1,5 @@
 import type { PackageInstalledDescriptor } from '@agnes/protocol'
+import { useId } from 'react'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
 import { MetaText } from './ui/tag.js'
@@ -69,15 +70,28 @@ export function PluginPrimaryStatus({
   action?: { disabled: boolean; run(): void | Promise<void> } | undefined
 }) {
   const { t } = useUiText('@agnes/web-ui/plugin-primary-status', catalog)
+  const statusId = useId()
+  const reasonId = useId()
   const state = status?.state ?? 'blocked'
-  const setup = status?.nextAction === 'configure-credential' || status?.reasonCode === 'dependency-missing'
-  const reasonKey = `reason.${status?.reasonCode}`
+  const reasonCode = status?.reasonCode
+  const setup = status?.nextAction === 'configure-credential' || reasonCode === 'dependency-missing'
+  const reasonKey = `reason.${reasonCode}`
   const reason = t(reasonKey)
-  // Healthy enabled/disabled rows speak through their switch; only non-nominal states carry extra reason copy.
-  const explanation =
-    state === 'ready' || state === 'disabled' ? '' : reason !== reasonKey ? reason : t('unconfirmed')
+  // Only nominal enabled/disabled rows without retained older generations omit extra copy.
+  const nominal = reasonCode === 'ready' || reasonCode === 'disabled'
+  const explanation = nominal ? '' : reason !== reasonKey ? reason : t('unconfirmed')
+  const hasAction = Boolean(status && status.nextAction !== 'none' && action)
   return (
-    <div data-testid="plugin-primary-status" data-state={state}>
+    <div
+      className="agnes-plugin-primary-status"
+      data-testid="plugin-primary-status"
+      data-state={state}
+      data-reason={reasonCode ?? 'unknown'}
+      data-has-action={hasAction ? 'true' : undefined}
+      role="group"
+      aria-labelledby={statusId}
+      aria-describedby={explanation ? reasonId : undefined}
+    >
       <Badge
         tone={
           state === 'ready'
@@ -89,15 +103,17 @@ export function PluginPrimaryStatus({
                 : 'off'
         }
       >
-        {t(setup ? 'setup-needed' : state)}
+        <span id={statusId}>{t(setup ? 'setup-needed' : state)}</span>
       </Badge>
       {explanation && (
         <>
           {' '}
-          <MetaText data-testid="plugin-status-reason">{explanation}</MetaText>
+          <MetaText id={reasonId} data-testid="plugin-status-reason">
+            {explanation}
+          </MetaText>
         </>
       )}
-      {status && status.nextAction !== 'none' && action && (
+      {hasAction && status && action && (
         <Button
           size="small"
           disabled={action.disabled}

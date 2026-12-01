@@ -35,8 +35,7 @@ export const modelSettingsLocaleCatalog: LocaleCatalog = {
     'modelSettings.slots.editDefaults': 'Change the default for all sessions ›',
 
     'modelSettings.slots.title': 'Auxiliary models',
-    'modelSettings.slots.help':
-      'Models for background work. Applies to new sessions; each choice is saved as you make it.',
+    'modelSettings.slots.help': 'Saves immediately · new sessions only',
     'modelSettings.slots.fast': 'Fast model',
     'modelSettings.slots.fastHelp': 'Used for session titles and lightweight background tasks.',
     'modelSettings.slots.verifier': 'Verifier model',
@@ -107,7 +106,7 @@ export const modelSettingsLocaleCatalog: LocaleCatalog = {
     'modelSettings.slots.editDefaults': '修改所有会话的默认 ›',
 
     'modelSettings.slots.title': '辅助模型',
-    'modelSettings.slots.help': '后台任务用的模型；对新会话生效，选完即保存。',
+    'modelSettings.slots.help': '选完即保存 · 仅影响新会话',
     'modelSettings.slots.fast': '快速模型',
     'modelSettings.slots.fastHelp': '用于标题生成与轻量后台任务',
     'modelSettings.slots.verifier': '验证模型',

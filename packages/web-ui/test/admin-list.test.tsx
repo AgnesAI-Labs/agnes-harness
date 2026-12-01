@@ -535,3 +535,91 @@ it.each(['en', 'zh-CN'] as const)(
     }
   },
 )
+
+it.each(['en', 'zh-CN'] as const)(
+  'keeps ready-with-history and historical-only visible with accessible descriptions while quieting nominal ready in %s',
+  (locale) => {
+    const cases = [
+      {
+        id: '@acme/nominal',
+        state: 'ready' as const,
+        reasonCode: 'ready' as const,
+        expectedLabel: locale === 'en' ? 'Enabled' : '已启用',
+        expectedReason: null,
+      },
+      {
+        id: '@acme/draining',
+        state: 'ready' as const,
+        reasonCode: 'ready-with-history' as const,
+        expectedLabel: locale === 'en' ? 'Enabled' : '已启用',
+        expectedReason:
+          locale === 'en'
+            ? 'Existing conversations keep using their current version.'
+            : '已有对话继续使用原来的版本。',
+      },
+      {
+        id: '@acme/historical',
+        state: 'historical-only' as const,
+        reasonCode: 'historical-only' as const,
+        expectedLabel: locale === 'en' ? 'Inactive for new conversations' : '新对话已停用',
+        expectedReason:
+          locale === 'en'
+            ? 'Existing conversations keep using their current version.'
+            : '已有对话继续使用原来的版本。',
+      },
+    ]
+    const host = document.createElement('div')
+    const rows: PackageInstalledDescriptor[] = cases.map((item) => ({
+      id: item.id,
+      version: '2.0.0',
+      source: { type: 'file', ref: `file:./${item.id}` },
+      integrity: `sha256-${'b'.repeat(64)}`,
+      trusted: true,
+      desired: item.state === 'ready' ? 'enabled' : 'installed-disabled',
+      actual: 'running',
+      blockers: [],
+      contributions: [],
+      primaryStatus: {
+        state: item.state,
+        reasonCode: item.reasonCode,
+        nextAction: 'none',
+        reason: { en: 'Backend reason', 'zh-CN': '后端原因' },
+      },
+    }))
+    const dispose = mountRegion(
+      host,
+      createElement(
+        UiLocaleProvider,
+        { source: purposeSource(locale) },
+        createElement(PluginList, { ...listProps, tab: 'installed', rows }),
+      ),
+    )
+    try {
+      for (const item of cases) {
+        const row = host.querySelector(`[data-plugin-id="${item.id}"]`)
+        const primary = row?.querySelector<HTMLElement>('.agnes-plugin-primary-status')
+        expect(primary).not.toBeNull()
+        expect(primary?.getAttribute('data-state')).toBe(item.state)
+        expect(primary?.getAttribute('data-reason')).toBe(item.reasonCode)
+        expect(primary?.getAttribute('role')).toBe('group')
+        const labelledBy = primary?.getAttribute('aria-labelledby')
+        expect(labelledBy).toBeTruthy()
+        expect(row?.querySelector(`#${CSS.escape(labelledBy ?? '')}`)?.textContent).toBe(item.expectedLabel)
+        const reasonEl = primary?.querySelector('[data-testid="plugin-status-reason"]')
+        const describedBy = primary?.getAttribute('aria-describedby')
+        if (item.expectedReason === null) {
+          expect(reasonEl).toBeNull()
+          expect(describedBy).toBeNull()
+        } else {
+          expect(reasonEl?.textContent).toBe(item.expectedReason)
+          expect(describedBy).toBeTruthy()
+          expect(row?.querySelector(`#${CSS.escape(describedBy ?? '')}`)?.textContent).toBe(
+            item.expectedReason,
+          )
+        }
+      }
+    } finally {
+      dispose()
+    }
+  },
+)

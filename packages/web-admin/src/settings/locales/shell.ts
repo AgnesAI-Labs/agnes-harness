@@ -13,7 +13,6 @@ export const shellCatalog: LocaleCatalog = {
     providerCount: '{kinds} kinds · {count}',
     generationHelp: 'Move sessions to the current plugin version',
     localShort: 'Rescan and trust workspace plugins',
-    runConfigIntro: 'These settings only affect new sessions.',
     compositionDetailsHelp:
       'Bundles layer reusable plugin settings; Preset IDs identify permission profiles. These advanced defaults apply to all new sessions, including agents. Review the effective configuration before saving.',
     isolationDetails: 'Isolation technical details',
@@ -208,7 +207,6 @@ export const shellCatalog: LocaleCatalog = {
     providerCount: '{kinds} 类 · {count} 个',
     generationHelp: '把会话迁移到当前插件版本',
     localShort: '重新加载、信任工作区插件',
-    runConfigIntro: '以下设置只影响新会话。',
     compositionDetailsHelp:
       'Bundle 叠加可复用的插件设置；Preset 标识对应权限方案。这些高级默认值作用于所有新会话，包括智能体；保存前请查看最终生效配置。',
     isolationDetails: '隔离保护技术详情',

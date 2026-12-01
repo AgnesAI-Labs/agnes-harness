@@ -91,7 +91,11 @@ it.each([false, true])(
       expect(pick('workspace-write').checked).toBe(true)
       expect(recipeSelect(host)?.value).toBe('minimal')
       expect(pick('read-only').disabled).toBe(readOnly)
-      expect(host.textContent).toContain('Only affects new sessions.')
+      const scope = host.querySelector<HTMLElement>('[data-testid="security-default-scope"]')
+      expect(scope?.textContent).toContain('Only affects new sessions.')
+      expect(host.querySelector('fieldset.agnes-settings-modes')?.getAttribute('aria-describedby')).toBe(
+        scope?.id,
+      )
       // A locked block says why instead of only greying out.
       expect(host.querySelector('[data-testid="security-default-locked"]')?.textContent ?? null).toBe(
         readOnly ? securityUxCatalog.en?.lockedReadOnly : null,

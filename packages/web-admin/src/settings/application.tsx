@@ -185,10 +185,10 @@ export function ApplicationPanel({ api, canSave }: { api?: PluginAdminApi | unde
           >
             <div className="agnes-settings-stack" data-testid="application-preview-page">
               <ApplicationPreviewSummary preview={preview} application />
-              <p className="agnes-settings-note">
+              <p className="agnes-settings-note" data-testid="application-preview-scope">
                 {tr(
-                  'You can switch applications again from the sidebar.',
-                  '可随时通过侧栏的“切换应用”回到此页。',
+                  'Existing conversations keep their current settings. You can switch applications again from the sidebar.',
+                  '已有对话保持原运行设置。可随时通过侧栏的“切换应用”回到此页。',
                 )}
               </p>
               <div className="home-push-actions">

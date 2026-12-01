@@ -2151,3 +2151,64 @@ it.each([false, true])(
     }
   },
 )
+
+it('binds market wheel scroll motion even when the catalog transitions from loading/empty to populated rows', async () => {
+  const scrollport = document.createElement('div')
+  scrollport.id = 'home-page'
+  const panel = document.createElement('section')
+  panel.setAttribute('data-plugin-tab', 'market')
+  scrollport.append(panel)
+  document.body.append(scrollport)
+  const root = createRoot(panel)
+  let catalog: PackageCatalogDescriptor[] = []
+  let loading = true
+  const view = {
+    tab: 'discover',
+    state: {
+      get loading() {
+        return loading
+      },
+      error: '',
+      get catalog() {
+        return catalog
+      },
+      installed: [],
+      nextCursor: undefined,
+    },
+    query: '',
+    queryRaw: '',
+    kind: '',
+    t: (key: string) => key,
+    purposeText: (key: string) => key,
+    render: () => {},
+    can: () => true,
+    canEffect: () => true,
+    inspecting: () => false,
+    inspectFailure: () => undefined,
+    primaryAction: () => ({ disabled: false, run: () => undefined }),
+    loadCatalog: vi.fn(async () => {}),
+    inspect: vi.fn(async () => ({})),
+  } as unknown as PluginView
+  try {
+    await act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
+    expect(panel.querySelector('[data-testid="market-list"]')).toBeNull()
+    loading = false
+    catalog = [
+      {
+        id: '@acme/cold-loaded',
+        version: '1.0.0',
+        source: { type: 'file', ref: 'file:./cold' },
+        integrity: `sha256-${'c'.repeat(64)}`,
+        compatible: true,
+        provides: ['tool'],
+      } as unknown as PackageCatalogDescriptor,
+    ]
+    await act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
+    expect(panel.querySelector('[data-testid="market-list"]')).not.toBeNull()
+    scrollport.dispatchEvent(new Event('wheel', { bubbles: true }))
+    expect(panel.hasAttribute('data-wheel-scrolling')).toBe(true)
+  } finally {
+    await act(async () => root.unmount())
+    scrollport.remove()
+  }
+})

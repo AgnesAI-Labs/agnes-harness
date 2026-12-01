@@ -134,6 +134,9 @@ it('saves each choice as it is made and refreshes the security card', async () =
     '?settings=model#auxiliary-models',
   )
   // No save or reload buttons: choosing is saving, at the revision the page read.
+  expect(host.querySelector('[data-testid="model-slots-scope"]')?.textContent).toBe(
+    en('modelSettings.slots.help'),
+  )
   expect(host.querySelector('[data-testid="model-slots-save"]')).toBeNull()
   expect(host.querySelector('[data-testid="model-slots-reload"]')).toBeNull()
   await choose(host, 'fast', JSON.stringify(['local', 'reviewer']))
@@ -194,6 +197,9 @@ it.each(['en', 'zh-CN'] as const)(
     )
     const checking = locale === 'en' ? 'Checking availability' : '正在检查可用性'
     const unavailable = locale === 'en' ? 'Unavailable' : '不可用'
+    expect(host.querySelector('[data-testid="model-slots-scope"]')?.textContent).toBe(
+      locale === 'en' ? 'Saves immediately · new sessions only' : '选完即保存 · 仅影响新会话',
+    )
     const select = host.querySelector<HTMLSelectElement>('#model-slot-fast')!
     expect(select.value).toBe(JSON.stringify(['local', 'reviewer']))
     expect(select.disabled).toBe(false)

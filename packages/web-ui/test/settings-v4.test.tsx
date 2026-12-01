@@ -366,6 +366,56 @@ it('lists accounts as rows: logo, default model and count, state tags, fix, and 
   expect(labels()).toEqual(['Edit'])
 })
 
+it.each([
+  ['ready', { enabled: true, credentialConfigured: true }, false, null],
+  ['missing', { enabled: true, credentialConfigured: false }, false, 'API key required before chatting'],
+  [
+    'unverified',
+    { enabled: true, credentialConfigured: true },
+    true,
+    'Saved (connection verified on first chat) · default for new chats',
+  ],
+  [
+    'inactive',
+    { enabled: false, credentialConfigured: true },
+    false,
+    'Disabled · turn on below to use for new chats',
+  ],
+] as const)(
+  'maps primary account summary accurately for %s without falling into unverified copy',
+  async (expectedState, overrides, markUnverified, expectedNote) => {
+    const { SettingsAccounts } = await import('../src/index.js')
+    const host = await render(
+      createElement(SettingsAccounts, {
+        accounts: [
+          {
+            accountId: 'acc-1',
+            label: 'Primary',
+            providerId: 'openai',
+            route: 'openai',
+            baseUrl: 'https://example.invalid',
+            model: 'gpt-5',
+            models: [{ id: 'gpt-5', name: 'GPT-5' }],
+            ...overrides,
+          },
+        ] as never,
+        defaultAccountId: 'acc-1',
+        unverifiedAccountIds: markUnverified ? new Set(['acc-1']) : undefined,
+        disabled: false,
+        onEdit: () => {},
+        onAction: () => {},
+        onCancelRemove: () => {},
+      }),
+    )
+    const summary = host.querySelector<HTMLElement>('[data-testid="accounts-primary-summary"]')
+    expect(summary?.getAttribute('data-state')).toBe(expectedState)
+    const note = summary?.querySelector('[data-testid="accounts-primary-summary-note"]')
+    if (expectedNote === null) expect(note).toBeNull()
+    else expect(note?.textContent).toBe(expectedNote)
+    if (expectedState === 'inactive') expect(summary?.textContent).not.toContain('verified on first chat')
+  },
+)
+
 /** A whole-object setting whose saves settle only when the test says so. */
 function deferredSaves() {
   const calls: { value: string; resolve(): void; reject(): void }[] = []

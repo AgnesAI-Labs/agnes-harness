@@ -13,9 +13,7 @@ import { Welcome, XProvider } from '@agnes/web-ui/x'
 import { type ReactElement, useSyncExternalStore } from 'react'
 import { EMPTY_STATE_DSH_CHILDREN, EMPTY_STATE_SLOT, type EmptyStateRegionMount } from './contracts.js'
 
-type EmptyStateText = (key: string, vars?: Readonly<Record<string, string | number>>) => string
-
-export function EmptyStateBuiltin(_props: { t?: EmptyStateText } = {}): ReactElement {
+export function EmptyStateBuiltin(): ReactElement {
   const identity = useSyncExternalStore(applicationIdentity.subscribe, applicationIdentity.getSnapshot)
   const brand = applicationBrand(document.documentElement.lang)
   return (
@@ -81,9 +79,6 @@ export function mountEmptyStateRegion(
   if (!registry.spec(EMPTY_STATE_SLOT))
     registry.declare(EMPTY_STATE_SLOT as string, { kind: 'single', scope: 'root' }, 'web-shell')
   // Priority 0 is the built-in. Third-party entries can explicitly shadow it with a lower value.
-  const translate: EmptyStateText | undefined = services.locale
-    ? (key, vars) => services.locale?.t(key, vars) ?? key
-    : undefined
   const removeBuiltin = registry.register(
     {
       name: EMPTY_STATE_SLOT as string,
@@ -92,7 +87,7 @@ export function mountEmptyStateRegion(
       priority: 0,
       children: EMPTY_STATE_DSH_CHILDREN,
     },
-    () => <EmptyStateBuiltin {...(translate ? { t: translate } : {})} />,
+    () => <EmptyStateBuiltin />,
   )
   container.replaceChildren()
   const root: AntdRoot = createRegionRenderer(container)

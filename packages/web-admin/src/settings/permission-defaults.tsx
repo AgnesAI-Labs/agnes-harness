@@ -17,7 +17,7 @@ import {
   trackPageRequest,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { PluginAdminApi } from '../admin/plugins/api.js'
 import { captureRequest } from './async-request.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from './locales.js'
@@ -213,12 +213,17 @@ export function PermissionDefaults({
     const state = security.platform.l1.level
     return [isolationTone[state], `${t('commandIsolation')} · ${t(`state.${state}`)}`]
   }
+  const scopeId = useId()
   const locked = !canSave || !snapshot || busy
   const retry = () => pending && void save(pending)
   return (
     <SettingsBlock
       label={t('defaultPermissions')}
-      actions={<span className="agnes-settings-note">{t('defaultHelp')}</span>}
+      actions={
+        <span id={scopeId} className="agnes-settings-note" data-testid="security-default-scope">
+          {t('defaultHelp')}
+        </span>
+      }
       bare
       data-testid="security-default-permissions"
       aria-busy={busy}
@@ -233,6 +238,7 @@ export function PermissionDefaults({
       <fieldset
         className="agnes-settings-modes"
         aria-label={t('defaultPermissions')}
+        aria-describedby={scopeId}
         data-busy={(busy && !!snapshot) || undefined}
       >
         {PERMISSION_LEVELS.map((level) => {

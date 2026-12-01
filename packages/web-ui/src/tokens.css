@@ -1460,13 +1460,16 @@
       left: 1rem;
       max-width: none;
     }
-    body:has(main:not([data-home-page]) :is(#composer, #composer-mount)) .agnes-doctor-notice {
-      bottom: calc(max(1rem, env(safe-area-inset-bottom)) + 9rem);
-    }
     body.sidebar-open .agnes-doctor-notice {
       opacity: 0;
       visibility: hidden;
       pointer-events: none;
+    }
+    body:has(main:not([data-home-page]) :is(#composer, #composer-mount)):not(
+        :has(.client-ui-preparation)
+      ):not(:has(#view-trace[aria-selected="true"]))
+      .agnes-doctor-notice {
+      bottom: calc(max(1rem, env(safe-area-inset-bottom)) + 9rem);
     }
   }
   /* Onboarding shares the modal vocabulary; familiarity comes from the controls, not glass. */

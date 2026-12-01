@@ -246,6 +246,7 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
                     size="small"
                     appearance={file?.path === path ? 'ghost' : 'secondary'}
                     data-testid={path === 'MEMORY.md' ? 'memory-open-index' : 'memory-open-file'}
+                    aria-current={file?.path === path ? 'true' : undefined}
                     disabled={busy || file?.path === path}
                     onClick={() => void request({ cwd, file: path })}
                   >

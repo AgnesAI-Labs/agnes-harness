@@ -206,6 +206,11 @@ export function ModelSlotsPanel({
       className="auxiliary-models-block"
       data-testid="auxiliary-models"
       label={t('modelSettings.slots.title')}
+      actions={
+        <span className="agnes-settings-note" data-testid="model-slots-scope">
+          {t('modelSettings.slots.help')}
+        </span>
+      }
     >
       {optionsState === 'loading' && (
         <SettingsState tone="loading" data-testid="model-slots-options-loading">

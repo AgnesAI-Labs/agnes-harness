@@ -34,14 +34,26 @@ export type SettingsAccountsProps = {
   t?: Translate
 }
 
+type AccountStatus = 'inactive' | 'ready' | 'unverified' | 'missing'
+
 /** Indicators distinguish live-verified connections from manually declared endpoints pending first chat. */
-function accountStatus(
-  account: ConfigAccount,
-  unverified?: ReadonlySet<string>,
-): 'inactive' | 'ready' | 'unverified' | 'missing' {
+function accountStatus(account: ConfigAccount, unverified?: ReadonlySet<string>): AccountStatus {
   if (!account.enabled) return 'inactive'
   if (!account.credentialConfigured) return 'missing'
   return unverified?.has(account.accountId) ? 'unverified' : 'ready'
+}
+
+function summaryKeyFor(status: AccountStatus): string | null {
+  switch (status) {
+    case 'ready':
+      return null
+    case 'missing':
+      return 'accounts.summaryNeedsKey'
+    case 'unverified':
+      return 'accounts.summaryUnverified'
+    case 'inactive':
+      return 'accounts.summaryInactive'
+  }
 }
 
 /** Crisp monogram badge: IP addresses and custom host:port labels show GW instead of a bare digit like "1". */
@@ -295,13 +307,10 @@ export function SettingsAccounts({
                     {primaryAccount.label}
                   </Tag>
                 </div>
-                {primaryStatus !== 'ready' && (
-                  <p>
-                    {t(
-                      primaryStatus === 'missing' ? 'accounts.summaryNeedsKey' : 'accounts.summaryUnverified',
-                    )}
-                  </p>
-                )}
+                {(() => {
+                  const key = summaryKeyFor(primaryStatus)
+                  return key ? <p data-testid="accounts-primary-summary-note">{t(key)}</p> : null
+                })()}
               </div>
               <div className="config-accounts-summary-controls">
                 {primaryAccount.models.length > 1 && onSelectPrimaryModel && primaryStatus !== 'missing' && (

@@ -23,7 +23,7 @@ export function PluginSourceBadge({ item }: { item: PluginPurposeItem }) {
   const { t } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const origin = pluginOrigin(item)
   return (
-    <Badge>
+    <Badge className={`agnes-plugin-source-badge agnes-plugin-source-badge--${origin}`}>
       <span data-testid="plugin-source-badge" data-origin={origin}>
         {t(`origin.${origin}`)}
       </span>

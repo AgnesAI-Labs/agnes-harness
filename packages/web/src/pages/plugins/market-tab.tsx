@@ -192,7 +192,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   if (!canFilterUnknown && filterUnknown) setFilterUnknown(false)
   const detailTrigger = useRef<HTMLElement | null>(null)
   const tail = useRef<HTMLDivElement>(null)
-  const marketSurface = useRef<HTMLDivElement>(null)
+  const marketSurface = useRef<HTMLSpanElement>(null)
   useMarketScrollMotion(marketSurface)
   const latestView = useRef(view)
   latestView.current = view
@@ -305,6 +305,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   }, [count, cursor, hasMore, listKey, moreEntries, rampPending, target])
   return (
     <>
+      <span ref={marketSurface} hidden aria-hidden="true" />
       <PluginToolbar
         view={view}
         t={t}
@@ -347,7 +348,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
           )}
         />
       ) : (
-        <div ref={marketSurface} className="plugins-page-gallery" data-testid="market-list">
+        <div className="plugins-page-gallery" data-testid="market-list">
           {entries
             .slice(0, count)
             .map((entry) =>

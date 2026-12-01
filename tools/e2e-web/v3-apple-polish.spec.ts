@@ -227,11 +227,20 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   }
 
   // Assertion 2b: Check Agents, Automation, MHS, and RSI home pages have 0px horizontal overflow (document AND #home-page) across all 6 viewports without skipping any entry.
-  // Stub the offline MHS CDN media assets so the offline E2E gate checks MHS layout without external network traffic.
+  // Stub offline MHS CDN media and embedded MHS site frames so the offline E2E gate checks MHS layout without external network traffic.
   const stubMhsMedia = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
     await route.fulfill({ status: 204, body: '' })
   }
+  const stubMhsSite = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      body: '<!doctype html><html><body><main><h1>MHS</h1></main></body></html>',
+    })
+  }
   await page.route('https://cos-agent-default.agnes-ai.*/**', stubMhsMedia)
+  await page.route('https://agh.agnes-ai.*/**', stubMhsSite)
+  await page.route('https://mhs.agnes-ai.*/**', stubMhsSite)
   for (const pageId of ['agents', 'automation', 'mhs', 'rsi'] as const) {
     await page.setViewportSize({ width: 1440, height: 900 })
     await expect(page.getByTestId(`home-entry-${pageId}`)).toBeVisible()
@@ -256,6 +265,8 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     }
   }
   await page.unroute('https://cos-agent-default.agnes-ai.*/**', stubMhsMedia)
+  await page.unroute('https://agh.agnes-ai.*/**', stubMhsSite)
+  await page.unroute('https://mhs.agnes-ai.*/**', stubMhsSite)
 
   // Assertion 4a-extra: Unconditionally verify grouped card structure on ScheduleEditor (Automation -> New scheduled task).
   await page.setViewportSize({ width: 1440, height: 900 })

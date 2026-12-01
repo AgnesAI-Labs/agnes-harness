@@ -262,7 +262,9 @@ function AgentList({
               </header>
               <p className="agent-card-summary">{card.summary}</p>
               <p className="agent-card-meta">
-                {resolvePluginMetadata(card.entry.metadata, locale)?.displayName ?? card.entry.id}
+                {t('sourcePlugin', {
+                  name: resolvePluginMetadata(card.entry.metadata, locale)?.displayName ?? card.entry.id,
+                })}
               </p>
               {installed ? (
                 <PluginPrimaryStatus status={installed.primaryStatus} />

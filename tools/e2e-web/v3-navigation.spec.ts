@@ -46,7 +46,21 @@ test('permissions never flash a fallback selection when returning from applicati
       await section(page, 'security')
       await requested
       const cards = page.getByTestId('security-default-permissions')
-      await expect(cards.locator('p.agnes-settings-note')).toHaveCSS('margin-block-end', '12px')
+      const scope = cards.getByTestId('security-default-scope')
+      await expect(scope).toBeVisible()
+      const scopeId = await scope.getAttribute('id')
+      expect(scopeId).toBeTruthy()
+      await expect(cards.locator('fieldset.agnes-settings-modes')).toHaveAttribute(
+        'aria-describedby',
+        scopeId ?? '',
+      )
+      const [scopeBox, modesBox] = await Promise.all([
+        scope.boundingBox(),
+        cards.locator('fieldset.agnes-settings-modes').boundingBox(),
+      ])
+      expect(scopeBox).not.toBeNull()
+      expect(modesBox).not.toBeNull()
+      expect((modesBox?.y ?? 0) - ((scopeBox?.y ?? 0) + (scopeBox?.height ?? 0))).toBeGreaterThanOrEqual(4)
       await expect(cards.locator('input[type="radio"]')).toHaveCount(3)
       await expect(cards.locator('input[type="radio"]:checked')).toHaveCount(0)
       await expect(cards.locator('input[type="radio"]:enabled')).toHaveCount(0)
@@ -621,7 +635,8 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   runtime,
 }) => {
   test.setTimeout(180_000)
-  await preferences(page, 'zh-CN')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await preferences(page, 'zh-CN', 'dark')
   const client = await runtime.connect()
   const session = await client.session.new({
     sessionKey: randomUUID(),
@@ -633,12 +648,16 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   const setSection = (id: string) => local.getByTestId(`settings-nav-${id}`).click()
   const route = () => new URL(page.url()).searchParams.get('settings')
   const advancedGroup = local.getByTestId('settings-advanced')
+  const glowAnimation = () =>
+    local.locator('.empty-state-welcome').evaluate((el) => getComputedStyle(el, '::before').animationName)
   await page.goto(`${runtime.url}/?settings=diagnostics`)
   await expect(local.locator('#config[open]')).toBeVisible()
   await expect(local.locator('#empty-state .empty-state-copy')).toHaveCount(0)
   await expect(local.locator('#empty-state')).toHaveAttribute('data-settings-paused', '')
+  await expect.poll(glowAnimation).toBe('none')
   await local.locator('#config-close').click()
   await expect(local.locator('#empty-state')).not.toHaveAttribute('data-settings-paused', '')
+  await expect.poll(glowAnimation).toBe('home-glow-drift')
   await page.goto(`${runtime.url}/?session=${session.id}&settings=model`)
   await expect(local.locator('#config[open]')).toBeVisible()
   await expect(local.getByTestId('settings-navigation').locator('[data-settings-section]')).toHaveCount(6)

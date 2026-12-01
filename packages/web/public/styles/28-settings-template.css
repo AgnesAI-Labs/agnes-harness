@@ -333,8 +333,12 @@
     gap: var(--s24);
   }
   .settings-shell .config-workspace,
-  .settings-shell .settings-content .agnes-settings-subpage-body:not([hidden]),
   #settings-sections-pane > div > .agnes-settings-page .agnes-settings-page-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+  }
+  .settings-shell .settings-content .agnes-settings-subpage-body:not([hidden]) {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     align-content: start;

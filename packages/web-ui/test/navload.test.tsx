@@ -361,7 +361,18 @@ describe('startup check notice', () => {
     expect(css).toMatch(
       /@media \(max-width: 900px\) \{\s*\.agnes-doctor-notice \{\s*top: auto;[^}]*bottom: max\(1rem, env\(safe-area-inset-bottom\)\);/,
     )
-    expect(css).toMatch(/body\.sidebar-open \.agnes-doctor-notice \{\s*opacity: 0;\s*visibility: hidden;/)
+    const narrowBlock = css.slice(css.indexOf('@media (max-width: 900px)'))
+    const drawerHide = narrowBlock.indexOf('body.sidebar-open .agnes-doctor-notice')
+    const composerLift = narrowBlock.indexOf(
+      'body:has(main:not([data-home-page]) :is(#composer, #composer-mount))',
+    )
+    expect(drawerHide).toBeGreaterThan(-1)
+    expect(composerLift).toBeGreaterThan(drawerHide)
+    expect(narrowBlock).toMatch(
+      /body\.sidebar-open \.agnes-doctor-notice \{\s*opacity: 0;\s*visibility: hidden;\s*pointer-events: none;/,
+    )
+    expect(narrowBlock).toMatch(/:not\(\s*:has\(\.client-ui-preparation\)\s*\)/)
+    expect(narrowBlock).toMatch(/:not\(\s*:has\(#view-trace\[aria-selected="true"\]\)\s*\)/)
   })
 })
 
