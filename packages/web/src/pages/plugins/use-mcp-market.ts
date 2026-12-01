@@ -137,6 +137,7 @@ export function useMcpMarket(enabled: boolean) {
       ResourceAdminApi.context(),
     ])
     let servers: McpServerDescriptor[] = []
+    let serversRead = false
     let context: ResourceAdminContext | undefined
     if (contextResult.status === 'fulfilled') {
       context = contextResult.value
@@ -149,15 +150,20 @@ export function useMcpMarket(enabled: boolean) {
           servers.push(...page.items)
           cursor = page.nextCursor
         }
+        serversRead = true
       } catch {
         // Keep market readable even if MCP server inventory read fails.
       }
     }
     if (!activeRef.current) return
     setState((current) => ({
-      entries: marketResult.status === 'fulfilled' ? marketResult.value.entries : current.entries,
+      entries:
+        marketResult.status === 'fulfilled' &&
+        (marketResult.value.status !== 'failed' || marketResult.value.entries.length > 0)
+          ? marketResult.value.entries
+          : current.entries,
       marketStatus: marketResult.status === 'fulfilled' ? marketResult.value.status : 'failed',
-      servers: context ? servers : current.servers,
+      servers: serversRead ? servers : current.servers,
       ...(context ? { context } : current.context ? { context: current.context } : {}),
       loading: false,
     }))
@@ -204,7 +210,12 @@ export function useMcpMarket(enabled: boolean) {
       const api = new ResourceAdminApi(context)
       setState((current) => ({ ...current, busyId: server.serverId }))
       try {
-        const latest = await api.mcpGet(server.serverId)
+        let latest = await api.mcpGet(server.serverId)
+        if (next && latest.trust !== 'trusted' && context.permissions.includes('mcp.trust')) {
+          const trustReceipt = await api.mcpTrust(latest.serverId, latest.revision, 'trusted')
+          await waitForOperation(api, trustReceipt.operationId, POLL_DELAYS)
+          latest = await api.mcpGet(server.serverId)
+        }
         const receipt = next
           ? await api.mcpEnable(latest.serverId, latest.revision)
           : await api.mcpDisable(latest.serverId, latest.revision)

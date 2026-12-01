@@ -125,10 +125,14 @@ export function CatalogSections<Item>({
   testId?: string
 }) {
   const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>({})
-  const visibleCategories = useMemo(
-    () => categories.filter((category) => groups.some((group) => group.key === category.id)),
-    [categories, groups],
-  )
+  const visibleCategories = useMemo(() => {
+    const known = categories.filter((category) => groups.some((group) => group.key === category.id))
+    const seen = new Set(known.map((category) => category.id))
+    const extras = groups
+      .filter((group) => !seen.has(group.key))
+      .map((group) => ({ id: group.key, label: group.label }))
+    return [...known, ...extras]
+  }, [categories, groups])
   const keys = useMemo(() => groups.map((group) => group.key), [groups])
   const { barRef, activeId, scrollTo, setNode } = useSectionScrollSpy(keys)
   const chipItems = useMemo(

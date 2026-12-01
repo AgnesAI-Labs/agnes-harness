@@ -11,6 +11,7 @@ import {
   PushPage,
   pluginPresentationCatalog,
   SettingsInput,
+  SettingsState,
   StateSwitch,
   usePushStack,
   useUiText,
@@ -222,20 +223,21 @@ export function McpMarketPages({ mcp, t }: { mcp: ReturnType<typeof useMcpMarket
       {active.map((id) => {
         const entry = mcp.state.entries.find((row) => row.id === id)
         const server = mcp.state.servers.find((row) => row.serverId === id)
+        const pageId = pluginPageId({ kind: 'mcp-market', id })
         return (
-          <PushPage
-            key={id}
-            id={pluginPageId({ kind: 'mcp-market', id })}
-            title={entry?.name ?? server?.displayName ?? id}
-          >
+          <PushPage key={id} id={pageId} title={entry?.name ?? server?.displayName ?? id}>
             {entry ? (
               <McpMarketDetailBody
                 entry={entry}
                 server={server}
                 mcp={mcp}
                 t={t}
-                onDone={() => pages.back()}
+                onDone={() => {
+                  if (pages.stack.at(-1) === pageId) pages.back()
+                }}
               />
+            ) : mcp.state.loading ? (
+              <SettingsState tone="loading">{t('mcp.market.loading')}</SettingsState>
             ) : (
               <Banner tone="warning">{t('mcp.market.unavailable')}</Banner>
             )}

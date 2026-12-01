@@ -81,9 +81,10 @@ export function RecommendationRow({ cards, t }: { cards: readonly Recommendation
     setEdges((current) => (current.left === next.left && current.right === next.right ? current : next))
   }, [])
 
+  const cardCount = cards.length
   useEffect(() => {
     const track = trackRef.current
-    if (!track) return
+    if (!track || cardCount === 0) return
     const frame = requestAnimationFrame(updateEdges)
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(updateEdges)
     observer?.observe(track)
@@ -93,7 +94,7 @@ export function RecommendationRow({ cards, t }: { cards: readonly Recommendation
       observer?.disconnect()
       track.removeEventListener('scroll', updateEdges)
     }
-  }, [updateEdges])
+  }, [cardCount, updateEdges])
 
   if (cards.length === 0) return null
 

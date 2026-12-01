@@ -805,11 +805,13 @@ class ResourceAdminPage {
       this.#t('action.remove-mcp'),
       this.#t('action.remove-mcp-summary', { name: server.displayName, revision }),
       async () => {
-        if (resourceDesiredEnabled(server)) {
-          const disabled = await this.track(await this.api().mcpDisable(server.serverId, server.revision))
+        let target = server
+        if (resourceDesiredEnabled(target)) {
+          const disabled = await this.track(await this.api().mcpDisable(target.serverId, target.revision), true)
           if (!disabled) return undefined
+          target = await this.api().mcpGet(target.serverId)
         }
-        return this.api().mcpRemove(server.serverId, server.revision)
+        return this.api().mcpRemove(target.serverId, target.revision)
       },
       { className: 'agh-btn--danger' },
     )

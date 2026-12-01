@@ -9,6 +9,7 @@ import {
   PLUGIN_PRESENTATION_NAMESPACE,
   PushPage,
   pluginPresentationCatalog,
+  SettingsState,
   Tag,
   usePushStack,
   useUiText,
@@ -151,6 +152,8 @@ export function SkillMarketPages({
                 t={t}
                 onInstall={onInstall}
               />
+            ) : skillMarket.state.loading ? (
+              <SettingsState tone="loading">{t('skill.market.loading')}</SettingsState>
             ) : (
               <Banner tone="warning">{t('skill.market.unavailable')}</Banner>
             )}

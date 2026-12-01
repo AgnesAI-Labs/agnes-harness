@@ -314,7 +314,7 @@ function InstalledMcpSection({
                   checked={enabled}
                   disabled={busy || !mcp.canManage}
                   testId={`installed-mcp-toggle-${server.serverId}`}
-                  onToggle={(next) => void mcp.toggle(server, next)}
+                  onToggle={(next) => void mcp.toggle(server, next).catch(() => undefined)}
                 />
               }
             />
