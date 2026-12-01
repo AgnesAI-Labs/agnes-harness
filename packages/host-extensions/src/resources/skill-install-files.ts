@@ -16,6 +16,7 @@ import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import {
   isSkillBundleIgnored,
   isSkillBundleMarker,
+  isSkillBundlePath,
   SKILL_BUNDLE_LIMITS,
   SKILL_BUNDLE_MARKER,
   SKILL_BUNDLE_VERSION,
@@ -209,7 +210,8 @@ export async function readInstallBundle(
       for (let entry = directory.readSync(); entry; entry = directory.readSync()) {
         if (++entries > (complete ? SKILL_BUNDLE_LIMITS.entries : 128)) throw installError('SKILL_SIZE_LIMIT')
         if (complete && isSkillBundleIgnored(entry.name)) continue
-        if (!safeName(entry.name)) throw installError('SKILL_FILE_REFUSED')
+        if (!(complete ? isSkillBundlePath(entry.name) : safeName(entry.name)))
+          throw installError('SKILL_FILE_REFUSED')
         const full = join(path, entry.name)
         checkPath(full)
         if (entry.isSymbolicLink()) throw installError('SKILL_LINK_REFUSED')

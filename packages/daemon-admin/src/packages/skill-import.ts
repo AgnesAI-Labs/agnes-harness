@@ -199,6 +199,26 @@ export function createSkillImportService(options: {
       throw rpcError('SEMANTIC_REJECTED', { reason: 'SKILL_INSTALL_BUSY' })
     mkdirSync(options.directory, { recursive: true, mode: 0o700 })
     const stage = join(options.directory, `source-${randomUUID()}`)
+    const archiveSlug =
+      params.source.type === 'archive'
+        ? (() => {
+            try {
+              const pathname = /^https?:/i.test(params.source.ref)
+                ? new URL(params.source.ref).pathname
+                : params.source.ref
+              const raw = pathname
+                .split(/[\\/]/)
+                .filter(Boolean)
+                .pop()
+                ?.replace(/\.(tar\.gz|tgz|zip)$/i, '')
+              return raw && /^(?!\.\.?$)[A-Za-z0-9._-]{1,128}$/.test(raw) ? raw : undefined
+            } catch {
+              return undefined
+            }
+          })()
+        : undefined
+    const fetchTarget = archiveSlug ? join(stage, archiveSlug) : stage
+    if (archiveSlug) mkdirSync(stage, { recursive: true, mode: 0o700 })
     assertSkillSourceLocation(
       params.source,
       options.workspace,
@@ -212,7 +232,7 @@ export function createSkillImportService(options: {
     let retained = false
     preparing++
     try {
-      const fetched = await fetchSource(params.source, stage, {
+      const fetched = await fetchSource(params.source, fetchTarget, {
         cwd: options.workspace,
         contentOnly: true,
         signal,

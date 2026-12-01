@@ -2,21 +2,22 @@ import type { SkillDescriptor } from '@agnes/protocol'
 import type { SkillFeedEntry } from '@agnes/resource-control-web/types'
 
 function compareVersions(left: string, right: string): number {
-  const a = left
-    .replace(/^v/i, '')
-    .split('.')
-    .map((part) => Number.parseInt(part, 10))
-  const b = right
-    .replace(/^v/i, '')
-    .split('.')
-    .map((part) => Number.parseInt(part, 10))
+  const normA = left.trim().replace(/^v/i, '')
+  const normB = right.trim().replace(/^v/i, '')
+  const [coreA = '', preA = ''] = normA.split('-', 2)
+  const [coreB = '', preB = ''] = normB.split('-', 2)
+  const a = coreA.split('.').map((part) => Number.parseInt(part, 10))
+  const b = coreB.split('.').map((part) => Number.parseInt(part, 10))
   const len = Math.max(a.length, b.length)
   for (let i = 0; i < len; i += 1) {
     const x = Number.isFinite(a[i]) ? (a[i] ?? 0) : 0
     const y = Number.isFinite(b[i]) ? (b[i] ?? 0) : 0
     if (x !== y) return x - y
   }
-  return left.localeCompare(right)
+  if (preA === preB) return 0
+  if (!preA) return 1
+  if (!preB) return -1
+  return preA.localeCompare(preB)
 }
 
 const MARKET_SKILL_VERSIONS_KEY = 'agnes:market-skill-versions'

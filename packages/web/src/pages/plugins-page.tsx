@@ -29,7 +29,7 @@ import { SkillInstallDialog } from './plugins/skill-import.js'
 import { SkillMarketTab } from './plugins/skill-market-view.js'
 import { useCapabilitySummaries } from './plugins/summaries.js'
 import { useMcpMarket } from './plugins/use-mcp-market.js'
-import { useSkillMarket } from './plugins/use-skill-market.js'
+import { removeUserSkillForUpdate, useSkillMarket } from './plugins/use-skill-market.js'
 
 const noSkillsWorkspace = { subscribe: () => () => undefined, getSnapshot: () => undefined }
 
@@ -247,6 +247,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
             canSave={view?.canEffect('packages.activate') ?? false}
             packageRevision={view?.state.externalPackages}
             packageName={packageNameOf}
+            onSkillsChanged={() => void skillMarket.load(false)}
           />
         }
       />
@@ -299,15 +300,33 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
         <SkillInstallDialog
           view={view}
           initialSource={skillInstallSource}
-          t={t}
-          onClose={() => {
-            if (sourceImport) {
-              closeSourceImport()
-            } else if (marketSkillInstall) {
-              recordMarketSkillVersion(marketSkillInstall.id, marketSkillInstall.version)
-              setMarketSkillInstall(null)
+          enable={Boolean(
+            !sourceImport &&
+              marketSkillInstall &&
+              view.canEffect('packages.trust') &&
+              view.canEffect('packages.activate'),
+          )}
+          onBeforeCommit={
+            !sourceImport && marketSkillInstall
+              ? (() => {
+                  const existing = skillMarket.installedFor(marketSkillInstall)
+                  return existing?.sourceIdentity.scope === 'user'
+                    ? () => removeUserSkillForUpdate(existing)
+                    : undefined
+                })()
+              : undefined
+          }
+          onInstalled={() => {
+            if (!sourceImport && marketSkillInstall) {
+              const existing = skillMarket.installedFor(marketSkillInstall)
+              recordMarketSkillVersion(marketSkillInstall.id, marketSkillInstall.version, existing?.resourceId)
               void skillMarket.load(false)
             }
+          }}
+          t={t}
+          onClose={() => {
+            if (sourceImport) closeSourceImport()
+            else if (marketSkillInstall) setMarketSkillInstall(null)
           }}
         />
       )}

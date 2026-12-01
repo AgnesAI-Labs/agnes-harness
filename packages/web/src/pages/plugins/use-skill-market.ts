@@ -4,6 +4,21 @@ import type { SkillFeedEntry, SkillFeedStatus } from '@agnes/resource-control-we
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildInstalledSkillLookup } from './skill-feed-match.js'
 
+/** Remove an existing user-scoped Skill before committing a market update to the same directory. */
+export async function removeUserSkillForUpdate(skill: SkillDescriptor): Promise<void> {
+  const ctx = await ResourceAdminApi.context()
+  const api = new ResourceAdminApi(ctx)
+  const receipt = await api.skillRemove(skill.resourceId, skill.revision)
+  const deadline = Date.now() + 30_000
+  while (Date.now() < deadline) {
+    const op = await api.operation(receipt.operationId)
+    if (op.state === 'succeeded') return
+    if (op.state === 'failed' || op.state === 'cancelled') throw new Error(op.error?.message ?? 'Remove failed')
+    await new Promise((resolve) => setTimeout(resolve, 150))
+  }
+  throw new Error('Timed out removing existing skill')
+}
+
 export type SkillMarketState = Readonly<{
   entries: readonly SkillFeedEntry[]
   feedStatus: SkillFeedStatus

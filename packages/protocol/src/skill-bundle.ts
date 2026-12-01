@@ -63,9 +63,9 @@ export function isSkillBundlePath(path: string): boolean {
   )
 }
 
-/** Editor, VCS and OS metadata (`.git*`, `.DS_Store`, `Thumbs.db`) that never belongs to a bundle. */
+/** Editor, VCS and OS metadata (`.git*`, `.DS_Store`, `__MACOSX`, `Thumbs.db`) that never belongs to a bundle. */
 export function isSkillBundleIgnored(name: string): boolean {
-  return name.startsWith('.') || /^(thumbs\.db|desktop\.ini)$/i.test(name)
+  return name.startsWith('.') || name === '__MACOSX' || /^(thumbs\.db|desktop\.ini)$/i.test(name)
 }
 
 export function skillBundleFileKind(path: string): 'text' | 'binary' | undefined {
