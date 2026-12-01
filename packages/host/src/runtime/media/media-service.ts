@@ -56,7 +56,9 @@ export type MediaServiceDeps = Readonly<{
   sleep?: ((ms: number, signal: AbortSignal) => Promise<void>) | undefined
 }>
 
-const DEFAULT_IMAGE_TIMEOUT_MS = 180_000
+// Stay safely below Core's 180s per-tool hard abort ceiling so image timeouts always return a
+// model-attributed error instead of Core's generic "outcome unknown" interruption.
+const DEFAULT_IMAGE_TIMEOUT_MS = 150_000
 
 /**
  * Host-level media generation service backing `_agnes/v1/media.catalog` (Settings discovery)
@@ -156,7 +158,9 @@ export class MediaService {
     signal: AbortSignal,
   ): Promise<readonly MediaImageOutput[]> {
     const { candidate, access } = await this.resolveCandidateAndAccess('image', req.target)
-    const combinedSignal = AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)])
+    const modelTag = candidate.label ? `${candidate.model} (${candidate.label})` : candidate.model
+    const timeoutSignal = AbortSignal.timeout(this.timeoutMs)
+    const combinedSignal = AbortSignal.any([signal, timeoutSignal])
     try {
       const wireInput = {
         baseUrl: access.baseUrl,
@@ -181,23 +185,30 @@ export class MediaService {
         ...(item.revisedPrompt ? { revisedPrompt: item.revisedPrompt } : {}),
       }))
     } catch (error) {
+      if (timeoutSignal.aborted && !signal.aborted) {
+        throw new MediaServiceError(
+          'timeout',
+          `[${modelTag}] Image generation timed out after ${Math.round(this.timeoutMs / 1000)}s`,
+          { providerCode: 'TIMEOUT', retryable: true },
+        )
+      }
       if (error instanceof MediaImageWireError) {
         if (error.code === 'ABORTED' || error.code === 'TIMEOUT') {
-          throw new MediaServiceError('timeout', error.message, {
+          throw new MediaServiceError('timeout', `[${modelTag}] ${error.message}`, {
             providerCode: error.code,
             retryable: false,
           })
         }
-        throw new MediaServiceError('provider', error.message, {
+        throw new MediaServiceError('provider', `[${modelTag}] ${error.message}`, {
           providerCode: error.code,
           retryable: error.detail.retryable,
           ...(error.detail.retryAfterMs === undefined ? {} : { retryAfterMs: error.detail.retryAfterMs }),
         })
       }
       if (combinedSignal.aborted) {
-        throw new MediaServiceError('timeout', 'Image generation timed out or was cancelled')
+        throw new MediaServiceError('timeout', `[${modelTag}] Image generation timed out or was cancelled`)
       }
-      throw new MediaServiceError('provider', 'Image generation failed')
+      throw new MediaServiceError('provider', `[${modelTag}] Image generation failed`)
     }
   }
 
@@ -208,6 +219,7 @@ export class MediaService {
    */
   async generateVideoRaw(req: MediaVideoRequest, signal: AbortSignal): Promise<MediaVideoOutput> {
     const { candidate, access } = await this.resolveCandidateAndAccess('video', req.target)
+    const modelTag = candidate.label ? `${candidate.model} (${candidate.label})` : candidate.model
     try {
       const res = await generateOpenAiVideo({
         baseUrl: access.baseUrl,
@@ -235,21 +247,21 @@ export class MediaService {
     } catch (error) {
       if (error instanceof MediaVideoWireError) {
         if (error.code === 'ABORTED' || error.code === 'TIMEOUT') {
-          throw new MediaServiceError('timeout', error.message, {
+          throw new MediaServiceError('timeout', `[${modelTag}] ${error.message}`, {
             providerCode: error.code,
             retryable: false,
           })
         }
-        throw new MediaServiceError('provider', error.message, {
+        throw new MediaServiceError('provider', `[${modelTag}] ${error.message}`, {
           providerCode: error.code,
           retryable: error.detail.retryable,
           ...(error.detail.retryAfterMs === undefined ? {} : { retryAfterMs: error.detail.retryAfterMs }),
         })
       }
       if (signal.aborted) {
-        throw new MediaServiceError('timeout', 'Video generation cancelled')
+        throw new MediaServiceError('timeout', `[${modelTag}] Video generation cancelled`)
       }
-      throw new MediaServiceError('provider', 'Video generation failed')
+      throw new MediaServiceError('provider', `[${modelTag}] Video generation failed`)
     }
   }
 

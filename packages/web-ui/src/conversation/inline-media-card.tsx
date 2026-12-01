@@ -13,6 +13,7 @@ export type InlineMediaCardProps = Readonly<{
   url?: string
   name: string
   description?: string
+  model?: string
   sha256: string
   mime: string
   sessionId?: string
@@ -23,6 +24,12 @@ export type InlineMediaCardProps = Readonly<{
   onDownload(): void
 }>
 
+function extractModelFromDescription(description?: string): string | undefined {
+  if (!description) return undefined
+  const match = /^([A-Za-z0-9][A-Za-z0-9._:/-]{1,79})\s·\s/.exec(description.trim())
+  return match?.[1]
+}
+
 /**
  * Inline image & video deliverable card with floating edit and download controls.
  * Images render full-bleed inside a rounded frame with a bottom-left "编辑" pill (opens the
@@ -32,6 +39,7 @@ export function InlineMediaCard({
   url,
   name,
   description,
+  model,
   sha256,
   mime,
   sessionId,
@@ -41,6 +49,7 @@ export function InlineMediaCard({
   zh,
   onDownload,
 }: InlineMediaCardProps) {
+  const resolvedModel = model?.trim() || extractModelFromDescription(description)
   const openEditor = () => {
     if (!url || isVideo) return
     const detail: InlineMediaOpenDetail = {
@@ -123,6 +132,20 @@ export function InlineMediaCard({
             {zh ? (isVideo ? '正在加载视频…' : '正在加载图片…') : isVideo ? 'Loading video…' : 'Loading image…'}
           </div>
         )
+      )}
+      {url && resolvedModel && (
+        <div className="deliverable-media-model" data-testid="deliverable-media-model">
+          <Icon name={isVideo ? 'play' : 'sparkles'} size={16} />
+          <span>
+            {zh
+              ? isVideo
+                ? `生视频模型：${resolvedModel}`
+                : `生图模型：${resolvedModel}`
+              : isVideo
+                ? `Video model: ${resolvedModel}`
+                : `Image model: ${resolvedModel}`}
+          </span>
+        </div>
       )}
       {error && <StatusMessage kind="error">{error}</StatusMessage>}
     </section>

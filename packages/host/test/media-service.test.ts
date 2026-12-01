@@ -150,6 +150,34 @@ describe('MediaCapabilityResolver & MediaService', () => {
     expect(outputs[0]?.model).toBe('google/gemini-2.5-flash-image')
     expect(outputs[0]?.mimeType).toBe('image/png')
     expect(Buffer.from(outputs[0]!.bytes)).toEqual(pngBytes)
+
+    // Upstream image errors must preserve the model tag and real upstream error body.
+    const failingService = new MediaService({
+      configuration: {
+        get: async () => ({
+          profile: 'local-dev',
+          revision: 1,
+          configured: true,
+          provider: null,
+          accounts: [openRouterAccount],
+          defaultAccountId: 'acct-or',
+          effect: 'new-sessions',
+        }),
+        modelSlots: async () => slots,
+        resolveRouteCredential: async (route: string) =>
+          route === 'account-acct-or'
+            ? { baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'sk-test', providerId: 'openrouter' }
+            : undefined,
+      },
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ error: { message: 'edits endpoint not permitted for this model' } }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        })) as typeof globalThis.fetch,
+    })
+    await expect(
+      failingService.asPort().generateImage({ prompt: 'edit cat' }, new AbortController().signal),
+    ).rejects.toThrow(/google\/gemini-2\.5-flash-image.*HTTP 403.*edits endpoint not permitted/)
   })
 
   it('resolves video candidates and executes async video generation through MediaGenerationPort', async () => {

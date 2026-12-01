@@ -116,12 +116,43 @@ function mapAspectRatioToSize(aspectRatio: string | undefined): string | undefin
   }
 }
 
+function extractUpstreamErrorMessage(raw: string, secretToRedact?: string): string | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  let msg = ''
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (plain(parsed)) {
+      const errObj = plain(parsed.error) ? parsed.error : undefined
+      msg =
+        (typeof errObj?.message === 'string' && errObj.message) ||
+        (typeof parsed.message === 'string' && parsed.message) ||
+        (typeof parsed.detail === 'string' && parsed.detail) ||
+        (typeof parsed.error === 'string' && parsed.error) ||
+        ''
+    }
+  } catch {
+    // Only surface structured JSON error messages; never echo arbitrary raw response bodies.
+    return undefined
+  }
+  let sanitized = msg.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!sanitized) return undefined
+  if (secretToRedact && secretToRedact.length >= 6) {
+    sanitized = sanitized.split(secretToRedact).join('[REDACTED]')
+  }
+  sanitized = sanitized
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9._-]{8,}\b/g, '[REDACTED]')
+  return sanitized.length > 240 ? `${sanitized.slice(0, 240)}…` : sanitized
+}
+
 async function fetchChecked(
   fetchImpl: typeof globalThis.fetch,
   url: string,
   init: RequestInit,
   apiLabel: string,
   now: () => number,
+  secretToRedact?: string,
 ): Promise<Response> {
   let response: Response
   try {
@@ -137,12 +168,18 @@ async function fetchChecked(
     )
   }
   if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined)
+    let rawBody = ''
+    try {
+      rawBody = await readCapped(response, 8_192, init.signal ?? new AbortController().signal)
+    } catch {
+      await response.body?.cancel().catch(() => undefined)
+    }
+    const detail = extractUpstreamErrorMessage(rawBody, secretToRedact)
     const classified = classifyHttpStatus(response.status)
     const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), now())
     throw new MediaImageWireError(
       classified.code,
-      `${apiLabel} ${classified.code} (HTTP ${response.status})`,
+      `${apiLabel} ${classified.code} (HTTP ${response.status})${detail ? `: ${detail}` : ''}`,
       {
         status: response.status,
         retryable: classified.retryable,
@@ -239,6 +276,7 @@ export async function callChatModalitiesImage(input: MediaImageWireInput): Promi
     },
     'chat-modalities-image',
     now,
+    input.apiKey,
   )
   let raw: string
   try {
@@ -386,6 +424,7 @@ export async function callOpenAiImages(input: MediaImageWireInput): Promise<Medi
       },
       'openai-images-edit',
       now,
+      input.apiKey,
     )
   } else {
     const payload: Record<string, unknown> = {
@@ -410,6 +449,7 @@ export async function callOpenAiImages(input: MediaImageWireInput): Promise<Medi
       },
       'openai-images',
       now,
+      input.apiKey,
     )
   }
   let raw: string

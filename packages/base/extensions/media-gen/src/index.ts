@@ -217,7 +217,7 @@ export function createGenerateImageTool(
   return defineTool({
     name: 'generate_image',
     description:
-      'Generate or edit an image using the user-configured image generation model. Always use this tool when the user asks to generate, draw, paint, design, or edit an image (do not substitute hand-written SVG code unless the user explicitly asks for SVG). Automatically stores the result as a session artifact and displays the image directly inline in the conversation — do not call present or ui_render again. Only writes to the workspace filesystem when outputPath is explicitly requested. For follow-up edits to an earlier image, pass its artifact://<sha256> URI (or a workspace image file path) in referenceImages.',
+      'Generate or edit an image using the user-configured image generation model. Always use this tool when the user asks to generate, draw, paint, design, or edit an image (do not substitute hand-written SVG code unless the user explicitly asks for SVG). Automatically stores the result as a session artifact and displays the image directly inline in the conversation — do not call present or ui_render again. Only writes to the workspace filesystem when outputPath is explicitly requested. For follow-up edits to an earlier image, pass its artifact://<sha256> URI (or a workspace image file path) in referenceImages. Always state which image model was used in your reply. If the image model returns an error (such as HTTP 403/401/429, unsupported edit endpoint, or timeout), report the exact failing image model name and reason to the user immediately instead of giving a vague refusal or silently retrying identical parameters.',
     parameters: Type.Object(
       {
         prompt: Type.String({
@@ -398,7 +398,12 @@ export function createGenerateImageTool(
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         return {
-          content: [{ type: 'text', text: `generate_image failed: ${message}` }],
+          content: [
+            {
+              type: 'text',
+              text: `generate_image failed: ${message}\nReport this image model error (including the model name and exact reason) to the user immediately; do not silently retry identical parameters.`,
+            },
+          ],
           isError: true,
         }
       }
@@ -413,7 +418,7 @@ export function createGenerateVideoTool(
   return defineTool({
     name: 'generate_video',
     description:
-      'Generate a short video clip using the user-configured video generation model (such as OpenAI Sora / /v1/videos compatible endpoints). Supports text-to-video and optional image-to-video via referenceImage (an artifact://<sha256> URI or workspace image path). Automatically stores the MP4/WebM clip in session artifacts and displays an inline video player directly in the conversation — do not call present or ui_render again. Only writes to the workspace filesystem when outputPath is explicitly requested.',
+      'Generate a short video clip using the user-configured video generation model (such as OpenAI Sora / /v1/videos compatible endpoints). Supports text-to-video and optional image-to-video via referenceImage (an artifact://<sha256> URI or workspace image path). Automatically stores the MP4/WebM clip in session artifacts and displays an inline video player directly in the conversation — do not call present or ui_render again. Only writes to the workspace filesystem when outputPath is explicitly requested. Always state which video model was used in your reply. If the video model fails (such as queue full, HTTP 4xx/5xx, or timeout), report the exact failing video model name and reason to the user immediately.',
     parameters: Type.Object(
       {
         prompt: Type.String({
@@ -551,7 +556,12 @@ export function createGenerateVideoTool(
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         return {
-          content: [{ type: 'text', text: `generate_video failed: ${message}` }],
+          content: [
+            {
+              type: 'text',
+              text: `generate_video failed: ${message}\nReport this video model error (including the model name and exact reason) to the user immediately.`,
+            },
+          ],
           isError: true,
         }
       }

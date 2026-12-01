@@ -71,6 +71,7 @@ describe('InlineMediaCard and ImageEditor', () => {
           createElement(InlineMediaCard, {
             url: 'blob:test-video',
             name: 'kitten.mp4',
+            description: 'agnes-video-2.5-flash · kitten playing · 4s',
             sha256: 'c'.repeat(64),
             mime: 'video/mp4',
             sessionId: 'sess-1',
@@ -85,6 +86,9 @@ describe('InlineMediaCard and ImageEditor', () => {
       expect(videoDownload).toBeTruthy()
       expect(videoDownload.className).toContain('deliverable-media-download-btn')
       expect(host.textContent).not.toContain('下载视频')
+      expect(host.querySelector('[data-testid="deliverable-media-model"]')?.textContent).toContain(
+        '生视频模型：agnes-video-2.5-flash',
+      )
       videoDownload.click()
       expect(onDownload).toHaveBeenCalledTimes(2)
     } finally {

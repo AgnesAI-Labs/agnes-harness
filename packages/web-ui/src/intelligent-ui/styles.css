@@ -1172,6 +1172,15 @@
     left: 12px;
     z-index: 2;
   }
+  .deliverable-media-model {
+    margin-top: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--font-size-xs);
+    color: var(--agnes-text-secondary);
+    line-height: 1.4;
+  }
 
   /* Right-side Image Editor with draggable floating dark pill toolbar */
   .agnes-image-editor {
