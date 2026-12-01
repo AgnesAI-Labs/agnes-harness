@@ -91,7 +91,9 @@ describe('home entry names', () => {
       })
       expect(zhFrame.tagName).toBe('IFRAME')
       expect(zhFrame.getAttribute('src')).toBe(`${DEFAULT_MHS_SITE_URL}/`)
-      expect(document.body.classList.contains('sidebar-collapsed')).toBe(true)
+      await waitFor(() => {
+        expect(document.body.classList.contains('sidebar-collapsed')).toBe(true)
+      })
       await act(async () => root.render(createElement(MhsEmbeddedPage, { context: { t: enT } })))
       const enFrame = await waitFor(() => {
         const frame = host.querySelector('[data-testid="mhs-embed-frame"]')
