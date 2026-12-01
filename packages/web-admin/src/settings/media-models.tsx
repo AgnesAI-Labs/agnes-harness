@@ -135,6 +135,26 @@ function endpointHost(baseUrl: string): string {
 const isZh = () =>
   typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('zh')
 
+function readMediaAccountParam(): string | undefined {
+  if (typeof window === 'undefined') return undefined
+  const value = new URL(window.location.href).searchParams.get('mediaAccount')?.trim()
+  return value || undefined
+}
+
+function syncMediaAccountParam(accountId: string | undefined): void {
+  if (typeof window === 'undefined') return
+  try {
+    const url = new URL(window.location.href)
+    const current = url.searchParams.get('mediaAccount') ?? undefined
+    if (current === accountId) return
+    if (accountId) url.searchParams.set('mediaAccount', accountId)
+    else url.searchParams.delete('mediaAccount')
+    history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    // Ignore history restrictions in non-standard environments.
+  }
+}
+
 export type MediaModelsPanelProps = {
   client: SideModelsClient
   configuration: ConfigSnapshot | undefined
@@ -222,6 +242,22 @@ export function MediaModelsPanel({
   const videoOptions = useMemo(() => collectOptions(accounts, 'video'), [accounts])
   const imageDedicated = useMemo(() => dedicatedAccountsFor(accounts, 'image'), [accounts])
   const videoDedicated = useMemo(() => dedicatedAccountsFor(accounts, 'video'), [accounts])
+
+  // Keep `?mediaAccount=<id>` in sync with the open Level 3 detail subpage so F5 reloads recover cleanly.
+  useEffect(() => {
+    const top = subpages.stack.at(-1)
+    if (top === SUBPAGE_IDS.image.detail) {
+      const target = editingAccountId.image ?? readMediaAccountParam() ?? imageDedicated[0]?.accountId
+      if (target) syncMediaAccountParam(target)
+      return
+    }
+    if (top === SUBPAGE_IDS.video.detail) {
+      const target = editingAccountId.video ?? readMediaAccountParam() ?? videoDedicated[0]?.accountId
+      if (target) syncMediaAccountParam(target)
+      return
+    }
+    syncMediaAccountParam(undefined)
+  }, [subpages.stack, editingAccountId, imageDedicated, videoDedicated])
 
   const saveSlot = async (kind: MediaKind, encoded: string) => {
     if (!slotsState?.canSave || busy) return
@@ -362,7 +398,9 @@ export function MediaModelsPanel({
             ? '未配置可用模型'
             : 'No eligible model configured'
 
-    const editingAccount = dedicated.find((row) => row.accountId === editingAccountId[kind])
+    const requestedId = editingAccountId[kind] ?? readMediaAccountParam()
+    const editingAccount =
+      (requestedId ? dedicated.find((row) => row.accountId === requestedId) : undefined) ?? dedicated[0]
     const badgeGlyph = isImage ? (zh ? '图' : 'I') : zh ? '视' : 'V'
 
     return (
@@ -633,7 +671,7 @@ export function MediaModelsPanel({
 
         {/* Level 3: Account detail (edit/view) subpage */}
         <SettingsSubpage id={ids.detail} title={zh ? '账户详情' : 'Account details'}>
-          {editingAccount && (
+          {editingAccount ? (
             <MediaAccountEditor
               key={editingAccount.accountId}
               kind={kind}
@@ -647,6 +685,25 @@ export function MediaModelsPanel({
               onDelete={(accountId) => runAccountAction(accountId, 'remove')}
               onCancel={() => subpages.close()}
             />
+          ) : (
+            effectiveConfig !== undefined && (
+              <SettingsGroup className="side-models-empty">
+                <EmptyState
+                  icon={<Icon name={isImage ? 'sparkles' : 'play'} />}
+                  title={zh ? '未找到对应的专用账户' : 'Dedicated account not found'}
+                  description={
+                    zh
+                      ? '该账户可能已被删除，请返回列表重新选择。'
+                      : 'This account may have been removed. Go back to pick another one.'
+                  }
+                />
+                <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: '12px' }}>
+                  <Button htmlType="button" appearance="ghost" onClick={() => subpages.back()}>
+                    {zh ? '返回列表' : 'Back to list'}
+                  </Button>
+                </div>
+              </SettingsGroup>
+            )
           )}
         </SettingsSubpage>
 

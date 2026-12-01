@@ -225,4 +225,88 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
       ],
     })
   })
+
+  it('restores the Level 3 account detail page cleanly on cold deep-link reload', async () => {
+    document.documentElement.lang = 'zh-CN'
+    history.replaceState(null, '', '/?settings=media/video-models/video-account&mediaAccount=video-b')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ revision: 1, slots: {}, canSave: true })),
+    )
+
+    const videoAccounts: ConfigAccount[] = [
+      {
+        accountId: 'video-a',
+        label: 'Video A',
+        providerId: 'agnes-media-image',
+        route: 'account-video-a',
+        baseUrl: 'https://a.example/v1',
+        authType: 'api-key',
+        credentialConfigured: true,
+        enabled: true,
+        model: 'sora-2',
+        models: [
+          {
+            id: 'sora-2',
+            name: 'sora-2',
+            contextWindow: 128000,
+            maxTokens: 8192,
+            mediaCapabilities: ['video'],
+            mediaWire: 'openai-videos',
+          },
+        ],
+      },
+      {
+        accountId: 'video-b',
+        label: 'Video B',
+        providerId: 'agnes-media-image',
+        route: 'account-video-b',
+        baseUrl: 'https://b.example/v1',
+        authType: 'api-key',
+        credentialConfigured: true,
+        enabled: true,
+        model: 'agnes-video-2.5-flash',
+        models: [
+          {
+            id: 'agnes-video-2.5-flash',
+            name: 'agnes-video-2.5-flash',
+            contextWindow: 128000,
+            maxTokens: 8192,
+            mediaCapabilities: ['video'],
+            mediaWire: 'openai-videos',
+          },
+        ],
+      },
+    ]
+
+    const client: SideModelsClient = {
+      get: vi.fn(async () => snapshot(videoAccounts)),
+      test: vi.fn(async () => ({ verified: true, models: [] })),
+      save: vi.fn(async () => snapshot(videoAccounts)),
+      account: vi.fn(async () => snapshot(videoAccounts)),
+    }
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    roots.push(root)
+    await act(async () => {
+      root.render(
+        createElement(
+          SettingsPage,
+          { routeId: 'media', title: '图像与视频' },
+          createElement(MediaModelsPanel, {
+            client,
+            configuration: snapshot(videoAccounts),
+            canSave: true,
+            onSaved: vi.fn(),
+          }),
+        ),
+      )
+    })
+
+    const baseUrlInput = host.querySelector('[data-testid="media-editor-baseurl-video"]') as HTMLInputElement
+    expect(baseUrlInput).toBeTruthy()
+    expect(baseUrlInput.value).toBe('https://b.example/v1')
+  })
 })
