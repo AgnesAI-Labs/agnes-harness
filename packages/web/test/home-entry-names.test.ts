@@ -54,12 +54,16 @@ describe('home entry names', () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
     expect(resolveMhsSiteUrl('zh-CN', 'http://127.0.0.1:4321')).toBe('http://127.0.0.1:4321/')
     expect(resolveMhsSiteUrl('en', 'http://127.0.0.1:4321/')).toBe('http://127.0.0.1:4321/en/')
+    expect(resolveMhsSiteUrl('zh-CN', 'https://*.example.com')).toBe(`${DEFAULT_MHS_SITE_URL}/`)
+    expect(resolveMhsSiteUrl('en', 'https://*.agnes-ai.cn/en/')).toBe(`${DEFAULT_MHS_SITE_URL}/en/`)
     const configMeta = document.head.appendChild(document.createElement('meta'))
     configMeta.id = 'agnes-config'
     configMeta.dataset.mhsSite = 'http://127.0.0.1:4321'
     try {
       expect(resolveMhsSiteUrl('zh-CN')).toBe('http://127.0.0.1:4321/')
       expect(resolveMhsSiteUrl('en')).toBe('http://127.0.0.1:4321/en/')
+      configMeta.dataset.mhsSite = 'https://*.example.com'
+      expect(resolveMhsSiteUrl('zh-CN')).toBe(`${DEFAULT_MHS_SITE_URL}/`)
     } finally {
       configMeta.remove()
     }
@@ -91,6 +95,28 @@ describe('home entry names', () => {
       })
       expect(zhFrame.tagName).toBe('IFRAME')
       expect(zhFrame.getAttribute('src')).toBe(`${DEFAULT_MHS_SITE_URL}/`)
+      const zhHint = host.querySelector('[data-testid="mhs-network-hint"]')
+      const zhExternal = host.querySelector('[data-testid="mhs-open-external"]')
+      expect(zhHint?.textContent).toBe(zhT('home.mhs.networkHint'))
+      expect(zhExternal?.tagName).toBe('A')
+      expect(zhExternal?.getAttribute('href')).toBe(`${DEFAULT_MHS_SITE_URL}/`)
+      expect(zhExternal?.getAttribute('target')).toBe('_blank')
+      expect(zhExternal?.getAttribute('rel')).toBe('noopener noreferrer')
+      expect(zhExternal?.textContent).toContain('在浏览器中打开')
+      await act(async () => {
+        window.dispatchEvent(new Event('offline'))
+      })
+      expect(host.querySelector('[data-testid="mhs-embed-bar"]')?.getAttribute('data-offline')).toBe('true')
+      expect(host.querySelector('[data-testid="mhs-network-hint"]')?.textContent).toBe(
+        zhT('home.mhs.offlineHint'),
+      )
+      await act(async () => {
+        window.dispatchEvent(new Event('online'))
+      })
+      expect(host.querySelector('[data-testid="mhs-embed-bar"]')?.getAttribute('data-offline')).toBeNull()
+      expect(host.querySelector('[data-testid="mhs-network-hint"]')?.textContent).toBe(
+        zhT('home.mhs.networkHint'),
+      )
       await waitFor(() => {
         expect(document.body.classList.contains('sidebar-collapsed')).toBe(true)
       })
@@ -101,6 +127,12 @@ describe('home entry names', () => {
         return frame
       })
       expect(enFrame.getAttribute('src')).toBe(`${DEFAULT_MHS_SITE_URL}/en/`)
+      expect(host.querySelector('[data-testid="mhs-network-hint"]')?.textContent).toBe(
+        enT('home.mhs.networkHint'),
+      )
+      const enExternal = host.querySelector('[data-testid="mhs-open-external"]')
+      expect(enExternal?.getAttribute('href')).toBe(`${DEFAULT_MHS_SITE_URL}/en/`)
+      expect(enExternal?.textContent).toContain('Open in browser')
       await act(async () => root.unmount())
       expect(document.body.classList.contains('sidebar-collapsed')).toBe(false)
     } finally {

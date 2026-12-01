@@ -1,3 +1,5 @@
+import { isIP } from 'node:net'
+
 export function loopbackOrigin(value: string): URL {
   let origin: URL
   try {
@@ -130,7 +132,7 @@ export function acceptsWebRequest(
 }
 
 export const DEFAULT_MHS_SITE_ORIGIN = 'https://agh.agnes-ai.cn'
-const DEFAULT_MHS_HUB_ORIGIN = 'https://agnes-hardware-website-test.aisi-devops.com'
+export const DEFAULT_MHS_HUB_ORIGIN = 'https://mhs.agnes-ai.cn'
 const DEV_MHS_ORIGINS = ['http://127.0.0.1:4321', 'http://127.0.0.1:4173']
 
 /** Exact MHS site origin injected into `index.html`; falls back to production when unset or unsafe. */
@@ -149,15 +151,26 @@ function privateIpv4Host(hostname: string): boolean {
   )
 }
 
+function explicitHost(hostname: string): boolean {
+  if (!hostname || hostname.length > 253) return false
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    return isIP(hostname.slice(1, -1)) === 6
+  }
+  if (isIP(hostname) === 4) return true
+  const labels = hostname.split('.')
+  if (labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu.test(label))) return false
+  return !/^\d+$/u.test(labels.at(-1) ?? '')
+}
+
 function exactEmbedOrigin(raw: string | undefined): string | undefined {
-  if (!raw) return undefined
+  if (!raw?.trim()) return undefined
   let parsed: URL
   try {
     parsed = new URL(raw)
   } catch {
     return undefined
   }
-  if (parsed.username || parsed.password) return undefined
+  if (parsed.username || parsed.password || !explicitHost(parsed.hostname)) return undefined
   if (parsed.protocol === 'https:') return parsed.origin
   if (
     parsed.protocol === 'http:' &&

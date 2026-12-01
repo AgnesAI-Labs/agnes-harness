@@ -245,7 +245,7 @@ it('issues a fresh CSP style nonce for each served HTML document', async () => {
           "'self'",
           'blob:',
           'https://agh.agnes-ai.cn',
-          'https://agnes-hardware-website-test.aisi-devops.com',
+          'https://mhs.agnes-ai.cn',
           cloudOrigin,
         ])
         expect(directives['media-src']).toEqual(["'self'", 'blob:', ...cdn])
@@ -264,6 +264,7 @@ it('issues a fresh CSP style nonce for each served HTML document', async () => {
     expect(new Set(nonces).size).toBe(nonces.length)
 
     const previousMhsSiteUrl = process.env.AGNES_MHS_SITE_URL
+    const previousMhsHubUrl = process.env.AGNES_MHS_HUB_URL
     try {
       process.env.AGNES_MHS_SITE_URL = 'https://site.example.com/en/'
       const overridden = await fetch(`${server.url}/`)
@@ -271,9 +272,25 @@ it('issues a fresh CSP style nonce for each served HTML document', async () => {
       const overriddenBody = await overridden.text()
       expect(overriddenBody).toContain('data-mhs-site="https://site.example.com"')
       expect(overridden.headers.get('content-security-policy')).toContain('https://site.example.com')
+
+      process.env.AGNES_MHS_SITE_URL = 'https://*.example.com'
+      process.env.AGNES_MHS_HUB_URL = 'https://*.agnes-ai.cn'
+      const wildcard = await fetch(`${server.url}/`)
+      expect(wildcard.status).toBe(200)
+      expect(await wildcard.text()).toContain('data-mhs-site="https://agh.agnes-ai.cn"')
+      const wildcardCsp = wildcard.headers.get('content-security-policy') ?? ''
+      const frameSrc = wildcardCsp
+        .split(';')
+        .map((part) => part.trim())
+        .find((part) => part.startsWith('frame-src '))
+      expect(frameSrc).toBeDefined()
+      expect(frameSrc).not.toContain('*')
+      expect(frameSrc).not.toContain('example.com')
     } finally {
       if (previousMhsSiteUrl === undefined) delete process.env.AGNES_MHS_SITE_URL
       else process.env.AGNES_MHS_SITE_URL = previousMhsSiteUrl
+      if (previousMhsHubUrl === undefined) delete process.env.AGNES_MHS_HUB_URL
+      else process.env.AGNES_MHS_HUB_URL = previousMhsHubUrl
     }
   } finally {
     await server.close()

@@ -286,28 +286,42 @@ it('characterizes every guarded route across origin, fetch-site, method and raw 
   }
 }, 30_000)
 
-it('admits exact MHS origins in index frame-src and rejects non-HTTPS non-private overrides', () => {
-  expect(mhsFrameSources()).toBe(
-    "'self' blob: https://agh.agnes-ai.cn https://agnes-hardware-website-test.aisi-devops.com",
-  )
+it('admits exact MHS origins in index frame-src and rejects wildcards and unsafe overrides', () => {
+  expect(mhsFrameSources()).toBe("'self' blob: https://agh.agnes-ai.cn https://mhs.agnes-ai.cn")
   expect(mhsFrameSources({ developmentReload: true })).toBe(
-    "'self' blob: https://agh.agnes-ai.cn https://agnes-hardware-website-test.aisi-devops.com http://127.0.0.1:4321 http://127.0.0.1:4173",
+    "'self' blob: https://agh.agnes-ai.cn https://mhs.agnes-ai.cn http://127.0.0.1:4321 http://127.0.0.1:4173",
   )
   expect(
     mhsFrameSources(undefined, {
-      AGNES_MHS_HUB_URL: 'https://hub.example.com/app',
+      AGNES_MHS_HUB_URL: 'https://agnes-hardware-website-test.aisi-devops.com/console',
       AGNES_MHS_SITE_URL: 'http://evil.example.com',
     }),
   ).toBe(
-    "'self' blob: https://agh.agnes-ai.cn https://agnes-hardware-website-test.aisi-devops.com https://hub.example.com",
+    "'self' blob: https://agh.agnes-ai.cn https://mhs.agnes-ai.cn https://agnes-hardware-website-test.aisi-devops.com",
   )
   expect(
     mhsFrameSources(undefined, {
       AGNES_MHS_HUB_URL: 'http://10.20.30.40:8080/console',
     }),
-  ).toBe(
-    "'self' blob: https://agh.agnes-ai.cn https://agnes-hardware-website-test.aisi-devops.com http://10.20.30.40:8080",
-  )
+  ).toBe("'self' blob: https://agh.agnes-ai.cn https://mhs.agnes-ai.cn http://10.20.30.40:8080")
+  for (const invalid of [
+    'https://*.agnes-ai.cn',
+    'https://*.example.com/hub',
+    'https://sub.*.example.com',
+    'https://%2A.example.com',
+    'https://*',
+    'https://example.com.',
+    'https://.example.com',
+    'http://*.127.0.0.1:4321',
+  ]) {
+    const policy = mhsFrameSources(undefined, {
+      AGNES_MHS_SITE_URL: invalid,
+      AGNES_MHS_HUB_URL: invalid,
+    })
+    expect(policy, invalid).toBe("'self' blob: https://agh.agnes-ai.cn https://mhs.agnes-ai.cn")
+    expect(policy, invalid).not.toContain('*')
+    expect(resolveMhsSiteOrigin({ AGNES_MHS_SITE_URL: invalid }), invalid).toBe('https://agh.agnes-ai.cn')
+  }
   expect(resolveMhsSiteOrigin({})).toBe('https://agh.agnes-ai.cn')
   expect(resolveMhsSiteOrigin({ AGNES_MHS_SITE_URL: 'http://127.0.0.1:4321/' })).toBe('http://127.0.0.1:4321')
   expect(resolveMhsSiteOrigin({ AGNES_MHS_SITE_URL: 'https://site.example.com/en/' })).toBe(
