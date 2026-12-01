@@ -70,6 +70,26 @@ describe('home entry names', () => {
     dispose = registerBuiltinHomeEntries()
     expect(homeEntries.get('mhs')?.placement).toBe('primary')
     expect(homeEntries.get('mhs2')).toBeUndefined()
+    const requestedUrls: string[] = []
+    const happySettings = (
+      window as unknown as {
+        happyDOM: {
+          settings: {
+            disableIframePageLoading: boolean
+            fetch: { interceptor: unknown }
+          }
+        }
+      }
+    ).happyDOM.settings
+    const previousIframeLoading = happySettings.disableIframePageLoading
+    const previousInterceptor = happySettings.fetch.interceptor
+    happySettings.disableIframePageLoading = true
+    happySettings.fetch.interceptor = {
+      beforeAsyncRequest: async ({ request }: { request: { url: string } }) => {
+        requestedUrls.push(request.url)
+        return new Response('', { status: 200 })
+      },
+    }
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     try {
@@ -90,7 +110,8 @@ describe('home entry names', () => {
       await act(async () => root.render(createElement(MhsEmbeddedPage, { context: { t: zhT } })))
       const zhFrame = await waitFor(() => {
         const frame = host.querySelector('[data-testid="mhs-embed-frame"]')
-        if (!frame) throw new Error('mhs zh iframe missing')
+        if (!frame || !document.body.classList.contains('sidebar-collapsed'))
+          throw new Error('mhs zh page not yet mounted')
         return frame
       })
       expect(zhFrame.tagName).toBe('IFRAME')
@@ -117,9 +138,6 @@ describe('home entry names', () => {
       expect(host.querySelector('[data-testid="mhs-network-hint"]')?.textContent).toBe(
         zhT('home.mhs.networkHint'),
       )
-      await waitFor(() => {
-        expect(document.body.classList.contains('sidebar-collapsed')).toBe(true)
-      })
       await act(async () => root.render(createElement(MhsEmbeddedPage, { context: { t: enT } })))
       const enFrame = await waitFor(() => {
         const frame = host.querySelector('[data-testid="mhs-embed-frame"]')
@@ -135,7 +153,10 @@ describe('home entry names', () => {
       expect(enExternal?.textContent).toContain('Open in browser')
       await act(async () => root.unmount())
       expect(document.body.classList.contains('sidebar-collapsed')).toBe(false)
+      expect(requestedUrls).toEqual([])
     } finally {
+      happySettings.disableIframePageLoading = previousIframeLoading
+      happySettings.fetch.interceptor = previousInterceptor
       document.body.classList.remove('sidebar-collapsed')
       await act(async () => root.unmount())
       host.remove()
