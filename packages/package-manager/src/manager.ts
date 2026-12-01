@@ -52,6 +52,7 @@ import {
 import { entryOf, writable } from './lock-state.js'
 import { type LockEntry, type Lockfile, readLock, withLock, writeLock } from './lockfile.js'
 import { readBundledManifest } from './manifest.js'
+import { createPackageDocumentationReader, type PackageDocumentationReader } from './package-documentation.js'
 import type { RuntimePluginSnapshot } from './package-plugin-loader.js'
 import { applyReviewedContract, entryFrom, readPackageJson } from './package-record.js'
 import { readPluginCapabilityPolicy } from './plugin-capabilities.js'
@@ -112,6 +113,7 @@ export type PackageStatus = {
 
 export interface PackageManager {
   provenance(profileDir: string, id: string): Promise<PackageProvenance>
+  documentation: PackageDocumentationReader
   sourcePolicy(profileDir: string): PackageSourcePolicy
   readonly localPluginRoots: LocalPluginRoots | undefined
   bindLocalPluginReload(reload: LocalPluginReload): void
@@ -140,7 +142,7 @@ export interface PackageManager {
    * and gives up noticing hand edits to installed bytes until the next ordinary or fresh read. */
   inventory(
     profileDir: string,
-    opts?: Readonly<{ fresh?: boolean; settled?: boolean }>,
+    opts?: Readonly<{ fresh?: boolean; settled?: boolean; purpose?: 'asset-delivery' }>,
   ): Promise<InstalledInventory>
   /** Lock-free, validated snapshot read for a worker while daemon package effects hold the lock. */
   runtimePluginSnapshots(profileDir: string): Promise<readonly RuntimePluginSnapshot[]>
@@ -233,6 +235,7 @@ export type ManagerOptions = {
   residueCheck?: (id: string) => Promise<string[]>
   /** Worker-only: hash AGH-stored trees once per process while their directories stay in place. */
   settleStoredTrees?: boolean
+  builtinDirectory?: (id: string) => string | undefined
 }
 
 export { readBundledManifest } from './manifest.js'
@@ -647,6 +650,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
             )
       })
     },
+    documentation: createPackageDocumentationReader(options, load),
     localPluginRoots: options.localPlugins,
     bindLocalPluginReload(reload) {
       localReload = reload
@@ -713,30 +717,28 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
         const clear = () => {
           if (inventoryReads.get(key)?.promise === reading) inventoryReads.delete(key)
         }
-        const read = async () => {
+        const scan = async (purpose?: 'asset-delivery') => {
+          // Let requests already arriving together join before the tree walk starts.
+          await setImmediate()
           try {
             const lock = load(profileDir)
-            return projectLocal(
-              await readInventoryAsync(lock, {
-                ...storeFor(profileDir),
-                ceiling: ceiling(lock),
-                // Static manifest interpretation is reusable only after this read verifies
-                // every file again. Fresh admission still has its own digest boundary.
-                verificationCache,
-              }),
-            )
+            const verification = {
+              ...storeFor(profileDir),
+              ceiling: ceiling(lock),
+              ...(options.builtinDirectory ? { builtinDirectory: options.builtinDirectory } : {}),
+              // Static manifest interpretation is reusable only after this read verifies
+              // every file again. Fresh admission still has its own digest boundary.
+              verificationCache,
+            }
+            return projectLocal(await readInventoryAsync(lock, verification, purpose))
           } finally {
             // No reader may join a finished verification, even before Promise settlement is observed.
             clear()
           }
         }
-        const scan = async () => {
-          // Let requests already arriving together join before the synchronous tree walk starts.
-          await setImmediate()
-          return read()
-        }
+        const purpose = opts.fresh ? opts.purpose : undefined
         reading = (
-          existsSync(profileDir) ? locked(profileDir, scan, {}, !opts.fresh, false) : scan()
+          existsSync(profileDir) ? locked(profileDir, () => scan(purpose), {}, !opts.fresh, false) : scan()
         ).finally(clear)
         // Ordinary readers may join this unfinished verification, including a fresh one.
         // A fresh admission still discards any prior read above and starts independently.

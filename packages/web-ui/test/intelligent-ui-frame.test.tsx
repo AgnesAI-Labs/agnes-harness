@@ -346,4 +346,49 @@ describe('the card inside an answer', () => {
     expect(onExpand).toHaveBeenCalledOnce()
     expect(card.querySelector('[data-testid="ui-footer"] [data-testid="ui-action-write"]')).not.toBeNull()
   })
+
+  it.each(['zh-CN', 'en'] as const)(
+    'localizes workflow status cells in %s for paused, waiting_approval, disconnected, and interrupted states',
+    async (locale) => {
+      const workflowSurface: UiSurface = {
+        id: 'card-workflow-1',
+        revision: 1,
+        title: 'report',
+        placement: { inline: true, workbench: true, preferred: 'inline' },
+        components: [
+          {
+            id: 'rows',
+            kind: 'table',
+            dataKey: 'rows',
+            rowKey: 'id',
+            selection: 'none',
+            columns: [
+              { key: 'c0', label: 'Stage' },
+              { key: 'c1', label: 'Member' },
+              { key: 'c2', label: 'Status', format: 'status' },
+              { key: 'c3', label: 'Run status', format: 'status' },
+            ],
+          },
+        ],
+        data: {
+          rows: [
+            { id: '0', c0: 'Research', c1: 'A', c2: 'paused', c3: 'interrupted' },
+            { id: '1', c0: 'Research', c1: 'B', c2: 'waiting_approval', c3: 'interrupted' },
+            { id: '2', c0: 'Research', c1: 'C', c2: 'disconnected', c3: 'interrupted' },
+          ],
+        },
+        actions: [],
+      }
+      const { host } = await mount(
+        { record: record('agnes/workflow', workflowSurface), placement: 'inline', inAnswer: true },
+        locale,
+      )
+      const tags = [...host.querySelectorAll('.agnes-intelligent-tag')].map((el) => el.textContent)
+      expect(tags).toEqual(
+        locale === 'zh-CN'
+          ? ['已暂停', '已中断', '等待审批', '已中断', '已断开', '已中断']
+          : ['Paused', 'Interrupted', 'Waiting approval', 'Interrupted', 'Disconnected', 'Interrupted'],
+      )
+    },
+  )
 })

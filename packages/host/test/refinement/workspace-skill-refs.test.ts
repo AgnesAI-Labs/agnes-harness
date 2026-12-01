@@ -1,7 +1,8 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { normalizedContentHash, REVIEW_AFTER_MS } from '@agnes/host-infrastructure/refinement-registry'
-import { afterEach, describe, expect, it } from 'vitest'
+import { REVIEW_AFTER_MS, RefinementRegistry } from '@agnes/host-infrastructure/refinement-registry'
+import { sha256Hex } from '@agnes/protocol'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { skillDraftOf } from '../../src/runtime/refinement/skill-drafts.js'
 import { rollbackSkillForUser } from '../../src/runtime/refinement/skill-review.js'
 import { createWorkspaceRefs } from '../../src/runtime/refinement/workspace-refs.js'
@@ -59,7 +60,7 @@ describe('saved skills a plan may confirm', () => {
         ref: `workspace-skill/${NAME}`,
         title: expect.stringMatching(/^Fix lint errors before a commit/u),
         summary: 'Run pnpm lint and fix what it reports.',
-        version: normalizedContentHash(readFileSync(t.file, 'utf8')),
+        version: sha256Hex(readFileSync(t.file, 'utf8')),
         source: { sessionKey: 'session-a', kind: 'skill', entryId: NAME },
       },
     ])
@@ -76,8 +77,30 @@ describe('saved skills a plan may confirm', () => {
     expect(t.record()?.reviewAfter).toBe(before)
     expect(await t.refs.renew(AT, listed.ref, listed.version)).toBe(true)
     expect(t.record()?.reviewAfter).toBe(t.now.value + REVIEW_AFTER_MS)
-    // A person's edit makes it another version: not renewed at the old one.
-    writeFileSync(t.file, `${readFileSync(t.file, 'utf8')}Also check the types.\n`)
+    // A case-only change in SKILL.md invalidates the old version hash.
+    const caseChanged = readFileSync(t.file, 'utf8').replace('pnpm', 'PNPM')
+    writeFileSync(t.file, caseChanged)
+    expect(await t.refs.renew(AT, listed.ref, listed.version)).toBe(false)
+    const afterCase = (await t.refs.list(AT))[0]
+    expect(afterCase?.version).toBe(sha256Hex(caseChanged))
+    expect(await t.refs.renew(AT, listed.ref, afterCase?.version as string)).toBe(true)
+    // The installed file changes after the read, while renewal waits to update the registry.
+    const renewed = t.record()?.reviewAfter
+    t.now.value++
+    const update = RefinementRegistry.prototype.update
+    const spy = vi.spyOn(RefinementRegistry.prototype, 'update').mockImplementationOnce(function (
+      this: RefinementRegistry,
+      ...args
+    ) {
+      writeFileSync(t.file, `${readFileSync(t.file, 'utf8')}Also check the types.\n`)
+      return update.call(this, ...args)
+    })
+    try {
+      expect(await t.refs.renew(AT, listed.ref, afterCase?.version as string)).toBe(false)
+      expect(t.record()?.reviewAfter).toBe(renewed)
+    } finally {
+      spy.mockRestore()
+    }
     expect(await t.refs.renew(AT, listed.ref, listed.version)).toBe(false)
     // Switched off by the review: neither listed nor renewed.
     const edited = (await t.refs.list(AT))[0]
@@ -122,7 +145,7 @@ describe('saved skills a plan may confirm', () => {
     const [listed] = await t.refs.list(AT)
     expect(listed).toMatchObject({
       ref: `workspace-skill/${NAME}`,
-      version: normalizedContentHash(readFileSync(t.file, 'utf8')),
+      version: sha256Hex(readFileSync(t.file, 'utf8')),
       summary: 'Run pnpm lint and fix what it reports.',
     })
     t.now.value += 86_400_000

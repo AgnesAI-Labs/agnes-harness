@@ -50,7 +50,24 @@ export function safe(root: string, path: string): void {
     }
   }
 }
+export const isMemoryName = (value: string): boolean => /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.md$/.test(value)
+
 export function name(value: string): string {
-  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.md$/.test(value)) throw fault('MEMORY_SCOPE_DENIED')
+  if (!isMemoryName(value)) throw fault('MEMORY_SCOPE_DENIED')
   return value
+}
+
+/** True when `root` maps a case-flipped spelling of existing `leaf` to the same inode. */
+export function isCaseInsensitivePath(root: string, leaf: string): boolean {
+  const toggled = leaf.replace(/[A-Za-z]/, (ch) =>
+    ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase(),
+  )
+  if (toggled === leaf) return false
+  try {
+    const a = lstatSync(join(root, leaf), { bigint: true })
+    const b = lstatSync(join(root, toggled), { bigint: true })
+    return a.dev === b.dev && a.ino === b.ino
+  } catch {
+    return false
+  }
 }

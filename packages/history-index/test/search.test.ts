@@ -179,6 +179,112 @@ describe('history index', () => {
       expect(result.items).toEqual([])
     }
   })
+  it('recalls events across terms with the same workspace, owner, omitSelf and beforeSeq filters as search', () => {
+    const { dir, index, access } = openSeed()
+    const request = { access, title: '', workspace: '', sessionId: '', omitSelf: true, query: 'repair alpha' }
+    expect(index.query({ ...request, kind: 'search' }).items).toEqual([])
+    const hits = index.query({ ...request, kind: 'recall' }).items
+    expect(hits.map((item) => [item.sessionId, item.seq]).sort()).toEqual([
+      ['peer', 1],
+      ['readerless', 1],
+    ])
+    expect(index.query({ ...request, kind: 'recall', workspace: '/work' }).items).toEqual([])
+    expect(
+      index.query({ ...request, kind: 'recall', sessionId: 'self', omitSelf: false, beforeSeq: 2 }).items,
+    ).toEqual([])
+    const local = index.query({ ...request, kind: 'recall', access: { kind: 'local', principal: 'owner-b' } })
+    expect(local.items.map((item) => item.sessionId).sort()).toEqual(['other-owner', 'readerless'])
+    const recall = { ...request, kind: 'recall' as const }
+    const error = (code: 'INVALID_QUERY' | 'INVALID_CURSOR' | 'FAILED') =>
+      expect.objectContaining({ name: 'HistoryIndexError', code })
+    expect(() => index.query({ ...recall, query: ' ' })).toThrowError(error('INVALID_QUERY'))
+    expect(() => index.query({ ...recall, cursor: 'invalid' })).toThrowError(error('INVALID_CURSOR'))
+    using db = new DatabaseSync(join(dir, 'history-index.db'))
+    db.exec('DROP TABLE docs_cjk')
+    expect(() => index.query({ ...request, kind: 'recall' })).toThrowError(new HistoryIndexError('FAILED'))
+    db.exec('DROP TABLE meta')
+    expect(() => index.query(recall)).toThrowError(error('FAILED'))
+  })
+
+  it('pins recall hits and backfill status to the generation read before a concurrent sync', () => {
+    const { dir, index, access } = openSeed()
+    const path = join(dir, 'history-index.db')
+    const writer = openHistoryIndex(path)
+    indexes.push(writer)
+    using db = new DatabaseSync(path)
+    db.exec("UPDATE meta SET value=(SELECT MAX(rowid) FROM docs) WHERE key='cjk_backfill_end'")
+    const request = {
+      kind: 'recall' as const,
+      access,
+      title: '',
+      workspace: '',
+      sessionId: 'peer',
+      omitSelf: true,
+      query: 'alpha 橘子',
+    }
+    const before = index.query(request)
+    expect(before.partial).toBe(true)
+    expect(before.items.map((row) => row.seq)).toEqual([1])
+
+    using source = new DatabaseSync(join(dir, 'sessions.db'))
+    source
+      .prepare("INSERT INTO events VALUES ('peer',2,'t2','peer:2','user/message','user','untrusted',NULL,?)")
+      .run(JSON.stringify({ content: [{ type: 'text', text: '橘子 alpha' }] }))
+    const generation = index.generation.bind(index)
+    vi.spyOn(index, 'generation').mockImplementationOnce(() => {
+      const at = generation()
+      expect(writer.sync(dir)).toEqual({ synced: true, generation: at + 1 })
+      return at
+    })
+    expect(index.query(request)).toEqual(before)
+    const after = index.query(request)
+    expect(after.generation).toBe(before.generation + 1)
+    expect(after.partial).toBeUndefined()
+    expect(after.items.map((row) => row.seq).sort()).toEqual([1, 2])
+  })
+
+  it('matches regular English inflections and ignores stopwords in recall while search stays literal', () => {
+    const { index, access } = openSeed((dir) => {
+      const ledger = new DatabaseSync(join(dir, 'sessions.db'))
+      const ins = ledger.prepare(
+        `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
+         VALUES (?, ?, ?, ?, 'user/message', 'user', 'untrusted', NULL, ?)`,
+      )
+      const put = (sid: string, seq: number, text: string) =>
+        ins.run(
+          sid,
+          seq,
+          `2026-01-01T00:00:1${seq}Z`,
+          `${sid}:${seq}`,
+          JSON.stringify({ content: [{ type: 'text', text }] }),
+        )
+      put('readerless', 2, 'follow-up appointment confirmed')
+      put('peer', 2, `schedule solar upgrade ${'细节。'.repeat(70)}我们使用Kubernetes部署应用`)
+      ledger.close()
+    })
+    const base = { access, title: '', workspace: '', sessionId: '', omitSelf: true }
+    expect(index.query({ ...base, kind: 'search', query: 'appointments' }).items).toEqual([])
+    expect(
+      index
+        .query({ ...base, kind: 'recall', query: 'appointments' })
+        .items.map((item) => [item.sessionId, item.seq]),
+    ).toEqual([['readerless', 2]])
+    expect(
+      index
+        .query({ ...base, kind: 'recall', query: "What didn't I confirm about my appointments?" })
+        .items.map((item) => [item.sessionId, item.seq]),
+    ).toEqual([['readerless', 2]])
+    expect(index.query({ ...base, kind: 'search', query: 'upgrading' }).items).toEqual([])
+    expect(index.query({ ...base, kind: 'recall', query: 'Kubernetes' }).items).toMatchObject([
+      { sessionId: 'peer', seq: 2, snippet: expect.stringContaining('Kubernetes') },
+    ])
+    expect(
+      index
+        .query({ ...base, kind: 'recall', query: 'upgrading' })
+        .items.map((item) => [item.sessionId, item.seq]),
+    ).toEqual([['peer', 2]])
+  })
+
   it('creates the v4 schema: indexed tails, parent index and external-content FTS', () => {
     const { dir, index } = openSeed()
     index.close()
@@ -193,6 +299,12 @@ describe('history index', () => {
         { type: 'index', name: 'sessions_parent' },
         { type: 'index', name: 'sessions_workspace' },
         { type: 'table', name: 'docs' },
+        { type: 'table', name: 'docs_cjk' },
+        { type: 'table', name: 'docs_cjk_config' },
+        { type: 'table', name: 'docs_cjk_content' },
+        { type: 'table', name: 'docs_cjk_data' },
+        { type: 'table', name: 'docs_cjk_docsize' },
+        { type: 'table', name: 'docs_cjk_idx' },
         { type: 'table', name: 'docs_fts' },
         { type: 'table', name: 'docs_fts_config' },
         { type: 'table', name: 'docs_fts_data' },

@@ -197,7 +197,18 @@ export type PlanItem = {
 }
 export type ChildStatus = {
   childKey: string
-  status: 'running' | 'idle' | 'interrupted' | 'completed' | 'failed' | 'cancelled'
+  status:
+    | 'starting'
+    | 'running'
+    | 'waiting_approval'
+    | 'paused'
+    | 'disconnected'
+    | 'idle'
+    | 'interrupted'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+  executionState?: import('./child-control.js').ChildExecutionState
   text?: string
   /**
    * Why a `failed` child's last turn ended in error, as its ledger recorded it. `message` is clipped
@@ -208,6 +219,8 @@ export type ChildStatus = {
   stopReason?: 'budget' | 'max_steps'
   credits?: number
   waitTimedOut?: boolean
+  completionId?: string
+  completionSeq?: number
   /** Backend ledger facts; child prose is not evidence of tool execution or workspace integration. */
   receipt?: {
     workspace: {
@@ -321,6 +334,10 @@ export interface ToolContext {
   readonly wake?: import('./profile-services.js').SessionWakePort
   readonly approval?: Readonly<{ requestId: string; subjectRevision: string; answeredBy: Actor }>
   readonly actor: Actor // recorded on the call; never the basis for an authorization decision
+  /** Optional since 5.23.0. Present only when the selected memory provider's file port has `recall`. */
+  readonly memory?: Readonly<{
+    recall(query: import('./memory.js').MemoryRecallQuery): Promise<import('./memory.js').MemoryRecallResult>
+  }>
   /** Execution directory snapshot at the start of this call (or the explicitly requested operation).
    * May differ from workspaceRoot in a future version; use workspaceRoot for workspace-owned state, policy and config.
    * Session defaults currently equal workspaceRoot; explicit process/child overrides do not change workspace identity.
@@ -359,6 +376,8 @@ export interface ToolContext {
      * for managed memory files and may refuse any other path.
      */
     replaceExact?(path: string, oldText: string, newText: string): Promise<void>
+    /** Delete an agent-authored workspace memory topic. Only available for memory files. */
+    remove?(path: string): Promise<void>
   }
   readonly net: {
     fetch(url: string, init?: FetchInit): Promise<Response>
@@ -442,7 +461,34 @@ export interface ToolContext {
     ): Promise<{ childKey: string; worktree?: string; role?: import('./child-agent.js').ChildRole }>
     collect(childKey: string, opts?: { wait?: boolean }): Promise<ChildStatus>
     cancel(childKey: string): Promise<ChildStatus>
-    resume(childKey: string): Promise<{ childKey: string }>
+    resume(childKey: string): Promise<{
+      childKey: string
+      previousStatus?: import('./child-agent.js').ChildAgentStatus
+      status?: import('./child-agent.js').ChildAgentStatus
+      executionState?: import('./child-control.js').ChildExecutionState
+    }>
+    pause?(
+      childKey: string,
+      opts?: { reason?: 'user_pause' | 'parent_pause' | 'budget_pause' },
+    ): Promise<{
+      childKey: string
+      previousStatus: import('./child-agent.js').ChildAgentStatus
+      status: import('./child-agent.js').ChildAgentStatus
+      executionState: import('./child-control.js').ChildExecutionState
+      pausePending?: boolean
+    }>
+    close?(childKey: string): Promise<{
+      childKey: string
+      previousStatus: import('./child-agent.js').ChildAgentStatus
+      status: import('./child-agent.js').ChildAgentStatus
+      executionState: import('./child-control.js').ChildExecutionState
+    }>
+    recap?(opts?: { childKey?: string }): Promise<{
+      snapshot: import('./child-control.js').RecapFactSnapshot
+      markdown: string
+      allowedArtifactPaths: readonly string[]
+      hasIncompleteWork: boolean
+    }>
     list?(): Promise<readonly ChildAgentListing[]>
     models?(): Promise<readonly ChildAgentModel[]>
     sendMessage?(childKey: string, text: string, signal?: AbortSignal): Promise<{ messageId: string }>

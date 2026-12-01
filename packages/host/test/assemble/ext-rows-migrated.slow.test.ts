@@ -45,7 +45,16 @@ const say = (text: string): InferenceEvent[] => [{ type: 'text_delta', delta: te
 
 /** Every builtin id that a default test host supplies through its own ext: row, with its registrations. */
 const SUPPLIED: Record<string, string[]> = {
-  'agnes/tools-core': ['tool:read', 'tool:write', 'tool:edit', 'tool:shell', 'tool:todo', 'hook:shutdown'],
+  'agnes/tools-core': [
+    'tool:read',
+    'tool:write',
+    'tool:edit',
+    'tool:shell',
+    'tool:todo',
+    'tool:memory_recall',
+    'tool:memory_delete',
+    'hook:shutdown',
+  ],
   'agnes/tools-search': ['tool:grep', 'tool:find', 'tool:ls'],
   'agnes/tools-web': ['tool:web_fetch', 'tool:web_search'],
   'agnes/compaction': ['tool:compact'],
@@ -60,6 +69,10 @@ const SUPPLIED: Record<string, string[]> = {
     'tool:subagent_list',
     'tool:subagent_send_message',
     'tool:subagent_interrupt',
+    'tool:subagent_pause',
+    'tool:subagent_resume',
+    'tool:subagent_close',
+    'tool:subagent_recap',
     'tool:list_subagent_models',
   ],
   'agnes/code-mode': ['tool:run_code', 'hook:session_start'],
@@ -148,6 +161,7 @@ const SUPPLIED: Record<string, string[]> = {
   ],
   'agnes/session-query': [
     'tool:session_search',
+    'tool:session_recall',
     'tool:session_event_search',
     'tool:session_trace',
     'tool:session_event_trace',

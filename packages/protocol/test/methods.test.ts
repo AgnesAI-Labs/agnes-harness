@@ -4,6 +4,7 @@ import {
   attachmentLink,
   canAccessResourceControl,
   fromAcpPrompt,
+  METHOD_TIERS,
   METHODS,
   toAcpPrompt,
   UI_PROJECTION_MAX_BYTES,
@@ -42,6 +43,14 @@ function errorsOf(r: ReturnType<typeof validateMethod>): ValidationError[] {
 }
 
 describe('methods (I1 set)', () => {
+  it('accepts a standalone memory deletion and preserves legacy memory management', () => {
+    const method = '_agnes/v1/admin.memory'
+    const deleteFile = { path: 'prefs.md', baseHash: '0'.repeat(64) }
+    for (const request of [{ cwd: '.' }, { cwd: '.', file: 'prefs.md' }, { cwd: '.', deleteFile }])
+      expect(validateMethod(method, 'params', request).ok).toBe(true)
+    expect(validateMethod(method, 'params', { cwd: '.', deleteFile, settings: {} }).ok).toBe(false)
+  })
+
   it('accepts profile decision invalidation and refuses decision payloads on that notice', () => {
     const notice = {
       kind: 'decisions_changed',
@@ -184,6 +193,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/trace.request',
         '_agnes/v1/trace.clear',
         '_agnes/v1/admin.credentials.list',
+        '_agnes/v1/admin.cloud.authorize',
         '_agnes/v1/admin.credentials.create',
         '_agnes/v1/admin.credentials.set',
         '_agnes/v1/admin.credentials.rename',
@@ -218,8 +228,10 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/auth.claim',
         '_agnes/v1/clientModules.callEffect',
         '_agnes/v1/clientModules.callService',
+        '_agnes/v1/clientModules.frontendPublication',
         '_agnes/v1/clientModules.list',
         '_agnes/v1/clientModules.read',
+        '_agnes/v1/clientModules.uiEntries',
         '_agnes/v1/computerUse.doctor',
         '_agnes/v1/doctor.run',
         '_agnes/v1/computerUse.operation.cancel',
@@ -279,6 +291,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/plugins.candidates.reject',
         '_agnes/v1/packages.catalog.list',
         '_agnes/v1/packages.disable',
+        '_agnes/v1/packages.docs.get',
         '_agnes/v1/packages.enable',
         '_agnes/v1/packages.inspect',
         '_agnes/v1/packages.install',
@@ -378,6 +391,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/skills.trust.set',
         '_agnes/v1/skins.list',
         '_agnes/v1/skins.read',
+        '_agnes/v1/skins.select',
         '_agnes/v1/submit',
         '_agnes/v1/submit.ack',
         '_agnes/v1/pluginRuntime.status',
@@ -406,7 +420,12 @@ describe('methods (I1 set)', () => {
         'session/update',
       ].sort(),
     )
-    expect(Object.keys(METHODS)).toHaveLength(252)
+    expect(METHODS['_agnes/v1/packages.docs.get']).toMatchObject({
+      kind: 'request',
+      direction: 'c2s',
+      administration: { execution: 'read', permission: 'packages.read', identity: 'none' },
+    })
+    expect(METHOD_TIERS['_agnes/v1/packages.docs.get']).toBe('admin')
     expect(METHODS['_agnes/v1/session.integrity']).toMatchObject({ kind: 'request', direction: 'c2s' })
     expect(METHODS['_agnes/v1/session.loading']).toMatchObject({ kind: 'notification', direction: 's2c' })
     expect(METHODS['_agnes/v1/session.loadingCancel']).toMatchObject({
