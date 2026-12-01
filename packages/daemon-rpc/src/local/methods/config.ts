@@ -136,12 +136,32 @@ export function registerConfiguration(
       if (!validateAgainst(ModelSlotsSnapshot, params).ok)
         throw Object.assign(new Error('invalid model slots'), { code: 'CONFIG_INVALID_INPUT' })
       const input = params as ModelSlotsSnapshot
-      const targets = Object.values(input.slots).filter((target) => target != null)
-      const catalog = targets.length ? await modelSlotCatalog?.() : []
+      const entries = Object.entries(input.slots).filter(
+        (entry): entry is [string, NonNullable<ModelSlotsSnapshot['slots'][keyof ModelSlotsSnapshot['slots']]>] =>
+          entry[1] != null,
+      )
+      const catalog = entries.length ? await modelSlotCatalog?.() : []
+      const hasMediaTarget = entries.some(([slot]) => slot === 'image' || slot === 'video')
+      const dedicatedMedia = hasMediaTarget
+        ? ((await s.get()).accounts ?? [])
+            .filter(
+              (account) =>
+                account.providerId === 'agnes-media-image' &&
+                account.enabled &&
+                account.credentialConfigured,
+            )
+            .flatMap((account) => account.models.map((model) => ({ route: account.route, id: model.id })))
+        : []
       if (
-        targets.some(
-          (target) => !catalog?.some((model) => model.route === target.route && model.id === target.model),
-        )
+        entries.some(([slot, target]) => {
+          if (catalog?.some((model) => model.route === target.route && model.id === target.model)) {
+            return false
+          }
+          if (slot === 'image' || slot === 'video') {
+            return !dedicatedMedia.some((model) => model.route === target.route && model.id === target.model)
+          }
+          return true
+        })
       )
         throw Object.assign(new Error('model unavailable'), { code: 'CONFIG_MODEL_UNAVAILABLE' })
       return s.saveModelSlots(input)
