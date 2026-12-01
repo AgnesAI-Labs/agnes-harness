@@ -228,7 +228,7 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
 
   it('restores the Level 3 account detail page cleanly on cold deep-link reload', async () => {
     document.documentElement.lang = 'zh-CN'
-    history.replaceState(null, '', '/?settings=media/video-models/video-account&mediaAccount=video-b')
+    history.replaceState(null, '', '/?settings=media/video-models/video-account&account=video-b')
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => Response.json({ revision: 1, slots: {}, canSave: true })),
@@ -308,5 +308,33 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
     const baseUrlInput = host.querySelector('[data-testid="media-editor-baseurl-video"]') as HTMLInputElement
     expect(baseUrlInput).toBeTruthy()
     expect(baseUrlInput.value).toBe('https://b.example/v1')
+    expect(window.location.search).toContain('settings=media/video-models/video-account')
+    expect(window.location.search).toContain('account=video-b')
+
+    // Missing account ID shows the empty fallback rather than silently loading another account.
+    await act(async () => {
+      root.unmount()
+    })
+    history.replaceState(null, '', '/?settings=media/video-models/video-account&account=missing-id')
+    const emptyRoot = createRoot(host)
+    roots.push(emptyRoot)
+    await act(async () => {
+      emptyRoot.render(
+        createElement(
+          SettingsPage,
+          { routeId: 'media', title: '图像与视频' },
+          createElement(MediaModelsPanel, {
+            client,
+            configuration: snapshot(videoAccounts),
+            canSave: true,
+            onSaved: vi.fn(),
+          }),
+        ),
+      )
+    })
+
+    expect(host.querySelector('[data-testid="media-editor-baseurl-video"]')).toBeNull()
+    expect(host.textContent).toContain('未找到对应的专用账户')
+    expect(window.location.search).toContain('settings=media/video-models/video-account')
   })
 })

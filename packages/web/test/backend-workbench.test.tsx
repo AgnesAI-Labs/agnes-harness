@@ -515,6 +515,15 @@ it('restores configured cloud independently from the selected local route and ac
     '/?session=old&page=plugins&tab=plugins.search&view=%40scope%2Fpkg/review&settings=model/account&account=account-1#settings-subsection-auxiliary-models',
   )
   expect(localWorkbenchRoute('/?new=1&tab=orphan&view=orphan&account=orphan#other')).toBe('/?new=1')
+  expect(
+    localWorkbenchRoute('/?session=s1&settings=media/video-models/video-account&account=video-1'),
+  ).toBe('/?session=s1&settings=media/video-models/video-account&account=video-1')
+  expect(
+    localWorkbenchRoute('/?session=s1&settings=media/image-models/image-account&account=image-1'),
+  ).toBe('/?session=s1&settings=media/image-models/image-account&account=image-1')
+  expect(localWorkbenchRoute('/?session=s1&settings=media/video-models&account=orphan')).toBe(
+    '/?session=s1&settings=media/video-models',
+  )
   const workspaceId = 'a'.repeat(64)
   expect(localWorkbenchRoute(`/?workspaceId=${workspaceId}&new=1&page=rsi`)).toBe(
     `/?new=1&workspaceId=${workspaceId}&page=rsi`,

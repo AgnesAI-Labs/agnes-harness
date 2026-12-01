@@ -56,7 +56,11 @@ export function localWorkbenchRoute(value: unknown): string | undefined {
     copyLevels('view')
   }
   const settings = copyLevels('settings')
-  if (settings?.[0] === 'model' && settings[1] === 'account') copy('account', (id) => bounded(id, 512))
+  if (
+    (settings?.[0] === 'model' && settings[1] === 'account') ||
+    (settings?.[0] === 'media' && (settings[2] === 'image-account' || settings[2] === 'video-account'))
+  )
+    copy('account', (id) => bounded(id, 512))
   const hash = settings && settingsAnchor.test(url.hash) ? url.hash : ''
   const route = `/${parts.length ? `?${parts.join('&')}` : ''}${hash}`
   return route.length <= MAX_ROUTE_LENGTH ? route : undefined

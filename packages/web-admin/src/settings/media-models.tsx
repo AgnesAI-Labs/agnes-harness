@@ -7,6 +7,7 @@ import {
   Field,
   Icon,
   Menu,
+  preserveRouteParams,
   reportSuccess,
   SettingsBlock,
   SettingsDrill,
@@ -137,7 +138,7 @@ const isZh = () =>
 
 function readMediaAccountParam(): string | undefined {
   if (typeof window === 'undefined') return undefined
-  const value = new URL(window.location.href).searchParams.get('mediaAccount')?.trim()
+  const value = new URL(window.location.href).searchParams.get('account')?.trim()
   return value || undefined
 }
 
@@ -145,11 +146,11 @@ function syncMediaAccountParam(accountId: string | undefined): void {
   if (typeof window === 'undefined') return
   try {
     const url = new URL(window.location.href)
-    const current = url.searchParams.get('mediaAccount') ?? undefined
+    const current = url.searchParams.get('account') ?? undefined
     if (current === accountId) return
-    if (accountId) url.searchParams.set('mediaAccount', accountId)
-    else url.searchParams.delete('mediaAccount')
-    history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`)
+    if (accountId) url.searchParams.set('account', accountId)
+    else url.searchParams.delete('account')
+    history.replaceState(history.state, '', preserveRouteParams(url))
   } catch {
     // Ignore history restrictions in non-standard environments.
   }
@@ -243,7 +244,7 @@ export function MediaModelsPanel({
   const imageDedicated = useMemo(() => dedicatedAccountsFor(accounts, 'image'), [accounts])
   const videoDedicated = useMemo(() => dedicatedAccountsFor(accounts, 'video'), [accounts])
 
-  // Keep `?mediaAccount=<id>` in sync with the open Level 3 detail subpage so F5 reloads recover cleanly.
+  // Keep `?account=<id>` in sync with the open Level 3 detail subpage so F5 reloads recover cleanly.
   useEffect(() => {
     const top = subpages.stack.at(-1)
     if (top === SUBPAGE_IDS.image.detail) {
@@ -257,6 +258,7 @@ export function MediaModelsPanel({
       return
     }
     syncMediaAccountParam(undefined)
+    setEditingAccountId((prev) => (Object.keys(prev).length > 0 ? {} : prev))
   }, [subpages.stack, editingAccountId, imageDedicated, videoDedicated])
 
   const saveSlot = async (kind: MediaKind, encoded: string) => {
@@ -399,8 +401,9 @@ export function MediaModelsPanel({
             : 'No eligible model configured'
 
     const requestedId = editingAccountId[kind] ?? readMediaAccountParam()
-    const editingAccount =
-      (requestedId ? dedicated.find((row) => row.accountId === requestedId) : undefined) ?? dedicated[0]
+    const editingAccount = requestedId
+      ? dedicated.find((row) => row.accountId === requestedId)
+      : dedicated[0]
     const badgeGlyph = isImage ? (zh ? '图' : 'I') : zh ? '视' : 'V'
 
     return (
