@@ -62,6 +62,7 @@
     "community-market-metadata.spec.ts",
     "v3-navigation.spec.ts",
     "v3-actions.spec.ts",
+    "v3-skills-scope.ts",
     "../../packages/web-ui/test/button-contrast.spec.ts",
     "../../packages/web-ui/test/primitives.spec.ts"
   ],
