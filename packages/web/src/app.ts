@@ -140,6 +140,7 @@ import { openStartupAnchors } from './startup-anchors.js'
 import { readTraceFactChain } from './trace-facts.js'
 import type { RunReceipt, WebView } from './view.js'
 import { unmountWorkbench } from './workbench/dock.js'
+import { registerImageEditorPanel } from './workbench/image-editor-panel.js'
 import { requestWorkspacePicker } from './workspace-picker.js'
 import { createWorkspaceSync } from './workspace-sync.js'
 
@@ -2081,6 +2082,12 @@ clientModules.locale.subscribe(() => {
   appearance.sync()
   skinGroup.sync()
 })
+onPageHide(
+  registerImageEditorPanel({
+    onSubmit: (payload) => submissionController.submitImageEdit(payload),
+    isBusy: () => submissions.sending,
+  }),
+)
 onPageHide(composerCommands.subscribe(() => queueMicrotask(renderControls)))
 
 function handleComposerWorkspace(): void {
