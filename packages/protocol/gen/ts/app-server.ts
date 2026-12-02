@@ -9,6 +9,10 @@ export const JsonValue = Type.Recursive((This) => Type.Union([Type.Null(), Type.
 export type JsonValue = Static<typeof JsonValue>
 
 export const AppServerV1 = Type.Module({
+  "RuntimeVersionEmpty": Type.Object({  }, { additionalProperties: false }),
+  "RuntimeBuildInfo": Type.Object({ "schemaVersion": Type.Literal(1), "version": Type.String({ maxLength: 128 }), "buildId": Type.Union([Type.String({ maxLength: 128 }), Type.Null()]), "commit": Type.Union([Type.String({ pattern: "^[a-f0-9]{40}$" }), Type.Null()]), "builtAt": Type.Union([Type.String({ maxLength: 64 }), Type.Null()]), "distribution": Type.String({ maxLength: 64 }) }, { additionalProperties: false }),
+  "RuntimeUpdateCheck": Type.Object({ "checkId": Type.String({ maxLength: 64 }), "checkedAt": Type.String({ maxLength: 64 }), "runningSha": Type.Union([Type.String({ pattern: "^[a-f0-9]{40}$" }), Type.Null()]), "targetSha": Type.String({ pattern: "^[a-f0-9]{40}$" }), "status": Type.Union([Type.Literal('same'), Type.Literal('different'), Type.Literal('unknown')]) }, { additionalProperties: false }),
+  "RuntimeVersionSnapshot": Type.Object({ "build": Type.Ref('RuntimeBuildInfo'), "node": Type.String({ maxLength: 128 }), "platform": Type.String({ maxLength: 64 }), "arch": Type.String({ maxLength: 64 }), "canCheck": Type.Boolean(), "canInstall": Type.Boolean(), "lastCheck": Type.Union([Type.Ref('RuntimeUpdateCheck'), Type.Null()]), "lastError": Type.Union([Type.String({ maxLength: 128 }), Type.Null()]) }, { additionalProperties: false }),
   "ChannelCatalogResult": Type.Object({ "providers": Type.Array(JsonValue) }, { additionalProperties: false }),
   "ChannelPairingParams": Type.Union([Type.Object({ "action": Type.Literal('targets') }, { additionalProperties: false }), Type.Object({ "action": Type.Literal('mint'), "extension": Type.String({ minLength: 1, maxLength: 512 }), "instanceId": Type.String({ pattern: "^[a-z][a-z0-9-]{0,47}$" }), "target": Type.Object({ "owner": Type.String({ minLength: 1, maxLength: 512 }), "service": Type.String({ pattern: "^[a-z][a-z0-9-]{0,63}$" }) }, { additionalProperties: false }), "operationId": Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }), Type.Object({ "action": Type.Literal('revoke'), "pairingId": Type.String({ pattern: "^[a-f0-9]{32}$" }) }, { additionalProperties: false })]),
   "ChannelPairingResult": Type.Record(Type.String(), JsonValue),
@@ -83,6 +87,14 @@ export const AppServerV1 = Type.Module({
 
 export type AppServerV1Definitions = typeof AppServerV1 extends TModule<TProperties, infer Definitions> ? Definitions : never
 
+export const RuntimeVersionEmpty: TImport<AppServerV1Definitions, 'RuntimeVersionEmpty'> = importValidationSchema(AppServerV1, 'RuntimeVersionEmpty')
+export type RuntimeVersionEmpty = Static<typeof RuntimeVersionEmpty>
+export const RuntimeBuildInfo: TImport<AppServerV1Definitions, 'RuntimeBuildInfo'> = importValidationSchema(AppServerV1, 'RuntimeBuildInfo')
+export type RuntimeBuildInfo = Static<typeof RuntimeBuildInfo>
+export const RuntimeUpdateCheck: TImport<AppServerV1Definitions, 'RuntimeUpdateCheck'> = importValidationSchema(AppServerV1, 'RuntimeUpdateCheck')
+export type RuntimeUpdateCheck = Static<typeof RuntimeUpdateCheck>
+export const RuntimeVersionSnapshot: TImport<AppServerV1Definitions, 'RuntimeVersionSnapshot'> = importValidationSchema(AppServerV1, 'RuntimeVersionSnapshot')
+export type RuntimeVersionSnapshot = Static<typeof RuntimeVersionSnapshot>
 export const ChannelCatalogResult: TImport<AppServerV1Definitions, 'ChannelCatalogResult'> = importValidationSchema(AppServerV1, 'ChannelCatalogResult')
 export type ChannelCatalogResult = Static<typeof ChannelCatalogResult>
 export const ChannelPairingParams: TImport<AppServerV1Definitions, 'ChannelPairingParams'> = importValidationSchema(AppServerV1, 'ChannelPairingParams')
@@ -224,9 +236,11 @@ export type AdminFeedbackParams = Static<typeof AdminFeedbackParams>
 export const AdminFeedbackResult: TImport<AppServerV1Definitions, 'AdminFeedbackResult'> = importValidationSchema(AppServerV1, 'AdminFeedbackResult')
 export type AdminFeedbackResult = Static<typeof AdminFeedbackResult>
 
-prepareValidationSchemas([ChannelCatalogResult, ChannelPairingParams, ChannelPairingResult, JsonValue, AppServerErrorCause, AppServerError, AdminCredentialReference, AdminCredentialMetadata, AdminCredentialsList, AdminCloudAuthorize, AdminCloudAuthorization, AdminCredentialCreate, AdminCredentialSet, AdminCredentialRename, AdminCredentialDelete, AdminEmpty, AdminBundlesSave, AdminBundlesResult, AdminCompositionParams, AdminCompositionResult, AdminSearchSave, AdminSearchTest, AdminSearchResult, AdminContextConfig, AdminContextParams, AdminContextResult, AdminHistoryParams, AdminHistoryResult, AdminPlanParams, AdminPlanResult, AdminMcpOAuthGet, AdminMcpOAuthSummary, AdminMcpOAuthComplete, AdminMcpOAuthRefreshResult, AdminMcpOAuthLogoutResult, DoctorParams, DoctorCheck, DoctorResult, MemorySettings, MemorySettingsPatch, MemorySource, MemoryFileInfo, MemoryFile, MemoryInspection, AdminMemoryParams, SavedParagraphRequest, SavedParagraph, AdminMemoryResult, ObservabilitySettings, ObservabilityHealth, TelemetrySettings, AdminTelemetryParams, AdminTelemetryResult, AdminObservabilityParams, AdminObservabilityResult, WebhookRule, WebhookConfig, WebhookDelivery, WebhookSnapshot, WebhookRequest, WebhookResult, FeedbackTarget, FeedbackItem, FeedbackGrowth, ManagedWorkspaceGrantsListParams, ManagedWorkspaceGrantParams, ManagedWorkspaceGrant, ManagedWorkspaceGrantsList, ManagedWorkspaceGrantChange, AdminFeedbackParams, AdminFeedbackResult])
+prepareValidationSchemas([RuntimeVersionEmpty, RuntimeBuildInfo, RuntimeUpdateCheck, RuntimeVersionSnapshot, ChannelCatalogResult, ChannelPairingParams, ChannelPairingResult, JsonValue, AppServerErrorCause, AppServerError, AdminCredentialReference, AdminCredentialMetadata, AdminCredentialsList, AdminCloudAuthorize, AdminCloudAuthorization, AdminCredentialCreate, AdminCredentialSet, AdminCredentialRename, AdminCredentialDelete, AdminEmpty, AdminBundlesSave, AdminBundlesResult, AdminCompositionParams, AdminCompositionResult, AdminSearchSave, AdminSearchTest, AdminSearchResult, AdminContextConfig, AdminContextParams, AdminContextResult, AdminHistoryParams, AdminHistoryResult, AdminPlanParams, AdminPlanResult, AdminMcpOAuthGet, AdminMcpOAuthSummary, AdminMcpOAuthComplete, AdminMcpOAuthRefreshResult, AdminMcpOAuthLogoutResult, DoctorParams, DoctorCheck, DoctorResult, MemorySettings, MemorySettingsPatch, MemorySource, MemoryFileInfo, MemoryFile, MemoryInspection, AdminMemoryParams, SavedParagraphRequest, SavedParagraph, AdminMemoryResult, ObservabilitySettings, ObservabilityHealth, TelemetrySettings, AdminTelemetryParams, AdminTelemetryResult, AdminObservabilityParams, AdminObservabilityResult, WebhookRule, WebhookConfig, WebhookDelivery, WebhookSnapshot, WebhookRequest, WebhookResult, FeedbackTarget, FeedbackItem, FeedbackGrowth, ManagedWorkspaceGrantsListParams, ManagedWorkspaceGrantParams, ManagedWorkspaceGrant, ManagedWorkspaceGrantsList, ManagedWorkspaceGrantChange, AdminFeedbackParams, AdminFeedbackResult])
 
 export const ADMIN_METHODS: {
+  readonly "_agnes/v1/runtime.version.get": {readonly kind:'request';readonly direction:'c2s';readonly params:typeof RuntimeVersionEmpty;readonly result:typeof RuntimeVersionSnapshot};
+  readonly "_agnes/v1/runtime.update.check": {readonly kind:'request';readonly direction:'c2s';readonly params:typeof RuntimeVersionEmpty;readonly result:typeof RuntimeUpdateCheck};
   readonly "_agnes/v1/admin.cloud.authorize": {readonly kind:'request';readonly direction:'c2s';readonly params:typeof AdminCloudAuthorize;readonly result:typeof AdminCloudAuthorization};
   readonly "_agnes/v1/admin.feedback": {readonly kind:'request';readonly direction:'c2s';readonly params:typeof AdminFeedbackParams;readonly result:typeof AdminFeedbackResult};
   readonly "_agnes/v1/admin.credentials.list": {readonly kind:'request';readonly direction:'c2s';readonly params:typeof AdminEmpty;readonly result:typeof AdminCredentialsList};
@@ -258,6 +272,8 @@ export const ADMIN_METHODS: {
   readonly "_agnes/v1/admin.managedWorkspaces.grant": {readonly kind:'request';readonly direction:'c2s';readonly params:typeof ManagedWorkspaceGrantParams;readonly result:typeof ManagedWorkspaceGrantChange};
   readonly "_agnes/v1/admin.managedWorkspaces.revoke": {readonly kind:'request';readonly direction:'c2s';readonly params:typeof ManagedWorkspaceGrantParams;readonly result:typeof ManagedWorkspaceGrantChange};
 } = {
+  "_agnes/v1/runtime.version.get": {kind:'request',direction:'c2s',params:RuntimeVersionEmpty,result:RuntimeVersionSnapshot},
+  "_agnes/v1/runtime.update.check": {kind:'request',direction:'c2s',params:RuntimeVersionEmpty,result:RuntimeUpdateCheck},
   "_agnes/v1/admin.cloud.authorize": {kind:'request',direction:'c2s',params:AdminCloudAuthorize,result:AdminCloudAuthorization},
   "_agnes/v1/admin.feedback": {kind:'request',direction:'c2s',params:AdminFeedbackParams,result:AdminFeedbackResult},
   "_agnes/v1/admin.credentials.list": {kind:'request',direction:'c2s',params:AdminEmpty,result:AdminCredentialsList},

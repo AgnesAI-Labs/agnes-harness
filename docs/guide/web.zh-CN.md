@@ -29,9 +29,9 @@ Surface 挂载表通过持久本地连接接收生命周期失效通知和重连
 
 ## 启动与连接
 
-侧栏的 **MHS** 入口打开三页宣传内容：带双语机械臂演示的产品概览、设备能力流程和联系销售。联系表单会在已配置的邮件客户端中生成草稿，请在那里核对并手动发送；Harness 不会发送或保存咨询内容。中文模式收件人为 `support@agnes-ai.cn`，英文模式为 `support@agnes-ai.com`。
+侧栏的 **MHS** 入口在主区域内嵌在线 MHS 站点（中文模式为 `https://agh.agnes-ai.cn/`，英文模式为 `https://agh.agnes-ai.cn/en/`），并在桌面端自动收起侧栏；点击站内的「进入使用」（英文为 **Open Hub**）会在同一内嵌区域进入 MHS Hub 控制台（`https://mhs.agnes-ai.cn`）。内嵌区域上方保留联网与断网说明以及「在浏览器中打开」链接，外站无法在框内加载时可直接从浏览器访问。
 
-演示视频与封面通过 HTTPS 加载：中文模式使用 `cos-agent-default.agnes-ai.cn`，英文模式使用 `cos-agent-default.agnes-ai.com`。这些素材需要联网访问，不随 Harness 安装包分发。主 Web 页仅为图片和媒体放行这两个来源；脚本和 API 连接沿用既有策略。
+MHS 页面实时加载外部站点，需要联网访问，不随 Harness 安装包分发。主 Web 页仅在 `frame-src` 中放行明确的站点与 Hub 来源（不使用通配符），可通过 `AGNES_MHS_SITE_URL` 与 `AGNES_MHS_HUB_URL` 为本地或测试环境指定明确的 `https:`（或回环/私网 IPv4 `http:`）地址；图片和媒体额外放行 `cos-agent-default.agnes-ai.cn` 与 `cos-agent-default.agnes-ai.com`，脚本和 API 连接沿用既有策略。
 
 ```sh
 node agnes.mjs serve

@@ -60,11 +60,11 @@ export function childListOutput(output: string, t: Translate): string {
           .split('\n')
           .map((line) => {
             const row =
-              /^(\S+) (starting|running|idle|completed|failed|cancelled|interrupted|paused|disconnected|waiting_approval)( continuable)?$/.exec(
+              /^(\S+) (starting|running|idle|completed|failed|cancelled|interrupted|paused|disconnected|waiting_approval)( continuable)?( —(?: .*)?)?$/.exec(
                 line,
               )
             return row
-              ? `${row[1]} ${t(`tool.child.${row[2]}`)}${row[3] ? ` ${t('tool.child.continuable')}` : ''}`
+              ? `${row[1]} ${t(`tool.child.${row[2]}`)}${row[3] ? ` ${t('tool.child.continuable')}` : ''}${row[4] ?? ''}`
               : line
           })
           .join('\n')

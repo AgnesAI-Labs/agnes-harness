@@ -393,6 +393,59 @@ it.each(['flat', 'absolute'])(
   },
 )
 
+it.each([1, 2])(
+  'defers recreation to a new turn for a topic first written in turn %i',
+  async (writtenTurn) => {
+    const { session, path, port } = await setup()
+    await port(writtenTurn).write(path, 'quartz preference')
+    const current = port(2)
+    await current.remove!('prefs.md')
+    await expect(current.write(path, 'quartz recreated')).rejects.toMatchObject({
+      code: 'MEMORY_CONFLICT',
+      message: expect.stringContaining('next turn'),
+    })
+    expect(existsSync(path)).toBe(false)
+    await expect(current.read(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(current.revision!(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await current.list(session.root)).toEqual([])
+    expect((await current.recall!({ query: 'quartz' })).hits).toEqual([])
+
+    const next = port(3)
+    await next.write(path, 'quartz recreated')
+    expect((await next.read(path)).toString()).toBe('quartz recreated')
+    expect(await next.list(session.root)).toEqual([{ name: 'prefs.md', kind: 'file' }])
+  },
+)
+
+it('blocks same-turn case-variant recreation on case-insensitive volumes while keeping distinct files on case-sensitive volumes', async () => {
+  const { session, path, port } = await setup()
+  const variant = join(session.root, 'Prefs.md')
+  await port(1).write(path, 'quartz preference')
+  // Probe the volume's actual case sensitivity before unlinking.
+  let caseInsensitive = false
+  try {
+    await port(1).read(variant)
+    caseInsensitive = true
+  } catch {
+    caseInsensitive = false
+  }
+  const current = port(2)
+  await current.remove!('prefs.md')
+  if (caseInsensitive) {
+    await expect(current.write(variant, 'case bypass')).rejects.toMatchObject({
+      code: 'MEMORY_CONFLICT',
+      message: expect.stringContaining('next turn'),
+    })
+    expect(existsSync(variant)).toBe(false)
+    expect(await current.list(session.root)).toEqual([])
+    await port(3).write(variant, 'recreated next turn')
+    expect((await port(3).read(variant)).toString()).toBe('recreated next turn')
+  } else {
+    await current.write(variant, 'distinct case file')
+    expect((await current.read(variant)).toString()).toBe('distinct case file')
+  }
+})
+
 it.each([
   ['', 'MEMORY_HUMAN_EDITED'],
   [' \n\t', 'MEMORY_HUMAN_EDITED'],

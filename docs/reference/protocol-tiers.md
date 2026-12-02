@@ -357,3 +357,10 @@ Package administration, resource control, configuration, scheduling, diagnostics
 - `_agnes/v1/schedules.archive`
 - `_agnes/v1/schedules.control`
 - `_agnes/v1/schedules.history`
+
+Runtime version checks (admin; authenticated local Unix management only):
+
+- `_agnes/v1/runtime.version.get`
+- `_agnes/v1/runtime.update.check`
+
+Both methods accept only an empty object. The local backend anonymously compares the embedded running commit with the fixed official repository's `main` reference, without GitHub REST API calls, credentials or an installed Git executable. There is no update-notes or installation method.

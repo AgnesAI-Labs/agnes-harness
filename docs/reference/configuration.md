@@ -27,6 +27,7 @@ Units on this page and in settings: "bytes" are UTF-8 bytes; "characters" are UT
 | `PROJECT/.agh/skills` / `PROJECT/.agh/hooks.json` | Workspace Skill and command-hook resources |
 | `AGH_HOME/data`, `cache`, `secrets`, `auth` | Data, cache, credentials, and identity state |
 | `AGNES_WEB_ORIGIN` | Exact Web Origin, for example `http://127.0.0.1:4180`, matching the serve port |
+| `AGNES_MHS_SITE_URL` / `AGNES_MHS_HUB_URL` | Explicit MHS site and Hub origins (`https:`, or loopback/private-IPv4 `http:`); wildcard hostnames are rejected |
 
 Built-in templates provide the base. User profiles and the Host configuration overlay are merged, then the workspace local layer is processed according to trust. Deployment and lockfiles also affect resolution. Configuration-service keys have their own user-layer override rules, rather than arbitrary YAML deep merging. Changing cwd alone does not select another daemon.
 

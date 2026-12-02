@@ -14,7 +14,7 @@ import { diff, fault, file, hash, MemoryFault, validateContent } from './content
 import type { MetaStore } from './meta.js'
 import type { TurnReadState } from './overlay.js'
 import { markerLines, markerSet, paragraphTexts, parseParagraphs } from './paragraphs.js'
-import { canonical, inside, isMemoryName, type roots, safe } from './paths.js'
+import { canonical, inside, isCaseInsensitivePath, isMemoryName, type roots, safe } from './paths.js'
 import type { CommitIntent, MemoryClock, MemoryPipeline, ViewContext } from './pipeline.js'
 import { memoryBlocks } from './provenance.js'
 import { liveDocuments } from './recall.js'
@@ -110,13 +110,20 @@ export function createFilePort<TTurn extends TurnReadState>(deps: FilePortDeps<T
       leaf,
       () => {
         const turn = capture(source.turn)
+        if (operation === 'write' && (turn.deleted.has(leaf) || turn.deletedFolded.has(leaf.toLowerCase())))
+          throw Object.assign(fault('MEMORY_CONFLICT'), {
+            message:
+              'MEMORY_CONFLICT: This memory topic was deleted in this turn. Recreate it in the next turn, or use write/edit instead of memory_delete to replace content in place.',
+          })
         const change = prepare(turn)
+        const caseInsensitive = operation === 'delete' && isCaseInsensitivePath(paths.root, leaf)
         return {
           ...change,
           committed() {
             if (operation === 'delete') {
               turn.own.delete(leaf)
-              turn.withdrawn.add(leaf)
+              turn.deleted.add(leaf)
+              if (caseInsensitive) turn.deletedFolded.add(leaf.toLowerCase())
             } else turn.own.set(leaf, change.candidate)
             resolvedFor(turn)
           },

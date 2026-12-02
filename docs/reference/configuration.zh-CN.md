@@ -29,6 +29,7 @@
 | `PROJECT/.agh/skills` / `PROJECT/.agh/hooks.json` | 工作区 Skill 与命令 hook 资源 |
 | `AGH_HOME/data`、`cache`、`secrets`、`auth` | 数据、缓存、凭据与身份状态 |
 | `AGNES_WEB_ORIGIN` | 精确 Web Origin，如 `http://127.0.0.1:4180`，与 serve 端口配对 |
+| `AGNES_MHS_SITE_URL` / `AGNES_MHS_HUB_URL` | 内嵌 MHS 站点与 Hub 的明确主机地址（`https:`，或回环/私网 IPv4 `http:`）；拒绝带通配符的主机名 |
 
 builtin 模板是基础，用户 profile 与 Host configuration overlay 合并，再按工作区信任处理 local 层；部署与锁文件也影响最终解析。配置服务负责的键在用户层具有自己的覆盖规则，不是任意 YAML 深合并。只改变 cwd 不选择另一个 daemon。
 

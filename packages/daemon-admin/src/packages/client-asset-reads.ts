@@ -279,7 +279,10 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
       for (const { packageId, revision, files, rowId, admission, purpose } of grants) {
         if (state.packages[packageId]?.current !== revision) continue
         let expected = snapshots.get(packageId)
-        if (!expected) snapshots.set(packageId, (expected = new Map()))
+        if (!expected) {
+          expected = new Map()
+          snapshots.set(packageId, expected)
+        }
         const approvals =
           admission.kind === 'native' && admission.source === 'approved-presentation'
             ? admission.grants.map(admissionDigest)
@@ -386,7 +389,9 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
               return 'current'
             const grants = new Set(current.grants.map(admissionDigest))
             const paths = new Set<string>()
-            for (const { input: { path } } of reads)
+            for (const {
+              input: { path },
+            } of reads)
               if (hint.paths.get(path)?.approvals.some((approval) => grants.has(approval))) paths.add(path)
             if (paths.size) failure = { kind: 'reselect', inventory: fresh, paths }
           } catch {

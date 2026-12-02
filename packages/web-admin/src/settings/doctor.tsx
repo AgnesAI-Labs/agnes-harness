@@ -96,6 +96,9 @@ export function DoctorRows({
   node,
   service,
   footerActions,
+  header,
+  onRecheck,
+  rechecking = false,
 }: {
   load(probe: boolean, signal: AbortSignal): Promise<DoctorResult>
   label?: string
@@ -104,6 +107,9 @@ export function DoctorRows({
   node?: string | undefined
   service: DoctorWorker
   footerActions?: ReactNode
+  header?: ReactNode
+  onRecheck?(): void
+  rechecking?: boolean
 }) {
   const { t: ux } = useUiText(DIAGNOSTICS_NAMESPACE, diagnosticsCatalog)
   const { t, locale } = useUiText(FIRST_RUN_NAMESPACE, firstRunCatalog)
@@ -148,7 +154,12 @@ export function DoctorRows({
     const timer = setInterval(() => setNow(Date.now()), 60_000)
     return () => clearInterval(timer)
   }, [checkedAt])
-  const run = (probe = false) => setRequest((previous) => ({ revision: previous.revision + 1, probe }))
+  const checking = busy || rechecking
+  const run = (probe = false) => {
+    if (busy || (!probe && rechecking)) return
+    setRequest((previous) => ({ revision: previous.revision + 1, probe }))
+    if (!probe) onRecheck?.()
+  }
   const minutes = checkedAt === undefined ? 0 : Math.max(0, Math.floor((now - checkedAt) / 60_000))
   return (
     <SettingsBlock
@@ -156,17 +167,17 @@ export function DoctorRows({
       label={label}
       data-testid="diagnostics-doctor"
       className="agnes-doctor"
-      aria-busy={busy}
+      aria-busy={checking}
       actions={
         <>
           <Button
             size="small"
             data-testid="diagnostics-doctor-run"
-            disabled={busy}
-            aria-busy={busy}
+            disabled={checking}
+            aria-busy={checking}
             onClick={() => run()}
           >
-            <span className="agnes-doctor-refresh" data-checking={busy}>
+            <span className="agnes-doctor-refresh" data-checking={checking}>
               <Icon name="refresh-cw" />
             </span>
             {t('doctor.run')}
@@ -181,18 +192,19 @@ export function DoctorRows({
         className="agnes-doctor-sr"
         data-testid="doctor-announcement"
       >
-        {announcement ? t(`doctor.${announcement}`) : ''}
+        {!checking && announcement ? t(`doctor.${announcement}`) : ''}
       </span>
       {error !== undefined && (
         <div role="alert" className="agnes-doctor-failure">
           {appServerErrorMessage(error instanceof DiagnosticsRequestError ? error.envelope : error, locale) ??
             t('doctor.failed')}
-          <Button size="small" data-testid="doctor-retry" onClick={() => run()}>
+          <Button size="small" data-testid="doctor-retry" disabled={checking} onClick={() => run()}>
             {ux('retry')}
           </Button>
         </div>
       )}
       <DoctorGroups
+        header={header}
         footer={
           <div className="agnes-doctor-footer" data-checking={busy} data-state={service.status}>
             <span className="agnes-doctor-service">

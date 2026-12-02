@@ -30,6 +30,7 @@ import { registerMedia } from '@agnes/daemon-rpc/local/methods/media'
 import { registerProfileServices } from '@agnes/daemon-rpc/local/methods/profile-services'
 import { registerPromptTrace } from '@agnes/daemon-rpc/local/methods/prompt-trace'
 import { registerRefinement, registerSessionRefine } from '@agnes/daemon-rpc/local/methods/refinement'
+import { registerRuntimeVersion } from '@agnes/daemon-rpc/local/methods/runtime-version'
 import * as sessionPrefs from '@agnes/daemon-rpc/local/methods/session-preferences'
 import { registerSessionSelection } from '@agnes/daemon-rpc/local/methods/session-selection'
 import { registerVoice } from '@agnes/daemon-rpc/local/methods/session-voice'
@@ -87,6 +88,7 @@ export function createEndpoints(state: EndpointInput, _lifetime: AssemblyLifetim
       profile: o.profile.name,
       ...(o.audit ? { audit: o.audit } : {}),
     })
+    registerRuntimeVersion(ep, o.runtimeVersion, transport === 'unix')
     registerPluginRuntimeIngress(ep, pool, transport)
     registerSuperagentUpgrade(ep, transport, pool, state.registry, state.sessionOwnership, generations)
     ep.register('_agnes/v1/channels.catalog', async (_params, call) => {

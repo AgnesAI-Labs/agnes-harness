@@ -413,7 +413,11 @@ function trackedDeclarations(item: PackageState): PackageState {
   return { ...item, declarations: Object.fromEntries(kept) }
 }
 
-async function pruneUntracked(root: string, state: ProfileState, mode: 'remove' | 'detect' = 'remove'): Promise<boolean> {
+async function pruneUntracked(
+  root: string,
+  state: ProfileState,
+  mode: 'remove' | 'detect' = 'remove',
+): Promise<boolean> {
   const tracked = new Set<string>()
   for (const [packageId, item] of Object.entries(state.packages))
     for (const revision of [

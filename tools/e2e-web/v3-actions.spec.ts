@@ -20,6 +20,7 @@ import {
   settings,
   turn,
 } from './ui.js'
+import { verifySkillsScopeBeforeStartupRead } from './v3-skills-scope.js'
 
 async function open(page: import('@playwright/test').Page, runtime: import('./runtime.js').Runtime) {
   await preferences(page)
@@ -778,107 +779,5 @@ it('v3 home entries keep the selected workspace in a default draft', async ({ pa
 
 it('v3 home entries resolve the Skills scope before the first startup read', async ({ page, runtime }) => {
   test.setTimeout(240_000)
-  await preferences(page)
-  const client = await runtime.connect()
-  const { items } = await client.workspace.list()
-  const workspaceId = items.find((row) => row.available && row.kind !== 'chats')?.workspaceId
-  if (!workspaceId) throw new Error('Expected the registered workspace')
-  const alternate = join(dirname(runtime.workspace), 'linked-skills-workspace')
-  await mkdir(alternate)
-  const { workspace: linked } = await client.workspace.add(alternate)
-  let roster: 'normal' | 'empty' | 'failed' = 'normal'
-  let rejectStartup = false
-  const startup: { release?: () => void } = {}
-  await page.routeWebSocket('**', (socket) => {
-    const server = socket.connectToServer()
-    const workspaceReads = new Set()
-    let configId: number | string | undefined
-    socket.onMessage((raw) => {
-      const message = JSON.parse(raw.toString())
-      if (message.method === '_agnes/v1/config.get' && configId === undefined) configId = message.id
-      if (roster !== 'normal' && message.method === '_agnes/v1/workspace.list') workspaceReads.add(message.id)
-      server.send(raw)
-    })
-    server.onMessage((raw) => {
-      const { id } = JSON.parse(raw.toString())
-      if (id !== undefined && id === configId) {
-        startup.release = () =>
-          socket.send(
-            rejectStartup
-              ? JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Failed startup' } })
-              : raw,
-          )
-      } else if (workspaceReads.delete(id)) {
-        const payload =
-          roster === 'failed'
-            ? { error: { code: -32603, message: 'Workspace list failed' } }
-            : { result: { items: [] } }
-        socket.send(JSON.stringify({ jsonrpc: '2.0', id, ...payload }))
-      } else socket.send(raw)
-    })
-  })
-  const requests: (string | undefined)[] = []
-  page.on('request', (request) => {
-    if (new URL(request.url()).pathname === '/admin/resources/api/skills/list')
-      requests.push(request.postDataJSON()?.workspaceId)
-  })
-  const local = page
-  const route = `${runtime.url}/?page=plugins&tab=skills`
-  const open = async (url?: string) => {
-    delete startup.release
-    requests.length = 0
-    if (url) await page.goto(url)
-    else await page.reload()
-    await expect(local.getByTestId('home-page-plugins')).toBeVisible({ timeout: 30_000 })
-    await expect.poll(() => typeof startup.release).toBe('function')
-  }
-  const assertRead = async (id: string | undefined) => {
-    await expect.poll(() => requests.includes(id), { timeout: 30_000 }).toBe(true)
-    expect(requests.every((workspace) => workspace === id)).toBe(true)
-  }
-  roster = 'empty'
-  await open(route)
-  expect(requests).toEqual([])
-  startup.release?.()
-  await assertRead(undefined)
-
-  roster = 'normal'
-  rejectStartup = true
-  await open(route)
-  startup.release?.()
-  await expect(local.getByText('This list could not be opened. Reload the page and try again.')).toBeVisible()
-  expect(requests).toEqual([])
-
-  rejectStartup = false
-  const session = await client.session.new({
-    sessionKey: randomUUID(),
-    cwd: runtime.workspace,
-    preset: 'standard',
-    permission: 'full-access',
-  })
-  await open(route)
-  expect(requests).toEqual([])
-  startup.release?.()
-  await assertRead(workspaceId)
-  await expect.poll(() => new URL(page.url()).searchParams.get('session')).toBe(session.id)
-  roster = 'failed'
-  await open()
-  startup.release?.()
-  await expect(local.getByText('This list could not be opened. Reload the page and try again.')).toBeVisible()
-  await expect(local.locator('#new')).toBeEnabled()
-  expect(requests).toEqual([])
-
-  roster = 'normal'
-  await open()
-  expect(requests).toEqual([])
-  startup.release?.()
-  await assertRead(workspaceId)
-
-  if (!linked.workspaceId) throw new Error('Expected a linked workspace')
-  roster = 'failed'
-  await open(`${route}&session=${session.id}&workspaceId=${linked.workspaceId}`)
-  await assertRead(linked.workspaceId)
-  startup.release?.()
-  await expect(local.locator('#new')).toBeEnabled()
-  expect(requests.every((id) => id === linked.workspaceId)).toBe(true)
+  await verifySkillsScopeBeforeStartupRead(page, runtime)
 })

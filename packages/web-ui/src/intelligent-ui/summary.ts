@@ -66,7 +66,7 @@ export function columnLabel(label: string, t: LocaleTranslator): string {
 /** Lifecycle states shared by many extensions. Unknown business states keep their literal label. */
 export function stateLabel(value: string, t: LocaleTranslator): string {
   const word = value.trim().toLowerCase()
-  if (!/^[a-z]{1,24}$/.test(word)) return value
+  if (!/^[a-z_]{1,24}$/.test(word)) return value
   const key = `ui.state.${word}`
   const translated = t(key)
   return translated === key ? value : translated

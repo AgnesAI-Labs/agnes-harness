@@ -33,23 +33,23 @@ import {
   type PresentationObservation,
   type ReleaseEvidence,
 } from './client-admission.js'
-import { cleanRelative, collectSnapshotFiles } from './client-asset-references.js'
 import {
   type AssetPurpose,
-  assetRoute as route,
   createPublishedAssetReads,
   MAX_BATCH_READS,
   type ObservationStatus,
   type PendingRead,
-  readAssetBatch,
   type ReadInput,
   type RowAssets,
+  readAssetBatch,
+  assetRoute as route,
   runtimeObservation,
-  sameActivation,
-  sameReadAdapters,
   type SelectedAsset,
   type SourceTreeProof,
+  sameActivation,
+  sameReadAdapters,
 } from './client-asset-reads.js'
+import { cleanRelative, collectSnapshotFiles } from './client-asset-references.js'
 import { createClientGenerations } from './client-generations.js'
 import {
   digest,
@@ -606,7 +606,9 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
       ? undefined
       : await input.presentation?.(input.inventory).catch(() => undefined)
     const observations = new Map<string, PackageActivationObservation>()
-    const observedActual = presentation ? new Map<string, PackageActivationObservation | undefined>() : undefined
+    const observedActual = presentation
+      ? new Map<string, PackageActivationObservation | undefined>()
+      : undefined
     const observedSources: SourceTreeProof[] = []
     let activationUnavailable = false
     const checkCurrent = async (includePresentation: boolean): Promise<ObservationStatus> => {
@@ -945,7 +947,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         resourceFailure = true
         continue
       }
-      if (observedActual) observedSources.push({ directory: tree.directory, treeIntegrity: tree.treeIntegrity })
+      if (observedActual)
+        observedSources.push({ directory: tree.directory, treeIntegrity: tree.treeIntegrity })
       if (publication === 'published' && liveRow && selectedRevision === installedRevision) {
         const prior = state.packages[row.id]
         publications.add(liveRow, async () => {
@@ -1134,7 +1137,9 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
       freshness === 'current' &&
       presentation &&
       observedActual &&
-      allowed.some(({ admission }) => admission.kind === 'native' && admission.source === 'approved-presentation')
+      allowed.some(
+        ({ admission }) => admission.kind === 'native' && admission.source === 'approved-presentation',
+      )
     ) {
       try {
         const selection = options.composition?.(input.profile)

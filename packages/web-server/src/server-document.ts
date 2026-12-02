@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, join } from 'node:path'
 import { remoteFrontendOrigin } from '@agnes/protocol'
 import { fileName, MIME } from './server-assets.js'
-import { loopbackWs } from './server-security.js'
+import { loopbackWs, mhsFrameSources, resolveMhsSiteOrigin } from './server-security.js'
 
 /** Public build assets only. Isolated pages receive neither local RPC addresses nor admin handlers. */
 export function createWebDocumentResponder(options: {
@@ -44,7 +44,10 @@ export function createWebDocumentResponder(options: {
       const marker = '__AGNES_WS_URL__'
       const occurrences = html.split(marker).length - 1
       if (occurrences !== 1) throw new Error('Web index is missing its connection marker')
-      body = Buffer.from(html.replace(marker, isolated ? 'ws://127.0.0.1/disabled' : wsUrl.href))
+      let rendered = html.replace(marker, isolated ? 'ws://127.0.0.1/disabled' : wsUrl.href)
+      const mhsMarker = '__AGNES_MHS_SITE_URL__'
+      if (rendered.includes(mhsMarker)) rendered = rendered.replaceAll(mhsMarker, resolveMhsSiteOrigin())
+      body = Buffer.from(rendered)
       if (!isolated)
         body = Buffer.from(
           body
@@ -93,7 +96,7 @@ export function createWebDocumentResponder(options: {
             .replace(
               /connect-src ([^;]+)/,
               `connect-src $1 ${options.frameOrigin} blob:`,
-            )}; img-src 'self' blob: https://cos-agent-default.agnes-ai.cn https://cos-agent-default.agnes-ai.com; frame-src 'self' blob: ${options.frameOrigin}`
+            )}; img-src 'self' blob: https://cos-agent-default.agnes-ai.cn https://cos-agent-default.agnes-ai.com; frame-src ${mhsFrameSources({ developmentReload: Boolean(developmentReload) })} ${options.frameOrigin}`
         : contentSecurityPolicy
     // This page's explicit backend selection grants only that exact HTTP(S)/WS(S) origin.
     // Local listeners and all local Host/Origin checks above retain their existing behavior.
