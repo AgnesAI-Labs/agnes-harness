@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { capToMicrocredits } from '@agnes/core-child-control/child/credits'
 import { requireChildControl } from '@agnes/core-child-control/child/store'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
@@ -44,7 +45,7 @@ afterEach(async () => {
   while (cleanup.length) await cleanup.pop()?.()
 })
 
-async function budgetStore(backend: 'memory' | 'sqlite', cap: number) {
+async function budgetStore(backend: 'memory' | 'sqlite', cap: number, fanOut = 8) {
   const sqlite = () => {
     const dir = mkdtempSync(join(tmpdir(), 'item07-budget-'))
     cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
@@ -57,7 +58,21 @@ async function budgetStore(backend: 'memory' | 'sqlite', cap: number) {
   const store = requireChildControl(storage)
   await store.ensureRootScope('root', capToMicrocredits(cap))
   const input = (id: string, budget: number | null) => childInput(cap, id, budget)
-  return { store, input }
+  const nestedInput = (
+    id: string,
+    parentKey: string,
+    budget: number | null,
+    generationDepth: number,
+    maxFanOut = fanOut,
+  ): CreateDelegatedChildInput => ({
+    ...input(id, budget),
+    parentKey,
+    childKey: `${parentKey}/${id}`,
+    generationDepth,
+    generationLimit: 4,
+    maxFanOut,
+  })
+  return { store, input, nestedInput }
 }
 
 function childInput(cap: number, id: string, budget: number | null): CreateDelegatedChildInput {
@@ -174,6 +189,10 @@ describe.each(['memory', 'sqlite'] as const)('%s child admission', (backend) => 
   it('accounts for unbounded children and keeps their floor out of spend', async () => {
     const { store, input } = await budgetStore(backend, 3)
     const first = await ChildAdmissionGuard.reserve(store, input('unbounded', null))
+    const duplicate = { ...input('another', null), workspaceId: 'ws/unbounded' }
+    await expect(store.createDelegatedChild(duplicate)).rejects.toThrow()
+    expect(await store.lookupByKey(duplicate.childKey)).toBeNull()
+    expect((await store.workspace(duplicate.workspaceId))?.childKey).toBe(first.record.childKey)
     expect(await computeRemainingTreeCredits(store, 'root', 4)).toBe(2.25)
     await expect(ChildAdmissionGuard.reserve(store, input('too-big', 3))).rejects.toMatchObject({
       code: 'E_BUDGET',
@@ -181,6 +200,292 @@ describe.each(['memory', 'sqlite'] as const)('%s child admission', (backend) => 
     await first.release()
     expect(await computeRemainingTreeCredits(store, 'root', 4)).toBe(3)
   })
+
+  it('sub-allocates nested child budgets from the delegating parent cap without double-counting ancestors', async () => {
+    const { store, nestedInput } = await budgetStore(backend, 10)
+
+    const c1 = await ChildAdmissionGuard.reserve(store, nestedInput('c1', 'parent', 10, 1))
+    expect(await computeRemainingTreeCredits(store, 'root', 8)).toBe(0)
+    expect(await computeRemainingTreeCredits(store, 'root', 8, c1.record.childKey)).toBe(10)
+    await expect(ChildAdmissionGuard.reserve(store, nestedInput('c2', 'parent', 1, 1))).rejects.toMatchObject(
+      { code: 'E_BUDGET', detail: { remainingCredits: 0, requestedCredits: 1 } },
+    )
+
+    const g1 = await ChildAdmissionGuard.reserve(store, nestedInput('g1', c1.record.childKey, 1, 2))
+    await store.ensureRootScope('other', capToMicrocredits(10))
+    await expect(
+      ChildAdmissionGuard.reserve(store, {
+        ...nestedInput('foreign', g1.record.childKey, 1, 3),
+        rootTaskId: 'other',
+      }),
+    ).rejects.toMatchObject({ code: 'E_BUDGET', detail: { remainingCredits: 0 } })
+    expect(await computeRemainingTreeCredits(store, 'root', 8, c1.record.childKey)).toBe(9)
+    expect(await computeRemainingTreeCredits(store, 'root', 8, g1.record.childKey)).toBe(1)
+
+    const gg1 = await ChildAdmissionGuard.reserve(store, nestedInput('gg1', g1.record.childKey, 1, 3))
+    expect(await computeRemainingTreeCredits(store, 'root', 8, g1.record.childKey)).toBe(0)
+    await expect(
+      ChildAdmissionGuard.reserve(store, nestedInput('gg2', g1.record.childKey, 0.5, 3)),
+    ).rejects.toMatchObject({ code: 'E_BUDGET', detail: { remainingCredits: 0, requestedCredits: 0.5 } })
+
+    const g2 = await ChildAdmissionGuard.reserve(store, nestedInput('g2', c1.record.childKey, 9, 2))
+    expect(await computeRemainingTreeCredits(store, 'root', 8, c1.record.childKey)).toBe(0)
+    await expect(
+      ChildAdmissionGuard.reserve(store, nestedInput('g3', c1.record.childKey, 1, 2)),
+    ).rejects.toMatchObject({ code: 'E_BUDGET', detail: { remainingCredits: 0, requestedCredits: 1 } })
+
+    await gg1.release()
+    await g2.release()
+    await g1.release()
+    await c1.release()
+  })
+
+  it('enforces outer ancestor spend alongside nested sibling reservations', async () => {
+    const { store, nestedInput } = await budgetStore(backend, 10)
+
+    const c1 = await ChildAdmissionGuard.reserve(store, nestedInput('c1', 'parent', 10, 1))
+    const g1 = await ChildAdmissionGuard.reserve(store, nestedInput('g1', c1.record.childKey, 4, 2))
+    const rootSpend = await store.reserve({
+      rootTaskId: 'root',
+      scopeIds: ['root:root'],
+      qMicro: capToMicrocredits(3),
+      effectId: 'root-turn',
+      requestHash: 'root-h',
+      writerGeneration: 1,
+    })
+    if (!rootSpend.ok) throw new Error('expected root spend reservation')
+    await store.settleOrigin({
+      permitId: rootSpend.permitId,
+      originSessionKey: 'parent',
+      originCostSeq: 1,
+      actualMicro: capToMicrocredits(3),
+      complete: true,
+      creditSource: 'estimated',
+    })
+
+    expect(await computeRemainingTreeCredits(store, 'root', 8, c1.record.childKey)).toBe(3)
+    await expect(
+      ChildAdmissionGuard.reserve(store, nestedInput('g2-over', c1.record.childKey, 5, 2)),
+    ).rejects.toMatchObject({ code: 'E_BUDGET', detail: { remainingCredits: 3, requestedCredits: 5 } })
+
+    const g2 = await ChildAdmissionGuard.reserve(store, nestedInput('g2-fit', c1.record.childKey, 3, 2))
+    expect(await computeRemainingTreeCredits(store, 'root', 8, c1.record.childKey)).toBe(0)
+    await g2.release()
+    const scopeIds = g1.record.ancestorScopeIds
+    const request = {
+      rootTaskId: 'root',
+      scopeIds,
+      qMicro: capToMicrocredits(3),
+      effectId: 'grandchild-turn',
+      requestHash: 'grandchild',
+      writerGeneration: 1,
+    }
+    for (const invalid of [
+      [],
+      [...scopeIds, g1.record.budgetScopeId],
+      ['root:root', g1.record.budgetScopeId],
+    ]) {
+      await expect(store.reserve({ ...request, scopeIds: invalid })).resolves.toMatchObject({
+        ok: false,
+        reason: 'invalid',
+      })
+    }
+    const permit = await store.reserve(request)
+    if (!permit.ok) throw new Error('expected grandchild spend reservation')
+    const origin = {
+      permitId: permit.permitId,
+      originSessionKey: g1.record.childKey,
+      originCostSeq: 1,
+      complete: true,
+      creditSource: 'estimated' as const,
+    }
+    await expect(store.settleOrigin({ ...origin, actualMicro: -1n })).rejects.toMatchObject({
+      code: 'E_BUDGET',
+    })
+    expect(await store.scopeForChild(g1.record.childKey)).toMatchObject({
+      heldMicro: request.qMicro,
+      settledMicro: 0n,
+    })
+    expect(await computeRemainingTreeCredits(store, 'root', 8, g1.record.childKey)).toBe(1)
+    await expect(store.settleOrigin({ ...origin, actualMicro: capToMicrocredits(5) })).rejects.toMatchObject({
+      code: 'E_BUDGET',
+    })
+    expect(await computeRemainingTreeCredits(store, 'root', 8, g1.record.childKey)).toBe(0)
+    expect(await computeRemainingTreeCredits(store, 'root', 8, c1.record.childKey)).toBe(2)
+    await g1.release()
+    await c1.release()
+  })
+
+  it('uses the immediate enclosing scope floor for unbounded grandchildren', async () => {
+    const { store, nestedInput } = await budgetStore(backend, 10, 4)
+
+    const c1 = await ChildAdmissionGuard.reserve(store, nestedInput('c1', 'parent', 0.5, 1))
+    const c2 = await ChildAdmissionGuard.reserve(store, nestedInput('c2', 'parent', 9.5, 1))
+    const g1 = await ChildAdmissionGuard.reserve(store, nestedInput('g1', c1.record.childKey, null, 2))
+    expect(await computeRemainingTreeCredits(store, 'root', 4, c1.record.childKey)).toBe(0.375)
+    await expect(
+      ChildAdmissionGuard.reserve(store, nestedInput('g2-over', c1.record.childKey, 0.5, 2)),
+    ).rejects.toMatchObject({ code: 'E_BUDGET', detail: { remainingCredits: 0.375, requestedCredits: 0.5 } })
+    const g2 = await ChildAdmissionGuard.reserve(store, nestedInput('g2-fit', c1.record.childKey, 0.375, 2))
+    await g2.release()
+    await g1.release()
+    await c2.release()
+    await c1.release()
+  })
+
+  it('preserves surviving paused grandchild reservations after their parent completes', async () => {
+    const { store, nestedInput } = await budgetStore(backend, 10)
+
+    const c1 = await ChildAdmissionGuard.reserve(store, nestedInput('c1', 'parent', 10, 1))
+    await c1.bind(async (r) => {
+      expect(await store.commitCreatingChild({ ...r, expectedRevision: r.creationRevision })).toBe(true)
+    })
+    const g = await ChildAdmissionGuard.reserve(store, nestedInput('g', c1.record.childKey, 6, 2))
+    await g.bind(async (r) => {
+      expect(await store.commitCreatingChild({ ...r, expectedRevision: r.creationRevision })).toBe(true)
+    })
+    const gLive = await store.lookupByKey(g.record.childKey)
+    expect(gLive).not.toBeNull()
+    if (!gLive) return
+    expect(await store.casState(gLive.childKey, gLive.stateRevision, 'paused')).toBe(true)
+    const c1Live = await store.lookupByKey(c1.record.childKey)
+    expect(c1Live).not.toBeNull()
+    if (!c1Live) return
+    expect(await store.casState(c1Live.childKey, c1Live.stateRevision, 'completed')).toBe(true)
+
+    expect(await computeRemainingTreeCredits(store, 'root', 8)).toBe(4)
+    await expect(
+      ChildAdmissionGuard.reserve(store, nestedInput('c2-over', 'parent', 10, 1)),
+    ).rejects.toMatchObject({ code: 'E_BUDGET', detail: { remainingCredits: 4, requestedCredits: 10 } })
+
+    const c2 = await ChildAdmissionGuard.reserve(store, nestedInput('c2-fit', 'parent', 4, 1))
+    expect(await computeRemainingTreeCredits(store, 'root', 8)).toBe(0)
+    await c2.release()
+
+    const retained = await ChildAdmissionGuard.reserve(
+      store,
+      nestedInput('retained', g.record.childKey, null, 3),
+    )
+    await retained.bind(async (r) => {
+      expect(await store.commitCreatingChild({ ...r, expectedRevision: r.creationRevision })).toBe(true)
+    })
+    expect(await store.casState(retained.record.childKey, retained.record.stateRevision, 'idle')).toBe(true)
+    const gPaused = await store.lookupByKey(g.record.childKey)
+    expect(gPaused).not.toBeNull()
+    if (!gPaused) return
+    expect(await store.casState(gPaused.childKey, gPaused.stateRevision, 'completed')).toBe(true)
+    expect(await computeRemainingTreeCredits(store, 'root', 8)).toBe(9.25)
+    const sibling = await ChildAdmissionGuard.reserve(store, nestedInput('sibling', 'parent', 7, 1))
+    expect(await computeRemainingTreeCredits(store, 'root', 8, retained.record.childKey)).toBe(2.25)
+    const nested = await ChildAdmissionGuard.reserve(
+      store,
+      nestedInput('nested', retained.record.childKey, 2.25, 4),
+    )
+    expect(await computeRemainingTreeCredits(store, 'root', 8)).toBe(0)
+    await nested.release()
+    const idle = await store.lookupByKey(retained.record.childKey)
+    if (!idle) throw new Error('expected idle child')
+    expect(await store.casState(idle.childKey, idle.stateRevision, 'completed')).toBe(true)
+    await sibling.release()
+    expect(await computeRemainingTreeCredits(store, 'root', 8)).toBe(10)
+  })
+
+  it('keeps each unbounded child granted floor immutable across narrower role fan-out callers', async () => {
+    const { store, nestedInput } = await budgetStore(backend, 4)
+
+    const c = await ChildAdmissionGuard.reserve(store, nestedInput('c', 'parent', 4, 1, 8))
+    const u = await ChildAdmissionGuard.reserve(store, nestedInput('u', c.record.childKey, null, 2, 8))
+    expect(u.record.unboundedFloorMicro).toBe(500_000n)
+    Reflect.set(u.record, 'unboundedFloorMicro', 0n)
+    expect((await store.lookupByKey(u.record.childKey))?.unboundedFloorMicro).toBe(500_000n)
+    const v = await ChildAdmissionGuard.reserve(store, nestedInput('v', u.record.childKey, null, 3, 4))
+    expect(v.record.unboundedFloorMicro).toBe(1_000_000n)
+
+    expect(await computeRemainingTreeCredits(store, 'root', 8, c.record.childKey)).toBe(2.5)
+    await expect(
+      ChildAdmissionGuard.reserve(store, nestedInput('sib-over', c.record.childKey, 3, 2, 8)),
+    ).rejects.toMatchObject({ code: 'E_BUDGET', detail: { remainingCredits: 2.5, requestedCredits: 3 } })
+
+    const sib = await ChildAdmissionGuard.reserve(store, nestedInput('sib-fit', c.record.childKey, 2.5, 2, 8))
+    expect(await computeRemainingTreeCredits(store, 'root', 8, c.record.childKey)).toBe(0)
+    await sib.release()
+    await v.release()
+    await u.release()
+    await c.release()
+  })
+})
+
+it('serializes concurrent nested admissions across separate SQLite connections', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'item07-nested-race-'))
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
+  const s1 = createSqliteStorage({ file: join(dir, 'sessions.db'), tablesDir: join(dir, 'tables') })
+  const s2 = createSqliteStorage({ file: join(dir, 'sessions.db'), tablesDir: join(dir, 'tables') })
+  cleanup.push(
+    () => s1.close(),
+    () => s2.close(),
+  )
+  await s1.open('parent', { writerRunId: 'w1', ttlMs: 10_000 })
+  const store1 = requireChildControl(s1)
+  const store2 = requireChildControl(s2)
+  await store1.ensureRootScope('root', capToMicrocredits(10))
+  const c1 = await ChildAdmissionGuard.reserve(store1, {
+    ...childInput(10, 'c1', 10),
+    maxFanOut: 8,
+  })
+  const makeGrand = (id: string): CreateDelegatedChildInput => ({
+    ...childInput(10, id, 6),
+    childKey: `${c1.record.childKey}/${id}`,
+    parentKey: c1.record.childKey,
+    generationDepth: 2,
+    maxFanOut: 8,
+  })
+  const outcomes = await Promise.allSettled([
+    ChildAdmissionGuard.reserve(store1, makeGrand('g1')),
+    ChildAdmissionGuard.reserve(store2, makeGrand('g2')),
+  ])
+  const winners = outcomes.flatMap((o) => (o.status === 'fulfilled' ? [o.value] : []))
+  const losers = outcomes.flatMap((o) => (o.status === 'rejected' ? [o.reason] : []))
+  expect(winners).toHaveLength(1)
+  expect(losers).toHaveLength(1)
+  expect(losers[0]).toMatchObject({ code: 'E_BUDGET', detail: { remainingCredits: 4, requestedCredits: 6 } })
+  for (const w of winners) await w.release()
+  // Both connections opened before the optional floor table existed. A failed first insert rolls back its DDL too.
+  const shared = { ...makeGrand('shared'), childCapMicro: null, maxFanOut: 16 }
+  await expect(store1.createDelegatedChild({ ...shared, workspaceId: 'ws/c1' })).rejects.toThrow(
+    /UNIQUE constraint failed: child_workspaces.workspace_id/,
+  )
+  expect(await store2.lookupByKey(shared.childKey)).toBeNull()
+  expect(s2.coreTableNames()).not.toContain('child_unbounded_floors')
+  const [first, second] = await Promise.all([
+    store1.createDelegatedChild(shared),
+    store2.createDelegatedChild({ ...makeGrand('second'), childCapMicro: null }),
+  ])
+  expect([first.status, second.status]).toEqual(['created', 'created'])
+  expect((await store2.lookupByKey(shared.childKey))?.unboundedFloorMicro).toBe(625_000n)
+  expect(await computeRemainingTreeCredits(store1, 'root', 8, c1.record.childKey)).toBe(8.375)
+
+  // Older stores persisted only the child identity. No later caller knows that child's original fan-out.
+  const legacy = new DatabaseSync(join(dir, 'sessions.db'))
+  try {
+    legacy.exec('DROP TABLE child_unbounded_floors')
+    expect(await computeRemainingTreeCredits(store1, 'root', 16, c1.record.childKey)).toBe(8)
+    await expect(
+      ChildAdmissionGuard.reserve(store2, {
+        ...makeGrand('legacy-over'),
+        childCapMicro: 8_100_000n,
+        maxFanOut: 16,
+      }),
+    ).rejects.toMatchObject({ code: 'E_BUDGET', detail: { remainingCredits: 8 } })
+    // Older SQLite writers could persist a negative settlement. It cannot fund another admission.
+    legacy.prepare("UPDATE budget_scopes SET settled_micro = '-1000000' WHERE scope_id = ?").run('root:root')
+    await expect(ChildAdmissionGuard.reserve(store2, makeGrand('negative'))).rejects.toMatchObject({
+      code: 'E_BUDGET',
+      detail: { remainingCredits: 0 },
+    })
+  } finally {
+    legacy.close()
+  }
+  await c1.release()
 })
 
 const mutation = {

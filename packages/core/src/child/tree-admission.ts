@@ -1,3 +1,9 @@
+import {
+  inheritAncestorScopeIds,
+  type TreeBudgetScopeNode,
+  treeBudgetRemainingMicro,
+  type UnboundedBudgetTask,
+} from '@agnes/core-child-control/child/admission'
 import { MICROCREDITS_PER_CREDIT } from '@agnes/core-child-control/child/credits'
 import { type ChildControlStore, trackChildAttempt } from '@agnes/core-child-control/child/store'
 import {
@@ -5,7 +11,6 @@ import {
   type CreateDelegatedChildInput,
   isTerminalChildState,
 } from '@agnes/core-child-control/child/types'
-import { presetDefaults } from '@agnes/core-common/step/preset'
 import { CoreError } from '@agnes/core-common/types'
 
 const credits = (micro: bigint) => Number(micro) / Number(MICROCREDITS_PER_CREDIT)
@@ -14,40 +19,54 @@ const credits = (micro: bigint) => Number(micro) / Number(MICROCREDITS_PER_CREDI
 export async function computeRemainingTreeCredits(
   store: ChildControlStore,
   rootTaskId: string,
-  maxFanOut = presetDefaults().maxFanOut,
+  _maxFanOut?: number,
   parentKey?: string,
 ): Promise<number> {
   const root = await store.projectTree(rootTaskId)
   if (!root) return 0
   const rootId = `root:${rootTaskId}`
   const tasks = await store.listByRoot(rootTaskId)
-  const scopes = new Map<string, Pick<typeof root, 'capMicro' | 'heldMicro' | 'settledMicro'>>([
-    [rootId, root],
+  const scopes = new Map<string, TreeBudgetScopeNode>([
+    [
+      rootId,
+      {
+        scopeId: rootId,
+        parentScopeId: null,
+        capMicro: root.capMicro,
+        heldMicro: root.heldMicro,
+        settledMicro: root.settledMicro,
+        ownerActive: true,
+      },
+    ],
   ])
-  const allocated = new Map<string, bigint>()
-  const unbounded = new Map<string, bigint>()
-  const active = tasks.filter((t) => t.creationPhase !== 'cancelled' && !isTerminalChildState(t.state))
-  for (const task of active) {
+  const unboundedTasks: UnboundedBudgetTask[] = []
+  for (const task of tasks) {
     const scope = await store.scopeForChild(task.childKey)
-    if (!scope) throw new CoreError('E_STORAGE_FAULT', 'admitted child budget scope is missing')
-    scopes.set(scope.scopeId, scope)
-    if (scope.childKey === task.childKey && scope.parentScopeId !== null) {
-      const unused = scope.capMicro - scope.heldMicro - scope.settledMicro
-      if (unused > 0n) allocated.set(scope.parentScopeId, (allocated.get(scope.parentScopeId) ?? 0n) + unused)
-    } else {
-      unbounded.set(scope.scopeId, (unbounded.get(scope.scopeId) ?? 0n) + 1n)
+    const active = task.creationPhase !== 'cancelled' && !isTerminalChildState(task.state)
+    if (!scope) {
+      if (active) throw new CoreError('E_STORAGE_FAULT', 'admitted child budget scope is missing')
+      continue
+    }
+    if (scope.childKey === task.childKey) {
+      scopes.set(scope.scopeId, {
+        scopeId: scope.scopeId,
+        parentScopeId: scope.parentScopeId,
+        capMicro: scope.capMicro,
+        heldMicro: scope.heldMicro,
+        settledMicro: scope.settledMicro,
+        ownerActive: active,
+      })
+    } else if (active) {
+      unboundedTasks.push({
+        budgetScopeId: scope.scopeId,
+        ...(task.unboundedFloorMicro !== undefined ? { floorMicro: task.unboundedFloorMicro } : {}),
+      })
     }
   }
-  const ancestors = tasks.find((t) => t.childKey === parentKey)?.ancestorScopeIds ?? [rootId]
-  const remaining = ancestors.map((id) => {
-    const scope = scopes.get(id)
-    if (!scope) return 0
-    const share = scope.capMicro / BigInt(Math.max(1, maxFanOut))
-    const floor = share < MICROCREDITS_PER_CREDIT ? share : MICROCREDITS_PER_CREDIT
-    const free = scope.capMicro - scope.heldMicro - scope.settledMicro - (allocated.get(id) ?? 0n)
-    return Math.max(0, credits(free - floor * (unbounded.get(id) ?? 0n)))
-  })
-  return Math.min(...remaining)
+  const parentTask = parentKey ? await store.lookupByKey(parentKey) : null
+  const ancestors = inheritAncestorScopeIds(parentTask, rootId)
+  const evaluated = treeBudgetRemainingMicro(ancestors, [...scopes.values()], unboundedTasks)
+  return evaluated.ok ? Math.max(0, credits(evaluated.remainingMicro)) : 0
 }
 
 export function formatSpawnBudgetRefusal(error: unknown) {

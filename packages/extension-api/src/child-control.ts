@@ -63,6 +63,8 @@ export type ChildTaskRecord = {
   actorId: string
   budgetScopeId: string
   ancestorScopeIds: string[]
+  /** Immutable admission reservation in a shared scope. Zero is a valid grant. Legacy records may omit it. */
+  readonly unboundedFloorMicro?: bigint
   workspaceId: string | null
   isolation: 'worktree' | 'shared'
   state: ChildExecutionState
@@ -179,6 +181,7 @@ export type CreateDelegatedChildResult =
 
 export type ReserveRequest = {
   rootTaskId: string
+  /** Includes the tree root and the enclosing scopes of each charge, once each. */
   scopeIds: string[]
   qMicro: bigint
   effectId: string

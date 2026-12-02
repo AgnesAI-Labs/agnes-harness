@@ -4,6 +4,9 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ## Unreleased
 
+- Persistence providers can record an unbounded child's admission reservation in
+  `ChildTaskRecord.unboundedFloorMicro`. This optional field keeps the original
+  grant available when another caller uses a different fan-out limit.
 - Managed input admission accepts a channel receipt (`ownerMessage`) or a turn end
   (`recoveryContinuation`). Callers with an unverified continuation receive
   `recoveryUnknown` with reason `recoveryUnverified`. `inputResult` reports
