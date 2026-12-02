@@ -9,6 +9,7 @@ it.each([
   ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: [REDACTED] [REDACTED]'],
   ['"password":"hello"', '"password":"[REDACTED]"'],
   ['token: true', 'token: "[REDACTED]"'],
+  [String.raw`secret://binding="first\" last"`, 'secret://binding="[REDACTED:secret]"'],
   ['secret://service=value', 'secret://service=[REDACTED:secret]'],
   ['see secret://service', 'see secret://service'],
   ['a basic understanding, deadbeef0123456789', 'a basic understanding, deadbeef0123456789'],
@@ -19,5 +20,8 @@ it.each([
 it('masks unterminated long secrets without losing ordinary evidence', () => {
   const secret = 'z'.repeat(100000)
   expect(api.redactSecrets('password="' + secret)).toBe('password="[REDACTED]"')
+  const repeatedPrefix = 'eyJx'.repeat(32000)
+  expect(api.redactSecrets(repeatedPrefix)).toBe(repeatedPrefix)
+  expect(api.redactSecrets(repeatedPrefix + '.payload.signature')).toBe('[REDACTED:jwt]')
   expect(api.redactSecrets('commit ' + 'a'.repeat(40))).toBe('commit ' + 'a'.repeat(40))
 })

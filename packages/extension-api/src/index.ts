@@ -9,6 +9,7 @@ export * from './channel.js'
 export * from './channel-targets.js'
 export * from './child-agent.js'
 export type * from './child-control.js'
+export { budgetEffectIdError } from './child-control.js'
 export * from './common.js'
 export type {
   CompactionBudget,
@@ -77,7 +78,7 @@ export {
   systemPromptKind,
 } from './system-prompt.js'
 export type { TaskScope, TaskScopePhase, TaskScopeReader, TaskScopeSource } from './task-scope.js'
-export * from './tokens.js'
+export { estimateTokens } from './tokens.js'
 export * from './tool.js'
 export * from './tool-policy.js'
 export * from './tool-references.js'

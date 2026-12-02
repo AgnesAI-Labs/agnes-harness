@@ -31,6 +31,8 @@ readonly fs: {
 
     read(path: string, opts?: { offset?: number; limit?: number }): Promise<Bytes>
     write(path: string, data: Bytes | string): Promise<void>
+    readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+    writeVersioned?(path: string, data: Uint8Array, expected: string | null): Promise<string>
 
     create?(path: string, data: Bytes): Promise<{ size: number; sha256: string }>
     list(path: string): Promise<FsEntry[]>

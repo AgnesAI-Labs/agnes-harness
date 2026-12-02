@@ -62,7 +62,7 @@ export interface Provider {
   /** retry=false disables adapter retries for this call without changing shared defaults. */
   infer(
     req: RequestBody,
-    opts: { signal: AbortSignal; toolNames: string[]; retry?: false },
+    opts: { signal: AbortSignal; toolNames: string[]; retry?: false; inputTokens?: number },
   ): AsyncIterable<InferenceEvent>
   models(): ModelRecord[]
   count?(req: RequestBody, opts: { signal: AbortSignal }): Promise<CountResult>

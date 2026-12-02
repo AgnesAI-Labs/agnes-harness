@@ -39,7 +39,8 @@ int main(int argc, char** argv) {
     if (std::sscanf(argv[i], "%15[^:]:%lx:%31s", kind, &mask, who) != 3) return 2;
     const PrivateAceKind parsed = !std::strcmp(kind, "allow") ? PrivateAceKind::Allowed
       : !std::strcmp(kind, "deny") ? PrivateAceKind::Denied : PrivateAceKind::Unsupported;
-    valid = privateAceTrusted(PrivateAce{parsed, mask, principal(who)});
+    const PrivateAce entry{parsed, mask, principal(who)};
+    valid = !std::strcmp(kind, "ancestor") ? stableAncestorAce(PrivateAce{PrivateAceKind::Allowed, mask, principal(who)}) : privateAceTrusted(entry);
   }
   std::fputs(valid ? "trusted" : "refused", stdout);
   return 0;
@@ -97,6 +98,11 @@ describe.skipIf(!hasCompiler())('Windows private descriptor policy', () => {
     }
   })
 
+  it('allows traversal but refuses delete-child, owner, DACL, or generic write control on ancestors', () => {
+    expect(decide('user', 'ancestor:1200a9:other')).toBe('trusted')
+    for (const mask of ['40', '100', '10000', '40000', '80000', '10000000', '40000000'])
+      expect(decide('user', 'ancestor:' + mask + ':other')).toBe('refused')
+  })
   it('ignores deny entries and empty grants', () => {
     expect(decide('user', ...created, `deny:${fullAccess}:other`, 'allow:0:other')).toBe('trusted')
   })

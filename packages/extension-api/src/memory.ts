@@ -50,6 +50,8 @@ export type MemoryFilePort = Readonly<{
   write(path: string, content: Uint8Array | string): Promise<void>
   list(path: string): Promise<FsEntry[]>
   stat(path: string): Promise<FsStat>
+  readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+  writeVersioned?(path: string, data: Uint8Array, expected: string | null): Promise<string>
   revision?(path: string): Promise<string | undefined>
   /**
    * Optional since 5.2.0. Replace the one exact occurrence of `oldText` in the stored file with
@@ -259,6 +261,30 @@ export function memoryPrivateEvent(event: Readonly<EventEnvelope>): EventEnvelop
     )
   )
     safe.reason = data.reason
+  const correction = data.adjustment
+  if (
+    event.type === 'cost/ledger' &&
+    correction &&
+    typeof correction === 'object' &&
+    !Array.isArray(correction)
+  ) {
+    const { of, delta, usdMicrosDelta } = correction
+    if (
+      typeof of === 'number' &&
+      Number.isSafeInteger(of) &&
+      of > 0 &&
+      typeof delta === 'number' &&
+      Number.isFinite(delta)
+    )
+      safe.adjustment = {
+        of,
+        delta,
+        ...(typeof usdMicrosDelta === 'number' && Number.isSafeInteger(usdMicrosDelta)
+          ? { usdMicrosDelta }
+          : {}),
+      }
+    else return { ...event, type: 'x/core/redacted-cost', ignorable: true, data: safe }
+  }
   if (data.tokens && typeof data.tokens === 'object' && !Array.isArray(data.tokens)) {
     const tokens: Record<string, number> = {}
     for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const) {

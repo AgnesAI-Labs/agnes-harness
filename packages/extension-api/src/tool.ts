@@ -162,6 +162,7 @@ export type ExecResult = {
    */
   timedOut?: boolean
   /** Descendants stopped when the foreground process exited; absent when not measured. */
+  sandboxDenial?: string
   stoppedProcesses?: number
 }
 export type FsEntry = { name: string; kind: 'file' | 'dir' | 'symlink' | 'other' }
@@ -363,6 +364,8 @@ export interface ToolContext {
     /** Zero-based byte offset; limit bounds bytes read from storage. */
     read(path: string, opts?: { offset?: number; limit?: number }): Promise<Bytes>
     write(path: string, data: Bytes | string): Promise<void>
+    readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+    writeVersioned?(path: string, data: Uint8Array, expected: string | null): Promise<string>
     /** Exclusive, no-follow creation. Refuse an existing entry or changed parent. No overwrite fallback. */
     create?(path: string, data: Bytes): Promise<{ size: number; sha256: string }>
     list(path: string): Promise<FsEntry[]>

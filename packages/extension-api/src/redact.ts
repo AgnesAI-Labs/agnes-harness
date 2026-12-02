@@ -1,3 +1,4 @@
+import { redactReferenceBindings } from './reference-bindings.js'
 import { sanitize } from './sanitize.js'
 
 // The narrow credential shapes, after `@agnes/error-sanitization`'s secret rules (copied: Core does
@@ -12,14 +13,9 @@ import { sanitize } from './sanitize.js'
 
 // A `secret://` reference names a secret and stays; the value bound to it is masked. These run
 // first, as in the original (which binds with `=`; `:` is accepted too).
-const JSON_SECRET_DOUBLE = /("secret:\/\/[^"\s]+"\s*:\s*")([^"]+)(")/g
-const JSON_SECRET_SINGLE = /('secret:\/\/[^'\s]+'\s*:\s*')([^']+)(')/g
-const ASSIGNED_SECRET = /(secret:\/\/[^\s"'=:]+\s*[=:]\s*)("[^"]+"|'[^']+'|[^\s,;}]+)/g
-
 const TOKENS: ReadonlyArray<readonly [RegExp, string]> = [
   [/AKIA[0-9A-Z]{16}/g, '[REDACTED:aws]'],
   [/gh[pousr]_[A-Za-z0-9]{36,}/g, '[REDACTED:github]'],
-  [/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED:jwt]'],
   [/sk-[A-Za-z0-9_-]{16,}/g, '[REDACTED:sk]'],
 ]
 const BEARER = /\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi
@@ -48,15 +44,62 @@ const ASSIGNED = new RegExp(
 const MASK = '[REDACTED]'
 /** A bare JSON value: masked as a quoted string, so a JSON document stays JSON. */
 const JSON_LITERAL = /^(?:-?\d[\d.eE+-]*|true|false|null)$/
+
+// A log window can start inside a PEM block. Recover its complete base64 lines before an orphan footer.
+function* privateKeyRanges(text: string): Generator<{ start: number; end: number }> {
+  const marker = /(?:-{1,5}|\b)(BEGIN|END) (?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED|ED25519) )?PRIVATE KEY-{0,5}/g
+  let start: number | undefined
+  for (const match of text.matchAll(marker)) {
+    if (match[1] === 'BEGIN') {
+      start ??= match.index
+      continue
+    }
+    let from = start ?? match.index
+    if (start === undefined) {
+      while (from > 0 && text[from - 1] === '\n') {
+        const previous = from <= 1 ? 0 : text.lastIndexOf('\n', from - 2) + 1
+        if (!/^[A-Za-z0-9+/=_-]+\r?$/.test(text.slice(previous, from - 1))) break
+        from = previous
+      }
+    }
+    yield { start: from, end: match.index + match[0].length }
+    start = undefined
+  }
+  if (start !== undefined) yield { start, end: text.length }
+}
+
+function redactPrivateKeys(text: string): string {
+  let at = 0
+  const parts: string[] = []
+  for (const range of privateKeyRanges(text)) {
+    parts.push(text.slice(at, range.start), MASK)
+    at = range.end
+  }
+  return parts.join('') + text.slice(at)
+}
 /** Masks credentials and neutralises request framing in untrusted text. */
 export function redactSecrets(text: string): string {
-  let out = sanitize(text)
-    .replace(JSON_SECRET_DOUBLE, '$1[REDACTED:secret]$3')
-    .replace(JSON_SECRET_SINGLE, '$1[REDACTED:secret]$3')
-    .replace(ASSIGNED_SECRET, (_whole, before: string, value: string) => {
-      const quote = value[0] === '"' || value[0] === "'" ? value[0] : ''
-      return `${before}${quote}[REDACTED:secret]${quote}`
-    })
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: Remove ANSI escape sequences before matching credentials.
+  let out = redactPrivateKeys(sanitize(text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')))
+    .replace(/(?:ark-|xox[baprs]-|sk-ant-)[\w-]+/g, MASK)
+
+    .replace(/(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^/\s@"'<>]+@/gi, '$1[REDACTED]@')
+    .replace(/\b(?:https?|wss?|ssh|git):\/\/[^\s"'<>]+/gi, (url) => url.replace(/[?#].*$/, '?[REDACTED]'))
+  out = redactReferenceBindings(out).text
+  out = out.replace(/[A-Za-z0-9_.-]+/g, (run) => {
+    if (!run.includes('eyJ')) return run
+    const segments = run.split('.')
+    const kept: string[] = []
+    for (let i = 0; i < segments.length; i++) {
+      const part = segments[i]!
+      const at = part.indexOf('eyJ')
+      if (at >= 0 && at + 3 < part.length && segments[i + 1] && segments[i + 2]) {
+        kept.push(part.slice(0, at) + '[REDACTED:jwt]')
+        i += 2
+      } else kept.push(part)
+    }
+    return kept.join('.')
+  })
   for (const [pattern, mark] of TOKENS) out = out.replace(pattern, mark)
   return out
     .replace(BASIC, '$1[REDACTED]')
