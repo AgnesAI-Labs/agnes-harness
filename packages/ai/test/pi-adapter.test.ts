@@ -18,7 +18,7 @@ import { toContext } from '../src/adapters/pi/to-context.js'
 import type { WireEvent } from '../src/index.js'
 import { createProvider, NullContractStore, PiAdapter, toPiModel } from '../src/index.js'
 import { memoryRetryLedger } from '../src/retry.js'
-import { fakeModel, fakeRequest } from '../testkit/index.js'
+import { fakeModel, fakeRequest, piHttpError } from '../testkit/index.js'
 
 const route = {
   route: 'gw',
@@ -499,6 +499,37 @@ describe('toContext', () => {
 })
 
 describe('PiAdapter', () => {
+  it.each(['openai-completions', 'azure-openai-responses'] as const)(
+    'delivers a redacted structured refusal through the installed %s SDK',
+    async (api) => {
+      const error = {
+        code: 'BadRequest',
+        message: 'private prompt',
+        innererror: { code: 'ResponsibleAIPolicyViolation' },
+      }
+      const refused = await piHttpError(api, error)
+      expect(refused).toMatchObject({
+        code: 'FORMAT',
+        message: 'status=400 content_refusal',
+        retryable: false,
+        response: { status: 400 },
+      })
+      const conflict = await piHttpError(api, error, 400, {
+        details: [{ message: 'Invalid API key' }],
+        private: 'private diagnostic',
+      })
+      expect(conflict).toMatchObject({
+        code: 'FORMAT',
+        message: 'status=400',
+        retryable: false,
+        response: { status: 400 },
+      })
+      expect(JSON.stringify([refused, conflict])).not.toMatch(
+        /private (?:diagnostic|prompt)|content_filter|ResponsibleAIPolicyViolation/u,
+      )
+    },
+  )
+
   it('reports incompatible tool schemas before invoking the provider', async () => {
     const wire = fakeStream([[{ type: 'done', reason: 'stop', message: assistant() }]])
     const adapter = bound({ manualRoutes: [route], streamImpl: wire.impl })
@@ -1139,7 +1170,8 @@ describe('toPiModel', () => {
   })
 })
 
-const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+const tinyPng =
+  'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
 const pngBlock = { type: 'image' as const, data: tinyPng, mimeType: 'image/png' }
 it.each([
   ['text-only', { input: ['text'] }, [{ role: 'user', content: [pngBlock] }]],
@@ -1194,7 +1226,7 @@ it.each([1, 6])('passes %s supported images and catalogue limits unchanged to pi
     images: {
       maxPerMessage: count,
       maxPerRequest: count,
-      resize: { maxWidth: 1, maxHeight: 1, maxBytes: tinyPng.length },
+      resize: { maxWidth: 16, maxHeight: 16, maxBytes: tinyPng.length },
     },
   }
   const content = Array.from({ length: count }, () => pngBlock)

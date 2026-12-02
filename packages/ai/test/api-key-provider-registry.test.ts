@@ -342,7 +342,7 @@ describe('API-key provider registry', () => {
     })
   })
 
-  it('carries the corrected max thinking level onto the real DeepSeek wire body', async () => {
+  it.each(['low', 'max'] as const)('carries %s thinking onto the real DeepSeek wire body', async (level) => {
     const originalFetch = globalThis.fetch
     const calls: Array<{ body: Record<string, unknown> }> = []
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -358,7 +358,12 @@ describe('API-key provider registry', () => {
       await collect(
         adapter.stream(
           'deepseek',
-          fakeRequest({ route: 'deepseek', model: 'deepseek-v4-pro', sampling: { thinking: 'max' } }),
+          fakeRequest({
+            route: 'deepseek',
+            model: 'deepseek-v4-pro',
+            sampling: { thinking: level },
+            ...(level === 'low' ? ({ kind: 'summary', slot: 'compaction' } as const) : {}),
+          }),
           streamOptions(),
         ),
       )
@@ -366,7 +371,7 @@ describe('API-key provider registry', () => {
       globalThis.fetch = originalFetch
     }
     expect(calls).toHaveLength(1)
-    expect(calls[0]).toMatchObject({ body: { reasoning_effort: 'max' } })
+    expect(calls[0]).toMatchObject({ body: { reasoning_effort: level } })
   })
 
   it('filters the trusted pi catalogue by the key-specific DeepSeek /models result', async () => {
@@ -605,7 +610,7 @@ it('reads independent capability facts from installed catalogues without credent
   try {
     const facts = await getModelCatalogueFacts('openai-completions', 'https://gateway.example/v1')
     const flash = facts.get('agnes-2.5-flash')
-    expect(flash).toEqual({ input: ['text', 'image'], contextWindow: 200000, maxTokens: 65536 })
+    expect(flash).toEqual({ contextWindow: 200000, maxTokens: 65536 })
     // Names are exact: the gateway's dashed alias has not been declared by this catalogue.
     expect(facts.has('agnes-2-5-flash')).toBe(false)
     expect(facts.has('synthetic-unknown-model')).toBe(false)
@@ -619,12 +624,13 @@ it('reads independent capability facts from installed catalogues without credent
     const exact = await getModelCatalogueFacts('openai-completions', 'https://api.agnes-ai.cn/v1/', {
       byId: false,
     })
-    expect(exact.get('agnes-2.5-flash')).toEqual(flash)
-    if (!flash?.input) throw new Error('Expected model catalogue input facts')
-    Object.assign(flash, { contextWindow: 1 })
-    Object.defineProperty(flash.input, '0', { value: 'image' })
+    const direct = exact.get('agnes-2.5-flash')
+    expect(direct).toEqual({ ...flash, input: ['text', 'image'] })
+    if (!direct?.input) throw new Error('Expected model catalogue input facts')
+    Object.assign(direct, { contextWindow: 1 })
+    Object.defineProperty(direct.input, '0', { value: 'image' })
     expect(
-      (await getModelCatalogueFacts('openai-completions', 'https://gateway.example/v1')).get(
+      (await getModelCatalogueFacts('openai-completions', 'https://api.agnes-ai.cn/v1')).get(
         'agnes-2.5-flash',
       ),
     ).toEqual({ input: ['text', 'image'], contextWindow: 200000, maxTokens: 65536 })

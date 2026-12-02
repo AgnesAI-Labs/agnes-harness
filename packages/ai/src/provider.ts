@@ -1,5 +1,12 @@
 import type { ModelRequestTrace, ModelRequestTraceHandle } from '@agnes/extension-api'
-import type { CountResult, InferenceEvent, Provider, RequestBody, RouteTable } from '@agnes/protocol'
+import type {
+  CountResult,
+  InferenceEvent,
+  ModelRecord,
+  Provider,
+  RequestBody,
+  RouteTable,
+} from '@agnes/protocol'
 import type { WireAdapter } from './adapter.js'
 import type { ContractStore } from './contract-store.js'
 import { resolveCredentials } from './credentials.js'
@@ -53,11 +60,22 @@ export async function* runInference(
   deps: InferenceDeps,
   req: RequestBody,
   opts: Parameters<Provider['infer']>[1],
+  tariff?: ModelRecord,
 ): AsyncIterable<InferenceEvent> {
   const timing = new InferenceTiming(deps.clock)
   let resolved: ReturnType<typeof resolveSelection>
   try {
     resolved = resolveSelection(deps.registry, req.slot, req.route, req.model)
+    if (tariff && canonicalJson(tariff) !== canonicalJson(resolved.model)) {
+      yield {
+        type: 'error',
+        reason: 'error',
+        code: 'QUOTA',
+        message: 'Model tariff changed',
+        retryable: false,
+      }
+      return
+    }
   } catch (e) {
     if (e instanceof SlotUnresolved) {
       yield { type: 'error', reason: 'error', code: e.code, message: e.detail, retryable: false }
@@ -299,7 +317,9 @@ export async function* runInference(
               ? ev.creditSource
               : gatewayCredits !== undefined
                 ? 'gateway'
-                : 'estimated',
+                : Number.isFinite(credits)
+                  ? 'estimated'
+                  : 'unknown',
           ...(safeBilling ? { billing: safeBilling } : {}),
           timing: {
             ...timing.snapshot(false),
@@ -428,12 +448,35 @@ export function createProvider(opts: {
     },
   }
   const anyCounts = opts.adapters.some((a) => typeof a.count === 'function')
+  const tariffs = new WeakMap<RequestBody, { model: ModelRecord; factor: number }>()
   const provider: Provider & { registry: Registry; unboundRoutes: readonly string[] } = {
     registry,
     unboundRoutes,
     // Guarded on the way out, not inside runInference: the guard is a property of what this facade
     // promises a caller, and tests that build the deps by hand still reach the unguarded stream.
-    infer: (req, o) => guardSequence(runInference(deps, req, o)),
+    bindPricing(req, model) {
+      const actual = resolveSelection(registry, req.slot, req.route, req.model).model
+      const configured = deps.creditsPerUsd
+      const factor =
+        (!Number.isFinite(configured) || configured <= 0) && Object.values(actual.cost).every((n) => n === 0)
+          ? 1
+          : configured
+      if (
+        actual.pricingUnknown ||
+        canonicalJson(actual) !== canonicalJson(model) ||
+        !Number.isFinite(factor) ||
+        factor <= 0
+      )
+        return undefined
+      tariffs.set(req, { model: structuredClone(actual), factor })
+      return factor
+    },
+    infer: (req, o) => {
+      const tariff = tariffs.get(req)
+      return guardSequence(
+        runInference(tariff ? { ...deps, creditsPerUsd: tariff.factor } : deps, req, o, tariff?.model),
+      )
+    },
     models: () => registry.models(),
     describeRoute: (route, model) => {
       const hit = registry.lookup(route)

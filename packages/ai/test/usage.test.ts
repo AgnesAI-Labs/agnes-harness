@@ -146,7 +146,7 @@ describe('the provider completes the usage event', () => {
     const usage = usageOf(events)
     expect(usage).not.toHaveProperty('credits')
     expect(usage).not.toHaveProperty('billing')
-    expect(usage).toMatchObject({ tokens: tokens(500_000, 500_000), creditSource: 'estimated' })
+    expect(usage).toMatchObject({ tokens: tokens(500_000, 500_000), creditSource: 'unknown' })
   })
 
   it('says nothing when a price table was configured', async () => {
@@ -346,4 +346,33 @@ describe('the provider completes the usage event', () => {
     })
     expect(usageOf(events).timing?.ttftMs).toBeGreaterThan(0)
   })
+})
+
+it('retains tokens and gateway amounts on an unpriced catalogue', async () => {
+  const records = { r: free.r.map((m) => ({ ...m, pricingUnknown: true as const })) }
+  for (const micros of [undefined, 0, 123]) {
+    const usage = usageOf(
+      await run({
+        models: records,
+        pricing: { creditsPerUsd: 10 },
+        script: () => [
+          {
+            type: 'usage',
+            tokens: tokens(500, 100),
+            creditSource: 'estimated',
+            ...(micros === undefined
+              ? {}
+              : { billing: { usdMicros: micros, source: 'gateway', subscription: false } }),
+          },
+          { type: 'done', reason: 'stop' },
+        ],
+      }),
+    )
+    expect(usage.tokens.input).toBe(500)
+    if (micros === undefined) {
+      expect(usage.creditSource).toBe('unknown')
+      expect(usage.credits).toBeUndefined()
+      expect(usage.billing).toBeUndefined()
+    } else expect(usage.billing?.usdMicros).toBe(micros)
+  }
 })

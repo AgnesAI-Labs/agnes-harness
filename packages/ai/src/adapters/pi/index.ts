@@ -22,7 +22,9 @@ import {
   type RetryAttemptLedger,
   retryAttemptFresh,
 } from '../../retry.js'
+import { observeBadRequest } from './bad-request-response.js'
 import { keepCacheBreakpointOnHistory } from './cache-breakpoint.js'
+import { type BadRequestBody, invalidBadRequest } from './errors.js'
 import { providerPayloadImageError } from './input-limits.js'
 import { networkEvent, networkFailure, watchResponse } from './network.js'
 import { probeInference } from './probe.js'
@@ -485,8 +487,14 @@ export class PiAdapter extends WireAdapter {
     // `wire` belongs to one attempt: an abandoned attempt's late response must not overwrite the
     // metadata of the attempt that replaced it.
     const failures = new WeakMap<ResponseMeta, NonNullable<ReturnType<typeof networkFailure>>>()
+    // Private per-response evidence. Only the protocol's existing metadata is copied into events.
+    const badRequests = new WeakMap<ResponseMeta, { verdict: BadRequestBody }>()
     const fetchBody =
-      (wire: ResponseMeta, observed: ModelAdapterAttemptObservation): typeof globalThis.fetch =>
+      (
+        wire: ResponseMeta,
+        observed: ModelAdapterAttemptObservation,
+        model: Model<Api>,
+      ): typeof globalThis.fetch =>
       async (input, init) => {
         const request = new Request(input, init)
         const bytes = new Uint8Array(await request.clone().arrayBuffer())
@@ -506,6 +514,11 @@ export class PiAdapter extends WireAdapter {
           failures.delete(wire)
           const response = await network.fetch(request)
           Object.assign(wire, responseMeta(response))
+          if (response.status === 400) {
+            const observation: { verdict: BadRequestBody } = { verdict: 'conflict' }
+            badRequests.set(wire, observation)
+            observation.verdict = await observeBadRequest(response, model, request.signal)
+          } else badRequests.delete(wire)
           return watchResponse(response, (error) => {
             const failure = networkFailure(error, 'body')
             if (failure) failures.set(wire, failure)
@@ -709,7 +722,7 @@ export class PiAdapter extends WireAdapter {
             // constructs a client. Model headers alone cannot authenticate Kimi OAuth.
             ...(requestAuth?.headers === undefined ? {} : { headers: requestAuth.headers }),
             ...(decl.api === 'openai-codex-responses' ? { transport: 'sse' as const } : {}),
-            ...(observable.has(decl.api) ? { fetch: fetchBody(wire, observed) } : {}),
+            ...(observable.has(decl.api) ? { fetch: fetchBody(wire, observed, requestModel) } : {}),
             timeoutMs: networkTimeouts?.requestMs ?? 300_000,
             connectTimeoutMs: networkTimeouts?.connectMs ?? 10_000,
             streamIdleTimeoutMs: idleMs,
@@ -731,12 +744,25 @@ export class PiAdapter extends WireAdapter {
               }
               return
             }
-            if (next === ABORTED || next.done) break
-            for (const translated of translateEvent(next.value, requestModel, nextOrdinal, wire)) {
+            if (next === ABORTED || next.done) {
+              if (!opts.signal.aborted && wire.status === 400) {
+                observed.status = 'failed'
+                yield { type: 'error', reason: 'error', ...invalidBadRequest, ...withResponse(wire) }
+                return
+              }
+              break
+            }
+            for (const translated of translateEvent(
+              next.value,
+              requestModel,
+              nextOrdinal,
+              wire,
+              badRequests.get(wire)?.verdict,
+            )) {
               const failure = failures.get(wire)
               let w =
                 translated.type === 'error' && translated.reason !== 'aborted' && failure
-                  ? { ...translated, ...networkEvent(failure) }
+                  ? { ...translated, ...(wire.status === 400 ? invalidBadRequest : networkEvent(failure)) }
                   : translated
               // A route that already produced model content was configured well enough to run.
               // An otherwise unclassified stream failure may be a dropped connection. Surface it
@@ -816,6 +842,11 @@ export class PiAdapter extends WireAdapter {
         } catch (error) {
           if (payloadError) {
             yield { type: 'error', reason: 'error', code: 'FORMAT', message: payloadError, retryable: false }
+            return
+          }
+          if (wire.status === 400 && !opts.signal.aborted) {
+            observed.status = 'failed'
+            yield { type: 'error', reason: 'error', ...invalidBadRequest, ...withResponse(wire) }
             return
           }
           const failure = failures.get(wire) ?? networkFailure(error, 'stream')

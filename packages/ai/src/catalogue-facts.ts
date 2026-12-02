@@ -12,7 +12,7 @@ export type ModelCatalogueFacts = Omit<CatalogueFacts, 'input'> &
 
 /**
  * Prefer an exact provider endpoint and protocol. Elsewhere, agree by exact model id on the
- * intersection of input types and the smallest capacity. Saved accounts can disable id inference.
+ * smallest capacity. Only an exact endpoint supplies input modalities. Saved accounts can disable id inference.
  * Each read owns its map, records and input arrays; absent or unreadable catalogues lend no facts.
  */
 export async function readModelCatalogueFacts<
@@ -46,12 +46,10 @@ export async function readModelCatalogueFacts<
     for (const record of catalogue) {
       const prior = agreed.get(record.id)
       if (!prior) {
-        agreed.set(record.id, facts(record))
+        agreed.set(record.id, { contextWindow: record.contextWindow, maxTokens: record.maxTokens })
         continue
       }
-      const input = (prior.input ?? []).filter((type) => record.input.includes(type)) as ModelRecord['input']
       agreed.set(record.id, {
-        ...(input.length ? { input } : {}),
         contextWindow: Math.min(prior.contextWindow, record.contextWindow),
         maxTokens: Math.min(prior.maxTokens, record.maxTokens),
       })
