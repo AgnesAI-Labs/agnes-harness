@@ -10476,7 +10476,6 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     result: 'SessionVoiceSpeakResult',
   },
   '_agnes/v1/voice.status': { fileId: AGNES_ID, params: 'ConfigEmptyParams', result: 'VoiceStatusResult' },
-  '_agnes/v1/media.catalog': { fileId: AGNES_ID, params: 'ConfigEmptyParams', result: 'MediaCatalogResult' },
   '_agnes/v1/refinement.get': {
     fileId: AGNES_ID,
     params: 'ConfigEmptyParams',
@@ -11634,7 +11633,6 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.voice.transcribe': AGNES_SAMPLES.SessionVoiceTranscribeParams as Sample,
   '_agnes/v1/session.voice.speak': AGNES_SAMPLES.SessionVoiceSpeakParams as Sample,
   '_agnes/v1/voice.status': AGNES_SAMPLES.ConfigEmptyParams as Sample,
-  '_agnes/v1/media.catalog': AGNES_SAMPLES.ConfigEmptyParams as Sample,
   '_agnes/v1/refinement.get': AGNES_SAMPLES.ConfigEmptyParams as Sample,
   '_agnes/v1/refinement.models': AGNES_SAMPLES.ConfigEmptyParams as Sample,
   '_agnes/v1/refinement.save': AGNES_SAMPLES.RefinementSettingsSaveParams as Sample,
@@ -12419,7 +12417,6 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.voice.transcribe': AGNES_SAMPLES.SessionVoiceTranscribeResult as Sample,
   '_agnes/v1/session.voice.speak': AGNES_SAMPLES.SessionVoiceSpeakResult as Sample,
   '_agnes/v1/voice.status': AGNES_SAMPLES.VoiceStatusResult as Sample,
-  '_agnes/v1/media.catalog': AGNES_SAMPLES.MediaCatalogResult as Sample,
   '_agnes/v1/refinement.get': AGNES_SAMPLES.RefinementSettingsSnapshot as Sample,
   '_agnes/v1/refinement.models': AGNES_SAMPLES.RefinementModelsResult as Sample,
   '_agnes/v1/refinement.save': AGNES_SAMPLES.RefinementSettingsSaveResult as Sample,

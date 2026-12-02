@@ -2113,8 +2113,6 @@ export type _agnes_v1_voice_settings_getParams = D7a4db158fa37_ConfigEmptyParams
 export type _agnes_v1_voice_settings_getResult = D7a4db158fa37_VoiceSettingsSnapshot
 export type _agnes_v1_voice_settings_saveParams = D7a4db158fa37_VoiceSettingsSaveParams
 export type _agnes_v1_voice_settings_saveResult = D7a4db158fa37_VoiceSettingsSnapshot
-export type _agnes_v1_media_catalogParams = D7a4db158fa37_ConfigEmptyParams
-export type _agnes_v1_media_catalogResult = D7a4db158fa37_MediaCatalogResult
 export type _agnes_v1_refinement_getParams = D7a4db158fa37_ConfigEmptyParams
 export type _agnes_v1_refinement_getResult = D7a4db158fa37_RefinementSettingsSnapshot
 export type _agnes_v1_refinement_modelsParams = D7a4db158fa37_ConfigEmptyParams
@@ -2488,7 +2486,6 @@ export interface AppServerMethods {
   "_agnes/v1/voice.status": {params:_agnes_v1_voice_statusParams; result:_agnes_v1_voice_statusResult; direction:"c2s"; kind:"request"}
   "_agnes/v1/voice.settings.get": {params:_agnes_v1_voice_settings_getParams; result:_agnes_v1_voice_settings_getResult; direction:"c2s"; kind:"request"}
   "_agnes/v1/voice.settings.save": {params:_agnes_v1_voice_settings_saveParams; result:_agnes_v1_voice_settings_saveResult; direction:"c2s"; kind:"request"}
-  "_agnes/v1/media.catalog": {params:_agnes_v1_media_catalogParams; result:_agnes_v1_media_catalogResult; direction:"c2s"; kind:"request"}
   "_agnes/v1/refinement.get": {params:_agnes_v1_refinement_getParams; result:_agnes_v1_refinement_getResult; direction:"c2s"; kind:"request"}
   "_agnes/v1/refinement.models": {params:_agnes_v1_refinement_modelsParams; result:_agnes_v1_refinement_modelsResult; direction:"c2s"; kind:"request"}
   "_agnes/v1/refinement.save": {params:_agnes_v1_refinement_saveParams; result:_agnes_v1_refinement_saveResult; direction:"c2s"; kind:"request"}

@@ -67,8 +67,8 @@ export type MediaServiceDeps = Readonly<{
 const DEFAULT_IMAGE_TIMEOUT_MS = 150_000
 
 /**
- * Host-level media generation service backing `_agnes/v1/media.catalog` (Settings discovery)
- * and in-session agent tools (`MediaGenerationPort` injected into `agnes/media-gen`).
+ * Host-level media generation service backing in-session agent tools
+ * (`MediaGenerationPort` injected into `agnes/media-gen`).
  */
 export class MediaService {
   private readonly listeners = new Set<() => void>()

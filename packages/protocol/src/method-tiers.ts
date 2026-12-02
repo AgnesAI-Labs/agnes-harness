@@ -211,7 +211,6 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/voice.status': 'client',
   '_agnes/v1/voice.settings.get': 'admin',
   '_agnes/v1/voice.settings.save': 'admin',
-  '_agnes/v1/media.catalog': 'client',
   '_agnes/v1/refinement.get': 'admin',
   '_agnes/v1/refinement.models': 'admin',
   '_agnes/v1/refinement.save': 'admin',

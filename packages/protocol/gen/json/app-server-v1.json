@@ -2365,16 +2365,6 @@
         "$ref": "#/$defs/_agnes_v1_voice_settings_saveResult"
       }
     },
-    "_agnes/v1/media.catalog": {
-      "kind": "request",
-      "direction": "c2s",
-      "params": {
-        "$ref": "#/$defs/_agnes_v1_media_catalogParams"
-      },
-      "result": {
-        "$ref": "#/$defs/_agnes_v1_media_catalogResult"
-      }
-    },
     "_agnes/v1/refinement.get": {
       "kind": "request",
       "direction": "c2s",
@@ -55121,12 +55111,6 @@
     },
     "_agnes_v1_voice_settings_saveResult": {
       "$ref": "#/$defs/D7a4db158fa37_VoiceSettingsSnapshot"
-    },
-    "_agnes_v1_media_catalogParams": {
-      "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
-    },
-    "_agnes_v1_media_catalogResult": {
-      "$ref": "#/$defs/D7a4db158fa37_MediaCatalogResult"
     },
     "_agnes_v1_refinement_getParams": {
       "$ref": "#/$defs/D7a4db158fa37_ConfigEmptyParams"
