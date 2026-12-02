@@ -5,7 +5,6 @@ import { isSkillBundlePath } from '@agnes/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_REMOTE_CATALOG_BASE,
-  marketplaceMcpDocument,
   marketplaceSkillDocument,
   REMOTE_CATALOG_BASE_ENV,
   remoteCatalogBase,
@@ -76,49 +75,34 @@ describe('remote-catalog-source', () => {
     expect(remoteCatalogBase(undefined)).toBe('https://agnescode-test.agnes-ai.cn')
     expect(remoteCatalogBase('  https://custom.example  ')).toBe('https://custom.example')
     expect(remoteCatalogBase('')).toBe('')
-    expect(marketplaceMcpDocument('')).toBeUndefined()
     expect(marketplaceSkillDocument('')).toBeUndefined()
   })
 
-  it('reads servers.json and skills-manifest.json over HTTP with redirect disabled and size cap', async () => {
+  it('reads skills-manifest.json over HTTP with redirect disabled and size cap', async () => {
     const requested: string[] = []
     const fetcher: typeof fetch = async (input, init) => {
       requested.push(String(input))
       expect(init?.redirect).toBe('error')
-      const body = String(input).endsWith('servers.json')
-        ? JSON.stringify([{ id: 'fetch', name: 'Fetch', command: 'uvx mcp-server-fetch' }])
-        : JSON.stringify({ skills: [{ id: 'demo', name: 'demo', description: 'Demo skill' }] })
+      const body = JSON.stringify({ skills: [{ id: 'demo', name: 'demo', description: 'Demo skill' }] })
       return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } })
     }
-    const readMcp = marketplaceMcpDocument('https://agnescode.agnes-ai.com', fetcher)
     const readSkills = marketplaceSkillDocument('https://agnescode.agnes-ai.com', fetcher)
-    expect(readMcp).toBeDefined()
     expect(readSkills).toBeDefined()
-    await expect(readMcp?.(new AbortController().signal)).resolves.toEqual([
-      { id: 'fetch', name: 'Fetch', command: 'uvx mcp-server-fetch' },
-    ])
     await expect(readSkills?.(new AbortController().signal)).resolves.toEqual({
       skills: [{ id: 'demo', name: 'demo', description: 'Demo skill' }],
     })
-    expect(requested).toEqual([
-      'https://agnescode.agnes-ai.com/servers.json',
-      'https://agnescode.agnes-ai.com/skills-manifest.json',
-    ])
+    expect(requested).toEqual(['https://agnescode.agnes-ai.com/skills-manifest.json'])
   })
 
   it('supports file: directory mirrors and rejects invalid URLs with credentials or query on skill feed', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agnes-remote-catalog-'))
     dirs.push(dir)
-    writeFileSync(join(dir, 'servers.json'), JSON.stringify([{ id: 'local-mcp' }]))
     writeFileSync(join(dir, 'skills-manifest.json'), JSON.stringify({ skills: [] }))
-    const readMcp = marketplaceMcpDocument(`file:${dir}`)
     const readSkills = marketplaceSkillDocument(`file:${dir}`)
-    expect(readMcp).toBeDefined()
     expect(readSkills).toBeDefined()
-    await expect(readMcp?.(new AbortController().signal)).resolves.toEqual([{ id: 'local-mcp' }])
     await expect(readSkills?.(new AbortController().signal)).resolves.toEqual({ skills: [] })
 
-    expect(marketplaceMcpDocument('https://user:pass@example.com')).toBeUndefined()
+    expect(marketplaceSkillDocument('https://user:pass@example.com')).toBeUndefined()
     expect(marketplaceSkillDocument('https://example.com?token=1')).toBeUndefined()
   })
 

@@ -191,7 +191,7 @@ export function SkillMarketTab({
             <Banner tone="error" data-testid="skill-market-error">
               {t('skill.market.unavailable')}{' '}
               <Button appearance="link" size="small" onClick={() => void skillMarket.load(true)}>
-                {t('mcp.market.retry')}
+                {t('skill.market.retry')}
               </Button>
             </Banner>
           )}

@@ -134,9 +134,7 @@ export function deploymentMcpPolicy(
   localDaemon: boolean
 } {
   const localDev = profile === 'local-dev' && env.AGNES_MCP_LOCAL_DEV_DEFAULTS !== '0'
-  const allowedExecutables = (
-    env.AGNES_MCP_STDIO_ALLOWLIST ?? (localDev ? 'node,npx,python,python3,uv,uvx' : '')
-  )
+  const allowedExecutables = (env.AGNES_MCP_STDIO_ALLOWLIST ?? (localDev ? 'node,npx,python,python3' : ''))
     .split(',')
     .filter(
       (value) =>

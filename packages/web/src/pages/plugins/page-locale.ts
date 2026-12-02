@@ -327,8 +327,6 @@ export const pluginsPageCatalog: LocaleCatalog = {
     'market.agents.open': 'Go to agents',
     'market.official': 'Official',
     'market.community': 'Community',
-    'market.tagAgh': 'AGH',
-    'market.tagMcp': 'MCP',
     'market.install': 'Install',
     'market.installed': 'Installed',
     'market.update': 'Update',
@@ -784,7 +782,5 @@ export const pluginsPageCatalog: LocaleCatalog = {
     'folders.retry': '重试',
     'folders.failed': '无法读取或保存技能目录，请重试。',
     'cu.more': '详情与维护',
-    'market.tagAgh': 'AGH',
-    'market.tagMcp': 'MCP',
   },
 }

@@ -105,21 +105,6 @@ export function remoteCatalogBase(explicit: string | undefined): string {
   return ambient === undefined ? DEFAULT_REMOTE_CATALOG_BASE : ambient.trim()
 }
 
-/** The published MCP market (`servers.json`) for the resolved base. */
-export function marketplaceMcpDocument(
-  base = remoteCatalogBase(undefined),
-  fetcher: typeof globalThis.fetch = deploymentFetch,
-): ((signal: AbortSignal) => Promise<unknown>) | undefined {
-  if (base.trim() === '') return undefined
-  try {
-    const target = catalogTarget('servers.json', base)
-    return (signal) =>
-      target.kind === 'http' ? readRemote(target.url, fetcher, signal) : readLocal(target.path, signal)
-  } catch {
-    return undefined
-  }
-}
-
 /** The published Skill list (`skills-manifest.json`) for the resolved base. */
 export function marketplaceSkillDocument(
   base = remoteCatalogBase(undefined),

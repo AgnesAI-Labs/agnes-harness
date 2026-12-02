@@ -59,8 +59,6 @@ export type ResourceAdminSurfaceOptions = Readonly<{
   invoke(action: ResourceAdminSurfaceAction, params: unknown): Promise<unknown>
   /** Resolves false while the backend is unreachable; the request then reports `unavailable`, never `internal`. */
   available?(): Promise<boolean>
-  /** Published MCP market catalog supplied by the trusted launcher. */
-  mcpMarket?(options?: { retry?: boolean }): Promise<MarketFeedSnapshot>
   /** Published Skill catalog supplied by the trusted launcher. */
   skillFeed?(options?: { force?: boolean }): Promise<MarketFeedSnapshot>
   /** @deprecated Retained only for source compatibility with legacy test callers. */
@@ -177,18 +175,6 @@ export function createResourceAdminSurface(options: ResourceAdminSurfaceOptions)
         return true
       }
       const action = url.pathname.slice(PREFIX.length)
-      if ((action === 'mcp/market' || action === 'mcp/market/refresh') && request.method === 'GET') {
-        if (!options.mcpMarket) {
-          reply(response, 200, { entries: [], status: 'empty' })
-          return true
-        }
-        try {
-          reply(response, 200, await options.mcpMarket({ retry: action === 'mcp/market/refresh' }))
-        } catch {
-          reply(response, 200, { entries: [], status: 'failed' })
-        }
-        return true
-      }
       if ((action === 'skills/feed' || action === 'skills/feed/refresh') && request.method === 'GET') {
         if (!options.skillFeed) {
           reply(response, 200, { entries: [], status: 'empty' })

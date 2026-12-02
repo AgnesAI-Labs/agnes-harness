@@ -8,8 +8,6 @@ export function seatbeltDenyNetworkArgv(
     allowPaths: string[]
     denyPaths: string[]
     readPaths?: string[]
-    /** Paths whose directory metadata (not contents) the child may read, such as a symlink root. */
-    readMetadataPaths?: string[]
     network?: 'deny' | 'allow'
     loopbackServe?: boolean
     /** Grant foreground-group changes on the controlling terminal. Default on; older macOS cannot parse it. */
@@ -40,7 +38,6 @@ export function seatbeltDenyNetworkArgv(
   )
     throw invalid()
   if (!Array.isArray(policy.allowPaths) || !Array.isArray(policy.denyPaths)) throw invalid()
-  if (policy.readMetadataPaths !== undefined && !Array.isArray(policy.readMetadataPaths)) throw invalid()
   const parents = new Set(
     (policy.readPaths ?? []).flatMap((path) => {
       quote(path)
@@ -71,9 +68,6 @@ export function seatbeltDenyNetworkArgv(
           ...[...parents].map((path) => `(allow file-read-metadata (literal ${quote(path)}))`),
           '(allow file-read* (literal "/"))',
         ]
-      : []),
-    ...(policy.readMetadataPaths
-      ? policy.readMetadataPaths.map((path) => `(allow file-read-metadata (literal ${quote(path)}))`)
       : []),
     ...(policy.readPaths
       ? policy.readPaths.map((path) => `(allow file-read* (subpath ${quote(path)}))`)

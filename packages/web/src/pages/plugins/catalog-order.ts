@@ -9,7 +9,6 @@ export type CatalogGroup<Item> = Readonly<{
 }>
 
 export const UNCATEGORIZED_SECTION = 'uncategorized'
-export const AGH_NATIVE_CATEGORY = 'agh-native'
 
 const CATEGORY_PRIORITY: readonly string[] = [
   'productivity',
@@ -22,7 +21,6 @@ const CATEGORY_PRIORITY: readonly string[] = [
   'education',
   'fun',
   'lifestyle',
-  AGH_NATIVE_CATEGORY,
 ]
 
 export function compareCatalogCategories(left: CatalogCategory, right: CatalogCategory): number {
