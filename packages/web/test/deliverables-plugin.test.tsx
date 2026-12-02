@@ -30,7 +30,8 @@ it.each([
   ['text/html', 6, true, ''],
   ['text/markdown', 6, true, ''],
   ['application/pdf', 6, true, ''],
-  ['image/png', 6, true, ''],
+  // PNG, JPEG, WebP, MP4 and WebM show in the answer at once (covered below); SVG still opens on click.
+  ['image/svg+xml', 6, true, ''],
   ['application/json', 6, true, ''],
   ['application/javascript', 6, true, ''],
   [
@@ -94,6 +95,49 @@ it.each([
     }
   },
 )
+
+it.each([
+  ['image/png', 'image', 'deliverable-image-card'],
+  ['video/mp4', 'video', 'deliverable-video-card'],
+])('shows an inline %s deliverable at once in the answer, not the workbench', async (mime, kind, card) => {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const requestPreview = vi.fn()
+  const release = vi.fn()
+  const documents = vi.fn(async () => ({ kind, url: 'blob:media', release }))
+  const files = vi.fn(async () => ({ url: 'blob:download', release: vi.fn() }))
+  const ctx = {
+    locale: { locale: 'en', t: (key: string) => key },
+    resources: { documents: { load: documents }, files: { load: files } },
+    requestPreview,
+  }
+  const file = {
+    id: 'inline-media',
+    name: 'result',
+    artifact: { ...artifact, mime },
+    laneId: 'main',
+    workbench: true,
+  }
+  try {
+    await act(async () => root.render(createElement(official.FileCard, { file, ctx, inline: true })))
+    await vi.waitFor(() => expect(host.querySelector(`[data-testid="${card}"]`)).not.toBeNull())
+    expect(documents).toHaveBeenCalledOnce()
+    expect(documents).toHaveBeenCalledWith({
+      laneId: 'main',
+      artifact: file.artifact,
+      kind,
+      ...(kind === 'image' ? { name: file.name } : {}),
+    })
+    expect(host.querySelector('.agh-list-row-title')).toBeNull()
+    expect(requestPreview).not.toHaveBeenCalled()
+    expect(files).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+  }
+  expect(release).toHaveBeenCalledOnce()
+})
 
 it('answers a workbench selection of an unpreviewable file with a notice instead of downloading', async () => {
   const host = document.createElement('div')
