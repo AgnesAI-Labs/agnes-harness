@@ -81,6 +81,8 @@ const titles: Record<string, readonly [string, string]> = {
   harness_refine: ['Review task experience', '总结任务经验'],
   harness_inspect: ['Read task experience', '查看任务经验'],
   computer_use: ['Use computer', '操作电脑'],
+  generate_image: ['Generate image', '生成图像'],
+  generate_video: ['Generate video', '生成视频'],
 }
 
 export const baseToolCatalog: LocaleCatalog = {
