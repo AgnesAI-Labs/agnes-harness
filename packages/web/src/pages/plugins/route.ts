@@ -1,10 +1,9 @@
 import { homeNavigation } from '@agnes/web-client'
 
-export const PLUGIN_TABS = ['plugins', 'channels', 'skills', 'mcp', 'review'] as const
+export const PLUGIN_TABS = ['plugins', 'channels', 'skills', 'mcp', 'review', 'market'] as const
 export type PluginTab = (typeof PLUGIN_TABS)[number]
 export type PluginSegment = 'market' | 'installed'
 export const DEFAULT_SEGMENT: Readonly<Partial<Record<PluginTab, PluginSegment>>> = {
-  plugins: 'market',
   skills: 'market',
 }
 /** Built-in capabilities that are not packages; each opens a detail whose settings tab holds its configuration. */
@@ -29,16 +28,14 @@ function parseSegment(raw: unknown): PluginSegment | undefined {
 }
 
 /**
- * `?page=plugins&tab=<tab>&segment=<market|installed>`.
- * Legacy `?tab=market` redirects into `?tab=plugins&segment=market`.
+ * `?page=plugins&tab=<tab>` (plus `&segment=<market|installed>` on `tab=skills`).
  * Legacy `tab=plugins.<capability>` opens the built-in as a pushed page (`view=<capability>`).
  */
 export function pluginsRoute(selection: unknown): PluginsRoute {
   const record = selection as { tab?: unknown; segment?: unknown } | undefined
   const raw = record?.tab
   const segment = parseSegment(record?.segment)
-  if (typeof raw !== 'string') return { tab: 'plugins', ...(segment ? { segment } : {}) }
-  if (raw === 'market') return { tab: 'plugins', segment: 'market' }
+  if (typeof raw !== 'string') return { tab: 'plugins' }
   if (raw.startsWith(CAPABILITY_PREFIX)) {
     const id = raw.slice(CAPABILITY_PREFIX.length)
     const capability = CAPABILITIES.find((known) => known === id)
@@ -47,7 +44,7 @@ export function pluginsRoute(selection: unknown): PluginsRoute {
     return settings ? { tab: 'plugins', settings } : { tab: 'plugins' }
   }
   const tab = PLUGIN_TABS.find((id) => id === raw) ?? 'plugins'
-  return { tab, ...(segment && (tab === 'plugins' || tab === 'skills') ? { segment } : {}) }
+  return { tab, ...(segment && tab === 'skills' ? { segment } : {}) }
 }
 
 export function openPlugins(tab: PluginTab, segment?: PluginSegment): void {
@@ -66,7 +63,6 @@ export type PluginPage =
         | 'external-enable'
         | 'external-disable'
         | 'market'
-        | 'mcp-market'
         | 'skill-market'
         | 'skill'
         | 'mcp'
@@ -83,7 +79,6 @@ const ITEM_KINDS = [
   'external-enable',
   'external-disable',
   'market',
-  'mcp-market',
   'skill-market',
   'skill',
   'mcp',
@@ -119,9 +114,9 @@ export function pluginPageTab(page: PluginPage): PluginTab | undefined {
     case 'external':
     case 'external-enable':
     case 'external-disable':
-    case 'market':
-    case 'mcp-market':
       return 'plugins'
+    case 'market':
+      return 'market'
     case 'skill':
     case 'skill-market':
     case 'run':

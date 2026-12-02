@@ -18,6 +18,7 @@ import {
   usePageProgress,
   usePluginAdmin,
 } from './plugins/admin-view.js'
+import { MarketTab } from './plugins/market-tab.js'
 import { PLUGINS_PAGE_NAMESPACE, pluginsPageCatalog } from './plugins/page-locale.js'
 import { PluginStatus, PluginsTab } from './plugins/plugins-tab.js'
 import { PluginsPushPages } from './plugins/push-pages.js'
@@ -28,7 +29,6 @@ import { recordMarketSkillVersion } from './plugins/skill-feed-match.js'
 import { SkillInstallDialog } from './plugins/skill-import.js'
 import { SkillMarketTab } from './plugins/skill-market-view.js'
 import { useCapabilitySummaries } from './plugins/summaries.js'
-import { useMcpMarket } from './plugins/use-mcp-market.js'
 import { removeUserSkillForUpdate, useSkillMarket } from './plugins/use-skill-market.js'
 
 const noSkillsWorkspace = { subscribe: () => () => undefined, getSnapshot: () => undefined }
@@ -109,7 +109,6 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const workspace = data.plugins?.skillsWorkspace ?? noSkillsWorkspace
   const sessionWorkspace = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
   const skillsWorkspace = skillsWorkspaceId(new URLSearchParams(location.search)) ?? sessionWorkspace
-  const mcpMarket = useMcpMarket(route.tab === 'plugins')
   const skillMarket = useSkillMarket(
     route.tab === 'skills',
     typeof skillsWorkspace === 'string' ? skillsWorkspace : undefined,
@@ -261,9 +260,11 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
         packageName={packageNameOf}
       />
     ) : !view ? null : tab === 'plugins' ? (
-      <PluginsTab view={view} t={t} summaries={summaries} segment={segment} mcp={mcpMarket} />
-    ) : (
+      <PluginsTab view={view} t={t} summaries={summaries} />
+    ) : tab === 'review' ? (
       <ReviewTab view={view} t={t} pending={pending} sources={sources} />
+    ) : (
+      <MarketTab view={view} t={t} />
     )
   if (configure && exactRow && route.tab === 'plugins' && !rejected) {
     return (
@@ -351,19 +352,17 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
                   disabled={!view || view.state.loading}
                   onClick={() => {
                     void view?.refresh()
-                    if (route.tab === 'plugins') void mcpMarket.load(true)
                     window.dispatchEvent(new Event('agnes:candidates-changed'))
                   }}
                 />
               )}
-              {route.tab === 'plugins' ? add : null}
+              {route.tab === 'plugins' || route.tab === 'market' ? add : null}
             </>
           }
         >
           <PluginsPushPages
             route={route}
             view={view}
-            mcp={mcpMarket}
             skillMarket={skillMarket}
             onInstallSkill={(entry) => {
               if (entry.source) setMarketSkillInstall(entry)
