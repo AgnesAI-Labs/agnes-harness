@@ -1,7 +1,30 @@
 import type { ResponseMeta, ToolCall } from '@agnes/protocol'
-import type { Api, AssistantMessageEvent, Model } from '@earendil-works/pi-ai'
+import type { Api, AssistantMessage, AssistantMessageEvent, Model } from '@earendil-works/pi-ai'
 import type { WireEvent } from '../../adapter.js'
 import { classifyPiError } from './errors.js'
+
+export function wireTokens(u: AssistantMessage['usage']) {
+  const { input, output, cacheRead, cacheWrite, reasoning } = u
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    ...(typeof reasoning === 'number' &&
+    Number.isSafeInteger(reasoning) &&
+    reasoning >= 0 &&
+    reasoning <= output
+      ? { reasoning }
+      : {}),
+  }
+}
+
+export function measuredWireTokens(u: AssistantMessage['usage'] | undefined) {
+  if (!u) return undefined
+  const counts = [u.input, u.output, u.cacheRead, u.cacheWrite]
+  if (!counts.every((v) => Number.isSafeInteger(v) && v >= 0) || !counts.some((v) => v > 0)) return undefined
+  return wireTokens(u)
+}
 
 /**
  * One pi event, as zero or more outward events. Twelve kinds arrive and six leave: the bracketing
@@ -46,22 +69,10 @@ export function translateEvent(
         },
       ]
     case 'done': {
-      const u = ev.message.usage
       // Tokens only. What they cost is priced one layer up, where the deployment's own credit rate
       // is known - an adapter pricing from the catalogue alone would produce a number in dollars for
       // a column that may not be denominated in dollars. `estimated` says a gateway did not bill it.
-      const usage: WireEvent = {
-        type: 'usage',
-        tokens: {
-          input: u.input,
-          output: u.output,
-          cacheRead: u.cacheRead,
-          cacheWrite: u.cacheWrite,
-          ...(u.reasoning !== undefined ? { reasoning: u.reasoning } : {}),
-        },
-        creditSource: 'estimated',
-        ...withResponse(wire, ev.message.responseId, ev.message.responseModel),
-      }
+      const usage = translateUsage(ev.message, wire)
       // A deferred answer is not a finish this package can express yet; it reads as a stop, which is
       // the closest honest reading until the deferred path exists.
       const reason = ev.reason === 'length' ? 'length' : ev.reason === 'toolUse' ? 'toolUse' : 'stop'
@@ -73,7 +84,7 @@ export function translateEvent(
       // a whole encrypted reasoning item or a redacted block's payload, would be stored and counted
       // on every step and never sent.
       const signature =
-        model.api === 'openai-completions'
+        model.api === 'openai-completions' && reason !== 'length'
           ? ev.message.content.find(
               (b) =>
                 b.type === 'thinking' &&
@@ -82,14 +93,38 @@ export function translateEvent(
             )
           : undefined
       const thinkingSignature = signature?.type === 'thinking' ? signature.thinkingSignature : undefined
-      return [usage, { type: 'done', reason, ...(thinkingSignature ? { thinkingSignature } : {}) }]
+      // Some transports deliver the truncated tool block only on the terminal message.
+      // Mark its presence for Core without manufacturing a completed call or a result.
+      const truncatedTool =
+        reason === 'length' && ev.message.content.some((block) => block.type === 'toolCall')
+      return [
+        ...(truncatedTool ? [{ type: 'toolcall_delta' as const, delta: '' }] : []),
+        usage,
+        { type: 'done', reason, ...(thinkingSignature ? { thinkingSignature } : {}) },
+      ]
     }
     case 'error': {
+      // The provider ended at its token limit. pi may subsequently fail while finalizing a
+      // partial tool argument. Keep the usage and length stop, never dispatch that fragment.
+      if (
+        ev.reason !== 'aborted' &&
+        ev.error.rawStopReason === 'length' &&
+        ev.error.content.some((block) => block.type === 'toolCall')
+      )
+        return translateEvent(
+          { type: 'done', reason: 'length', message: { ...ev.error, stopReason: 'length' } },
+          model,
+          nextOrdinal,
+          wire,
+        )
+
       // The window comes from the model this request actually went to. Passing nothing here left one
       // arm of the classification with a single supplier - a test - and unreachable for a user: an
       // overflow the provider did not spell out is only visible against the declared window.
       const c = classifyPiError(ev.error, model.contextWindow, wire.status)
+      const measured = measuredWireTokens(ev.error.usage)
       return [
+        ...(measured ? [translateUsage(ev.error, wire)] : []),
         {
           type: 'error',
           reason: ev.reason === 'aborted' ? 'aborted' : 'error',
@@ -149,4 +184,15 @@ export function withResponse(wire: ResponseMeta, id?: string, model?: string): {
     ...(model ? { model: model.slice(0, 256) } : {}),
   }
   return Object.keys(response).length > 0 ? { response } : {}
+}
+
+// Pi has already subtracted cache hits from Responses and DeepSeek prompt totals.
+// Reasoning is reported separately for inspection and is included in output.
+function translateUsage(message: AssistantMessage, wire: ResponseMeta): WireEvent {
+  return {
+    type: 'usage',
+    tokens: wireTokens(message.usage),
+    creditSource: 'estimated',
+    ...withResponse(wire, message.responseId, message.responseModel),
+  }
 }

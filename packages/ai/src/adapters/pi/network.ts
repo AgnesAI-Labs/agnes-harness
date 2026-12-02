@@ -1,5 +1,7 @@
 import type { InferenceEvent } from '@agnes/protocol'
 
+import { finishGrace } from './stream-watchdog.js'
+
 type Failure = { phase: 'connect' | 'body' | 'stream'; code: string; retryable: boolean }
 const TRANSIENT = new Set([
   'ECONNRESET',
@@ -60,24 +62,62 @@ export function networkEvent(failure: Failure): Extract<InferenceEvent, { type: 
 }
 
 /** Observe the consumer's body reads without teeing or retaining response bytes. */
-export function watchResponse(response: Response, failed: (error: unknown) => void): Response {
+export function watchResponse(
+  response: Response,
+  failed: (error: unknown) => void,
+  finishGraceMs?: number,
+  onFinish?: (() => void) | undefined,
+  onUsage?: (() => void) | undefined,
+): Response {
   if (!response.body) return response
+  const finish =
+    finishGraceMs !== undefined && response.headers.get('content-type')?.includes('text/event-stream')
+      ? finishGrace(onUsage)
+      : undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let ended = false
   const reader = response.body.getReader()
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const next = await reader.read()
+        if (ended) return
         if (next.done) {
+          clearTimeout(timer)
           controller.close()
           reader.releaseLock()
-        } else controller.enqueue(next.value)
+        } else {
+          controller.enqueue(next.value)
+          if (finish?.(next.value) && !timer) {
+            onFinish?.()
+            timer = setTimeout(() => {
+              ended = true
+              controller.close()
+              void reader
+                .cancel()
+                .catch(() => {})
+                .finally(() => reader.releaseLock())
+            }, finishGraceMs)
+          }
+        }
       } catch (error) {
+        if (ended) return
+        clearTimeout(timer)
+        // The transport also owns a body-idle deadline. After a valid terminal frame,
+        // a silent peer can trip it just before the completion-grace callback.
+        if (timer) {
+          controller.close()
+          reader.releaseLock()
+          return
+        }
         failed(error)
         controller.error(error)
         reader.releaseLock()
       }
     },
     async cancel(reason) {
+      ended = true
+      clearTimeout(timer)
       try {
         await reader.cancel(reason)
       } finally {
@@ -91,3 +131,13 @@ export function watchResponse(response: Response, failed: (error: unknown) => vo
     headers: response.headers,
   })
 }
+
+export const observable = new Set([
+  'openai-completions',
+  'openai-responses',
+  'openai-codex-responses',
+  'azure-openai-responses',
+  'anthropic-messages',
+  'mistral-conversations',
+  'pi-messages',
+])

@@ -14,6 +14,7 @@ import type { Billing, ModelRecord, TokenCounts } from '@agnes/protocol'
  * value goes into an event whose schema forbids a negative, and a catalogue is configuration.
  */
 export function estimateCredits(model: ModelRecord, t: TokenCounts, creditsPerUsd: number): number {
+  if (Object.values(model.cost).some((rate) => !Number.isFinite(rate) || rate < 0)) return Number.NaN
   const usd =
     (t.input * model.cost.input +
       t.output * model.cost.output +
