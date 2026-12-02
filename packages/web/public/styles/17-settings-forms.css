@@ -2160,4 +2160,107 @@
       gap: var(--s12);
     }
   }
+
+  /* ── V5 Settings secondary subpages: Credential editor, OTLP header builder, Interface roles ── */
+  .credential-editor-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s16);
+    min-width: 0;
+  }
+  .credential-editor-card {
+    padding: var(--s16) var(--s20);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+  }
+  .credential-editor-card .agh-field > .agnes-settings-input {
+    width: 100%;
+    max-width: none;
+  }
+  .credential-secret-group {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+  .credential-secret-group .agnes-ui-field-label {
+    min-height: 1.75rem;
+    display: inline-flex;
+    align-items: center;
+    padding-inline-end: 6rem;
+  }
+  .credential-secret-toggle {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+  }
+  .otlp-header-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--s8);
+    width: 100%;
+    min-width: 0;
+  }
+  @media (max-width: 560px) {
+    .otlp-header-form {
+      grid-template-columns: minmax(0, 1fr);
+      align-items: stretch;
+    }
+    .otlp-header-form > .agnes-ui-button {
+      justify-self: end;
+    }
+  }
+  .interface-role-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+  }
+  .agnes-settings-prose > .interface-role-card {
+    padding: var(--s12) var(--s16);
+    border-top: 1px solid var(--agnes-line-primary);
+  }
+  .agnes-settings-prose > .interface-role-card + .interface-role-card {
+    margin-top: var(--s12);
+  }
+  .interface-role-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--s8) var(--s12);
+    min-width: 0;
+  }
+  .interface-role-head h4 {
+    margin: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-medium);
+  }
+  .interface-role-effective {
+    margin: var(--s2) 0 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
+  }
+  .interface-role-candidate {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s8);
+    margin: 0;
+    padding-top: var(--s8);
+    border-top: 1px solid var(--agnes-line-subtle);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
+  }
 }

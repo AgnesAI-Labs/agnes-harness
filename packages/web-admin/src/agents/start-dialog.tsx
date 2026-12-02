@@ -2,6 +2,8 @@ import type { PackageBlocker, PackageInstalledDescriptor, PackagePreview } from 
 import {
   Banner,
   Button,
+  CopyableValue,
+  FactList,
   Icon,
   type IconName,
   Loadable,
@@ -503,16 +505,49 @@ export function useBusinessAgentStart(options: {
                 </>
               }
               technical={
-                <p className="agent-start-technical" translate="no">
-                  {[
-                    reviewed.integrity,
-                    reviewed.capabilityHash,
-                    'license' in reviewed ? reviewed.license : phase.agent.entry.license,
-                    signed === undefined ? undefined : t(signed ? 'tech.signed' : 'tech.unsigned'),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </p>
+                <FactList
+                  flat
+                  className="agent-start-technical"
+                  rows={[
+                    {
+                      key: 'integrity',
+                      label: t('tech.integrity'),
+                      value: <CopyableValue label={t('tech.integrity')} value={reviewed.integrity} />,
+                    },
+                    ...(reviewed.capabilityHash
+                      ? [
+                          {
+                            key: 'capabilityHash',
+                            label: t('tech.capabilityHash'),
+                            value: (
+                              <CopyableValue
+                                label={t('tech.capabilityHash')}
+                                value={reviewed.capabilityHash}
+                              />
+                            ),
+                          },
+                        ]
+                      : []),
+                    ...(('license' in reviewed ? reviewed.license : phase.agent.entry.license)
+                      ? [
+                          {
+                            key: 'license',
+                            label: t('tech.license'),
+                            value: 'license' in reviewed ? reviewed.license : phase.agent.entry.license,
+                          },
+                        ]
+                      : []),
+                    ...(signed !== undefined
+                      ? [
+                          {
+                            key: 'signature',
+                            label: t('tech.signature'),
+                            value: t(signed ? 'tech.signed' : 'tech.unsigned'),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
               }
               actions={
                 <>

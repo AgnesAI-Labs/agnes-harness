@@ -4,10 +4,38 @@ import {
   type PluginCapabilities,
   pluginFailureHelp,
 } from '@agnes/protocol'
-import { SettingsCode, useDocumentLanguage, useUiText } from '@agnes/web-ui'
+import {
+  CapabilityList,
+  CopyableValue,
+  FactList,
+  type FactRow,
+  useDocumentLanguage,
+  useUiText,
+} from '@agnes/web-ui'
 import { PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog } from './locales/admin.js'
 
 type Text = (key: string) => string
+export type PluginTrustOrigin = 'builtin' | 'local' | 'community'
+
+export function isLocalProvenance(value: PackageProvenance | undefined): boolean {
+  return (
+    ['local-folder', 'local-file', 'workspace'].includes(value?.sourceKind ?? '') ||
+    ['file', 'local', 'workspace', 'path'].includes(value?.source.type ?? '')
+  )
+}
+
+export function resolveTrustOrigin({
+  builtin = false,
+  bundled = false,
+  provenance,
+}: {
+  builtin?: boolean
+  bundled?: boolean
+  provenance?: PackageProvenance | undefined
+}): PluginTrustOrigin {
+  if (builtin || bundled) return 'builtin'
+  return isLocalProvenance(provenance) ? 'local' : 'community'
+}
 
 /** A named list on one review line. `short` keeps the first four names and the count; use it only for
  * lists the review's technical details print in full. */
@@ -85,12 +113,15 @@ export function CapabilityReview({
   value,
   preflight,
   ownerApplication = false,
+  origin = 'community',
   t,
 }: {
   value: PluginCapabilities | undefined
   preflight?: PackagePreview['preflight']
   /** The Host proved the shipped copy whose release grants the bundled-application runtime. */
   ownerApplication?: boolean
+  /** Determines the accurate footnote copy for built-in, local, or community plugins. */
+  origin?: PluginTrustOrigin
   t: Text
 }) {
   useUiText(PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog)
@@ -99,20 +130,18 @@ export function CapabilityReview({
     ...(ownerApplication ? [t('capability.ownerApplication')] : []),
   ]
   return (
-    <section aria-label={t('capability.title')}>
-      <h3>{t('capability.title')}</h3>
+    <section className="plugin-review-section" aria-label={t('capability.title')}>
+      <h3 className="plugin-review-heading">{t('capability.title')}</h3>
       {requests.length ? (
-        <ul>
-          {requests.map((request) => (
-            <li key={request}>{request}</li>
-          ))}
-        </ul>
+        <CapabilityList items={requests} variant="rows" />
       ) : (
-        <p>{t(value === undefined ? 'capability.undeclared' : 'capability.none')}</p>
+        <p className="plugin-review-empty">
+          {t(value === undefined ? 'capability.undeclared' : 'capability.none')}
+        </p>
       )}
-      <p>{t('capability.community')}</p>
+      <p className="plugin-review-footnote">{t(`capability.${origin}`)}</p>
       {preflight && (
-        <p data-testid="package-preflight">
+        <p className="plugin-review-footnote" data-testid="package-preflight">
           {t(`preflight.${preflight.level}`)} · {t(`preflight.next.${preflight.next}`)}
         </p>
       )}
@@ -143,15 +172,59 @@ export function ProvenanceReview({
   t: Text
 }) {
   const language = useDocumentLanguage()
-  const local =
-    ['local-folder', 'local-file', 'workspace'].includes(value?.sourceKind ?? '') ||
-    ['file', 'local', 'workspace', 'path'].includes(value?.source.type ?? '')
+  const local = isLocalProvenance(value)
   const installedAt = value?.installedAt && new Date(value.installedAt)
+  const rows: FactRow[] = value
+    ? [
+        {
+          key: 'source',
+          label: t('provenance.source'),
+          value: `${
+            local
+              ? language === 'zh-CN'
+                ? '本地文件夹或文件'
+                : 'Local folder or file'
+              : language === 'zh-CN'
+                ? '远程插件来源'
+                : 'Remote plugin source'
+          } · ${value.resolvedLocation ?? value.source.ref}`,
+          mono: true,
+        },
+        ...(value.publisher
+          ? [{ key: 'publisher', label: t('provenance.publisher'), value: value.publisher }]
+          : []),
+        {
+          key: 'digest',
+          label: t('provenance.digest'),
+          value: (
+            <CopyableValue label={t('provenance.digest')} value={value.treeIntegrity ?? value.integrity} />
+          ),
+        },
+        ...(value.installedAt
+          ? [
+              {
+                key: 'installed',
+                label: t('provenance.installed'),
+                value:
+                  installedAt && Number.isFinite(installedAt.getTime())
+                    ? new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }).format(
+                        installedAt,
+                      )
+                    : value.installedAt,
+              },
+            ]
+          : []),
+      ]
+    : []
   return (
-    <section aria-label={t('provenance.title')}>
-      <h3>{t('provenance.title')}</h3>
-      {bundled && <p data-testid="provenance-bundled">{t('provenance.bundled')}</p>}
-      <p>
+    <section className="plugin-review-section" aria-label={t('provenance.title')}>
+      <h3 className="plugin-review-heading">{t('provenance.title')}</h3>
+      {bundled && (
+        <p className="plugin-review-note" data-testid="provenance-bundled">
+          {t('provenance.bundled')}
+        </p>
+      )}
+      <p className="plugin-review-note">
         {t(
           value?.signatureVerified
             ? 'provenance.verified'
@@ -162,51 +235,14 @@ export function ProvenanceReview({
       </p>
       {value?.authoring && (
         <a
+          className="plugin-review-link"
           data-testid="plugin-fact-chain"
           href={`/?session=${encodeURIComponent(value.authoring.origin.sessionKey)}&factCandidate=${encodeURIComponent(value.authoring.candidateId)}`}
         >
           {t('candidates.viewDrafting')}
         </a>
       )}
-      {value && (
-        <dl className="confirm-facts-list">
-          <dt>{t('provenance.source')}</dt>
-          <dd>
-            {local
-              ? language === 'zh-CN'
-                ? '本地文件夹或文件'
-                : 'Local folder or file'
-              : language === 'zh-CN'
-                ? '远程插件来源'
-                : 'Remote plugin source'}{' '}
-            · {value.resolvedLocation ?? value.source.ref}
-          </dd>
-          {value.publisher && (
-            <>
-              <dt>{t('provenance.publisher')}</dt>
-              <dd>{value.publisher}</dd>
-            </>
-          )}
-          <dt>{t('provenance.digest')}</dt>
-          <dd>
-            <SettingsCode label={t('provenance.digest')} copy={value.treeIntegrity ?? value.integrity}>
-              {value.treeIntegrity ?? value.integrity}
-            </SettingsCode>
-          </dd>
-          {value.installedAt && (
-            <>
-              <dt>{t('provenance.installed')}</dt>
-              <dd>
-                {installedAt && Number.isFinite(installedAt.getTime())
-                  ? new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }).format(
-                      installedAt,
-                    )
-                  : value.installedAt}
-              </dd>
-            </>
-          )}
-        </dl>
-      )}
+      <FactList className="confirm-facts-list" rows={rows} />
     </section>
   )
 }

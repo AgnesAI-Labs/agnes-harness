@@ -1,5 +1,15 @@
 import type { PackageSource, SkillImportParams, SkillImportResult } from '@agnes/protocol'
-import { Button, Dialog, MetaText, SettingsDetails, SettingsState, SettingsToolbar } from '@agnes/web-ui'
+import {
+  Button,
+  CapabilityList,
+  CopyableValue,
+  Dialog,
+  FactList,
+  MetaText,
+  SettingsDetails,
+  SettingsState,
+  SettingsToolbar,
+} from '@agnes/web-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 import { McpImportReview } from './mcp-import-review.js'
@@ -345,19 +355,17 @@ export function SkillInstallDialog(props: Parameters<typeof useSkillInstall>[0])
               <SettingsState tone="error">{t('mcp.import.rollbackHelp')}</SettingsState>
             )}
             {result.environment && (
-              <>
-                <h4>{t('skill.import.environment')}</h4>
-                <ul>
-                  {result.environment.map((item) => (
-                    <li key={`${item.name}-${item.evidence}`}>
-                      {item.name}
-                      {item.required ? ` ${item.required}` : ''}：{t(`skill.import.env.${item.state}`)}
-                      {item.actual ? ` (${item.actual})` : ''}
-                    </li>
-                  ))}
-                </ul>
+              <section className="plugin-review-section" aria-label={t('skill.import.environment')}>
+                <h4 className="plugin-review-heading">{t('skill.import.environment')}</h4>
+                <CapabilityList
+                  variant="rows"
+                  items={result.environment.map(
+                    (item) =>
+                      `${item.name}${item.required ? ` ${item.required}` : ''}：${t(`skill.import.env.${item.state}`)}${item.actual ? ` (${item.actual})` : ''}`,
+                  )}
+                />
                 <MetaText>{t('skill.import.unverified')}</MetaText>
-              </>
+              </section>
             )}
             {result.files && (
               <SettingsDetails
@@ -368,8 +376,34 @@ export function SkillInstallDialog(props: Parameters<typeof useSkillInstall>[0])
                     <li key={file}>{file}</li>
                   ))}
                 </ul>
-                <MetaText>{result.digest}</MetaText>
-                <MetaText>{result.resolvedSource?.ref}</MetaText>
+                <FactList
+                  flat
+                  rows={[
+                    ...(result.digest
+                      ? [
+                          {
+                            key: 'digest',
+                            label: t('external.digest'),
+                            value: <CopyableValue label={t('external.digest')} value={result.digest} />,
+                          },
+                        ]
+                      : []),
+                    ...(result.resolvedSource?.ref
+                      ? [
+                          {
+                            key: 'source',
+                            label: t('external.sourceRef'),
+                            value: (
+                              <CopyableValue
+                                label={t('external.sourceRef')}
+                                value={result.resolvedSource.ref}
+                              />
+                            ),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
               </SettingsDetails>
             )}
           </>

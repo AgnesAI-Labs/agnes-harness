@@ -252,7 +252,7 @@
     overflow-wrap: anywhere;
   }
   .agent-start-identity,
-  .agent-start-technical {
+  .agent-start-technical:not(.agh-fact-list) {
     margin: 0;
     color: var(--agnes-text-tertiary);
     font-family: var(--font-mono, ui-monospace, monospace);

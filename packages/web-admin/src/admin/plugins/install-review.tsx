@@ -15,7 +15,7 @@ import {
 } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
 import { PreviewTechnicalFacts } from './admin/confirms.js'
-import { capabilityRequests } from './capability-review.js'
+import { capabilityRequests, resolveTrustOrigin } from './capability-review.js'
 import { PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog } from './locales/admin.js'
 import type { InstallReviewState } from './types.js'
 
@@ -204,17 +204,22 @@ export function PluginInstallReview({
   const requests = capabilityRequests(preview.declaredCapabilities, t)
   const blocked = preview.blockers.length > 0
   const bundled = preview.bundledOrigin !== undefined
+  const origin = resolveTrustOrigin({ bundled, provenance: preview.provenance })
   return (
     <InstallReview
       name={name}
       meta={[kind, preview.version, tier]}
-      lead={t(`preview.description.${describe}`)}
+      lead={mode === 'install' ? undefined : t(`preview.description.${describe}`)}
       before={
         <>
           {description && (
-            <section data-testid="install-review-data-use" aria-label={t('review.dataUse')}>
+            <section
+              className="install-review-data-use"
+              data-testid="install-review-data-use"
+              aria-label={t('review.dataUse')}
+            >
               <h3>{t('review.dataUse')}</h3>
-              <p>{description}</p>
+              <p className="install-review-data-use-card">{description}</p>
             </section>
           )}
           {current && <UpdateDiff preview={preview} fromVersion={current.version} current={current} />}
@@ -238,7 +243,7 @@ export function PluginInstallReview({
           )}
         </>
       }
-      getsNote={t('capability.community')}
+      getsNote={t(`capability.${origin}`)}
       verified={preview.provenance.signatureVerified}
       bundled={bundled}
       source={[tier, shortSource(preview.source)].filter(Boolean).join(' · ')}
@@ -249,18 +254,16 @@ export function PluginInstallReview({
         )
         .map((warning) => warningText(warning, t))}
       notices={
-        <>
-          {blocked && (
-            <Banner tone="error" data-testid="install-review-blocked">
-              {preview.blockers.map((blocker) => blockerText(blocker, adminText)).join(t('review.separator'))}
-              {onReviewDependents && preview.blockers.some((blocker) => blocker.code === 'dependency') && (
-                <Button data-testid="review-dependent-updates" disabled={busy} onClick={onReviewDependents}>
-                  {t('update.dependents.review')}
-                </Button>
-              )}
-            </Banner>
-          )}
-        </>
+        blocked ? (
+          <Banner tone="error" data-testid="install-review-blocked">
+            {preview.blockers.map((blocker) => blockerText(blocker, adminText)).join(t('review.separator'))}
+            {onReviewDependents && preview.blockers.some((blocker) => blocker.code === 'dependency') && (
+              <Button data-testid="review-dependent-updates" disabled={busy} onClick={onReviewDependents}>
+                {t('update.dependents.review')}
+              </Button>
+            )}
+          </Banner>
+        ) : undefined
       }
       technical={<PreviewTechnicalFacts preview={preview} current={current} combined={combined} t={t} />}
       error={error ? (error.message ? error.message : t('error.operation-failed')) : undefined}

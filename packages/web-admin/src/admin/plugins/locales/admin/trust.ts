@@ -51,6 +51,10 @@ export const trustCatalog: LocaleCatalog = {
     'capability.undeclared':
       'No capabilities declared. Undeclared activity will be recorded when it can be observed.',
     'capability.none': 'No capabilities requested.',
+    'capability.builtin':
+      'Included with this AGH. Declared permissions are shown for transparency; existing sandbox and network policies still apply.',
+    'capability.local':
+      'Local plugin code runs with its declared permissions; existing sandbox and network policies still apply.',
     'capability.community':
       'Community plugins run trusted code. These declarations are a review aid; existing sandbox and network policies still apply.',
     'capability.docs': 'Fix guide',
@@ -80,9 +84,11 @@ export const trustCatalog: LocaleCatalog = {
     'detail.docsEmpty': 'No documentation is available in this package.',
     'detail.switch.enable': 'Enable {name}',
     'detail.switch.disable': 'Disable {name}',
+    'fact.package-id': 'Package ID',
     'fact.integrity': 'Integrity',
     'fact.contribution': 'Contributions',
     'fact.license': 'License',
+    'fact.declared-slots': 'Declared slots',
     'fact.browser-slots': 'Browser slots registered in this session',
     'fact.no-browser-slots': 'No browser slots are registered',
     'fact.failure': 'Failure reason',
@@ -139,6 +145,8 @@ export const trustCatalog: LocaleCatalog = {
     'capability.title': '它会获得什么',
     'capability.undeclared': '尚未声明能力；可观察到的未声明活动会被记录。',
     'capability.none': '未请求额外能力。',
+    'capability.builtin': '随当前 AGH 内置提供。以上声明用于透明展示；现有沙箱与网络策略仍然适用。',
+    'capability.local': '本地插件代码将按其声明权限运行；现有沙箱与网络策略仍然适用。',
     'capability.community': '社区插件执行受信任的代码。这些声明用于审核；现有沙箱和网络策略仍然适用。',
     'capability.docs': '修复指南',
     'capability.network': '网络主机',
@@ -167,9 +175,11 @@ export const trustCatalog: LocaleCatalog = {
     'detail.docsEmpty': '此软件包没有可用文档。',
     'detail.switch.enable': '启用 {name}',
     'detail.switch.disable': '停用 {name}',
+    'fact.package-id': '包标识',
     'fact.integrity': '完整性',
     'fact.contribution': '贡献',
     'fact.license': '许可证',
+    'fact.declared-slots': '声明槽位',
     'fact.browser-slots': '本浏览器会话实际注册槽位',
     'fact.no-browser-slots': '当前没有已注册的浏览器槽位',
     'fact.failure': '失败原因',

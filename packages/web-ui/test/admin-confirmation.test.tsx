@@ -3,6 +3,9 @@ import type { PackageInstalledDescriptor, PackagePreview } from '@agnes/protocol
 import { createElement } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  CapabilityList,
+  CopyableValue,
+  FactList,
   mountRegion,
   PreviewConfirmationFacts,
   RollbackActivationFacts,
@@ -217,5 +220,57 @@ describe('plugin confirmation facts (React)', () => {
     expect(rendered).toContain('Rollback target version')
     expect(rendered).toContain('1.2.2')
     expect(rendered).toContain('Current blockers')
+  })
+
+  it('deduplicates provenance in embedded preview facts and renders inline copyable digests', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const minimal = {
+      ...preview,
+      contributions: [],
+      dependencies: {},
+      warnings: [],
+      blockers: [],
+      capabilityDiff: {
+        added: [],
+        removed: [],
+        runtimeSupportRemoved: [],
+        dependenciesAdded: [],
+        serviceGrantsAdded: [],
+      },
+    } as unknown as PackagePreview
+    mountRegion(host, createElement(PreviewConfirmationFacts, { preview: minimal, embedded: true }))
+
+    expect(host.textContent).not.toContain('Review integrity, capability hash')
+    expect(host.querySelectorAll('.confirm-review-section')).toHaveLength(0)
+    const copyValues = [...host.querySelectorAll('.agh-copy-value')]
+    expect(copyValues.length).toBe(2)
+    expect(copyValues[0]?.querySelector('pre')?.textContent).toBe(integrity)
+    expect(copyValues[0]?.querySelector('button')?.getAttribute('aria-label')).toBe('Copy')
+    expect(copyValues[1]?.querySelector('pre')?.textContent).toBe(capabilityHash)
+  })
+
+  it('renders FactList, CopyableValue and CapabilityList primitives with clean semantic structure', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    mountRegion(
+      host,
+      createElement(
+        'div',
+        null,
+        createElement(FactList, {
+          rows: [
+            { label: 'Digest', value: createElement(CopyableValue, { value: integrity, label: 'Digest' }) },
+            { label: 'License', value: 'Apache-2.0' },
+          ],
+        }),
+        createElement(CapabilityList, { items: ['UI', 'Tools'], variant: 'rows' }),
+      ),
+    )
+
+    expect(host.querySelectorAll('.agh-fact-row')).toHaveLength(2)
+    expect(host.querySelector('.agh-copy-value pre')?.textContent).toBe(integrity)
+    expect(host.querySelector('.agh-copy-value button')?.getAttribute('aria-label')).toBe('Copy')
+    expect(host.querySelectorAll('.agh-capability-item')).toHaveLength(2)
   })
 })

@@ -137,6 +137,9 @@ export function CredentialEditor({
     <form
       id="credential-editor-form"
       data-testid="credential-editor"
+      className={
+        layout === 'page' ? 'credential-editor-form credential-editor-card' : 'credential-editor-form'
+      }
       onSubmit={(event) => {
         event.preventDefault()
         void save()
@@ -167,7 +170,7 @@ export function CredentialEditor({
         </Field>
       )}
       {mode !== 'rename' && (
-        <>
+        <div className="credential-secret-group">
           <Field label={t('value')} hint={t('hint')}>
             <SettingsInput
               ref={value}
@@ -182,6 +185,8 @@ export function CredentialEditor({
             />
           </Field>
           <Button
+            size="small"
+            className="credential-secret-toggle"
             data-testid="credential-show"
             aria-pressed={visible}
             disabled={busy}
@@ -189,7 +194,7 @@ export function CredentialEditor({
           >
             {t(visible ? 'hide' : 'show')}
           </Button>
-        </>
+        </div>
       )}
     </form>
   )

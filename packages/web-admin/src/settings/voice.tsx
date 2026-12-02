@@ -294,7 +294,9 @@ function VoiceFields(props: {
           </SettingsSelect>
         </SettingsItem>
         <SettingsItem label={t('voice.privacy.title')}>
-          <span data-testid="voice-privacy">{t('voice.privacy')}</span>
+          <span className="agnes-settings-value" data-testid="voice-privacy">
+            {t('voice.privacy')}
+          </span>
         </SettingsItem>
       </SettingsBlock>
       <SettingsBlock label={t('voice.group.input')}>

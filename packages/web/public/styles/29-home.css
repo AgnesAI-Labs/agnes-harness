@@ -245,6 +245,32 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+  .refinement-key-row {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    width: 100%;
+    min-width: 0;
+  }
+  .refinement-key-row > .agnes-settings-input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .refinement-billing-note {
+    display: block;
+    margin-top: var(--s4);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  [data-testid="session-jobs-table"]:not(:empty) {
+    display: grid;
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
   .home-page-section {
     min-width: 0;
     display: grid;

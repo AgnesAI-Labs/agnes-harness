@@ -197,9 +197,25 @@ it('keeps the source warning and grants no app access without the exact bundled 
       const banner = f.host.querySelector('[data-testid="install-review-unverified"]')?.textContent
       if (value === external) {
         expect(banner).toContain(text('en', 'provenance.unverified'))
+        // Unverified warning appears only once in the banner, never duplicated inside technical details.
+        expect(f.host.textContent?.split(text('en', 'provenance.unverified')).length).toBe(2)
+        // Technical details keep one unified copyable SHA256 fact list without a nested provenance card.
+        const technical = f.host.querySelector('[data-testid="install-review-technical"]')
+        expect(technical?.querySelectorAll('.confirm-facts-list')).toHaveLength(1)
+        expect(technical?.querySelector('.confirm-facts-list pre')?.textContent).toBe(external.integrity)
+        expect(technical?.querySelector('.confirm-facts-list button')?.getAttribute('aria-label')).toBe(
+          'Copy',
+        )
+        // Local file source uses accurate local copy rather than community plugin copy.
+        expect(f.host.textContent).toContain(text('en', 'capability.local'))
+        expect(f.host.textContent).not.toContain(text('en', 'capability.community'))
         expect(f.host.textContent).not.toContain(text('en', 'review.bundled'))
         expect(f.host.querySelector('[data-testid="provenance-bundled"]')).toBeNull()
-      } else expect(banner).toBeUndefined()
+      } else {
+        expect(banner).toBeUndefined()
+        expect(f.host.textContent).toContain(text('en', 'capability.builtin'))
+        expect(f.host.textContent).not.toContain(text('en', 'capability.community'))
+      }
     } finally {
       await f.close()
     }

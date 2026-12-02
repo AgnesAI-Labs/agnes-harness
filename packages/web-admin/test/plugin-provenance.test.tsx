@@ -5,7 +5,7 @@ import { createRegionRenderer } from '@agnes/web-ui'
 import { act } from 'react'
 import { afterEach, expect, it } from 'vitest'
 import { EnableFacts } from '../src/admin/plugins/admin/confirms.js'
-import { ProvenanceReview } from '../src/admin/plugins/capability-review.js'
+import { CapabilityReview, ProvenanceReview } from '../src/admin/plugins/capability-review.js'
 import { pluginAdminLocaleCatalog } from '../src/admin/plugins/locales/admin.js'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -90,3 +90,23 @@ it('shows the proven shipped copy and its app access when an installed plugin is
     document.body.replaceChildren()
   }
 })
+
+it.each(['en', 'zh-CN'] as const)(
+  'differentiates builtin, local and community capability notices with structured capability rows in %s',
+  async (locale) => {
+    document.documentElement.lang = locale
+    const t = (key: string) => pluginAdminLocaleCatalog[locale][key] ?? key
+    for (const origin of ['builtin', 'local', 'community'] as const) {
+      const root = createRegionRenderer(document.body)
+      stop = () => root.unmount()
+      await act(async () => root.render(<CapabilityReview value={{ ui: true }} origin={origin} t={t} />))
+      expect(document.querySelectorAll('.agh-capability-item')).toHaveLength(1)
+      expect(document.body.textContent).toContain(t(`capability.${origin}`))
+      for (const other of (['builtin', 'local', 'community'] as const).filter((o) => o !== origin)) {
+        expect(document.body.textContent).not.toContain(t(`capability.${other}`))
+      }
+      await act(async () => root.unmount())
+      document.body.replaceChildren()
+    }
+  },
+)

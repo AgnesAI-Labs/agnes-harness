@@ -2,6 +2,8 @@ import type { RuntimeSecurityStatus } from '@agnes/protocol'
 import {
   Banner,
   Button,
+  CopyableValue,
+  FactList,
   SettingsBlock,
   SettingsDetails,
   SettingsDrill,
@@ -77,8 +79,8 @@ export function SecurityStatusPanel({
   // them among the presets, shown as before.
   const levels = status.permissionPolicies
   const policyTable = (testId: string, heading: string, column: string, rows: readonly Policy[]) => (
-    <>
-      <h4>{heading}</h4>
+    <div className="security-details-section">
+      <h4 className="security-details-heading">{heading}</h4>
       <section
         className="runtime-table-scroll"
         aria-label={heading}
@@ -110,22 +112,25 @@ export function SecurityStatusPanel({
           </tbody>
         </table>
       </section>
-    </>
+    </div>
   )
   if (view === 'details')
     return (
-      <div data-testid="security-details">
-        <p>{t('probeHelp')}</p>
-        <h4>{t('platformProbe')}</h4>
-        <p>
-          {t(`enforcement.${status.platform.l1.level}`)} · {scopes(status.platform.l1.scope) || '—'}
-          {status.platform.l1.reason ? ` · ${t('securityProbeIssue')}` : ''}
-        </p>
-        {status.platform.l1.reason && (
-          <p>
-            <code>{status.platform.l1.reason}</code>
-          </p>
-        )}
+      <div className="agnes-settings-stack security-details-panel" data-testid="security-details">
+        <p className="agnes-settings-note">{t('probeHelp')}</p>
+        <SettingsBlock label={t('platformProbe')}>
+          <SettingsItem
+            label={t(`enforcement.${status.platform.l1.level}`)}
+            description={status.platform.l1.reason ? t('securityProbeIssue') : undefined}
+          >
+            <span className="agnes-settings-value">{scopes(status.platform.l1.scope) || '—'}</span>
+          </SettingsItem>
+          {status.platform.l1.reason && (
+            <SettingsItem label={ux('reason')} stacked>
+              <CopyableValue label={ux('reason')} value={status.platform.l1.reason} />
+            </SettingsItem>
+          )}
+        </SettingsBlock>
         {levels &&
           policyTable('permission-level-status', t('permissionRequirements'), t('permissionLevel'), levels)}
         {policyTable(
@@ -134,64 +139,82 @@ export function SecurityStatusPanel({
           t('presets'),
           status.presetPolicies,
         )}
-        <h4>{t('workspacePosture')}</h4>
-        {!status.workspaces.length ? (
-          <p>{t('noWorkspacePosture')}</p>
-        ) : (
-          <SettingsList>
-            {workspaces.map(({ workspace, key }) => (
-              <SettingsRow key={key} data-testid="workspace-sandbox-status" title={workspace.path}>
-                <dl>
-                  <dt>{t('workspace')}</dt>
-                  <dd>{workspace.path}</dd>
-                  <dt>{t('presets')}</dt>
-                  <dd>{choice(workspace.preset)}</dd>
-                  {workspace.permission && (
-                    <>
-                      <dt>{t('permissionLevel')}</dt>
-                      <dd data-testid="workspace-permission">{choice(workspace.permission)}</dd>
-                    </>
-                  )}
-                  <dt>{t('sandboxProvider')}</dt>
-                  <dd>{provider(workspace.provider)}</dd>
-                  <dt>{t('readiness')}</dt>
-                  <dd>{t(`readiness.${workspace.state}`)}</dd>
-                  <dt>{t('enforcement')}</dt>
-                  <dd>
-                    <span data-testid="workspace-enforcement">
-                      {windows(workspace, true) ??
-                        (workspace.provider === 'local' &&
-                        workspace.enforcement &&
-                        workspace.enforcement.level !== 'full' &&
-                        !workspace.enforcement.scope.includes('process') ? (
-                          t('noOsIsolation')
-                        ) : workspace.enforcement ? (
-                          <>
-                            <span>{t(`enforcement.${workspace.enforcement.level}`)}</span>{' '}
-                            {scopes(workspace.enforcement.scope) || '—'}
-                          </>
-                        ) : (
-                          t('unmeasured')
-                        ))}
-                    </span>
-                  </dd>
-                </dl>
-                <SettingsDetails title={t('technicalDetails')}>
-                  <dl>
-                    <dt>{t('sessionKey')}</dt>
-                    <dd>
-                      <code>{workspace.sessionId}</code>
-                    </dd>
-                    <dt>{t('policyDigest')}</dt>
-                    <dd>
-                      <code>{workspace.policyDigest ?? '—'}</code>
-                    </dd>
-                  </dl>
-                </SettingsDetails>
-              </SettingsRow>
-            ))}
-          </SettingsList>
-        )}
+        <div className="security-details-section">
+          <h4 className="security-details-heading">{t('workspacePosture')}</h4>
+          {!status.workspaces.length ? (
+            <p className="agnes-settings-note">{t('noWorkspacePosture')}</p>
+          ) : (
+            <SettingsList>
+              {workspaces.map(({ workspace, key }) => (
+                <SettingsRow key={key} data-testid="workspace-sandbox-status" title={workspace.path}>
+                  <FactList
+                    flat
+                    rows={[
+                      { key: 'workspace', label: t('workspace'), value: workspace.path, mono: true },
+                      { key: 'preset', label: t('presets'), value: choice(workspace.preset) },
+                      ...(workspace.permission
+                        ? [
+                            {
+                              key: 'permission',
+                              label: t('permissionLevel'),
+                              value: (
+                                <span data-testid="workspace-permission">{choice(workspace.permission)}</span>
+                              ),
+                            },
+                          ]
+                        : []),
+                      { key: 'provider', label: t('sandboxProvider'), value: provider(workspace.provider) },
+                      { key: 'readiness', label: t('readiness'), value: t(`readiness.${workspace.state}`) },
+                      {
+                        key: 'enforcement',
+                        label: t('enforcement'),
+                        value: (
+                          <span data-testid="workspace-enforcement">
+                            {windows(workspace, true) ??
+                              (workspace.provider === 'local' &&
+                              workspace.enforcement &&
+                              workspace.enforcement.level !== 'full' &&
+                              !workspace.enforcement.scope.includes('process') ? (
+                                t('noOsIsolation')
+                              ) : workspace.enforcement ? (
+                                <>
+                                  <span>{t(`enforcement.${workspace.enforcement.level}`)}</span>{' '}
+                                  {scopes(workspace.enforcement.scope) || '—'}
+                                </>
+                              ) : (
+                                t('unmeasured')
+                              ))}
+                          </span>
+                        ),
+                      },
+                    ]}
+                  />
+                  <SettingsDetails title={t('technicalDetails')}>
+                    <FactList
+                      flat
+                      rows={[
+                        {
+                          key: 'sessionKey',
+                          label: t('sessionKey'),
+                          value: <CopyableValue label={t('sessionKey')} value={workspace.sessionId} />,
+                        },
+                        {
+                          key: 'policyDigest',
+                          label: t('policyDigest'),
+                          value: workspace.policyDigest ? (
+                            <CopyableValue label={t('policyDigest')} value={workspace.policyDigest} />
+                          ) : (
+                            '—'
+                          ),
+                        },
+                      ]}
+                    />
+                  </SettingsDetails>
+                </SettingsRow>
+              ))}
+            </SettingsList>
+          )}
+        </div>
         {sideEffects}
       </div>
     )

@@ -171,19 +171,18 @@ export function PluginPurposeSections({
           )}
         </section>
       )}
-      {(!section || section === 'overview') && (
-        <section data-testid="plugin-appears-detail">
+      {(!section || (section === 'overview' && !!value?.appearsIn.length)) && (
+        <section data-testid="plugin-appears-detail" className="plugin-purpose-card">
           <h3>{t('appears')}</h3>
           <p>
             {value?.appearsIn.length
               ? value.appearsIn.map((surface) => t(`surface.${surface}`)).join(' · ')
               : t('unavailable')}
           </p>
-          <p>{t('appearanceHelp')}</p>
         </section>
       )}
       {(!section || section === 'settings') && (
-        <section data-testid="plugin-settings-detail">
+        <section data-testid="plugin-settings-detail" className="plugin-purpose-card">
           <h3>{t('settings')}</h3>
           <p>
             {settings.length

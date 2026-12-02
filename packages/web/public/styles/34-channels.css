@@ -653,4 +653,13 @@
   .channel-selected > .agh-tag {
     margin-inline-start: auto;
   }
+  .channel-pairing-result {
+    display: grid;
+    gap: var(--s8);
+    margin-block: var(--s12);
+  }
+  .channel-pairing-result > .channel-muted {
+    margin: 0;
+    font-size: var(--font-size-xs);
+  }
 }

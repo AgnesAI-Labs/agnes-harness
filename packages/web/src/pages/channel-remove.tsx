@@ -1,5 +1,5 @@
 import type { ProfileServiceReceipt } from '@agnes/protocol'
-import { Button, ConfirmDialog } from '@agnes/web-ui'
+import { Button, ConfirmDialog, CopyableValue } from '@agnes/web-ui'
 import { useEffect, useRef, useState } from 'react'
 import { channelsChanged } from './channel-model.js'
 import type { ChannelGroup, ManagedInstance } from './channel-types.js'
@@ -117,9 +117,7 @@ export function RemoveConnection({
             ? '将断开此机器人的连接，并删除该实例的配置、聊天目标和绑定。已有会话与保存的凭据会保留。'
             : 'Disconnect this bot and remove its instance configuration, chat targets and bindings. Existing sessions and saved credentials are kept.'}
         </p>
-        <p>
-          <code>{row.id}</code>
-        </p>
+        <CopyableValue copyable={false} value={row.id} />
         {message && <p role="status">{message}</p>}
       </ConfirmDialog>
     </>

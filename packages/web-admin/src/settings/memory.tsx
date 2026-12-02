@@ -378,6 +378,7 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
             <SettingsItem label={t('location')}>
               <span
                 className="agnes-settings-value agnes-settings-value-path"
+                title={inspection.root}
                 translate="no"
                 data-testid="memory-root"
               >

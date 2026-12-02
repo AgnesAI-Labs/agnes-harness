@@ -243,57 +243,70 @@ export function useAgentLaunch(data: BusinessAgentsData, selectedWorkspace?: () 
               />
             )}
             {launch.phase === 'failed' && (
-              <>
+              <div className="agnes-settings-stack agent-start-body">
                 <Banner tone="error">{launch.error}</Banner>
-                <Button disabled={!!launch.checking} onClick={() => homeNavigation.open('plugins')}>
-                  {t('plugins')}
-                </Button>
-                {uncertain && <p>{t('launch.uncertain')}</p>}
-                <Button
-                  data-testid="agent-launch-retry"
-                  loading={!!launch.checking}
-                  disabled={!!launch.checking}
-                  onClick={() => {
-                    if (uncertain) void start(launch, true)
-                    else
-                      void prepare(
-                        {
-                          ref: launch.ref,
-                          name: launch.name,
-                          slug: encodeURIComponent(launch.ref),
-                        },
-                        launch.work,
-                        launch.compose,
-                      )
-                  }}
-                >
-                  {t(uncertain ? 'launch.check' : 'dialog.retry')}
-                </Button>
-                {uncertain && (
+                {uncertain && <p className="agent-start-help">{t('launch.uncertain')}</p>}
+                <div className="home-push-actions agent-start-actions">
                   <Button
-                    data-testid="agent-launch-new-intent"
+                    appearance="ghost"
+                    disabled={!!launch.checking}
+                    onClick={() => homeNavigation.open('plugins')}
+                  >
+                    {t('plugins')}
+                  </Button>
+                  <span className="agent-start-spacer" />
+                  <Button data-testid="agent-launch-close" disabled={!!launch.checking} onClick={close}>
+                    {t('dialog.close')}
+                  </Button>
+                  <Button
+                    appearance="primary"
+                    data-testid="agent-launch-retry"
+                    loading={!!launch.checking}
                     disabled={!!launch.checking}
                     onClick={() => {
-                      void prepare(
-                        {
-                          ref: launch.ref,
-                          name: launch.name,
-                          slug: encodeURIComponent(launch.ref),
-                        },
-                        launch.work,
-                        launch.compose,
-                      )
+                      if (uncertain) void start(launch, true)
+                      else
+                        void prepare(
+                          {
+                            ref: launch.ref,
+                            name: launch.name,
+                            slug: encodeURIComponent(launch.ref),
+                          },
+                          launch.work,
+                          launch.compose,
+                        )
                     }}
                   >
-                    {t('launch.another')}
+                    {t(uncertain ? 'launch.check' : 'dialog.retry')}
                   </Button>
-                )}
-              </>
+                  {uncertain && (
+                    <Button
+                      data-testid="agent-launch-new-intent"
+                      disabled={!!launch.checking}
+                      onClick={() => {
+                        void prepare(
+                          {
+                            ref: launch.ref,
+                            name: launch.name,
+                            slug: encodeURIComponent(launch.ref),
+                          },
+                          launch.work,
+                          launch.compose,
+                        )
+                      }}
+                    >
+                      {t('launch.another')}
+                    </Button>
+                  )}
+                </div>
+              </div>
             )}
-            {launch.phase !== 'review' && (
-              <Button data-testid="agent-launch-close" disabled={!!launch.checking} onClick={close}>
-                {t(launch.phase === 'preparing' ? 'dialog.cancel' : 'dialog.close')}
-              </Button>
+            {launch.phase !== 'review' && launch.phase !== 'failed' && (
+              <div className="home-push-actions agent-start-actions">
+                <Button data-testid="agent-launch-close" disabled={!!launch.checking} onClick={close}>
+                  {t(launch.phase === 'preparing' ? 'dialog.cancel' : 'dialog.close')}
+                </Button>
+              </div>
             )}
           </PushPage>
         )}

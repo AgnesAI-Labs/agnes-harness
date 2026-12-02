@@ -335,36 +335,48 @@
     white-space: normal;
   }
   .community-market-description {
+    margin: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    line-height: 1.7;
+    line-height: 1.65;
   }
-  .community-market-facts {
-    display: grid;
-    gap: var(--s12);
-    margin-block: var(--s24);
-  }
-  .community-market-facts > div {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-    gap: var(--s12);
-  }
-  .community-market-facts dt {
-    color: var(--agnes-text-secondary);
-  }
-  .community-market-facts dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-  .community-market-facts .community-market-verdict {
+  .community-market-version-picker {
     display: flex;
-    align-items: baseline;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s12);
+    padding: var(--s10, 0.625rem) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  .community-market-version-picker > .agnes-ui-select {
+    min-width: 8rem;
+  }
+  .community-market-verdict {
+    display: inline-flex;
+    align-items: center;
     flex-wrap: wrap;
     gap: var(--s8);
   }
   .community-market-compatibility {
-    margin-block-start: var(--s24);
-    color: var(--agnes-text-secondary);
+    display: grid;
+    gap: 0.375rem;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+  }
+  .community-market-compatibility > p {
+    margin: 0;
   }
   /* Header, summary, footer, and the optional failed-check line under the footer. */
   .plugins-page-card {
@@ -460,12 +472,12 @@
   }
   .plugin-overview-capabilities {
     display: grid;
-    gap: var(--s8);
+    gap: var(--s10, 0.625rem);
     padding: var(--s16);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
-    background: var(--agnes-bg-surface);
-    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
   }
   .plugin-overview-capabilities > h3 {
     margin: 0;
@@ -482,6 +494,86 @@
     margin: 0;
     color: var(--agnes-text-tertiary);
     font-size: var(--font-size-sm);
+  }
+  /* Unified Apple-style review sections, notes, detail cards, and source forms. */
+  .plugin-review-section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+  }
+  .plugin-review-heading {
+    margin: 0;
+    padding-inline-start: var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-caption);
+    font-weight: var(--font-weight-semibold);
+  }
+  .plugin-review-note,
+  .plugin-review-footnote {
+    margin: 0;
+    padding-inline: var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .plugin-review-footnote {
+    color: var(--agnes-text-tertiary);
+  }
+  .plugin-review-empty {
+    margin: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
+  }
+  .plugin-review-link {
+    justify-self: start;
+    padding-inline: var(--s4);
+    color: var(--agnes-brand-primary);
+    font-size: var(--font-size-xs);
+    text-decoration: none;
+  }
+  .plugin-review-link:hover {
+    text-decoration: underline;
+  }
+  .plugin-detail-copy-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--s8);
+    padding-top: var(--s8);
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .plugin-docs-summary {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.65;
+  }
+  .plugin-purpose-card {
+    display: grid;
+    gap: var(--s8);
+    padding: var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+  }
+  .plugin-purpose-card > h3 {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
+  }
+  .plugin-purpose-card > p {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
   }
   .admin-detail-actions[hidden] {
     display: none;
@@ -554,6 +646,21 @@
     margin: 0;
     padding: 0;
     border: 0;
+  }
+  .capability-editor-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s12);
+    min-width: 0;
+    padding: var(--s16) var(--s20);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+  }
+  .capability-editor-card .agnes-settings-input {
+    width: 100%;
+    max-width: none;
   }
   .capability-form-columns {
     display: grid;
@@ -786,7 +893,25 @@
   .install-review .agnes-settings-item-description {
     overflow-wrap: anywhere;
   }
-  .install-review-technical :is(dd, li, p, code) {
+  .install-review-data-use-card {
+    margin: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .install-review-technical-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s12);
+    min-width: 0;
+  }
+  .install-review-technical :is(code, pre) {
     min-width: 0;
     font-family: var(--font-mono, ui-monospace, monospace);
     font-size: var(--font-size-xs);
@@ -948,5 +1073,30 @@
   .external-lifecycle-launch {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .source-dialog-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s12);
+    min-width: 0;
+    padding: var(--s16) var(--s20);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+  }
+  .source-dialog-card .form-field {
+    display: grid;
+    gap: 0.375rem;
+    min-width: 0;
+  }
+  .source-dialog-card .form-field > span {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  .source-dialog-card .agnes-settings-input {
+    width: 100%;
+    max-width: none;
   }
 }

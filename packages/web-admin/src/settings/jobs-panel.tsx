@@ -184,7 +184,7 @@ export function JobsPanel({
   ) : undefined
   const currentSession = sessions.current() === sessionId
   return (
-    <section data-testid="jobs-panel">
+    <section className="agnes-settings-stack" data-testid="jobs-panel">
       <SettingsPageDescription>{t('jobsHelp')}</SettingsPageDescription>
       {sessionsError ? (
         <Banner

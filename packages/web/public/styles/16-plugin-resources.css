@@ -536,9 +536,11 @@
     grid-template-columns: 5.25rem minmax(0, 1fr);
     gap: var(--s8) var(--s12);
     margin: var(--s20) 0 0;
-    padding: var(--s12);
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
-    background: var(--agnes-bg-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
     font-size: var(--font-size-xs);
     line-height: 1.6;
   }
@@ -903,7 +905,7 @@
     font-size: var(--font-size-xs);
     line-height: 1.6;
   }
-  .confirm-facts-list {
+  .confirm-facts-list:not(.agh-fact-list) {
     display: grid;
     grid-template-columns: minmax(5.75rem, 7rem) minmax(0, 1fr);
     gap: var(--s4) 0.625rem;
@@ -915,14 +917,14 @@
     font-size: var(--font-size-xs);
     line-height: 1.6;
   }
-  .confirm-facts-list pre {
+  .confirm-facts-list:not(.agh-fact-list) pre {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .confirm-facts-list dt {
+  .confirm-facts-list:not(.agh-fact-list) dt {
     color: var(--agnes-text-tertiary);
   }
-  .confirm-facts-list dd {
+  .confirm-facts-list:not(.agh-fact-list) dd {
     min-width: 0;
     margin: 0;
     overflow-wrap: anywhere;
@@ -935,20 +937,21 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
   }
   .confirm-review-section > .agh-disclosure-summary {
-    padding: 0.625rem var(--s12);
+    padding: var(--s10, 0.625rem) var(--s16);
     cursor: pointer;
     color: var(--agnes-text-primary);
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-semibold);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
     list-style-position: inside;
   }
   .confirm-review-content {
     display: grid;
-    gap: 0.625rem;
+    gap: var(--s10, 0.625rem);
     min-width: 0;
-    padding: var(--s12);
+    padding: 0 var(--s16) var(--s12);
   }
   .confirm-review-content ul {
     display: grid;
@@ -1053,11 +1056,11 @@
     .plugin-dialog-form {
       padding: var(--s16);
     }
-    .confirm-facts-list {
+    .confirm-facts-list:not(.agh-fact-list) {
       grid-template-columns: 1fr;
       gap: 0.125rem;
     }
-    .confirm-facts-list dd {
+    .confirm-facts-list:not(.agh-fact-list) dd {
       margin-bottom: var(--s8);
     }
   }

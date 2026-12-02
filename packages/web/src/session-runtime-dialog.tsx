@@ -11,6 +11,7 @@ import {
   ListRow,
   MetaText,
   renderRegion,
+  SettingsBlock,
   SettingsGroup,
   SettingsItem,
   SettingsList,
@@ -326,31 +327,48 @@ export function createRuntimeDialog(options: {
               permission={sessionId ? options.permissionOf?.(sessionId) : undefined}
               t={t}
             >
-              <SettingsGroup title={t('session.integrity.title')}>
-                <p role="status" aria-live="polite" aria-busy={auditing || integrity?.state === 'verifying'}>
-                  {t(
-                    auditing || integrity?.state === 'verifying'
-                      ? 'session.integrity.verifying'
-                      : integrity?.state === 'verified'
-                        ? 'session.integrity.verified'
-                        : integrity?.state === 'failed'
-                          ? integrity.failureSeq === undefined
-                            ? 'session.integrity.failedUnknown'
-                            : 'session.integrity.failed'
-                          : 'session.integrity.unknown',
-                    {
-                      seq: integrity?.failureSeq ?? integrity?.verifiedThroughSeq ?? 0,
-                      time: integrity?.verifiedAtMs ? new Date(integrity.verifiedAtMs).toLocaleString() : '',
-                    },
-                  )}
-                </p>
-                {integrity && integrity.legacyThroughSeq > 0 && (
-                  <MetaText>{t('session.integrity.legacy', { seq: integrity.legacyThroughSeq })}</MetaText>
-                )}
-                <Button disabled={auditing} onClick={() => void readIntegrity(version, true)}>
-                  {t('session.integrity.verify')}
-                </Button>
-              </SettingsGroup>
+              <SettingsBlock label={t('session.integrity.title')}>
+                <SettingsItem
+                  icon="shield-check"
+                  label={t('session.integrity.title')}
+                  description={
+                    <>
+                      <span
+                        role="status"
+                        aria-live="polite"
+                        aria-busy={auditing || integrity?.state === 'verifying'}
+                      >
+                        {t(
+                          auditing || integrity?.state === 'verifying'
+                            ? 'session.integrity.verifying'
+                            : integrity?.state === 'verified'
+                              ? 'session.integrity.verified'
+                              : integrity?.state === 'failed'
+                                ? integrity.failureSeq === undefined
+                                  ? 'session.integrity.failedUnknown'
+                                  : 'session.integrity.failed'
+                                : 'session.integrity.unknown',
+                          {
+                            seq: integrity?.failureSeq ?? integrity?.verifiedThroughSeq ?? 0,
+                            time: integrity?.verifiedAtMs
+                              ? new Date(integrity.verifiedAtMs).toLocaleString()
+                              : '',
+                          },
+                        )}
+                      </span>
+                      {integrity && integrity.legacyThroughSeq > 0 && (
+                        <MetaText>
+                          {t('session.integrity.legacy', { seq: integrity.legacyThroughSeq })}
+                        </MetaText>
+                      )}
+                    </>
+                  }
+                >
+                  <Button size="small" disabled={auditing} onClick={() => void readIntegrity(version, true)}>
+                    {t('session.integrity.verify')}
+                  </Button>
+                </SettingsItem>
+              </SettingsBlock>
               <SessionGrantList
                 grants={grants}
                 revoking={revoking}

@@ -28,7 +28,7 @@
     gap: var(--s12);
   }
 
-  /* A table sits in its own grouped card and scrolls sideways inside it. */
+  /* A table sits in its own grouped card; desktop fits naturally, narrow viewports scroll sideways. */
   .runtime-table-scroll {
     overflow-x: auto;
     min-width: 0;
@@ -36,12 +36,52 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
   }
   .runtime-table-scroll table {
-    min-width: 48rem;
+    width: 100%;
+    min-width: 0;
+    border-collapse: collapse;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
   }
-  .runtime-table-scroll th {
+  .runtime-table-scroll :is(th, td) {
+    padding: var(--s8) var(--s10, 0.625rem);
+    text-align: start;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  .runtime-table-scroll thead th {
+    border-bottom: 1px solid var(--agnes-line-primary);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-secondary);
+    font-weight: var(--font-weight-semibold);
     white-space: nowrap;
+  }
+  .runtime-table-scroll tbody td {
+    border-top: 1px solid var(--agnes-line-subtle);
+    color: var(--agnes-text-primary);
+  }
+  .runtime-table-scroll tbody tr:first-child td {
+    border-top: 0;
+  }
+  @media (max-width: 640px) {
+    .runtime-table-scroll table {
+      min-width: 34rem;
+    }
+  }
+  .security-details-section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+  }
+  .security-details-heading {
+    margin: 0;
+    padding-inline-start: var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-caption);
+    font-weight: var(--font-weight-semibold);
   }
 
   /* Native interaction cards share the transcript width and remain readable beside tool history. */

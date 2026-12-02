@@ -185,6 +185,7 @@ export { Chart, type ChartProps, type ChartSeries } from './ui/chart.js'
 export { CompletionCheck, type CompletionCheckProps } from './ui/completion-check.js'
 export { ConfirmDialog, type ConfirmDialogProps } from './ui/confirm-dialog.js'
 export { CopyButton, type CopyButtonProps } from './ui/copy-button.js'
+export { CopyableValue, type CopyableValueProps } from './ui/copy-value.js'
 export { DataList, type DataListProps } from './ui/data-list.js'
 export {
   DecisionFields,
@@ -201,6 +202,13 @@ export {
 export { Drawer, type DrawerProps } from './ui/drawer.js'
 export { EmptyState, type EmptyStateProps } from './ui/empty-state.js'
 export { ExpandTrack } from './ui/expand-track.js'
+export {
+  CapabilityList,
+  type CapabilityListProps,
+  FactList,
+  type FactListProps,
+  type FactRow,
+} from './ui/fact-list.js'
 export { Field, type FieldProps } from './ui/field.js'
 export {
   FILE_MENTION_DIRECTORY_MIME,

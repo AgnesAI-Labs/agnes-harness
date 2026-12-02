@@ -14,28 +14,25 @@ import {
   ADMIN_CONFIRMATION_LOCALE_NAMESPACE,
   adminConfirmationLocaleCatalog,
 } from './locales/admin-confirmation.js'
+import { CopyableValue } from './ui/copy-value.js'
 import { Disclosure } from './ui/disclosure.js'
+import { FactList, type FactRow } from './ui/fact-list.js'
 import { type LocaleTranslator, useUiText } from './ui-locale.js'
 
-type Fact = readonly [label: string, value: string]
+type Fact = readonly [label: string, value: ReactNode, mono?: boolean]
 
-function FactsList({ items }: { items: readonly Fact[] }): JSX.Element {
-  return (
-    <dl className="confirm-facts-list">
-      {items.map(([label, value]) => (
-        <Fragmented key={`${label}:${value}`} label={label} value={value} />
-      ))}
-    </dl>
-  )
+function FactsList({ items, flat = false }: { items: readonly Fact[]; flat?: boolean }): JSX.Element {
+  const rows: FactRow[] = items.map(([label, value, mono], index) => ({
+    key: `${index}:${label}`,
+    label,
+    value,
+    ...(mono ? { mono: true } : {}),
+  }))
+  return <FactList className="confirm-facts-list" flat={flat} rows={rows} />
 }
 
-function Fragmented({ label, value }: { label: string; value: string }): JSX.Element {
-  return (
-    <>
-      <dt>{label}</dt>
-      <dd>{value}</dd>
-    </>
-  )
+function hashValue(value: string, label: string): ReactNode {
+  return <CopyableValue label={label} value={value} />
 }
 
 function ReviewSection({ title, children }: { title: string; children: ReactNode }): JSX.Element {
@@ -327,60 +324,96 @@ function Warnings({ preview, t }: { preview: PackagePreview; t: LocaleTranslator
   )
 }
 
+function hasCapabilityDiff(preview: PackagePreview): boolean {
+  const diff = preview.capabilityDiff
+  return (
+    diff.added.length > 0 ||
+    diff.removed.length > 0 ||
+    diff.runtimeSupportRemoved.length > 0 ||
+    diff.dependenciesAdded.length > 0 ||
+    diff.serviceGrantsAdded.length > 0
+  )
+}
+
 /** Renders the exact preview DTO as inert text nodes before an install or update is confirmed. */
-export function PreviewConfirmationFacts({ preview }: { preview: PackagePreview }): JSX.Element {
+export function PreviewConfirmationFacts({
+  preview,
+  embedded = false,
+}: {
+  preview: PackagePreview
+  /** Embedded inside InstallReview's Technical Details: omits lead boilerplate and empty accordions. */
+  embedded?: boolean
+}): JSX.Element {
   const { locale, t } = useUiText(ADMIN_CONFIRMATION_LOCALE_NAMESPACE, adminConfirmationLocaleCatalog)
   const { t: adminText } = useUiText(ADMIN_LOCALE_NAMESPACE, adminLocaleCatalog)
+  const treeDigest = preview.provenance.treeIntegrity ?? preview.provenance.integrity
+  const distinctTreeDigest = treeDigest && treeDigest !== preview.integrity
+  const resolvedSource = preview.provenance.resolvedLocation
+    ? `${sourceLabel(preview.source, adminText)} · ${preview.provenance.resolvedLocation}`
+    : sourceLabel(preview.source, adminText)
+  const facts: Fact[] = [
+    [t('fact.version'), preview.version, true],
+    [t('fact.source'), resolvedSource, true],
+    [
+      t(distinctTreeDigest ? 'fact.integrity' : 'fact.tree-digest'),
+      hashValue(preview.integrity, t(distinctTreeDigest ? 'fact.integrity' : 'fact.tree-digest')),
+    ],
+    ...(distinctTreeDigest
+      ? ([[t('fact.tree-digest'), hashValue(treeDigest, t('fact.tree-digest'))]] as const)
+      : []),
+    [
+      t('fact.capability-hash'),
+      preview.capabilityHash
+        ? hashValue(preview.capabilityHash, t('fact.capability-hash'))
+        : t('value.not-reported-cannot-trust'),
+      !preview.capabilityHash,
+    ],
+    [t('fact.license'), preview.license],
+    ...(preview.provenance.publisher ? ([[t('fact.publisher'), preview.provenance.publisher]] as const) : []),
+    ...(preview.provenance.releasedAt
+      ? ([
+          [
+            t('fact.release-time'),
+            new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
+              new Date(preview.provenance.releasedAt),
+            ),
+          ],
+        ] as const)
+      : []),
+    [
+      t('fact.provenance-signature'),
+      t(preview.provenance.signatureVerified ? 'value.verified' : 'value.unverified'),
+    ],
+  ]
+  const hasContributions = preview.contributions.length > 0
+  const hasDiff = hasCapabilityDiff(preview)
+  const hasDependencies = Object.keys(preview.dependencies).length > 0
+  const hasAlerts = preview.warnings.length > 0 || preview.blockers.length > 0
   return (
     <>
-      <p className="confirm-facts-lead">{t('lead.preview')}</p>
-      <FactsList
-        items={[
-          [t('fact.version'), preview.version],
-          [t('fact.source'), sourceLabel(preview.source, adminText)],
-          [t('fact.integrity'), preview.integrity],
-          [t('fact.capability-hash'), preview.capabilityHash ?? t('value.not-reported-cannot-trust')],
-          [t('fact.license'), preview.license],
-          [
-            t('fact.provenance-signature'),
-            t(preview.provenance.signatureVerified ? 'value.verified' : 'value.unverified'),
-          ],
-        ]}
-      />
-      <ReviewSection title={t('section.provenance')}>
-        <FactsList
-          items={[
-            [t('fact.provenance-source'), sourceLabel(preview.provenance.source, adminText)],
-            [t('fact.provenance-integrity'), preview.provenance.integrity],
-            [
-              t('fact.release-time'),
-              preview.provenance.releasedAt
-                ? new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
-                    new Date(preview.provenance.releasedAt),
-                  )
-                : t('value.not-reported'),
-            ],
-            [
-              t('fact.signature-verification'),
-              t(preview.provenance.signatureVerified ? 'value.verified' : 'value.unverified'),
-            ],
-          ]}
-        />
-      </ReviewSection>
-      <ReviewSection title={t('section.reported-contributions')}>
-        <Contributions values={preview.contributions} t={t} adminText={adminText} />
-      </ReviewSection>
-      <ReviewSection title={t('section.capability-diff')}>
-        <CapabilityDiff preview={preview} t={t} />
-      </ReviewSection>
-      <ReviewSection title={t('section.dependencies-license')}>
-        <FactsList items={[[t('fact.license'), preview.license]]} />
-        <Dependencies entries={preview.dependencies} t={t} />
-      </ReviewSection>
-      <ReviewSection title={t('section.warnings-blockers')}>
-        <Warnings preview={preview} t={t} />
-        <Blockers values={preview.blockers} t={t} adminText={adminText} />
-      </ReviewSection>
+      {!embedded && <p className="confirm-facts-lead">{t('lead.preview')}</p>}
+      <FactsList items={facts} />
+      {(!embedded || hasContributions) && (
+        <ReviewSection title={t('section.reported-contributions')}>
+          <Contributions values={preview.contributions} t={t} adminText={adminText} />
+        </ReviewSection>
+      )}
+      {(!embedded || hasDiff) && (
+        <ReviewSection title={t('section.capability-diff')}>
+          <CapabilityDiff preview={preview} t={t} />
+        </ReviewSection>
+      )}
+      {(!embedded || hasDependencies) && (
+        <ReviewSection title={t('section.dependencies')}>
+          <Dependencies entries={preview.dependencies} t={t} />
+        </ReviewSection>
+      )}
+      {(!embedded || hasAlerts) && (
+        <ReviewSection title={t('section.warnings-blockers')}>
+          <Warnings preview={preview} t={t} />
+          <Blockers values={preview.blockers} t={t} adminText={adminText} />
+        </ReviewSection>
+      )}
     </>
   )
 }
@@ -402,10 +435,16 @@ export function TrustConfirmationFacts({
       <p className="confirm-facts-lead">{lead ?? t(leadKey)}</p>
       <FactsList
         items={[
-          [t('fact.version'), item.version],
-          [t('fact.source'), sourceLabel(item.source, adminText)],
-          [t('fact.integrity'), item.integrity],
-          [t('fact.capability-hash'), item.capabilityHash ?? t('value.not-reported')],
+          [t('fact.version'), item.version, true],
+          [t('fact.source'), sourceLabel(item.source, adminText), true],
+          [t('fact.integrity'), hashValue(item.integrity, t('fact.integrity'))],
+          [
+            t('fact.capability-hash'),
+            item.capabilityHash
+              ? hashValue(item.capabilityHash, t('fact.capability-hash'))
+              : t('value.not-reported'),
+            !item.capabilityHash,
+          ],
         ]}
       />
       <ReviewSection title={t('section.trust-contributions')}>
@@ -427,10 +466,16 @@ export function UntrustConfirmationFacts({ item }: { item: PackageInstalledDescr
       <p className="confirm-facts-lead">{t('lead.untrust')}</p>
       <FactsList
         items={[
-          [t('fact.version'), item.version],
-          [t('fact.source'), sourceLabel(item.source, adminText)],
-          [t('fact.integrity'), item.integrity],
-          [t('fact.capability-hash'), item.capabilityHash ?? t('value.not-reported')],
+          [t('fact.version'), item.version, true],
+          [t('fact.source'), sourceLabel(item.source, adminText), true],
+          [t('fact.integrity'), hashValue(item.integrity, t('fact.integrity'))],
+          [
+            t('fact.capability-hash'),
+            item.capabilityHash
+              ? hashValue(item.capabilityHash, t('fact.capability-hash'))
+              : t('value.not-reported'),
+            !item.capabilityHash,
+          ],
         ]}
       />
       <ReviewSection title={t('section.revoked-contributions')}>
@@ -447,29 +492,45 @@ export function UntrustConfirmationFacts({ item }: { item: PackageInstalledDescr
 export function UpdateActivationFacts({
   installed,
   preview,
+  embedded = false,
 }: {
   installed: PackageInstalledDescriptor
   preview: PackagePreview
+  embedded?: boolean
 }): JSX.Element {
   const { t } = useUiText(ADMIN_CONFIRMATION_LOCALE_NAMESPACE, adminConfirmationLocaleCatalog)
   return (
     <>
-      <PreviewConfirmationFacts preview={preview} />
+      <PreviewConfirmationFacts preview={preview} embedded={embedded} />
       <ReviewSection title={t('section.current-baseline')}>
         <FactsList
+          flat
           items={[
-            [t('fact.current-install-version'), installed.version],
-            [t('fact.current-install-integrity'), installed.integrity],
-            [t('fact.current-runtime-version'), installed.actualVersion ?? t('fact.not-confirmed')],
+            [t('fact.current-install-version'), installed.version, true],
+            [
+              t('fact.current-install-integrity'),
+              hashValue(installed.integrity, t('fact.current-install-integrity')),
+            ],
+            [t('fact.current-runtime-version'), installed.actualVersion ?? t('fact.not-confirmed'), true],
             [
               t('fact.current-runtime-integrity'),
-              installed.actualIntegrity ??
-                (installed.actual === 'not-running' ? t('fact.not-running') : t('fact.not-confirmed')),
+              installed.actualIntegrity
+                ? hashValue(installed.actualIntegrity, t('fact.current-runtime-integrity'))
+                : installed.actual === 'not-running'
+                  ? t('fact.not-running')
+                  : t('fact.not-confirmed'),
+              !installed.actualIntegrity,
             ],
-            [t('fact.target-trust-integrity'), preview.integrity],
+            [
+              t('fact.target-trust-integrity'),
+              hashValue(preview.integrity, t('fact.target-trust-integrity')),
+            ],
             [
               t('fact.target-capability-hash'),
-              preview.capabilityHash ?? t('value.not-reported-cannot-activate'),
+              preview.capabilityHash
+                ? hashValue(preview.capabilityHash, t('fact.target-capability-hash'))
+                : t('value.not-reported-cannot-activate'),
+              !preview.capabilityHash,
             ],
           ]}
         />
@@ -492,17 +553,36 @@ export function RollbackActivationFacts({
       <p className="confirm-facts-lead">{t('lead.rollback')}</p>
       <FactsList
         items={[
-          [t('fact.current-install-version'), installed.version],
-          [t('fact.current-install-integrity'), installed.integrity],
-          [t('fact.current-runtime-version'), installed.actualVersion ?? t('fact.not-confirmed')],
+          [t('fact.current-install-version'), installed.version, true],
+          [
+            t('fact.current-install-integrity'),
+            hashValue(installed.integrity, t('fact.current-install-integrity')),
+          ],
+          [t('fact.current-runtime-version'), installed.actualVersion ?? t('fact.not-confirmed'), true],
           [
             t('fact.current-runtime-integrity'),
-            installed.actualIntegrity ??
-              (installed.actual === 'not-running' ? t('fact.not-running') : t('fact.not-confirmed')),
+            installed.actualIntegrity
+              ? hashValue(installed.actualIntegrity, t('fact.current-runtime-integrity'))
+              : installed.actual === 'not-running'
+                ? t('fact.not-running')
+                : t('fact.not-confirmed'),
+            !installed.actualIntegrity,
           ],
-          [t('fact.rollback-target-version'), target?.version ?? t('fact.rollback-target-missing')],
-          [t('fact.rollback-target-integrity'), target?.integrity ?? t('fact.rollback-target-missing')],
-          [t('fact.target-capability-hash'), target?.capabilityHash ?? t('fact.rollback-target-missing')],
+          [t('fact.rollback-target-version'), target?.version ?? t('fact.rollback-target-missing'), true],
+          [
+            t('fact.rollback-target-integrity'),
+            target?.integrity
+              ? hashValue(target.integrity, t('fact.rollback-target-integrity'))
+              : t('fact.rollback-target-missing'),
+            !target?.integrity,
+          ],
+          [
+            t('fact.target-capability-hash'),
+            target?.capabilityHash
+              ? hashValue(target.capabilityHash, t('fact.target-capability-hash'))
+              : t('fact.rollback-target-missing'),
+            !target?.capabilityHash,
+          ],
         ]}
       />
       <ReviewSection title={t('section.rollback-blockers')}>

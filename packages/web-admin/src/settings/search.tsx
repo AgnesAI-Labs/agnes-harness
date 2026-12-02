@@ -636,41 +636,43 @@ export function SearchPanel({
       )}
       <PushPage id={EDITOR_PAGE} title={ux(selected && configured(selected) ? 'editTitle' : 'add')}>
         <form id="search-settings-editor" className="capability-form" onSubmit={(event) => void save(event)}>
-          <Field label={ux('provider')}>
-            <SettingsSelect
-              id="search-edit-provider"
-              data-testid="search-edit-provider"
-              aria-label={ux('provider')}
-              disabled={!canSave || busy || !status}
-              value={providerId}
-              onChange={(event) => {
-                const value = event.currentTarget.value
-                if (isProviderId(value)) setProviderId(value)
-              }}
+          <div className="capability-editor-card">
+            <Field label={ux('provider')}>
+              <SettingsSelect
+                id="search-edit-provider"
+                data-testid="search-edit-provider"
+                aria-label={ux('provider')}
+                disabled={!canSave || busy || !status}
+                value={providerId}
+                onChange={(event) => {
+                  const value = event.currentTarget.value
+                  if (isProviderId(value)) setProviderId(value)
+                }}
+              >
+                {(status?.providers ?? []).map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {row.label}
+                  </option>
+                ))}
+              </SettingsSelect>
+            </Field>
+            <Field
+              label={t('searchApiKey')}
+              htmlFor="search-api-key"
+              hint={selected?.secretConfigured ? t('searchApiKeyStored') : t('searchApiKeyHint')}
             >
-              {(status?.providers ?? []).map((row) => (
-                <option key={row.id} value={row.id}>
-                  {row.label}
-                </option>
-              ))}
-            </SettingsSelect>
-          </Field>
-          <Field
-            label={t('searchApiKey')}
-            htmlFor="search-api-key"
-            hint={selected?.secretConfigured ? t('searchApiKeyStored') : t('searchApiKeyHint')}
-          >
-            <SettingsInput
-              id="search-api-key"
-              data-testid="search-api-key"
-              type="password"
-              value={apiKey}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={!canSave || busy || !status}
-              onChange={(event) => setApiKey(event.target.value)}
-            />
-          </Field>
+              <SettingsInput
+                id="search-api-key"
+                data-testid="search-api-key"
+                type="password"
+                value={apiKey}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={!canSave || busy || !status}
+                onChange={(event) => setApiKey(event.target.value)}
+              />
+            </Field>
+          </div>
           <SettingsGroup>
             <SettingsItem label={t('searchEnabled')}>
               <StateSwitch

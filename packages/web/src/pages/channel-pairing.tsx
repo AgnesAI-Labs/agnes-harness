@@ -1,5 +1,5 @@
 import type { ProfileServiceReceipt } from '@agnes/protocol'
-import { Button, ConfirmDialog, Select } from '@agnes/web-ui'
+import { Button, ConfirmDialog, CopyableValue, Select } from '@agnes/web-ui'
 import { useEffect, useRef, useState } from 'react'
 import { channelsChanged } from './channel-model.js'
 import type { ChannelGroup, ChannelPairingTarget, ManagedInstance } from './channel-types.js'
@@ -190,12 +190,14 @@ export function ChannelPairings({
           />
         )}
         {code && (
-          <p role="status">
-            <code className="channel-pairing-code">{code.code}</code>{' '}
-            {zh
-              ? `只显示这一次，${new Date(code.expiresAt).toLocaleTimeString()} 前有效。`
-              : `Shown only once. Valid until ${new Date(code.expiresAt).toLocaleTimeString()}.`}
-          </p>
+          <div className="channel-pairing-result" role="status">
+            <CopyableValue className="channel-pairing-code" value={code.code} />
+            <p className="channel-muted">
+              {zh
+                ? `只显示这一次，${new Date(code.expiresAt).toLocaleTimeString()} 前有效。`
+                : `Shown only once. Valid until ${new Date(code.expiresAt).toLocaleTimeString()}.`}
+            </p>
+          </div>
         )}
         {message && <p role="status">{message}</p>}
       </ConfirmDialog>

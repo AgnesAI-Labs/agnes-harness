@@ -220,6 +220,7 @@
   /* The count never yields to the message; the message wraps instead. */
   .agnes-diagnostics-error.agnes-settings-drill > .agnes-settings-value {
     flex: none;
+    max-width: none;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
@@ -243,6 +244,10 @@
     min-width: 0;
   }
   .agnes-diagnostics-id code {
+    padding: var(--s2) var(--s8);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--agnes-bg-code);
     overflow-wrap: anywhere;
   }
   .agnes-diagnostics-occurrences {

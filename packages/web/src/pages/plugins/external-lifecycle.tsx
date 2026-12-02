@@ -1,6 +1,8 @@
 import type { PackageListResult, SkillImportResult } from '@agnes/protocol'
 import {
   Button,
+  CapabilityList,
+  CopyableValue,
   ListRow,
   MetaText,
   PushPage,
@@ -127,12 +129,18 @@ function LifecycleReview({
     view.canEffect('packages.install') &&
     eligible.some((row) => !enable || row.trust === 'trusted' || (trust && view.canEffect('packages.trust')))
   return (
-    <section data-testid="external-lifecycle-review" aria-busy={busy} aria-live="polite">
-      <p>{t(enable ? 'external.enableHelp' : 'external.disableHelp')}</p>
+    <section
+      className="agnes-settings-stack"
+      data-testid="external-lifecycle-review"
+      aria-busy={busy}
+      aria-live="polite"
+    >
+      <p className="plugin-docs-summary">{t(enable ? 'external.enableHelp' : 'external.disableHelp')}</p>
       {enable && !preview?.outcomes && <MetaText>{t('external.providerSetup')}</MetaText>}
-      <pre className="external-lifecycle-launch">
-        {[item.version, item.source.ref].filter(Boolean).join(' · ')}
-      </pre>
+      <CopyableValue
+        className="external-lifecycle-launch"
+        value={[item.version, item.source.ref].filter(Boolean).join(' · ')}
+      />
       {busy && (
         <SettingsState tone="loading">
           {t(result?.phase === 'checking-activation' || !result ? 'external.checking' : 'external.applying')}
@@ -190,16 +198,16 @@ function LifecycleReview({
             <SettingsState key={warning}>{t(`skill.import.reason.${warning}`)}</SettingsState>
           ))}
           {preview.environment.length > 0 && (
-            <>
-              <h3>{t('skill.import.environment')}</h3>
-              <ul>
-                {preview.environment.map((row) => (
-                  <li key={row.name}>
-                    {row.name} {row.required ?? ''} · {t(`skill.import.env.${row.state}`)} {row.actual ?? ''}
-                  </li>
-                ))}
-              </ul>
-            </>
+            <section className="plugin-review-section" aria-label={t('skill.import.environment')}>
+              <h3 className="plugin-review-heading">{t('skill.import.environment')}</h3>
+              <CapabilityList
+                variant="rows"
+                items={preview.environment.map(
+                  (row) =>
+                    `${row.name}${row.required ? ` ${row.required}` : ''} · ${t(`skill.import.env.${row.state}`)}${row.actual ? ` ${row.actual}` : ''}`,
+                )}
+              />
+            </section>
           )}
           {needsTrust && (
             <SettingsCheckbox
