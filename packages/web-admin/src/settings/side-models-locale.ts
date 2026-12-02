@@ -116,7 +116,8 @@ export const sideModelsCatalog: LocaleCatalog = {
     'side.mediaList.emptyNote':
       'If your existing account already includes image-capable models, pick one above directly. Or add a dedicated image generation model here.',
     'side.mediaList.add': 'Add image / media model',
-    'side.mediaList.removeAfter': ' will no longer be available for media generation. The credential is not deleted.',
+    'side.mediaList.removeAfter':
+      ' will no longer be available for media generation. The credential is not deleted.',
     'side.test': 'Test connection',
     'side.testNote': 'Testing is optional; you can save without it.',
     'side.testOk': 'Endpoint reachable',

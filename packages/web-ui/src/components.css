@@ -3095,7 +3095,9 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
-    transition: border-color var(--motion-short) var(--motion-ease), background var(--motion-short) var(--motion-ease);
+    transition:
+      border-color var(--motion-short) var(--motion-ease),
+      background var(--motion-short) var(--motion-ease);
   }
   .agh-catalog-card:hover {
     border-color: var(--agnes-line-emphasis);
@@ -3239,8 +3241,8 @@
   }
   .agh-catalog-chip.agnes-ui-button[data-active="true"],
   .agh-catalog-chip.agnes-ui-button.agh-btn--ghost[data-active="true"]:not(:disabled):not(
-      [aria-disabled="true"]
-    ) {
+    [aria-disabled="true"]
+  ) {
     border-color: color-mix(in srgb, var(--agnes-brand-primary) 28%, transparent);
     background: var(--agnes-brand-emphasis-soft);
     color: var(--agnes-text-emphasis);

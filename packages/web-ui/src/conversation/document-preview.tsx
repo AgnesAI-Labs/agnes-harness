@@ -42,9 +42,7 @@ export function DocumentPreview({
   const unavailable =
     (kind === 'image' || kind === 'video' || kind === 'pdf') && !url
       ? t('doc.preview.unavailable', {
-          kind: t(
-            kind === 'image' ? 'doc.kind.image' : kind === 'video' ? 'doc.kind.video' : 'doc.kind.pdf',
-          ),
+          kind: t(kind === 'image' ? 'doc.kind.image' : kind === 'video' ? 'doc.kind.video' : 'doc.kind.pdf'),
           reason: t(resourceUrl ? 'doc.reason.unauthorized' : 'doc.reason.unavailable'),
         })
       : undefined
@@ -81,6 +79,7 @@ export function DocumentPreview({
       break
     case 'video':
       children = url ? (
+        // biome-ignore lint/a11y/useMediaCaption: previewed video files come with no subtitle track.
         <video
           src={url}
           controls

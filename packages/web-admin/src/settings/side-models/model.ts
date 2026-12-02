@@ -9,7 +9,12 @@ import type {
 } from '@agnes/protocol'
 
 /** The payload-only adapters the account store serves; the first is the default for a new entry. */
-export const SIDE_PROVIDERS = ['agnes-sys1', 'typesafe-systemone', 'openai-audio', 'agnes-media-image'] as const
+export const SIDE_PROVIDERS = [
+  'agnes-sys1',
+  'typesafe-systemone',
+  'openai-audio',
+  'agnes-media-image',
+] as const
 export type SideProviderId = (typeof SIDE_PROVIDERS)[number]
 /**
  * Which settings page lists an adapter's accounts: decision models (Agnes Sys1, Jev) on the model

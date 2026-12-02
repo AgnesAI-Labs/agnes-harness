@@ -582,6 +582,18 @@ export {
   type WindowsAclRepairRequest,
   type WindowsAclReport,
 } from './runtime/lifecycle/windows-acl-maintenance.js'
+export {
+  buildMediaCatalog,
+  type MediaSelectionOutcome,
+  resolveMediaCandidates,
+  selectMediaCandidate,
+} from './runtime/media/media-resolver.js'
+export {
+  MediaService,
+  type MediaServiceDeps,
+  MediaServiceError,
+  type MediaServiceFailure,
+} from './runtime/media/media-service.js'
 export { manageMemory } from './runtime/memory/admin.js'
 export * from './runtime/profile/bundle-selection.js'
 export {
@@ -637,16 +649,4 @@ export {
   voiceStatus,
   voiceTranscribe,
 } from './runtime/sessions/session-voice.js'
-export {
-  buildMediaCatalog,
-  type MediaSelectionOutcome,
-  resolveMediaCandidates,
-  selectMediaCandidate,
-} from './runtime/media/media-resolver.js'
-export {
-  MediaService,
-  type MediaServiceDeps,
-  MediaServiceError,
-  type MediaServiceFailure,
-} from './runtime/media/media-service.js'
 export { enqueueSystemInput } from './runtime/sessions/system-input.js'

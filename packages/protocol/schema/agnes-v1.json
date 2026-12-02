@@ -6161,7 +6161,17 @@
     "MediaCandidate": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["route", "model", "label", "accountId", "accountLabel", "source", "mediaKind", "wire", "supportsReferenceImage"],
+      "required": [
+        "route",
+        "model",
+        "label",
+        "accountId",
+        "accountLabel",
+        "source",
+        "mediaKind",
+        "wire",
+        "supportsReferenceImage"
+      ],
       "properties": {
         "route": { "type": "string", "minLength": 1, "maxLength": 256 },
         "model": { "type": "string", "minLength": 1, "maxLength": 256 },
