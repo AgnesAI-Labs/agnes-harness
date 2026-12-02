@@ -1,3 +1,4 @@
+import { SettingsModelExtras } from '@agnes/web-admin/settings/model-extras'
 import { SettingsPages } from '@agnes/web-admin/settings/pages'
 import { SettingsGeneralExtras } from '@agnes/web-admin/settings/system-prompt'
 import {
@@ -121,8 +122,9 @@ export function mountSettingsPaneRegion(
         <SettingsPaneBuiltin
           pane={pane}
           {...(locale ? { translate: (key: string) => locale.t(key) } : {})}
-          // The General page also carries the custom instructions, which the admin package owns.
+          // The General page carries personalization extras; the Model page carries specialized models.
           {...(pane === 'appearance' ? { extras: <SettingsGeneralExtras /> } : {})}
+          {...(pane === 'model' ? { extras: <SettingsModelExtras /> } : {})}
         />
       ),
     )

@@ -1,7 +1,20 @@
 import { InferenceEvent as InferenceEventSchema } from '@agnes/protocol/gen/model'
 import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
-import { MediaAdapter, pollUntilDone, type VideoClient, type WireEvent } from '../src/index.js'
+import {
+  callChatModalitiesImage,
+  callOpenAiImages,
+  clearImageEditStrategyCache,
+  generateOpenAiVideo,
+  KNOWN_IMAGE_MODELS,
+  KNOWN_VIDEO_MODELS,
+  MediaAdapter,
+  MediaImageWireError,
+  MediaVideoWireError,
+  pollUntilDone,
+  type VideoClient,
+  type WireEvent,
+} from '../src/index.js'
 import { fakeModel, fakeRequest } from '../testkit/index.js'
 
 const videoModel = fakeModel({
@@ -225,5 +238,477 @@ describe('MediaAdapter video', () => {
       },
     ])
     expect(events.map((e) => e.type)).toEqual(['media', 'media', 'media', 'usage', 'done'])
+  })
+})
+
+describe('wire-image adapters', () => {
+  const pngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64')
+
+  it('includes OpenRouter built-in image models in KNOWN_IMAGE_MODELS', () => {
+    expect(KNOWN_IMAGE_MODELS.has('google/gemini-2.5-flash-image')).toBe(true)
+    expect(KNOWN_IMAGE_MODELS.has('black-forest-labs/flux.2-pro')).toBe(true)
+  })
+
+  it('calls chat-modalities endpoint with reference images and decodes data URLs', async () => {
+    let seenUrl = ''
+    let seenBody: Record<string, unknown> = {}
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      seenUrl = String(url)
+      seenBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: 'A stylized illustration',
+                images: [{ image_url: { url: `data:image/png;base64,${pngB64}` } }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof globalThis.fetch
+
+    const res = await callChatModalitiesImage({
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: 'sk-test-secret',
+      model: 'google/gemini-2.5-flash-image',
+      prompt: 'make it watercolor',
+      aspectRatio: '16:9',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+
+    expect(seenUrl).toBe('https://openrouter.ai/api/v1/chat/completions')
+    expect(seenBody.modalities).toEqual(['image', 'text'])
+    expect(seenBody.image_config).toEqual({ aspect_ratio: '16:9' })
+    expect(res.images).toHaveLength(1)
+    expect(res.images[0]?.mimeType).toBe('image/png')
+    expect(res.images[0]?.revisedPrompt).toBe('A stylized illustration')
+  })
+
+  it('redacts errors and classifies 401 as AUTH without leaking body or key', async () => {
+    const fetchImpl = (async () =>
+      new Response('secret-key-echo sk-test-secret', { status: 401 })) as typeof globalThis.fetch
+    await expect(
+      callChatModalitiesImage({
+        baseUrl: 'https://openrouter.ai/api/v1',
+        apiKey: 'sk-test-secret',
+        model: 'google/gemini-2.5-flash-image',
+        prompt: 'cat',
+        signal: new AbortController().signal,
+        fetchImpl,
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof MediaImageWireError &&
+        err.code === 'AUTH' &&
+        !err.message.includes('sk-test-secret'),
+    )
+  })
+
+  it('supports OpenAI /images/generations and /images/edits', async () => {
+    const urls: string[] = []
+    const fetchImpl = (async (url: string | URL | Request) => {
+      urls.push(String(url))
+      return new Response(
+        JSON.stringify({ data: [{ b64_json: pngB64, revised_prompt: 'refined cat' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof globalThis.fetch
+
+    const gen = await callOpenAiImages({
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test',
+      model: 'gpt-image-1',
+      prompt: 'cat',
+      aspectRatio: '1:1',
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+    expect(urls[0]).toBe('https://api.openai.com/v1/images/generations')
+    expect(gen.images[0]?.revisedPrompt).toBe('refined cat')
+
+    await callOpenAiImages({
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test',
+      model: 'gpt-image-1',
+      prompt: 'add hat',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+    expect(urls[1]).toBe('https://api.openai.com/v1/images/edits')
+  })
+
+  it('sends Agnes Image edits directly to /images/generations JSON with image array, ratio and return_base64', async () => {
+    clearImageEditStrategyCache()
+    const seen: Array<{ url: string; body: Record<string, unknown> }> = []
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      seen.push({
+        url: String(url),
+        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      })
+      return new Response(JSON.stringify({ data: [{ b64_json: pngB64 }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof globalThis.fetch
+
+    const res = await callOpenAiImages({
+      baseUrl: 'https://api.agnes-ai.cn/v1',
+      apiKey: 'sk-test',
+      model: 'agnes-image-2.5-flash',
+      prompt: '把铲子换成树枝',
+      aspectRatio: '4:3',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+
+    expect(res.images).toHaveLength(1)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.url).toBe('https://api.agnes-ai.cn/v1/images/generations')
+    expect(seen[0]?.body).toMatchObject({
+      model: 'agnes-image-2.5-flash',
+      prompt: '把铲子换成树枝',
+      ratio: '4:3',
+      return_base64: true,
+      image: [`data:image/png;base64,${pngB64}`],
+    })
+  })
+
+  it('auto-detects edit protocol on gateway 403/404 refusal, falls back across protocols, and caches per (baseUrl, model)', async () => {
+    clearImageEditStrategyCache()
+    const calls: string[] = []
+    const fetchImpl = (async (url: string | URL | Request) => {
+      const target = String(url)
+      calls.push(target)
+      if (target.endsWith('/images/edits')) {
+        return new Response(JSON.stringify({ error: { message: 'edits endpoint disabled' } }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ data: [{ b64_json: pngB64 }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof globalThis.fetch
+
+    // 1st edit on an unknown model: tries /images/edits -> 403 -> falls back to /images/generations JSON
+    await callOpenAiImages({
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'custom-image-v3',
+      prompt: 'add sunglasses',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+    expect(calls).toEqual([
+      'https://relay.example.com/v1/images/edits',
+      'https://relay.example.com/v1/images/generations',
+    ])
+
+    // 2nd edit hits the cached strategy directly with zero wasted probe
+    calls.length = 0
+    await callOpenAiImages({
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'custom-image-v3',
+      prompt: 'change background',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl,
+    })
+    expect(calls).toEqual(['https://relay.example.com/v1/images/generations'])
+
+    // Unknown model rejecting both /images/edits (404) and /images/generations (404) falls back to /chat/completions
+    const chatCalls: string[] = []
+    const chatFallbackFetch = (async (url: string | URL | Request) => {
+      const target = String(url)
+      chatCalls.push(target)
+      if (target.endsWith('/chat/completions')) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { images: [{ image_url: { url: `data:image/png;base64,${pngB64}` } }] } }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ error: { message: 'not found' } }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof globalThis.fetch
+
+    const chatRes = await callOpenAiImages({
+      baseUrl: 'https://chat-only.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'multimodal-image-v1',
+      prompt: 'recolor',
+      referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+      signal: new AbortController().signal,
+      fetchImpl: chatFallbackFetch,
+    })
+    expect(chatRes.images).toHaveLength(1)
+    expect(chatCalls).toEqual([
+      'https://chat-only.example.com/v1/images/edits',
+      'https://chat-only.example.com/v1/images/generations',
+      'https://chat-only.example.com/v1/chat/completions',
+    ])
+  })
+
+  it('never falls back to another protocol on 401 auth errors, 429 rate limits, 500 server faults, or safety refusals', async () => {
+    for (const [status, body] of [
+      [401, { error: { message: 'invalid api key' } }],
+      [429, { error: { message: 'rate limit exceeded' } }],
+      [500, { error: { message: 'internal server error' } }],
+      [400, { error: { message: 'rejected by safety policy filter' } }],
+    ] as const) {
+      clearImageEditStrategyCache()
+      const calls: string[] = []
+      const fetchImpl = (async (url: string | URL | Request) => {
+        calls.push(String(url))
+        return new Response(JSON.stringify(body), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        })
+      }) as typeof globalThis.fetch
+
+      await expect(
+        callOpenAiImages({
+          baseUrl: 'https://strict.example.com/v1',
+          apiKey: 'sk-test',
+          model: 'gpt-image-2',
+          prompt: 'edit',
+          referenceImages: [{ data: pngB64, mimeType: 'image/png' }],
+          signal: new AbortController().signal,
+          fetchImpl,
+        }),
+      ).rejects.toBeInstanceOf(MediaImageWireError)
+      expect(calls).toHaveLength(1)
+    }
+  })
+})
+
+describe('wire-video OpenAI /v1/videos', () => {
+  it('exposes built-in sora models and runs submit -> poll -> download with progress', async () => {
+    expect(KNOWN_VIDEO_MODELS.has('sora-2')).toBe(true)
+    const calls: string[] = []
+    let polls = 0
+    const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      calls.push(`${init?.method ?? 'GET'} ${target}`)
+      if (target.endsWith('/videos') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'vid_123', status: 'queued' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_123') && init?.method === 'GET') {
+        polls++
+        if (polls === 1) {
+          return new Response(JSON.stringify({ id: 'vid_123', status: 'in_progress', progress: 45 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ id: 'vid_123', status: 'completed', progress: 100 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_123/content')) {
+        return new Response(mp4Bytes, {
+          status: 200,
+          headers: { 'content-type': 'video/mp4' },
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch
+
+    const updates: Array<{ status: string; progress?: number }> = []
+    const res = await generateOpenAiVideo({
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test-video',
+      model: 'sora-2',
+      prompt: 'a cat surfing at sunset',
+      aspectRatio: '16:9',
+      durationSec: 4,
+      signal: new AbortController().signal,
+      fetchImpl,
+      sleep: async () => undefined,
+      onProgress: (u) => updates.push(u),
+    })
+
+    expect(res.jobId).toBe('vid_123')
+    expect(res.mimeType).toBe('video/mp4')
+    expect(res.bytes).toEqual(mp4Bytes)
+    expect(updates.map((u) => u.status)).toEqual(['submitted', 'running', 'succeeded'])
+    expect(updates[1]?.progress).toBe(45)
+    expect(calls).toEqual([
+      'POST https://api.openai.com/v1/videos',
+      'GET https://api.openai.com/v1/videos/vid_123',
+      'GET https://api.openai.com/v1/videos/vid_123',
+      'GET https://api.openai.com/v1/videos/vid_123/content',
+    ])
+  })
+
+  it('adapts Agnes Video 2.5 Flash submit mode/size/aspect_ratio, video_id polling via /agnesapi, and CDN download', async () => {
+    const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+    const calls: string[] = []
+    let submitBody: Record<string, unknown> | undefined
+    let cdnAuthHeader: string | null = null
+    let polls = 0
+
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      calls.push(`${init?.method ?? 'GET'} ${target}`)
+      if (target === 'https://apihub.agnes-ai.com/v1/videos' && init?.method === 'POST') {
+        submitBody = JSON.parse(String(init.body)) as Record<string, unknown>
+        return new Response(
+          JSON.stringify({
+            id: 'task_999',
+            task_id: 'task_999',
+            video_id: 'video_abc',
+            status: 'queued',
+            progress: 0,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (target === 'https://apihub.agnes-ai.com/agnesapi?video_id=video_abc&model_name=agnes-video-2.5-flash') {
+        polls += 1
+        return new Response(
+          JSON.stringify(
+            polls === 1
+              ? { id: 'task_999', status: 'in_progress', progress: 50 }
+              : {
+                  id: 'task_999',
+                  status: 'completed',
+                  progress: 100,
+                  url: 'https://cdn.agnes-ai.com/out/video_abc.mp4',
+                },
+          ),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (target === 'https://cdn.agnes-ai.com/out/video_abc.mp4') {
+        cdnAuthHeader = new Headers(init?.headers).get('authorization')
+        return new Response(mp4Bytes, { status: 200, headers: { 'content-type': 'video/mp4' } })
+      }
+      return new Response('unexpected', { status: 404 })
+    }) as typeof globalThis.fetch
+
+    const res = await generateOpenAiVideo({
+      baseUrl: 'https://apihub.agnes-ai.com/v1',
+      apiKey: 'sk-agnes-test',
+      model: 'agnes-video-2.5-flash',
+      prompt: 'kitten yawning on sunny windowsill',
+      size: '2K',
+      aspectRatio: '16:9',
+      durationSec: 4,
+      signal: new AbortController().signal,
+      fetchImpl,
+      sleep: async () => undefined,
+    })
+
+    expect(submitBody).toEqual({
+      model: 'agnes-video-2.5-flash',
+      prompt: 'kitten yawning on sunny windowsill',
+      mode: 'text',
+      seconds: '4',
+      size: '720P',
+      aspect_ratio: '16:9',
+    })
+    expect(res.jobId).toBe('video_abc')
+    expect(res.mimeType).toBe('video/mp4')
+    expect(res.bytes).toEqual(mp4Bytes)
+    expect(cdnAuthHeader).toBeNull()
+    expect(calls).toEqual([
+      'POST https://apihub.agnes-ai.com/v1/videos',
+      'GET https://apihub.agnes-ai.com/agnesapi?video_id=video_abc&model_name=agnes-video-2.5-flash',
+      'GET https://apihub.agnes-ai.com/agnesapi?video_id=video_abc&model_name=agnes-video-2.5-flash',
+      'GET https://cdn.agnes-ai.com/out/video_abc.mp4',
+    ])
+  })
+
+  it('cancels upstream job when signal aborts', async () => {
+    const cancelled: string[] = []
+    const ac = new AbortController()
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      if (target.endsWith('/videos') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'vid_abort' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_abort') && init?.method === 'GET') {
+        return new Response(JSON.stringify({ id: 'vid_abort', status: 'in_progress', progress: 10 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_abort') && init?.method === 'DELETE') {
+        cancelled.push(target)
+        return new Response(null, { status: 204 })
+      }
+      return new Response('unexpected', { status: 500 })
+    }) as typeof globalThis.fetch
+
+    await expect(
+      generateOpenAiVideo({
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-test-video',
+        model: 'sora-2',
+        prompt: 'abort me',
+        signal: ac.signal,
+        fetchImpl,
+        sleep: async () => {
+          ac.abort()
+        },
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof MediaVideoWireError && err.code === 'ABORTED')
+    expect(cancelled).toEqual(['https://api.openai.com/v1/videos/vid_abort'])
+  })
+
+  it('MediaAdapter streams video progress events immediately instead of buffering', async () => {
+    let polls = 0
+    const order: string[] = []
+    const client: VideoClient = {
+      submit: async () => ({ jobId: 'j_stream' }),
+      poll: async () => {
+        polls++
+        order.push(`poll:${polls}`)
+        return polls === 1 ? { status: 'running' } : { status: 'succeeded', url: 'https://cdn.example/v.mp4' }
+      },
+      cancel: async () => undefined,
+    }
+    const adapter = new MediaAdapter({
+      imageRoute: { baseUrl: 'https://media.invalid', models: [imgModel] },
+      videoRoute: { baseUrl: 'https://media.invalid', models: [videoModel] },
+      videoClient: client,
+      sleep: async () => undefined,
+    })
+    for await (const ev of adapter.stream(
+      'agnes-media-video',
+      fakeRequest({
+        slot: 'video',
+        route: 'agnes-media-video',
+        model: 'vid-1',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'stream test' }] }],
+      }),
+      opts(),
+    )) {
+      if (ev.type === 'media' && ev.kind === 'video_job') order.push(`yield:${ev.status}`)
+    }
+    // `yield:running` must arrive BEFORE `poll:2` proves real-time streaming rather than post-poll buffering.
+    expect(order).toEqual(['yield:submitted', 'poll:1', 'yield:running', 'poll:2', 'yield:succeeded'])
   })
 })

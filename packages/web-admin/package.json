@@ -38,6 +38,7 @@
     "./settings/jobs-panel": "./src/settings/jobs-panel.tsx",
     "./settings/locales": "./src/settings/locales.ts",
     "./settings/memory": "./src/settings/memory.tsx",
+    "./settings/model-extras": "./src/settings/model-extras.tsx",
     "./settings/pages": "./src/settings/pages.tsx",
     "./settings/refinement": "./src/settings/refinement.tsx",
     "./settings/registry": "./src/settings/registry.tsx",

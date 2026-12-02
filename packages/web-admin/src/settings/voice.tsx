@@ -1,5 +1,5 @@
 import type { ConfigSnapshot, VoiceSettings, VoiceSettingsSnapshot } from '@agnes/protocol'
-import { settingsSections, type VoiceSettingsApi } from '@agnes/web-client'
+import type { VoiceSettingsApi } from '@agnes/web-client'
 import {
   Banner,
   type ConfigIssue,
@@ -14,8 +14,9 @@ import {
   useAutosave,
   useUiText,
 } from '@agnes/web-ui'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { voiceConfigSchema } from './config-schemas.js'
+import { getMediaSettingsBinding, subscribeMediaSettingsBinding } from './media-models.js'
 import { failureCode, type SideModelsClient } from './side-models/model.js'
 import { sideModelsPanel } from './side-models.js'
 import { VOICE_SETTINGS_NAMESPACE, voiceSettingsCatalog } from './voice-locale.js'
@@ -171,6 +172,7 @@ function VoiceFields(props: {
     onSaved: () => {
       props.onSaved()
       reportSuccess('settings:voice', fallbackT('ui.settingsSaved'))
+      window.dispatchEvent(new Event('agnes:voice-settings-changed'))
     },
     save: async (next) => {
       try {
@@ -286,6 +288,11 @@ function VoiceFields(props: {
             onChange={(event) => autosave.set({ ...settings, account: event.target.value }, 'now')}
           >
             <option value="">{t('voice.account.auto')}</option>
+            {settings.account !== '' && !accounts.some((account) => account.route === settings.account) && (
+              <option value={settings.account}>
+                {`${settings.account} · ${fallbackT('ui.unavailable')}`}
+              </option>
+            )}
             {accounts.map((account) => (
               <option key={account.route} value={account.route}>
                 {account.label}
@@ -316,46 +323,73 @@ function VoiceFields(props: {
   )
 }
 
-/** The voice model accounts, listed and edited here; a save lists the accounts to choose from again. */
+/** The voice model accounts, listed and edited here; shares the live configuration snapshot when inside Models. */
 function VoiceModels({ client, onChanged }: { client: SideModelsClient; onChanged(): void }) {
-  const [configuration, setConfiguration] = useState<ConfigSnapshot>()
+  const rawShared = useSyncExternalStore(subscribeMediaSettingsBinding, getMediaSettingsBinding)
+  const shared = rawShared?.client === client ? rawShared : undefined
+  const [localConfig, setLocalConfig] = useState<ConfigSnapshot>()
   useEffect(() => {
+    if (shared?.configuration !== undefined) return
     let live = true
     void client.get().then(
       (snapshot) => {
-        if (live) setConfiguration(snapshot)
+        if (live) setLocalConfig(snapshot)
       },
       () => undefined,
     )
     return () => {
       live = false
     }
-  }, [client])
+  }, [client, shared?.configuration])
+  const configuration = shared?.configuration ?? localConfig
+  const canSave = shared ? shared.canSave && configuration !== undefined : configuration !== undefined
   return sideModelsPanel({
     kind: 'voice',
     client,
     configuration,
-    canSave: configuration !== undefined,
-    onSaved: (saved) => {
-      setConfiguration(saved)
+    canSave,
+    ...(shared?.credentials ? { credentials: shared.credentials } : {}),
+    onSaved: async (saved) => {
+      setLocalConfig(saved)
+      await shared?.onSaved(saved)
       onChanged()
     },
   })
 }
 
+export type VoiceSettingsBinding = Readonly<{
+  api: VoiceSettingsApi
+  models?: SideModelsClient
+}>
+
+let voiceSettingsBinding: VoiceSettingsBinding | undefined
+const voiceBindingListeners = new Set<() => void>()
+
+export function getVoiceSettingsBinding(): VoiceSettingsBinding | undefined {
+  return voiceSettingsBinding
+}
+
+export function subscribeVoiceSettingsBinding(listener: () => void): () => void {
+  voiceBindingListeners.add(listener)
+  return () => {
+    voiceBindingListeners.delete(listener)
+  }
+}
+
+function publishVoiceSettingsBinding(next: VoiceSettingsBinding | undefined): void {
+  voiceSettingsBinding = next
+  for (const listener of voiceBindingListeners) listener()
+}
+
 /**
- * Installed by the voice controller, which owns the settings calls; the section needs no install.
- * With the configuration client the page also lists and edits the voice model accounts.
+ * Installed by the voice controller, which owns the settings calls. Publishes the live voice
+ * settings binding into the unified Model settings page (`模型 › 语音模型`) instead of adding a
+ * separate tab under General.
  */
 export function registerVoiceSettingsSection(api: VoiceSettingsApi, models?: SideModelsClient): () => void {
-  return settingsSections.register({
-    id: 'voice',
-    group: 'general',
-    order: 20,
-    icon: 'mic',
-    runtimeCatalog: false,
-    titleKey: 'settings-shell.voice',
-    groupTitleKey: 'settings-shell.group.general',
-    component: () => <VoiceSettingsPanel api={api} {...(models ? { models } : {})} />,
-  })
+  const binding: VoiceSettingsBinding = models ? { api, models } : { api }
+  publishVoiceSettingsBinding(binding)
+  return () => {
+    if (voiceSettingsBinding === binding) publishVoiceSettingsBinding(undefined)
+  }
 }

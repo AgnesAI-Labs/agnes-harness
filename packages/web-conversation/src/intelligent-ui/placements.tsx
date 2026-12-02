@@ -380,7 +380,16 @@ export function BoundSurface({
     <IntelligentSurface
       renderArtifact={(file) => (
         <RegisteredConversationCard
-          card={{ kind: 'artifact-file', data: { file, sessionId: client.sessionId, laneId: record.lane } }}
+          card={{
+            kind: 'artifact-file',
+            data: {
+              file,
+              sessionId: client.sessionId,
+              laneId: record.lane,
+              placement,
+              workbench: record.surface.placement.workbench,
+            },
+          }}
           context={{ t: (key) => key, resources: binding.resources }}
         />
       )}

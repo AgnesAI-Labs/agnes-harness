@@ -7,6 +7,7 @@ import { interactionSurfaceId, renderInteractionSurface } from '../../../src/int
 type Deliverable = { name: string; description: string; ref: ArtifactRef }
 type State = { presented: Record<string, Deliverable[]> }
 const MAX_FILE_BYTES = 32 * 1024 * 1024
+const MAX_VIDEO_FILE_BYTES = 100 * 1024 * 1024
 const MIME: Record<string, string> = {
   '.pdf': 'application/pdf',
   '.png': 'image/png',
@@ -14,6 +15,8 @@ const MIME: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
   '.html': 'text/html',
   '.md': 'text/markdown',
   '.txt': 'text/plain',
@@ -119,15 +122,19 @@ export default defineAgnesPlugin({
                 const loaded = []
                 let total = 0
                 for (const file of args.files) {
+                  const isVideo = MIME[extname(file.path).toLowerCase()]?.startsWith('video/') ?? false
+                  const limit = isVideo ? MAX_VIDEO_FILE_BYTES : MAX_FILE_BYTES
+                  const limitLabel = isVideo ? '100 MiB' : '32 MiB'
                   const st = await ctx.fs.stat(file.path)
-                  if (st.kind !== 'file' || st.size > MAX_FILE_BYTES)
-                    throw new Error(`present requires a regular file of at most 32 MiB: ${file.path}`)
+                  if (st.kind !== 'file' || st.size > limit)
+                    throw new Error(`present requires a regular file of at most ${limitLabel}: ${file.path}`)
                   total += st.size
-                  if (total > MAX_FILE_BYTES) throw new Error('present accepts at most 32 MiB in one call')
-                  const bytes = await ctx.fs.read(file.path, { limit: MAX_FILE_BYTES + 1 })
-                  if (bytes.length > MAX_FILE_BYTES) throw new Error(`file grew beyond 32 MiB: ${file.path}`)
+                  const callLimit = isVideo ? MAX_VIDEO_FILE_BYTES : MAX_FILE_BYTES
+                  if (total > callLimit) throw new Error(`present accepts at most ${limitLabel} in one call`)
+                  const bytes = await ctx.fs.read(file.path, { limit: limit + 1 })
+                  if (bytes.length > limit) throw new Error(`file grew beyond ${limitLabel}: ${file.path}`)
                   total += bytes.length - st.size
-                  if (total > MAX_FILE_BYTES) throw new Error('files grew beyond the 32 MiB call limit')
+                  if (total > callLimit) throw new Error(`files grew beyond the ${limitLabel} call limit`)
                   loaded.push({ file, bytes })
                 }
                 for (const { file, bytes } of loaded) {

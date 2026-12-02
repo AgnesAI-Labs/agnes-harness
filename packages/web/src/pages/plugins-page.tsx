@@ -1,4 +1,5 @@
 import { resolvePluginMetadata } from '@agnes/protocol'
+import type { SkillFeedEntry } from '@agnes/resource-control-web/types'
 import { PluginRowConfiguration } from '@agnes/web-admin/admin/plugins/admin'
 import { sessionStartUrl } from '@agnes/web-admin/settings/runtime-panels'
 import type { UiExtensionContext } from '@agnes/web-client'
@@ -17,15 +18,18 @@ import {
   usePageProgress,
   usePluginAdmin,
 } from './plugins/admin-view.js'
-import { MarketTab } from './plugins/market-tab.js'
 import { PLUGINS_PAGE_NAMESPACE, pluginsPageCatalog } from './plugins/page-locale.js'
 import { PluginStatus, PluginsTab } from './plugins/plugins-tab.js'
 import { PluginsPushPages } from './plugins/push-pages.js'
 import { ResourcesTab } from './plugins/resources-tab.js'
 import { ReviewTab } from './plugins/review-tab.js'
-import { openPlugins, PLUGIN_TABS, type PluginTab, pluginsRoute } from './plugins/route.js'
+import { DEFAULT_SEGMENT, openPlugins, PLUGIN_TABS, type PluginTab, pluginsRoute } from './plugins/route.js'
+import { recordMarketSkillVersion } from './plugins/skill-feed-match.js'
 import { SkillInstallDialog } from './plugins/skill-import.js'
+import { SkillMarketTab } from './plugins/skill-market-view.js'
 import { useCapabilitySummaries } from './plugins/summaries.js'
+import { useMcpMarket } from './plugins/use-mcp-market.js'
+import { removeUserSkillForUpdate, useSkillMarket } from './plugins/use-skill-market.js'
 
 const noSkillsWorkspace = { subscribe: () => () => undefined, getSnapshot: () => undefined }
 
@@ -100,9 +104,17 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const data = context.data as HomePageData
   const { t } = useUiText(PLUGINS_PAGE_NAMESPACE, pluginsPageCatalog)
   const route = pluginsRoute(context.selection)
+  const hasSkillFilter = route.tab === 'skills' && new URLSearchParams(location.search).has('skill')
+  const segment = route.segment ?? (hasSkillFilter ? 'installed' : DEFAULT_SEGMENT[route.tab])
   const workspace = data.plugins?.skillsWorkspace ?? noSkillsWorkspace
   const sessionWorkspace = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
   const skillsWorkspace = skillsWorkspaceId(new URLSearchParams(location.search)) ?? sessionWorkspace
+  const mcpMarket = useMcpMarket(route.tab === 'plugins')
+  const skillMarket = useSkillMarket(
+    route.tab === 'skills',
+    typeof skillsWorkspace === 'string' ? skillsWorkspace : undefined,
+  )
+  const [marketSkillInstall, setMarketSkillInstall] = useState<SkillFeedEntry | null>(null)
   const sources = useCandidateSources(data)
   const { host, view, sourceImport, closeSourceImport } = usePluginAdmin({
     ...data.plugins,
@@ -155,21 +167,6 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const pending = usePendingReviews(view?.api)
   const computerUse = useMemo(() => createComputerUsePaneController({ call: data.call }), [data])
   useEffect(() => () => computerUse.dispose(), [computerUse])
-  // The controller keeps one list: the installed inventory, or the catalog behind the marketplace.
-  const listed = view?.tab
-  const wanted = route.tab === 'market' ? 'discover' : 'installed'
-  const selectTab = view?.selectTab
-  useEffect(() => {
-    if (!selectTab || !listed || listed === wanted) return
-    let current = true
-    // Switching lists makes the controller commit; let this commit finish first.
-    queueMicrotask(() => {
-      if (current) void selectTab(wanted)
-    })
-    return () => {
-      current = false
-    }
-  }, [selectTab, listed, wanted])
   const canInstall = view?.canEffect('packages.install') ?? false
   const creatorPrompt = view?.settingsText('creatorPrompt')
   const add = (
@@ -215,37 +212,58 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
       />
     </span>
   )
+  const packageNameOf = (id: string) => {
+    if (id.startsWith('resource:')) {
+      return view?.state.externalPackages?.find((entry) =>
+        entry.resources.some((row) => `resource:${row.resourceId}` === id && row.state === 'present'),
+      )?.name
+    }
+    const item = view?.state.installed.find((entry) => entry.id === id)
+    return item
+      ? resolvePluginMetadata(item.metadata, view?.locale.getSnapshot() ?? 'en')?.displayName
+      : undefined
+  }
+  const skillInstallSource = sourceImport ?? marketSkillInstall?.source
   const body = (tab: PluginTab) =>
     tab !== route.tab || (tab === 'skills' && skillsWorkspace === null) ? null : tab === 'skills' &&
       skillsWorkspace === false ? (
       <Banner tone="error">{t('resource.failed')}</Banner>
     ) : tab === 'channels' ? (
       <ChannelsPanel data={data} />
-    ) : tab === 'skills' || tab === 'mcp' ? (
+    ) : tab === 'skills' ? (
+      <SkillMarketTab
+        segment={segment ?? 'market'}
+        skillMarket={skillMarket}
+        view={view}
+        t={t}
+        onInstallEntry={(entry) => {
+          if (entry.source) setMarketSkillInstall(entry)
+        }}
+        installedPanel={
+          <ResourcesTab
+            tab="skills"
+            t={t}
+            workspaceId={typeof skillsWorkspace === 'string' ? skillsWorkspace : undefined}
+            canSave={view?.canEffect('packages.activate') ?? false}
+            packageRevision={view?.state.externalPackages}
+            packageName={packageNameOf}
+            onSkillsChanged={() => void skillMarket.load(false)}
+          />
+        }
+      />
+    ) : tab === 'mcp' ? (
       <ResourcesTab
         tab={tab}
         t={t}
-        workspaceId={tab === 'skills' && typeof skillsWorkspace === 'string' ? skillsWorkspace : undefined}
+        workspaceId={undefined}
         canSave={view?.canEffect('packages.activate') ?? false}
         packageRevision={view?.state.externalPackages}
-        packageName={(id) => {
-          if (id.startsWith('resource:')) {
-            return view?.state.externalPackages?.find((entry) =>
-              entry.resources.some((row) => `resource:${row.resourceId}` === id && row.state === 'present'),
-            )?.name
-          }
-          const item = view?.state.installed.find((entry) => entry.id === id)
-          return item
-            ? resolvePluginMetadata(item.metadata, view?.locale.getSnapshot() ?? 'en')?.displayName
-            : undefined
-        }}
+        packageName={packageNameOf}
       />
     ) : !view ? null : tab === 'plugins' ? (
-      <PluginsTab view={view} t={t} summaries={summaries} />
-    ) : tab === 'review' ? (
-      <ReviewTab view={view} t={t} pending={pending} sources={sources} />
+      <PluginsTab view={view} t={t} summaries={summaries} segment={segment} mcp={mcpMarket} />
     ) : (
-      <MarketTab view={view} t={t} />
+      <ReviewTab view={view} t={t} pending={pending} sources={sources} />
     )
   if (configure && exactRow && route.tab === 'plugins' && !rejected) {
     return (
@@ -278,8 +296,43 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     <>
       {/* The controller draws nothing here; it needs a connected node to own while it lives. */}
       <div ref={host} hidden />
-      {view && sourceImport && (
-        <SkillInstallDialog view={view} initialSource={sourceImport} t={t} onClose={closeSourceImport} />
+      {view && skillInstallSource && (
+        <SkillInstallDialog
+          view={view}
+          initialSource={skillInstallSource}
+          enable={Boolean(
+            !sourceImport &&
+              marketSkillInstall &&
+              view.canEffect('packages.trust') &&
+              view.canEffect('packages.activate'),
+          )}
+          onBeforeCommit={
+            !sourceImport && marketSkillInstall
+              ? (() => {
+                  const existing = skillMarket.installedFor(marketSkillInstall)
+                  return existing?.sourceIdentity.scope === 'user'
+                    ? () => removeUserSkillForUpdate(existing)
+                    : undefined
+                })()
+              : undefined
+          }
+          onInstalled={() => {
+            if (!sourceImport && marketSkillInstall) {
+              const existing = skillMarket.installedFor(marketSkillInstall)
+              recordMarketSkillVersion(
+                marketSkillInstall.id,
+                marketSkillInstall.version,
+                existing?.resourceId,
+              )
+              void skillMarket.load(false)
+            }
+          }}
+          t={t}
+          onClose={() => {
+            if (sourceImport) closeSourceImport()
+            else if (marketSkillInstall) setMarketSkillInstall(null)
+          }}
+        />
       )}
       {
         <HomePageFrame
@@ -298,17 +351,23 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
                   disabled={!view || view.state.loading}
                   onClick={() => {
                     void view?.refresh()
+                    if (route.tab === 'plugins') void mcpMarket.load(true)
                     window.dispatchEvent(new Event('agnes:candidates-changed'))
                   }}
                 />
               )}
-              {route.tab === 'plugins' || route.tab === 'market' ? add : null}
+              {route.tab === 'plugins' ? add : null}
             </>
           }
         >
           <PluginsPushPages
             route={route}
             view={view}
+            mcp={mcpMarket}
+            skillMarket={skillMarket}
+            onInstallSkill={(entry) => {
+              if (entry.source) setMarketSkillInstall(entry)
+            }}
             t={t}
             summaries={summaries}
             computerUse={() => computerUse.renderCapability()}

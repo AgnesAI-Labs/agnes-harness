@@ -751,7 +751,7 @@ export async function applyMcpRowChange(
   serverId: string,
   reconnect: boolean,
 ): Promise<McpStatus | undefined> {
-  const deadline = Date.now() + 20_000
+  const deadline = Date.now() + 100_000
   const slot = o.resources
   if (reconnect) slot?.mcpRows?.reconnect(serverId)
   const mark = slot ? ++slot.staleMarks : 0

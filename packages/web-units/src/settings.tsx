@@ -492,6 +492,7 @@ export function SettingsPaneBuiltin({
           {...(translate ? { t: translate } : {})}
           beforeAccounts={<SettingsDshHost name="settings.models.provider-card" />}
           afterAccounts={<SettingsDshHost name="settings.models.footer" />}
+          extras={extras}
         />
       ) : (
         <SettingsStaticPane pane={pane} extras={extras} {...(translate ? { translate } : {})} />

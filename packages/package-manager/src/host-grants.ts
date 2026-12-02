@@ -5,6 +5,7 @@ export type HostCapabilityGrant = Readonly<{
   sessionTasks?: true
   childControl?: true
   searchProvider?: true
+  mediaProvider?: true
   trustedHookCommands?: true
   skillDiscovery?: true
   privacyTrajectory?: true
@@ -42,6 +43,7 @@ export const HOST_CAPABILITY_GRANTS: readonly HostGrantDeclaration[] = freezeDat
     package: { sessionTasks: true, childControl: true },
     extensions: {
       'agnes/tools-web': { searchProvider: true },
+      'agnes/media-gen': { mediaProvider: true },
       'agnes/hooks-runner': {
         trustedHookCommands: true,
         contextBlocking: true,

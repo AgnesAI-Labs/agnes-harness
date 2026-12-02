@@ -192,6 +192,98 @@ it('validates auxiliary routes against the live catalog and denies nonlocal writ
   }
 })
 
+it('accepts enabled dedicated media accounts for image/video slots while still rejecting them for chat slots', async () => {
+  const configuration = {
+    ...service(),
+    modelSlots: vi.fn(
+      async (): Promise<import('@agnes/protocol').ModelSlotsSnapshot> => ({
+        revision: 4,
+        slots: {},
+      }),
+    ),
+    get: vi.fn(async () => ({
+      profile: 'local-dev',
+      effect: 'new-sessions' as const,
+      configured: true,
+      defaultAccountId: 'chat',
+      provider: null,
+      revision: 4,
+      accounts: [
+        {
+          accountId: 'video-dedicated',
+          label: 'Dedicated Video',
+          providerId: 'agnes-media-image',
+          route: 'account-video-dedicated',
+          baseUrl: 'https://video.example/v1',
+          authType: 'api-key' as const,
+          credentialConfigured: true,
+          enabled: true,
+          model: 'agnes-video-2.5-flash',
+          models: [
+            {
+              id: 'agnes-video-2.5-flash',
+              name: 'agnes-video-2.5-flash',
+              contextWindow: 128000,
+              maxTokens: 8192,
+              mediaCapabilities: ['video' as const],
+              mediaWire: 'openai-videos' as const,
+            },
+          ],
+        },
+      ],
+    })),
+    saveModelSlots: vi.fn(async (input: import('@agnes/protocol').ModelSlotsSnapshot) => ({
+      ...input,
+      revision: 5,
+    })),
+  }
+  const local = new LocalEndpoint({ clock: Date.now, principalId: 'local' })
+  local.conn.initialized = true
+  local.conn.authKind = 'local'
+  local.conn.credentialKind = 'local'
+  const catalog = vi.fn(async () => [{ route: 'account-chat', id: 'gpt-4o' }])
+  registerConfiguration(local, configuration, undefined, undefined, undefined, catalog)
+  try {
+    expect(
+      await request(local, '_agnes/v1/config.modelSlots.save', {
+        revision: 4,
+        slots: { video: { route: 'account-video-dedicated', model: 'agnes-video-2.5-flash' } },
+      }),
+    ).toMatchObject({
+      result: {
+        revision: 5,
+        slots: { video: { route: 'account-video-dedicated', model: 'agnes-video-2.5-flash' } },
+      },
+    })
+    expect(
+      await request(local, '_agnes/v1/config.modelSlots.save', {
+        revision: 5,
+        slots: { fast: { route: 'account-video-dedicated', model: 'agnes-video-2.5-flash' } },
+      }),
+    ).toMatchObject({ error: { data: { reason: 'CONFIG_MODEL_UNAVAILABLE' } } })
+
+    configuration.modelSlots = vi.fn(async () => ({
+      revision: 5,
+      slots: { image: { route: 'account-disabled-image', model: 'dead-img' } },
+    }))
+    expect(
+      await request(local, '_agnes/v1/config.modelSlots.save', {
+        revision: 5,
+        slots: {
+          fast: { route: 'account-chat', model: 'gpt-4o' },
+          image: { route: 'account-disabled-image', model: 'dead-img' },
+        },
+      }),
+    ).toMatchObject({
+      result: {
+        slots: { fast: { route: 'account-chat', model: 'gpt-4o' } },
+      },
+    })
+  } finally {
+    await local.close()
+  }
+})
+
 it('projects only allowlisted credential metadata and never arbitrary codes or paths', async () => {
   const configuration = service()
   configuration.get.mockRejectedValueOnce(
