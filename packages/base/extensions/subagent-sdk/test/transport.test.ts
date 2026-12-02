@@ -101,7 +101,7 @@ describe('external child POSIX lifecycle', () => {
     const prevDbus = process.env.DBUS_SESSION_BUS_ADDRESS
     const prevRuntime = process.env.XDG_RUNTIME_DIR
     process.env.TMPDIR = '/tmp/agnes-test'
-    process.env.XDG_CONFIG_HOME = '/home/u/.config'
+    process.env.XDG_CONFIG_HOME = '/tmp/agnes-test/.config'
     process.env.HTTPS_PROXY = 'http://127.0.0.1:7890'
     process.env.http_proxy = 'http://127.0.0.1:1111'
     process.env.ALL_PROXY = 'http://user:secret@proxy.internal:8080'
@@ -133,7 +133,7 @@ describe('external child POSIX lifecycle', () => {
           stdio: ['ignore', 'pipe', 'pipe'],
           env: expect.objectContaining({
             TMPDIR: '/tmp/agnes-test',
-            XDG_CONFIG_HOME: '/home/u/.config',
+            XDG_CONFIG_HOME: '/tmp/agnes-test/.config',
             HTTPS_PROXY: 'http://127.0.0.1:7890',
             HTTP_PROXY: 'http://override:8080',
           }),
