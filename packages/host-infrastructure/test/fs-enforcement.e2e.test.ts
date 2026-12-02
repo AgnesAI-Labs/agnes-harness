@@ -425,3 +425,22 @@ describe('every file system in the repository is in the table above', () => {
       ).toBe(true)
   })
 })
+
+it.skipIf(process.platform === 'win32')(
+  'refuses a reviewed path that now resolves to a different permitted destination at write time',
+  async () => {
+    const root = realpathSync.native(scratch())
+    const fs = createFs(() => ({ policy: testFsPolicy(root), caseSensitive: true }))
+    const reviewed = join(root, 'new')
+    const original = join(root, 'allowed.txt')
+    writeFileSync(original, 'ordinary')
+    const target = await fs.canonicalize(reviewed)
+    await expect(
+      fs.withReviewedResources!(new Map([[reviewed, target]]), async () => {
+        symlinkSync(original, reviewed)
+        await fs.write(reviewed, new Uint8Array([65]))
+      }),
+    ).rejects.toThrow(/reviewed destination changed/)
+    expect(readFileSync(original, 'utf8')).toBe('ordinary')
+  },
+)

@@ -33,11 +33,10 @@ it('ignores requests without a grant', () => {
   expect(f.registrations[0]?.meta).not.toHaveProperty('hookTimeoutMs')
   expect(JSON.stringify(f.diagnostics)).toContain('hook-timeout-ignored')
 })
-it('ignores requests on fail-closed events', () => {
+it('caps a granted tool_call independently at 3500ms', () => {
   const f = rowApiFixture({ hookTimeoutMs: 15000 })
   f.api.registerHook('tool_call', () => ({ allow: true }), { timeoutMs: 15000 })
-  expect(f.registrations[0]?.meta).not.toHaveProperty('hookTimeoutMs')
-  expect(JSON.stringify(f.diagnostics)).toContain('hook-timeout-ignored')
+  expect(f.registrations[0]?.meta.hookTimeoutMs).toBe(3500)
 })
 it.each([0, -1, NaN, Infinity])('ignores invalid duration %s', (timeoutMs) => {
   const f = rowApiFixture({ hookTimeoutMs: 15000 })

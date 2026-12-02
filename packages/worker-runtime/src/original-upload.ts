@@ -4,7 +4,7 @@ import {
   AttachmentError,
   type AttachmentErrorCode,
   attachmentLink,
-  decodeSafeImageBytes,
+  decodeOriginalImage,
   FILE_UPLOAD_CHUNK_BYTES,
   type FileUploadRequest,
   type FileUploadResult,
@@ -16,6 +16,7 @@ import { UploadSpool } from './upload-spool.js'
 type Upload = {
   name: string
   mime: string
+  purpose: 'image' | 'file'
   size: number
   offset: number
   chunks: Map<number, { size: number; sha256: string }>
@@ -63,13 +64,17 @@ export class OriginalUploads {
       }
       const row = this.rows.get(id)
       if (input.operation === 'start') {
+        const nativeImage = /^image\/(png|jpeg)$/u.test(input.mimeType)
+        const purpose =
+          input.purpose ?? row?.purpose ?? (nativeImage && session.userImageAllowed() ? 'image' : 'file')
+        if (purpose === 'image' && !nativeImage) throw new AttachmentError('ATTACHMENT_MIME')
+        if (purpose === 'image' && !session.userImageAllowed())
+          throw new AttachmentError('ATTACHMENT_MODEL_UNSUPPORTED')
         if (
           !Number.isSafeInteger(input.size) ||
           input.size < 0 ||
           input.size > MAX_BYTES ||
-          (session.computerUseAllowed() &&
-            /^image\/(png|jpeg)$/u.test(input.mimeType) &&
-            input.size > USER_IMAGE_ORIGINAL_LIMITS.maxBytesPerImage)
+          (purpose === 'image' && input.size > USER_IMAGE_ORIGINAL_LIMITS.maxBytesPerImage)
         )
           throw new AttachmentError('ATTACHMENT_BYTES')
         if (
@@ -82,6 +87,7 @@ export class OriginalUploads {
           throw new AttachmentError('ATTACHMENT_DATA')
         if (row) {
           if (
+            row.purpose !== purpose ||
             row.size !== input.size ||
             row.mime !== input.mimeType ||
             row.name !== input.name ||
@@ -104,6 +110,7 @@ export class OriginalUploads {
           timer,
           name: input.name,
           mime: input.mimeType,
+          purpose,
           size: input.size,
           offset: 0,
           chunks: new Map(),
@@ -175,6 +182,8 @@ export class OriginalUploads {
       if (row.offset !== row.size) throw new AttachmentError('ATTACHMENT_HASH_MISMATCH')
       row.digest ??= row.sha.digest('hex')
       if (row.digest !== input.sha256) throw new AttachmentError('ATTACHMENT_HASH_MISMATCH')
+      if (row.purpose === 'image' && !session.userImageAllowed())
+        throw new AttachmentError('ATTACHMENT_MODEL_UNSUPPORTED')
       row.finishing = true
       const publication = this.publish(row, store).finally(async () => {
         clearTimeout(row.timer)
@@ -206,12 +215,13 @@ export class OriginalUploads {
     const signal = AbortSignal.any([row.controller.signal, AbortSignal.timeout(30_000)])
     const spool = await row.spool
     // Native image preflight has its own smaller byte cap. Ordinary originals never materialize.
-    const imageBytes =
-      session.computerUseAllowed() && /^image\/(png|jpeg)$/u.test(row.mime)
-        ? await spool.bytes(row.size, signal)
-        : undefined
+    const imageBytes = row.purpose === 'image' ? await spool.bytes(row.size, signal) : undefined
     const image = imageBytes
-      ? decodeSafeImageBytes({ bytes: imageBytes, mimeType: row.mime }, USER_IMAGE_ORIGINAL_LIMITS)
+      ? await decodeOriginalImage(
+          { bytes: imageBytes, mimeType: row.mime },
+          USER_IMAGE_ORIGINAL_LIMITS,
+          signal,
+        )
       : undefined
     this.publishingBytes += row.size
     const storing = Promise.resolve()
@@ -249,6 +259,10 @@ export class OriginalUploads {
     ) {
       await store.discard(scope, receipt.id)
       throw new AttachmentError('ATTACHMENT_HASH_MISMATCH')
+    }
+    if (row.purpose === 'image' && !session.userImageAllowed()) {
+      await store.discard(scope, receipt.id)
+      throw new AttachmentError('ATTACHMENT_MODEL_UNSUPPORTED')
     }
     if (signal.aborted) {
       await store.discard(scope, receipt.id)

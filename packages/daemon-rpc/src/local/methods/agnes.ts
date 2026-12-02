@@ -71,6 +71,7 @@ import {
 import { commandAdmissionId, commandBinding } from '../command-binding.js'
 import { runQueued } from '../command-queue.js'
 import { createBlockedComputerUseControlPlane } from '../computer-use-control.js'
+import { authenticatedInputActor } from '../delivered-by.js'
 import { registerFileUpload } from '../file-upload.js'
 import { enqueueFollowUp } from '../follow-up-runner.js'
 import { approvalActor, notifyApprovalConnectionAttached, type SourceApprovalVerifier } from '../prompter.js'
@@ -132,10 +133,7 @@ export type AgnesContext = LocalContext & {
     /** Directories the child may reach in addition to the parent's; absent means none added. */
     additionalDirectories?: readonly string[],
   ) => Promise<JournalResult>
-  /** Host's principals seam resolver. Optional for supervisor/transport adapters that do not fit
-   * participant or approval identity support. */
   verifyApprovalSource?: SourceApprovalVerifier
-  resolveActor?: (credential: unknown, surface: 'session' | 'approval', sessionId?: string) => Promise<Actor>
   /** Persistent in production, memory-backed in the embedded endpoint. A supervisor that has not
    * fitted the port keeps the bounded open-registry fallback below. */
   tickets?: TicketPort
@@ -1575,7 +1573,9 @@ export function registerAgnes(
         const seq = await (kind === 'control'
           ? entry.session.controls.apply(
               payload.action as SessionControlParams['action'],
-              connActor(c.conn),
+              payload.action === 'child-continue'
+                ? await authenticatedInputActor(c.conn, entry.key, cx.resolveActor)
+                : connActor(c.conn),
               admissionId,
               typeof payload.itemId === 'string' ? payload.itemId : undefined,
               typeof payload.childId === 'string'
@@ -1585,7 +1585,7 @@ export function registerAgnes(
           : entry.session.controls.edit(
               String(payload.itemId),
               await resolvePromptReferences(entry.session, payload.content as never, undefined),
-              connActor(c.conn),
+              await authenticatedInputActor(c.conn, entry.key, cx.resolveActor),
               admissionId,
             )
         ).catch(controlRefusal)
@@ -1616,7 +1616,7 @@ export function registerAgnes(
         // Input targets the existing pinned session; generation publication cannot block control.
         const seq = await enqueueFollowUp(cx, entry, kind, c.conn, {
           content: await resolvePromptReferences(entry.session, payload.content as never, payload.references),
-          actor: connActor(c.conn),
+          actor: await authenticatedInputActor(c.conn, entry.key, cx.resolveActor),
           kind: kind === 'steer' ? 'steer' : 'follow_up',
           commandId,
           admissionId,

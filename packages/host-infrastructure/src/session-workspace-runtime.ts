@@ -492,8 +492,14 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
                 withAccess(() => runtime.fs.preflight!(path, mode)),
             }
           : {}),
+        ...(runtime.fencedFs?.withReviewedResources
+          ? {
+              withReviewedResources: runtime.fencedFs.withReviewedResources.bind(runtime.fencedFs),
+            }
+          : {}),
         ...(runtime.fencedFs
           ? {
+              resolveResource: (path: string) => withAccess(() => runtime.fencedFs!.canonicalize(path)),
               isConfigPath: (path: string) => withAccess(() => runtime.fencedFs!.isConfigPath(path)),
             }
           : {}),

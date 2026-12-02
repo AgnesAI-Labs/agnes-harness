@@ -1,6 +1,6 @@
 import type { ConnectionState } from '@agnes/daemon-foundation/local/endpoint'
 import { runQueued } from './command-queue.js'
-import { withDeliveredBy } from './delivered-by.js'
+import { inputAuthor, withDeliveredBy } from './delivered-by.js'
 import type { LocalContext } from './methods/acp.js'
 import type { SessionEntry } from './sessions.js'
 
@@ -15,7 +15,8 @@ export async function enqueueFollowUp(
   conn: Pick<ConnectionState, 'bundledApp' | 'principalId' | 'clientId'>,
   message: Parameters<SessionEntry['session']['enqueue']>[1],
 ): Promise<number> {
-  const admitted = withDeliveredBy(cx.sessionOwnership, conn, entry.key, message)
+  const input = { ...message, actor: inputAuthor(conn, message.actor) }
+  const admitted = withDeliveredBy(cx.sessionOwnership, conn, entry.key, input)
   const seq = await entry.session.enqueue(kind === 'steer' ? 'next-step' : 'next-turn', admitted)
   if (kind === 'followUp') cx.continueFollowUps?.(entry)
   else {

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { decideFsPath, FS_DENIED, type FsPolicy } from '@agnes/core'
 import type { FsEntry, FsStat } from '@agnes/extension-api'
@@ -29,6 +30,7 @@ export type FsBinding = { policy: FsPolicy; caseSensitive: boolean; readOnly?: b
 
 /** The fenced handle: HostFs plus what session assembly and the sandbox seam ask the fence directly. */
 export type FencedFs = HostFs & {
+  withReviewedResources?<T>(resources: ReadonlyMap<string, string>, run: () => Promise<T>): Promise<T>
   /** Check current write policy without truncating or allocating file bytes. */
   authorizeWrite?(path: string): Promise<void>
   /** Check the same target, parent and descendant policy enforced by rm. */
@@ -144,6 +146,11 @@ export function createFs(
   fullAccessReadOnlyRoots?: () => readonly string[],
   configHomes?: () => readonly string[],
 ): FencedFs {
+  const reviewed = new AsyncLocalStorage<ReadonlyMap<string, string>>()
+  const checkBinding = (p: string, real: string) => {
+    const expected = reviewed.getStore()?.get(p)
+    if (expected !== undefined && expected !== real) refuse(p, 'reviewed destination changed')
+  }
   /**
    * The one choke point every method goes through: resolve the caller's spelling against the
    * workspace root, canonicalize it against the live filesystem, and apply the bound policy to the
@@ -165,6 +172,7 @@ export function createFs(
     if (decideFsPath(policy, resolve(abs), { caseSensitive }).reason === 'hard-deny')
       refuse(p, 'is denied by policy')
     const { real, named } = await canonicalNames(io, abs, p)
+    checkBinding(p, real)
     resolved?.({ real, named })
     const decision = decideFsPath(policy, real, { caseSensitive })
     // Full session access widens unmatched paths; matching denies remain authoritative.
@@ -219,6 +227,7 @@ export function createFs(
       if (decideFsPath(policy, resolve(abs), { caseSensitive }).reason === 'hard-deny')
         refuse(p, 'is denied by policy')
       const { real, named } = resolved ?? (await canonicalNames(io, abs, p))
+      checkBinding(p, real)
       if (decideFsPath(policy, real, { caseSensitive }).reason !== 'no-match') throw err
       const inside = (outer: string, inner: string): boolean =>
         decideFsPath(overlay(outer), inner, { caseSensitive }).effect === 'allow'
@@ -259,6 +268,11 @@ export function createFs(
   }
 
   const fs: FencedFs = {
+    withReviewedResources(resources, run) {
+      const bindings = new Map(resources)
+      for (const target of resources.values()) bindings.set(target, target)
+      return reviewed.run(bindings, run)
+    },
     async authorizeWrite(path) {
       await authorize(path, 'write')
     },
