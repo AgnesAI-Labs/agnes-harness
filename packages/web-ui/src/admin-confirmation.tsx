@@ -37,6 +37,15 @@ function normalizeSourceRef(value: string): string {
   return value.trim().replace(/^(?:file|path|local):/i, '')
 }
 
+function signatureStatus(provenance: PackagePreview['provenance'], t: LocaleTranslator): string {
+  if (!provenance.signatureVerified) return t('value.unverified')
+  if (provenance.verification === 'official-ed25519') return t('value.verified-official')
+  if (provenance.verification && provenance.verification !== 'unverified') {
+    return t('value.verified-method', { method: provenance.verification })
+  }
+  return t('value.verified')
+}
+
 function samePackageSource(a: PackagePreview['source'], b: PackagePreview['source']): boolean {
   return a.type === b.type && normalizeSourceRef(a.ref) === normalizeSourceRef(b.ref)
 }
@@ -460,10 +469,7 @@ export function PreviewConfirmationFacts({
           ],
         ] as const)
       : []),
-    [
-      t('fact.provenance-signature'),
-      t(preview.provenance.signatureVerified ? 'value.verified' : 'value.unverified'),
-    ],
+    [t('fact.provenance-signature'), signatureStatus(preview.provenance, t)],
   ]
   const visibleWarnings = filterWarnings(preview.warnings, omitWarningCodes)
   const hasContributions = preview.contributions.length > 0

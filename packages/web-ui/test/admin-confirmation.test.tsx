@@ -1,5 +1,9 @@
 /** @vitest-environment happy-dom */
-import type { PackageInstalledDescriptor, PackagePreview } from '@agnes/protocol'
+import {
+  type PackageInstalledDescriptor,
+  type PackagePreview,
+  validatePackageAdminData,
+} from '@agnes/protocol'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -493,6 +497,84 @@ describe('plugin confirmation facts (React)', () => {
       expect(host.textContent).toContain('policy/require-review')
       expect(host.textContent).not.toContain(untrustedInstalled.source.ref)
       expect(host.textContent).not.toContain(integrity)
+      document.documentElement.lang = 'en'
+    },
+  )
+
+  it.each(['en', 'zh-CN'] as const)(
+    'distinguishes official-ed25519 from npm-sigstore in technical details even with a neutral publisher in %s',
+    (locale) => {
+      document.documentElement.lang = locale
+      const source: UiLocaleSource = {
+        getSnapshot: () => locale,
+        getVersion: () => 0,
+        subscribe: () => () => undefined,
+        t: (key) => key,
+        bind: (ns) => (key, vars) => {
+          const catalog =
+            ns === '@agnes/web-ui/admin' ? adminLocaleCatalog[locale] : adminConfirmationLocaleCatalog[locale]
+          return (catalog[key] ?? key).replace(/\{([^}]+)\}/g, (match, name: string) =>
+            String(vars?.[name] ?? match),
+          )
+        },
+      }
+      const makeValidated = (verification: 'official-ed25519' | 'npm-sigstore'): PackagePreview => {
+        const candidate = {
+          id: '@acme/demo',
+          version: '1.2.0',
+          source: { type: 'npm', ref: 'npm:@acme/demo@1.2.0' },
+          integrity,
+          capabilityHash,
+          license: 'Apache-2.0',
+          contributions: [],
+          dependencies: {},
+          warnings: [],
+          blockers: [],
+          presentation: { rows: [] },
+          capabilityDiff: {
+            added: [],
+            removed: [],
+            runtimeSupportRemoved: [],
+            dependenciesAdded: [],
+            serviceGrantsAdded: [],
+          },
+          provenance: {
+            source: { type: 'npm', ref: 'npm:@acme/demo@1.2.0' },
+            integrity,
+            publisher: 'Acme Research',
+            signatureVerified: true,
+            verification,
+          },
+        }
+        const checked = validatePackageAdminData('PackagePreview', candidate)
+        expect(checked.ok, JSON.stringify(checked)).toBe(true)
+        return checked.ok ? (checked.value as PackagePreview) : (candidate as unknown as PackagePreview)
+      }
+      const officialText = renderText(
+        createElement(
+          UiLocaleProvider,
+          { source },
+          createElement(PreviewConfirmationFacts, { preview: makeValidated('official-ed25519') }),
+        ),
+      )
+      const sigstoreText = renderText(
+        createElement(
+          UiLocaleProvider,
+          { source },
+          createElement(PreviewConfirmationFacts, { preview: makeValidated('npm-sigstore') }),
+        ),
+      )
+      expect(officialText).toContain('npm:@acme/demo@1.2.0')
+      expect(officialText).toContain('Acme Research')
+      expect(officialText).toContain(
+        locale === 'zh-CN' ? '已验证 · 官方签名' : 'Verified · official signature',
+      )
+      expect(officialText).not.toContain('npm-sigstore')
+
+      expect(sigstoreText).toContain('npm:@acme/demo@1.2.0')
+      expect(sigstoreText).toContain('Acme Research')
+      expect(sigstoreText).toContain(locale === 'zh-CN' ? '已验证 · npm-sigstore' : 'Verified · npm-sigstore')
+      expect(sigstoreText).not.toContain(locale === 'zh-CN' ? '官方签名' : 'official signature')
       document.documentElement.lang = 'en'
     },
   )

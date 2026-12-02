@@ -10,12 +10,18 @@ import {
   SettingsGroup,
   SettingsItem,
   SettingsTechnicalDetails,
+  sourceLabel,
   UpdateDiff,
   useUiText,
 } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
 import { PreviewTechnicalFacts } from './admin/confirms.js'
-import { capabilityRequests, resolveTrustOrigin } from './capability-review.js'
+import {
+  capabilityRequests,
+  isLocalSource,
+  resolveTrustOrigin,
+  samePackageSource,
+} from './capability-review.js'
 import { PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog } from './locales/admin.js'
 import type { InstallReviewState } from './types.js'
 
@@ -38,6 +44,7 @@ export function InstallReview({
   verified,
   bundled = false,
   source,
+  recordedSource,
   notices,
   warnings = [],
   technical,
@@ -65,6 +72,8 @@ export function InstallReview({
   bundled?: boolean
   /** A short name for where it comes from, never an absolute path. */
   source: string
+  /** Optional provenance source shown separately when it differs from the requested source. */
+  recordedSource?: string | undefined
   notices?: ReactNode
   warnings?: readonly string[]
   technical: ReactNode
@@ -115,10 +124,17 @@ export function InstallReview({
         <SettingsGroup data-testid="install-review-source">
           <SettingsItem
             icon={verified ? 'shield-check' : bundled ? 'circle-check' : 'folder-open'}
-            label={t('review.source')}
+            label={recordedSource ? t('review.requestedSource') : t('review.source')}
             info={bundled ? t('provenance.bundled') : undefined}
             description={bundled ? `${t('review.bundled')} · ${source}` : source}
           />
+          {recordedSource && (
+            <SettingsItem
+              icon="file-text"
+              label={t('provenance.recordedSource')}
+              description={recordedSource}
+            />
+          )}
           {bundled && verified !== true && (
             <SettingsItem
               icon="info"
@@ -148,6 +164,12 @@ export function InstallReview({
 }
 
 const LOCAL_SOURCES = new Set(['file', 'local', 'workspace', 'path'])
+
+function isAbsoluteLocalRef(source: PackageSource): boolean {
+  if (!LOCAL_SOURCES.has(source.type)) return false
+  const stripped = source.ref.replace(/^[a-z]+:/i, '')
+  return stripped.startsWith('/') || /^[A-Za-z]:[\\/]/.test(stripped)
+}
 
 /** The last part of a folder or archive path, so the review never shows an absolute local path. */
 export function shortSource(source: PackageSource): string {
@@ -221,6 +243,20 @@ export function PluginInstallReview({
     ...(preview.provenance.signatureVerified !== true ? ['unverified-provenance'] : []),
     ...bannerWarnings.map((warning) => warning.code),
   ]
+  const sourcesDiffer = !samePackageSource(preview.source, preview.provenance.source)
+  const recordedSource = sourcesDiffer
+    ? sourceLabel(
+        {
+          type: preview.provenance.source.type,
+          ref: isAbsoluteLocalRef(preview.provenance.source)
+            ? shortSource(preview.provenance.source)
+            : preview.provenance.source.ref,
+        },
+        adminText,
+      )
+    : undefined
+  const requestedTier =
+    bundled || (sourcesDiffer && origin === 'authored' && !isLocalSource(preview.source)) ? undefined : tier
   return (
     <InstallReview
       name={name}
@@ -262,7 +298,8 @@ export function PluginInstallReview({
       getsNote={t(`capability.${origin}`)}
       verified={preview.provenance.signatureVerified}
       bundled={bundled}
-      source={[bundled ? undefined : tier, shortSource(preview.source)].filter(Boolean).join(' · ')}
+      source={[requestedTier, shortSource(preview.source)].filter(Boolean).join(' · ')}
+      recordedSource={recordedSource}
       warnings={bannerWarnings.map((warning) => warningText(warning, t))}
       notices={
         blocked ? (

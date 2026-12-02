@@ -28,7 +28,7 @@ function normalizeSourceRef(value: string): string {
   return value.trim().replace(/^(?:file|path|local):/i, '')
 }
 
-function sameSourceRef(a: PackageSource | undefined, b: PackageSource | undefined): boolean {
+export function samePackageSource(a: PackageSource | undefined, b: PackageSource | undefined): boolean {
   if (!a || !b) return false
   return a.type === b.type && normalizeSourceRef(a.ref) === normalizeSourceRef(b.ref)
 }
@@ -69,8 +69,9 @@ export function resolveTrustOrigin({
   if (bundled) return 'builtin'
   if (provenance?.signatureVerified && provenance.verification === 'official-ed25519') return 'official'
   if (provenance?.authoring) return 'authored'
-  if (isLocalProvenance(provenance) || (!provenance && isLocalSource(source))) return 'local'
-  if (provenance?.source || source) return 'community'
+  if (source) return isLocalSource(source) ? 'local' : 'community'
+  if (isLocalProvenance(provenance)) return 'local'
+  if (provenance?.source) return 'community'
   return 'unknown'
 }
 
@@ -225,7 +226,7 @@ export function ProvenanceReview({
   const zh = language === 'zh-CN'
   const primarySource = source ?? value?.source
   const distinctProvenanceSource =
-    source && value?.source && !sameSourceRef(source, value.source) ? value.source : undefined
+    source && value?.source && !samePackageSource(source, value.source) ? value.source : undefined
   const primaryLocal =
     (primarySource ? isLocalSource(primarySource) : false) || (!source && isLocalProvenance(value))
   const originPrefix = bundled

@@ -355,7 +355,7 @@ it.each(['en', 'zh-CN'] as const)(
       expect(tech1).not.toContain(locale === 'zh-CN' ? '内置插件' : 'Built-in plugin')
       await cleanup()
 
-      // 2. Anti-example 2: Verified official-ed25519 npm package with presentation.rows only -> Official everywhere + 4 distinct digests.
+      // 2. Anti-example 2: Verified official-ed25519 vs npm-sigstore with neutral publisher 'Acme Research' and rows-only presentation.
       const verifiedOfficial = validate({
         ...baseRaw,
         source: { type: 'npm', ref: 'npm:@acme/official@1.2.0' },
@@ -366,7 +366,7 @@ it.each(['en', 'zh-CN'] as const)(
           treeIntegrity: treeSha256,
           signatureVerified: true,
           verification: 'official-ed25519',
-          publisher: 'Agnes Official',
+          publisher: 'Acme Research',
         },
       })
       host = await renderPage(verifiedOfficial)
@@ -383,10 +383,31 @@ it.each(['en', 'zh-CN'] as const)(
       expect(full2).toContain(t('capability.official'))
       expect(full2).not.toContain(t('capability.community'))
       expect(tech2).toContain('npm:@acme/official@1.2.0')
-      expect(tech2).toContain('Agnes Official')
-      expect(tech2).toContain(locale === 'zh-CN' ? '已验证' : 'Verified')
+      expect(tech2).toContain('Acme Research')
+      expect(tech2).toContain(locale === 'zh-CN' ? '已验证 · 官方签名' : 'Verified · official signature')
       const copiedOfficial = [...host.querySelectorAll('.agh-copy-value pre')].map((n) => n.textContent)
       expect(copiedOfficial).toEqual([pkgSha512, provSha512, treeSha256, capHash])
+      await cleanup()
+
+      // 2b. P2-C control: identical neutral publisher 'Acme Research' with npm-sigstore clearly differs in technical details.
+      const verifiedSigstore = validate({
+        ...baseRaw,
+        source: { type: 'npm', ref: 'npm:@acme/official@1.2.0' },
+        presentation: { rows: [] },
+        provenance: {
+          source: { type: 'npm', ref: 'npm:@acme/official@1.2.0' },
+          integrity: pkgSha512,
+          signatureVerified: true,
+          verification: 'npm-sigstore',
+          publisher: 'Acme Research',
+        },
+      })
+      host = await renderPage(verifiedSigstore)
+      const techSigstore = host.querySelector('[data-testid="install-review-technical"]')?.textContent ?? ''
+      expect(techSigstore).toContain('npm:@acme/official@1.2.0')
+      expect(techSigstore).toContain('Acme Research')
+      expect(techSigstore).toContain(locale === 'zh-CN' ? '已验证 · npm-sigstore' : 'Verified · npm-sigstore')
+      expect(techSigstore).not.toContain(locale === 'zh-CN' ? '官方签名' : 'official signature')
       await cleanup()
 
       // 3. Control: Host-proven bundledOrigin -> Built-in everywhere + full ref intact in technical details.
@@ -413,6 +434,51 @@ it.each(['en', 'zh-CN'] as const)(
           ? '内置插件 · file:./bundled-plugins/superagent'
           : 'Built-in plugin · file:./bundled-plugins/superagent',
       )
+      await cleanup()
+
+      // 4. P2-D: Mismatched requested npm source vs recorded local provenance source separates roles without pasting 'Local' onto npm ref.
+      const mismatchedSources = validate({
+        ...baseRaw,
+        source: { type: 'npm', ref: 'npm:@acme/demo@1.2.0' },
+        provenance: {
+          source: { type: 'file', ref: 'file:./recorded/source' },
+          resolvedLocation: '/different/checkout',
+          integrity: provSha512,
+          signatureVerified: false,
+        },
+      })
+      host = await renderPage(mismatchedSources)
+      const source4 = host.querySelector('[data-testid="install-review-source"]')?.textContent ?? ''
+      expect(source4).not.toContain(
+        locale === 'zh-CN' ? '本地 · npm:@acme/demo@1.2.0' : 'Local · npm:@acme/demo@1.2.0',
+      )
+      expect(source4).toContain(t('review.requestedSource'))
+      expect(source4).toContain(
+        locale === 'zh-CN' ? '社区 · npm:@acme/demo@1.2.0' : 'Community · npm:@acme/demo@1.2.0',
+      )
+      expect(source4).toContain(t('provenance.recordedSource'))
+      expect(source4).toContain(
+        locale === 'zh-CN' ? '本地文件 · file:./recorded/source' : 'Local file · file:./recorded/source',
+      )
+      await cleanup()
+
+      // 4b. P2-D reverse mismatch: requested local file vs recorded npm source keeps local label on local ref and npm on recorded ref.
+      const reverseMismatch = validate({
+        ...baseRaw,
+        source: { type: 'file', ref: 'file:./local/demo' },
+        provenance: {
+          source: { type: 'npm', ref: 'npm:@upstream/demo@1.2.3' },
+          integrity: provSha512,
+          signatureVerified: false,
+        },
+      })
+      host = await renderPage(reverseMismatch)
+      const source4b = host.querySelector('[data-testid="install-review-source"]')?.textContent ?? ''
+      expect(source4b).not.toContain(locale === 'zh-CN' ? '社区 · demo' : 'Community · demo')
+      expect(source4b).toContain(t('review.requestedSource'))
+      expect(source4b).toContain(locale === 'zh-CN' ? '本地 · demo' : 'Local · demo')
+      expect(source4b).toContain(t('provenance.recordedSource'))
+      expect(source4b).toContain('npm · npm:@upstream/demo@1.2.3')
       await cleanup()
     } finally {
       localeState.dispose()

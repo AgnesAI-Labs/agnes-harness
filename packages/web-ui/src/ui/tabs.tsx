@@ -12,6 +12,33 @@ export type TabsProps = AntTabsProps
 
 type RefTabBar = ComponentType<ComponentPropsWithRef<'div'> & Record<string, unknown>>
 
+function isHorizontalPlacement(placement: TabsProps['tabPlacement'] | TabsProps['tabPosition']): boolean {
+  return placement === undefined || placement === 'top' || placement === 'bottom'
+}
+
+/** Scrolls only the horizontal tab strip when a tab extends outside its visible bounds. */
+function revealTabInWrap(wrap: HTMLElement | null, tab: HTMLElement | null): void {
+  if (!wrap || !tab || !wrap.contains(tab)) return
+  const wrapRect = wrap.getBoundingClientRect()
+  if (wrapRect.width <= 0) return
+  const tabRect = tab.getBoundingClientRect()
+  if (tabRect.width <= 0) return
+  if (tabRect.left < wrapRect.left) {
+    wrap.scrollLeft += tabRect.left - wrapRect.left
+  } else if (tabRect.right > wrapRect.right) {
+    wrap.scrollLeft += tabRect.right - wrapRect.right
+  }
+}
+
+function pickVisibleTargetTab(nav: HTMLElement): HTMLElement | null {
+  const focused = document.activeElement
+  if (focused instanceof Element && nav.contains(focused)) {
+    const focusedTab = focused.closest<HTMLElement>('.ant-tabs-tab')
+    if (focusedTab) return focusedTab
+  }
+  return nav.querySelector<HTMLElement>('.ant-tabs-tab-active')
+}
+
 export function Tabs({ className, renderTabBar, ...props }: TabsProps) {
   const navRef = useRef<HTMLDivElement | null>(null)
   const savedScrollLeftRef = useRef<number | null>(null)
@@ -20,6 +47,8 @@ export function Tabs({ className, renderTabBar, ...props }: TabsProps) {
       ? window.matchMedia('(max-width: 767px)').matches
       : false,
   )
+  const horizontal = isHorizontalPlacement(props.tabPlacement ?? props.tabPosition)
+  const mobileHorizontal = narrow && horizontal && !renderTabBar
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return
     const media = window.matchMedia('(max-width: 767px)')
@@ -29,19 +58,41 @@ export function Tabs({ className, renderTabBar, ...props }: TabsProps) {
     return () => media.removeEventListener('change', update)
   }, [])
   useLayoutEffect(() => {
-    if (!narrow || renderTabBar) return
+    if (!mobileHorizontal) return
     const nav = navRef.current
     if (!nav) return
+    const wrap = nav.querySelector<HTMLElement>('.ant-tabs-nav-wrap')
     const list = nav.querySelector<HTMLElement>('.ant-tabs-nav-list')
-    if (!list) return
+    if (!wrap || !list) return
     const clearTransform = () => {
       if (list.style.transform && list.style.transform !== 'none') {
         list.style.transform = 'none'
       }
     }
-    clearTransform()
+    const syncVisibleTab = () => {
+      clearTransform()
+      revealTabInWrap(wrap, pickVisibleTargetTab(nav))
+    }
+    syncVisibleTab()
     const observer = new MutationObserver(clearTransform)
     observer.observe(list, { attributes: true, attributeFilter: ['style'] })
+    let lastWrapWidth = wrap.getBoundingClientRect().width
+    let lastListWidth = list.getBoundingClientRect().width
+    const resizeObserver =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => {
+            const nextWrapWidth = wrap.getBoundingClientRect().width
+            const nextListWidth = list.getBoundingClientRect().width
+            if (Math.abs(nextWrapWidth - lastWrapWidth) < 1 && Math.abs(nextListWidth - lastListWidth) < 1) {
+              return
+            }
+            lastWrapWidth = nextWrapWidth
+            lastListWidth = nextListWidth
+            syncVisibleTab()
+          })
+        : undefined
+    resizeObserver?.observe(wrap)
+    resizeObserver?.observe(list)
     const stopVirtualScroll = (event: Event) => {
       event.stopPropagation()
     }
@@ -49,26 +100,46 @@ export function Tabs({ className, renderTabBar, ...props }: TabsProps) {
     nav.addEventListener('touchmove', stopVirtualScroll, { capture: true })
     return () => {
       observer.disconnect()
+      resizeObserver?.disconnect()
       nav.removeEventListener('wheel', stopVirtualScroll, { capture: true })
       nav.removeEventListener('touchmove', stopVirtualScroll, { capture: true })
     }
-  }, [narrow, renderTabBar])
+  }, [mobileHorizontal])
+  useLayoutEffect(() => {
+    if (!mobileHorizontal) return
+    const nav = navRef.current
+    if (!nav) return
+    const wrap = nav.querySelector<HTMLElement>('.ant-tabs-nav-wrap')
+    const list = nav.querySelector<HTMLElement>('.ant-tabs-nav-list')
+    if (list?.style.transform && list.style.transform !== 'none') {
+      list.style.transform = 'none'
+    }
+    const keyed =
+      props.activeKey !== undefined
+        ? [...nav.querySelectorAll<HTMLElement>('.ant-tabs-tab')].find(
+            (tab) => tab.getAttribute('data-node-key') === props.activeKey,
+          )
+        : undefined
+    revealTabInWrap(wrap, keyed ?? nav.querySelector<HTMLElement>('.ant-tabs-tab-active'))
+  }, [mobileHorizontal, props.activeKey])
   const classes = ['agnes-ui-tabs', className].filter(Boolean).join(' ')
-  const mobileTabBar: TabsProps['renderTabBar'] =
+  const tabBar: TabsProps['renderTabBar'] =
     renderTabBar ??
-    ((barProps, DefaultTabBar) => {
-      const TabBar = DefaultTabBar as unknown as RefTabBar
-      return <TabBar {...(barProps as unknown as Record<string, unknown>)} ref={navRef} />
-    })
+    (horizontal
+      ? (barProps, DefaultTabBar) => {
+          const TabBar = DefaultTabBar as unknown as RefTabBar
+          return <TabBar {...(barProps as unknown as Record<string, unknown>)} ref={navRef} />
+        }
+      : undefined)
   return (
     <AntTabs
       {...props}
-      renderTabBar={mobileTabBar}
-      {...(narrow && props.tabBarGutter === undefined ? { tabBarGutter: 4 } : {})}
+      {...(tabBar ? { renderTabBar: tabBar } : {})}
+      {...(mobileHorizontal && props.tabBarGutter === undefined ? { tabBarGutter: 4 } : {})}
       className={classes}
       onFocusCapture={(event) => {
         props.onFocusCapture?.(event)
-        if (!narrow || renderTabBar) return
+        if (!mobileHorizontal) return
         const wrap = navRef.current?.querySelector<HTMLElement>('.ant-tabs-nav-wrap')
         if (wrap && event.target instanceof Element && wrap.contains(event.target)) {
           savedScrollLeftRef.current = wrap.scrollLeft
@@ -76,16 +147,14 @@ export function Tabs({ className, renderTabBar, ...props }: TabsProps) {
       }}
       onFocus={(event) => {
         props.onFocus?.(event)
-        if (!narrow || renderTabBar) return
+        if (!mobileHorizontal) return
         const wrap = navRef.current?.querySelector<HTMLElement>('.ant-tabs-nav-wrap')
         if (wrap && savedScrollLeftRef.current !== null) {
           // rc-tabs resets wrap.scrollLeft = 0 on focus; restore native scroll position first.
           wrap.scrollLeft = savedScrollLeftRef.current
           savedScrollLeftRef.current = null
           if (event.target instanceof Element) {
-            event.target
-              .closest<HTMLElement>('.ant-tabs-tab')
-              ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+            revealTabInWrap(wrap, event.target.closest<HTMLElement>('.ant-tabs-tab'))
           }
         }
       }}

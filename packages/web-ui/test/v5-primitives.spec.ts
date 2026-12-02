@@ -270,3 +270,221 @@ test('narrow 5-tab hit targeting (320/360/390px), CopyableValue 44x44 touch targ
     expect(pills.docOverflow).toBeLessThanOrEqual(0)
   }
 })
+
+test('narrow Tabs auto-reveal controlled/resized active tabs, preserve manual scroll, vertical start tabs and editable-card add action', async ({
+  page,
+}) => {
+  const result = await build({
+    stdin: {
+      loader: 'tsx',
+      resolveDir: resolve(root, 'packages/web-ui'),
+      contents: `
+    import React, { useState } from 'react'
+    import { createAntdRoot } from './src/antd-root.js'
+    import { Tabs } from './src/ui/tabs.js'
+    const fiveItems = [
+      ['overview', 'Overview'],
+      ['settings', 'Settings'],
+      ['permissions', 'Permissions & trust'],
+      ['versions', 'Versions'],
+      ['docs', 'Docs'],
+    ].map(([key, label]) => ({ key, label, children: <p>{label} pane</p> }))
+    const twelveItems = Array.from({ length: 12 }, (_, idx) => ({
+      key: 'v-' + (idx + 1),
+      label: 'Section ' + (idx + 1),
+      children: <p>Section {idx + 1} pane</p>,
+    }))
+    function Probe() {
+      const [initialLast, setInitialLast] = useState('docs')
+      const [controlled, setControlled] = useState('overview')
+      const [resizeTab, setResizeTab] = useState('overview')
+      const [verticalTab, setVerticalTab] = useState('v-12')
+      const [editItems, setEditItems] = useState(fiveItems)
+      const [editActive, setEditActive] = useState('overview')
+      const [addCount, setAddCount] = useState(0)
+      return <main style={{ padding: '0 16px' }}>
+        <div id="initial-last-tabs">
+          <Tabs aria-label="Initial last" activeKey={initialLast} onChange={setInitialLast} items={fiveItems} />
+        </div>
+        <div id="controlled-tabs">
+          <button id="jump-docs" type="button" onClick={() => setControlled('docs')}>Jump Docs</button>
+          <button id="jump-overview" type="button" onClick={() => setControlled('overview')}>Jump Overview</button>
+          <p data-testid="controlled-active">{controlled}</p>
+          <Tabs aria-label="Controlled" activeKey={controlled} onChange={setControlled} items={fiveItems} />
+        </div>
+        <div id="resize-tabs">
+          <Tabs aria-label="Resize" activeKey={resizeTab} onChange={setResizeTab} items={fiveItems} />
+        </div>
+        <div id="vertical-tabs">
+          <p data-testid="vertical-active">{verticalTab}</p>
+          <Tabs
+            aria-label="Vertical start"
+            tabPlacement="start"
+            style={{ height: 150 }}
+            activeKey={verticalTab}
+            onChange={setVerticalTab}
+            items={twelveItems}
+          />
+        </div>
+        <div id="editable-tabs">
+          <p data-testid="add-count">{addCount}</p>
+          <Tabs
+            aria-label="Editable"
+            type="editable-card"
+            activeKey={editActive}
+            onChange={setEditActive}
+            onEdit={(_targetKey, action) => {
+              if (action === 'add') {
+                setAddCount((count) => {
+                  const next = count + 1
+                  setEditItems((prev) => [...prev, { key: 'new-' + next, label: 'New ' + next, children: <p>New</p> }])
+                  setEditActive('new-' + next)
+                  return next
+                })
+              }
+            }}
+            items={editItems}
+          />
+        </div>
+      </main>
+    }
+    createAntdRoot(document.getElementById('fixture')).render(<Probe />)
+  `,
+    },
+    bundle: true,
+    write: false,
+    jsx: 'automatic',
+    format: 'iife',
+    plugins: [tabsAria],
+  })
+  const probeScript = result.outputFiles[0]?.text ?? ''
+
+  const measureActiveVisibleX = (containerId: string) =>
+    page.evaluate((id) => {
+      const wrap = document.querySelector<HTMLElement>(`#${id} .ant-tabs-nav-wrap`)
+      const active = document.querySelector<HTMLElement>(`#${id} .ant-tabs-tab-active`)
+      if (!wrap || !active) return null
+      const wrapRect = wrap.getBoundingClientRect()
+      const tabRect = active.getBoundingClientRect()
+      return {
+        key: active.getAttribute('data-node-key'),
+        scrollLeft: wrap.scrollLeft,
+        visible: tabRect.left >= wrapRect.left - 1 && tabRect.right <= wrapRect.right + 1,
+        tabLeft: tabRect.left,
+        tabRight: tabRect.right,
+        wrapLeft: wrapRect.left,
+        wrapRight: wrapRect.right,
+      }
+    }, containerId)
+
+  // 1. P2-A path 1: Mounting directly at narrow 390/360/320px with last tab selected auto-reveals Docs.
+  for (const width of [390, 360, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    await page.setContent(
+      `<!doctype html><html lang="en"><head><title>V5 R4 Tabs</title><style>${css}
+        body { display: block; margin: 0; }
+      </style></head><body><div id="fixture"></div></body></html>`,
+    )
+    await page.addScriptTag({ content: probeScript })
+    await settled(page)
+    await expect
+      .poll(() => measureActiveVisibleX('initial-last-tabs'), {
+        message: `initial last tab visible at ${width}px`,
+      })
+      .toMatchObject({ key: 'docs', visible: true })
+  }
+
+  // 2. P2-A path 2: External controlled activeKey changes auto-reveal Docs and Overview without focus inside nav.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await settled(page)
+  await page.click('#jump-docs')
+  await expect(page.getByTestId('controlled-active')).toHaveText('docs')
+  await expect
+    .poll(() => measureActiveVisibleX('controlled-tabs'), { message: 'controlled jump to Docs' })
+    .toMatchObject({ key: 'docs', visible: true })
+  await page.click('#jump-overview')
+  await expect(page.getByTestId('controlled-active')).toHaveText('overview')
+  await expect
+    .poll(() => measureActiveVisibleX('controlled-tabs'), { message: 'controlled jump back to Overview' })
+    .toMatchObject({ key: 'overview', visible: true })
+
+  // 3. P2-A manual horizontal scroll preservation: manually scrolling does not snap back; clicking visible Docs works.
+  await page.evaluate(() => {
+    const wrap = document.querySelector<HTMLElement>('#controlled-tabs .ant-tabs-nav-wrap')
+    if (wrap) wrap.scrollLeft = wrap.scrollWidth
+  })
+  await settled(page)
+  const scrolledLeft = await page.evaluate(
+    () => document.querySelector<HTMLElement>('#controlled-tabs .ant-tabs-nav-wrap')?.scrollLeft ?? 0,
+  )
+  expect(scrolledLeft).toBeGreaterThan(20)
+  await page.locator('#controlled-tabs .ant-tabs-tab', { hasText: 'Docs' }).click()
+  await expect(page.getByTestId('controlled-active')).toHaveText('docs')
+
+  // 4. P2-A path 3: Cross-breakpoint shrink (1100px -> 390px) while Docs is focused keeps Docs in view.
+  await page.setViewportSize({ width: 1100, height: 844 })
+  await settled(page)
+  await page.locator('#resize-tabs .ant-tabs-tab', { hasText: 'Docs' }).click()
+  await expect(page.locator('#resize-tabs .ant-tabs-tab-active')).toHaveAttribute('data-node-key', 'docs')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await settled(page)
+  await expect
+    .poll(() => measureActiveVisibleX('resize-tabs'), {
+      message: 'Docs stays visible after 1100 -> 390 shrink',
+    })
+    .toMatchObject({ key: 'docs', visible: true })
+
+  // 5. P2-B vertical start tabs at 390px keep last item visible inside 150px nav and preserve keyboard reachability.
+  const verticalLast = await page.evaluate(() => {
+    const wrap = document.querySelector<HTMLElement>('#vertical-tabs .ant-tabs-nav-wrap')
+    const active = document.querySelector<HTMLElement>('#vertical-tabs .ant-tabs-tab-active')
+    if (!wrap || !active) return null
+    const wrapRect = wrap.getBoundingClientRect()
+    const tabRect = active.getBoundingClientRect()
+    return {
+      key: active.getAttribute('data-node-key'),
+      visibleY: tabRect.top >= wrapRect.top - 1 && tabRect.bottom <= wrapRect.bottom + 1,
+      wrapHeight: Math.round(wrapRect.height),
+      tabTop: Math.round(tabRect.top),
+      tabBottom: Math.round(tabRect.bottom),
+      wrapTop: Math.round(wrapRect.top),
+      wrapBottom: Math.round(wrapRect.bottom),
+    }
+  })
+  expect(verticalLast, `vertical start tab measurement: ${JSON.stringify(verticalLast)}`).toMatchObject({
+    key: 'v-12',
+    visibleY: true,
+  })
+  await page.locator('#vertical-tabs .ant-tabs-tab-active .ant-tabs-tab-btn').focus()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('vertical-active')).toHaveText('v-1')
+
+  // 6. P2-B editable-card at 320px overflowing keeps a visible, focusable, clickable add button that triggers onEdit('add').
+  await page.setViewportSize({ width: 320, height: 844 })
+  await settled(page)
+  const visibleAddButtons = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLButtonElement>('#editable-tabs .ant-tabs-nav-add')]
+      .filter((btn) => {
+        const style = getComputedStyle(btn)
+        const rect = btn.getBoundingClientRect()
+        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0
+      })
+      .map((btn) => {
+        const rect = btn.getBoundingClientRect()
+        return {
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+          width: rect.width,
+          height: rect.height,
+        }
+      }),
+  )
+  expect(visibleAddButtons.length, `visible add buttons at 320px: ${JSON.stringify(visibleAddButtons)}`).toBe(
+    1,
+  )
+  const addTarget = visibleAddButtons[0]
+  if (!addTarget) throw new Error('missing add button at 320px')
+  await page.mouse.click(addTarget.x, addTarget.y)
+  await expect(page.getByTestId('add-count')).toHaveText('1')
+})
