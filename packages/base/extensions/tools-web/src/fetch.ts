@@ -45,6 +45,7 @@ export const webFetchTool = defineTool({
       const guarded = await guardOutput(ctx, heading + body, { mime: 'text/markdown' })
       ctx.signal.throwIfAborted()
       const details = {
+        ...guarded.page,
         url: response.url,
         statusCode: response.statusCode,
         contentType: response.contentType,
@@ -55,6 +56,7 @@ export const webFetchTool = defineTool({
         ...(nonSuccess ? { isError: true } : {}),
         content: [{ type: 'text', text: guarded.text }, ...(guarded.ref ? [refBlock(guarded.ref)] : [])],
         details,
+        ...(guarded.page ? { structured: guarded.page } : {}),
       }
     } catch (error) {
       if (ctx.signal.aborted) throw error

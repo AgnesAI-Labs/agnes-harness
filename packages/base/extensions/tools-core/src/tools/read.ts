@@ -306,6 +306,39 @@ export const readTool = defineTool({
       return ctx.session.readImages(args)
     }
     if (args.path.startsWith('artifact://')) {
+      const page = /^(artifact:\/\/[0-9a-f]{64}\?size=\d{1,16})&cursor=(\d{1,16})$/.exec(args.path)
+      if (page) {
+        const uri = page[1]!
+        const ref = parseSpillLocator(uri)
+        const offset = Number(page[2])
+        if (!ref || ref.size > MAX_ARTIFACT_READ_BYTES || !Number.isSafeInteger(offset) || offset > ref.size)
+          return toolFailure(ctx, 'FS_ARTIFACT_READ', 'Invalid artifact cursor or size.')
+        try {
+          const bytes = await ctx.artifacts.get(ref)
+          if (isBinary(bytes) || bytes.length !== ref.size || ((bytes[offset] ?? 0) & 0xc0) === 0x80)
+            return toolFailure(ctx, 'FS_ARTIFACT_READ', 'Invalid text artifact or UTF-8 cursor.')
+          let end = Math.min(bytes.length, offset + Math.max(4, ctx.outputMaxBytes))
+          while (end > offset && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--
+          return {
+            content: [
+              {
+                type: 'text',
+                text: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(offset, end)),
+              },
+            ],
+            structured: {
+              pagedSource: true,
+              total_bytes: ref.size,
+              offset,
+              length: end - offset,
+              next_cursor: end < bytes.length ? end : null,
+              artifact_uri: uri,
+            },
+          }
+        } catch (error) {
+          return toolFailure(ctx, 'FS_ARTIFACT_READ', describeFailure(error))
+        }
+      }
       const spilled = await loadSpilledLines(ctx, args.path)
       if (!spilled.ok) return toolFailure(ctx, 'FS_ARTIFACT_READ', `read failed: ${spilled.message}`)
       // A page is already within the output limit, and it is not put back into the store: the text
@@ -317,16 +350,20 @@ export const readTool = defineTool({
             text: pageOfLines(ctx.outputMaxBytes, spilled, args.offset ?? 1, args.limit, 'artifact'),
           },
         ],
+        structured: { pagedSource: true },
       }
     }
     const abs = normalizeWorkspacePath(args.path, ctx.cwd).abs
     let bytes: Uint8Array
+    let version: string | undefined
     try {
       // The path is passed on exactly as given: whatever enforces the workspace boundary must see
       // the same string that gets opened, or the check and the open are about different files.
       // One byte over the ceiling is requested so a file sitting exactly on it is not misreported
       // as truncated.
-      bytes = await ctx.fs.read(args.path, { offset: 0, limit: MAX_READ_BYTES + 1 })
+      const read = await ctx.fs.readVersioned?.(args.path, MAX_READ_BYTES + 1)
+      version = read?.version
+      bytes = read?.bytes ?? (await ctx.fs.read(args.path, { offset: 0, limit: MAX_READ_BYTES + 1 }))
     } catch (e) {
       // Having been told the file is not there is what a session now knows of it. Keeping an older
       // version would leave a write that creates the file refused for a change the model has seen.
@@ -352,7 +389,11 @@ export const readTool = defineTool({
     // What this session has now seen of the file, taken from the whole of what came back and before
     // the cut below, so that `write` can refuse to replace it once it has changed. A page of a file
     // counts as having read the file.
-    observe(ctx.session.key, abs, (await versionOf(ctx, args.path, bytes, MAX_READ_BYTES)) ?? UNKNOWN_VERSION)
+    observe(
+      ctx.session.key,
+      abs,
+      (await versionOf(ctx, args.path, bytes, MAX_READ_BYTES)) ?? version ?? UNKNOWN_VERSION,
+    )
     let notes = ''
     if (bytes.byteLength > MAX_READ_BYTES) {
       bytes = bytes.subarray(0, MAX_READ_BYTES)

@@ -341,6 +341,12 @@ export async function compileWorkspacePolicy(
     },
     {
       effect: 'deny',
+      path: await below(dataDir, 'shares', 'session share storage'),
+      source: 'host-integrity',
+      hard: true,
+    },
+    {
+      effect: 'deny',
       path: await below(workspaceRoot, '.git', 'host integrity path'),
       source: 'host-integrity',
       hard: true,

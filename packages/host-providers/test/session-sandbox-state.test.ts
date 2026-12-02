@@ -129,3 +129,25 @@ it('keeps writing the version 1 record byte for byte and refuses any other versi
   writeFileSync(path, JSON.stringify({ version: 2, sessionKey: 's', execution: isolated }))
   expect(() => store.verify('s', isolated, true)).toThrow('create a new session')
 })
+
+it('fits stronger verified L1 under a temporary permission without changing durable evidence', () => {
+  const { store } = setup()
+  const prior = { ...execution, target: 'darwin' }
+  store.verify('s', prior, false)
+  store.verifyTemporary('s', isolated)
+  expect(() => store.verifyTemporary('s', { ...isolated, workspaceId: 'other' })).toThrow()
+  store.verify('s', prior, true)
+})
+
+it('external provider with verified full enforcement moves from L0 to L1', () => {
+  const { store } = setup()
+  const prior: SandboxExecutionRecord = {
+    ...isolated,
+    provider: 'external',
+    implementation: 'unknown',
+    backend: 'none',
+    probeState: 'unprobed',
+  }
+  store.verify('session', prior, false)
+  store.verifyTemporary('session', { ...prior, backend: 'l1', probeState: 'ready' })
+})

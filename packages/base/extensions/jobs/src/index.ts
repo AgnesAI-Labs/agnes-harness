@@ -74,12 +74,20 @@ export function createJobTools(jobs: ShellJobs) {
           if (job.status !== 'running') jobs.acknowledge(ctx, job.id)
           const status =
             job.status === 'running' ? `running for ${runningFor(Date.now() - job.startedAt)}` : job.status
+          const out = await guardedCommandResult(
+            ctx,
+            `${job.gap ? '[output gap: job buffer discarded unread output]\n' : ''}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}\n[${status}; exit ${job.code ?? 'pending'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+            job.stderr,
+          )
           return {
-            structured: { jobId: job.id, status: job.status, cursor: job.cursor, gap: job.gap },
-            ...(await guardedCommandResult(
-              ctx,
-              `${job.gap ? '[output gap: job buffer discarded unread output]\n' : ''}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}\n[${status}; exit ${job.code ?? 'pending'}]${job.truncated ? ' [capture limit reached]' : ''}`,
-            )),
+            ...out,
+            structured: {
+              ...(out.structured as object),
+              jobId: job.id,
+              status: job.status,
+              cursor: job.cursor,
+              gap: job.gap,
+            },
             details: { jobId: job.id, status: job.status, code: job.code, truncated: job.truncated },
           }
         } catch (e) {

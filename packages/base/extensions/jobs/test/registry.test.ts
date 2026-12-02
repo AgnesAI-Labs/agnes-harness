@@ -673,3 +673,28 @@ it('preserves child status semantics in syncChildren without per-child collect f
     await jobs.dispose()
   }
 })
+
+it('keeps a caught-up cursor contiguous when its previously consumed output is evicted', async () => {
+  const { OutputCapture } = await import('../src/output-capture.js')
+  const { OutputCursors, outputPosition } = await import('../src/output-cursor.js')
+  const window = new OutputCapture(),
+    cursors = new OutputCursors(),
+    position = outputPosition()
+  const view = { stdout: '', stderr: '', truncated: false } as Parameters<typeof window.append>[0]
+  const append = (text: string) => window.append(view, position, { stream: 'stdout', text })
+  append('x'.repeat(3 * 1024 * 1024))
+  const caught = cursors.read(
+    'owner',
+    'job',
+    position,
+    window.tail(view, 'stdout'),
+    window.tail(view, 'stderr'),
+  ).cursor
+  for (const part of ['ne', 'x', 't', '🐋']) append(part)
+  expect(
+    cursors.read('owner', 'job', position, window.tail(view, 'stdout'), window.tail(view, 'stderr'), caught),
+  ).toMatchObject({
+    gap: false,
+    stdout: 'next🐋',
+  })
+})

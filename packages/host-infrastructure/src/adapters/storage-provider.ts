@@ -208,6 +208,9 @@ function bridge(
     ...(childControl.peekReservation
       ? { peekReservation: childControl.peekReservation.bind(childControl) }
       : {}),
+    ...(childControl.listHeldReservations
+      ? { listHeldReservations: childControl.listHeldReservations.bind(childControl) }
+      : {}),
     ...(childControl.lookupReservationByIdentity
       ? { lookupReservationByIdentity: childControl.lookupReservationByIdentity.bind(childControl) }
       : {}),

@@ -141,7 +141,13 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       const shell = createShellTool(jobs)
       const started = await shell.execute({ command: 'sleep 30', background: true }, ctx)
       expect(started.isError).toBeUndefined()
-      expect(started.structured).toEqual({ jobId: jobs.list(ctx)[0]!.id, status: 'running' })
+      expect(started.structured).toMatchObject({
+        jobId: jobs.list(ctx)[0]!.id,
+        status: 'running',
+        exit_code: null,
+        timed_out: false,
+      })
+      expect(started.details).toEqual(started.structured)
       await shell.execute({ command: 'sleep 30', background: true }, ctx)
       expect(jobs.list(ctx)).toHaveLength(1)
       await jobs.closeSession(ctx.session.key)

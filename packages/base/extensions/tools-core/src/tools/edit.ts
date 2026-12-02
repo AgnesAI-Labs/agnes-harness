@@ -5,6 +5,7 @@ import type { FileChangeRecorder } from '../file-change.js'
 import { failureCode, fsFailure, notObservedText } from '../guards/feedback.js'
 import { withFileLock } from '../guards/mutation-queue.js'
 import { observe, observedVersion, UNKNOWN_VERSION, versionOf } from '../guards/observed.js'
+import { osWriteFailure } from '../guards/os-write-errors.js'
 import { crlf, usesCrlf } from '../line-endings.js'
 import { normalizeWorkspacePath } from '../paths.js'
 import { editFailure, matchLocations, mismatchFeedback } from './edit-feedback.js'
@@ -53,6 +54,7 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
         try {
           bytes = await ctx.fs.read(args.path)
         } catch (e) {
+          if (e instanceof TypeError) throw e
           const result = await fsFailure(ctx, 'edit', args.path, e)
           const feedback = {
             category: 'invalid_args',
@@ -157,7 +159,9 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
         try {
           await ctx.fs.write(args.path, text)
         } catch (e) {
-          if (ctx.signal.aborted) throw e
+          if (ctx.signal.aborted || e instanceof TypeError) throw e
+          const refused = osWriteFailure(e, args.path)
+          if (refused) return refused
           // A memory file that hides paragraphs refuses the whole-file write that would drop them.
           // Every edit has matched the visible content above, so they go through one by one.
           if (isHiddenParagraphs(e)) {

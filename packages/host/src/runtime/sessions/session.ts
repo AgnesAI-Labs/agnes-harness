@@ -44,6 +44,7 @@ import type { HostSession } from '../lifecycle/host.js'
 import { resolveSessionCapabilities } from '../profile/session-capabilities.js'
 import { bindDeferredInvocations } from './deferred-invocations.js'
 import { attachIntelligentUiTrace } from './intelligent-ui-trace.js'
+import { releaseAcquiredSession, retirePermissionInput } from './permission-resume.js'
 import { replaySwitchesOnOpen, validateModelSwitch } from './session-switch.js'
 
 /**
@@ -74,6 +75,8 @@ export type CreateSessionOptions = {
    * a permission-level preset name keeps its level and every other recipe runs under workspace-write.
    */
   permission?: string
+  /** Daemon-issued receipt for a cold, one-turn permission binding. */
+  resumePermission?: string
   /** Set by the Host from the administrator's defaults; not part of what a caller asks for. */
   defaultPermission?: Permission
   bundles?: readonly string[]
@@ -371,6 +374,7 @@ export async function createSession(
     children: Pick<SessionWorkspaceRuntimeTable, 'reserve'>
     invocation: WorkspaceInvocationPort
   }>,
+  recoveringPermission = false,
 ): Promise<HostSession> {
   // 1 preset. The allowed-list check runs before resolvePreset, not folded into
   // checkPresetHardRequirements's own copy of it: resolvePreset raises its own E_PRESET_UNSUPPORTED
@@ -532,11 +536,14 @@ export async function createSession(
       },
     )
 
-  await workspace?.runtime.verifySession?.(key)
+  if (opts.resumePermission && !workspace?.runtime.verifySession)
+    throw new HostError('E_SANDBOX_WORKSPACE', 'permission resume requires verified execution evidence')
+  await workspace?.runtime.verifySession?.(key, !!opts.resumePermission)
 
   // 5 open: core takes the writer lease and writes session/start. `writerRunId` is required and
   // nothing upstream mints it, so it is minted here when the caller did not bring one.
   const session = await a.kernel.session(key, {
+    ...(opts.resumePermission ? { scopedPermission: true } : {}),
     ...(opts.roleDelegation
       ? {
           roleDelegation: { ...opts.roleDelegation, filesystem: structuredClone(sandbox.fsPolicy()) },
@@ -593,91 +600,106 @@ export async function createSession(
       : {}),
     seams: { ...opts.seams, sandbox: guardedSandbox },
   })
-  const releaseDeferred = bindDeferredInvocations(a, session)
-  attachIntelligentUiTrace(session, a.intelligentUi.enabled)
-  Object.defineProperty(session, 'intelligentUi', {
-    get: () => a.intelligentUi.view(session),
-  })
-  const closeDeferredSession = session.close.bind(session)
-  session.close = async () => {
-    try {
-      await closeDeferredSession()
-    } finally {
-      releaseDeferred()
-    }
-  }
-  // 6 what comes back is the zero-privilege session, and a sound one.
-  //
-  // A process that died mid-answer leaves a step nothing closed, and the next turn on that ledger is
-  // refused for it. The kernel can put that right and nothing was asking it to, so opening the
-  // session is what asks: every entry - the TUI, `-p`, `--mode acp`, a chat adapter - opens one, and
-  // an entry that has to remember a separate call is an entry that will forget.
-  //
-  // The cost is that opening a session is no longer purely a read. It is bounded to the case that
-  // needs it: `resume()` on a ledger whose turn ended reads one in-memory register, returns idle and
-  // writes nothing, so an ordinary open is indistinguishable from what it was. Two processes cannot
-  // both do this to one ledger - the writer lease is taken inside `kernel.session` above, and the
-  // second opener is refused there with E_WRITER_LEASE before it reaches this line - so recovery
-  // inherits the serialisation the lease already provides rather than adding a second one.
-  //
-  // Inside one process the same guarantee comes from one line up rather than from a check here. The
-  // seams passed above always carry the fenced sandbox, and the kernel refuses to refit seams onto a
-  // session it already holds - so a second open of a live session is E_LANE_BUSY and never reaches
-  // this line. That matters: resuming underneath a turn already running on that session would be two
-  // writers to one program counter, which no lease is watching for.
-  const tailRecovery = session.d.log.recovery
-  const recovery = await session.resume(tailRecovery ? { mode: 'close' } : {})
-  // `resumed` alone is not news - it says a turn was open, which a parked session is too. What the
-  // caller is told about is work that was actually settled, which is what makes the report honest on
-  // a second open that found nothing left to do.
-  if (tailRecovery || recovery.actions.length > 0) {
-    audit?.write({
-      kind: 'session.recovered',
-      detail: {
-        sessionKey: key,
-        ...(tailRecovery ? { ...tailRecovery, reason: 'damaged-tail' } : {}),
-        ...(recovery.phase ? { phase: recovery.phase } : {}),
-        actions: recovery.actions.map((x) => x.action),
-      },
+  try {
+    const releaseDeferred = bindDeferredInvocations(a, session)
+    attachIntelligentUiTrace(session, a.intelligentUi.enabled)
+    Object.defineProperty(session, 'intelligentUi', {
+      get: () => a.intelligentUi.view(session),
     })
-    if (recovery.actions.length > 0) opts.onRecovered?.(recovery)
+    const closeDeferredSession = session.close.bind(session)
+    session.close = async () => {
+      try {
+        await closeDeferredSession()
+      } finally {
+        releaseDeferred()
+      }
+    }
+    // 6 what comes back is the zero-privilege session, and a sound one.
+    //
+    // A process that died mid-answer leaves a step nothing closed, and the next turn on that ledger is
+    // refused for it. The kernel can put that right and nothing was asking it to, so opening the
+    // session is what asks: every entry - the TUI, `-p`, `--mode acp`, a chat adapter - opens one, and
+    // an entry that has to remember a separate call is an entry that will forget.
+    //
+    // The cost is that opening a session is no longer purely a read. It is bounded to the case that
+    // needs it: `resume()` on a ledger whose turn ended reads one in-memory register, returns idle and
+    // writes nothing, so an ordinary open is indistinguishable from what it was. Two processes cannot
+    // both do this to one ledger - the writer lease is taken inside `kernel.session` above, and the
+    // second opener is refused there with E_WRITER_LEASE before it reaches this line - so recovery
+    // inherits the serialisation the lease already provides rather than adding a second one.
+    //
+    // Inside one process the same guarantee comes from one line up rather than from a check here. The
+    // seams passed above always carry the fenced sandbox, and the kernel refuses to refit seams onto a
+    // session it already holds - so a second open of a live session is E_LANE_BUSY and never reaches
+    // this line. That matters: resuming underneath a turn already running on that session would be two
+    // writers to one program counter, which no lease is watching for.
+    await retirePermissionInput(session)
+    const tailRecovery = session.d.log.recovery
+    if (opts.resumePermission && !recoveringPermission) {
+      const inbox = session.latest('inbox') as { items?: unknown[] } | undefined
+      const pendingDecision = [...session.state.registers.decisionStates.values()].some(
+        ({ value }) => !value.consumption && !value.invalidation && !value.result,
+      )
+      if (tailRecovery || session.d.log.parent || session.op() || inbox?.items?.length || pendingDecision) {
+        throw new HostError('E_PRESET_UNSUPPORTED', 'permission resume requires an idle root session')
+      }
+    }
+    const recovery = await session.resume(tailRecovery ? { mode: 'close' } : {})
+    // `resumed` alone is not news - it says a turn was open, which a parked session is too. What the
+    // caller is told about is work that was actually settled, which is what makes the report honest on
+    // a second open that found nothing left to do.
+    if (tailRecovery || recovery.actions.length > 0) {
+      audit?.write({
+        kind: 'session.recovered',
+        detail: {
+          sessionKey: key,
+          ...(tailRecovery ? { ...tailRecovery, reason: 'damaged-tail' } : {}),
+          ...(recovery.phase ? { phase: recovery.phase } : {}),
+          actions: recovery.actions.map((x) => x.action),
+        },
+      })
+      if (recovery.actions.length > 0) opts.onRecovered?.(recovery)
+    }
+    // A graceful endpoint close records cancel_requested before the log is torn down. Resume settles
+    // the interrupted inference but leaves the turn in failure_drain; the next prompt would then
+    // observe that abort as its own outcome. Drain the cancelled turn here so the session is idle and
+    // the caller's next turn is a new one.
+    const leftover = session.op()
+    if (
+      leftover &&
+      (leftover.control.status === 'cancel_requested' || leftover.phase.kind === 'failure_drain')
+    ) {
+      await session.step()
+    }
+    // core's setPreset/setModel take effect in memory and record an audit row. Every fresh open
+    // recovers the latest preset baseline and then its later model switches before handing the
+    // session to the caller; see session-switch.ts. A session that never switched keeps its
+    // session/start snapshot.
+    await replaySwitchesOnOpen(session, profile, a)
+    if (session.preset.permission === 'full-access') {
+      const explicit = await session.scan({ type: 'x/core/yolo-switch', order: 'desc', limit: 1 })
+      if (explicit.length === 0) await session.setYolo(true, actor)
+    }
+    Object.assign(session, {
+      commandSandboxPolicy: () => ({
+        policy: structuredClone(guardedSandbox.fsPolicy()),
+        network: session.preset.approval.policy === 'full-access' ? 'allow' : 'deny',
+        local: !a.adapters.transport && (profile.sandbox?.provider ?? 'local') === 'local',
+        allowsUnconfined: workspace?.runtime.allowsUnconfined === true,
+      }),
+      hasActiveProcesses: () => workspace?.runtime.hasActiveProcesses?.() ?? false,
+      referenceResolvers: a.pluginTree.root.referenceResolvers,
+      referenceSessions: referenceHistory(
+        profile.dataDir,
+        key,
+        session.workspaceRoot,
+        referenceLimits(a.referenceLimits),
+      ),
+      referenceLimits: referenceLimits(a.referenceLimits),
+    })
+    return session
+  } catch (error) {
+    await releaseAcquiredSession(a.kernel, session)
+    throw error
   }
-  // A graceful endpoint close records cancel_requested before the log is torn down. Resume settles
-  // the interrupted inference but leaves the turn in failure_drain; the next prompt would then
-  // observe that abort as its own outcome. Drain the cancelled turn here so the session is idle and
-  // the caller's next turn is a new one.
-  const leftover = session.op()
-  if (
-    leftover &&
-    (leftover.control.status === 'cancel_requested' || leftover.phase.kind === 'failure_drain')
-  ) {
-    await session.step()
-  }
-  // core's setPreset/setModel take effect in memory and record an audit row. Every fresh open
-  // recovers the latest preset baseline and then its later model switches before handing the
-  // session to the caller; see session-switch.ts. A session that never switched keeps its
-  // session/start snapshot.
-  await replaySwitchesOnOpen(session, profile, a)
-  if (session.preset.permission === 'full-access') {
-    const explicit = await session.scan({ type: 'x/core/yolo-switch', order: 'desc', limit: 1 })
-    if (explicit.length === 0) await session.setYolo(true, actor)
-  }
-  Object.assign(session, {
-    commandSandboxPolicy: () => ({
-      policy: structuredClone(guardedSandbox.fsPolicy()),
-      network: session.preset.approval.policy === 'full-access' ? 'allow' : 'deny',
-      local: !a.adapters.transport && (profile.sandbox?.provider ?? 'local') === 'local',
-      allowsUnconfined: workspace?.runtime.allowsUnconfined === true,
-    }),
-    hasActiveProcesses: () => workspace?.runtime.hasActiveProcesses?.() ?? false,
-    referenceResolvers: a.pluginTree.root.referenceResolvers,
-    referenceSessions: referenceHistory(
-      profile.dataDir,
-      key,
-      session.workspaceRoot,
-      referenceLimits(a.referenceLimits),
-    ),
-    referenceLimits: referenceLimits(a.referenceLimits),
-  })
-  return session
 }

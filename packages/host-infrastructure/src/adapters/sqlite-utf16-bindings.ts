@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
+import { CoreError } from '@agnes/core'
 
 // node:sqlite binds JS strings through UTF-8. SQLite substitutes U+FFFD for these two
 // scalars when converting a binding to UTF-16. Binding the database-endian code units
@@ -41,5 +42,17 @@ export function preserveLedgerText(db: DatabaseSync) {
       })
     }
     return original
+  }
+  // Format 2 writers used SQLite's lossy UTF-8 binding. An alias can also belong to
+  // a genuine U+FFFD session. Check both tables in one snapshot before opening a new key.
+  let ambiguous: StatementSync | undefined
+  return (key: string) => {
+    if (!needsNativeText(key)) return
+    const alias = key.replace(/[\uFFFE\uFFFF]/gu, '\uFFFD')
+    const exists =
+      'SELECT 1 FROM sessions WHERE session_key = ? UNION ALL SELECT 1 FROM events WHERE session_key = ?'
+    ambiguous ??= db.prepare(`SELECT 1 WHERE NOT EXISTS (${exists}) AND EXISTS (${exists})`)
+    if (ambiguous.get(key, key, alias, alias))
+      throw new CoreError('E_LEDGER_INTEGRITY', 'session key has an ambiguous legacy UTF-16 ledger alias')
   }
 }

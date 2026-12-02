@@ -35,7 +35,7 @@ export type WorkspaceRuntimeResource = Readonly<{ close(): Promise<void> | void 
 export type SessionWorkspaceRuntime = Readonly<{
   binding: WorkspaceBinding
   /** Production callback verifies durable execution evidence before opening a session. */
-  verifySession?(key: string): Promise<void>
+  verifySession?(key: string, temporary?: boolean): Promise<void>
   root: string
   fs: FsOps
   /** Host-only fenced operations available on production runtimes. */
@@ -73,7 +73,7 @@ export type SessionWorkspaceRuntimeFactoryInput = Readonly<{
   binding: WorkspaceBinding
   allowsUnconfined?: boolean
   /** Production callback verifies durable execution evidence before opening a session. */
-  verifySession?(key: string): Promise<void>
+  verifySession?(key: string, temporary?: boolean): Promise<void>
   invocation?: WorkspaceInvocationPort
   signal?: AbortSignal
   openWorkspace(binding: WorkspaceBinding): Promise<WorkspaceRuntimeHandle>
@@ -504,6 +504,18 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
               : runtime.fs.read(path, opts),
           ),
         write: (path, data) => withAccess(() => runtime.fs.write(path, data)),
+        ...(runtime.fs.readVersioned
+          ? {
+              readVersioned: (path: string, limit?: number) =>
+                withAccess(() => runtime.fs.readVersioned!(path, limit)),
+            }
+          : {}),
+        ...(runtime.fs.writeVersioned
+          ? {
+              writeVersioned: (path: string, data: Uint8Array, expected: string | null) =>
+                withAccess(() => runtime.fs.writeVersioned!(path, data, expected)),
+            }
+          : {}),
         ...(runtime.fs.create
           ? { create: (path: string, data: Uint8Array) => withAccess(() => runtime.fs.create!(path, data)) }
           : {}),

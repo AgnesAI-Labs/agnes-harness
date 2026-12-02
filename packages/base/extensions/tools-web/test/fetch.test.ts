@@ -75,7 +75,15 @@ describe('web_fetch tool', () => {
       .join('')
     expect(new TextEncoder().encode(text).length).toBeLessThan(8192)
     expect(text).toContain('stored text is also partial')
-    expect(output.structured).toBeUndefined()
+    if (fail) expect(output.structured).toBeUndefined()
+    else
+      expect(output.structured).toMatchObject({
+        total_bytes: expect.any(Number),
+        offset: 0,
+        length: expect.any(Number),
+        next_cursor: expect.any(Number),
+        artifact_uri: expect.stringMatching(/^artifact:\/\//),
+      })
   })
   it('does not fall back to ambient fetch when the host is old', async () => {
     const output = await webFetchTool.execute({ url: 'https://example.com' }, fakeToolContext())

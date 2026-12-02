@@ -1,0 +1,321 @@
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { lstatSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { promisify } from 'node:util'
+import type { SqliteStorage } from './storage-sqlite.js'
+
+function corrupt(error: unknown) {
+  const code = (error as { errcode?: number } | null)?.errcode
+  return code !== undefined && [11, 26].includes(code & 255)
+}
+
+// SQLite's POSIX locks belong to a process. Copy in a child process so opening and closing
+// the files cannot drop our live locks, and copying a large ledger cannot stall the daemon.
+const copyEvidence = promisify(execFile)
+const captures = new Map<string, Promise<void>>()
+const failedCaptures = new Map<string, unknown>()
+const copyScript = `
+  const { copyFileSync, mkdtempSync, constants } = require('node:fs')
+  const { join, basename } = require('node:path')
+  const [file] = process.argv.slice(1)
+  const destination = mkdtempSync(file + '.fault-')
+  for (const suffix of ['', '-wal', '-shm']) {
+    try { copyFileSync(file + suffix, join(destination, basename(file) + suffix), constants.COPYFILE_FICLONE) }
+    catch (error) { if (!suffix || error.code !== 'ENOENT') throw error }
+  }`
+
+function canonicalFile(file: string) {
+  try {
+    return realpathSync(file)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return join(realpathSync(dirname(resolve(file))), basename(file))
+  }
+}
+function markerFor(file: string) {
+  const path = canonicalFile(file)
+  const name = createHash('sha256').update(basename(path)).digest('hex')
+  return join(dirname(path), '.agnes-quarantine-' + name)
+}
+function marked(file: string) {
+  try {
+    lstatSync(markerFor(file))
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+export function assertCaptureComplete(file: string) {
+  if (file === ':memory:') return
+  if (failedCaptures.has(canonicalFile(file)) || (marked(file) && !captures.has(canonicalFile(file))))
+    throw new Error('SQLite evidence capture failed; offline recovery required', {
+      cause: failedCaptures.get(canonicalFile(file)),
+    })
+  if (captures.has(canonicalFile(file)))
+    throw new Error('SQLite database is being preserved after corruption')
+}
+
+export function retireConnection(db: DatabaseSync, file: string, error: unknown): Promise<void> | undefined {
+  if (file === ':memory:' || !corrupt(error)) {
+    db.close()
+    return
+  }
+  const path = canonicalFile(file)
+  const existing = captures.get(path)
+  if (existing) return existing.then(() => db.close())
+  try {
+    writeFileSync(markerFor(path), 'Offline recovery required before reopening this database.\n', {
+      flag: 'wx',
+      mode: 0o600,
+      flush: true,
+    })
+  } catch (cause) {
+    failedCaptures.set(path, { cause, db })
+    const rejected = Promise.reject<void>(cause)
+    void rejected.catch(() => {})
+    return rejected
+  }
+  const copying = captures.get(path) ?? copyEvidence(process.execPath, ['-e', copyScript, '--', path])
+  const pending = copying.then(
+    () => {
+      db.close()
+      unlinkSync(markerFor(path))
+    },
+    (cause: unknown) => {
+      failedCaptures.set(path, { cause, db })
+      throw cause
+    },
+  )
+  captures.set(path, pending)
+  const clear = () => {
+    if (captures.get(path) === pending) captures.delete(path)
+  }
+  // A failed capture stays sealed until explicit offline recovery.
+  void pending.then(clear, () => {})
+  return pending
+}
+
+export function guardedTransaction<T>(db: DatabaseSync, work: () => T, retire: (e: unknown) => void): T {
+  try {
+    db.exec('BEGIN IMMEDIATE')
+  } catch (error) {
+    if (corrupt(error)) retire(error)
+    throw error
+  }
+  let result: T
+  try {
+    result = work()
+  } catch (error) {
+    if (corrupt(error)) retire(error)
+    else if (db.isTransaction) rollback(db, error, retire)
+    throw error
+  }
+  try {
+    db.exec('COMMIT')
+  } catch (error) {
+    if (!corrupt(error) && db.isTransaction) {
+      rollback(db, error, retire)
+      throw error
+    }
+    retire(error)
+    throw unknownOutcome(error)
+  }
+  return result
+}
+
+function unknownOutcome(cause?: unknown) {
+  return Object.assign(new Error('SQLite writer outcome unknown; reopen and reconcile', { cause }), {
+    code: 'STORAGE_OUTCOME_UNKNOWN',
+  })
+}
+
+function rollback(db: DatabaseSync, original: unknown, retire: (error: unknown) => void) {
+  try {
+    db.exec('ROLLBACK')
+  } catch (error) {
+    retire(error)
+    throw unknownOutcome(new AggregateError([original, error]))
+  }
+}
+
+/** A package's prepared handles survive retirement of its own database or the separate ledger. */
+export function ownerConnections() {
+  const handles = new Map<string, DatabaseSync>()
+  const retiring = new Set<Promise<void>>()
+  function retire(file: string, db: DatabaseSync, error: unknown) {
+    if (handles.get(file) !== db) return
+    handles.delete(file)
+    const pending = retireConnection(db, file, error)
+    if (pending) {
+      retiring.add(pending)
+      void pending.then(
+        () => retiring.delete(pending),
+        () => retiring.delete(pending),
+      )
+    }
+  }
+  let closed = false
+  return {
+    open(file: string, initialize: (db: DatabaseSync) => void) {
+      if (closed) throw new Error('SQLite storage is closed')
+      assertCaptureComplete(file)
+      const existing = handles.get(file)
+      if (existing) return existing
+      const db = new DatabaseSync(file)
+      handles.set(file, db)
+      try {
+        initialize(db)
+        return db
+      } catch (error) {
+        retire(file, db, error)
+        throw error
+      }
+    },
+    use<T>(file: string, db: DatabaseSync, run: (db: DatabaseSync) => T): T {
+      if (handles.get(file) !== db) throw unknownOutcome()
+      assertCaptureComplete(file)
+      try {
+        return run(db)
+      } catch (error) {
+        if (corrupt(error) && handles.get(file) === db) retire(file, db, error)
+        throw error
+      }
+    },
+    retire,
+    async close() {
+      closed = true
+      for (const db of handles.values()) db.close()
+      handles.clear()
+      await Promise.all(retiring)
+    },
+  }
+}
+
+/** Preserve method references held by live sessions across a connection replacement. Only the
+ * poisoned connection and its prepared statements retire. Owner table handles are independent. */
+export function recoverableLedger(
+  file: string,
+  assemble: (db: DatabaseSync, retire: (e: unknown) => void) => SqliteStorage,
+  closeOwned: () => Promise<void>,
+): SqliteStorage {
+  let retireCurrent: ((error: unknown) => void) | undefined
+  let current: SqliteStorage | undefined
+  const path = file === ':memory:' ? file : canonicalFile(file)
+  let generation = 0
+  let tail = Promise.resolve()
+  let closing = false
+  let closePromise: Promise<void> | undefined
+  let retirement: Promise<void> | undefined
+  let memoryLost = false
+  let closed = false
+  function open(): SqliteStorage {
+    if (closed) throw new Error('SQLite ledger is closed')
+    if (memoryLost) throw new Error('In-memory SQLite ledger was retired')
+    assertCaptureComplete(path)
+    if (current) return current
+    const db = new DatabaseSync(file)
+    const retire = (error: unknown) => {
+      if (retireCurrent !== retire) return
+      retireCurrent = undefined
+      current = undefined
+      generation++
+      memoryLost = file === ':memory:'
+      retirement = retireConnection(db, file, error)
+    }
+    retireCurrent = retire
+    try {
+      current = assemble(db, retire)
+      return current
+    } catch (error) {
+      retire(error)
+      throw error
+    }
+  }
+  const first = open()
+  // A stable forwarding method resolves its generation at invocation time, even when bound
+  // before the fault. Keep the nested crash-reclaim port stable for the same reason.
+  function methods<T extends object>(
+    initial: T,
+    latest: () => T,
+    dispatch = (call: () => unknown) => call(),
+  ): T {
+    return Object.fromEntries(
+      Object.entries(initial).map(([key, value]) => [
+        key,
+        typeof value === 'function'
+          ? (...args: unknown[]) =>
+              dispatch(() => {
+                const receiver = latest()
+                const method: unknown = Reflect.get(receiver, key)
+                if (typeof method !== 'function') throw new TypeError('SQLite port is unavailable')
+                return Reflect.apply(method, receiver, args)
+              })
+          : value,
+      ]),
+    ) as T
+  }
+  function read<T>(call: (storage: SqliteStorage) => T): T {
+    if (closing) throw new Error('SQLite ledger is closed')
+    const storage = open()
+    try {
+      return call(storage)
+    } catch (error) {
+      if (current === storage && corrupt(error)) retireCurrent?.(error)
+      throw error
+    }
+  }
+  return {
+    ...methods(first, open, (call) => {
+      if (closing) return Promise.reject(new Error('SQLite ledger is closed'))
+      const admitted = generation
+      const result = tail.then(async () => {
+        if (generation !== admitted) throw unknownOutcome()
+        const pending = captures.get(path)
+        if (pending) await pending
+        const storage = open()
+        try {
+          return await call()
+        } catch (error) {
+          if (current === storage && corrupt(error)) retireCurrent?.(error)
+          throw error
+        }
+      })
+      tail = result.then(
+        () => {},
+        () => {},
+      )
+      return result
+    }),
+    tables: (owner) => {
+      if (closing) throw new Error('SQLite ledger is closed')
+      return first.tables(owner)
+    },
+    childControlFormat: () => read((storage) => storage.childControlFormat()),
+    assertWritableFormat: () => read((storage) => storage.assertWritableFormat()),
+    coreTableNames: () => read((storage) => storage.coreTableNames()),
+    journalMode: () => read((storage) => storage.journalMode()),
+    crashReclaim: methods(
+      first.crashReclaim,
+      () => open().crashReclaim,
+      (call) => read(call),
+    ),
+    close() {
+      closing = true
+      if (closePromise) return closePromise
+      closePromise = Promise.allSettled([
+        closeOwned(),
+        tail.then(async () => {
+          closed = true
+          await (retirement ?? captures.get(path))
+          await current?.close()
+        }),
+      ]).then((results) => {
+        for (const result of results) if (result.status === 'rejected') throw result.reason
+      })
+      return closePromise
+    },
+  }
+}

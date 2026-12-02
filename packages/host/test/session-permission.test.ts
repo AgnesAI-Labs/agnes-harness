@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { runtimes } from '@agnes/code'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import { sessionSelection } from '../src/runtime/sessions/session.js'
 import { createTestHost } from '../testkit/index.js'
@@ -139,6 +139,51 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
       }
     },
   )
+
+  it('binds a cold resume to the requested lower tool policy and restores the original next time', async () => {
+    const { host, dataDir } = await open()
+    try {
+      const session = await host.createSession({ cwd: dataDir, preset: 'ptc', permission: 'workspace-write' })
+      const key = session.key
+      const originalToolPolicy = session.toolPolicy().id
+      const request = { key, cwd: dataDir, permission: 'read-only', resumePermission: 'local-test-turn' }
+      await expect(host.createSession(request)).rejects.toThrow()
+      await session.close()
+      await expect(host.createSession({ ...request, permission: 'full-access' })).rejects.toThrow()
+      const resumed = await host.createSession(request)
+      expect(resumed.toolPolicy().id).toBe('read-only')
+      expect(resumed.permissionContext.policy).toBe('read-only')
+      expect(await startRow(resumed)).toMatchObject({ permission: 'workspace-write' })
+      expect(await resumed.scan({ type: 'x/core/permission-resume', limit: 1 })).toMatchObject([
+        {
+          ignorable: true,
+          data: { from: 'workspace-write', to: 'read-only', receipt: request.resumePermission },
+        },
+      ])
+      await resumed.enqueue('next-turn', {
+        actor: resumed.d.actor,
+        content: [{ type: 'text', text: 'interrupted scoped prompt' }],
+        commandId: request.resumePermission,
+      })
+      await resumed.enqueue('next-turn', {
+        actor: resumed.d.actor,
+        commandId: 'child-finished',
+        kind: 'follow_up',
+        origin: 'system',
+        trust: 'untrusted',
+        system: { source: 'agnes/child', type: 'child-completed', summary: 'background finished', data: {} },
+        content: [{ type: 'text', text: 'background finished' }],
+      })
+      await resumed.close()
+      const restored = await host.createSession({ key, cwd: dataDir })
+      expect(restored.latest('inbox')).toMatchObject({ items: [] })
+      expect(restored.toolPolicy().id).toBe(originalToolPolicy)
+      expect(restored.permissionContext.policy).toBe('workspace-write')
+      await restored.close()
+    } finally {
+      await host.close()
+    }
+  })
 
   it('refuses to reopen a stored session under another level instead of ignoring the request', async () => {
     const { host, dataDir, options } = await open()
@@ -323,5 +368,72 @@ it('a live full-access choice governs a fixed application recipe and restores it
     await reopened.close()
   } finally {
     await next.close()
+  }
+})
+
+it.each(['read-only', 'workspace-write'] as const)(
+  'normal full-access session temporarily opens as %s',
+  async (permission) => {
+    const { host, dataDir } = await open()
+    try {
+      const original = await host.createSession({ cwd: dataDir, preset: 'ptc', permission: 'full-access' })
+      const key = original.key
+      await original.close()
+      const scoped = await host.createSession({
+        cwd: dataDir,
+        key,
+        permission,
+        resumePermission: 'scope-compatibility-check',
+      })
+      expect(scoped.permissionContext.policy).toBe(permission)
+      await scoped.close()
+    } finally {
+      await host.close()
+    }
+  },
+)
+
+it('closes an acquired writer after a cold permission retirement read fails and retries on the same Host', async () => {
+  const { host, dataDir } = await open()
+  try {
+    const initial = await host.createSession({ cwd: dataDir, preset: 'ptc', permission: 'workspace-write' })
+    const key = initial.key,
+      receipt = 'cold-recovery-fixture'
+    const storage = initial.d.log.storage
+    await initial.append([
+      initial.ev(
+        'x/core/permission-resume',
+        { from: 'workspace-write', to: 'read-only', receipt },
+        { ignorable: true },
+      ),
+    ])
+    await initial.enqueue('next-turn', {
+      actor: initial.d.actor,
+      content: [{ type: 'text', text: 'pending' }],
+      commandId: receipt,
+    })
+    await initial.close()
+    const scan = storage.scan.bind(storage)
+    const fail = vi.spyOn(storage, 'scan').mockImplementation(async (k, q) => {
+      if (
+        k === key &&
+        host.kernel.get(key) &&
+        Array.isArray(q.type) &&
+        q.type.includes('x/core/permission-resume')
+      )
+        throw new Error('retirement storage unavailable')
+      return scan(k, q)
+    })
+    await expect(host.createSession({ key, cwd: dataDir })).rejects.toThrow('retirement storage unavailable')
+    expect(host.kernel.get(key)).toBeUndefined()
+    fail.mockRestore()
+    const recovered = await host.createSession({ key, cwd: dataDir })
+    expect(recovered.permissionContext.policy).toBe('workspace-write')
+    expect(recovered.latest('inbox')).toMatchObject({ items: [] })
+    expect(await recovered.scan({ type: 'x/core/permission-resume-ended', limit: 2 })).toHaveLength(1)
+    await recovered.close()
+  } finally {
+    vi.restoreAllMocks()
+    await host.close()
   }
 })
