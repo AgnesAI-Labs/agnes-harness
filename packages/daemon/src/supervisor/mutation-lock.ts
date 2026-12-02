@@ -22,7 +22,8 @@ export class DaemonMutationLockError extends Error {
 }
 const hasCode = (error: unknown, code: string) =>
   error !== null && typeof error === 'object' && 'code' in error && error.code === code
-const isBusy = (error: unknown) => {
+const isBusy = (error: unknown, allowFsBusy: boolean) => {
+  if (allowFsBusy && hasCode(error, 'EBUSY')) return true
   if (!error || typeof error !== 'object' || !('errcode' in error) || typeof error.errcode !== 'number')
     return false
   return [5, 6].includes(error.errcode & 255)
@@ -34,6 +35,7 @@ export function acquireDaemonMutationLock(
   lockFile = 'mutation-lock.db',
 ): { release(): void } {
   let db: DatabaseSync | undefined
+  let allowFsBusy = true
   let stage = 'cannot prepare private daemon directory; check ownership and access permissions'
   try {
     const dir = join(dataDir, 'daemon')
@@ -53,10 +55,12 @@ export function acquireDaemonMutationLock(
     const stat = lstatSync(file)
     if (!stat.isFile() || stat.isSymbolicLink() || (windows && stat.nlink !== 1)) throw new Error()
     stage = 'lock permissions are unsafe or cannot be verified; check owner and private access'
+    allowFsBusy = false
     if (windows && !hasPrivateDaclSync(file)) {
       if (!['startup-lock.db', 'mutation-lock.db'].includes(lockFile)) throw new Error()
       windowsProtectPrivateFileSync(file)
     }
+    allowFsBusy = true
     stage =
       'cannot open lock database; check file access and database integrity without deleting active lock files'
     db = new DatabaseSync(file)
@@ -85,7 +89,7 @@ export function acquireDaemonMutationLock(
       /* Preserve the fixed acquisition error. */
     }
     throw new DaemonMutationLockError(
-      isBusy(error),
+      isBusy(error, allowFsBusy),
       hasCode(error, 'E_SYSTEM_NATIVE_UNAVAILABLE')
         ? 'Windows native helper unavailable; rebuild the complete local distribution'
         : stage,

@@ -1,8 +1,18 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { replacePublishedFileSync } from '../src/durable-replace.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  acquireOwnerFileLock,
+  pidExists,
+  releaseOwnerFileLock,
+  takeOverOwnerFileLock,
+} from '../runtime/owner-lock.mjs'
+import {
+  renameDirectoryNoReplaceWithRetrySync,
+  replacePublishedFileSync,
+  retryWindowsBusySync,
+} from '../src/durable-replace.js'
 import {
   mkdirDurablySync,
   publishFileDurablySync,
@@ -132,6 +142,84 @@ describe('Windows replacement while a reader holds the destination', () => {
       const reader = held(code, forMs)
       expect(() => replacePublishedFileSync('a.tmp', 'a.json', windows, reader.rename)).toThrow(code)
       if (!windows || code === 'ENOENT') expect(reader.calls()).toBe(1)
+    }
+  })
+
+  it('retries transient EBUSY and win32 sharing violations through retryWindowsBusySync', () => {
+    let attempts = 0
+    const value = retryWindowsBusySync(true, () => {
+      if (++attempts === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      if (attempts === 2) throw Object.assign(new Error('sharing'), { win32Code: 32 })
+      if (attempts === 3) throw Object.assign(new Error('native sharing'), { code: 'EIO', win32Code: 32 })
+      return 'ok'
+    })
+    expect(value).toBe('ok')
+    expect(attempts).toBe(4)
+    expect(() =>
+      retryWindowsBusySync(false, () => {
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      }),
+    ).toThrow('busy')
+  })
+
+  it('retries no-replace directory move only when target is absent and refuses existing target at once', () => {
+    const root = directory()
+    const absent = join(root, 'absent')
+    let attempts = 0
+    renameDirectoryNoReplaceWithRetrySync('src', absent, absent, true, () => {
+      if (++attempts < 3) throw Object.assign(new Error('held'), { code: 'EACCES', win32Code: 5 })
+    })
+    expect(attempts).toBe(3)
+
+    const occupied = join(root, 'occupied')
+    mkdirSync(occupied)
+    let occupiedCalls = 0
+    expect(() =>
+      renameDirectoryNoReplaceWithRetrySync('src', occupied, occupied, true, () => {
+        occupiedCalls++
+      }),
+    ).toThrow(expect.objectContaining({ code: 'EEXIST' }))
+    expect(occupiedCalls).toBe(0)
+
+    const raced = join(root, 'raced')
+    let racedCalls = 0
+    expect(() =>
+      renameDirectoryNoReplaceWithRetrySync('src', raced, raced, true, () => {
+        racedCalls++
+        mkdirSync(raced)
+        throw Object.assign(new Error('held'), { code: 'EACCES', win32Code: 5 })
+      }),
+    ).toThrow(expect.objectContaining({ code: 'EEXIST' }))
+    expect(racedCalls).toBe(1)
+  })
+})
+
+describe('owner-lock runtime helper', () => {
+  it('acquires, detects contention, takes over stale locks, and handles Windows EPERM on pidExists', () => {
+    const root = directory()
+    const lock = join(root, 'owner.lock')
+    expect(acquireOwnerFileLock(lock, { pid: process.pid, token: 't1' })).toBe(true)
+    expect(acquireOwnerFileLock(lock, { pid: process.pid, token: 't2' })).toBe(false)
+    expect(readdirSync(root)).toEqual(['owner.lock'])
+    // Mismatched token must restore the lock instead of deleting a live owner's file.
+    takeOverOwnerFileLock(lock, 'wrong-token')
+    expect(acquireOwnerFileLock(lock, { pid: process.pid, token: 't2' })).toBe(false)
+    takeOverOwnerFileLock(lock, 't1')
+    expect(acquireOwnerFileLock(lock, { pid: process.pid, token: 't2' })).toBe(true)
+    releaseOwnerFileLock(lock, 't2')
+    expect(readdirSync(root)).toEqual([])
+    expect(pidExists(process.pid)).toBe(true)
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('not permitted'), { code: 'EPERM' })
+    })
+    try {
+      expect(pidExists(999_999)).toBe(true)
+      killSpy.mockImplementationOnce(() => {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' })
+      })
+      expect(pidExists(999_999)).toBe(false)
+    } finally {
+      killSpy.mockRestore()
     }
   })
 })

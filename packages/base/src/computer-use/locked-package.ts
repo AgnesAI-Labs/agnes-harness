@@ -527,22 +527,22 @@ async function withActivationLock<T>(root: string, operation: () => Promise<T>):
   )
     throw new Error('locked package activation lock is unsafe')
   const database = new DatabaseSync(lock)
-  const after = await lstat(lock)
-  if (
-    !after.isFile() ||
-    after.isSymbolicLink() ||
-    after.nlink !== 1 ||
-    after.dev !== before.dev ||
-    after.ino !== before.ino ||
-    (uid !== undefined && after.uid !== uid) ||
-    !hasPrivateDaclSync(lock) ||
-    (await realpath(lock)) !== lock
-  ) {
-    database.close()
-    throw new Error('locked package activation lock changed during open')
-  }
+  let verified = false
   let began = false
   try {
+    const after = await lstat(lock)
+    if (
+      !after.isFile() ||
+      after.isSymbolicLink() ||
+      after.nlink !== 1 ||
+      after.dev !== before.dev ||
+      after.ino !== before.ino ||
+      (uid !== undefined && after.uid !== uid) ||
+      !hasPrivateDaclSync(lock) ||
+      (await realpath(lock)) !== lock
+    )
+      throw new Error('locked package activation lock changed during open')
+    verified = true
     try {
       database.exec('PRAGMA busy_timeout = 0;')
       database.exec('BEGIN IMMEDIATE;')
@@ -569,7 +569,7 @@ async function withActivationLock<T>(root: string, operation: () => Promise<T>):
     throw error
   } finally {
     database.close()
-    await syncDirectory(root)
+    if (verified) await syncDirectory(root)
   }
 }
 

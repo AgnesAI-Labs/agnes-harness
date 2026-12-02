@@ -20,11 +20,12 @@ import { nativeLoadError } from './native-error.js'
 export { NODE_MEMORY_FLAGS, withNodeMemoryFlags } from '../runtime/node-flags.mjs'
 export { nodeArtifactGcPreparationRuntime } from './artifact-gc-preparation.js'
 export { commandPath } from './command-path.js'
+export { replacePublishedFileSync, retryWindowsBusySync } from './durable-replace.js'
 export { trimNativeHeap } from './native-heap.js'
 
 import { dirname, isAbsolute, join, parse, resolve, toNamespacedPath } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { replacePublishedFileSync } from './durable-replace.js'
+import * as durable from './durable-replace.js'
 import { syncTreeBatched } from './tree-sync.js'
 import type { PipeReservation } from './windows-pipe-listener.js'
 import type { OwnedPipe } from './windows-pipe-stream.js'
@@ -550,7 +551,7 @@ export function windowsProtectPrivateFileSync(path: string): void {
     throw Object.assign(new Error('Rebuild native artifact for private lock migration'), {
       code: 'E_SYSTEM_NATIVE_UNAVAILABLE',
     })
-  implementation(target)
+  durable.retryWindowsSharingSync(true, () => implementation(target))
 }
 
 /** Initialization only: refuses broad/foreign/reparse directories and preserves existing access entries. */
@@ -558,7 +559,7 @@ export function windowsProtectPrivateDirectorySync(path: string): void {
   const target = filePath(path)
   if (!windows)
     throw Object.assign(new Error('Windows directory protection is unavailable'), { code: 'ENOSYS' })
-  native().protectPrivateDirectory(target)
+  durable.retryWindowsSharingSync(true, () => native().protectPrivateDirectory(target))
 }
 
 /** Creates missing ancestors privately; never rewrites an existing ancestor's permissions. */
@@ -566,31 +567,12 @@ export function windowsEnsurePrivateDirectorySync(path: string): void {
   filePath(path)
   if (!windows)
     throw Object.assign(new Error('Windows directory protection is unavailable'), { code: 'ENOSYS' })
-  const missing: string[] = []
-  let cursor = resolve(path)
-  for (;;) {
-    try {
-      const stat = lstatSync(cursor)
-      if (!stat.isDirectory() || stat.isSymbolicLink())
-        throw Object.assign(new Error('Expected a real directory'), { code: 'EACCES' })
-      if (missing.length === 0) windowsProtectPrivateDirectorySync(cursor)
-      break
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      const parent = dirname(cursor)
-      if (parent === cursor) throw error
-      missing.push(cursor)
-      cursor = parent
-    }
-  }
-  for (const directory of missing.reverse()) {
-    try {
-      createPrivateDirectorySync(directory)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      windowsProtectPrivateDirectorySync(directory)
-    }
-  }
+  durable.ensureWindowsPrivateDirectorySync(
+    path,
+    createPrivateDirectorySync,
+    hasPrivateDaclSync,
+    windowsProtectPrivateDirectorySync,
+  )
 }
 function filePath(path: string): string {
   if (
@@ -675,7 +657,7 @@ export function renameWriteThroughSync(from: string, to: string): void {
   const source = filePath(from),
     target = filePath(to)
   if (windows) {
-    replacePublishedFileSync(source, target, true, (a, b) => native().renameWriteThrough(a, b))
+    durable.replacePublishedFileSync(source, target, true, (a, b) => native().renameWriteThrough(a, b))
     for (const dir of new Set([dirname(resolve(from)), dirname(resolve(to))])) syncDirectorySync(dir)
     return
   }
@@ -709,19 +691,27 @@ export function publishFileDurablySync(
   options: { replace?: boolean; mode?: number } = {},
 ): boolean {
   const temporary = `${path}.${randomUUID()}.tmp`
+  let published = false
   try {
     writeFileSync(temporary, bytes, { mode: options.mode ?? 0o600, flag: 'wx', flush: true })
-    if (options.replace) replacePublishedFileSync(temporary, path, windows)
-    else
+    if (options.replace) {
+      durable.replacePublishedFileSync(temporary, path, windows)
+      published = true
+    } else
       try {
-        linkSync(temporary, path)
+        durable.retryWindowsBusySync(windows, () => linkSync(temporary, path))
+        published = true
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
-        throw error
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       }
   } finally {
-    rmSync(temporary, { force: true })
+    try {
+      durable.retryWindowsBusySync(windows, () => rmSync(temporary, { force: true }))
+    } catch {
+      // Unreferenced *.tmp leftovers are inert; never mask primary errors or abort post-commit flush.
+    }
   }
+  if (!published) return false
   syncDirectorySync(dirname(resolve(path)))
   return true
 }
@@ -735,9 +725,13 @@ export function replaceFileAtomicSync(path: string, bytes: string, mode = 0o600)
   const temporary = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temporary, bytes, { mode, flag: 'wx' })
-    replacePublishedFileSync(temporary, path, windows)
+    durable.replacePublishedFileSync(temporary, path, windows)
   } finally {
-    rmSync(temporary, { force: true })
+    try {
+      durable.retryWindowsBusySync(windows, () => rmSync(temporary, { force: true }))
+    } catch {
+      // Preserve primary error and never fail after atomic replacement succeeded.
+    }
   }
 }
 
@@ -813,7 +807,7 @@ export function syncTreeBatchedSync(...roots: string[]): void {
 
 /** Removes one file and flushes the parent directory so the removal survives power loss. A missing file or directory is success. */
 export function removeFileDurablySync(path: string): void {
-  rmSync(path, { force: true })
+  durable.retryWindowsBusySync(windows, () => rmSync(path, { force: true }))
   try {
     syncDirectorySync(dirname(resolve(path)))
   } catch (error) {
@@ -892,7 +886,7 @@ export function renameDirectoryNoReplaceSync(from: string, to: string): void {
     throw Object.assign(new Error('Rebuild native artifact for no-replace directory publication'), {
       code: 'E_SYSTEM_NATIVE_UNAVAILABLE',
     })
-  implementation(source, target)
+  durable.renameDirectoryNoReplaceWithRetrySync(source, target, to, windows, implementation)
   if (windows) return
   for (const directory of new Set([dirname(source), dirname(target)])) syncDirectorySync(directory)
 }

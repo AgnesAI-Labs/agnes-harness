@@ -1064,6 +1064,8 @@ describe('locked Computer Use package activation', () => {
     }).catch((cause: unknown) => cause)
     expect(error).toBeInstanceOf(Error)
     expect((error as Error).message).not.toContain('activation is busy')
+    // Failed lock open/validation must close its SQLite handle so Windows can remove the lock file.
+    await rm(lock)
   })
 
   it('does not expose rejected credential material in errors', () => {
