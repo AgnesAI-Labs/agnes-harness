@@ -5,6 +5,7 @@ import { OwnedRegistryTable } from '../registry/owner-batch.js'
 export type ProjectionDef<S> = {
   key: string
   stateVersion: number
+  inputEventTypes?: readonly string[]
   stateSchema?: (state: unknown) => boolean
   init(): S
   apply(state: S, event: Event): S
@@ -148,6 +149,38 @@ export class ProjectionRegistry {
     return this.foldEntry(sessionKey, entry, rows, rows.at(-1)?.seq ?? afterSeq, true)
   }
 
+  readPlan(sessionKey: string, key: string, asOfSeq: Seq) {
+    const entry = this.entries.get(key)
+    const failure = entry?.quarantine.get(sessionKey)
+    return {
+      unavailable: !entry || (failure !== undefined && failure.seq <= asOfSeq),
+      types: entry?.def.inputEventTypes,
+    }
+  }
+
+  /** Independent cursor at the caller's horizon. Only complete session-wide snapshots are published. */
+  beginRead(sessionKey: string, key: string, horizon: Seq, laneOnly = false) {
+    const entry = this.entries.get(key)
+    if (!entry || this.readPlan(sessionKey, key, horizon).unavailable) return undefined
+    const cached = laneOnly ? undefined : entry.cache.get(sessionKey)
+    const cache = new Map<string, ProjectionCacheLine>()
+    if (cached && cached.seq <= horizon) cache.set(sessionKey, cached)
+    const cursor = { ...entry, cache }
+    return {
+      after: cache.get(sessionKey)?.seq,
+      types: entry.def.inputEventTypes,
+      stale: () => this.entries.get(key) !== entry,
+      fold: (rows: Event[], upto: Seq, complete = false): Unit => {
+        if (this.entries.get(key) !== entry) return { error: 'unavailable' }
+        const result = this.foldEntry(sessionKey, cursor, rows, upto, false)
+        const line = cache.get(sessionKey)
+        if (complete && !laneOnly && line && (entry.cache.get(sessionKey)?.seq ?? 0) <= line.seq)
+          entry.cache.set(sessionKey, line)
+        return result
+      },
+    }
+  }
+
   failures(): ProjectionFailure[] {
     return this.failed.map((failure) => ({ ...failure }))
   }
@@ -214,7 +247,7 @@ export class ProjectionRegistry {
           )
         state = next
       }
-      cache.set(sessionKey, { key, seq, ver: def.stateVersion, state })
+      cache.set(sessionKey, { key, seq: Math.max(seq, upto), ver: def.stateVersion, state })
       return {
         state,
         ...(def.view ? { view: def.view(state) } : {}),

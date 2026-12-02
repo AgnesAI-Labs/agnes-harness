@@ -161,6 +161,18 @@ export async function forkInto(
             ...(opener.delegation ? { delegation: opener.delegation } : {}),
           },
         },
+        ...(!opener.delegation
+          ? [
+              {
+                type: 'x/core/human-fork' as const,
+                origin: 'system' as const,
+                trust: 'trusted' as const,
+                actor: opener.actor,
+                data: {},
+                ignorable: true as const,
+              },
+            ]
+          : []),
         {
           type: 'budget.state',
           actor: opener.actor,

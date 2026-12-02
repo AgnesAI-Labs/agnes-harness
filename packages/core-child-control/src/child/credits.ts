@@ -42,10 +42,10 @@ export function conservativeSerializedTokens(value: unknown): number {
   }
   if (typeof json !== 'string' || !Number.isSafeInteger(json.length))
     throw new CoreError('E_BUDGET', 'billable request content cannot be serialized')
-  return json.length
+  return new TextEncoder().encode(json).length
 }
 
-/** Catalogue prices are credits per million tokens. */
+/** Upper-bound fee in the currency of the supplied per-million tariff (USD for catalogue prices). */
 export function conservativeModelCredits(
   inputTokens: number,
   maxTokens: number,
@@ -53,7 +53,8 @@ export function conservativeModelCredits(
 ): number {
   const input = Math.max(0, inputTokens)
   const output = Math.max(0, maxTokens)
-  const raw = (input * cost.input + output * cost.output + input * Math.max(0, cost.cacheWrite)) / 1_000_000
+  const raw =
+    (input * (cost.input + Math.max(cost.cacheRead, cost.cacheWrite)) + output * cost.output) / 1_000_000
   if (!Number.isFinite(raw) || raw < 0) throw new CoreError('E_BUDGET', 'conservative fee is not finite')
   return raw
 }

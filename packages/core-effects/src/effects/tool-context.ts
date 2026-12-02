@@ -197,10 +197,12 @@ export type ChildrenFactory = {
  * message carries it. Core checks that before a session opens and refuses to open one otherwise.
  */
 export type FsOps = {
+  withReviewedResources?<T>(resources: ReadonlyMap<string, string>, run: () => Promise<T>): Promise<T>
   /** Host-owned admission for bounded native writes; never grants an arbitrary filesystem path. */
   authorizeWrite?(path: string): Promise<void>
   authorizeRemove?(path: string, opts?: { recursive?: boolean }): Promise<void>
   rm?(path: string, opts?: { recursive?: boolean }): Promise<void>
+  resolveResource?(path: string): Promise<string | undefined>
   preflight?(path: string, mode: 'read' | 'write'): Promise<void>
   /**
    * Whether the path, resolved through symlinks, names an agh configuration or instruction file:
@@ -216,6 +218,7 @@ export type FsOps = {
 }
 
 export type ToolContextDeps = {
+  boundResources?: ReadonlyMap<string, string>
   decisions?: import('@agnes/extension-api').DecisionPort
   sessionKey: string
   lane: string
@@ -328,6 +331,7 @@ export function buildToolContext(
     checkpoints.set(path, snap.id)
   }
   const workspaceFiles: FsOps = {
+    ...(d.fsOps.resolveResource ? { resolveResource: d.fsOps.resolveResource } : {}),
     read: (path, opts) => d.fsOps.read(path, opts),
     // A custom provider can perform its own mutation before delegating to the workspace.
     write: async (path, data) => {
@@ -747,6 +751,7 @@ export function buildToolContext(
           : run(),
       refuseMemory,
     )
+  const resource = (path: string) => d.boundResources?.get(path) ?? path
   const remove = files.remove?.bind(files)
   const replaceExact = files.replaceExact?.bind(files)
   return effects.bind({
@@ -754,33 +759,39 @@ export function buildToolContext(
     ...effects.guard(context, ['exec', 'requestCompaction']),
     ...(files.recall ? { memory: Object.freeze({ recall: (query) => files.recall!(query) }) } : {}),
     fs: {
-      read: (path, options) => files.read(path, options),
-      write: (path, content) => write(() => files.write(path, content)),
+      read: (path, options) => files.read(resource(path), options),
+      write: (path, content) => write(() => files.write(resource(path), content)),
       ...(d.fsOps.create
         ? {
             create: (path: string, data: Uint8Array) =>
               effects.write(async () => {
                 const bytes = data.slice()
-                await checkpointWrite(path, true)
+                await checkpointWrite(resource(path), true)
                 call.signal.throwIfAborted()
-                return d.fsOps.create!(path, bytes)
+                return d.fsOps.create!(resource(path), bytes)
               }),
           }
         : {}),
-      list: (path) => files.list(path),
-      stat: (path) => files.stat(path),
-      ...(files.revision ? { revision: (path: string) => files.revision!(path) } : {}),
-      ...(remove ? { remove: (path: string) => write(() => remove(path)) } : {}),
+      list: (path) => files.list(resource(path)),
+      stat: (path) => files.stat(resource(path)),
+      ...(d.boundResources || files.resolveResource
+        ? {
+            resolveResource: async (path: string) =>
+              d.boundResources?.get(path) ?? files.resolveResource?.(path),
+          }
+        : {}),
+      ...(files.revision ? { revision: (path: string) => files.revision!(resource(path)) } : {}),
+      ...(remove ? { remove: (path: string) => write(() => remove(resource(path))) } : {}),
       ...(memory && 'root' in memory.session && typeof memory.session.root === 'string'
         ? { [Symbol.for('agnes.fs.memoryRoot')]: memory.session.root }
         : {}),
       ...(replaceExact
         ? {
             replaceExact: (path: string, oldText: string, newText: string) =>
-              write(() => replaceExact(path, oldText, newText)),
+              write(() => replaceExact(resource(path), oldText, newText)),
           }
         : {}),
-      checkpointOf: (path) => checkpoints.get(path),
+      checkpointOf: (path) => checkpoints.get(resource(path)),
     },
     net: effects.guard(context.net),
     sandbox: effects.guard(context.sandbox, ['openProcess']),

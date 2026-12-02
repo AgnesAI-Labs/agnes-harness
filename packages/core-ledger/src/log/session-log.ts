@@ -46,6 +46,8 @@ export type { FullVerifyReport } from './history-verification.js'
 export type AppendOptions = {
   /** Internal per-invocation writer claim, never serialized or exposed to extensions. */
   backgroundAuthority?: object
+  /** Cancellation discards optional rule notifications while preserving settled effects and row indices. */
+  reminderSignal?: AbortSignal
   /** Backend command authority recheck after queued writes, immediately before storage commit. */
   beforeCommit?: () => void | Promise<void>
   /** Synchronous authority fence after async rechecks, with no await before commit admission. */
@@ -745,6 +747,12 @@ export class SessionLogImpl {
           'verifying history; retry the evidence operation after verification',
         )
       opts.commitCheck?.()
+      if (opts.reminderSignal?.aborted) {
+        for (const [i, row] of events.entries())
+          if (row.type === 'x/core/tool-reminder') {
+            events[i] = { ...row, type: 'x/core/cancelled-reminder', data: {} }
+          }
+      }
       forkChecks.get(this)?.()
       let committed: CommitReceipt
       const stamped = events.map((e, i) => ({ ...e, seq: this.lastSeqValue + i + 1 }))
