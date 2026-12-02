@@ -11,6 +11,7 @@ import {
   type AuthoringTests,
   type AuthoringWriteParams,
   jcs,
+  type PackagePreview,
   validatePackageAdminData,
 } from '@agnes/protocol'
 import {
@@ -50,6 +51,17 @@ const candidateSource = (path: string) => ({
   type: 'file' as const,
   ref: 'file:' + path.split(sep).join('/'),
 })
+/**
+ * The preview as the candidate file keeps it. `presentation.requiredMcp` is derived again on every
+ * inspection; an older Host validates this file against its own closed schema and would report the
+ * candidate unavailable over it, so it is not stored.
+ */
+function storedPreview(preview: PackagePreview): PackagePreview {
+  if (!preview.presentation?.requiredMcp) return preview
+  const { requiredMcp: _derived, ...presentation } = preview.presentation
+  return { ...preview, presentation }
+}
+
 export class AuthoringCandidates {
   private readonly rejections = new Map<string, string>()
   private readonly publications = new Set<string>()
@@ -413,7 +425,7 @@ export class AuthoringCandidates {
       return a === b ? [] : [{ path, before: a, after: b }]
     })
     record.value.preview = {
-      ...preview,
+      ...storedPreview(preview),
       source: { type: 'file', ref: 'file:./reviewed-candidate' },
       provenance: {
         ...preview.provenance,

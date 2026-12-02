@@ -550,6 +550,16 @@ const PUBLIC_ERROR_COPY = {
       "action": "请安装其固定的 ID 和版本后再重试。"
     }
   },
+  "mcpUnavailable": {
+    "en": {
+      "reason": "Before this agent can start, these MCP connections must be configured, enabled and trusted.",
+      "action": "Configure, trust and enable them under Plugins → Connections (MCP), then try again."
+    },
+    "zh-CN": {
+      "reason": "启动此智能体前，需要先配置、启用并信任这些 MCP 连接。",
+      "action": "请在「插件 → 连接（MCP）」中配置、信任并启用后重试。"
+    }
+  },
   "sandboxUnavailable": {
     "en": {
       "reason": "Required execution isolation is unavailable.",
@@ -799,6 +809,7 @@ export const PUBLIC_ERROR_CONTRACT = {
   "BUNDLE_UNAVAILABLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["bundleUnavailable"], reasons: {  } },
   "PROVIDER_UNCONFIGURED": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["providerUnconfigured"], reasons: {  } },
   "LOOP_MISSING": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["loopMissing"], reasons: {  } },
+  "MCP_UNAVAILABLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["mcpUnavailable"], reasons: {  } },
   "SANDBOX_UNAVAILABLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["sandboxUnavailable"], reasons: {  } },
   "E_RESOURCE_UNSUPPORTED": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["unavailable"], reasons: {  } },
   "REVISION_CONFLICT": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.conflict", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["conflict"], reasons: {  } },

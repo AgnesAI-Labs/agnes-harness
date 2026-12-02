@@ -844,3 +844,34 @@ it('names the shipped copy and its app access only when the Host proved them', (
   expect(shipped).toContain('bundled app access once trusted and enabled')
   expect(formatPreview({ ...preview, bundledOrigin: {} })).not.toContain('bundled app access')
 })
+
+it('lists the MCP connections the bundles need and their state, without blocking install', () => {
+  expect(formatPreview(preview)).not.toContain('required MCP connections')
+  const needs = formatPreview({
+    ...preview,
+    presentation: {
+      rows: [],
+      requiredMcp: [
+        { id: 'career-map', bundles: ['@fixture/career#workflow'] },
+        { id: 'jobs', bundles: ['@fixture/career#workflow'] },
+      ],
+    },
+    mcpRequirements: [
+      { id: 'career-map', bundles: ['@fixture/career#workflow'], configured: false },
+      { id: 'jobs', bundles: ['@fixture/career#workflow'], configured: true },
+    ],
+  })
+  expect(needs).toContain(
+    'required MCP connections career-map (not configured, not enabled or not trusted), jobs (configured)',
+  )
+  expect(needs).toContain(
+    'install is not blocked: configure, trust and enable them under Plugins → Connections (MCP)',
+  )
+  expect(needs).toContain('blockers none')
+  const unknown = formatPreview({
+    ...preview,
+    presentation: { rows: [], requiredMcp: [{ id: 'career-map', bundles: ['@fixture/career#workflow'] }] },
+  })
+  expect(unknown).toContain('required MCP connections career-map\n')
+  expect(unknown).not.toContain('install is not blocked')
+})

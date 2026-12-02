@@ -20,6 +20,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { InstallReview, shortSource } from '../admin/plugins/install-review.js'
 import { ApplicationPreviewSummary } from '../settings/application-preview.js'
 import { AGENTS_NAMESPACE, agentsCatalog } from './agents-locale.js'
+import { agentMissingMcp } from './catalog.js'
 import type { BusinessAgentsData } from './gallery.js'
 import { startGets } from './start-dialog.js'
 import {
@@ -193,6 +194,11 @@ export function ApplicationCard({
                 <li key={agent.ref}>
                   <strong>{agent.launch.title[locale] ?? agent.launch.title.en}</strong>
                   <p>{agent.launch.description[locale] ?? agent.launch.description.en}</p>
+                  {agentMissingMcp(installed, agent.ref).length > 0 && (
+                    <p data-testid="application-agent-needs-mcp">
+                      {t('needsMcp', { ids: agentMissingMcp(installed, agent.ref).join(', ') })}
+                    </p>
+                  )}
                   {!entry.application?.workbench &&
                     ready &&
                     onStartAgent &&

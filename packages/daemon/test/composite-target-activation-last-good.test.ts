@@ -218,10 +218,19 @@ it('probes and publishes one reviewed target for a parent and its dependent', as
   expect(delivered?.digest).toBe(next.digest)
 })
 
-it.each(['extension-only', 'mixed', 'surface-only', 'client-only', 'static-skills'] as const)(
+const readinessKinds = [
+  'extension-only',
+  'mixed',
+  'surface-only',
+  'client-only',
+  'static-skills',
+  'configuration-only',
+] as const
+it.each(readinessKinds)(
   'observes dormant backend runtime without suppressing independent %s readiness',
   async (kind) => {
     const backend = kind === 'extension-only' || kind === 'mixed'
+    const staticKind = kind === 'static-skills' || kind === 'configuration-only'
     let generation: number | undefined
     let eligible = true
     const artifact = target(backend ? [pluginRow('ext:pkg/main', `pkg@${snap1}/main`, snap1)] : [])
@@ -236,9 +245,10 @@ it.each(['extension-only', 'mixed', 'surface-only', 'client-only', 'static-skill
           ? [{ kind: 'skill' }]
           : kind === 'client-only'
             ? [{ kind: 'extension', client: {}, capabilities: { ui: true } }]
-            : kind === 'extension-only'
+            : kind === 'extension-only' || kind === 'configuration-only'
               ? []
               : [{ kind: 'surface' }],
+      configurationOnly: () => kind === 'configuration-only',
       surfaceRunningRevision: () => 'surface',
       desiredSurfaceRevision: () => 'surface',
       clientRosterMatch: () => true,
@@ -248,9 +258,9 @@ it.each(['extension-only', 'mixed', 'surface-only', 'client-only', 'static-skill
       deliver: async () => {},
     })
     expect(await activation.actual?.('default', 'pkg')).toMatchObject({
-      actual: backend || kind === 'static-skills' ? 'not-running' : 'running',
+      actual: backend || staticKind ? 'not-running' : 'running',
     })
-    if (kind === 'static-skills') {
+    if (staticKind) {
       generation = 1
       store.qualifyConverged(1, artifact, { hash: artifact.identity.treeHash, ok: true, rows: [] })
       expect(await activation.actual?.('default', 'pkg')).toMatchObject({
@@ -278,3 +288,28 @@ it.each(['extension-only', 'mixed', 'surface-only', 'client-only', 'static-skill
     }
   },
 )
+
+it('does not call a package with no contributions ready unless it declares Bundle configuration', async () => {
+  const artifact = target([])
+  const store = new CompositeTargetStore(sqliteTables().table('empty-package'), 'default')
+  store.publishDesired(artifact)
+  store.qualifyConverged(1, artifact, { hash: artifact.identity.treeHash, ok: true, rows: [] })
+  let configurationOnly = false
+  const activation = createCompositeTargetActivation({
+    store,
+    workerGeneration: () => 1,
+    workerStarting: () => false,
+    contributions: () => [],
+    configurationOnly: () => configurationOnly,
+    lifecycleEligible: () => true,
+    packageIdentity: () => ({ integrity: snap1 }),
+    probe: async () => {},
+    deliver: async () => {},
+  })
+  expect(await activation.actual?.('default', 'pkg')).toMatchObject({ actual: 'not-running' })
+  configurationOnly = true
+  expect(await activation.actual?.('default', 'pkg')).toMatchObject({
+    actual: 'running',
+    actualIntegrity: snap1,
+  })
+})

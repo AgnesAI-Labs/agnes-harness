@@ -2143,6 +2143,14 @@
               }
             },
             {
+              "const": "MCP_UNAVAILABLE",
+              "x-public-error": {
+                "rpc": "SEMANTIC_REJECTED",
+                "messageKey": "appServer.errors.unavailable",
+                "copy": "mcpUnavailable"
+              }
+            },
+            {
               "const": "SANDBOX_UNAVAILABLE",
               "x-public-error": {
                 "rpc": "SEMANTIC_REJECTED",
@@ -5091,6 +5099,16 @@
       "zh-CN": {
         "reason": "所选 Loop 尚未安装。",
         "action": "请安装其固定的 ID 和版本后再重试。"
+      }
+    },
+    "mcpUnavailable": {
+      "en": {
+        "reason": "Before this agent can start, these MCP connections must be configured, enabled and trusted.",
+        "action": "Configure, trust and enable them under Plugins → Connections (MCP), then try again."
+      },
+      "zh-CN": {
+        "reason": "启动此智能体前，需要先配置、启用并信任这些 MCP 连接。",
+        "action": "请在「插件 → 连接（MCP）」中配置、信任并启用后重试。"
       }
     },
     "sandboxUnavailable": {

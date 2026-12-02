@@ -1,4 +1,5 @@
 import type { PackageInstalledDescriptor } from '@agnes/protocol'
+import { homeNavigation } from '@agnes/web-client'
 import { expect, it } from 'vitest'
 import { offeredActions } from '../src/admin/plugins/admin/confirms.js'
 import type { PluginAdminPage } from '../src/admin/plugins/admin/page.js'
@@ -124,4 +125,34 @@ it('opens restart guidance without claiming or dispatching a restart', async () 
   await projectedStatusAction(owner, item)?.run()
   expect(confirmation?.description()).toBe('status.restartHelp')
   await expect(confirmation?.run()).resolves.toBeUndefined()
+})
+
+it('takes a plugin that needs an MCP connection to the MCP tab of the plugins page', async () => {
+  const opened: unknown[] = []
+  const stop = homeNavigation.subscribe(() => opened.push(homeNavigation.getSnapshot()))
+  let closed = false
+  const item = {
+    ...plugin('file:./career', 'local-source'),
+    primaryStatus: {
+      state: 'blocked',
+      reasonCode: 'mcp-required',
+      nextAction: 'configure-mcp',
+      reason: { en: 'Needs setup.', 'zh-CN': '需要配置。' },
+    },
+  } as PackageInstalledDescriptor
+  const owner = {
+    viewContext: () => ({ t: (key: string) => key, packageBusy: () => false }),
+    closeDetail: () => {
+      closed = true
+    },
+  } as unknown as PluginAdminPage
+  const action = projectedStatusAction(owner, item)
+  expect(action?.label).toBe('status.configure-mcp')
+  try {
+    await action?.run()
+  } finally {
+    stop()
+  }
+  expect(closed).toBe(true)
+  expect(opened.at(-1)).toEqual({ id: 'plugins', selection: { tab: 'mcp' } })
 })

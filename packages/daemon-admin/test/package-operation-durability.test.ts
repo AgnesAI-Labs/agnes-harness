@@ -237,3 +237,48 @@ it('keeps the derived bundled-origin fact out of the journal so an older daemon 
   expect(reread?.operation.preview).toEqual(valid('PackagePreview'))
   expect(reread?.operation.installed).toEqual(valid('PackageInstalledDescriptor'))
 })
+
+it('keeps required MCP facts and the status naming them out of the journal', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agnes-operation-mcp-'))
+  roots.push(root)
+  const rows = (await readFile('packages/protocol/fixtures/package-admin/package-admin.jsonl', 'utf8'))
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { name: string; kind: string; target: string; payload: unknown })
+  const valid = (name: string) =>
+    structuredClone(rows.find((row) => row.target === 'config' && row.name === name && row.kind === 'valid'))
+      ?.payload as Record<string, unknown>
+  const mcp = {
+    presentation: { rows: [], requiredMcp: [{ id: 'career-map', bundles: ['@fixture/career#workflow'] }] },
+    mcpRequirements: [{ id: 'career-map', bundles: ['@fixture/career#workflow'], configured: false }],
+  }
+  const status = {
+    state: 'ready',
+    reasonCode: 'mcp-required',
+    nextAction: 'configure-mcp',
+    reason: { en: 'Needs setup.', 'zh-CN': '需要配置。' },
+  }
+  const store = new FilePackageOperationStore(root)
+  const now = new Date().toISOString()
+  await store.admit(inspect('op-mcp', now))
+  await store.update('op-mcp', (current) =>
+    withOperationState(current, {
+      state: 'completed',
+      progress: 100,
+      now,
+      preview: { ...valid('PackagePreview'), ...mcp } as never,
+      installed: { ...valid('PackageInstalledDescriptor'), ...mcp, primaryStatus: status } as never,
+    }),
+  )
+  const live = await store.get('local-dev', 'op-mcp')
+  expect(live?.operation.preview?.mcpRequirements).toEqual(mcp.mcpRequirements)
+  expect(validatePackageAdminData('PackageOperation', live?.operation).ok).toBe(true)
+  const text = await readFile(join(root, 'operations.json'), 'utf8')
+  for (const word of ['requiredMcp', 'mcpRequirements', 'mcp-required']) expect(text).not.toContain(word)
+  const reread = await new FilePackageOperationStore(root).get('local-dev', 'op-mcp')
+  expect(reread?.operation.preview).toEqual({ ...valid('PackagePreview'), presentation: { rows: [] } })
+  expect(reread?.operation.installed).toEqual({
+    ...valid('PackageInstalledDescriptor'),
+    presentation: { rows: [] },
+  })
+})

@@ -19,6 +19,8 @@ const catalog: LocaleCatalog = {
     'install-dependency': 'Install dependency',
     restart: 'Restart instructions',
     repin: 'Review pins',
+    'needs-setup': 'Needs setup',
+    'configure-mcp': 'Set up MCP connections',
     unconfirmed: 'The backend has not confirmed plugin status.',
   },
   'zh-CN': {
@@ -34,6 +36,8 @@ const catalog: LocaleCatalog = {
     'install-dependency': '安装依赖',
     restart: '重启说明',
     repin: '审阅固定版本',
+    'needs-setup': '需要配置',
+    'configure-mcp': '配置 MCP 连接',
     unconfirmed: '后台尚未确认插件状态。',
   },
 }
@@ -47,7 +51,8 @@ export function PluginPrimaryStatus({
   action?: { disabled: boolean; run(): void | Promise<void> } | undefined
 }) {
   const { t, locale } = useUiText('@agnes/web-ui/plugin-primary-status', catalog)
-  const state = status?.state ?? 'blocked'
+  // Installed and running, but a required MCP connection is not set up yet: not a failure.
+  const state = status?.reasonCode === 'mcp-required' ? 'needs-setup' : (status?.state ?? 'blocked')
   return (
     <div data-testid="plugin-primary-status" data-state={state}>
       <Badge
@@ -56,7 +61,7 @@ export function PluginPrimaryStatus({
             ? 'ok'
             : state === 'untrusted' || state === 'blocked'
               ? 'bad'
-              : state === 'restart-required'
+              : state === 'restart-required' || state === 'needs-setup'
                 ? 'warn'
                 : 'off'
         }

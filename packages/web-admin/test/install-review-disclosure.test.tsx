@@ -258,3 +258,58 @@ it.each(['en', 'zh-CN'] as const)('summarizes every capability a manifest can de
   )
   for (const line of full) expect(line).toContain('a.five')
 })
+
+it.each(['en', 'zh-CN'] as const)(
+  'lists the MCP connections the bundles need with their state, without blocking install (%s)',
+  async (locale) => {
+    const f = await renderReview(locale, {
+      ...preview,
+      presentation: {
+        rows: [],
+        requiredMcp: [
+          { id: 'career-map', bundles: ['@fixture/career#workflow'] },
+          { id: 'jobs', bundles: ['@fixture/career#workflow'] },
+        ],
+      },
+      mcpRequirements: [
+        { id: 'career-map', bundles: ['@fixture/career#workflow'], configured: false },
+        { id: 'jobs', bundles: ['@fixture/career#workflow'], configured: true },
+      ],
+    })
+    try {
+      const list = f.host.querySelector('[data-testid="plugin-mcp-requirements"]')
+      expect(list?.closest('[data-testid="install-review-gets"]')).not.toBeNull()
+      expect(list?.querySelector('[data-mcp-id="career-map"]')?.getAttribute('data-configured')).toBe('false')
+      expect(list?.querySelector('[data-mcp-id="jobs"]')?.getAttribute('data-configured')).toBe('true')
+      expect(f.host.textContent).toContain(locale === 'en' ? 'MCP connections it needs' : '需要的 MCP 连接')
+      expect(list?.textContent).toContain(
+        locale === 'en'
+          ? 'career-map (not configured, not enabled or not trusted)'
+          : 'career-map (未配置、未启用或未受信任)',
+      )
+      expect(f.host.querySelector('[data-testid="plugin-mcp-missing-hint"]')?.textContent).toContain(
+        locale === 'en' ? 'Plugins → Connections (MCP)' : '「插件 → 连接（MCP）」',
+      )
+      const confirm = f.host.querySelector<HTMLButtonElement>('[data-testid="install-review-confirm"]')
+      expect(confirm?.disabled).toBe(false)
+      expect(f.host.querySelector('[data-testid="install-review-blocked"]')).toBeNull()
+    } finally {
+      await f.close()
+    }
+  },
+)
+
+it('names required connections without a state when the Host could not read them', async () => {
+  const f = await renderReview('en', {
+    ...preview,
+    presentation: { rows: [], requiredMcp: [{ id: 'career-map', bundles: ['@fixture/career#workflow'] }] },
+  })
+  try {
+    const row = f.host.querySelector('[data-mcp-id="career-map"]')
+    expect(row?.getAttribute('data-configured')).toBe('unknown')
+    expect(row?.textContent).toBe('career-map')
+    expect(f.host.querySelector('[data-testid="plugin-mcp-missing-hint"]')).toBeNull()
+  } finally {
+    await f.close()
+  }
+})

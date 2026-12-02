@@ -276,6 +276,26 @@ function diffLine(diff: PackagePreview['capabilityDiff']): string {
   return parts.join('; ') || 'capabilities unchanged'
 }
 
+/** What the package's bundles need from Plugins → Connections (MCP); it never blocks installing. */
+function requiredMcpLines(preview: PackagePreview): string[] {
+  const required = (preview.presentation?.requiredMcp ?? []).map((row) => row.id)
+  if (!required.length) return []
+  const state = new Map(preview.mcpRequirements?.map((row) => [row.id, row.configured]))
+  const rows = required.map((id) =>
+    state.has(id)
+      ? `${id} (${state.get(id) ? 'configured' : 'not configured, not enabled or not trusted'})`
+      : id,
+  )
+  return [
+    `required MCP connections ${rows.join(', ')}`,
+    ...(required.some((id) => state.get(id) === false)
+      ? [
+          'install is not blocked: configure, trust and enable them under Plugins → Connections (MCP) before launching its agents',
+        ]
+      : []),
+  ]
+}
+
 export function formatPreview(
   preview: PackagePreview,
   options: { activate?: boolean; installedVersion?: string; repair?: boolean } = {},
@@ -303,6 +323,7 @@ export function formatPreview(
     `capabilityHash ${preview.capabilityHash}`,
     `declared capabilities ${preview.declaredCapabilities === undefined ? 'not declared' : JSON.stringify(preview.declaredCapabilities)}`,
     `blockers ${preview.blockers.map((b) => b.references.join(', ')).join('; ') || 'none'}`,
+    ...requiredMcpLines(preview),
     `contributions ${contributions}`,
     `warnings ${warnings}`,
     ...(options.installedVersion === undefined

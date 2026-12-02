@@ -3,6 +3,7 @@ export * from './application-contract.js'
 export { type PackageAuditEvent, type PackageAuditSink, readRemovedPackageIds } from './audit.js'
 export { AuthoringCandidates, type AuthoringTestRunner } from './authoring-candidates.js'
 export * from './bundle-contract.js'
+export { bundleRequiredMcp } from './bundle-mcp-requirements.js'
 export {
   type BundledReleaseEntry,
   bundledReleaseEntry,
@@ -44,6 +45,7 @@ export {
   type InstalledInventory,
   type InstalledPackage,
   type InventoryVerificationCache,
+  isConfigurationOnlyPackage,
   isReservedRowIdPackageError,
   isRuntimePackageEligible,
   isSnapshotPackageEligible,
