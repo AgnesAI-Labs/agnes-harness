@@ -278,6 +278,7 @@ export function PluginsTab({
   summaries: CapabilitySummaries
 }) {
   const [source, setSource] = useState<PluginSource | ''>('')
+  const statusIdPrefix = useId()
   const pages = usePushStack()
   const locale = view.locale.getSnapshot()
   const capabilityRows = filteredCapabilities({
@@ -301,6 +302,7 @@ export function PluginsTab({
         {capabilityRows.map((id) => {
           const summary = summaries[id]
           const name = t(`cap.${id}.name`)
+          const statusId = summary?.text ? `${statusIdPrefix}-capability-status-${id}` : undefined
           return (
             <ListRow
               key={`capability:${id}`}
@@ -311,6 +313,7 @@ export function PluginsTab({
               icon={<Icon name={CAPABILITY_ICON[id]} size={20} />}
               titleClassName="plugin-details-button"
               title={name}
+              titleDescribedBy={statusId}
               description={t(`cap.${id}.desc`)}
               status={
                 <>
@@ -323,6 +326,7 @@ export function PluginsTab({
                         ·
                       </span>
                       <span
+                        id={statusId}
                         className="plugins-capability-status"
                         data-testid="plugin-capability-status"
                         data-attention={summary.attention ? 'true' : undefined}

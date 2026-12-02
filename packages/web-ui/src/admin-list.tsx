@@ -177,6 +177,7 @@ function RowControl({
 
 function hasRenderableNode(node: ReactNode): boolean {
   if (node === null || node === undefined || typeof node === 'boolean') return false
+  if (typeof node === 'string') return node.trim().length > 0
   if (Array.isArray(node)) return node.some(hasRenderableNode)
   if (isValidElement<{ children?: ReactNode }>(node) && node.type === Fragment) {
     return hasRenderableNode(node.props.children)
@@ -257,24 +258,14 @@ export function PluginList({
     groups.set(key, [...(groups.get(key) ?? []), row])
   }
   const hasLeading = hasRenderableNode(leading)
-  if (loading && !rows.length) {
+  if (loading && !rows.length && !hasLeading) {
     return (
       <SettingsState tone="loading" aria-busy="true">
         {t('empty.loading')}
       </SettingsState>
     )
   }
-  if (!rows.length && hasLeading) {
-    return (
-      <>
-        {tab === 'installed' && !inventoryAuthoritative && !loading && (
-          <p className="plugin-inventory-status">{t('inventory.stale')}</p>
-        )}
-        <SettingsList>{leading}</SettingsList>
-      </>
-    )
-  }
-  if (!rows.length) {
+  if (!rows.length && !hasLeading) {
     const title =
       query || filtered
         ? t('empty.query')
@@ -412,6 +403,11 @@ export function PluginList({
           )
         })}
       </SettingsList>
+      {loading && !rows.length && (
+        <SettingsState tone="loading" aria-busy="true">
+          {t('empty.loading')}
+        </SettingsState>
+      )}
       {heldCount > 0 && (
         <p
           className="agnes-settings-note plugin-held-history-summary"

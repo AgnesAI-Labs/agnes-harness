@@ -1705,131 +1705,198 @@ it('keeps all plugins in a single list with the bundled helper enable toggle', (
   }
 })
 
-it('filters unified built-in capabilities without false empty states, opens capability pages, and summarizes ready-with-history rows once', () => {
-  const heldRow = (id: string, reasonCode: 'ready-with-history' | 'ready') => ({
-    id,
-    version: '1.0.0',
-    source: { type: 'file', ref: `file:./bundled-plugins/${id.split('/')[1]}` },
-    presentation: { origin: 'official', rows: [] },
-    trusted: true,
-    desired: 'enabled',
-    actual: 'running',
-    blockers: [],
-    contributions: [],
-    primaryStatus: {
-      state: 'ready',
-      reasonCode,
-      nextAction: 'none',
-      reason: { en: 'Backend reason', 'zh-CN': '后端原因' },
-    },
-    metadata: { displayName: id, summary: `${id} summary`, description: id },
-  })
-  const installed = [
-    heldRow('@agnes/alpha', 'ready-with-history'),
-    heldRow('@agnes/beta', 'ready-with-history'),
-  ]
-  const view = {
-    state: {
-      installed,
-      loading: false,
-      inventoryAuthoritative: true,
-      operations: new Map(),
-      externalPackages: [],
-    },
-    filteredInstalled: () => {
-      const needle = view.query.trim().toLowerCase()
-      return needle ? installed.filter((item) => item.id.toLowerCase().includes(needle)) : installed
-    },
-    locale: { getSnapshot: () => 'zh-CN' as const },
-    query: '',
-    queryRaw: '',
-    kind: '',
-    category: '',
-    t: (key: string) => key,
-    purposeText: (key: string) => key,
-    settingsText: (key: string) => key,
-    can: () => true,
-    canEffect: () => true,
-    detailActions: () => [],
-    surfaceLinks: () => [],
-    packageBusy: () => false,
-    runtimeState: () => undefined,
-    presentationOf: () => undefined,
-    primaryAction: () => ({ label: 'Review', disabled: false, run: async () => {} }),
-    confirmDisable: vi.fn(),
-    confirmEnable: vi.fn(),
-    render: () => {},
-  } as unknown as PluginView
-  const summaries = {
-    search: { text: '未配置' },
-    'computer-use': { text: '待开启权限', attention: true },
-    subagents: { text: '已就绪' },
-  }
-  const t = (key: string) => pluginsPageCatalog['zh-CN']?.[key] ?? key
-  const host = document.body.appendChild(document.createElement('div'))
-  const root = createRoot(host)
-  const render = () =>
-    flushSync(() =>
-      root.render(
-        createElement(PushStack, { rootTitle: '插件' }, createElement(PluginsTab, { view, t, summaries })),
-      ),
-    )
-  try {
-    render()
-    const rows = host.querySelectorAll('.agnes-settings-list > [data-testid="plugin-capability-row"]')
-    expect(rows).toHaveLength(3)
-    const computerUseStatus = host.querySelector(
-      '[data-capability="computer-use"] [data-testid="plugin-capability-status"]',
-    )
-    expect(computerUseStatus?.textContent).toBe('待开启权限')
-    expect(computerUseStatus?.getAttribute('data-attention')).toBe('true')
-    const primaryStatuses = host.querySelectorAll('[data-testid="plugin-primary-status"]')
-    expect(primaryStatuses).toHaveLength(2)
-    for (const status of primaryStatuses) {
-      expect(status.getAttribute('data-reason')).toBe('ready-with-history')
-      expect(status.getAttribute('data-quiet')).toBe('true')
+it.each(['zh-CN', 'en'] as const)(
+  'filters unified built-in capabilities without false empty states, preserves focus across refresh, links status via aria-describedby, and summarizes ready-with-history rows once (%s)',
+  (locale) => {
+    const heldRow = (id: string, reasonCode: 'ready-with-history' | 'ready') => ({
+      id,
+      version: '1.0.0',
+      source: { type: 'file', ref: `file:./bundled-plugins/${id.split('/')[1]}` },
+      presentation: { origin: 'official', rows: [] },
+      trusted: true,
+      desired: 'enabled',
+      actual: 'running',
+      blockers: [],
+      contributions: [],
+      primaryStatus: {
+        state: 'ready',
+        reasonCode,
+        nextAction: 'none',
+        reason: { en: 'Backend reason', 'zh-CN': '后端原因' },
+      },
+      metadata: { displayName: id, summary: `${id} summary`, description: id },
+    })
+    const installed = [
+      heldRow('@agnes/alpha', 'ready-with-history'),
+      heldRow('@agnes/beta', 'ready-with-history'),
+    ]
+    const view = {
+      state: {
+        installed,
+        loading: false,
+        inventoryAuthoritative: true,
+        operations: new Map(),
+        externalPackages: [],
+      },
+      filteredInstalled: () => {
+        const needle = view.query.trim().toLowerCase()
+        return needle ? installed.filter((item) => item.id.toLowerCase().includes(needle)) : installed
+      },
+      locale: { getSnapshot: () => locale },
+      query: '',
+      queryRaw: '',
+      kind: '',
+      category: '',
+      t: (key: string) => key,
+      purposeText: (key: string) => key,
+      settingsText: (key: string) => key,
+      can: () => true,
+      canEffect: () => true,
+      detailActions: () => [],
+      surfaceLinks: () => [],
+      packageBusy: () => false,
+      runtimeState: () => undefined,
+      presentationOf: () => undefined,
+      primaryAction: () => ({ label: 'Review', disabled: false, run: async () => {} }),
+      confirmDisable: vi.fn(),
+      confirmEnable: vi.fn(),
+      render: () => {},
+    } as unknown as PluginView
+    const t = (key: string) => pluginsPageCatalog[locale]?.[key] ?? key
+    const expectedName = locale === 'zh-CN' ? '电脑操控' : 'Computer use'
+    const attentionText = locale === 'zh-CN' ? '待开启权限' : 'Setup needed'
+    const okText = locale === 'zh-CN' ? '可用' : 'Available'
+    let summaries: Partial<
+      Record<'search' | 'computer-use' | 'subagents', { text: string; attention?: boolean }>
+    > = {
+      search: { text: t('summary.search.setup') },
+      'computer-use': { text: attentionText, attention: true },
+      subagents: { text: t('summary.subagents.builtin') },
     }
-    expect(host.querySelectorAll('[data-testid="plugins-held-history-summary"]')).toHaveLength(1)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const render = () =>
+      flushSync(() =>
+        root.render(
+          createElement(
+            PushStack,
+            { rootTitle: t('back') },
+            createElement(PluginsTab, { view, t, summaries }),
+          ),
+        ),
+      )
+    try {
+      render()
+      const rows = host.querySelectorAll('.agnes-settings-list > [data-testid="plugin-capability-row"]')
+      expect(rows).toHaveLength(3)
+      const computerUseButton = host.querySelector<HTMLButtonElement>(
+        '[data-capability="computer-use"] .plugin-details-button',
+      )
+      const computerUseStatus = host.querySelector<HTMLElement>(
+        '[data-capability="computer-use"] [data-testid="plugin-capability-status"]',
+      )
+      expect(computerUseButton?.tagName).toBe('BUTTON')
+      expect(computerUseButton?.textContent).toBe(expectedName)
+      expect(computerUseStatus?.textContent).toBe(attentionText)
+      expect(computerUseStatus?.getAttribute('data-attention')).toBe('true')
+      const describedBy = computerUseButton?.getAttribute('aria-describedby')
+      expect(describedBy).toBeTruthy()
+      expect(computerUseStatus?.id).toBe(describedBy)
+      expect(host.querySelector(`#${CSS.escape(describedBy ?? '')}`)?.textContent).toBe(attentionText)
 
-    // Matching only a built-in capability (by Chinese name or live summary) never shows empty state.
-    view.query = '电脑操控'
-    render()
-    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(1)
-    expect(host.querySelector('[data-capability="computer-use"]')).not.toBeNull()
-    expect(host.querySelector('.plugin-empty')).toBeNull()
-    expect(host.querySelector('[data-testid="plugins-held-history-summary"]')).toBeNull()
+      // Accessible description tracks live status updates and clears cleanly when summary is absent.
+      summaries = { ...summaries, 'computer-use': { text: okText } }
+      render()
+      const updatedDescribedBy = computerUseButton?.getAttribute('aria-describedby')
+      expect(updatedDescribedBy).toBe(describedBy)
+      expect(host.querySelector(`#${CSS.escape(updatedDescribedBy ?? '')}`)?.textContent).toBe(okText)
 
-    view.query = '待开启权限'
-    render()
-    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(1)
-    expect(host.querySelector('[data-capability="computer-use"]')).not.toBeNull()
-    expect(host.querySelector('.plugin-empty')).toBeNull()
+      summaries = {
+        search: { text: t('summary.search.setup') },
+        subagents: { text: t('summary.subagents.builtin') },
+      }
+      render()
+      expect(computerUseButton?.getAttribute('aria-describedby')).toBeNull()
 
-    // Unrelated kind filter hides capabilities; tool kind keeps them.
-    view.query = ''
-    view.kind = 'mcp'
-    render()
-    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(0)
-    expect(host.querySelector('.plugin-empty')).not.toBeNull()
+      summaries = { ...summaries, 'computer-use': { text: attentionText, attention: true } }
+      render()
+      const primaryStatuses = host.querySelectorAll('[data-testid="plugin-primary-status"]')
+      expect(primaryStatuses).toHaveLength(2)
+      for (const status of primaryStatuses) {
+        expect(status.getAttribute('data-reason')).toBe('ready-with-history')
+        expect(status.getAttribute('data-quiet')).toBe('true')
+      }
+      expect(host.querySelectorAll('[data-testid="plugins-held-history-summary"]')).toHaveLength(1)
 
-    view.kind = 'tool'
-    render()
-    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(3)
-    expect(host.querySelector('.plugin-empty')).toBeNull()
+      // Matching only Computer use never shows empty state and keeps the focused button mounted across loading refresh.
+      view.query = 'Computer use'
+      render()
+      expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(1)
+      expect(host.querySelector('[data-capability="computer-use"]')).not.toBeNull()
+      expect(host.querySelector('.plugin-empty')).toBeNull()
+      expect(host.querySelector('[data-testid="plugins-held-history-summary"]')).toBeNull()
 
-    // Clicking a unified capability row opens its pushed detail page.
-    view.kind = ''
-    render()
-    const button = host.querySelector<HTMLButtonElement>(
-      '[data-capability="computer-use"] .plugin-details-button',
-    )
-    expect(button?.textContent).toBe('电脑操控')
-    flushSync(() => button?.click())
-    expect(host.querySelector('.agh-push-stack')?.getAttribute('data-push-page')).toBe('computer-use')
-  } finally {
-    flushSync(() => root.unmount())
-  }
-})
+      const focusedButton = host.querySelector<HTMLButtonElement>(
+        '[data-capability="computer-use"] .plugin-details-button',
+      )
+      expect(focusedButton).not.toBeNull()
+      focusedButton?.focus()
+      expect(document.activeElement).toBe(focusedButton)
+
+      view.state.loading = true
+      render()
+      expect(host.querySelector('[data-capability="computer-use"] .plugin-details-button')).toBe(
+        focusedButton,
+      )
+      expect(document.activeElement).toBe(focusedButton)
+      expect(
+        host.querySelector('.agnes-settings-state[data-tone="loading"][aria-busy="true"]'),
+      ).not.toBeNull()
+
+      view.state.loading = false
+      render()
+      expect(host.querySelector('[data-capability="computer-use"] .plugin-details-button')).toBe(
+        focusedButton,
+      )
+      expect(document.activeElement).toBe(focusedButton)
+      expect(host.querySelector('.agnes-settings-state[data-tone="loading"]')).toBeNull()
+
+      // Search by live summary text also matches the capability row without empty state.
+      view.query = attentionText
+      render()
+      expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(1)
+      expect(host.querySelector('[data-capability="computer-use"]')).not.toBeNull()
+      expect(host.querySelector('.plugin-empty')).toBeNull()
+
+      // Unrelated kind filter hides capabilities; tool kind keeps them.
+      view.query = ''
+      view.kind = 'mcp'
+      render()
+      expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(0)
+      expect(host.querySelector('.plugin-empty')).not.toBeNull()
+
+      view.kind = 'tool'
+      render()
+      expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(3)
+      expect(host.querySelector('.plugin-empty')).toBeNull()
+
+      // Activating the native capability title button opens its pushed detail page.
+      view.kind = ''
+      view.query = 'Computer use'
+      render()
+      const activeButton = host.querySelector<HTMLButtonElement>(
+        '[data-capability="computer-use"] .plugin-details-button',
+      )
+      expect(activeButton?.type).toBe('button')
+      expect(activeButton?.disabled).toBe(false)
+      expect(activeButton?.textContent).toBe(expectedName)
+      flushSync(() => activeButton?.click())
+      expect(host.querySelector('.agh-push-stack')?.getAttribute('data-push-page')).toBe('computer-use')
+    } finally {
+      flushSync(() => root.unmount())
+    }
+  },
+)
 
 it('filters a single inventory by provenance source and declared capabilities independently of registered evidence', async () => {
   const { matchesPluginFilters, pluginSource } = await import('../src/pages/plugins/plugins-tab.js')

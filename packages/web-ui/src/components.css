@@ -2877,6 +2877,9 @@
   .agnes-settings-list + .plugin-held-history-summary {
     margin-block-start: var(--s8);
   }
+  .agnes-settings-list + .agnes-settings-state[data-tone="loading"]:has(.agh-skeleton) {
+    margin-block-start: var(--s12);
+  }
   /* A value that is text the user wrote: one line, cut with an ellipsis. */
   .agnes-settings-value-text {
     display: inline-block;

@@ -439,7 +439,7 @@ describe('where a plugin comes from and what it includes', () => {
     ).toBe('bundle')
   })
 
-  it('puts the host rows at the top of the same list and ignores empty leading fragments', () => {
+  it('puts the host rows at the top of the same list, keeps them during loading, and ignores empty leading values', () => {
     const host = document.createElement('div')
     const dispose = mountRegion(
       host,
@@ -452,17 +452,33 @@ describe('where a plugin comes from and what it includes', () => {
     expect(host.querySelector('.agnes-settings-list [data-testid=leading-row]')).not.toBeNull()
     expect(host.querySelector('.plugin-empty')).toBeNull()
     dispose()
-    const disposeEmpty = mountRegion(
+
+    const disposeLoading = mountRegion(
       host,
       createElement(PluginList, {
         ...listProps,
+        loading: true,
         rows: [],
-        query: 'missing',
-        leading: createElement(Fragment, null, false, null, []),
+        leading: createElement('article', { 'data-testid': 'leading-row' }),
       }),
     )
-    expect(host.querySelector('.plugin-empty')).not.toBeNull()
-    disposeEmpty()
+    expect(host.querySelector('.agnes-settings-list [data-testid=leading-row]')).not.toBeNull()
+    expect(host.querySelector('.agnes-settings-state[data-tone="loading"][aria-busy="true"]')).not.toBeNull()
+    disposeLoading()
+
+    for (const emptyLeading of [createElement(Fragment, null, false, null, []), '', '   ']) {
+      const disposeEmpty = mountRegion(
+        host,
+        createElement(PluginList, {
+          ...listProps,
+          rows: [],
+          query: 'missing',
+          leading: emptyLeading,
+        }),
+      )
+      expect(host.querySelector('.plugin-empty')).not.toBeNull()
+      disposeEmpty()
+    }
   })
 })
 
@@ -658,61 +674,60 @@ it.each(['en', 'zh-CN'] as const)(
       expect(summaries[0]?.getAttribute('role')).toBe('status')
       expect(summaries[0]?.textContent).toBe(
         locale === 'en'
-          ? 'Existing conversations keep the previous version for 1 enabled plugin; new chats use the current version.'
-          : '已有对话继续使用原来的插件版本（涉及 1 个插件）；新对话将使用当前版本，点击任意插件可查看详情。',
+          ? 'In this list, 1 enabled plugin has versions retained by existing chats. New chats use the current version.'
+          : '当前列表中，已有对话仍保留 1 个已启用插件的旧版本；新对话使用当前版本。',
       )
     } finally {
       disposeSingle()
     }
 
-    // Multiple ready-with-history rows render exactly one pluralized summary.
-    const disposePlural = mountRegion(
-      host,
-      createElement(
-        UiLocaleProvider,
-        { source: purposeSource(locale) },
-        createElement(PluginList, {
-          ...listProps,
-          tab: 'installed',
-          rows: [
-            makeRow('@acme/draining-1', 'ready', 'ready-with-history').row,
-            makeRow('@acme/draining-2', 'ready', 'ready-with-history').row,
-          ],
-        }),
-      ),
-    )
-    try {
-      const summaries = host.querySelectorAll('[data-testid="plugins-held-history-summary"]')
-      expect(summaries).toHaveLength(1)
-      expect(summaries[0]?.textContent).toBe(
-        locale === 'en'
-          ? 'Existing conversations keep the previous version for 2 enabled plugins; new chats use the current version.'
-          : '已有对话继续使用原来的插件版本（涉及 2 个插件）；新对话将使用当前版本，点击任意插件可查看详情。',
+    // Verify 2 -> 1 -> 0 summary transitions on the same 2-plugin ready-with-history inventory.
+    const drainingOne = makeRow('@acme/draining-1', 'ready', 'ready-with-history').row
+    const drainingTwo = makeRow('@acme/draining-2', 'ready', 'ready-with-history').row
+    const nominal = makeRow('@acme/nominal', 'ready', 'ready').row
+    const historical = makeRow('@acme/historical', 'historical-only', 'historical-only').row
+    const inventory = [drainingOne, drainingTwo, nominal, historical]
+    const transitionSteps = [
+      {
+        rows: inventory,
+        expected:
+          locale === 'en'
+            ? 'In this list, 2 enabled plugins have versions retained by existing chats. New chats use the current version.'
+            : '当前列表中，已有对话仍保留 2 个已启用插件的旧版本；新对话使用当前版本。',
+      },
+      {
+        rows: inventory.filter((item) => item.id !== '@acme/draining-2'),
+        expected:
+          locale === 'en'
+            ? 'In this list, 1 enabled plugin has versions retained by existing chats. New chats use the current version.'
+            : '当前列表中，已有对话仍保留 1 个已启用插件的旧版本；新对话使用当前版本。',
+      },
+      {
+        rows: inventory.filter((item) => item.primaryStatus?.reasonCode !== 'ready-with-history'),
+        expected: null,
+      },
+    ] as const
+    for (const step of transitionSteps) {
+      const disposeStep = mountRegion(
+        host,
+        createElement(
+          UiLocaleProvider,
+          { source: purposeSource(locale) },
+          createElement(PluginList, { ...listProps, tab: 'installed', rows: step.rows }),
+        ),
       )
-    } finally {
-      disposePlural()
-    }
-
-    // No ready-with-history rows renders no summary note at all.
-    const disposeNone = mountRegion(
-      host,
-      createElement(
-        UiLocaleProvider,
-        { source: purposeSource(locale) },
-        createElement(PluginList, {
-          ...listProps,
-          tab: 'installed',
-          rows: [
-            makeRow('@acme/nominal', 'ready', 'ready').row,
-            makeRow('@acme/historical', 'historical-only', 'historical-only').row,
-          ],
-        }),
-      ),
-    )
-    try {
-      expect(host.querySelector('[data-testid="plugins-held-history-summary"]')).toBeNull()
-    } finally {
-      disposeNone()
+      try {
+        const summaries = host.querySelectorAll('[data-testid="plugins-held-history-summary"]')
+        if (step.expected === null) {
+          expect(summaries).toHaveLength(0)
+        } else {
+          expect(summaries).toHaveLength(1)
+          expect(summaries[0]?.getAttribute('role')).toBe('status')
+          expect(summaries[0]?.textContent).toBe(step.expected)
+        }
+      } finally {
+        disposeStep()
+      }
     }
 
     // Standalone PluginPrimaryStatus (details / agent cards without an inline switch) stays visible.

@@ -5,6 +5,7 @@ import { NestedSurfaceContext } from './disclosure.js'
 export type ListRowProps = Omit<HTMLAttributes<HTMLElement>, 'title'> & {
   title: ReactNode
   titleLabel?: string
+  titleDescribedBy?: string | undefined
   titleClassName?: string
   icon?: ReactNode
   description?: ReactNode
@@ -20,6 +21,7 @@ export function ListRow({
   title,
   titleClassName,
   titleLabel,
+  titleDescribedBy,
   icon,
   description,
   meta,
@@ -68,6 +70,7 @@ export function ListRow({
                 ref={trigger}
                 appearance="ghost"
                 aria-label={titleLabel}
+                aria-describedby={titleDescribedBy}
                 className={['agh-list-row-title', titleClassName].filter(Boolean).join(' ')}
                 onClick={onOpen}
               >
