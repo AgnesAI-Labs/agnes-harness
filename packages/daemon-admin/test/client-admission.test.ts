@@ -489,7 +489,8 @@ it.each([0, 1])(
             else if (dir !== third.row.directory) siblingFinished = true
           }
         })
-      const pending = read(first.row)
+      // One batch serves both packages, so both of their source trees are checked concurrently.
+      const pending = Promise.all([read(first.row), read(sibling)])
       const firstTwo = [first.row.directory, sibling.directory]
       try {
         await Promise.race([
@@ -505,7 +506,9 @@ it.each([0, 1])(
         await setImmediate()
         expect(crossedBeforeDrain).toBe(false)
         finishSibling.resolve()
-        expect(await pending).toEqual(damaged === 0 ? { found: false } : original)
+        expect(await pending).toEqual(
+          damaged === 0 ? [{ found: false }, original] : [original, { found: false }],
+        )
         expect(crossedBeforeDrain).toBe(false)
         expect(started).toEqual(firstTwo)
       } finally {
@@ -522,6 +525,67 @@ it.each([0, 1])(
     }
   },
 )
+
+it('checks only the read package source tree on a lone published read', async () => {
+  const client: ClientContribution = { id: 'approved', lifetime: 'profile', entry: 'entry.js' }
+  const first = await fixture([client])
+  const second = await fixture([client])
+  const other = { ...second.row, id: '@acme/other' }
+  const packages = [first.row, other]
+  const inventory = { ...first.inventory, packages }
+  const registry = createClientModuleRegistry({ snapshotDirectory: () => join(first.root, 'snapshots') })
+  const input = {
+    profile: inventory.profile,
+    profileDirectory: first.root,
+    inventory,
+    actual: async () => undefined,
+    refreshInventory: async () => inventory,
+    presentation: async () => ({
+      revision: 7,
+      grants: packages.map(({ id }) => ({
+        rowId: `web:${id}`,
+        packageId: id,
+        clientId: 'approved',
+        declarationDigest: admissionDigest(client),
+        consent: 'reviewed',
+        roles: [],
+        pages: ['home'],
+      })),
+      current: async () => true,
+    }),
+  }
+  const read = ({ id, entry }: InstalledPackage) =>
+    registry.read({ ...input, path: `/plugins/${id}/${entry.integrity}/entry.js`, purpose: 'document' })
+  const original = {
+    found: true,
+    base64: Buffer.from('export { shared } from "./shared.js"').toString('base64'),
+  }
+  try {
+    await registry.list(input)
+    expect(await Promise.all(packages.map(read))).toEqual([original, original])
+    // Change an unserved leaf of the other package without changing its size or the inventory.
+    const path = join(other.directory, 'other.js')
+    const { atime, mtime } = await stat(path)
+    await writeFile(path, 'export const sibling = null')
+    await utimes(path, atime, mtime)
+    const checked: string[] = []
+    const hashDirectoryAsync = packageManager.hashDirectoryAsync
+    const proof = vi.spyOn(packageManager, 'hashDirectoryAsync').mockImplementation(async (dir, options) => {
+      if (options?.verifyFiles?.size === 0) checked.push(dir)
+      return hashDirectoryAsync(dir, options)
+    })
+    try {
+      expect(await read(first.row)).toEqual(original)
+      expect(checked).toEqual([first.row.directory])
+    } finally {
+      proof.mockRestore()
+    }
+    // Reading the changed package itself still checks its tree and refuses it.
+    expect(await read(other)).toEqual({ found: false })
+  } finally {
+    registry.close()
+  }
+})
 
 it.each(['export { shared } from "./shared.js"', `// ${'a'.repeat(UI_COMPONENT_MODULE_BYTES)}`])(
   'refuses a non-leaf or oversized isolated renderer (%#)',
