@@ -14,11 +14,7 @@ import {
   type PayloadRequest,
   PayloadWireAdapter,
 } from '../payload-wire-adapter.js'
-import {
-  MAX_GENERATED_IMAGE_BYTES,
-  MEDIA_IMAGE_ADAPTER_VERSION,
-  MEDIA_IMAGE_WIRE_API,
-} from './wire-image.js'
+import { MAX_GENERATED_IMAGE_BYTES, MEDIA_IMAGE_ADAPTER_VERSION, MEDIA_IMAGE_WIRE_API } from './wire-image.js'
 
 type MediaImageSidePayload = Readonly<{
   op: 'image'

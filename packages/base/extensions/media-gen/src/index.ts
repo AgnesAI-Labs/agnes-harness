@@ -376,7 +376,9 @@ export function createGenerateImageTool(
           if (item.revisedPrompt) parts.push(`Model notes: ${item.revisedPrompt}`)
           return parts.join('\n')
         })
-        lines.push('The generated image is already displayed inline to the user; do not call present or ui_render.')
+        lines.push(
+          'The generated image is already displayed inline to the user; do not call present or ui_render.',
+        )
 
         return {
           structured: {
@@ -387,9 +389,7 @@ export function createGenerateImageTool(
           },
           content: [
             { type: 'text' as const, text: lines.join('\n\n') },
-            ...deliverables
-              .filter((d) => d.safeForVision)
-              .map((d) => ({ type: 'ref' as const, ref: d.ref })),
+            ...deliverables.filter((d) => d.safeForVision).map((d) => ({ type: 'ref' as const, ref: d.ref })),
           ],
           details: {
             deliverables: deliverables.map(({ name, description, ref }) => ({ name, description, ref })),
@@ -541,7 +541,9 @@ export function createGenerateVideoTool(
           `Artifact URI: artifact://${ref.sha256}`,
         ]
         if (savedPath) parts.push(`Saved to workspace: ${savedPath}`)
-        parts.push('The generated video player is already displayed inline to the user; do not call present or ui_render.')
+        parts.push(
+          'The generated video player is already displayed inline to the user; do not call present or ui_render.',
+        )
 
         return {
           structured: {

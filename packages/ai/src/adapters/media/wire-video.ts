@@ -188,11 +188,7 @@ function extForRefMime(mimeType: MediaReferenceImage['mimeType']): string {
   return 'png'
 }
 
-async function throwHttpFailure(
-  res: Response,
-  signal: AbortSignal,
-  clock: () => number,
-): Promise<never> {
+async function throwHttpFailure(res: Response, signal: AbortSignal, clock: () => number): Promise<never> {
   const body = (await readCapped(res, 16_384, signal)) ?? ''
   const classified = classifyHttpStatus(res.status)
   const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'), clock())
@@ -236,7 +232,10 @@ export class OpenAiVideosClient implements VideoClient {
     this.clock = opts.clock ?? Date.now
   }
 
-  async submit(req: { prompt: string; idempotencyKey: string }, signal: AbortSignal): Promise<{ jobId: string }> {
+  async submit(
+    req: { prompt: string; idempotencyKey: string },
+    signal: AbortSignal,
+  ): Promise<{ jobId: string }> {
     const url = appendPath(this.base, '/videos').href
     const agnesVideo = isAgnesVideoModel(this.opts.model)
     const size = resolveVideoSize(this.opts.size, this.opts.aspectRatio)
@@ -362,9 +361,10 @@ export class OpenAiVideosClient implements VideoClient {
     }
     if (!plain(parsed)) throw new MediaVideoWireError('FORMAT', 'Unexpected video status payload')
     const status = normalizeVideoStatus(parsed.status)
-    const rawProgress = typeof parsed.progress === 'number' && Number.isFinite(parsed.progress)
-      ? Math.max(0, Math.min(100, parsed.progress))
-      : undefined
+    const rawProgress =
+      typeof parsed.progress === 'number' && Number.isFinite(parsed.progress)
+        ? Math.max(0, Math.min(100, parsed.progress))
+        : undefined
     const urlCandidate =
       (typeof parsed.video_url === 'string' && parsed.video_url) ||
       (typeof parsed.url === 'string' && parsed.url) ||

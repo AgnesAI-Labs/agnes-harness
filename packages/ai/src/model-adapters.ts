@@ -6,11 +6,8 @@ import {
   AgnesSys1Adapter,
 } from './adapters/agnes-sys1/index.js'
 import { JEV_ADAPTER_VERSION, JEV_WIRE_API, JevAdapter } from './adapters/jev/index.js'
-import {
-  MEDIA_IMAGE_ADAPTER_VERSION,
-  MEDIA_IMAGE_WIRE_API,
-} from './adapters/media/wire-image.js'
 import { MediaImageSideAdapter } from './adapters/media/media-side-adapter.js'
+import { MEDIA_IMAGE_ADAPTER_VERSION, MEDIA_IMAGE_WIRE_API } from './adapters/media/wire-image.js'
 import {
   OPENAI_AUDIO_ADAPTER_VERSION,
   OPENAI_AUDIO_WIRE_API,

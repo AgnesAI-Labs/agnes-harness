@@ -97,11 +97,7 @@
     padding: var(--s14, 0.875rem) var(--s16);
     border-radius: var(--radius-card);
     border: 1px solid color-mix(in srgb, var(--agnes-brand-primary) 22%, var(--agnes-line-primary));
-    background: linear-gradient(
-      135deg,
-      var(--agnes-brand-emphasis-soft) 0%,
-      var(--agnes-bg-surface) 100%
-    );
+    background: linear-gradient(135deg, var(--agnes-brand-emphasis-soft) 0%, var(--agnes-bg-surface) 100%);
   }
   .plugins-recommend-card[data-theme="content"],
   .plugins-recommend-card[data-theme="skill-business"] {

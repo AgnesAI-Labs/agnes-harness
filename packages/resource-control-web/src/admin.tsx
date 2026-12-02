@@ -804,8 +804,7 @@ class ResourceAdminPage {
     add(
       this.#t('action.remove-mcp'),
       this.#t('action.remove-mcp-summary', { name: server.displayName, revision }),
-      () =>
-        disableAndRemoveMcp(this.api(), server, (receipt) => this.track(receipt, undefined, undefined, true)),
+      () => disableAndRemoveMcp(this.api(), server, (r) => this.track(r, undefined, undefined, true)),
       { className: 'agh-btn--danger' },
     )
     return specs
