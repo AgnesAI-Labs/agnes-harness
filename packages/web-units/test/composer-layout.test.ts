@@ -166,6 +166,38 @@ it('opens the slash menu only for a complete command word containing the caret',
   expect(popup()).not.toBeNull()
 })
 
+it('completes /skill invoke from the slash menu and immediately opens the available skill picker', async () => {
+  const skills = {
+    list: vi.fn(async () => [
+      { name: 'intent-translator', description: 'Translate user intent' },
+      { name: 'resume-builder', description: 'Build resumes' },
+    ]),
+  }
+  const { host, prompt } = mount(
+    { skills },
+    { ...idle, input: { ...idle.input, commands: ['plan', 'skill invoke'] } },
+  )
+  prompt.focus()
+  await act(async () => type(prompt, '/sk'))
+  const slashOption = host.querySelector<HTMLButtonElement>('.slash-popup .slash-option')
+  expect(slashOption?.textContent).toContain('/skill invoke')
+  await act(async () => {
+    slashOption?.click()
+  })
+  expect(prompt.value).toBe('/skill invoke ')
+  expect(host.querySelector('.slash-popup')).toBeNull()
+  const skillOptions = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="skill-option"]')]
+  expect(skillOptions.map((el) => el.textContent)).toEqual([
+    expect.stringContaining('intent-translator'),
+    expect.stringContaining('resume-builder'),
+  ])
+  await act(async () => {
+    skillOptions[0]?.click()
+  })
+  expect(prompt.value).toBe('/skill invoke intent-translator ')
+  expect(host.querySelector('[data-testid="skill-option"]')).toBeNull()
+})
+
 it.each([false, true])(
   'keeps message controls and context use in the card (native sizing %s)',
   (nativeSizing) => {

@@ -30,15 +30,18 @@ export function composerSlashCommands({
   plan,
   sessionId,
   sessions,
+  skills,
 }: {
   plan: boolean
   sessionId: string | undefined
   sessions: readonly Pick<SessionMeta, 'sessionId' | 'parent'>[]
+  skills?: boolean
 }): NonNullable<ComposerView['input']['commands']> {
   const commands: NonNullable<ComposerView['input']['commands']>[number][] = []
   if (plan) commands.push('plan')
   if (sessionId && composerCommands.get('goal')) commands.push('goal')
   if (sessions.some((row) => row.sessionId === sessionId && row.parent === undefined)) commands.push('refine')
+  if (skills) commands.push('skill invoke')
   return commands
 }
 
@@ -256,6 +259,7 @@ export function createComposerController(
             plan: sessionId ? !!context.selectedWorkspace?.path : canStartDraft,
             sessionId,
             sessions: context.sessionRows,
+            skills: Boolean(sessionId || canStartDraft),
           })
     const permissionUnknown =
       context.current !== undefined &&
