@@ -170,7 +170,9 @@ export function attachOneShot(input: {
     if (interruptRequested || exit.signal) finish('interrupted')
     else if (exit.code === 0 && text) finish('completed')
     else {
-      queue.push({ type: 'error', message: 'child engine exited' })
+      const codeNote = exit.code !== null ? ` (${exit.code})` : ''
+      const detail = exit.stderr ? `: ${exit.stderr}` : ''
+      queue.push({ type: 'error', message: `child engine exited${codeNote}${detail}` })
       finish('failed')
     }
   })

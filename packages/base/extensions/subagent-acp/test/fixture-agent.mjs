@@ -79,6 +79,56 @@ rl.on('line', (line) => {
       }, 15)
       return
     }
+    if (text === 'direct') {
+      send({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: {
+          stopReason: 'end_turn',
+          content: [
+            { type: 'thinking', text: 'hidden-thought' },
+            { type: 'text', text: 'direct-reply' },
+          ],
+        },
+      })
+      return
+    }
+    if (text === 'chunk-and-final') {
+      chunk('once')
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message', content: { type: 'text', text: 'once' } },
+        },
+      })
+      send({ jsonrpc: '2.0', id: message.id, result: { stopReason: 'end_turn' } })
+      return
+    }
+    if (text === 'multi-message') {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message', content: { type: 'text', text: 'step1:' } },
+        },
+      })
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message', content: { type: 'text', text: 'step2' } },
+        },
+      })
+      send({ jsonrpc: '2.0', id: message.id, result: { stopReason: 'end_turn' } })
+      return
+    }
+    if (text === 'crash') {
+      process.exit(1)
+    }
     chunk(`echo:${text}:${process.env.ACP_CHILD_SECRET ?? 'hidden'}`)
     send({ jsonrpc: '2.0', id: message.id, result: { stopReason: 'end_turn' } })
     return

@@ -120,6 +120,7 @@ export function sdkChildAgentProvider(config: SdkChildEngineConfig): ChildAgentP
         options.signal.throwIfAborted()
       } catch (cause) {
         await handle.dispose()
+        options.signal.throwIfAborted()
         throw cause
       }
       proc.write({
