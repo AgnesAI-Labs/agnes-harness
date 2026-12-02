@@ -44,6 +44,7 @@
   .plugin-drain-notice {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+    gap: 0;
     min-width: 0;
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
