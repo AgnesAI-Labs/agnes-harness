@@ -22,8 +22,11 @@ import { workspaceMemory } from '../../src/runtime/refinement/workspace-memory.j
 import { reviewCredential, reviewModel } from './service-key.js'
 
 const dirs: string[] = []
-afterEach(() => {
+// A session holds its SQLite index open until closed, and Windows cannot remove an open file.
+const sessions: MemorySession[] = []
+afterEach(async () => {
   vi.restoreAllMocks()
+  for (const session of sessions.splice(0)) await session.close?.()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 const scratch = () => {
@@ -74,8 +77,15 @@ function workspace() {
   mkdirSync(root)
   const dataDir = join(home, 'data')
   const registry = new RefinementRegistry(dataDir, root, clock)
-  const open = (sessionKey = WORKSPACE_MEMORY_KEY) =>
+  const connect = (sessionKey = WORKSPACE_MEMORY_KEY) =>
     provider().open({ home, workspaceRoot: root, sessionKey, validity: registryView(registry, clock) })
+  // What the test opens itself is closed after it; a session the Host opens through `connect` the
+  // Host closes.
+  const open = (sessionKey?: string) => {
+    const session = connect(sessionKey)
+    sessions.push(session)
+    return session
+  }
   const write = async (content: string) => {
     const memory = open()
     const stored = await memory.readFile('MEMORY.md')
@@ -86,7 +96,7 @@ function workspace() {
       draft.paragraphs.push(...paragraphs)
     }, registry.read().revision)
   const stateOf = (id: string) => registry.read().paragraphs.find((entry) => entry.id === id)?.state
-  return { home, root, dataDir, registry, open, write, seed, stateOf }
+  return { home, root, dataDir, registry, connect, open, write, seed, stateOf }
 }
 
 describe('reconciling saved paragraphs with the memory file', () => {
@@ -305,7 +315,7 @@ describe('reconciling when a session opens', () => {
     ws.seed(paragraph(A, LESSON))
     await ws.write('Human line.\n')
     const host = createRefinementHost(ws.dataDir, 'p', clock)
-    const opener = vi.fn((_root: string, key: string) => ws.open(key))
+    const opener = vi.fn((_root: string, key: string) => ws.connect(key))
     host.workspace.bindMemory(opener)
     host.workspace.opened(ws.root, ws.open('session-2'))
     const second = host.workspace.reconcile(ws.root)
@@ -314,7 +324,9 @@ describe('reconciling when a session opens', () => {
     expect(opener).toHaveBeenCalledWith(ws.root, WORKSPACE_MEMORY_KEY)
     expect(ws.stateOf(A)).toBe('removed')
     // The workspace memory the Host opens for background work is the same provider, keyed for the workspace.
-    expect(host.workspace.openWorkspaceMemory(ws.root)).toBeDefined()
+    const background = host.workspace.openWorkspaceMemory(ws.root)
+    expect(background).toBeDefined()
+    await background?.close?.()
     // Switching refinement off stops it.
     await enable(ws.dataDir, false)
     ws.seed(paragraph(B, 'Keep answers short.'))

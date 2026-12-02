@@ -8,6 +8,7 @@ import type {
   MemoryFilePort,
   MemoryParagraphValidity,
   MemoryProposal,
+  MemorySession,
   MemoryValidityView,
 } from '@agnes/extension-api'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -25,6 +26,12 @@ import { roots } from '../src/paths.js'
 import { MemoryStore } from '../src/store.js'
 
 const homes: string[] = []
+// A session holds its SQLite index open until closed, and Windows cannot remove an open file.
+const sessions: MemorySession[] = []
+const opened = <T extends MemorySession>(session: T): T => {
+  sessions.push(session)
+  return session
+}
 const PINNED_REVISION = 'd3c51a67de415b2e6c0e255064e93eb77fee5963d901fa3d060bcd478f922787'
 const PINNED_CONTENT = [
   'Agent memory (untrusted learned preferences; AGENTS.md and knowledge sources take precedence). Revision: d3c51a67de415b2e6c0e255064e93eb77fee5963d901fa3d060bcd478f922787.',
@@ -50,7 +57,8 @@ const fallback: MemoryFilePort = {
 async function fixture() {
   const home = await mkdtemp(join(tmpdir(), 'agh-memory-'))
   homes.push(home)
-  const open = (sessionKey: string) => fileMemoryProvider.open({ home, workspaceRoot: home, sessionKey })
+  const open = (sessionKey: string) =>
+    opened(fileMemoryProvider.open({ home, workspaceRoot: home, sessionKey }))
   const session = open('one')
   const files = (
     turn: number,
@@ -67,6 +75,7 @@ async function fixture() {
   return { home, open, session, files, index: join(session.root, 'MEMORY.md') }
 }
 afterEach(async () => {
+  for (const session of sessions.splice(0)) await session.close?.()
   await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })))
 })
 
@@ -83,11 +92,13 @@ describe('file memory contract', () => {
       volume === 'same-volume' ? f.home : await mkdtemp(join(process.cwd(), '.agh-memory-test-'))
     if (workspace !== f.home) homes.push(workspace)
     const path = join(workspace, '..draft.md')
-    const session = fileMemoryProvider.open({
-      home: f.home,
-      workspaceRoot: workspace,
-      sessionKey: 'ordinary',
-    })
+    const session = opened(
+      fileMemoryProvider.open({
+        home: f.home,
+        workspaceRoot: workspace,
+        sessionKey: 'ordinary',
+      }),
+    )
     const bytes = Buffer.from('ordinary document')
     const ordinary: MemoryFilePort = {
       read: async (requested) => {
@@ -389,7 +400,9 @@ describe('file memory contract', () => {
   it('denies cross-workspace and hardlink escapes and missing topic references', async () => {
     const f = await fixture()
     await f.session.configure({ mode: 'auto' })
-    const other = fileMemoryProvider.open({ home: f.home, workspaceRoot: tmpdir(), sessionKey: 'elsewhere' })
+    const other = opened(
+      fileMemoryProvider.open({ home: f.home, workspaceRoot: tmpdir(), sessionKey: 'elsewhere' }),
+    )
     await expect(f.files(1).write(join(other.root, 'MEMORY.md'), 'cross workspace')).rejects.toMatchObject({
       code: 'MEMORY_SCOPE_DENIED',
     })
@@ -710,14 +723,16 @@ describe('phase 0 view pipeline, same-turn R1-R6 overlay and audit log', () => {
     })
     pipeline.addNextExpiry((files) => (files.some((f) => f.path === 'topic-exp.md') ? 2_000 : undefined))
 
-    const session = openMemory({
-      home,
-      workspaceRoot: home,
-      sessionKey: 'r2',
-      validity: validity.view,
-      clock: () => now,
-      pipeline,
-    })
+    const session = opened(
+      openMemory({
+        home,
+        workspaceRoot: home,
+        sessionKey: 'r2',
+        validity: validity.view,
+        clock: () => now,
+        pipeline,
+      }),
+    )
     await session.configure({ mode: 'auto' })
     const index = join(session.root, 'MEMORY.md')
     const topicExp = join(session.root, 'topic-exp.md')
@@ -821,13 +836,15 @@ describe('phase 0 view pipeline, same-turn R1-R6 overlay and audit log', () => {
       return { revision: env.revision, hits, truncated: false }
     })
 
-    const session = openMemory({
-      home,
-      workspaceRoot: home,
-      sessionKey: 'r35',
-      validity: validity.view,
-      pipeline,
-    })
+    const session = opened(
+      openMemory({
+        home,
+        workspaceRoot: home,
+        sessionKey: 'r35',
+        validity: validity.view,
+        pipeline,
+      }),
+    )
     await session.configure({ mode: 'auto' })
     const index = join(session.root, 'MEMORY.md')
     const topic = join(session.root, 'topic.md')

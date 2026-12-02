@@ -1,7 +1,12 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { MemoryApprovalResult, MemoryFile, MemoryParagraphValidity } from '@agnes/extension-api'
+import type {
+  MemoryApprovalResult,
+  MemoryFile,
+  MemoryParagraphValidity,
+  MemorySession,
+} from '@agnes/extension-api'
 import { afterEach, expect, it } from 'vitest'
 import {
   buildIndexView,
@@ -22,7 +27,10 @@ import {
 const index = 'MEMORY.md'
 const t0 = Date.parse('2027-01-01T00:00:00Z')
 const homes: string[] = []
+// A session holds its SQLite index open until closed, and Windows cannot remove an open file.
+const sessions: MemorySession[] = []
 afterEach(async () => {
+  for (const session of sessions.splice(0)) await session.close?.()
   await Promise.all(homes.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -59,6 +67,7 @@ async function fixture() {
     pipeline,
     validity: { revision: () => String(state.revision), validity },
   })
+  sessions.push(session)
   await session.configure({ mode: 'auto' })
   const outside = async (): Promise<never> => {
     throw new Error('outside memory')

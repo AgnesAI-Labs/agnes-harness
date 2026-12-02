@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memoryPlugin } from '@agnes/base'
-import type { MemoryProvider, MemoryValidityView } from '@agnes/extension-api'
+import type { MemoryProvider, MemorySession, MemoryValidityView } from '@agnes/extension-api'
 import {
   normalizedContentHash,
   REVIEW_AFTER_MS,
@@ -13,8 +13,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { registryView } from '../../src/runtime/refinement/registry-view.js'
 
 const dirs: string[] = []
-afterEach(() => {
+// A session holds its SQLite index open until closed, and Windows cannot remove an open file.
+const sessions: MemorySession[] = []
+const opened = (session: MemorySession): MemorySession => {
+  sessions.push(session)
+  return session
+}
+afterEach(async () => {
   vi.restoreAllMocks()
+  for (const session of sessions.splice(0)) await session.close?.()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 const scratch = () => {
@@ -213,12 +220,14 @@ describe('the bundled memory provider with the validity view', () => {
     const registry = new RefinementRegistry(join(home, 'data'), workspace, clock.now)
     seed(registry, [paragraph('ra000000001', T0), paragraph('rb000000001', T0 - REVIEW_AFTER_MS)])
     const open = () =>
-      provider().open({
-        home,
-        workspaceRoot: workspace,
-        sessionKey: 'k',
-        validity: registryView(registry, clock.now),
-      })
+      opened(
+        provider().open({
+          home,
+          workspaceRoot: workspace,
+          sessionKey: 'k',
+          validity: registryView(registry, clock.now),
+        }),
+      )
     const writer = open()
     await writer.configure({ mode: 'auto' })
     const stored = await writer.readFile('MEMORY.md')
@@ -248,15 +257,22 @@ describe('the bundled memory provider with the validity view', () => {
     const clock = clockAt(T0)
     const registry = new RefinementRegistry(join(home, 'data'), workspace, clock.now)
     seed(registry, [paragraph('ra000000001', T0)])
-    const plain = provider().open({ home, workspaceRoot: workspace, sessionKey: 'k' })
+    const plain = opened(provider().open({ home, workspaceRoot: workspace, sessionKey: 'k' }))
     await plain.configure({ mode: 'auto' })
     const stored = await plain.readFile('MEMORY.md')
     await plain.editFile('MEMORY.md', 'Prefer short answers.\n', stored.hash)
     const read = vi.spyOn(registry, 'read')
-    const withView = await provider()
-      .open({ home, workspaceRoot: workspace, sessionKey: 'k', validity: registryView(registry, clock.now) })
-      .snapshot(1)
-    const without = await provider().open({ home, workspaceRoot: workspace, sessionKey: 'k' }).snapshot(1)
+    const withView = await opened(
+      provider().open({
+        home,
+        workspaceRoot: workspace,
+        sessionKey: 'k',
+        validity: registryView(registry, clock.now),
+      }),
+    ).snapshot(1)
+    const without = await opened(
+      provider().open({ home, workspaceRoot: workspace, sessionKey: 'k' }),
+    ).snapshot(1)
     expect(withView?.content).toContain('Prefer short answers.')
     expect(withView).toEqual(without)
     // Nothing in the file is managed, so the registry is never consulted.
