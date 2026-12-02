@@ -31,7 +31,7 @@ export type ObservationStatus =
   | 'presentation-unavailable'
   | 'runtime-changed'
 export type AssetPurpose = ClientModuleReadParams['purpose']
-export type SourceTreeProof = Pick<VerifiedClientTree, 'directory' | 'treeIntegrity'>
+export type SourceTreeProof = Pick<VerifiedClientTree, 'packageId' | 'directory' | 'treeIntegrity'>
 export type RowAssets = {
   rowId: string
   packageId: string
@@ -351,22 +351,28 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
           return
         const state = await checkState(hint.root, profile, hint.stateDigest)
         if (!state || (await pruneUntracked(hint.root, state, 'detect'))) return
-        // Reconciliation verifies every tracked snapshot, not just the requested package.
-        for (const [packageId, { current, retained }] of Object.entries(state.packages)) {
-          if (current) {
-            const snapshot = await verifySnapshot(hint.root, packageId, current)
-            if (!snapshot) return
-            const expected = hint.snapshots.get(packageId)
-            if (expected) {
-              const records = new Map(snapshot.manifest.files.map((file) => [file.path, file]))
-              for (const [path, file] of expected) if (!sameAsset(records.get(path), file)) return
-            }
+        // Verify what this batch serves: the snapshots and published sources of the packages its paths
+        // name. Other packages are verified when they are read or reconciled, so a lone read costs the
+        // packages it touches rather than every installed one.
+        const requested = new Set<string>()
+        for (const { input: read } of reads) requested.add(hint.paths.get(read.path)!.asset.packageId)
+        for (const packageId of requested) {
+          const tracked = state.packages[packageId]
+          if (!tracked?.current) return
+          const { current, retained } = tracked
+          const snapshot = await verifySnapshot(hint.root, packageId, current)
+          if (!snapshot) return
+          const expected = hint.snapshots.get(packageId)
+          if (expected) {
+            const records = new Map(snapshot.manifest.files.map((file) => [file.path, file]))
+            for (const [path, file] of expected) if (!sameAsset(records.get(path), file)) return
           }
           for (const { revision } of retained)
             if (!(await verifySnapshot(hint.root, packageId, revision))) return
         }
         // An ordinary inventory refresh can reuse tree digests. This pass must reopen each source file.
-        if (!(await verifyPublishedSources(hint.sources))) return
+        if (!(await verifyPublishedSources(hint.sources.filter(({ packageId }) => requested.has(packageId)))))
+          return
       } catch {
         return
       }

@@ -978,7 +978,11 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         continue
       }
       if (observedActual)
-        observedSources.push({ directory: tree.directory, treeIntegrity: tree.treeIntegrity })
+        observedSources.push({
+          packageId: row.id,
+          directory: tree.directory,
+          treeIntegrity: tree.treeIntegrity,
+        })
       if (publication === 'published' && liveRow && selectedRevision === installedRevision) {
         const prior = state.packages[row.id]
         publications.add(liveRow, async () => {
