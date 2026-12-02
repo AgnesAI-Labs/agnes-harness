@@ -14,6 +14,7 @@ import type { ChildWorkspaceLifecycle } from '@agnes/core-effects/workspace/runt
 import { forkChecks } from '@agnes/core-ledger/log/fork-seed'
 import type { ChildAgentListing, ChildAgentResult, ChildAgentStatus } from '@agnes/extension-api'
 import type { Actor } from '@agnes/protocol'
+import { parentAgentInput } from '@agnes/protocol/input-author'
 import { bestEffort } from '../best-effort.js'
 import { listUncertainEffects } from '../execution/turn/unknown-outcome-fence.js'
 import type { Kernel } from '../kernel.js'
@@ -695,6 +696,10 @@ export class KernelChildren implements ChildrenFactory {
     checkParent()
     const inbox = child.latest('inbox') as { items?: unknown[] } | undefined
     const body = opts.input ?? record.inputText
+    const delegationTrust = () =>
+      child.d.roleDelegation?.parentTainted === false && !parent.laneTaint()
+        ? {}
+        : { origin: 'system' as const, trust: 'untrusted' as const }
     if (!opts.recovering && body && !inbox?.items?.length) {
       await child.enqueue('next-turn', {
         content: [
@@ -705,6 +710,7 @@ export class KernelChildren implements ChildrenFactory {
           { type: 'text', text: body },
         ],
         actor: await childFirstInputActor(parent, child),
+        ...delegationTrust(),
         ...(parent.preset.budget.maxSteps === null ? { maxSteps: 40 } : {}),
       })
       checkParent()
@@ -790,6 +796,7 @@ export class KernelChildren implements ChildrenFactory {
             await child.enqueue('next-turn', {
               content: [{ type: 'text', text: input ?? '' }],
               actor: await childFirstInputActor(parent, child),
+              ...delegationTrust(),
             })
           }
           if (opts.recovering && child.op()) await child.resume()
@@ -1093,6 +1100,7 @@ export class KernelChildren implements ChildrenFactory {
     admissionId: string,
     text?: string,
     onPending?: (pending: PendingPauseSettlement) => void,
+    origin: 'principal' | 'system' = 'principal',
   ): Promise<number> {
     this.controls()
     if (action === 'pause' || action === 'resume' || action === 'close' || action === 'retain')
@@ -1126,6 +1134,7 @@ export class KernelChildren implements ChildrenFactory {
         actor,
         admissionId,
         text,
+        origin,
       ),
     )
   }
@@ -1174,7 +1183,15 @@ export class KernelChildren implements ChildrenFactory {
     if (!resident) return this.missingContinuable(childKey)
     return this.controls().admitMessage(childKey, async () => {
       const messageId = this.kernel.ids.ulid()
-      await this.humanControl(childKey, 'continue', resident.child.d.actor, messageId, text)
+      await this.humanControl(
+        childKey,
+        'continue',
+        parentAgentInput(resident.child.d.actor),
+        messageId,
+        text,
+        undefined,
+        'system',
+      )
       return { messageId }
     })
   }

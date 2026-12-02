@@ -21,6 +21,7 @@ import type {
 import { turnMaxSteps } from '../../step/step-cap.js'
 import { type CoreVerifyInput, turnVerifyInput } from '../../step/verify-input.js'
 import { discloseTools, estimateTokens, resolveModel } from './inference.js'
+import { settleToolGate } from './tool-gate-contract.js'
 
 // A provider is free to publish nothing for a route, same as resolveModel's own fallback; this is
 // the only value used when a real ModelRecord could not be found, never a default layered on top of
@@ -553,6 +554,7 @@ async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
 export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
   const op = s.op() as OpStateObj
   const ph = op.phase as CheckpointPhase
+  if (await settleToolGate(s, op.meta.triggerSeq)) return { phase: 'terminal', reason: 'blocked' }
   if (!ph.skipInboxOnce) {
     const claimed = await claimCheckpointInbox(s, s.latest('inbox') as Inbox | undefined)
     if (claimed) {

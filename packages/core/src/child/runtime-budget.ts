@@ -7,6 +7,7 @@ import { hasChildControl, hasDurableReservations } from '@agnes/core-child-contr
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Seq } from '@agnes/core-common/types'
 import { sessionIdentity } from '../loop/scope.js'
+import { resolvedModelRecord } from '../step/model-tools.js'
 import type { SessionImpl, TurnEndReason } from '../step/session.js'
 
 export type TreePermit = {
@@ -23,7 +24,13 @@ export type TreeReservationIdentity = { effectId: string; requestHash: string }
  * the root, created with a cap of `rootCredits` the first time; the hold is quoted at
  * `maxOutputTokens` output tokens instead of the catalogue's maximum.
  */
-export type TreeRootOptions = { rootTaskId?: string; rootCredits?: number; maxOutputTokens?: number }
+export type TreeRootOptions = {
+  rootTaskId?: string
+  rootCredits?: number
+  maxOutputTokens?: number
+  quotedCost?: NonNullable<ReturnType<typeof resolvedModelRecord>>['cost']
+  creditsPerUsd?: number
+}
 
 declare const explicitTreeReservation: unique symbol
 export type TreeReservationHandle = TreePermit & {
@@ -85,6 +92,16 @@ export async function treeBudgetApplies(s: SessionImpl): Promise<boolean> {
   )
 }
 
+function reservationModel(s: SessionImpl, target: TreeBudgetTarget, hardCap: number | undefined) {
+  if (hardCap !== undefined) return resolvedModelRecord(s.d.provider, target)
+  // Existing tree quotes can use partial catalogue rows. Their output clamp is checked after reservation.
+  try {
+    return s.d.provider.models().find((row) => row.route === target.route && row.id === target.model)
+  } catch {
+    return undefined
+  }
+}
+
 async function reserveTreeBudgetPermit(
   s: SessionImpl,
   projectedCredits: number,
@@ -137,16 +154,7 @@ async function reserveTreeBudgetPermit(
     scopeIds = [root.scopeId]
   }
   if (!rootTaskId || !scopeIds?.length) return 'unreserved'
-  let recModel = quotedModel ?? undefined
-  if (quotedModel === undefined) {
-    let catalogue: ReturnType<typeof s.d.provider.models> = []
-    try {
-      catalogue = s.d.provider.models()
-    } catch {
-      catalogue = []
-    }
-    recModel = catalogue.find((item) => item.route === target.route && item.id === target.model)
-  }
+  const recModel = quotedModel === undefined ? reservationModel(s, target, hardCap) : quotedModel
   // A model resolved by a pinned id (resolveModel's `pinned` branch) may legitimately never appear
   // in the local static catalogue snapshot — remote catalogues publish ids only. Missing or
   // incomplete catalogue data means "no conservative upper bound available", not "refuse the
@@ -161,6 +169,11 @@ async function reserveTreeBudgetPermit(
   if (
     hardCap !== undefined &&
     (!recModel ||
+      recModel.pricingUnknown === true ||
+      (opts.quotedCost && s.d.provider.bindPricing && opts.creditsPerUsd === undefined) ||
+      (opts.quotedCost && canonicalJson(opts.quotedCost) !== canonicalJson(recModel.cost)) ||
+      (Object.values(recModel.cost).some((n) => n > 0) &&
+        !(Number.isFinite(opts.creditsPerUsd) && opts.creditsPerUsd! > 0)) ||
       !complete ||
       !Number.isFinite(recModel?.cost.cacheWrite) ||
       !Number.isFinite(recModel?.cost.cacheRead) ||
@@ -171,13 +184,27 @@ async function reserveTreeBudgetPermit(
   }
   const upper =
     complete && recModel
-      ? conservativeModelCredits(inputTokens, opts.maxOutputTokens ?? recModel.maxTokens, recModel.cost)
+      ? conservativeModelCredits(
+          inputTokens,
+          Math.min(opts.maxOutputTokens ?? Infinity, recModel.maxTokens),
+          recModel.cost,
+        ) * (opts.creditsPerUsd ?? 1)
       : 0
   const hold = Math.max(projectedCredits, upper)
   const requestHash =
-    complete && recModel
-      ? `${recModel.route}/${recModel.id}/${recModel.maxTokens}/${recModel.cost.input}/${recModel.cost.output}`
-      : `${target.route}/${target.model}/unlisted`
+    hardCap !== undefined && recModel
+      ? sha256Hex(
+          canonicalJson({
+            target,
+            rates: recModel.cost,
+            inputTokens,
+            conversion: opts.creditsPerUsd ?? 1,
+            maxOutputTokens: opts.maxOutputTokens ?? recModel.maxTokens,
+          }),
+        )
+      : complete && recModel
+        ? `${recModel.route}/${recModel.id}/${recModel.maxTokens}/${recModel.cost.input}/${recModel.cost.output}`
+        : `${target.route}/${target.model}/unlisted`
   const effectId = identity?.effectId ?? `preflight:${s.key}:${s.lastSeq}:${hold}`
   const boundRequestHash = identity?.requestHash ?? requestHash
   const writerGeneration = (await storage.writerGeneration?.(rootTaskId)) ?? 1
@@ -215,7 +242,9 @@ async function reserveTreeBudgetPermit(
       requestHash: boundRequestHash,
       rootTaskId,
       writerGeneration,
-      ...(complete && recModel ? { maxTokens: recModel.maxTokens } : {}),
+      ...(complete && recModel
+        ? { maxTokens: Math.min(opts.maxOutputTokens ?? Infinity, recModel.maxTokens) }
+        : {}),
     },
   }
 }
@@ -225,8 +254,18 @@ export async function reserveTreeBudget(
   projectedCredits: number,
   target: TreeBudgetTarget,
   inputTokens = 0,
+  opts: TreeRootOptions = {},
 ): Promise<'ok' | { reason: TurnEndReason }> {
-  const reserved = await reserveTreeBudgetPermit(s, projectedCredits, target, undefined, true, inputTokens)
+  const reserved = await reserveTreeBudgetPermit(
+    s,
+    projectedCredits,
+    target,
+    undefined,
+    true,
+    inputTokens,
+    undefined,
+    opts,
+  )
   if (reserved === 'unreserved') return 'ok'
   if ('reason' in reserved) return reserved
   setTreePermit(s, reserved.permit)
@@ -260,15 +299,17 @@ export async function reserveTreeBudgetHandle(
   if (opts.rootTaskId === undefined && !(await treeBudgetApplies(s))) return { status: 'unreserved' }
   if (!hasDurableReservations(s.d.log.storage))
     throw new CoreError('E_UNSUPPORTED', 'durable explicit tree reservations are unavailable')
-  let recModel: ReturnType<typeof s.d.provider.models>[number] | undefined
-  try {
-    recModel = s.d.provider.models().find((item) => item.route === target.route && item.id === target.model)
-  } catch {
-    recModel = undefined
-  }
+  const recModel = reservationModel(
+    s,
+    target,
+    opts.rootTaskId === undefined ? s.turn?.hardBudgetCap : undefined,
+  )
   const quoteHash = sha256Hex(
     canonicalJson({
       auditBindingHash: identity.requestHash,
+      ...(opts.creditsPerUsd === undefined
+        ? {}
+        : { conversion: opts.creditsPerUsd, maxOutputTokens: opts.maxOutputTokens }),
       target,
       projectedCredits,
       inputTokens,
@@ -280,6 +321,7 @@ export async function reserveTreeBudgetHandle(
             contractId: recModel.contract_id,
             maxTokens: recModel.maxTokens,
             cost: recModel.cost,
+            ...(recModel.pricingUnknown ? { pricingUnknown: true } : {}),
           }
         : null,
     }),

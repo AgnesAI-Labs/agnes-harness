@@ -76,7 +76,6 @@ import type {
   LoopSelection,
   LoopStepOutcome,
   ToolContext,
-  ToolMeta,
   ToolPolicyRegistryPort,
   ToolResult,
   ToolRuntime,
@@ -94,7 +93,6 @@ import type {
   Provider,
   RequestBody,
   RequestMediaHeader,
-  ResolvedToolCallPolicy,
   SessionStart,
   ThinkingLevel,
   UISpan,
@@ -102,7 +100,6 @@ import type {
 } from '@agnes/protocol'
 import {
   MAX_FRAME_BYTES,
-  modelImageInputError,
   UI_HISTORY_DEFAULT_LIMIT,
   UI_OPENING_DEFAULT_MAX_NODES,
   UI_PROJECTION_DEFAULT_MAX_BYTES,
@@ -124,6 +121,7 @@ import { unbindChildFactory } from '../child/sessions.js'
 import { runDeferred } from '../execution/turn/deferred.js'
 import type { SessionMemoryDeps } from '../execution/turn/memory-approval.js'
 import { restoreToolDisclosure } from '../execution/turn/tool-disclosure.js'
+import type { CollectedToolResult, ToolGateInput } from '../execution/turn/tool-gate-contract.js'
 import { turnWaitEvent } from '../execution/turn-wait.js'
 // A type-only import, erased at compile time, so it is not a runtime cycle back to the kernel.
 import type { CoreDiagName, SessionOptions } from '../kernel.js'
@@ -158,7 +156,7 @@ import { createEnvelopeCache, type EnvelopeCache } from '../request/envelope-cac
 import { type EnvelopeEpochs, nonceFor, recordHeader } from '../request/envelope-epochs.js'
 import type { RequestBody as MintedRequestBody } from '../request/mint.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from '../request/system-prompt.js'
-import { validateUserMessageImages } from '../request/user-message-images.js'
+import { validateQueuedImages } from '../request/user-message-images.js'
 import type {
   CurrentRuntimeLookup,
   RuntimePromptPreload,
@@ -334,6 +332,7 @@ export type OpContext = {
  * it is assembled above core, and a session with no extensions runs against `noopHooks`.
  */
 export type HookPort = {
+  hasToolCall?(): boolean
   /** Resources already authorized by this session's discovery lifecycle. */
   resources?(): ReadonlyArray<import('@agnes/extension-api').ResourceEntry>
   sessionStart?(p: { reason: 'new' | 'resume'; preset: string; cwd: string }): Promise<void>
@@ -341,18 +340,11 @@ export type HookPort = {
   /** Passive notification after the terminal transaction; observers cannot change its outcome. */
   turnEnd?(payload: HookPayloadMap['turn_end']): Promise<void>
   resetTurn?(): void
-  toolCall(p: {
-    toolUseId: string
-    name: string
-    args: unknown
-    meta: ToolMeta
-    actor: Actor
-    taint: boolean
-    resolvedPolicy: ResolvedToolCallPolicy
-    executionDomain: ExecutionDomain
-    definitionFingerprint: string
-    policyHash: string
-  }): Promise<{ allow: true } | { allow: false; reason: string }>
+  toolCall(
+    p: ToolGateInput,
+    onDenied?: (source: string) => void,
+    signal?: AbortSignal,
+  ): Promise<{ allow: true } | { allow: false; reason: string }>
   turnStopping(p: {
     turn: number
     step: number
@@ -372,7 +364,7 @@ export type HookPort = {
     step: number
     depth: number
   }): Promise<{ block?: boolean; park?: boolean; reason?: string }>
-  toolResult?(p: HookPayloadMap['tool_result']): Promise<HookReturnMap['tool_result']>
+  toolResult?(p: HookPayloadMap['tool_result'], signal?: AbortSignal): Promise<CollectedToolResult>
   /** `rewrittenBy` names the hook sources whose summary or context the answer carries. */
   approvalRequest?(
     p: HookPayloadMap['approval_request'],
@@ -1278,7 +1270,7 @@ export class SessionImpl {
   transition(
     events: EventInput[] | ((nextSeq: Seq) => EventInput[]),
     next: OpStateObj | null | ((cur: OpStateObj | null, nextSeq: Seq) => OpStateObj | null),
-    opts: Pick<AppendOptions, 'refineCaller' | 'beforeCommit' | 'commitCheck'> = {},
+    opts: Pick<AppendOptions, 'refineCaller' | 'beforeCommit' | 'commitCheck' | 'reminderSignal'> = {},
   ): Promise<Seq[]> {
     const expected = this.opSeq()
     const step: ChainStep = {
@@ -1303,6 +1295,7 @@ export class SessionImpl {
   transitionChain(
     steps: ChainStep[],
     opts: {
+      reminderSignal?: AbortSignal
       refineCaller?: boolean
       beforeCommit?: () => void | Promise<void>
       commitCheck?: () => void
@@ -1478,13 +1471,7 @@ export class SessionImpl {
       // inbox before decoding large media or allocating its entire serialized frame.
       if (queuedInputSizeFloor([...cur.items, { content }], MAX_FRAME_BYTES - 4096) > MAX_FRAME_BYTES - 4096)
         throw oversized()
-      validateUserMessageImages(content)
-      if (content.some((block) => block.type === 'image')) {
-        const target = resolveModel(this, 'primary')
-        const model = this.d.provider.models().find((m) => m.route === target.route && m.id === target.model)
-        const error = modelImageInputError(model, [{ content }])
-        if (error) throw new CoreError('E_ENVELOPE', error)
-      }
+      validateQueuedImages(this, content)
       if (msg.ifEmpty && cur.items.length)
         throw new CoreError('E_RELATION', 'continuation input competed with pending input')
       // Completion and admission share this lock. A late steer has the same next-turn
@@ -1809,6 +1796,9 @@ export class SessionImpl {
     }
   }
 
+  userImageAllowed(): boolean {
+    return resolvedModelInput(this.d.provider, resolveModel(this, 'primary')).includes('image')
+  }
   computerUseAllowed(target = resolveModel(this, 'primary')): boolean {
     return supportsComputerUse(resolvedModelInput(this.d.provider, target))
   }

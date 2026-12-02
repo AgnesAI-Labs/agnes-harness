@@ -63,6 +63,8 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'core:unattended-run', order: 116, owner: 'core' },
   // The jobs extension's live note naming background jobs that ended since the model was told.
   { id: 'jobs:completed', order: 117, owner: 'base' },
+  { id: 'core:permissions', order: 118, owner: 'core' },
+  { id: 'core:session-rules', order: 119, owner: 'core' },
   { id: 'memory:index', order: 131, owner: 'core' },
   { id: 'agents-md', order: 120, owner: 'base' },
   { id: 'coding-doctrine', order: 130, owner: 'code' },

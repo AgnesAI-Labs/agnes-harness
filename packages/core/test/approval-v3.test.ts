@@ -687,6 +687,11 @@ describe('v3 approval modes and grants', () => {
       })
       if (decision === 'escalate') {
         const inputs = await original.log.scan({ type: 'user/message', limit: 100 })
+        expect((await original.log.scan({ type: 'x/core/input-references', limit: 1 }))[0]).toMatchObject({
+          origin: 'system',
+          trust: 'trusted',
+          data: { bodyId: inputs[0]?.id, referenceId: inputs[1]?.id },
+        })
         expect(inputs.map((row) => [row.origin, row.trust])).toEqual([
           ['principal', 'trusted'],
           ['system', 'untrusted'],
@@ -792,6 +797,12 @@ describe('v3 approval modes and grants', () => {
       check: async (path: string) => !/^([A-Za-z]:)?\/.+\/0$/.test(path),
       guarded: false,
     },
+    {
+      name: 'a resolved resource pointing to a configuration path',
+      resolveResource: async () => '/w/.agh/config.json',
+      check: async (path: string) => path === '/w/.agh/config.json',
+      guarded: true,
+    },
     { name: 'a host without the check', check: undefined, guarded: true },
     {
       name: 'a check that fails',
@@ -801,34 +812,42 @@ describe('v3 approval modes and grants', () => {
       guarded: true,
     },
     { name: 'a tool that declares no path', check: async () => true, guarded: false, declared: false },
-  ])('offers one-time approval only for $name', async ({ check, guarded, declared = true }) => {
-    const offered: unknown[] = []
-    const opened = await atTools({
-      scopes: ['tool:write'],
-      grants: { list: async () => [], put: async () => undefined },
-      fsOps: { ...testFsOps(), preflight: async () => undefined, ...(check ? { isConfigPath: check } : {}) },
-      ...(declared ? { paths: [{ arg: 'value', access: 'write' as const }] } : {}),
-      seams: fakeSeams({
-        approval: {
-          ask: async (request) => {
-            offered.push(request.options)
-            return { verdict: 'allowed-once' as const, answeredBy: actor }
-          },
+  ])(
+    'offers one-time approval only for $name',
+    async ({ check, resolveResource, guarded, declared = true }) => {
+      const offered: unknown[] = []
+      const opened = await atTools({
+        scopes: ['tool:write'],
+        grants: { list: async () => [], put: async () => undefined },
+        fsOps: {
+          ...testFsOps(),
+          preflight: async () => undefined,
+          ...(resolveResource ? { resolveResource } : {}),
+          ...(check ? { isConfigPath: check } : {}),
         },
-      }),
-    })
-    await opened.session.runToolsPhase()
-    expect(offered).toEqual([
-      guarded
-        ? ['allowed-once', 'rejected']
-        : ['allowed-once', 'allowed-session', 'allowed-permanent', 'rejected'],
-    ])
-    const [decision] = await opened.session.decisions.list()
-    const presentation = decision?.request.spec.presentation
-    expect(presentation?.en?.fields[0]?.value ?? '').toContain(guarded ? 'one call at a time' : '')
-    expect(presentation?.['zh-CN']?.fields[0]?.value ?? '').toContain(guarded ? '逐次批准' : '')
-    expect(presentation === undefined).toBe(!guarded)
-  })
+        ...(declared ? { paths: [{ arg: 'value', access: 'write' as const }] } : {}),
+        seams: fakeSeams({
+          approval: {
+            ask: async (request) => {
+              offered.push(request.options)
+              return { verdict: 'allowed-once' as const, answeredBy: actor }
+            },
+          },
+        }),
+      })
+      await opened.session.runToolsPhase()
+      expect(offered).toEqual([
+        guarded
+          ? ['allowed-once', 'rejected']
+          : ['allowed-once', 'allowed-session', 'allowed-permanent', 'rejected'],
+      ])
+      const [decision] = await opened.session.decisions.list()
+      const presentation = decision?.request.spec.presentation
+      expect(presentation?.en?.fields[0]?.value ?? '').toContain(guarded ? 'one call at a time' : '')
+      expect(presentation?.['zh-CN']?.fields[0]?.value ?? '').toContain(guarded ? '逐次批准' : '')
+      expect(presentation === undefined).toBe(!guarded)
+    },
+  )
 
   it.each(['manual', 'off', 'auto-review'] as const)(
     'keeps config writes once-only even when the selected policy allows them in %s mode',
@@ -965,12 +984,21 @@ describe('v3 approval modes and grants', () => {
     ).toEqual([])
   })
 
-  it.each([false, true])(
-    'provides tool-free reviewer requests and refuses unreserved hard-budget reviews (hard=%s)',
-    async (hard) => {
+  it.each(['estimated', 'gateway', 'unknown', 'hard'] as const)(
+    'provides tool-free reviewer requests and refuses unreserved hard-budget reviews (%s)',
+    async (mode) => {
+      const hard = mode === 'hard'
+      const billing = vi.fn(async () => {})
+      const review = textTurn('Bounded write').map((e) =>
+        e.type !== 'usage' || mode === 'estimated' || hard
+          ? e
+          : mode === 'gateway'
+            ? { ...e, credits: 0, creditSource: 'gateway' as const }
+            : { type: 'usage' as const, tokens: e.tokens, creditSource: 'unknown' as const },
+      )
       const provider = fakeProvider([
         toolTurn('scoped_write', { value: '0' }),
-        textTurn('Bounded write'),
+        review,
         toolTurn('scoped_write', { value: '1' }),
       ])
       const policies = new ToolPolicyRegistry()
@@ -979,7 +1007,12 @@ describe('v3 approval modes and grants', () => {
         version: '1',
         async decide(input, signal, ports) {
           const response = (await ports!.reserve(1))
-            ? await ports!.model({ slot: 'fast', prompt: 'Review the bounded write' }, signal)
+            ? await ports!
+                .model({ slot: 'fast', prompt: 'Review the bounded write' }, signal)
+                .catch((error) => {
+                  if (mode !== 'unknown') throw error
+                  return undefined
+                })
             : undefined
           const decision = response ? ('allow' as const) : ('escalate' as const)
           const reason = response?.text ?? 'Session reviewer budget exhausted'
@@ -1061,6 +1094,10 @@ describe('v3 approval modes and grants', () => {
         toolPolicies: policies,
         toolPolicySettings: async () => ({ policy: 'budget-review' }),
         seams: fakeSeams({
+          billing: {
+            record: billing,
+            projected: async () => ({ credits: hard ? 1 : 0.25, creditSource: 'estimated' }),
+          },
           approval: { ask: async () => ({ verdict: 'rejected' as const, answeredBy: actor }) },
         }),
       })
@@ -1071,6 +1108,26 @@ describe('v3 approval modes and grants', () => {
         return
       }
       await opened.session.runToolsPhase()
+      const spend = (await opened.log.scan({ type: 'cost/ledger', limit: 20 }))
+        .map((row) => row.data)
+        .find((row) => (row as { purpose: string }).purpose === 'approval-guardian')
+      const expected = {
+        purpose: 'approval-guardian',
+        tokens: { input: 10, output: 5 },
+        creditSource: mode,
+        ...(mode === 'unknown' ? {} : { credits: mode === 'gateway' ? 0 : 1 }),
+      }
+      expect(spend).toMatchObject(expected)
+      expect(billing).toHaveBeenCalledWith(
+        expect.objectContaining({ ...expected, tokens: expect.objectContaining(expected.tokens) }),
+      )
+      if (mode === 'unknown') {
+        expect(spend).not.toHaveProperty('credits')
+        expect(billing).not.toHaveBeenCalledWith(
+          expect.objectContaining({ purpose: 'approval-guardian', credits: expect.any(Number) }),
+        )
+        return
+      }
       await opened.session.runInference()
       await opened.session.runToolsPhase()
       const reviews = await opened.log.scan({ type: 'x/approval/review', limit: 10 })
@@ -1082,13 +1139,6 @@ describe('v3 approval modes and grants', () => {
         tools: [],
         route: 'cheap',
       })
-      expect(
-        (await opened.log.scan({ type: 'cost/ledger', limit: 10 })).some(
-          (row) =>
-            (row.data as { purpose: string; credits: number }).purpose === 'approval-guardian' &&
-            (row.data as { credits: number }).credits === 1,
-        ),
-      ).toBe(true)
       expect(await opened.log.scan({ type: 'x/approval/reservation', limit: 10 })).toHaveLength(1)
     },
   )

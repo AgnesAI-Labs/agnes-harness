@@ -1,4 +1,5 @@
 import type { Actor } from '@agnes/protocol'
+import { parentAgentInput } from '@agnes/protocol/input-author'
 import type { SessionImpl } from './session.js'
 import { childInputActor } from './turn-restore.js'
 
@@ -39,7 +40,7 @@ export function memoryWritesOff(s: SessionImpl): Promise<boolean> {
  * restriction the parent opened with.
  */
 export async function childFirstInputActor(parent: SessionImpl, child: SessionImpl): Promise<Actor> {
-  const actor = childInputActor(parent, child.d.actor)
+  const actor = parentAgentInput(childInputActor(parent, child.d.actor))
   if (child.d.log.parent !== undefined) return actor
   const opened = await openingAttrs(parent)
   let attrs = actor.attrs

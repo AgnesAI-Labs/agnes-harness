@@ -20,6 +20,7 @@ import { releaseTreeReservation } from '../child/runtime-budget.js'
 import { ModelExecution } from '../execution/model-execution.js'
 import { recordRequestComposition } from '../execution/request-composition.js'
 import { approvalContinuation, continueParked } from '../execution/turn/parked.js'
+import { requestEvidenceRevision, settleToolGate } from '../execution/turn/tool-gate-contract.js'
 import { approveAndExecute } from '../execution/turn/tools.js'
 import { unrecordedParkEvents } from '../execution/turn/unknown-outcome.js'
 import { hasCompleteToolPolicyEnvelope } from '../registry/tool-policy.js'
@@ -145,10 +146,15 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
   }
   const prepared = new WeakMap<
     LoopRequest,
-    { output: PreparedInferenceRequest; turnId: number; invocationId: string }
+    { output: PreparedInferenceRequest; turnId: number; revision: number | undefined; invocationId: string }
   >()
   const invocations = new LoopInvocations(s, () => checkpoint)
   const resumingTools = new Set<string>()
+  async function settleBatch(signal: AbortSignal) {
+    const op = s.op()
+    if (op && (await settleToolGate(s, op.meta.triggerSeq, signal)))
+      throw new CoreError('E_BUDGET', 'Repeated hook denial closed the turn', { reason: 'blocked' })
+  }
   async function prepareRequest(options: LoopRequestOptions = {}): Promise<LoopRequest> {
     const releaseEffect = await s.controls.beginEffect()
     const done = s.beginLoopOperation()
@@ -156,6 +162,8 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       const op = requireOp()
       if (!s.turn) await s.rehydrateTurn(op)
       await announced.answerStranded()
+      await settleBatch(s.ac.signal)
+      const revision = requestEvidenceRevision(s)
       const output = await prepareInferenceRequest(s, options)
       if ('phase' in output)
         throw new CoreError('E_BUDGET', 'Request preparation stopped the turn', { reason: output.reason })
@@ -165,6 +173,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       prepared.set(request, {
         output,
         turnId: op.meta.turn,
+        revision,
         invocationId: options.invocationId ?? s.d.ids.effectId(),
       })
       return request
@@ -185,6 +194,11 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       signal = AbortSignal.any([signal, s.ac.signal])
       signal.throwIfAborted()
       await invocations.checkModelReplay(binding.invocationId, request)
+      const checkRevision = () => {
+        if (binding.revision !== s.state.securityRevision.get(s.lane))
+          throw new CoreError('E_REQUEST_FROZEN', 'Tool evidence changed after request preparation')
+      }
+      checkRevision()
       // Prepared before task experience changed (an entry withdrawn, the switch off): never sent.
       if (await loopRequestStale(s, binding.output.stamp)) throw new ExperienceChangedSinceDerive()
       await ensureStep(true, false)
@@ -204,6 +218,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         signal,
         binding.invocationId,
         request,
+        checkRevision,
         binding.output.stamp,
       )) {
         events.push(event)
@@ -229,6 +244,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     signal: AbortSignal,
     invocationId: string,
     preparedRequest: LoopRequest,
+    checkRevision: () => void,
     stamp?: ExperienceStamp,
   ): AsyncIterable<InferenceEvent> {
     await recordRequestComposition(s, output, request, requireOp().step)
@@ -255,6 +271,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         },
         commitCheck: () => {
           signal.throwIfAborted()
+          checkRevision()
           freshness.commitCheck()
         },
       },
@@ -344,7 +361,11 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
   }
   const announced = announcedTools(s, { invocations, prepareTools, closeParked })
   async function execute(call: LoopToolCall, signal: AbortSignal, options?: LoopToolCallOptions) {
-    if (options?.announce) return announced.execute(call, signal, options.announce)
+    if (options?.announce) {
+      const result = await announced.execute(call, signal, options.announce)
+      await settleBatch(signal)
+      return result
+    }
     const releaseEffect = await s.controls.beginEffect()
     const done = s.beginLoopOperation()
     try {
@@ -358,7 +379,11 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       }
       // Admission precedes the durable uncertainty fence.
       await prepareTools(AbortSignal.any([signal, s.ac.signal]))
-      return await invocations.run(id, input, () => executeOwned({ ...call, invocationId: id }, signal))
+      const result = await invocations.run(id, input, () =>
+        executeOwned({ ...call, invocationId: id }, signal),
+      )
+      await settleBatch(signal)
+      return result
     } finally {
       done()
       releaseEffect()
@@ -439,7 +464,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         done()
       }
     },
-    jobs: loopJobs(s, invocations),
+    jobs: loopJobs(s, invocations, settleBatch),
     effects: { status: (id) => invocations.status(id) },
     sideCall: createSideCallPort(s),
     turn: {
@@ -542,6 +567,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
             throw Object.assign(new Error('PARKED'), { code: 'PARKED' })
           }
           await invocations.settleTool(id, outcome.result)
+          await settleBatch(signal)
           return outcome.result
         } finally {
           resumingTools.delete(id)
@@ -550,7 +576,11 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         }
       },
       async batch(calls, signal, options) {
-        if (options?.announce) return announced.batch(calls, signal, options.announce)
+        if (options?.announce) {
+          const results = await announced.batch(calls, signal, options.announce)
+          await settleBatch(signal)
+          return results
+        }
         const releaseEffect = await s.controls.beginEffect()
         const done = s.beginLoopOperation()
         try {
@@ -587,6 +617,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
           // Drain every sibling before closing the turn or surfacing a failure.
           if (parked.length) await closeParked(parked)
           if (failed) throw failure
+          await settleBatch(signal)
           return results
         } finally {
           done()
@@ -606,6 +637,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       async assistant(message, saved) {
         const done = s.beginLoopOperation()
         try {
+          await settleBatch(s.ac.signal)
           const next = s.d.loopFactory.codec.encode(s.d.loopFactory.codec.decode(saved))
           const op = requireOp()
           if (s.pendingEffects().length)
@@ -655,6 +687,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         await s.locked(() => appendExtensionEvent(s, event, { loopTrigger: true }))
       },
       async finish(reason, error) {
+        if (s.op()) await settleBatch(s.ac.signal)
         // A side call settles inside its turn; ending the turn first would leave it unsettled.
         if (sideCallInFlight(s))
           throw new CoreError('E_RELATION', 'A side call is still in flight', {

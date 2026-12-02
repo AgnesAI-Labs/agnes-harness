@@ -29,6 +29,9 @@ const EVENTS: Record<LoopEventName, true> = {
 
 export class LoopEventRegistry implements LoopEventRegistryPort {
   private readonly handlers = new Map<LoopEventName, Set<unknown>>()
+  has(event: LoopEventName): boolean {
+    return !!this.handlers.get(event)?.size
+  }
   on<E extends LoopEventName>(event: E, handler: LoopEventHandler<E>): () => void {
     if (!Object.hasOwn(EVENTS, event) || typeof handler !== 'function')
       throw new Error('Invalid loop event listener')
@@ -182,26 +185,40 @@ export async function dispatchLoopEvent<E extends LoopEventName>(
   event: E,
   payload: LoopEventPayloadMap[E],
   signal: AbortSignal,
+  onDenied?: (source: string) => void,
+  onReminders?: (reminders: import('../execution/turn/tool-gate-contract.js').BoundReminder[]) => void,
 ): Promise<LoopEventReturnMap[E]> {
   if (event === 'before_tool_call') {
-    const result = await s.hooks.toolCall(payload as LoopEventPayloadMap['before_tool_call'])
+    const result = await s.hooks.toolCall(
+      payload as LoopEventPayloadMap['before_tool_call'],
+      onDenied,
+      signal,
+    )
     if (!result.allow) return result as LoopEventReturnMap[E]
   }
   if (event === 'after_tool_result') {
     const p = payload as HookPayloadMap['tool_result']
-    const hooked = await s.hooks.toolResult?.(p)
+    const { builtinReadPage: _claim, ...observation } = p
+    const source = onReminders && s.turn?.snapshot.byName.get(p.name)?.source
+    const builtinReadPage =
+      p.name === 'read' &&
+      source &&
+      source.trust === 'builtin' &&
+      (source.pluginRowId === 'ext:agnes/tools-core' || source.source === 'agnes/tools-core')
+    const hooked = await s.hooks.toolResult?.(
+      builtinReadPage ? { ...observation, builtinReadPage: true } : observation,
+      signal,
+    )
     const result = await s.loopEvents.dispatch(
       'after_tool_result',
-      hooked?.result ? { ...p, result: hooked.result } : p,
+      hooked?.result ? { ...observation, result: hooked.result } : observation,
       loopEventContext(s, signal),
       s.preset.tools.outputMaxBytes,
     )
-    const final = result.result ? result : (hooked ?? {})
-    // A hook may replace the result; the replacement meets the same budget as the tool's own.
+    onReminders?.(hooked?.reminders ?? [])
+    const final = result.result ?? hooked?.result
     return (
-      final.result
-        ? { ...final, result: boundToolResult(final.result, s.preset.tools.outputMaxBytes) }
-        : final
+      final ? { result: boundToolResult(final, s.preset.tools.outputMaxBytes) } : {}
     ) as LoopEventReturnMap[E]
   }
   if (event === 'before_model_request') {

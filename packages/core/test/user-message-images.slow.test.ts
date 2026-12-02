@@ -16,7 +16,7 @@ import { fencedFs, testFsPolicy } from '../testkit/fenced-fs.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { actor, openSession } from './helpers/open-session.js'
 
-const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+const png = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
 const model: ModelRecord = {
   id: 'default',
   route: 'default',
@@ -214,7 +214,7 @@ describe('user message images', () => {
     ])
     bytes.set([0xff, 0xd9], bytes.length - 2)
     const backlogImage = { type: 'image' as const, mimeType: 'image/jpeg', data: bytes.toString('base64') }
-    const content = [backlogImage]
+    const content = [{ ...backlogImage, type: 'file' as const, name: 'large.jpg' }]
     await session.enqueue('next-turn', { content, actor })
     await expect(session.enqueue('next-turn', { content, actor })).rejects.toMatchObject({
       code: 'E_ENVELOPE',
@@ -283,9 +283,9 @@ it.each([
 
 it('runs a long image conversation and reloads originals through the existing tool-result media path', async () => {
   const sources = [
-    'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAQAAAADsdIMmAAAACHRFWHRtYXJrZXIAME95DiIAAAALSURBVHicY2BABQAAEAABOb2PZQAAAABJRU5ErkJggg==',
-    'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAQAAAADsdIMmAAAACHRFWHRtYXJrZXIAMTh+PrQAAAALSURBVHicY2BABQAAEAABOb2PZQAAAABJRU5ErkJggg==',
-    'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAQAAAADsdIMmAAAACHRFWHRtYXJrZXIAMqF3bw4AAAALSURBVHicY2BABQAAEAABOb2PZQAAAABJRU5ErkJggg==',
+    'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAAAAADhZOFXAAAADElEQVR4nGNgoA4AAABIAAEuuDx+AAAAAElFTkSuQmCC',
+    'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAAAAADhZOFXAAAADklEQVR4nGPQggIGyhgAelcKgQj6WTgAAAAASUVORK5CYII=',
+    'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAAAAADhZOFXAAAADklEQVR4nGMIgQIGyhgA9GYVAV6cKNQAAAAASUVORK5CYII=',
   ]
   const source = sources[0] as string
   const sourceAt = (i: number) => sources[i === 1 ? 1 : i === 17 ? 2 : 0] as string
@@ -600,26 +600,31 @@ it.each([true, false])(
         },
       },
     })
-    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'Inspect picture.png' }], actor })
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'Inspect picture.png' }, ...(vision ? [image()] : [])],
+      actor,
+    })
     expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
       'completed',
     )
     const images = provider.requests
       .at(-1)
       ?.messages.flatMap((message) => message.content.filter((block) => block.type === 'image'))
-    expect(images).toHaveLength(vision ? 1 : 0)
+    expect(images).toHaveLength(vision ? 2 : 0)
     expect(reads).toEqual(['/w/picture.png'])
     expect(artifacts.size).toBe(vision ? 1 : 0)
     const registrations = await log.scan({ type: 'x/core/artifact.registered', limit: 10 })
     expect(registrations).toHaveLength(vision ? 1 : 0)
-    if (vision)
+    if (vision) {
+      const prepared = Buffer.from(images!.at(-1)!.data, 'base64')
+      expect(prepared.includes(Buffer.from('marker'))).toBe(false)
+      expect(prepared).not.toEqual(bytes)
       expect(registrations[0]).toMatchObject({
         origin: 'system',
         trust: 'trusted',
         ignorable: true,
-        data: { artifact: { sha256: sha256Hex(bytes), size: bytes.length, mime: 'image/png' } },
+        data: { artifact: { sha256: sha256Hex(prepared), size: prepared.length, mime: 'image/png' } },
       })
-    if (vision) {
       const append = vi.spyOn(log, 'append').mockRejectedValueOnce(new Error('registration unavailable'))
       try {
         const failed = await imageInput(

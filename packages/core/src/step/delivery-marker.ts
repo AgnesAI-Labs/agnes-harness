@@ -26,7 +26,25 @@ export async function claimedInputEvents(
 ): Promise<EventInput[]> {
   const deliveredBy = await inboxDeliveredBy(s, item)
   const messages = inputMessageEvents(item, lane)
-  if (!deliveredBy) return messages
+  if (!deliveredBy) {
+    const [body, references] = messages
+    if (!body || !references || item.actor.attrs?.inputAuthor === 'application') return messages
+    const bodyId = s.d.ids.ulid()
+    const referenceId = s.d.ids.ulid()
+    return [
+      { ...body, id: bodyId },
+      {
+        type: 'x/core/input-references',
+        origin: 'system',
+        trust: 'trusted',
+        actor: s.d.actor,
+        lane,
+        ignorable: true,
+        data: { bodyId, referenceId },
+      },
+      { ...references, id: referenceId },
+    ]
+  }
   const named = messages.map((message) => ({ ...message, id: s.d.ids.ulid() }))
   return [
     ...named,

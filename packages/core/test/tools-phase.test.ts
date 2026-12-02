@@ -566,7 +566,13 @@ describe('tools phase', () => {
         },
       }),
     )
+    let hooks = 0
+    denied.session.hooks.toolCall = async () => {
+      hooks++
+      return { allow: true }
+    }
     await denied.session.runToolsPhase()
+    expect(hooks).toBe(0)
     expect((await denied.log.scan({ type: 'tool/result', limit: 5 }))[0]?.data).toMatchObject({
       code: 'AUTHZ_DENIED',
       authz: { decisionId: 'd1' },
@@ -1497,9 +1503,16 @@ describe('tools phase — approval escalation, parking and failure (fix round 1)
       throw new Error('boom')
     })
     const s = await atTools([toolTurn('read', {})], withTool(boom))
+    s.session.hooks.toolResult = async (p, signal) => {
+      expect(signal?.aborted).toBe(false)
+      return {
+        result: { ...p.result, structured: { observed: true } },
+        reminders: [{ source: 'fixture', reasonCode: 'error', ruleIds: ['r'] }],
+      }
+    }
     expect(await s.session.runToolsPhase()).toEqual({ phase: 'checkpoint' })
     const res = (await s.log.scan({ type: 'tool/result', limit: 5 }))[0]?.data as Record<string, unknown>
-    expect(res).toMatchObject({ isError: true })
+    expect(res).toMatchObject({ isError: true, structured: { observed: true } })
     expect(res.code).toBeUndefined()
     expect(res.partial).toBeUndefined()
     expect(res.cancelledBy).toBeUndefined()
@@ -1542,4 +1555,41 @@ describe('tools phase — approval escalation, parking and failure (fix round 1)
     // The batch still closes rather than stalling the turn on a call it cannot run.
     expect(s.session.op()?.phase).toMatchObject({ kind: 'checkpoint' })
   })
+})
+
+it('closes a repeated identical Core hook denial after the third refusal', async () => {
+  const s = await atTools([toolTurn('read', { path: 'a' })], withTool(readTool()))
+  s.session.hooks = {
+    ...s.session.hooks,
+    toolCall: async (_p, denied) => {
+      denied?.('plugin/test')
+      return { allow: false, reason: 'denied' }
+    },
+  }
+  const outcome = await s.session.run({ until: 'turn-end', signal: new AbortController().signal })
+  expect(outcome.reason).toBe('blocked')
+  expect(await s.log.scan({ type: 'tool/result', limit: 10 })).toHaveLength(3)
+})
+
+it.each([
+  ['main', 'native'],
+  ['other', 'native'],
+  ['main', 'loop'],
+  ['other', 'loop'],
+])('checks a reviewed lane revision at the first effect admission (%s, %s)', async (lane, reviewer) => {
+  const { session, log } = await atTools([toolTurn('read', {})], withTool(readTool()))
+  const review = async () => {
+    await log.append([
+      session.ev('x/core/tool-reminder', { toolUseId: 'sibling', reminders: [] }, { ignorable: true, lane }),
+    ])
+    return { allow: true as const }
+  }
+  if (reviewer === 'native') session.hooks.toolCall = review
+  else {
+    session.hooks.hasToolCall = () => false
+    session.loopEvents.on('before_tool_call', review)
+  }
+  await session.runToolsPhase()
+  const rows = await log.scan({ type: 'tool/result', limit: 2 })
+  expect(rows[0]?.data).toMatchObject(lane === 'main' ? { code: 'HOOK_DENIED' } : { isError: false })
 })

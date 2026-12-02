@@ -610,6 +610,18 @@ describe('deriveRequest', () => {
     expect(cache.has(`${node.seq}\0${NONCE2}`)).toBe(true)
   })
 
+  it('renders a changed projection with the same nonce identically warm and cold', () => {
+    const cache = createEnvelopeCache()
+    const node = toolResult('caption')
+    for (const text of ['caption', 'original omitted; caption', 'caption']) {
+      const event = { ...node, data: { ...(node.data as object), content: [{ type: 'text', text }] } }
+      const input = { ...base(), ...NO_RC, surface: computeSurface([event], {}) }
+      expect(textAt(deriveRequest({ ...input, envelopeCache: cache }), 0)).toBe(
+        textAt(deriveRequest({ ...input, envelopeCache: createEnvelopeCache() }), 0),
+      )
+    }
+  })
+
   it('does not wrap a trusted node, and tags each untrusted node with its own seq', () => {
     seq = 0
     const surface = computeSurface(
@@ -2491,7 +2503,8 @@ describe('toProviderRequest (fix round 1)', () => {
 
 it('selects image history by model limits while preserving references, text, hashes and original rows', () => {
   seq = 0
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
   const rows = Array.from({ length: 30 }, (_, i) => [
     ev('user/message', {
       content: [
