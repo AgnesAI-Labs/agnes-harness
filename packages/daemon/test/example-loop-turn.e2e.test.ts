@@ -321,16 +321,20 @@ async function runExample(kind: 'react' | 'dag') {
       preset: { name: 'standard' },
       policy: { readOnly: false, toolPolicy: 'default' },
     })
-    await expect(sdk.session.new({ cwd: root, preset: 'review' })).rejects.toMatchObject({
-      data: { code: 'PRESET_SWITCH_REJECTED' },
-    })
+    // A refused preset keeps the PRESET_SWITCH_REJECTED wire error and names the Host refusal in data.
+    const presetRefused = {
+      code: -32008,
+      rpc: { message: 'PRESET_SWITCH_REJECTED' },
+      data: { code: 'E_PRESET_UNSUPPORTED', reason: 'preset-not-allowed' },
+    }
+    await expect(sdk.session.new({ cwd: root, preset: 'review' })).rejects.toMatchObject(presetRefused)
     await expect(sdk.session.new({ cwd: root, bundles: ['@fixture/missing#review'] })).rejects.toMatchObject({
       code: -32011,
       data: { code: 'BUNDLE_UNAVAILABLE' },
     })
-    await expect(sdk.session.new({ cwd: root, bundles: [bundle], preset: 'absent' })).rejects.toMatchObject({
-      data: { code: 'PRESET_SWITCH_REJECTED' },
-    })
+    await expect(sdk.session.new({ cwd: root, bundles: [bundle], preset: 'absent' })).rejects.toMatchObject(
+      presetRefused,
+    )
     if (kind === 'react') {
       // Read-only compositions hide mutating tools. Even a scripted native call must fail closed.
       expect((await selected.tools()).tools.some((tool) => tool.name === 'write')).toBe(false)
