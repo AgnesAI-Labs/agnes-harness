@@ -36,6 +36,8 @@ export const memoryDeleteTool = defineTool({
         content: [{ type: 'text', text: 'Memory topic deletion is unavailable.' }],
       }
     const revision = ctx.fs.revision?.bind(ctx.fs)
+    const resource = await ctx.fs.resolveResource?.(args.path)
+    if (resource) args = { ...args, path: resource }
     const rawMemoryRoot = (ctx.fs as Record<symbol, unknown>)[Symbol.for('agnes.fs.memoryRoot')]
     const memoryRoot =
       typeof rawMemoryRoot === 'string' && rawMemoryRoot

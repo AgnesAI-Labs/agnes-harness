@@ -36,14 +36,16 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
     execute: async (args, ctx): Promise<ToolResult> => {
       // Keyed on the resolved path rather than on the argument: `a.ts` and `/work/proj/a.ts` are one
       // file, and two spellings taking two locks is the same as taking no lock at all.
-      const abs = normalizeWorkspacePath(args.path, ctx.cwd).abs
+      const resource = await ctx.fs.resolveResource?.(args.path)
+      const abs = resource ?? normalizeWorkspacePath(args.path, ctx.cwd).abs
+      const target = resource ?? args.path
       const wrote: { text?: string } = {}
       const result = await withFileLock<ToolResult>(abs, async () => {
         let old = ''
         let oldBytes: Bytes = new Uint8Array()
         let existed = true
         try {
-          oldBytes = await ctx.fs.read(args.path)
+          oldBytes = await ctx.fs.read(target)
           old = dec.decode(oldBytes)
         } catch (e) {
           // Only "the file is not there" means a new file. A permission error, a directory, or a
@@ -67,7 +69,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
             details: { code: 'FS_NOT_OBSERVED', path: args.path },
           }
         if (seen !== undefined) {
-          const now = existed ? await versionOf(ctx, args.path, oldBytes, MAX_READ_BYTES) : ABSENT
+          const now = existed ? await versionOf(ctx, target, oldBytes, MAX_READ_BYTES) : ABSENT
           // No version to name (the file system could not say) is not a change.
           if (seen !== UNKNOWN_VERSION && now !== undefined && now !== seen)
             return {
@@ -81,7 +83,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
               details: { code: 'FS_STALE_VERSION', path: args.path },
             }
         }
-        const content = writeContent(args.path, args.content, old)
+        const content = writeContent(target, args.content, old)
         const after = enc.encode(content)
         const t = looksTruncated(old, content, { allowShrink: args.allowShrink === true })
         if (t.truncated)
@@ -101,7 +103,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
             details: { code: 'FS_TRUNCATION_GUARD' },
           }
         try {
-          await ctx.fs.write(args.path, after)
+          await ctx.fs.write(target, after)
         } catch (e) {
           // A file the fence lets the model read but not replace fails here, not at the read above.
           // Left to propagate, a refusal that wrote nothing would reach the model as a call whose
@@ -114,7 +116,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
             await record(
               {
                 operation: 'write',
-                path: args.path,
+                path: target,
                 before: oldBytes,
                 after,
                 existed,
@@ -129,7 +131,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
         observe(
           ctx.session.key,
           abs,
-          (await versionOf(ctx, args.path, after, MAX_READ_BYTES)) ?? UNKNOWN_VERSION,
+          (await versionOf(ctx, target, after, MAX_READ_BYTES)) ?? UNKNOWN_VERSION,
         )
         wrote.text = content
         return {

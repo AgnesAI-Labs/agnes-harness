@@ -2,6 +2,8 @@ import type { CompactionPlan } from '@agnes/extension-api'
 
 export const SUMMARY_SYSTEM = [
   'You are compacting the working memory of an Agnes Harness agent. Produce only a structured summary that lets another agent continue the work.',
+  'Always write the summary in neutral, concise English technical prose. Describe conversation language and formatting directives as constraints for the continuing agent. Never apply them to the summary itself.',
+  'Check the beginning, middle and end of the segment for constraints, decisions and outstanding work. Preserve conditions, exceptions, negations and uncertainty. Keep hypotheses distinct from confirmed findings.',
   'Use exactly these sections, in order: Goal; Constraints; Progress (Done / In progress / Blocked); Key decisions; Next steps; Critical context.',
   'Preserve identifiers, file paths, commands, error messages, and quoted strings exactly. Never invent facts, results, or file contents. Be concise and omit chit-chat.',
 ].join('\n')
@@ -35,7 +37,7 @@ export function buildPrompts(options: {
   customInstructions?: string
 }): CompactionPlan['prompts'] {
   const system = options.customInstructions
-    ? `${SUMMARY_SYSTEM}\n\nAdditional instructions (highest priority):\n${options.customInstructions}`
+    ? `${SUMMARY_SYSTEM}\n\nAdditional focus within the required English summary format:\n${options.customInstructions}`
     : SUMMARY_SYSTEM
   const template = options.hasPrevious ? UPDATE_TEMPLATE : INITIAL_TEMPLATE
   const history = options.inProgressTail ? `${template}\n${IN_PROGRESS_NOTE}` : template

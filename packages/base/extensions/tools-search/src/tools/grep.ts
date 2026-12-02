@@ -11,6 +11,7 @@ import {
   newWalkReport,
   SEARCH_META,
   searchPathError,
+  searchRoot,
   toolError,
   unreadable,
   walk,
@@ -36,7 +37,6 @@ export const grepTool = defineTool({
   parameters: GrepParams,
   meta: SEARCH_META,
   async execute(args, ctx): Promise<ToolResult> {
-    const root = args.path ?? ctx.cwd
     const limit = args.limit ?? DEFAULT_LIMIT
     let re: RegExp
     try {
@@ -94,6 +94,7 @@ export const grepTool = defineTool({
         )
       return guardedResult(ctx, [out.length > 0 ? out.join('\n') : 'no matches', ...notes].join('\n'))
     }
+    const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'grep', root)
     if (denied) return denied
     const found: FoundPath[] = []

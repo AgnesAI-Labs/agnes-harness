@@ -5,6 +5,7 @@ import { observe, UNKNOWN_VERSION, versionOf } from '../guards/observed.js'
 import { byteLength, describeFailure, parseSpillLocator, splitByBytes } from '../guards/output.js'
 import { normalizeWorkspacePath } from '../paths.js'
 import { localImageMime, readLocalImage } from './local-image.js'
+import { continuationRows, type PageEvidence, sourcePageEvidence } from './read-page-evidence.js'
 import { saveAttachment } from './save-attachment.js'
 import { ReadParams } from './schemas.js'
 
@@ -40,8 +41,7 @@ export function isBinary(bytes: Uint8Array): boolean {
   return bytes.subarray(0, BINARY_SCAN_BYTES).includes(0)
 }
 
-// Drops the terminator of the final line, so a file ending in a newline does not report a phantom
-// empty last line, while a genuinely blank final line survives.
+// Drop a final terminator without losing genuinely blank lines.
 function toLines(text: string): string[] {
   const lines = text.split('\n')
   if (lines.length > 1 && lines.at(-1) === '') lines.pop()
@@ -49,23 +49,27 @@ function toLines(text: string): string[] {
 }
 
 /** Uploaded files can be mostly newlines. Keep only one line in memory while paging them. */
-function* attachmentLines(text: string): Generator<string> {
+function* attachmentLines(text: string, offset?: number, evidence?: PageEvidence): Generator<string> {
+  const render = continuationRows(text, offset, evidence)
   let start = 0
   for (;;) {
     const end = text.indexOf('\n', start)
     const line = text.slice(start, end < 0 ? text.length : end)
-    if (line.length * 3 <= WRAP_BYTES) yield line
-    else yield* splitByBytes(line, WRAP_BYTES)
+    let cursor = start
+    for (const row of line.length * 3 <= WRAP_BYTES ? [line] : splitByBytes(line, WRAP_BYTES)) {
+      yield render(row, cursor)
+      cursor += row.length
+    }
     if (end < 0 || end === text.length - 1) return
     start = end + 1
   }
 }
 
-function clipLine(line: string): string {
-  if (line.length * 3 <= WRAP_BYTES) return line
+function clipLine(line: string, render: (part: string) => string): string {
+  if (line.length * 3 <= WRAP_BYTES) return render(line)
   const bytes = byteLength(line)
-  if (bytes <= WRAP_BYTES) return line
-  return `${splitByBytes(line, WRAP_BYTES)[0]} [line cut at ${WRAP_BYTES} of ${bytes} bytes]`
+  if (bytes <= WRAP_BYTES) return render(line)
+  return `${render(splitByBytes(line, WRAP_BYTES)[0]!)} [line cut at ${WRAP_BYTES} of ${bytes} bytes]`
 }
 
 // `lines` are the rows read pages through. `logical` are the text's own lines, and `starts[i]` is the
@@ -81,7 +85,12 @@ export type SpilledLines =
  * how it is refused: a locator that is not exactly the one the guard wrote is never sent to the
  * store, and content that is not text is never shown as text.
  */
-export async function loadSpilledLines(ctx: ToolContext, path: string): Promise<SpilledLines> {
+export async function loadSpilledLines(
+  ctx: ToolContext,
+  path: string,
+  offset = 1,
+  evidence?: PageEvidence,
+): Promise<SpilledLines> {
   const ref = parseSpillLocator(path)
   if (ref === undefined && /^artifact:\/\/[0-9a-f]{64}$/.test(path))
     // The resource link next to the note names the digest alone, so a bare digest is the likeliest
@@ -134,9 +143,20 @@ export async function loadSpilledLines(ctx: ToolContext, path: string): Promise<
   const logical = toLines(text)
   const lines: string[] = []
   const starts: number[] = []
-  for (const l of logical) {
+  const render = continuationRows(text, offset, evidence)
+  let cursor = 0
+  for (let i = 0; i < logical.length; i++) {
+    const line = logical[i]!
     starts.push(lines.length)
-    lines.push(...(l.length * 3 <= WRAP_BYTES ? [l] : splitByBytes(l, WRAP_BYTES)))
+    const fragments = line.length * 3 <= WRAP_BYTES ? [line] : splitByBytes(line, WRAP_BYTES)
+    const safe = fragments.map((row) => {
+      const rendered = render(row, cursor)
+      cursor += row.length
+      return rendered
+    })
+    lines.push(...safe)
+    if (offset > 1) logical[i] = safe.join('')
+    cursor++
   }
   return { ok: true, lines, logical, starts, notes }
 }
@@ -151,7 +171,8 @@ function pageOfLines(
   offset: number,
   limit: number | undefined,
   what: 'file' | 'artifact',
-): string {
+  evidence: PageEvidence,
+): ToolResult {
   const { lines, notes } = spilled
   const start = offset - 1
   const budget = maxBytes - HINT_RESERVE - byteLength(notes)
@@ -175,11 +196,20 @@ function pageOfLines(
     used += cost
     at = index + 1
   }
-  if (start >= total) return `${notes}[no lines at offset ${offset}; the ${what} has ${total} lines]`
+  if (start >= total)
+    return {
+      content: [
+        { type: 'text', text: `${notes}[no lines at offset ${offset}; the ${what} has ${total} lines]` },
+      ],
+    }
   const hint = clipped
     ? `\n[lines ${start + 1}-${at} of ${total}; call read again with offset=${at + 1} to continue]`
     : ''
-  return notes + rows.join('\n') + hint
+  const pageEvidence = sourcePageEvidence(evidence, offset, at)
+  return {
+    content: [{ type: 'text', text: notes + rows.join('\n') + hint }],
+    ...(pageEvidence.length ? { details: { pageEvidence } } : {}),
+  }
 }
 
 export const readTool = defineTool({
@@ -220,6 +250,7 @@ export const readTool = defineTool({
         }
   },
   async execute(args, ctx): Promise<ToolResult> {
+    const evidence: PageEvidence = new Map()
     if (args.save_to !== undefined) return saveAttachment(args.path, args.save_to, ctx)
     if (args.path.startsWith('session-file://')) {
       let failure =
@@ -264,21 +295,15 @@ export const readTool = defineTool({
           failure = 'binary content in decoded text; use a format-aware tool or request a text export'
           throw new Error('Binary content cannot be read as text.')
         }
-        const lines = attachmentLines(text)
-        return {
-          content: [
-            {
-              type: 'text',
-              text: pageOfLines(
-                ctx.outputMaxBytes,
-                { lines, notes: '' },
-                args.offset ?? 1,
-                args.limit,
-                'file',
-              ),
-            },
-          ],
-        }
+        const lines = attachmentLines(text, args.offset, evidence)
+        return pageOfLines(
+          ctx.outputMaxBytes,
+          { lines, notes: '' },
+          args.offset ?? 1,
+          args.limit,
+          'file',
+          evidence,
+        )
       } catch (error) {
         const code = failureCode(error, 'FS_ATTACHMENT_READ')
         const causes: Record<string, string> = {
@@ -306,27 +331,22 @@ export const readTool = defineTool({
       return ctx.session.readImages(args)
     }
     if (args.path.startsWith('artifact://')) {
-      const spilled = await loadSpilledLines(ctx, args.path)
+      const spilled = await loadSpilledLines(ctx, args.path, args.offset, evidence)
       if (!spilled.ok) return toolFailure(ctx, 'FS_ARTIFACT_READ', `read failed: ${spilled.message}`)
       // A page is already within the output limit, and it is not put back into the store: the text
       // it came from is what the model reads on from, by offset.
-      return {
-        content: [
-          {
-            type: 'text',
-            text: pageOfLines(ctx.outputMaxBytes, spilled, args.offset ?? 1, args.limit, 'artifact'),
-          },
-        ],
-      }
+      return pageOfLines(ctx.outputMaxBytes, spilled, args.offset ?? 1, args.limit, 'artifact', evidence)
     }
-    const abs = normalizeWorkspacePath(args.path, ctx.cwd).abs
+    const resource = await ctx.fs.resolveResource?.(args.path)
+    const abs = resource ?? normalizeWorkspacePath(args.path, ctx.cwd).abs
+    const target = resource ?? args.path
     let bytes: Uint8Array
     try {
       // The path is passed on exactly as given: whatever enforces the workspace boundary must see
       // the same string that gets opened, or the check and the open are about different files.
       // One byte over the ceiling is requested so a file sitting exactly on it is not misreported
       // as truncated.
-      bytes = await ctx.fs.read(args.path, { offset: 0, limit: MAX_READ_BYTES + 1 })
+      bytes = await ctx.fs.read(target, { offset: 0, limit: MAX_READ_BYTES + 1 })
     } catch (e) {
       // Having been told the file is not there is what a session now knows of it. Keeping an older
       // version would leave a write that creates the file refused for a change the model has seen.
@@ -336,7 +356,7 @@ export const readTool = defineTool({
     if (localImageMime(bytes)) {
       if (bytes.length > MAX_READ_BYTES) {
         try {
-          bytes = await ctx.fs.read(args.path, { offset: 0, limit: 20 * 1024 * 1024 + 1 })
+          bytes = await ctx.fs.read(target, { offset: 0, limit: 20 * 1024 * 1024 + 1 })
         } catch (error) {
           return fsFailure(ctx, 'read image', args.path, error)
         }
@@ -352,7 +372,7 @@ export const readTool = defineTool({
     // What this session has now seen of the file, taken from the whole of what came back and before
     // the cut below, so that `write` can refuse to replace it once it has changed. A page of a file
     // counts as having read the file.
-    observe(ctx.session.key, abs, (await versionOf(ctx, args.path, bytes, MAX_READ_BYTES)) ?? UNKNOWN_VERSION)
+    observe(ctx.session.key, abs, (await versionOf(ctx, target, bytes, MAX_READ_BYTES)) ?? UNKNOWN_VERSION)
     let notes = ''
     if (bytes.byteLength > MAX_READ_BYTES) {
       bytes = bytes.subarray(0, MAX_READ_BYTES)
@@ -364,16 +384,15 @@ export const readTool = defineTool({
     if (notes !== '') text = text.slice(0, Math.max(text.lastIndexOf('\n') + 1, 0)) || text
     // A file keeps its real line numbers, so a line too long for a page is cut and says so rather
     // than wrapped into extra numbers; a shell command reaches the rest of it.
-    const revision = await ctx.fs.revision?.(args.path)
+    const revision = await ctx.fs.revision?.(target)
     if (revision) notes = `[Memory revision: ${revision}]\n${notes}`
-    const lines = toLines(text).map(clipLine)
-    return {
-      content: [
-        {
-          type: 'text',
-          text: pageOfLines(ctx.outputMaxBytes, { lines, notes }, args.offset ?? 1, args.limit, 'file'),
-        },
-      ],
-    }
+    const render = continuationRows(text, args.offset, evidence)
+    let cursor = 0
+    const lines = toLines(text).map((line) => {
+      const safe = clipLine(line, (part) => render(part, cursor))
+      cursor += line.length + 1
+      return safe
+    })
+    return pageOfLines(ctx.outputMaxBytes, { lines, notes }, args.offset ?? 1, args.limit, 'file', evidence)
   },
 })

@@ -67,8 +67,15 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
             `Use read with path ${JSON.stringify(path)} and page with offset and limit. For PowerShell processing, use read with the same path and save_to set to a new workspace file, then pass the saved path to Get-Content.`,
           )
       }
+      const reviewedCwd =
+        args.persistent || args.sessionId ? undefined : await ctx.fs.resolveResource?.(args.cwd ?? ctx.cwd)
       if (jobs && (ctx.platform.shell === 'posix' || ctx.sandbox.openProcess)) {
-        const result = await runShellJob(jobs, args, ctx, observationMs)
+        const result = await runShellJob(
+          jobs,
+          reviewedCwd ? { ...args, cwd: reviewedCwd } : args,
+          ctx,
+          observationMs,
+        )
         const details = result.details
         const unavailable =
           details &&
@@ -77,7 +84,7 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
           details.code === 'SHELL_JOB_BACKEND_UNAVAILABLE'
         if (args.background || args.persistent || args.sessionId || !unavailable) return result
       }
-      const cwd = args.cwd ?? ctx.cwd
+      const cwd = reviewedCwd ?? args.cwd ?? ctx.cwd
       if (args.background)
         return {
           content: [
