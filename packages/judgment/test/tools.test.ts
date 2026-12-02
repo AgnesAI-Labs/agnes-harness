@@ -357,3 +357,24 @@ it('yields actual question preparation so cancellation runs before any batch dis
     f.dispose()
   }
 })
+
+it('keeps sibling JSON fields after a truncated PEM string during batch preparation', async () => {
+  const f = fixture(enabled)
+  f.ready(true)
+  try {
+    await tool(f.definitions, 'judge_batch').execute(
+      {
+        ...valid,
+        items: [{ id: 'one', state: { note: '-----BEGIN ' + 'PRIVATE KEY-----', ordinary: 'kept' } }],
+      },
+      f.ctx,
+    )
+    expect(f.judge.judge).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ state: { note: '[REDACTED:pem]', ordinary: 'kept' } }),
+      expect.anything(),
+    )
+  } finally {
+    f.dispose()
+  }
+})

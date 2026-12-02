@@ -5,7 +5,7 @@ import {
   buildTitleDriftTurns,
   createTitleProjection,
 } from '../src/uses/title-context.js'
-import { cleanTinyMessage, isLowSignalTitleInput } from '../src/uses/title-preprocess.js'
+import { cleanTinyMessage, isLowSignalTitleInput, maskedTitleText } from '../src/uses/title-preprocess.js'
 
 const actor = { id: 'operator', org: 'test', role: 'user', deptPath: [], attrs: {} }
 const event = (seq: number, role: 'user' | 'assistant', text: string, extra: object = {}): ProjectionEvent =>
@@ -24,6 +24,14 @@ const fold = (rows: ProjectionEvent[]) => {
   const p = createTitleProjection()
   return rows.reduce(p.apply, p.init())
 }
+it('clips a title anchor at a code point boundary and keeps intersecting credentials masked', () => {
+  const prefix = 'a'.repeat(399)
+  expect(maskedTitleText(prefix + '😀', true)).toBe(prefix)
+  const masked = maskedTitleText('a'.repeat(390) + ' password=sk_live_' + 'A'.repeat(20) + '_private', true)
+  expect(masked.length).toBeLessThanOrEqual(400)
+  expect(masked).not.toContain('sk_live_')
+})
+
 it('keeps cleaned oldest-first judge turns within 3000 UTF-16 units and 1000 per turn', () => {
   const state = fold([
     event(1, 'user', 'opening'),
@@ -155,7 +163,9 @@ it('matches full reference formatting after compaction, including Unicode and om
     const room = 1978 - digits(size - 1978 + digits(size - 2000))
     const tail = Math.floor(room / 3)
     const head = room - tail
-    return `${message.slice(0, head)}\n[… ${size - room} chars omitted …]\n${message.slice(size - tail)}`
+    const left = message.slice(0, head).replace(/[\uD800-\uDBFF]$/, '')
+    const right = message.slice(size - tail).replace(/^[\uDC00-\uDFFF]/, '')
+    return left + '\n[… ' + (size - left.length - right.length) + ' chars omitted …]\n' + right
   }
   for (const size of [1, 1334, 1400, 1900, 2000, 2001, 9999, 16384]) {
     const text = '文🙂Q'.repeat(size).slice(0, size)
@@ -242,4 +252,18 @@ it('selects six raw-valid generation turns before cleaning even when wrappers cl
 it('strips large fences before the smaller XML cleanup window so middle prose survives', () => {
   const raw = `\u001b[31mStart task\u001b[0m\n\`\`\`ts\n${'Q'.repeat(50000)}\n\`\`\`\nPreserve the actual middle request\n\`\`\`ts\n${'Z'.repeat(50000)}\n\`\`\`\nEnd task <tool>hidden</tool>`
   expect(cleanTinyMessage(raw)).toBe('Start task\n \nPreserve the actual middle request\n \nEnd task')
+})
+
+it('keeps every projected and rendered UTF-16 budget edge well formed', () => {
+  for (const n of [398, 399, 665, 666, 998, 999, 1287, 1332, 1333, 16383]) {
+    const state = fold([event(1, 'user', 'a'.repeat(n) + '😀' + 'z'.repeat(511))])
+    for (const t of [
+      state.judgeUser,
+      state.latest!.text,
+      state.recent[0]!.text.head,
+      state.recent[0]!.text.tail,
+      buildReplanTitleContext(state),
+    ])
+      expect(t).not.toMatch(/[\uD800-\uDFFF]/u)
+  }
 })

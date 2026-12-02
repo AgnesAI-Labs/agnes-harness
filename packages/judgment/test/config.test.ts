@@ -89,7 +89,7 @@ it('publishes title cadence opt-in consistently in both manifests and registers 
   expect(source.agnes.plugins[0]?.default).toBe(false)
   for (const manifest of [source, bundled]) {
     const row = manifest.agnes.plugins[0]
-    expect(row.apiRange).toBe('^5.20.0')
+    expect(row.apiRange).toBe('^5.26.0')
     expect(row.inject).toContain('sessionWork')
     expect(row.capabilities).toMatchObject({ sessionWork: true, autoTitle: true })
     expect(row.configSchema).toEqual(CONFIG_SCHEMA)
