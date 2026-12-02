@@ -511,7 +511,7 @@ describe('file memory recall', () => {
     expect(existsSync(path)).toBe(false)
     await f.port(1).write(join(f.root, 'topic.md'), 'green mountain')
     const identity = statSync(path)
-    expect(identity.mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') expect(identity.mode & 0o777).toBe(0o600)
     const db = new DatabaseSync(path)
     db.exec("UPDATE meta SET value='outdated' WHERE key='tokenizer_version'")
     db.exec("UPDATE chunks SET text='obsolete'; BEGIN")
@@ -562,7 +562,9 @@ describe('file memory recall', () => {
     expect(readFileSync(fresh.meta.pathOf('audit.jsonl'), 'utf8')).toContain('"action":"commit"')
     await expect(rebuildMemoryIndex(fresh.session)).resolves.toEqual({ indexedEntries: 1 })
     expect((await fresh.recall(2, 'example')).hits).toHaveLength(1)
-    rmSync(fresh.meta.pathOf('index.sqlite'))
+    // Only POSIX can remove the index while the session holds it open; Windows refuses to delete a
+    // file SQLite has open, so there it cannot disappear under a running session.
+    if (process.platform !== 'win32') rmSync(fresh.meta.pathOf('index.sqlite'))
     expect((await fresh.recall(3, 'example')).hits).toHaveLength(1)
     const schema = new DatabaseSync(fresh.meta.pathOf('index.sqlite'))
     try {
