@@ -103,8 +103,9 @@ it('keeps a batch through upload session opening, stores references and cleans a
     allowedMimeTypes: [],
   })
   vi.spyOn(uploads, 'uploadFile').mockImplementation(
-    async (file, _session, id, _limits, signal, progress, destination) => {
+    async (file, _session, id, _limits, signal, progress, destination, purpose) => {
       expect(destination).toBe('original')
+      expect(purpose).toBe(file.type === 'image/png' ? 'image' : 'file')
       signal.throwIfAborted()
       progress({ loaded: file.size, total: file.size, phase: 'verifying' })
       return attachmentLink({ sha256: 'a'.repeat(64), size: file.size, mime: file.type }, file.name, {
@@ -994,6 +995,30 @@ describe('composer upload cancellation and retry', () => {
     })
   beforeEach(() => {
     vi.spyOn(uploads, 'fileUploadLimits').mockResolvedValue(limits)
+  })
+
+  it('reserves one visual slot while a streamed PNG is still verifying', async () => {
+    stallAtFullProgress()
+    const { handle, onError } = await renderComposer()
+    await act(async () =>
+      handle.current?.render({
+        ...view,
+        imagePolicy: userImagePolicy({ input: ['image'], inputLimits: { images: { maxPerRequest: 1 } } }),
+      }),
+    )
+    const prompt = host.querySelector('textarea')!
+    await act(async () => {
+      prompt.dispatchEvent(imagePasteEvent([new File([pngFile()], 'sample.PNG')]))
+    })
+    await vi.waitFor(() => expect(chipState()).toBe('verifying'))
+    await act(async () => {
+      prompt.dispatchEvent(imagePasteEvent([pngFile()]))
+    })
+    expect(onError).toHaveBeenCalled()
+    expect(uploads.uploadFile).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(uploads.uploadFile).mock.calls[0]).toContainEqual(
+      expect.objectContaining({ name: 'sample.PNG', type: 'image/png' }),
+    )
   })
 
   it('treats a published upload as cancelled and lets the chip be dismissed', async () => {

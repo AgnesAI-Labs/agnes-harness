@@ -5,10 +5,12 @@ import {
   modelImageInputError,
   type ReferenceCandidate,
   type ReferenceSelection,
+  storedAttachment,
   toAcpPrompt,
   type UINode,
   type UITurn,
   USER_MESSAGE_IMAGE_LIMITS,
+  userImagePolicy,
   validateUserAttachments,
 } from '@agnes/protocol'
 import { type Session, unresolvedSubmission } from '@agnes/sdk/browser'
@@ -291,7 +293,14 @@ export function createSubmissionController(
       context.showError(error)
       return
     }
-    const imageError = modelImageInputError(selectedRecord, [{ content: images }])
+    const count = attachments.filter(
+      (b) => b.type === 'image' || (storedAttachment(b) && b.attachment.image),
+    ).length
+    const policy = userImagePolicy(selectedRecord)
+    const imageError =
+      count && (!policy.supported || count > policy.maxCount)
+        ? 'These images exceed the selected model capabilities.'
+        : modelImageInputError(selectedRecord, [{ content: images }])
     if (imageError) {
       context.showError(new Error(imageError))
       return

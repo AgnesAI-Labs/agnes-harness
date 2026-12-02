@@ -1048,7 +1048,10 @@ let sessionPending = localStartupSearchParams().get('new') === '1'
 let stopAfterSeq = 0
 let approvalBusy = false
 let runtimeModels: ModelPickerOption[] = []
-const modelCatalogSource = contributedModelCatalog(() => void refreshModels().catch(showError))
+const modelCatalogSource = contributedModelCatalog(
+  () => void refreshModels().catch(showError),
+  () => JSON.stringify([frontendBackendIdentity(), profileName]),
+)
 let configuredAccounts: ConfigSnapshot['accounts'] = []
 let accountProvider: { route?: string; id?: string; model?: string } | null = null
 let knownSessionModel: KnownSessionModel | undefined
@@ -1838,23 +1841,27 @@ async function refreshModels(catalogReady?: Promise<void>): Promise<ModelPickerO
   const apis = await measurePreparation('models', () => client.apis())
   // Start the model read immediately; defaults and labels must settle before selection is applied.
   await catalogReady
-  const models = modelCatalogSource.visible(namedModels(apis.profile.models ?? [], configuredAccounts ?? []))
-  if (generation > modelAppliedGeneration) {
-    modelAppliedGeneration = generation
-    runtimeModels = models
-    configured = runtimeModels.length > 0
-    if (
-      draftingNew &&
-      !draftModelExplicit &&
-      !draftModelSettingsEdited &&
-      !modelChangePending &&
-      !permissionChangePending
-    ) {
-      knownSessionModel = defaultDraftModel()
-      syncDraftPermission()
-    }
-    renderControls()
+  if (generation <= modelAppliedGeneration) return runtimeModels
+  const models = modelCatalogSource.visible(
+    namedModels(apis.profile.models ?? [], configuredAccounts ?? []).map((m) => ({
+      ...m,
+      authority: 'backend' as const,
+    })),
+  )
+  modelAppliedGeneration = generation
+  runtimeModels = models
+  configured = runtimeModels.length > 0
+  if (
+    draftingNew &&
+    !draftModelExplicit &&
+    !draftModelSettingsEdited &&
+    !modelChangePending &&
+    !permissionChangePending
+  ) {
+    knownSessionModel = defaultDraftModel()
+    syncDraftPermission()
   }
+  renderControls()
   return models
 }
 async function selectPermission(mode: PermissionMode): Promise<boolean> {

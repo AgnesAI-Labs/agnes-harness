@@ -90,6 +90,12 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
       disabled = off
       render()
     },
+    changeConnection() {
+      known.clear()
+      listed = []
+      error = undefined
+      render()
+    },
     /** A new draft: the saved account's models are chosen, nothing is listed yet. */
     reset(saved: readonly ConfigModel[]): void {
       known.clear()
@@ -101,10 +107,12 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     },
     /** What a listing returned: its ids to pick from, or why there were none. */
     listed(result: ConfigTestResult): void {
-      for (const model of result.models) {
-        const input = known.get(model.id)?.input
-        known.set(model.id, { ...model, ...(input === undefined ? {} : { input }) })
+      if (result.verified && result.excludedModelIds?.length) {
+        const excluded = new Set(result.excludedModelIds)
+        chosen = chosen.filter((id) => !excluded.has(id))
+        for (const id of excluded) known.delete(id)
       }
+      for (const model of result.models) known.set(model.id, model)
       listed = result.models.map((model) => model.id)
       error = result.catalogueError
       // A draft with nothing chosen offers everything the endpoint listed: the account is ready to

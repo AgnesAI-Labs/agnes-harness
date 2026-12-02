@@ -39,3 +39,7 @@ Live notes use the existing request-note path: all text is sanitized and committ
 `additionalContext` is presented as a trusted harness note, so it must only carry text the extension itself wrote. Text a model produced from outside material (tool output, web pages, files) must be returned as `untrustedContext` instead. Core records it as an untrusted `[hook data]` note and wraps it in the untrusted-content envelope, so the model reads it as data and never as an instruction. Both fields have their own 8192-byte limit, so untrusted text cannot crowd out trusted context.
 
 `getSurface()` exposes `messageKind` to distinguish actual input from automatic `runtime_context` notes. Compaction plans selecting user questions should skip those notes.
+
+When compaction replaces conversation history, Core records bounded, verbatim spans for recognized recurring instructions in the user's own messages. It verifies the source before presenting a session constraint again. Quoted blocks, code fences, external references and tool results are excluded. A later direct revocation can withdraw a constraint before the next compaction. Recognized rules are limited to 32 entries of up to 400 characters each and share a prompt budget.
+
+A separate read-only note lists reusable session approval scopes that still match the actor, lane, tool definition and policy. Core checks each call before execution. An unlisted or revoked scope can still require a new human decision. Older notes remain visible until their history is compacted.

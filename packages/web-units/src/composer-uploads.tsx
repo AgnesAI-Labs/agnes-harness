@@ -15,6 +15,7 @@ import type { Translate } from './locales/index.js'
 type Entry = UploadProgress & {
   id: string
   file: File
+  purpose: 'image' | 'file'
   controller: AbortController
   sessionId?: string
   state: 'waiting' | 'uploading' | 'verifying' | 'failed' | 'cancelled' | 'ready'
@@ -108,14 +109,13 @@ export function useComposerUploads(
               publish()
             },
             'original',
+            entry.purpose,
           )
           entry.state = 'ready'
           if (alive.current && !entry.controller.signal.aborted) {
             // The uploaded file is a resource link, so its local bytes are the only way to show a
             // thumbnail. Only ready uploads get a URL, and attachments.ts owns revoking it.
-            const previewUrl = entry.file.type.startsWith('image/')
-              ? URL.createObjectURL(entry.file)
-              : undefined
+            const previewUrl = attachment.attachment?.image ? URL.createObjectURL(entry.file) : undefined
             ready(attachment, entry.id, entry.total, previewUrl)
           }
         } catch (error) {
@@ -155,9 +155,13 @@ export function useComposerUploads(
     available: !!prepare,
     pending: () =>
       current.current.some((entry) => ['waiting', 'uploading', 'verifying'].includes(entry.state)),
+    countVisual: (visual: (file: File) => boolean) =>
+      current.current.filter(
+        (entry) => entry.state !== 'cancelled' && entry.state !== 'ready' && visual(entry.file),
+      ).length,
     count: () =>
       current.current.filter((entry) => entry.state !== 'cancelled' && entry.state !== 'ready').length,
-    add(files: readonly File[]) {
+    add(files: readonly File[], visual: (file: File) => boolean) {
       if (files.length === 0) return
       const batch: Entry[] = []
       const preparation = Promise.resolve()
@@ -180,6 +184,7 @@ export function useComposerUploads(
         const entry: Entry = {
           id: crypto.randomUUID(),
           file,
+          purpose: visual(file) ? 'image' : 'file',
           loaded: 0,
           total: file.size,
           phase: 'uploading',

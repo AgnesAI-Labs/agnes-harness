@@ -50,6 +50,8 @@ provider:
       models: []
 ```
 
+A hard budget requires explicit prices for discovered models. Set all four rates in `modelDefaults.cost` (input, output, cacheRead and cacheWrite). Use zero for each rate when the endpoint is known to be free.
+
 `discover: true` reads `/v1/models` during adapter creation. Provide capacities and capabilities appropriate for the **loaded** models; discovery returns ids, not those guarantees. Automatic discovery requires explicit `keyless: true`. A keyless route cannot also name `credentialRef`. Without keyless opt-in, pi-ai refuses inference until a credential is bound. Authenticated discovery is available separately via the helper below; save reviewed model records into the route and bind credentials through the existing secret store. Never embed a key in `baseUrl` or `compat`.
 
 To avoid discovery at startup, omit `discover` and supply full model records in `models` (id/name/api/route/baseUrl/reasoning/input/cost/contextWindow/maxTokens/toolCallFormats/thinkingReplay/contract_id). Use `api: openai-completions` in those model records; the route's `api: local-openai` selects the registry entry. This supports offline startup with a reviewed static catalog.
@@ -73,8 +75,10 @@ Discovery refuses redirects, userinfo/query/fragment in the URL, invalid/duplica
 
 Add `compat.recordFile: /absolute/responses.jsonl` to record the local adapter's model replies for [replay](headless.md). The file must not exist. One adapter instance writes one file; use one route when the trace will be replayed. A model record's zero cost denotes local billing configuration, not missing token usage: runtime usage events still populate metrics.
 
-Known Agnes image and video generation IDs are excluded from conversation model lists, including relay accounts. They cannot be saved as chat defaults or auxiliary chat models. If an older account selected one, choose a chat-capable model before starting a session or schedule. Image-input chat models remain available.
+Known Agnes image/video generation, agnes-sys1 and jev side-model IDs are excluded from conversation model lists, including relay accounts. They cannot be saved as chat defaults or auxiliary chat models. If an older account selected one, choose a chat-capable model before starting a session or schedule. Image-input chat models remain available.
 
 ### Image-capable models
 
-In the model account, select a model and check **Input types → Image** if the endpoint supports images. Input types and capacity the endpoint reports, or that a built-in catalogue records for the same model id, are filled automatically; any other model defaults to text and a 128K window. Each model keeps its own selection, including after fetching the model list again. Keep at least one input type selected. Saving follows the existing new-session configuration behavior.
+In the model account, select a model and check **Input types → Image** if the endpoint supports images. The endpoint supplies input types and capacity. Built-in input declarations apply only to a matching protocol and endpoint; other endpoints default to text. When the endpoint omits capacity, a familiar model ID inherits its catalogue capacity. An unknown ID defaults to a 128K window. Each model keeps its own selection, including after fetching the model list again. Keep at least one input type selected. Saving follows the existing new-session configuration behavior.
+
+Agnes AI and DeepSeek API-key accounts can discover additional chat models from their own endpoint. An unpriced discovered model requires a turn without a hard budget cap. A verified refresh can remove a model or its image capability. Explicit input overrides survive refreshes. A removed selection requires choosing an available model.

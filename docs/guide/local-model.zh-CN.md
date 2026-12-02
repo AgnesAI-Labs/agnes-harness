@@ -50,6 +50,8 @@ provider:
       models: []
 ```
 
+对发现的模型使用硬预算时，必须在 `modelDefaults.cost` 中声明 input、output、cacheRead 和 cacheWrite 四项费率。已确认端点免费时，四项均填零。
+
 discover: true 在创建 adapter 时读取 /v1/models。容量和能力声明应适用于实际加载的模型；发现接口仅返回 ID，不提供这些保证。自动发现要求显式 keyless: true，且不能同时指定 credentialRef。不选择 keyless 时，pi-ai 会拒绝未绑定凭证的推理。需鉴权的发现操作可使用下面的 helper，再把已审核的完整 model record 保存到路由，通过现有 secret store 绑定凭证。不要将 key 写入 baseUrl 或 compat。
 
 若不希望启动时发现模型，省略 discover，并在 models 中提供完整记录（id/name/api/route/baseUrl/reasoning/input/cost/contextWindow/maxTokens/toolCallFormats/thinkingReplay/contract_id）。model record 使用 api: openai-completions；route 使用 api: local-openai 选择 registry entry。这样可使用已审核的静态目录离线启动。
@@ -73,8 +75,10 @@ const ids = await discoverLocalModels({
 
 添加 `compat.recordFile: /absolute/responses.jsonl` 可录制模型回复，供[回放](headless.zh-CN.md)使用。文件必须不存在。一份 adapter 实例写一个文件；用于回放时使用单一路由。model record 的零 cost 代表本地计费配置，不表示缺少 token usage；runtime usage 事件仍会填入指标。
 
-已知的 Agnes 图片、视频生成模型不会出现在对话模型列表中（包括中转账户），也不能保存为默认或辅助对话模型。如果旧账户已选择此类模型，请先改选支持对话的模型，再启动会话或定时任务。支持图片输入的对话模型仍然可用。
+已知的 Agnes 图片和视频生成模型、agnes-sys1 与 jev 系列辅助模型不会出现在对话模型列表中（包括中转账户），也不能保存为默认或辅助对话模型。如果旧账户已选择此类模型，请先改选支持对话的模型，再启动会话或定时任务。支持图片输入的对话模型仍然可用。
 
 ### 支持图片的模型
 
-在模型账户中选择模型，若接口支持图片，可勾选 **输入类型 → 图片**。接口报告的输入类型和容量，或内置模型目录对同一模型 ID 记录的输入类型和容量，会自动带出；其余模型默认只支持文本、窗口 128K。每个模型分别保存选择，重新获取模型列表也会保留选择。至少保留一种输入类型，保存后按现有规则对新会话生效。
+在模型账户中选择模型，若接口支持图片，可勾选 **输入类型 → 图片**。接口报告的输入类型和容量会自动带出。内置目录的输入类型只适用于匹配的协议和端点；其他端点默认只支持文本。若端点未报告容量，已知模型 ID 沿用目录容量，未知 ID 的默认窗口为 128K。每个模型分别保存选择，重新获取模型列表也会保留选择。至少保留一种输入类型，保存后按现有规则对新会话生效。
+
+Agnes AI 和 DeepSeek 的 API key 账号可以从本端点发现新的对话模型。没有已知价格的新模型只能用于未设置硬预算上限的轮次。刷新成功后，下架模型和移除的图片能力会从目录消失；显式设置的输入类型仍然生效。当前模型下架后需要重新选择。
