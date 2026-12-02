@@ -558,3 +558,185 @@ test('narrow Tabs auto-reveal controlled/resized active tabs, preserve manual sc
   await page.mouse.click(addTarget.x, addTarget.y)
   await expect(page.getByTestId('add-count')).toHaveText('1')
 })
+
+test('V6 visual craft: FactList right-aligned scalar + stacked rows, pill breadcrumb hover, bullet-free drain notice, and full-width credential inputs', async ({
+  page,
+}) => {
+  const result = await build({
+    stdin: {
+      loader: 'tsx',
+      resolveDir: resolve(root, 'packages/web-ui'),
+      contents: `
+    import React from 'react'
+    import { createAntdRoot } from './src/antd-root.js'
+    import { Button } from './src/ui/button.js'
+    import { CopyableValue } from './src/ui/copy-value.js'
+    import { FactList } from './src/ui/fact-list.js'
+    import { Field } from './src/ui/field.js'
+    import { SettingsInput } from './src/settings-layout.js'
+    function Probe() {
+      return <main style={{ maxWidth: 720, margin: '0 auto', padding: 24, display: 'grid', gap: 16 }}>
+        <nav className="agh-push-crumbs" aria-label="Breadcrumb">
+          <ol>
+            <li><button id="crumb-parent" type="button" className="agh-push-crumb">Plugins</button></li>
+            <li className="agh-push-crumb-current">Navigation</li>
+          </ol>
+        </nav>
+        <FactList
+          id="v6-facts"
+          rows={[
+            { key: 'version', label: 'Current version', value: '0.1.1', mono: true, testId: 'row-scalar' },
+            {
+              key: 'source',
+              label: 'Source',
+              value: 'Built-in plugin · /opt/agnes/bundled-plugins/navigation-ui',
+              mono: true,
+              layout: 'stacked',
+              testId: 'row-stacked',
+            },
+            {
+              key: 'digest',
+              label: 'Tree integrity (SHA256)',
+              value: <CopyableValue label="Tree integrity (SHA256)" value={'sha256-' + 'b'.repeat(64)} />,
+              testId: 'row-copyable',
+            },
+          ]}
+        />
+        <section className="plugin-drain-notice" id="v6-drain">
+          <ul className="plugin-drain-list">
+            <li className="plugin-drain-plugin">
+              <ul className="plugin-drain-gen-list">
+                <li className="plugin-drain-row">Version 0.1.1 · 1 session</li>
+              </ul>
+            </li>
+          </ul>
+        </section>
+        <form className="credential-editor-form credential-editor-card" id="v6-cred-card">
+          <Field label="Name">
+            <SettingsInput id="v6-cred-name" defaultValue="API token" />
+          </Field>
+          <div className="credential-secret-group">
+            <Field label="Secret value" hint="Write-only.">
+              <SettingsInput id="v6-cred-secret" type="password" defaultValue="secret" />
+            </Field>
+            <Button size="small" id="v6-cred-toggle" className="credential-secret-toggle">Show secret</Button>
+          </div>
+        </form>
+      </main>
+    }
+    createAntdRoot(document.getElementById('fixture')).render(<Probe />)
+  `,
+    },
+    bundle: true,
+    write: false,
+    jsx: 'automatic',
+    format: 'iife',
+    plugins: [tabsAria],
+  })
+  const probeScript = result.outputFiles[0]?.text ?? ''
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.setContent(
+    `<!doctype html><html lang="en"><head><title>V6 visual craft</title><style>${css}
+      body { display: block; margin: 0; }
+    </style></head><body><div id="fixture"></div></body></html>`,
+  )
+  await page.addScriptTag({ content: probeScript })
+  await settled(page)
+
+  // 1. FactList scalar right-alignment & stacked/copyable full-width layout at desktop (1280px) and mobile (390px).
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    await settled(page)
+    const facts = await page.evaluate(() => {
+      const scalar = document.querySelector<HTMLElement>('[data-testid="row-scalar"]')
+      const stacked = document.querySelector<HTMLElement>('[data-testid="row-stacked"]')
+      const copyable = document.querySelector<HTMLElement>('[data-testid="row-copyable"]')
+      if (!scalar || !stacked || !copyable) return null
+      const measure = (row: HTMLElement) => {
+        const label = row.querySelector<HTMLElement>('.agh-fact-label')
+        const value = row.querySelector<HTMLElement>('.agh-fact-value')
+        if (!label || !value) throw new Error('missing FactList label or value')
+        const r = row.getBoundingClientRect()
+        const lr = label.getBoundingClientRect()
+        const vr = value.getBoundingClientRect()
+        return {
+          rowRight: r.right,
+          rowWidth: r.width,
+          labelLeft: lr.left,
+          labelRight: lr.right,
+          labelBottom: lr.bottom,
+          valueLeft: vr.left,
+          valueRight: vr.right,
+          valueTop: vr.top,
+          valueWidth: vr.width,
+          textAlign: getComputedStyle(value).textAlign,
+        }
+      }
+      return {
+        scalar: measure(scalar),
+        stacked: measure(stacked),
+        copyable: measure(copyable),
+        docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      }
+    })
+    if (!facts) throw new Error('missing FactList measurements')
+    expect(facts.docOverflow).toBeLessThanOrEqual(0)
+    // Scalar value sits right-aligned near the trailing edge of the row.
+    expect(facts.scalar.textAlign).toMatch(/end|right/)
+    expect(facts.scalar.valueLeft).toBeGreaterThan(facts.scalar.labelRight)
+    expect(facts.scalar.rowRight - facts.scalar.valueRight).toBeLessThanOrEqual(24)
+    // Stacked and copyable rows place full-width value cleanly underneath label.
+    expect(facts.stacked.valueTop).toBeGreaterThanOrEqual(facts.stacked.labelBottom - 1)
+    expect(facts.stacked.valueWidth).toBeGreaterThanOrEqual(facts.stacked.rowWidth - 40)
+    expect(facts.copyable.valueTop).toBeGreaterThanOrEqual(facts.copyable.labelBottom - 1)
+    expect(facts.copyable.valueWidth).toBeGreaterThanOrEqual(facts.copyable.rowWidth - 40)
+  }
+
+  // 2. Zero raw bullets in plugin-drain-notice lists.
+  await page.setViewportSize({ width: 1280, height: 900 })
+  const drainListStyles = await page.evaluate(() =>
+    [...document.querySelectorAll('#v6-drain ul')].map((ul) => getComputedStyle(ul).listStyleType),
+  )
+  expect(drainListStyles).toEqual(['none', 'none'])
+
+  // 3. Breadcrumb hover has zero underline and shows subtle pill hover background.
+  const crumb = page.locator('#crumb-parent')
+  const restBg = await crumb.evaluate((el) => getComputedStyle(el).backgroundColor)
+  await crumb.hover()
+  await settled(page)
+  const hoverState = await crumb.evaluate((el) => {
+    const s = getComputedStyle(el)
+    return { textDecorationLine: s.textDecorationLine, backgroundColor: s.backgroundColor }
+  })
+  expect(hoverState.textDecorationLine).toBe('none')
+  expect(hoverState.backgroundColor).not.toBe(restBg)
+
+  // 4. Credential inputs both span 100% of .credential-editor-card inner width and toggle aligns cleanly right.
+  const cred = await page.evaluate(() => {
+    const card = document.getElementById('v6-cred-card')
+    const name = document.getElementById('v6-cred-name')
+    const secret = document.getElementById('v6-cred-secret')
+    const toggle = document.getElementById('v6-cred-toggle')
+    if (!card || !name || !secret || !toggle) throw new Error('missing credential probe elements')
+    const cardStyle = getComputedStyle(card)
+    const cardRect = card.getBoundingClientRect()
+    const innerWidth =
+      cardRect.width -
+      Number.parseFloat(cardStyle.paddingLeft) -
+      Number.parseFloat(cardStyle.paddingRight) -
+      Number.parseFloat(cardStyle.borderLeftWidth) -
+      Number.parseFloat(cardStyle.borderRightWidth)
+    const nameRect = name.getBoundingClientRect()
+    const secretRect = secret.getBoundingClientRect()
+    const toggleRect = toggle.getBoundingClientRect()
+    return {
+      innerWidth,
+      nameWidth: nameRect.width,
+      secretWidth: secretRect.width,
+      rightDelta: Math.abs(toggleRect.right - secretRect.right),
+    }
+  })
+  expect(Math.abs(cred.nameWidth - cred.innerWidth)).toBeLessThanOrEqual(2)
+  expect(Math.abs(cred.secretWidth - cred.innerWidth)).toBeLessThanOrEqual(2)
+  expect(cred.rightDelta).toBeLessThanOrEqual(2)
+})

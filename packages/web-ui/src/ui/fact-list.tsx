@@ -9,6 +9,7 @@ export type FactRow = Readonly<{
   label: ReactNode
   value: ReactNode
   mono?: boolean
+  layout?: 'inline' | 'stacked' | undefined
   testId?: string
 }>
 
@@ -20,8 +21,8 @@ export type FactListProps = HTMLAttributes<HTMLDListElement> &
   }
 
 /**
- * Structured Apple-style key-value list: clean surface, subtle row dividers, aligned labels and
- * non-overflowing values across desktop and mobile viewports.
+ * Structured macOS System Settings + Linear key-value list: crisp hairline surface, subtle row
+ * dividers, right-aligned scalar values and full-width stacked technical rows.
  */
 export function FactList({ rows, flat = false, className, ...props }: FactListProps) {
   if (!rows.length) return null
@@ -36,6 +37,7 @@ export function FactList({ rows, flat = false, className, ...props }: FactListPr
           key={row.key ?? (typeof row.label === 'string' ? row.label : String(index))}
           className="agh-fact-row"
           data-mono={row.mono ? 'true' : undefined}
+          data-layout={row.layout}
           data-testid={row.testId}
         >
           <dt className="agh-fact-label">{row.label}</dt>

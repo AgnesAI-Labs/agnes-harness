@@ -6,6 +6,7 @@ import {
   ConfirmDialog,
   configIssues,
   EmptyState,
+  FactList,
   Field,
   Icon,
   IconButton,
@@ -622,16 +623,20 @@ export function SearchPanel({
       </SettingsSection>
       {status && (
         <SettingsTechnicalDetails data-testid="search-technical">
-          <dl className="capability-facts">
-            {status.providers.map((row) => (
-              <div key={row.id}>
-                <dt>{row.label}</dt>
-                <dd translate="no" data-testid={`search-secret-${row.id}`}>
+          <FactList
+            flat
+            className="capability-facts"
+            rows={status.providers.map((row) => ({
+              key: row.id,
+              label: row.label,
+              mono: true,
+              value: (
+                <span translate="no" data-testid={`search-secret-${row.id}`}>
                   {row.secretRef}
-                </dd>
-              </div>
-            ))}
-          </dl>
+                </span>
+              ),
+            }))}
+          />
         </SettingsTechnicalDetails>
       )}
       <PushPage id={EDITOR_PAGE} title={ux(selected && configured(selected) ? 'editTitle' : 'add')}>

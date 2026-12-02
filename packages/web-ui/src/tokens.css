@@ -46,10 +46,10 @@
     --agnes-segment-track: rgb(15 23 42 / 6%);
 
     /* Hairlines & refined input boundaries */
-    --agnes-line-subtle: rgb(15 23 42 / 6%);
-    --agnes-line-primary: rgb(15 23 42 / 9%);
-    --agnes-line-emphasis: rgb(15 23 42 / 15%);
-    --agnes-line-hairline: rgb(15 23 42 / 9%);
+    --agnes-line-subtle: rgb(15 23 42 / 6.5%);
+    --agnes-line-primary: rgb(15 23 42 / 10%);
+    --agnes-line-emphasis: rgb(15 23 42 / 16%);
+    --agnes-line-hairline: rgb(15 23 42 / 10%);
     --agnes-input-surface: #fbfcfe;
     --agnes-input-content-strong: #111827;
     --agnes-input-placeholder: var(--agnes-text-tertiary);
@@ -79,15 +79,15 @@
     --agnes-status-info-bg: #e9f2fe;
     --agnes-status-info-solid: #2e72d2;
 
-    /* Multi-layer ambient micro-shadows & subtle highlights */
-    --agnes-card-highlight: inset 0 1px 0 rgb(255 255 255 / 90%);
+    /* Tight macOS System Settings + Linear hairline micro-shadows */
+    --agnes-card-highlight: inset 0 1px 0 rgb(255 255 255 / 92%);
     --agnes-empty-glow: radial-gradient(ellipse 68% 58% at 50% 0%, rgb(47 84 198 / 8%), transparent 72%);
-    --shadow-card: 0 1px 2px rgb(15 23 42 / 4%), 0 6px 16px rgb(15 23 42 / 4%);
-    --shadow-card-hover: 0 2px 6px rgb(15 23 42 / 6%), 0 12px 24px rgb(15 23 42 / 7%);
-    --shadow-raised: 0 0 0 1px rgb(15 23 42 / 5%), 0 1px 3px rgb(15 23 42 / 8%);
-    --shadow-hairline: 0 1px 2px rgb(15 23 42 / 5%);
-    --shadow-control: 0 0 0 var(--hairline) rgb(15 23 42 / 10%), 0 1px 2px rgb(15 23 42 / 6%);
-    --shadow-control-primary: inset 0 1px 0 rgb(255 255 255 / 22%), 0 1px 2px rgb(15 23 42 / 22%);
+    --shadow-card: 0 1px 2px rgb(15 23 42 / 3.5%);
+    --shadow-card-hover: 0 1px 3px rgb(15 23 42 / 6%), 0 4px 12px rgb(15 23 42 / 5%);
+    --shadow-raised: 0 0 0 1px rgb(15 23 42 / 6%), 0 1px 2px rgb(15 23 42 / 6%);
+    --shadow-hairline: 0 1px 1.5px rgb(15 23 42 / 4.5%);
+    --shadow-control: 0 1px 1.5px rgb(15 23 42 / 5%);
+    --shadow-control-primary: inset 0 1px 0 rgb(255 255 255 / 22%), 0 1px 2px rgb(15 23 42 / 20%);
     --shadow-elevation-soft: 0 1px 3px rgb(15 23 42 / 6%), 0 10px 26px rgb(15 23 42 / 10%);
     --shadow-dialog:
       0 0 0 1px rgb(15 23 42 / 6%), 0 8px 24px rgb(15 23 42 / 10%), 0 28px 64px rgb(15 23 42 / 16%);
@@ -133,32 +133,32 @@
     --agnes-text-emphasis: #a8c2ff;
     --agnes-icon-secondary: var(--agnes-text-secondary);
 
-    /* Three-tier obsidian surface hierarchy: deep canvas lifts brighter elevated cards */
-    --agnes-bg-page: #0e1117;
+    /* Three-tier obsidian surface hierarchy: Linear-grade deep obsidian with razor hairlines */
+    --agnes-bg-page: #0d1016;
     --agnes-bg-app-content: var(--agnes-bg-page);
     --agnes-bg-app-sidebar: #090b10;
-    --agnes-bg-surface: #181d27;
-    --agnes-bg-surface-elevated: #202736;
-    --agnes-bg-surface-tinted: #182138;
-    --agnes-bg-group: #181d27;
-    --agnes-bg-popover: #1b202c;
-    --agnes-bg-control: #2a3242;
-    --agnes-bg-subtle: #1c222e;
-    --agnes-bg-card: #1d2330;
-    --agnes-bg-code: #151923;
-    --agnes-bg-fill: #1d2330;
-    --agnes-bg-user-bubble: #222838;
-    --agnes-bg-hover: rgb(255 255 255 / 7%);
-    --agnes-bg-selected: rgb(255 255 255 / 11%);
-    --agnes-bg-fill-hover: rgb(255 255 255 / 11%);
+    --agnes-bg-surface: #151922;
+    --agnes-bg-surface-elevated: #1c2230;
+    --agnes-bg-surface-tinted: #172036;
+    --agnes-bg-group: #151922;
+    --agnes-bg-popover: #181d28;
+    --agnes-bg-control: #222836;
+    --agnes-bg-subtle: #181d28;
+    --agnes-bg-card: #191f2b;
+    --agnes-bg-code: #11151d;
+    --agnes-bg-fill: #1c2230;
+    --agnes-bg-user-bubble: #202635;
+    --agnes-bg-hover: rgb(255 255 255 / 6%);
+    --agnes-bg-selected: rgb(255 255 255 / 10%);
+    --agnes-bg-fill-hover: rgb(255 255 255 / 10%);
     --agnes-bg-scrim: rgb(4 6 11 / 72%);
-    --agnes-segment-track: rgb(255 255 255 / 7%);
+    --agnes-segment-track: rgb(255 255 255 / 6%);
 
     /* Hairlines & recessed dark inputs */
-    --agnes-line-subtle: rgb(255 255 255 / 7%);
-    --agnes-line-primary: rgb(255 255 255 / 11%);
-    --agnes-line-emphasis: rgb(255 255 255 / 19%);
-    --agnes-line-hairline: rgb(255 255 255 / 11%);
+    --agnes-line-subtle: rgb(255 255 255 / 6%);
+    --agnes-line-primary: rgb(255 255 255 / 9%);
+    --agnes-line-emphasis: rgb(255 255 255 / 17%);
+    --agnes-line-hairline: rgb(255 255 255 / 9%);
     --agnes-input-surface: #0c0f15;
     --agnes-input-content-strong: #f4f6fb;
     --agnes-input-placeholder: var(--agnes-text-tertiary);
@@ -188,16 +188,14 @@
     --agnes-status-info-bg: #162740;
     --agnes-status-info-solid: #60a5fa;
 
-    /* Top specular highlight + deep obsidian shadows */
-    --agnes-card-highlight: inset 0 1px 0 rgb(255 255 255 / 8%);
+    /* Top specular hairline + crisp obsidian shadows */
+    --agnes-card-highlight: inset 0 1px 0 rgb(255 255 255 / 5%);
     --agnes-empty-glow: radial-gradient(ellipse 68% 58% at 50% 0%, rgb(125 162 255 / 14%), transparent 72%);
-    --shadow-card:
-      inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 3px rgb(0 0 0 / 34%), 0 8px 20px rgb(0 0 0 / 28%);
-    --shadow-card-hover:
-      inset 0 1px 0 rgb(255 255 255 / 12%), 0 4px 12px rgb(0 0 0 / 40%), 0 12px 26px rgb(0 0 0 / 34%);
-    --shadow-raised: inset 0 1px 0 rgb(255 255 255 / 10%), 0 1px 3px rgb(0 0 0 / 40%);
-    --shadow-hairline: 0 1px 2px rgb(0 0 0 / 32%);
-    --shadow-control: 0 0 0 var(--hairline) rgb(255 255 255 / 14%), 0 1px 2px rgb(0 0 0 / 42%);
+    --shadow-card: inset 0 1px 0 rgb(255 255 255 / 5%), 0 1px 2px rgb(0 0 0 / 28%);
+    --shadow-card-hover: inset 0 1px 0 rgb(255 255 255 / 9%), 0 2px 8px rgb(0 0 0 / 36%);
+    --shadow-raised: inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 34%);
+    --shadow-hairline: inset 0 1px 0 rgb(255 255 255 / 5%), 0 1px 2px rgb(0 0 0 / 30%);
+    --shadow-control: inset 0 1px 0 rgb(255 255 255 / 6%), 0 1px 2px rgb(0 0 0 / 34%);
     --shadow-control-primary: inset 0 1px 0 rgb(255 255 255 / 32%), 0 1px 3px rgb(0 0 0 / 46%);
     --shadow-elevation-soft: 0 2px 6px rgb(0 0 0 / 34%), 0 10px 28px rgb(0 0 0 / 40%);
     --shadow-dialog:
@@ -466,7 +464,7 @@
     --ant-select-active-outline-color: var(--agnes-brand-focus-ring);
     --ant-tabs-card-bg: var(--agnes-bg-group);
     --ant-tabs-ink-bar-color: var(--agnes-brand-primary);
-    --ant-tabs-item-color: var(--agnes-text-primary);
+    --ant-tabs-item-color: var(--agnes-text-secondary);
     --ant-tabs-item-selected-color: var(--agnes-text-primary);
     --ant-tabs-item-hover-color: var(--agnes-text-primary);
     --ant-tabs-item-active-color: var(--agnes-text-primary);

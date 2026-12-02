@@ -696,12 +696,18 @@
   }
   .application-scenarios {
     display: grid;
-    gap: var(--s4);
     margin: 0;
-    padding-inline-start: 1.2em;
+    padding: 0;
+    list-style: none;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
     line-height: 1.55;
+  }
+  .application-scenarios > li {
+    padding: var(--s4) 0;
+  }
+  .application-scenarios > li + li {
+    border-top: 1px solid var(--agnes-line-subtle);
   }
   .application-includes {
     margin: 0;
@@ -716,11 +722,23 @@
   .application-card .application-roles ul {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 16px;
-    padding: 16px 20px;
+    gap: var(--s12);
+    margin: var(--s8) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .application-card .application-roles ul > li {
+    display: grid;
+    gap: var(--s4);
+    padding: var(--s12);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-control);
+    background: var(--agnes-bg-subtle);
   }
   .application-card .application-roles p {
+    margin: 0;
     color: var(--agnes-text-secondary);
-    font-size: 13px;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
   }
 }

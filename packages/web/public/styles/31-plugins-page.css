@@ -468,12 +468,23 @@
   .plugin-detail-actions {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: var(--s8);
   }
+  .plugin-detail-actions > .agh-btn {
+    height: var(--control-height-form);
+    min-height: var(--control-height-form);
+    padding-inline: var(--s12);
+  }
   .plugin-overview-capabilities {
-    display: grid;
-    gap: var(--s10, 0.625rem);
-    padding: var(--s16);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s8) var(--s16);
+    min-height: var(--row-min-height);
+    box-sizing: border-box;
+    padding: var(--s10) var(--s16);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
@@ -482,8 +493,8 @@
   .plugin-overview-capabilities > h3 {
     margin: 0;
     color: var(--agnes-text-secondary);
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-semibold);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
   }
   .plugin-overview-capability-tags {
     display: flex;
@@ -509,6 +520,63 @@
     font-size: var(--font-size-caption);
     font-weight: var(--font-weight-semibold);
   }
+  .plugin-review-link {
+    justify-self: start;
+    padding-inline: var(--s4);
+    color: var(--agnes-brand-primary);
+    font-size: var(--font-size-xs);
+    text-decoration: none;
+  }
+  .plugin-review-link:hover {
+    text-decoration: underline;
+  }
+  .plugin-review-callout {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--s10);
+    padding: var(--s10) var(--s12);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-control);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+  }
+  .plugin-review-callout[data-tone="verified"] {
+    border-color: var(--agnes-status-success-border);
+    background: var(--agnes-status-success-bg);
+    color: var(--agnes-status-success-text);
+  }
+  .plugin-review-callout[data-tone="warning"] {
+    border-color: var(--agnes-status-warning-border);
+    background: var(--agnes-status-warning-bg);
+    color: var(--agnes-status-warning-text);
+  }
+  .plugin-review-callout-icon {
+    margin-top: 2px;
+    color: var(--agnes-text-tertiary);
+  }
+  .plugin-review-callout[data-tone="verified"] > .plugin-review-callout-icon,
+  .plugin-review-callout[data-tone="warning"] > .plugin-review-callout-icon {
+    color: currentColor;
+  }
+  .plugin-review-callout-body {
+    display: grid;
+    gap: var(--s4);
+    min-width: 0;
+  }
+  .plugin-review-callout-body > p {
+    margin: 0;
+    padding-inline: 0;
+    color: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    overflow-wrap: anywhere;
+  }
+  .plugin-review-callout-body > .plugin-review-link {
+    padding-inline: 0;
+  }
   .plugin-review-note,
   .plugin-review-footnote {
     margin: 0;
@@ -529,16 +597,6 @@
     background: var(--agnes-bg-group);
     color: var(--agnes-text-tertiary);
     font-size: var(--font-size-sm);
-  }
-  .plugin-review-link {
-    justify-self: start;
-    padding-inline: var(--s4);
-    color: var(--agnes-brand-primary);
-    font-size: var(--font-size-xs);
-    text-decoration: none;
-  }
-  .plugin-review-link:hover {
-    text-decoration: underline;
   }
   .plugin-detail-copy-row {
     display: flex;
@@ -658,6 +716,7 @@
     background: var(--agnes-bg-group);
     box-shadow: var(--shadow-card);
   }
+  .capability-editor-card .agh-field,
   .capability-editor-card .agnes-settings-input {
     width: 100%;
     max-width: none;
@@ -670,35 +729,35 @@
   /* Plugin and capability details share one field grid: one field per row, its label beside its
      value. Some markup wraps each pair in a div and some leaves dt/dd bare; a wrapper spans both
      tracks and repeats them, so neither shape nests a value inside the label column. */
-  :is(.plugin-facts, .capability-facts) {
+  :is(.plugin-facts, .capability-facts):not(.agh-fact-list) {
     display: grid;
     grid-template-columns: minmax(6rem, 9rem) minmax(0, 1fr);
     gap: var(--s8) var(--s12);
   }
-  :is(.plugin-facts, .capability-facts) > div {
+  :is(.plugin-facts, .capability-facts):not(.agh-fact-list) > div {
     grid-column: 1 / -1;
     display: grid;
     grid-template-columns: minmax(6rem, 9rem) minmax(0, 1fr);
     gap: var(--s12);
     min-width: 0;
   }
-  .capability-facts {
+  .capability-facts:not(.agh-fact-list) {
     margin: 0;
     font-size: var(--font-size-sm);
   }
-  :is(.plugin-facts, .capability-facts) dt {
+  :is(.plugin-facts, .capability-facts):not(.agh-fact-list) dt {
     min-width: 0;
     overflow-wrap: anywhere;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
   }
-  :is(.plugin-facts, .capability-facts) dd {
+  :is(.plugin-facts, .capability-facts):not(.agh-fact-list) dd {
     margin: 0;
     min-width: 0;
     overflow-wrap: anywhere;
   }
   /* Monospace belongs to the secret reference only; ordinary prose keeps the body face. */
-  .capability-facts dd[translate="no"] {
+  .capability-facts:not(.agh-fact-list) dd[translate="no"] {
     font-family: var(--font-mono);
     font-size: var(--font-size-xs);
   }
@@ -817,13 +876,13 @@
   .plugins-page-hosted > dialog[data-presentation="page"] .plugin-dialog-form > .dialog-heading {
     display: none;
   }
-  /* With the title in the page header, the main switch sits at the end of the version line. */
+  /* With the title in the page header, version metadata, toggle switch and summary read as one cohesive header block. */
   .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-head {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    column-gap: var(--s12);
-    padding-top: 0;
+    gap: 0.375rem var(--s16);
+    padding: 0 0 var(--s16);
   }
   .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-head > * {
     grid-column: 1 / -1;
@@ -831,11 +890,35 @@
   .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-head > .plugin-detail-heading {
     grid-column: 2;
     grid-row: 1;
+    display: flex;
+    align-items: center;
   }
   .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-head > .plugin-detail-version {
     grid-column: 1;
     grid-row: 1;
     margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+  }
+  .plugins-page-hosted
+    > dialog[data-presentation="page"]
+    .admin-detail-head
+    > p:not(.plugin-detail-version):not(.plugin-detail-state) {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.55;
+  }
+  .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-head > .plugin-detail-state {
+    margin: 0;
+  }
+  .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-scroll {
+    padding: 0;
+  }
+  .plugins-page-hosted > dialog[data-presentation="page"] .ant-tabs-nav {
+    margin-bottom: var(--s16);
   }
 
   /* A check that stopped: one line under the card, with its retry. */
@@ -967,6 +1050,9 @@
   .skill-import-files {
     max-height: 16rem;
     overflow: auto;
+    margin: 0;
+    padding: 0;
+    list-style: none;
     overflow-wrap: anywhere;
   }
   .skill-candidates {
@@ -1000,6 +1086,16 @@
   }
   .skill-candidates-list > li {
     min-width: 0;
+  }
+  .skill-import-files > li {
+    padding: 0.375rem 0;
+    color: var(--agnes-text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .skill-import-files > li + li {
+    border-top: 1px solid var(--agnes-line-subtle);
   }
   .agh-btn.skill-candidate {
     width: 100%;
@@ -1095,6 +1191,7 @@
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-medium);
   }
+  .source-dialog-card .agh-field,
   .source-dialog-card .agnes-settings-input {
     width: 100%;
     max-width: none;

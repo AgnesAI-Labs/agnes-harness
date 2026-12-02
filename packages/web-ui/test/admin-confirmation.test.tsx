@@ -430,15 +430,24 @@ describe('plugin confirmation facts (React)', () => {
         null,
         createElement(FactList, {
           rows: [
+            {
+              label: 'Source',
+              value: 'Local · /path/to/plugin',
+              mono: true,
+              layout: 'stacked',
+              testId: 'fact-stacked',
+            },
             { label: 'Digest', value: createElement(CopyableValue, { value: integrity, label: 'Digest' }) },
-            { label: 'License', value: 'Apache-2.0' },
+            { label: 'License', value: 'Apache-2.0', testId: 'fact-inline' },
           ],
         }),
         createElement(CapabilityList, { items: ['UI', 'Tools'], variant: 'rows' }),
       ),
     )
 
-    expect(host.querySelectorAll('.agh-fact-row')).toHaveLength(2)
+    expect(host.querySelectorAll('.agh-fact-row')).toHaveLength(3)
+    expect(host.querySelector('[data-testid="fact-stacked"]')?.getAttribute('data-layout')).toBe('stacked')
+    expect(host.querySelector('[data-testid="fact-inline"]')?.getAttribute('data-layout')).toBeNull()
     expect(host.querySelector('.agh-copy-value pre')?.textContent).toBe(integrity)
     expect(host.querySelector('.agh-copy-value button')?.getAttribute('aria-label')).toBe('Copy')
     expect(host.querySelectorAll('.agh-capability-item')).toHaveLength(2)

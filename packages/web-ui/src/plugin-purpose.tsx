@@ -155,7 +155,7 @@ export function PluginPurposeSections({
           <PluginProvidesChips value={value} />
           {!!value?.provides.length && (
             <SettingsTechnicalDetails title={t('technical')}>
-              <ul>
+              <ul className="agh-structured-list agh-structured-list--compact">
                 {value.provides.map((entry) => (
                   <li key={`${entry.kind}:${entry.id}`}>
                     <code>{entry.id}</code> ·{' '}

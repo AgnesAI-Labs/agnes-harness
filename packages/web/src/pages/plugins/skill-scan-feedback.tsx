@@ -125,7 +125,7 @@ export function SkillScanFeedback({
           {!current.complete && <p>{t('folders.lowerBound')}</p>}
           <p>{t('folders.countMeaning')}</p>
           {current.truncated && <p>{t('folders.truncated')}</p>}
-          <ul>
+          <ul className="agh-structured-list agh-structured-list--card">
             {matched?.map(({ path, scan }) => (
               <li key={path}>
                 <p>

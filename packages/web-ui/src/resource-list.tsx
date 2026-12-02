@@ -271,7 +271,7 @@ export function ResourceRoots({ roots }: { roots: readonly SkillRootStatus[] }):
         failed: new Intl.NumberFormat(locale).format(counts.failed),
       })}
     >
-      <ul>
+      <ul className="agh-structured-list agh-structured-list--compact">
         {roots.map((root) => (
           <li key={`${root.scope}:${root.rootKey}`}>
             {`${t(`root.scope.${root.scope}`)} · ${t(`root.location.${root.rootKey}`)}: ${labels[root.state]}${

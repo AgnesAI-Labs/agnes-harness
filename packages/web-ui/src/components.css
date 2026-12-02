@@ -97,16 +97,16 @@
   .agh-btn--link:is(:hover, :focus-visible):not(:disabled):not([aria-disabled="true"]) {
     text-decoration: underline;
   }
-  /* Destructive: a soft red fill; the label carries the colour. */
+  /* Destructive: a soft red fill with a crisp danger hairline; the label carries the colour. */
   .agh-btn--danger:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-status-danger-text);
-    border-color: transparent;
+    border-color: color-mix(in srgb, var(--agnes-status-danger-text) 20%, transparent);
     background: var(--agnes-status-danger-bg);
   }
   .agh-btn--danger:hover:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-status-danger-text);
-    border-color: transparent;
-    background: color-mix(in srgb, var(--agnes-status-danger-text) 6%, var(--agnes-status-danger-bg));
+    border-color: color-mix(in srgb, var(--agnes-status-danger-text) 34%, transparent);
+    background: color-mix(in srgb, var(--agnes-status-danger-text) 8%, var(--agnes-status-danger-bg));
   }
   /* Filled danger is reserved for destructive confirmation footers. */
   .agh-btn--danger-filled:not(:disabled):not([aria-disabled="true"]),
@@ -139,10 +139,15 @@
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button):disabled,
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button)[aria-disabled="true"] {
     color: var(--agnes-text-tertiary);
-    background: var(--agnes-bg-card);
-    border-color: transparent;
+    background: var(--agnes-bg-subtle);
+    border-color: var(--agnes-line-subtle);
+    box-shadow: none;
     opacity: 1;
     cursor: not-allowed;
+  }
+  :is(.agh-btn--ghost, .agh-btn--link, .icon-button):is(:disabled, [aria-disabled="true"]) {
+    background: transparent;
+    border-color: transparent;
   }
   .agh-btn[aria-busy="true"] {
     cursor: progress;
@@ -178,11 +183,14 @@
   }
   .agh-btn--secondary:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-fill);
-    border-color: transparent;
+    background: var(--agnes-bg-control);
+    border-color: var(--agnes-line-emphasis);
+    box-shadow: var(--shadow-hairline);
   }
   .agh-btn--secondary:hover:not(:disabled):not([aria-disabled="true"]) {
-    background: var(--agnes-bg-fill-hover);
+    color: var(--agnes-text-primary);
+    background: color-mix(in srgb, var(--agnes-bg-control) 95%, var(--agnes-text-primary));
+    border-color: var(--agnes-input-border-emphasis);
   }
   /* Keyboard hint: one small rounded keycap per key, a light fill and no outline, never the primary
    label. */
@@ -348,30 +356,35 @@
     min-width: 0;
   }
   .agh-push-crumb {
-    padding: 0;
-    border: 0;
-    color: inherit;
-    background: transparent;
-    font: inherit;
-    cursor: pointer;
-  }
-  .agh-push-crumb {
     display: inline-flex;
     align-items: center;
     gap: var(--s2);
+    padding: 2px 6px;
+    margin-inline: -6px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    color: inherit;
+    background: transparent;
+    font: inherit;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast);
   }
   .agh-push-crumb:disabled {
     cursor: default;
     opacity: 0.6;
   }
   .agh-push-crumb:hover:not(:disabled) {
+    background: var(--agnes-bg-hover);
     color: var(--agnes-text-primary);
-    text-decoration: underline;
+    text-decoration: none;
   }
   .agh-push-crumb:focus-visible {
     outline: var(--focus-outline);
     outline-offset: 2px;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
   }
   .agh-push-crumb-separator {
     width: 0.75rem;
@@ -424,6 +437,8 @@
   }
   .agh-push-crumbs--title .agh-push-crumb:hover:not(:disabled) {
     background: var(--agnes-bg-hover);
+    color: var(--agnes-text-primary);
+    text-decoration: none;
   }
   .agh-push-crumbs--title .agh-push-crumb-current {
     flex: 1 1 auto;
@@ -1781,6 +1796,25 @@
   }
 
   /* Tabs are frequent navigation; their final indicator/scroll positions remain immediate. */
+  .agnes-ui-tabs > .ant-tabs-nav::before {
+    border-bottom: 1px solid var(--agnes-line-subtle);
+  }
+  .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-tab {
+    padding: var(--s8) 0;
+    color: var(--agnes-text-secondary);
+    font-weight: var(--font-weight-medium);
+  }
+  .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-tab:hover {
+    color: var(--agnes-text-primary);
+  }
+  .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
+    color: var(--agnes-text-primary);
+    font-weight: var(--font-weight-semibold);
+  }
+  .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-ink-bar {
+    height: 2px;
+    border-radius: var(--radius-pill);
+  }
   .agnes-ui-tabs :is(.ant-tabs-ink-bar, .ant-tabs-nav-list) {
     transition: none;
   }
@@ -1965,11 +1999,12 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
   }
   .agh-disclosure[data-variant="card"] > .agh-disclosure-summary {
     gap: var(--s12);
-    min-height: 3.25rem;
-    padding: var(--s12) var(--s16);
+    min-height: 3rem;
+    padding: var(--s10) var(--s16);
     /* One pixel inside the card's own corner. */
     border-radius: calc(var(--radius-card) - 1px);
     color: var(--agnes-text-primary);
@@ -1996,7 +2031,7 @@
     max-width: 45%;
   }
   .agh-disclosure[data-variant="card"] > .agh-disclosure-summary:hover {
-    background: var(--agnes-bg-card);
+    background: var(--agnes-bg-hover);
   }
   .agh-disclosure[data-variant="card"][data-open="true"] > .agh-disclosure-summary {
     border-end-start-radius: 0;
@@ -2016,7 +2051,7 @@
     content: "";
     position: absolute;
     inset: 0 var(--s16) auto;
-    border-top: 1px solid var(--agnes-line-primary);
+    border-top: 1px solid var(--agnes-line-subtle);
   }
   /* Search bar: one field, then filters, then the action. */
   .agh-search-bar {
@@ -2287,11 +2322,24 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--s8);
+    gap: 0.375rem;
     margin: 0;
+    padding-inline: var(--s4);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
   }
   .agh-plugin-source-line > .agh-tag {
     flex: 0 0 auto;
+    padding: 1px 0.375rem;
+    border-color: var(--agnes-line-subtle);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .agh-plugin-source-line > .agh-meta {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
   }
   /* Computer use states carry a sentence and a button: in a narrow host the button drops below. */
   .agh-computer-use .agnes-settings-item {
@@ -2929,6 +2977,10 @@
     color: var(--agnes-text-tertiary);
     font-size: var(--font-size-xs);
     line-height: 1.6;
+  }
+  .agnes-settings-group + .agnes-settings-note,
+  .agnes-settings-card + .agnes-settings-note {
+    margin-top: calc(-1 * var(--s8));
   }
   /* A block's content is one loading wrapper with no rhythm of its own, so a note would sit flush
      on what it explains (the permission cards, another note, a row). Give the note room below. */
@@ -3604,14 +3656,20 @@
   .agh-fact-row {
     position: relative;
     display: grid;
-    grid-template-columns: minmax(7.5rem, 10rem) minmax(0, 1fr);
-    align-items: baseline;
-    gap: 0.375rem var(--s16);
+    grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+    align-items: center;
+    gap: var(--s8) var(--s24);
+    min-height: var(--row-min-height);
     min-width: 0;
+    box-sizing: border-box;
     padding: var(--s10) var(--s16);
   }
-  .agh-fact-row:has(.agh-copy-value) {
-    align-items: center;
+  .agh-fact-row:is([data-layout="stacked"], :has(.agh-copy-value)) {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+    gap: 0.375rem;
+    min-height: 0;
+    padding: var(--s12) var(--s16);
   }
   .agh-fact-list[data-flat="true"] > .agh-fact-row {
     padding-inline: 0;
@@ -3628,17 +3686,29 @@
   }
   .agh-fact-label {
     min-width: 0;
-    color: var(--agnes-text-tertiary);
-    font-size: var(--font-size-xs);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
     font-weight: var(--font-weight-medium);
     overflow-wrap: anywhere;
+  }
+  .agh-fact-row:is([data-layout="stacked"], :has(.agh-copy-value)) > .agh-fact-label {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
   }
   .agh-fact-value {
     margin: 0;
     min-width: 0;
+    justify-self: end;
+    text-align: end;
     color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
+    font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
+  }
+  .agh-fact-row:is([data-layout="stacked"], :has(.agh-copy-value)) > .agh-fact-value {
+    width: 100%;
+    justify-self: stretch;
+    text-align: start;
   }
   .agh-fact-row[data-mono="true"] > .agh-fact-value {
     color: var(--agnes-text-secondary);
@@ -3647,13 +3717,88 @@
   }
   @media (max-width: 520px) {
     .agh-fact-row {
-      grid-template-columns: minmax(0, 1fr);
-      gap: var(--s4);
-      padding: var(--s10, 0.625rem) var(--s12);
+      gap: 0.375rem var(--s12);
+      padding: var(--s10) var(--s12);
+    }
+    .agh-fact-row:is([data-layout="stacked"], :has(.agh-copy-value)) {
+      padding: var(--s10) var(--s12);
     }
     .agh-fact-list[data-flat="true"] > .agh-fact-row {
       padding-inline: 0;
     }
+  }
+
+  /* Structured bullet-free hairline rows replacing raw HTML <ul> lists across settings and details. */
+  .agh-structured-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .agh-structured-list > li {
+    position: relative;
+    min-width: 0;
+    padding: var(--s8) 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  .agh-structured-list--compact > li {
+    padding: var(--s4) 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .agh-structured-list--card {
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+  }
+  .agh-structured-list--card > li {
+    padding: var(--s10) var(--s16);
+  }
+  .agh-structured-list > li + li {
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .agh-structured-list--card > li + li {
+    border-top: 0;
+  }
+  .agh-structured-list--card > li + li::before {
+    content: "";
+    position: absolute;
+    inset: 0 var(--s16) auto;
+    border-top: 1px solid var(--agnes-line-subtle);
+    pointer-events: none;
+  }
+  .agh-structured-list > li > p {
+    margin: 0;
+  }
+  .agh-structured-list > li > p + p {
+    margin-top: var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .agh-fact-inline-copy {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s8);
+    min-width: 0;
+    padding: var(--s4) var(--s8) var(--s4) var(--s10);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-control);
+    background: var(--agnes-bg-code);
+  }
+  .agh-fact-inline-copy > code {
+    min-width: 0;
+    color: var(--agnes-text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 
   .agh-capability-list {
@@ -3714,6 +3859,21 @@
     font-weight: var(--font-weight-medium);
     line-height: 1.4;
     overflow-wrap: anywhere;
+  }
+  .agh-disclosure[data-variant="card"].agnes-settings-technical > .agh-disclosure-summary {
+    min-height: var(--row-min-height);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  .agh-disclosure[data-variant="card"].agnes-settings-technical > .agh-disclosure-summary:hover,
+  .agh-disclosure[data-variant="card"].agnes-settings-technical[data-open="true"] > .agh-disclosure-summary {
+    color: var(--agnes-text-primary);
+  }
+  .agh-disclosure[data-variant="card"].agnes-settings-technical > .agh-disclosure-summary > .agh-icon-tile {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-xs);
   }
 }
 

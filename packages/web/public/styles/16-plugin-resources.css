@@ -105,7 +105,19 @@
     line-height: 1.6;
     color: var(--agnes-text-secondary);
   }
-  .resource-facts {
+  .resource-roots ul {
+    margin: 0.375rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .resource-roots li {
+    padding: 0.375rem 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .resource-facts:not(.agh-fact-list) {
     display: grid;
     grid-template-columns: minmax(104px, 0.75fr) minmax(0, 1.25fr);
     gap: var(--s8) var(--s16);
@@ -115,11 +127,11 @@
     border-radius: var(--radius-card);
     background: var(--agnes-bg-page);
   }
-  .resource-facts dt {
+  .resource-facts:not(.agh-fact-list) dt {
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
   }
-  .resource-facts dd {
+  .resource-facts:not(.agh-fact-list) dd {
     margin: 0;
     color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
@@ -164,11 +176,11 @@
     .resource-toolbar-actions:has(> #skill-refresh[hidden]) > #mcp-create {
       grid-column: 1 / -1;
     }
-    .resource-facts {
+    .resource-facts:not(.agh-fact-list) {
       grid-template-columns: 1fr;
       gap: 0.125rem;
     }
-    .resource-facts dt {
+    .resource-facts:not(.agh-fact-list) dt {
       margin-top: var(--s8);
     }
   }
@@ -531,7 +543,7 @@
     color: var(--agnes-text-emphasis);
     font-weight: 600;
   }
-  .plugin-facts {
+  .plugin-facts:not(.agh-fact-list) {
     display: grid;
     grid-template-columns: 5.25rem minmax(0, 1fr);
     gap: var(--s8) var(--s12);
@@ -544,10 +556,10 @@
     font-size: var(--font-size-xs);
     line-height: 1.6;
   }
-  .plugin-facts dt {
+  .plugin-facts:not(.agh-fact-list) dt {
     color: var(--agnes-text-secondary);
   }
-  .plugin-facts dd {
+  .plugin-facts:not(.agh-fact-list) dd {
     min-width: 0;
     margin: 0;
     overflow-wrap: anywhere;
@@ -560,7 +572,7 @@
     min-width: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--s24);
+    gap: var(--s16);
   }
   .plugin-detail-stack > .plugin-facts {
     margin-block: 0;
@@ -640,15 +652,19 @@
   }
   .plugin-config-errors {
     display: grid;
-    gap: var(--s4);
     margin: 0;
-    padding: var(--s12) var(--s16) var(--s12) var(--s24);
+    padding: var(--s10) var(--s16);
+    list-style: none;
     border: 1px solid var(--agnes-status-danger-border);
     border-radius: var(--radius-card);
     background: var(--agnes-status-danger-bg);
     color: var(--agnes-status-danger-text);
     font-size: var(--font-size-xs);
     line-height: 1.5;
+  }
+  .plugin-config-errors > li {
+    padding: var(--s4) 0;
+    overflow-wrap: anywhere;
   }
   .plugin-config-form {
     display: grid;
@@ -732,11 +748,16 @@
   }
   .plugin-blockers ul {
     display: grid;
-    gap: var(--s8);
-    margin: 0.625rem 0 0;
-    padding-left: var(--s16);
+    margin: var(--s8) 0 0;
+    padding: 0;
+    list-style: none;
     color: var(--agnes-status-danger-text);
     font-size: var(--font-size-xs);
+    line-height: 1.55;
+  }
+  .plugin-blockers li {
+    padding: 0.375rem 0;
+    overflow-wrap: anywhere;
   }
   .danger-button {
     min-height: 2.25rem;
@@ -955,22 +976,33 @@
   }
   .confirm-review-content ul {
     display: grid;
-    gap: var(--s8);
     margin: 0;
-    padding-left: var(--s16);
+    padding: 0;
+    list-style: none;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
     line-height: 1.6;
   }
   .confirm-review-content li {
+    padding: 0.375rem 0;
     overflow-wrap: anywhere;
   }
   .confirm-contributions {
-    padding-left: var(--s16);
+    padding: 0;
+    margin: 0;
+    list-style: none;
   }
   .confirm-contributions li {
     padding: var(--s8) 0;
-    border-bottom: 1px solid var(--agnes-line-primary);
+    border-bottom: 1px solid var(--agnes-line-subtle);
+  }
+  .resource-roots li + li,
+  .confirm-review-content li + li {
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .plugin-config-errors > li + li,
+  .plugin-blockers li + li {
+    border-top: 1px solid var(--agnes-status-danger-border);
   }
   .confirm-contributions li:last-child {
     border-bottom: 0;

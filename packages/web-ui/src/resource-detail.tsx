@@ -6,6 +6,7 @@ import { McpToolCatalog, type ToolCatalog } from './mcp-tool-catalog.js'
 import { SettingsAdvanced, SettingsInput, SettingsSaveBar, SettingsState } from './settings-layout.js'
 import { Button } from './ui/button.js'
 import { Disclosure } from './ui/disclosure.js'
+import { FactList as UiFactList } from './ui/fact-list.js'
 import { Field } from './ui/field.js'
 import { IconButton } from './ui/icon-button.js'
 import { Segmented } from './ui/segmented.js'
@@ -21,28 +22,25 @@ export type ResourceDetailAction = Readonly<{
   run(): Promise<{ operationId: string } | undefined>
 }>
 
-function FragmentedFact({ label, value }: { label: string; value: string }): JSX.Element {
-  return (
-    <>
-      <dt>{label}</dt>
-      <dd>{value}</dd>
-    </>
-  )
-}
-
-function FactList({
+function ResourceFacts({
   className,
   items,
+  flat = false,
 }: {
   className: string
   items: readonly (readonly [string, string])[]
+  flat?: boolean
 }): JSX.Element {
   return (
-    <dl className={className}>
-      {items.map(([label, value]) => (
-        <FragmentedFact key={`${label}:${value}`} label={label} value={value} />
-      ))}
-    </dl>
+    <UiFactList
+      className={className}
+      flat={flat}
+      rows={items.map(([label, value], index) => ({
+        key: `${index}:${label}`,
+        label,
+        value,
+      }))}
+    />
   )
 }
 
@@ -119,7 +117,7 @@ export function SkillDetailContent({
         onClose={onClose}
       />
       <div className="admin-detail-scroll">
-        <FactList
+        <ResourceFacts
           className="resource-facts"
           items={[
             [t('fact.source'), t(`skill.scope.${skill.sourceIdentity.scope}`)],
@@ -144,8 +142,9 @@ export function SkillDetailContent({
             shadowed: skill.resolution.shadowed.length,
           })}
         >
-          <FactList
+          <ResourceFacts
             className="resource-facts"
+            flat
             items={[
               [t('fact.source'), `${skill.sourceIdentity.scope} · ${skill.sourceIdentity.rootKey}`],
               [t('fact.resolution'), t(skill.resolution.winner ? 'fact.current-winner' : 'fact.not-winner')],
@@ -158,7 +157,7 @@ export function SkillDetailContent({
               className="confirm-review-section"
               summary={t('shadowed', { count: skill.resolution.shadowed.length })}
             >
-              <ul>
+              <ul className="agh-structured-list agh-structured-list--compact">
                 {skill.resolution.shadowed.map((candidate) => (
                   <li
                     key={`${candidate.sourceIdentity.scope}:${candidate.sourceIdentity.rootKey}:${candidate.reason}`}
@@ -285,13 +284,13 @@ export function McpDetailContent({
         onClose={onClose}
       />
       <div className="admin-detail-scroll">
-        <FactList
+        <ResourceFacts
           className="resource-facts"
           items={[[t('mcp.fact.source'), t(`mcp.source.${server.source}`)]]}
         />
         {server.secretBindingKind === 'oauth' && (
           <div className="resource-oauth" data-testid="mcp-oauth" data-status={server.authorizationStatus}>
-            <FactList
+            <ResourceFacts
               className="resource-facts"
               items={[[t('mcp.oauth.label'), t(`mcp.oauth.${server.authorizationStatus ?? 'pending'}`)]]}
             />
@@ -327,7 +326,7 @@ export function McpDetailContent({
             {t('mcp.status.show')}
           </Button>
         )}
-        {status && <FactList className="resource-facts" items={status} />}
+        {status && <ResourceFacts className="resource-facts" items={status} />}
         {!catalog && (
           <Button
             htmlType="button"

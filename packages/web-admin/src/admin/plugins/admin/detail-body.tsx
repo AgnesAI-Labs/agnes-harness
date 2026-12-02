@@ -65,28 +65,38 @@ function buildTechnicalRows(
 ): FactRow[] {
   const extensionEntries = (item.presentation?.rows ?? []).map((row) => row.id)
   const declaredSlots = collectDeclaredSlots(item)
+  const sourceText = sourceLabel(item.source as PackageSource, adminT, {
+    bundled: installed?.bundledOrigin !== undefined,
+  })
+  const extensionText = extensionEntries.join(', ')
+  const declaredSlotsText = declaredSlots.join(', ')
+  const browserSlotsText = slots.length
+    ? slots.join(locale === 'en' ? ', ' : '、')
+    : t('fact.no-browser-slots')
   return [
     { key: 'package-id', label: t('fact.package-id'), value: item.id, mono: true },
     {
       key: 'source',
       label: t('fact.source'),
-      value: sourceLabel(item.source as PackageSource, adminT, {
-        bundled: installed?.bundledOrigin !== undefined,
-      }),
+      value: sourceText,
       mono: true,
+      layout: sourceText.includes('/') || sourceText.length > 32 ? 'stacked' : undefined,
     },
     {
       key: 'integrity',
       label: t('fact.integrity'),
       value: <CopyableValue label={t('fact.integrity')} value={item.integrity} />,
+      layout: 'stacked',
     },
     ...(extensionEntries.length
       ? [
           {
             key: 'extension-entries',
             label: t('fact.extension-entries'),
-            value: extensionEntries.join(', '),
+            value: extensionText,
             mono: true,
+            layout:
+              extensionEntries.length > 1 || extensionText.length > 32 ? ('stacked' as const) : undefined,
           },
         ]
       : []),
@@ -95,8 +105,10 @@ function buildTechnicalRows(
           {
             key: 'declared-slots',
             label: t('fact.declared-slots'),
-            value: declaredSlots.join(', '),
+            value: declaredSlotsText,
             mono: true,
+            layout:
+              declaredSlots.length > 1 || declaredSlotsText.length > 32 ? ('stacked' as const) : undefined,
           },
         ]
       : []),
@@ -106,7 +118,8 @@ function buildTechnicalRows(
           {
             key: 'browser-slots',
             label: t('fact.browser-slots'),
-            value: slots.length ? slots.join(locale === 'en' ? ', ' : '、') : t('fact.no-browser-slots'),
+            value: browserSlotsText,
+            layout: slots.length > 1 || browserSlotsText.length > 36 ? ('stacked' as const) : undefined,
           },
           {
             key: 'cleanup',
@@ -159,6 +172,10 @@ function buildRuntimeRows(
       label: t('status.currentGeneration'),
       value: view.state.generations?.currentGenerationId ?? t('fact.unavailable'),
       mono: !!view.state.generations?.currentGenerationId,
+      layout:
+        view.state.generations?.currentGenerationId && view.state.generations.currentGenerationId.length > 24
+          ? 'stacked'
+          : undefined,
     },
     {
       key: 'browser',
@@ -207,6 +224,7 @@ function buildRuntimeRows(
               .filter(Boolean)
               .join(' · '),
             mono: true,
+            layout: 'stacked' as const,
           },
         ]
       : []),
@@ -220,7 +238,6 @@ function Actions({ actions }: { actions: readonly DetailActionSpec[] }) {
       {actions.map((action) => (
         <Button
           key={action.label}
-          size="small"
           appearance={action.danger ? 'danger' : 'secondary'}
           disabled={action.disabled ?? false}
           {...(action.title ? { disabledReason: action.title, title: action.title } : {})}
@@ -414,21 +431,6 @@ export function PluginDetailBody({
       permissions={
         <section data-testid="plugin-permissions-detail" className="agnes-settings-stack">
           {installed && (
-            <FactList
-              rows={[
-                {
-                  key: 'trust',
-                  label: t('detail.trust'),
-                  value: installed.trusted ? (
-                    <Badge tone="ok">{t('detail.trusted')}</Badge>
-                  ) : (
-                    <Tag tone="warn">{t('detail.untrusted')}</Tag>
-                  ),
-                },
-              ]}
-            />
-          )}
-          {installed && (
             <>
               <ProvenanceReview
                 value={installed.provenance}
@@ -436,6 +438,17 @@ export function PluginDetailBody({
                 integrity={installed.integrity}
                 capabilityHash={installed.capabilityHash}
                 bundled={installed.bundledOrigin !== undefined}
+                leadingRows={[
+                  {
+                    key: 'trust',
+                    label: t('detail.trust'),
+                    value: installed.trusted ? (
+                      <Badge tone="ok">{t('detail.trusted')}</Badge>
+                    ) : (
+                      <Tag tone="warn">{t('detail.untrusted')}</Tag>
+                    ),
+                  },
+                ]}
                 t={t}
               />
               <CapabilityReview

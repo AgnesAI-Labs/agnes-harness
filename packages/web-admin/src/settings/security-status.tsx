@@ -150,7 +150,13 @@ export function SecurityStatusPanel({
                   <FactList
                     flat
                     rows={[
-                      { key: 'workspace', label: t('workspace'), value: workspace.path, mono: true },
+                      {
+                        key: 'workspace',
+                        label: t('workspace'),
+                        value: workspace.path,
+                        mono: true,
+                        layout: 'stacked',
+                      },
                       { key: 'preset', label: t('presets'), value: choice(workspace.preset) },
                       ...(workspace.permission
                         ? [

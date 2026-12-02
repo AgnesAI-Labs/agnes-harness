@@ -98,7 +98,10 @@ export function ComputerUseCapability({
               <span data-testid="computer-use-summary">{view.status.summary}</span>{' '}
               <span data-testid="computer-use-runtime">{view.status.runtime}</span>
               {view.status.blockers.length > 0 && (
-                <ul data-testid="computer-use-blockers">
+                <ul
+                  data-testid="computer-use-blockers"
+                  className="agh-structured-list agh-structured-list--compact"
+                >
                   {view.status.blockers.map((item) => (
                     <li key={item}>{item}</li>
                   ))}

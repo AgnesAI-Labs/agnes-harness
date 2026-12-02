@@ -227,6 +227,7 @@ export function McpImportReview({
                     label: t('mcp.import.configFiles'),
                     value: preview.configurationFiles.join(' · '),
                     mono: true,
+                    layout: 'stacked' as const,
                   },
                 ]
               : []),

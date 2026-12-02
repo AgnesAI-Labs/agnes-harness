@@ -13,6 +13,7 @@ import {
   digestAlgorithm,
   FactList,
   type FactRow,
+  Icon,
   sourceLabel,
   useDocumentLanguage,
   useUiText,
@@ -206,6 +207,7 @@ export function ProvenanceReview({
   capabilityHash,
   bundled = false,
   showFacts = true,
+  leadingRows,
   t,
 }: {
   value: PackageProvenance | undefined
@@ -219,6 +221,8 @@ export function ProvenanceReview({
   bundled?: boolean
   /** When embedded above PreviewConfirmationFacts, omit the fact list so source and digests appear once. */
   showFacts?: boolean
+  /** Optional scalar rows prepended to the provenance FactList (e.g. Trust state on the Permissions tab). */
+  leadingRows?: readonly FactRow[] | undefined
   t: Text
 }) {
   const { t: adminText } = useUiText(ADMIN_LOCALE_NAMESPACE, adminLocaleCatalog)
@@ -304,6 +308,7 @@ export function ProvenanceReview({
   }
   const rows: FactRow[] = showFacts
     ? [
+        ...(leadingRows ?? []),
         ...(primarySource
           ? [
               {
@@ -311,6 +316,7 @@ export function ProvenanceReview({
                 label: t('provenance.source'),
                 value: `${originPrefix} · ${primarySource.ref}`,
                 mono: true,
+                layout: 'stacked' as const,
               },
             ]
           : []),
@@ -321,6 +327,7 @@ export function ProvenanceReview({
                 label: t('provenance.recordedSource'),
                 value: sourceLabel(distinctProvenanceSource, adminText),
                 mono: true,
+                layout: 'stacked' as const,
               },
             ]
           : []),
@@ -331,6 +338,7 @@ export function ProvenanceReview({
                 label: t('provenance.location'),
                 value: distinctLocation,
                 mono: true,
+                layout: 'stacked' as const,
               },
             ]
           : []),
@@ -354,32 +362,42 @@ export function ProvenanceReview({
           : []),
       ]
     : []
+  const calloutTone = value?.signatureVerified ? 'verified' : bundled ? 'info' : 'warning'
   return (
     <section className="plugin-review-section" aria-label={t('provenance.title')}>
       <h3 className="plugin-review-heading">{t('provenance.title')}</h3>
-      {bundled && (
-        <p className="plugin-review-note" data-testid="provenance-bundled">
-          {t('provenance.bundled')}
-        </p>
-      )}
-      <p className="plugin-review-note">
-        {t(
-          value?.signatureVerified
-            ? 'provenance.verified'
-            : bundled
-              ? 'provenance.bundledSignature'
-              : 'provenance.unverified',
-        )}
-      </p>
-      {value?.authoring && (
-        <a
-          className="plugin-review-link"
-          data-testid="plugin-fact-chain"
-          href={`/?session=${encodeURIComponent(value.authoring.origin.sessionKey)}&factCandidate=${encodeURIComponent(value.authoring.candidateId)}`}
-        >
-          {t('candidates.viewDrafting')}
-        </a>
-      )}
+      <div className="plugin-review-callout" data-tone={calloutTone}>
+        <Icon
+          name={value?.signatureVerified ? 'shield-check' : bundled ? 'info' : 'triangle-alert'}
+          size={16}
+          className="plugin-review-callout-icon"
+        />
+        <div className="plugin-review-callout-body">
+          {bundled && (
+            <p className="plugin-review-note" data-testid="provenance-bundled">
+              {t('provenance.bundled')}
+            </p>
+          )}
+          <p className="plugin-review-note">
+            {t(
+              value?.signatureVerified
+                ? 'provenance.verified'
+                : bundled
+                  ? 'provenance.bundledSignature'
+                  : 'provenance.unverified',
+            )}
+          </p>
+          {value?.authoring && (
+            <a
+              className="plugin-review-link"
+              data-testid="plugin-fact-chain"
+              href={`/?session=${encodeURIComponent(value.authoring.origin.sessionKey)}&factCandidate=${encodeURIComponent(value.authoring.candidateId)}`}
+            >
+              {t('candidates.viewDrafting')}
+            </a>
+          )}
+        </div>
+      </div>
       {rows.length > 0 && <FactList className="confirm-facts-list" rows={rows} />}
     </section>
   )

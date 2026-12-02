@@ -1,5 +1,5 @@
 import { type SessionCapability, SessionCapabilitySet, validateAgainst } from '@agnes/protocol'
-import { Disclosure, SettingsDetails, SettingsSection, SettingsState } from '@agnes/web-ui'
+import { Disclosure, FactList, SettingsDetails, SettingsSection, SettingsState } from '@agnes/web-ui'
 
 type ToolGroup = {
   packageId: string
@@ -59,12 +59,20 @@ export function SessionToolsPanel({ value, t }: { value: unknown; t(key: string)
           summary={t('sessionToolSession').replace('{number}', String(index + 1))}
         >
           <SettingsDetails title={t('technicalDetails')}>
-            <dl className="agnes-settings-metadata">
-              <dt>{t('sessionKey')}</dt>
-              <dd>{session.sessionKey}</dd>
-              <dt>{t('presets')}</dt>
-              <dd>{session.preset}</dd>
-            </dl>
+            <FactList
+              flat
+              className="agnes-settings-metadata"
+              rows={[
+                {
+                  key: 'sessionKey',
+                  label: t('sessionKey'),
+                  value: session.sessionKey,
+                  mono: true,
+                  layout: 'stacked',
+                },
+                { key: 'preset', label: t('presets'), value: session.preset },
+              ]}
+            />
           </SettingsDetails>
           {session.capabilities ? (
             <CapabilityDetails value={session.capabilities} t={t} />
@@ -136,21 +144,36 @@ function CapabilityDetails({ value, t }: { value: SessionCapabilitySet; t(key: s
   return (
     <div data-testid="session-capabilities">
       <SettingsDetails title={t('technicalDetails')} data-testid="session-capabilities-diagnostics">
-        <dl className="agnes-settings-metadata">
-          <dt>{t('capabilityGeneration')}</dt>
-          <dd>{value.codePin.generationId ?? t('capabilityLegacy')}</dd>
-          <dt>{t('capabilityBundles')}</dt>
-          <dd>{value.bundles.join(', ') || t('capabilityNone')}</dd>
-          {selections.map(([kind, selected, source]) => (
-            <div key={kind}>
-              <dt>{t(`capabilityCategory.${kind}`)}</dt>
-              <dd>
-                {selected}
-                <small> · {sourceText(source)}</small>
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <FactList
+          flat
+          className="agnes-settings-metadata"
+          rows={[
+            {
+              key: 'generation',
+              label: t('capabilityGeneration'),
+              value: value.codePin.generationId ?? t('capabilityLegacy'),
+              mono: !!value.codePin.generationId,
+              layout:
+                value.codePin.generationId && value.codePin.generationId.length > 24 ? 'stacked' : undefined,
+            },
+            {
+              key: 'bundles',
+              label: t('capabilityBundles'),
+              value: value.bundles.join(', ') || t('capabilityNone'),
+              layout: value.bundles.length > 2 ? 'stacked' : undefined,
+            },
+            ...selections.map(([kind, selected, source]) => ({
+              key: kind,
+              label: t(`capabilityCategory.${kind}`),
+              value: (
+                <>
+                  {selected}
+                  <small> · {sourceText(source)}</small>
+                </>
+              ),
+            })),
+          ]}
+        />
       </SettingsDetails>
       {CATEGORIES.map((kind) => (
         <Disclosure
@@ -185,7 +208,7 @@ function CapabilityDetails({ value, t }: { value: SessionCapabilitySet; t(key: s
                       </th>
                       <td>{t(item.enabled ? 'capabilityEnabled' : 'capabilityDisabled')}</td>
                       <td>
-                        <ul>
+                        <ul className="agh-structured-list agh-structured-list--compact">
                           {[
                             ...new Map(
                               item.reasons.map((reason) => [

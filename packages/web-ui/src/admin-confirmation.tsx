@@ -19,7 +19,7 @@ import { Disclosure } from './ui/disclosure.js'
 import { FactList, type FactRow } from './ui/fact-list.js'
 import { type LocaleTranslator, useUiText } from './ui-locale.js'
 
-type Fact = readonly [label: string, value: ReactNode, mono?: boolean]
+type Fact = readonly [label: string, value: ReactNode, mono?: boolean, layout?: 'inline' | 'stacked']
 
 /** Extracts the explicit algorithm prefix from an SRI digest (e.g. "sha256-..." -> "SHA256"). */
 export function digestAlgorithm(value: string | undefined): string | undefined {
@@ -51,11 +51,12 @@ function samePackageSource(a: PackagePreview['source'], b: PackagePreview['sourc
 }
 
 function FactsList({ items, flat = false }: { items: readonly Fact[]; flat?: boolean }): JSX.Element {
-  const rows: FactRow[] = items.map(([label, value, mono], index) => ({
+  const rows: FactRow[] = items.map(([label, value, mono, layout], index) => ({
     key: `${index}:${label}`,
     label,
     value,
     ...(mono ? { mono: true } : {}),
+    ...(layout ? { layout } : {}),
   }))
   return <FactList className="confirm-facts-list" flat={flat} rows={rows} />
 }
@@ -75,7 +76,7 @@ function ReviewSection({ title, children }: { title: string; children: ReactNode
 function TextList({ items, empty }: { items: readonly string[]; empty: string }): JSX.Element {
   if (!items.length) return <p className="confirm-empty-fact">{empty}</p>
   return (
-    <ul>
+    <ul className="agh-structured-list agh-structured-list--compact">
       {items.map((item) => (
         <li key={item}>{item}</li>
       ))}
@@ -239,7 +240,7 @@ function Contributions({
     return <TextList items={[]} empty={t('empty.contributions')} />
   }
   return (
-    <ul className="confirm-contributions">
+    <ul className="confirm-contributions agh-structured-list">
       {values.map((contribution) => (
         <li
           key={`${contribution.kind}:${contribution.id}:${contributionLines(contribution, t, adminText).join('|')}`}
@@ -425,11 +426,15 @@ export function PreviewConfirmationFacts({
   )
   const facts: Fact[] = [
     [t('fact.version'), preview.version, true],
-    [t('fact.source'), requestedSource, true],
+    [t('fact.source'), requestedSource, true, 'stacked'],
     ...(provenanceSourceDiffers
-      ? ([[t('fact.provenance-source'), sourceLabel(preview.provenance.source, adminText), true]] as const)
+      ? ([
+          [t('fact.provenance-source'), sourceLabel(preview.provenance.source, adminText), true, 'stacked'],
+        ] as const)
       : []),
-    ...(distinctLocation ? ([[t('fact.resolved-location'), distinctLocation, true]] as const) : []),
+    ...(distinctLocation
+      ? ([[t('fact.resolved-location'), distinctLocation, true, 'stacked']] as const)
+      : []),
     [primaryDigestLabel, hashValue(preview.integrity, primaryDigestLabel)],
     ...(distinctProvenanceIntegrity
       ? ([
@@ -529,6 +534,7 @@ export function TrustConfirmationFacts({
             t('fact.source'),
             sourceLabel(item.source, adminText, { bundled: item.bundledOrigin !== undefined }),
             true,
+            'stacked',
           ],
           [integrityLabel, hashValue(item.integrity, integrityLabel)],
         ] as const)
@@ -570,6 +576,7 @@ export function UntrustConfirmationFacts({ item }: { item: PackageInstalledDescr
             t('fact.source'),
             sourceLabel(item.source, adminText, { bundled: item.bundledOrigin !== undefined }),
             true,
+            'stacked',
           ],
           [integrityLabel, hashValue(item.integrity, integrityLabel)],
           [

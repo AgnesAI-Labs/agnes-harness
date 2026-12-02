@@ -99,7 +99,7 @@
   }
   .agnes-settings-group > * + *::before {
     border-top-width: var(--hairline);
-    border-top-color: var(--agnes-line-hairline);
+    border-top-color: var(--agnes-line-subtle);
   }
   .agh-menu-separator {
     height: var(--hairline);
@@ -152,14 +152,15 @@
   }
 
   /* ── 3. Controls ─────────────────────────────────────────────────────────────────── */
-  /* Buttons: 28px, a raised neutral surface for the secondary action, a lit top edge on the
-   primary one. A press shrinks and darkens; nothing glows or ripples. */
+  /* Buttons: crisp macOS/Linear hairline control surface for secondary actions, lit top edge on primary. */
   :is(.agh-btn--secondary, .secondary-button):not(:disabled):not([aria-disabled="true"]) {
     background: var(--agnes-bg-control);
-    box-shadow: var(--shadow-control);
+    border-color: var(--agnes-line-emphasis);
+    box-shadow: var(--shadow-hairline);
   }
   :is(.agh-btn--secondary, .secondary-button):hover:not(:disabled):not([aria-disabled="true"]) {
-    background: color-mix(in srgb, var(--agnes-bg-control) 94%, var(--agnes-text-primary));
+    background: color-mix(in srgb, var(--agnes-bg-control) 95%, var(--agnes-text-primary));
+    border-color: var(--agnes-input-border-emphasis);
   }
   :is(.agh-btn--primary, .primary-button, .agh-btn--danger-filled):not(:disabled):not(
     [aria-disabled="true"]
@@ -167,7 +168,7 @@
     box-shadow: var(--shadow-control-primary);
   }
   :is(.agh-btn--secondary, .secondary-button):focus-visible:not(:disabled):not([aria-disabled="true"]) {
-    box-shadow: var(--focus-line), var(--shadow-control);
+    box-shadow: var(--focus-line), var(--shadow-hairline);
   }
   :is(.agh-btn--primary, .primary-button, .agh-btn--danger-filled):focus-visible:not(:disabled):not(
     [aria-disabled="true"]

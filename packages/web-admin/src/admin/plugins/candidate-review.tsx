@@ -169,12 +169,14 @@ export function CandidateTechnical({ value, t }: { value: AuthoringCandidate; t:
             label: t('candidates.hash'),
             value: <code data-testid="candidate-hash">{value.candidateHash}</code>,
             mono: true,
+            layout: 'stacked',
           },
           {
             key: 'base',
             label: t('candidates.base'),
             value: <code>{value.baseHash ?? t('candidates.new')}</code>,
             mono: true,
+            layout: value.baseHash ? 'stacked' : undefined,
           },
           {
             key: 'reviewHash',
@@ -183,6 +185,7 @@ export function CandidateTechnical({ value, t }: { value: AuthoringCandidate; t:
               <code data-testid="candidate-review-hash">{value.reviewHash ?? t('candidates.none')}</code>
             ),
             mono: true,
+            layout: value.reviewHash ? 'stacked' : undefined,
           },
           {
             key: 'testHash',
@@ -191,6 +194,7 @@ export function CandidateTechnical({ value, t }: { value: AuthoringCandidate; t:
               <code data-testid="candidate-test-hash">{value.tests?.hash ?? t('candidates.tests.none')}</code>
             ),
             mono: true,
+            layout: value.tests?.hash ? 'stacked' : undefined,
           },
           {
             key: 'provenance',
@@ -201,6 +205,7 @@ export function CandidateTechnical({ value, t }: { value: AuthoringCandidate; t:
               </code>
             ),
             mono: true,
+            layout: 'stacked',
           },
         ]}
       />

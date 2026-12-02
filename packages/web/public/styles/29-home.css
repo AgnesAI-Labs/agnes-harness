@@ -214,6 +214,22 @@
     letter-spacing: -0.022em;
     line-height: 2rem;
   }
+  .home-page-push .agh-push-heading > p {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    margin: 0.375rem 0 0;
+    line-height: 1.5;
+  }
+  /* Unify vertical cadence between hosted plugin details and built-in capability pages:
+     eliminate the 28px grid canyon between h2 and version/toggle/intro, and keep consistent 16px rhythm before tabs. */
+  .home-page-push > .agh-push-body:has(> .plugins-page-hosted > dialog[data-presentation="page"][open]) {
+    margin-top: calc(-1.75rem + 0.375rem);
+  }
+  .home-page-push > .agh-push-body:has(> .plugins-page-builtin) {
+    margin-top: calc(-1.75rem + var(--s16));
+  }
   /* A page that edits something ends with its actions, right-aligned, as a dialog footer did. */
   .home-push-actions {
     display: flex;
@@ -595,21 +611,51 @@
   }
   .session-search-status {
     margin: 0;
-    padding: var(--s12) var(--s16);
+    padding: var(--s8) var(--s16);
     color: var(--agnes-text-secondary);
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-xs);
   }
   .session-search-status:empty {
     display: none;
+  }
+  .session-search-empty {
+    display: grid;
+    justify-items: center;
+    gap: 0.375rem;
+    padding: var(--s32) var(--s24);
+    text-align: center;
+  }
+  .session-search-empty-icon {
+    display: grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    margin-bottom: var(--s4);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-md);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-tertiary);
+  }
+  .session-search-empty > .session-search-status {
+    padding: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  .session-search-empty > .session-search-total {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
   }
   .session-search-footer {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--s12);
-    min-height: 2.25rem;
+    min-height: 2.375rem;
     padding: 0 var(--s16);
-    border-top: 1px solid var(--agnes-line-primary);
+    border-top: 1px solid var(--agnes-line-subtle);
+    background: var(--agnes-bg-subtle);
     color: var(--agnes-text-tertiary);
     font-size: var(--font-size-xs);
   }
