@@ -104,7 +104,9 @@ function SpecializedModelsInner() {
     const load = () => {
       void voice.api.read().then(
         (snapshot) => {
-          if (live) setVoiceAccountRoute(snapshot.settings.account)
+          // An incomplete snapshot leaves the summary unchanged instead of throwing outside the
+          // rejection handler, where nothing would catch it.
+          if (live && snapshot?.settings) setVoiceAccountRoute(snapshot.settings.account)
         },
         () => undefined,
       )
