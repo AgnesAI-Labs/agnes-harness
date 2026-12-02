@@ -234,13 +234,14 @@ export function createAgentLaunches(options: {
         let stage: 'before' | 'opening' | 'opened' = 'before'
         try {
           await check(review, await backend.caller())
-          // Dispatch deadline: resolution and consent reads may have crossed the ticket's expiry.
-          if (review.expires <= now()) deny()
+          // The public error names at most 16 ids; more would name none.
           const missing = (await backend.missingMcp?.(review.plan).catch(() => undefined)) ?? []
           if (missing.length)
             throw Object.assign(new Error('MCP_UNAVAILABLE'), {
-              data: { code: 'MCP_UNAVAILABLE', subjects: missing.slice(0, 64) },
+              data: { code: 'MCP_UNAVAILABLE', subjects: missing.slice(0, 16) },
             })
+          // Dispatch deadline: resolution, consent and MCP reads may have crossed the ticket's expiry.
+          if (review.expires <= now()) deny()
           stage = 'opening'
           op.sessionId = await backend.open(review.plan, `agent:${key}`, review.workspace)
           stage = 'opened'

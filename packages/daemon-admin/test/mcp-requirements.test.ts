@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { bundleRequiredMcp } from '@agnes/package-manager'
 import { type PackageInstalledDescriptor, validatePackageAdminData } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { createPackageAdminService } from '../src/packages/handler.js'
@@ -36,14 +37,14 @@ const installed: PackageInstalledDescriptor = {
 const facts = (configured: ReadonlySet<string> | undefined, more: Partial<McpFacts> = {}): McpFacts => ({
   configured,
   packages: new Set([installed.id]),
-  supplied: false,
+  suppliers: new Set(),
   ...more,
 })
 const statusWith = (
   configured: ReadonlySet<string> | undefined,
   patch: Partial<PackageInstalledDescriptor> = {},
 ) => {
-  const item = withMcpRequirements({ ...installed, ...patch }, facts(configured))
+  const item = withMcpRequirements({ ...installed, ...patch }, facts(configured), undefined)
   const primaryStatus = projectPluginPrimaryStatus(item)
   expect(validatePackageAdminData('PackageInstalledDescriptor', { ...item, primaryStatus }).ok).toBe(true)
   return { item, primaryStatus }
@@ -110,7 +111,7 @@ describe('plugins whose bundles need MCP connections', () => {
     )
   })
 
-  it('does not require an id that names an installed package, nor any id while a package supplies MCP', () => {
+  it('does not require an id that names an installed package', () => {
     const named = {
       ...installed,
       presentation: {
@@ -122,14 +123,55 @@ describe('plugins whose bundles need MCP connections', () => {
       },
     }
     // `profile.mcp: ['crm-tools']` keeps the crm-tools package's MCP tools; it is no connection.
-    const item = withMcpRequirements(named, facts(new Set(), { packages: new Set(['crm-tools']) }))
+    const item = withMcpRequirements(named, facts(new Set(), { packages: new Set(['crm-tools']) }), undefined)
     expect(item.presentation?.requiredMcp).toEqual([{ id: 'career-map', bundles: [WORKFLOW] }])
     expect(missingMcp(item)).toEqual(['career-map'])
-    // An enabled package registers MCP resources whose ids cannot be read ahead: nothing is claimed.
-    const supplied = withMcpRequirements(named, facts(new Set(), { supplied: true }))
+  })
+
+  it('leaves the ids to an MCP supplier only when the package depends on it and it is trusted and enabled', async () => {
+    const reader = async () => new Set<string>()
+    const requiring = { id: installed.id, trusted: true, enabled: true, presentation: installed.presentation }
+    const supplier = (more: { trusted?: boolean; enabled?: boolean } = {}) => ({
+      id: '@acme/mcp-supplier',
+      trusted: true,
+      enabled: true,
+      presentation: { rows: [], includes: { provides: ['mcp' as const], counts: {} } },
+      ...more,
+    })
+    const read = async (rows: Parameters<typeof readMcpFacts>[2], dependencies?: Record<string, string>) =>
+      missingMcp(withMcpRequirements(installed, await readMcpFacts(reader, 'local-dev', rows), dependencies))
+    // An unrelated supplier changes nothing: both gates still name the ids.
+    expect(await read([requiring, supplier()])).toEqual(['career-map', 'jobs'])
+    expect(await read([requiring, supplier()], { '@acme/other': '^1.0.0' })).toEqual(['career-map', 'jobs'])
+    // A declared dependency on a trusted, enabled supplier: it may provide any id, so none is enforced.
+    const supplied = withMcpRequirements(
+      installed,
+      await readMcpFacts(reader, 'local-dev', [requiring, supplier()]),
+      { '@acme/mcp-supplier': '^1.0.0' },
+    )
     expect(supplied.presentation).not.toHaveProperty('requiredMcp')
     expect(supplied).not.toHaveProperty('mcpRequirements')
     expect(projectPluginPrimaryStatus(supplied).reasonCode).toBe('ready')
+    // An untrusted or disabled supplier supplies nothing: the ids are enforced.
+    const dependency = { '@acme/mcp-supplier': '^1.0.0' }
+    expect(await read([requiring, supplier({ trusted: false })], dependency)).toEqual(['career-map', 'jobs'])
+    expect(await read([requiring, supplier({ enabled: false })], dependency)).toEqual(['career-map', 'jobs'])
+  })
+
+  it('shows needs setup only for what an agent launch requires', () => {
+    const requiredMcp = bundleRequiredMcp(installed.id, {
+      // A base bundle no launch checks: its list is no requirement.
+      base: { profile: { mcp: ['career-map'] } },
+      workflow: {
+        extends: [`${installed.id}#base`],
+        profile: { mcp: ['jobs'] },
+        launch: { preset: 'standard' },
+      },
+    })
+    const presentation = { rows: [], requiredMcp }
+    const item = withMcpRequirements({ ...installed, presentation }, facts(new Set(['jobs'])), undefined)
+    expect(item.mcpRequirements).toEqual([{ id: 'jobs', bundles: [WORKFLOW], configured: true }])
+    expect(projectPluginPrimaryStatus(item).reasonCode).toBe('ready')
   })
 
   it('names only the ids one agent bundle needs', () => {
@@ -161,7 +203,7 @@ describe('plugins whose bundles need MCP connections', () => {
     expect(read).toEqual({
       configured: new Set(['career-map']),
       packages: new Set(['@fixture/career']),
-      supplied: false,
+      suppliers: new Set(),
     })
     expect(reader).toHaveBeenCalledWith('local-dev')
     // A previewed package's requirements are read too, before it is installed.
@@ -177,18 +219,6 @@ describe('plugins whose bundles need MCP connections', () => {
     expect(
       (await readMcpFacts(undefined, 'local-dev', [row(installed.presentation)])).configured,
     ).toBeUndefined()
-    const supplier = row({ rows: [], includes: { provides: ['mcp'], counts: {} } }, { id: '@fixture/mcp' })
-    expect((await readMcpFacts(reader, 'local-dev', [row(installed.presentation), supplier])).supplied).toBe(
-      true,
-    )
-    expect(
-      (
-        await readMcpFacts(reader, 'local-dev', [
-          row(installed.presentation),
-          { ...supplier, enabled: false },
-        ])
-      ).supplied,
-    ).toBe(false)
   })
 })
 

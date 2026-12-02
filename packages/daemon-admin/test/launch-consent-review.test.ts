@@ -443,6 +443,32 @@ it('launch-review: a failed or empty MCP read refuses nothing', async () => {
     })
   }
 })
+it('launch-review: many missing MCP connections still name the first 16', async () => {
+  const f = fixture()
+  const { launchTicket } = await f.prepare()
+  const ids = Array.from({ length: 20 }, (_, index) => `connection-${index}`)
+  f.onMissingMcp(async () => ids)
+  await expect(f.call({ action: 'start', launchTicket, operationId: 'many-mcp' })).rejects.toThrow(
+    'MCP_UNAVAILABLE',
+  )
+  await expect(f.call({ action: 'read', operationId: 'many-mcp' })).resolves.toEqual({
+    state: 'failed',
+    code: 'MCP_UNAVAILABLE',
+    subjects: ids.slice(0, 16),
+  })
+})
+it('launch-review: an MCP read that outlasts the ticket expires it before session.new', async () => {
+  const f = fixture()
+  const { launchTicket } = await f.prepare()
+  f.onMissingMcp(async () => {
+    f.advance(300_000)
+    return []
+  })
+  await expect(f.call({ action: 'start', launchTicket, operationId: 'slow-mcp' })).rejects.toThrow(
+    'E_PACKAGE_PREVIEW_STALE',
+  )
+  expect(f.opened).toEqual([])
+})
 it('launch-review: a refusal before session.new is dispatched is failed, not unknown', async () => {
   const f = fixture()
   const { launchTicket } = await f.prepare()

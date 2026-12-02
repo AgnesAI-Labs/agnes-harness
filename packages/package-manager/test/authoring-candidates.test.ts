@@ -592,7 +592,12 @@ it('retains incomplete replacement drafts with exact missing-file diagnostics an
 it('does not store the derived required MCP list in a reviewed candidate, so an older Host can read it', async () => {
   const s = setup()
   const manifest = JSON.parse(files[0]!.content) as { agnes: Record<string, unknown> }
-  manifest.agnes.bundles = { workflow: { profile: { mcp: ['career-map'] } } }
+  manifest.agnes.bundles = {
+    workflow: {
+      profile: { mcp: ['career-map'] },
+      launch: { title: { en: 'Workflow' }, description: { en: 'Runs the workflow.' }, preset: 'standard' },
+    },
+  }
   const withBundle = [{ path: 'package.json', content: JSON.stringify(manifest) }, ...files.slice(1)]
   const reviewed = await review(s, 'draft-mcp', withBundle)
   expect(reviewed.preview?.presentation).toBeDefined()

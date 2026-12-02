@@ -1527,7 +1527,7 @@ class Service implements PackageAdminService {
             state: 'completed',
             progress: 100,
             now: this.options.clock(),
-            preview: withMcpRequirements(projectPreview(outcome.preview), mcp),
+            preview: withMcpRequirements(projectPreview(outcome.preview), mcp, outcome.preview.dependencies),
           }),
         )
         return
@@ -1923,7 +1923,10 @@ class Service implements PackageAdminService {
       }
       const plugin = generations?.plugins.find((item) => item.id === row.id)
       entries.push(
-        projectPluginReadStatus(withMcpRequirements(projectPackage(row, observation), mcp), plugin),
+        projectPluginReadStatus(
+          withMcpRequirements(projectPackage(row, observation), mcp, row.entry.dependencies),
+          plugin,
+        ),
       )
     }
     return entries

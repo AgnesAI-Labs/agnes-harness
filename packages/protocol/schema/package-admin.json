@@ -5070,7 +5070,7 @@
           "enum": ["official", "example", "local", "local-source", "third-party"]
         },
         "requiredMcp": {
-          "description": "MCP connections the package's own bundles require (`bundles.*.profile.mcp`, following `extends` within the package and an agent's launch preset), each with the bundles that need it. Launching an agent from one of those bundles is refused until the connection is configured, enabled and trusted.",
+          "description": "MCP connections the package's agents (bundles with `launch`) require (`profile.mcp`, following `extends` within the package and the agent's launch preset), each with the agent bundles that need it. Launching one of those agents is refused until the connection is configured, enabled and trusted.",
           "type": "array",
           "maxItems": 64,
           "items": { "$ref": "#/$defs/PackageRequiredMcp" }

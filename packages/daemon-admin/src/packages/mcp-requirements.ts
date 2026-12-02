@@ -4,7 +4,13 @@ import type { PackageMcpRequirement, PackagePresentation } from '@agnes/protocol
 export type ConfiguredMcpReader = (profile: string) => Promise<ReadonlySet<string> | undefined>
 
 type WithRequirements = { presentation?: PackagePresentation; mcpRequirements?: PackageMcpRequirement[] }
-type Installed = Readonly<{ id: string; enabled?: boolean; presentation?: PackagePresentation | undefined }>
+type Installed = Readonly<{
+  id: string
+  trusted?: boolean
+  enabled?: boolean
+  presentation?: PackagePresentation | undefined
+}>
+type Dependencies = Readonly<Record<string, string>> | undefined
 
 /** What decides whether a required id is a connection the user has to set up. */
 export type McpFacts = Readonly<{
@@ -12,8 +18,8 @@ export type McpFacts = Readonly<{
   configured: ReadonlySet<string> | undefined
   /** Installed package ids: a `profile.mcp` entry naming one keeps that package's tools, it is no connection. */
   packages: ReadonlySet<string>
-  /** An enabled package supplies MCP resources of its own; their ids cannot be read, so none is required. */
-  supplied: boolean
+  /** Trusted, enabled packages that declare they supply MCP resources, whose ids cannot be read ahead. */
+  suppliers: ReadonlySet<string>
 }>
 
 /**
@@ -28,12 +34,19 @@ export async function readMcpFacts(
 ): Promise<McpFacts> {
   const facts = {
     packages: new Set(installed.map((row) => row.id)),
-    supplied: installed.some(
-      (row) => row.enabled === true && row.presentation?.includes?.provides.includes('mcp') === true,
+    suppliers: new Set(
+      installed
+        .filter(
+          (row) =>
+            row.trusted === true &&
+            row.enabled === true &&
+            row.presentation?.includes?.provides.includes('mcp') === true,
+        )
+        .map((row) => row.id),
     ),
   }
   const required = [...installed.map((row) => row.presentation), ...previewed]
-  if (!reader || facts.supplied || !required.some((presentation) => presentation?.requiredMcp?.length))
+  if (!reader || !required.some((presentation) => presentation?.requiredMcp?.length))
     return { ...facts, configured: undefined }
   try {
     return { ...facts, configured: await reader(profile) }
@@ -44,13 +57,20 @@ export async function readMcpFacts(
 
 /**
  * The one reading of a package's MCP requirements, for its status, its install review and an agent
- * launch: ids that name an installed package, or that an enabled package may supply, are dropped;
- * the rest carry whether the connection is configured, enabled and trusted. Never an install gate.
+ * launch. Ids that name an installed package are dropped. So is every id of a package that declares
+ * a dependency (package.json `dependencies`) on a trusted, enabled MCP supplier: that supplier may
+ * provide any id. An unrelated supplier changes nothing. The rest carry whether the connection is
+ * configured, enabled and trusted. Never an install gate.
  */
-export function withMcpRequirements<T extends WithRequirements>(value: T, facts: McpFacts): T {
+export function withMcpRequirements<T extends WithRequirements>(
+  value: T,
+  facts: McpFacts,
+  dependencies: Dependencies,
+): T {
   const listed = value.presentation?.requiredMcp
   if (!value.presentation || !listed?.length) return value
-  const required = facts.supplied ? [] : listed.filter((row) => !facts.packages.has(row.id))
+  const supplied = Object.keys(dependencies ?? {}).some((id) => facts.suppliers.has(id))
+  const required = supplied ? [] : listed.filter((row) => !facts.packages.has(row.id))
   const { requiredMcp: _all, ...presentation } = value.presentation
   const configured = facts.configured
   return {
