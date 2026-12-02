@@ -143,7 +143,13 @@ const question = questions.find((request) => request.delegation)
 if (!question?.decision) throw new Error('Cold child question was not reoffered')
 const key = question.decision.handle.sessionId!
 for (let attempt = 0; attempt < 200; attempt++) {
-  const child = host.kernel.get(key)
+  // Under load the revived child can finish and be retired before the parent's turn ends, so it is
+  // no longer live here; once its log shows the call, reopen it from that log, as replay does.
+  const child =
+    host.kernel.get(key) ??
+    ((await parent.d.log.storage.scan(key, { type: 'tool/call', limit: 1 })).length
+      ? await host.createSession({ key, cwd: config.dataDir })
+      : undefined)
   const decision = child ? await child.decisions.get(question.decision.handle) : undefined
   if (decision?.consumption) {
     writeFileSync(
