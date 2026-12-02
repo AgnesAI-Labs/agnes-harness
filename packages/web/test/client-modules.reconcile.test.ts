@@ -2,7 +2,7 @@
 // 慢包不占住全局临界区。
 
 import { Context } from '@agnes/cordis'
-import type { ApplicationState, ClientModuleRosterRow } from '@agnes/protocol'
+import type { ApplicationState, ClientModuleListResult, ClientModuleRosterRow } from '@agnes/protocol'
 import {
   AgnesClientService,
   type ClientContext,
@@ -481,9 +481,16 @@ describe('client reconciler（WC10 前端状态机）', () => {
     }
   })
 
-  it.each(['offline', 'roster-request', 'application-request'] as const)(
+  it.each([
+    'offline',
+    'roster-request',
+    'application-request',
+    'flagged-roster',
+    'flagged-roster-and-application',
+  ] as const)(
     'revalidates approved UI after %s without treating an unreadable grant as withdrawal',
     async (failure) => {
+      vi.useFakeTimers()
       const browser = new Window({ url: 'http://localhost/' })
       vi.stubGlobal('window', browser)
       vi.stubGlobal('document', browser.document)
@@ -509,19 +516,25 @@ describe('client reconciler（WC10 前端状态机）', () => {
       const adapter = createBrowserClientRoster(
         {
           clientModules: {
-            list: async () => {
+            list: async (): Promise<ClientModuleListResult & { rows: ClientModuleRosterRow[] }> => {
               if (unavailable && failure === 'roster-request') throw new Error('temporary roster failure')
+              const flagged =
+                unavailable && (failure === 'flagged-roster' || failure === 'flagged-roster-and-application')
               return {
                 revision: 'same',
                 serverTime: '2026-01-01T00:00:00.000Z',
                 modules: [],
-                rows,
+                rows: flagged ? [release] : rows,
                 statuses: [],
+                ...(flagged ? { presentationAuthority: 'unavailable' } : {}),
               }
             },
           },
           request: async () => {
-            if (unavailable && failure === 'application-request')
+            if (
+              unavailable &&
+              (failure === 'application-request' || failure === 'flagged-roster-and-application')
+            )
               throw new Error('temporary application failure')
             return application
           },
@@ -558,8 +571,12 @@ describe('client reconciler（WC10 前端状态机）', () => {
         expect(reloadRequired).not.toHaveBeenCalled()
         expect(reconciler.snapshot().get('web:approved-ui')?.phase).toBe('idle')
         unavailable = false
-        adapter.setOnline(true)
-        await reconciler.invalidate()
+        if (failure === 'offline') {
+          adapter.setOnline(true)
+          await reconciler.invalidate()
+        } else {
+          await vi.advanceTimersByTimeAsync(1000)
+        }
         expect(styles.has('approved-ui')).toBe(true)
         expect(reconciler.snapshot().get('web:approved-ui')?.phase).toBe('active')
         expect(reloadRequired).not.toHaveBeenCalled()
@@ -576,6 +593,7 @@ describe('client reconciler（WC10 前端状态机）', () => {
         expect(styles.has('approved-ui')).toBe(false)
       } finally {
         await h.ctx.fiber.dispose()
+        vi.useRealTimers()
         vi.unstubAllGlobals()
         await browser.happyDOM.close()
       }
@@ -735,66 +753,98 @@ describe('client reconciler（WC10 前端状态机）', () => {
     },
   )
 
-  it.each(['recovery', 'scope-change', 'dispose', 'exhaustion'] as const)(
-    'bounds unreadable presentation retries and respects %s',
-    async (outcome) => {
-      vi.useFakeTimers()
-      const h = await harness()
-      stubPlugin(h.ctx, { loaded: [], disposed: [] })
-      const exception: ReadyClientModule = {
-        ...styledMod('retry-approved', 'v1'),
-        documentAdmission: {
-          kind: 'approved-presentation',
-          bindingDigest: 'a'.repeat(64),
-          presentationRevision: 1,
+  it.each([
+    ['roster', 'recovery'],
+    ['application', 'recovery'],
+    ['roster', 'scope-change'],
+    ['roster', 'dispose'],
+    ['roster', 'exhaustion'],
+  ] as const)('bounds cold %s retries and respects %s', async (failure, outcome) => {
+    vi.useFakeTimers()
+    const h = await harness()
+    stubPlugin(h.ctx, { loaded: [], disposed: [] })
+    const release = wireModule('release-ui', { kind: 'release', bindingDigest: 'd'.repeat(64) })
+    const approved = wireModule('retry-approved', {
+      kind: 'approved-presentation',
+      bindingDigest: 'a'.repeat(64),
+      presentationRevision: 1,
+    })
+    let unavailable = true
+    let generation = 1
+    const list = vi.fn(async () => {
+      if (unavailable && failure === 'roster') throw new Error('temporary roster failure')
+      return {
+        revision: 'same',
+        serverTime: '2026-01-01T00:00:00.000Z',
+        modules: [],
+        rows: [release, approved],
+        statuses: [],
+      }
+    })
+    const request = vi.fn(async (): Promise<ApplicationState> => {
+      if (unavailable && failure === 'application') throw new Error('temporary application failure')
+      return { revision: 1, status: 'host', selection: null, effective: null, assets: {}, candidates: [] }
+    })
+    const adapter = createBrowserClientRoster({ clientModules: { list }, request }, () => ({
+      profile: 'test',
+      sessionId: undefined,
+      generation,
+    }))
+    adapter.setOnline(true)
+    const { list: readRoster, identity, available } = adapter.source
+    const reloadRequired = vi.fn()
+    const styles = new Set<string>()
+    const reconciler = createReconciler({
+      ctx: h.ctx,
+      source: { list: readRoster, identity, available, reloadRequired },
+      importer: h.importer,
+      prepareStyles: async (target) => ({
+        activate() {
+          styles.add(target.packageId)
         },
+        dispose() {
+          styles.delete(target.packageId)
+        },
+      }),
+    })
+    try {
+      await reconciler.reconcileNow()
+      expect(styles.has('retry-approved')).toBe(false)
+      expect(styles.has('release-ui')).toBe(failure === 'application')
+      expect(h.loaded).not.toContain(approved.entryUrl)
+      if (outcome === 'scope-change') generation++
+      if (outcome === 'dispose') await h.ctx.fiber.dispose()
+      if (outcome !== 'exhaustion') unavailable = false
+      await vi.advanceTimersByTimeAsync(999)
+      expect(list).toHaveBeenCalledTimes(1)
+      expect(request).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      if (outcome === 'exhaustion') {
+        expect(list).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(1999)
+        expect(list).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(list).toHaveBeenCalledTimes(3)
+        await vi.advanceTimersByTimeAsync(4999)
+        expect(list).toHaveBeenCalledTimes(3)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(list).toHaveBeenCalledTimes(4)
       }
-      let unavailable = false
-      let scope = 'one'
-      const list = vi.fn(async () => {
-        if (unavailable) throw new Error('temporary roster failure')
-        return roster([exception])
-      })
-      const reloadRequired = vi.fn()
-      const styles = new Set<string>()
-      const reconciler = createReconciler({
-        ctx: h.ctx,
-        source: { list, identity: () => scope, available: () => true, reloadRequired },
-        importer: h.importer,
-        prepareStyles: async (target) => ({
-          activate() {
-            styles.add(target.packageId)
-          },
-          dispose() {
-            styles.delete(target.packageId)
-          },
-        }),
-      })
-      try {
-        await reconciler.reconcileNow()
-        unavailable = true
-        await reconciler.invalidate()
-        expect(styles.size).toBe(0)
-        if (outcome === 'scope-change') scope = 'two'
-        if (outcome === 'dispose') await h.ctx.fiber.dispose()
-        if (outcome !== 'exhaustion') unavailable = false
-        await vi.advanceTimersByTimeAsync(8000)
-        if (outcome === 'recovery') {
-          expect(styles.has('retry-approved')).toBe(true)
-          expect(reconciler.snapshot().get('retry-approved')?.phase).toBe('active')
-        } else expect(styles.size).toBe(0)
-        const reads = list.mock.calls.length
-        await vi.advanceTimersByTimeAsync(60000)
-        expect(list).toHaveBeenCalledTimes(reads)
-        if (outcome === 'exhaustion') expect(reads).toBe(5) // Initial read, failed hint, three retries.
-        if (outcome === 'scope-change' || outcome === 'dispose') expect(reads).toBe(2)
-        expect(reloadRequired).not.toHaveBeenCalled()
-      } finally {
-        await h.ctx.fiber.dispose()
-        vi.useRealTimers()
-      }
-    },
-  )
+      if (outcome === 'recovery') {
+        expect(styles.has('retry-approved')).toBe(true)
+        expect(styles.has('release-ui')).toBe(true)
+        expect(reconciler.snapshot().get('web:retry-approved')?.phase).toBe('active')
+      } else expect(styles.size).toBe(0)
+      const reads = outcome === 'exhaustion' ? 4 : outcome === 'recovery' ? 2 : 1
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(list).toHaveBeenCalledTimes(reads)
+      expect(request).toHaveBeenCalledTimes(reads)
+      expect(reloadRequired).not.toHaveBeenCalled()
+    } finally {
+      await h.ctx.fiber.dispose()
+      vi.useRealTimers()
+    }
+  })
 
   it.each(['withdrawal', 'approval-binding', 'content', 'activation', 'revision', 'entry'] as const)(
     'revokes approved styling before slow disposal on %s and never restores it in that document',

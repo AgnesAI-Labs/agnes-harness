@@ -23,6 +23,7 @@ import { type ClientContribution, projectClientModuleRows } from '@agnes/protoco
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { admissionDigest } from '../src/packages/client-admission.js'
 import {
+  type ClientModulesChanged,
   createClientModuleRegistry as createRegistry,
   runtimeArtifactsFromStore,
 } from '../src/packages/client-modules.js'
@@ -452,57 +453,86 @@ describe('client module immutable snapshots', () => {
       const declaration = approved.contributions[0]
       if (declaration?.kind !== 'extension' || !declaration.client)
         throw new Error('Missing approved fixture')
-      let releaseArchive!: () => void
-      const held = new Promise<void>((resolve) => {
-        releaseArchive = resolve
-      })
-      const originalRead = RuntimeGenerationSnapshotStore.prototype.readAsync
-      const pauseArchive = vi
-        .spyOn(RuntimeGenerationSnapshotStore.prototype, 'readAsync')
-        .mockImplementation(async function (this: RuntimeGenerationSnapshotStore, id) {
-          await held
-          return originalRead.call(this, id)
-        })
       const approvedInventory = { ...inventory(row), packages: [row, approved] }
-      let consent = true
-      let consentChecks = 0
-      let pending: ReturnType<typeof registry.list> | undefined
-      try {
-        pending = registry.list({
-          ...input(),
-          sessionId: 'old-session',
-          inventory: approvedInventory,
-          refreshInventory: async () => approvedInventory,
-          presentation: async () => ({
-            revision: 17,
-            grants: [
-              {
-                packageId: approved.id,
-                rowId: `web:${approved.id}`,
-                clientId: declaration.id,
-                declarationDigest: admissionDigest(declaration.client),
-                consent: 'reviewed',
-                pages: ['home'],
-                roles: [],
-              },
-            ],
-            current: async () => {
-              consentChecks++
-              return consent
+      let consent: 'current' | 'withdrawn' | 'unavailable' = 'current'
+      let onConsentCheck: (() => void) | undefined
+      const profileInput = {
+        ...input(),
+        inventory: approvedInventory,
+        refreshInventory: async () => approvedInventory,
+        presentation: async () => ({
+          revision: 17,
+          grants: [
+            {
+              packageId: approved.id,
+              rowId: `web:${approved.id}`,
+              clientId: declaration.id,
+              declarationDigest: admissionDigest(declaration.client),
+              consent: 'reviewed',
+              pages: ['home'],
+              roles: [],
             },
-          }),
-        })
-        await vi.waitFor(() => expect(consentChecks).toBe(1), { timeout: 1_500 })
-        consent = false
-        releaseArchive()
-        const raced = await pending
-        expect(raced.rows?.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
-        expect(raced.modules.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
-      } finally {
-        releaseArchive()
-        await pending?.catch(() => undefined)
-        pauseArchive.mockRestore()
+          ],
+          current: async () => {
+            onConsentCheck?.()
+            if (consent === 'unavailable') throw new Error('Presentation store read failed')
+            return consent === 'current'
+          },
+        }),
       }
+      const sessionInput = { ...profileInput, sessionId: 'old-session' }
+      const notices: ClientModulesChanged[] = []
+      registry.subscribe((event) => notices.push(event))
+      const raceArchive = async (outcome: 'withdrawn' | 'unavailable') => {
+        consent = 'current'
+        const { promise: checked, resolve: signalCheck } = Promise.withResolvers<void>()
+        onConsentCheck = signalCheck
+        const { promise: held, resolve: releaseArchive } = Promise.withResolvers<void>()
+        const originalRead = RuntimeGenerationSnapshotStore.prototype.readAsync
+        const pauseArchive = vi
+          .spyOn(RuntimeGenerationSnapshotStore.prototype, 'readAsync')
+          .mockImplementation(async function (this: RuntimeGenerationSnapshotStore, id) {
+            await held
+            return originalRead.call(this, id)
+          })
+        const pending = registry.list(sessionInput)
+        try {
+          await checked
+          consent = outcome
+          releaseArchive()
+          return await pending
+        } finally {
+          onConsentCheck = undefined
+          releaseArchive()
+          await pending.catch(() => undefined)
+          pauseArchive.mockRestore()
+        }
+      }
+
+      const unavailable = await raceArchive('unavailable')
+      expect(projectClientModuleRows(unavailable).presentationAuthority).toBe('unavailable')
+      expect(unavailable.rows?.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
+      expect(unavailable.modules.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
+      expect(notices).toEqual([])
+
+      consent = 'current'
+      const recovered = await registry.list(sessionInput)
+      const restored = recovered.rows?.find((row) => row.packageId === approved.id)
+      expect(restored?.documentAdmission?.kind).toBe('approved-presentation')
+      expect(recovered).not.toHaveProperty('presentationAuthority')
+      const profileRoster = await registry.list(profileInput)
+      expect(notices.splice(0)).toEqual([
+        { profile: profileInput.profile, revision: profileRoster.revision, reason: 'inventory' },
+      ])
+      if (!restored?.entryUrl) throw new Error('Missing restored approved entry')
+
+      const withdrawn = await raceArchive('withdrawn')
+      expect(withdrawn).not.toHaveProperty('presentationAuthority')
+      expect(withdrawn.rows?.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
+      expect(withdrawn.modules.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
+      expect(unavailable.revision).not.toBe(withdrawn.revision)
+      expect(notices).toHaveLength(1)
+      expect(await registry.read({ ...sessionInput, path: restored.entryUrl })).toEqual({ found: false })
       current = inventory({ ...row, enabled: false })
       const disabled = await registry.list({ ...input(), sessionId: 'old-session' })
       expect(disabled.rows?.some((row) => row.binding?.lifetime === 'profile')).toBe(false)

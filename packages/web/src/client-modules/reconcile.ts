@@ -600,7 +600,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
   }
 
   function retryAuthorityRead(request: number, identity: string | undefined): void {
-    if (reloadRequired || !startedExceptions.size || source.available?.() !== true) return
+    if (reloadRequired || source.available?.() !== true) return
     const delay = [1000, 2000, 5000][retryAttempt]
     if (delay === undefined) return
     retryAttempt++

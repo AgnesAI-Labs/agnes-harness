@@ -53,8 +53,14 @@ export function createBrowserClientRoster(
           application === undefined ||
           documentAdmission.presentationRevision === application?.revision,
       )
+      const presentationUnavailable =
+        roster.presentationAuthority === 'unavailable'
+          ? 'roster'
+          : application === undefined
+            ? 'application'
+            : undefined
       return {
-        ...(application === undefined ? { presentationUnavailable: 'application' as const } : {}),
+        ...(presentationUnavailable ? { presentationUnavailable } : {}),
         ...(application && modules.length ? { application } : {}),
         revision: roster.revision,
         modules,

@@ -3375,6 +3375,11 @@
           "minLength": 1,
           "maxLength": 64
         },
+        "presentationAuthority": {
+          "description": "The server could not verify current presentation authority. Approved-presentation rows are omitted; this is not a revocation or a grant.",
+          "const": "unavailable",
+          "type": "string"
+        },
         "rows": {
           "description": "Row-level projection for browser consumers. It carries only an explicit manifest publicConfig allow-list; runtime row config, credentials, secret references and opaque artifact fields are not permitted.",
           "type": "array",

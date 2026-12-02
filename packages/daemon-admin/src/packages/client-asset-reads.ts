@@ -25,7 +25,11 @@ import type { PackageActivationObservation } from './handler.js'
 type ReadContext = Parameters<ClientModuleRegistry['list']>[0]
 export type ReadInput = ReadContext & Pick<ClientModuleReadParams, 'path' | 'purpose'>
 export type PendingRead = { input: ReadInput; resolve(result: ClientModuleReadResult): void }
-export type ObservationStatus = 'current' | 'presentation-changed' | 'runtime-changed'
+export type ObservationStatus =
+  | 'current'
+  | 'presentation-changed'
+  | 'presentation-unavailable'
+  | 'runtime-changed'
 export type AssetPurpose = ClientModuleReadParams['purpose']
 export type SourceTreeProof = Pick<VerifiedClientTree, 'directory' | 'treeIntegrity'>
 export type RowAssets = {

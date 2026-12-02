@@ -29,7 +29,7 @@ test('consented role takeover and host-only recovery hand back the same session 
   const id = '@community/deliverables-gallery'
   await install(client, resolve('examples/community/deliverables-gallery'))
   await preferences(page)
-  const verifyRecovery = await preparePresentationRecovery(page)
+  const { verifyColdRecovery, verifyRecovery } = await preparePresentationRecovery(page)
   const galleryRequests: string[] = []
   page.on('request', (request) => {
     const { pathname } = new URL(request.url())
@@ -73,8 +73,8 @@ test('consented role takeover and host-only recovery hand back the same session 
     expectedRevision: (await application()).revision,
     consentDigest: rolePreview.consentDigest,
   })
-  await page.reload()
-  await expect(page.getByTestId('deliverables-gallery').first()).toContainText('Recovery evidence')
+  const evidence = { draft: 'Recovery draft', deliverable: 'Recovery evidence' }
+  await verifyColdRecovery(evidence)
   const approved = (await roster()).rows.find((row) => row.packageId === id)
   expect(approved?.documentAdmission).toMatchObject({
     kind: 'approved-presentation',
@@ -84,9 +84,7 @@ test('consented role takeover and host-only recovery hand back the same session 
   expect(galleryRequests).toContain(approved.entryUrl)
   expect((await page.request.get(runtime.url + approved.entryUrl)).status()).toBe(200)
   await expect(page.getByTestId('turn-deliverables')).toHaveCount(0)
-  await page.getByRole('textbox', { name: 'Task content', exact: true }).fill('Recovery draft')
-  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled()
-  await verifyRecovery(session, { draft: 'Recovery draft', deliverable: 'Recovery evidence' })
+  await verifyRecovery(session, evidence)
   const approvedRequestCount = galleryRequests.length
   const pluginRequests: string[] = []
   const recovery = await page.context().newPage()
