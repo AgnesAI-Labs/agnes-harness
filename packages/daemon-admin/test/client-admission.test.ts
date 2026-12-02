@@ -564,6 +564,7 @@ it('checks only the read package source tree on a lone published read', async ()
     await registry.list(input)
     expect(await Promise.all(packages.map(read))).toEqual([original, original])
     // Change an unserved leaf of the other package without changing its size or the inventory.
+    if (!other.directory) throw new Error('Missing installed fixture')
     const path = join(other.directory, 'other.js')
     const { atime, mtime } = await stat(path)
     await writeFile(path, 'export const sibling = null')
