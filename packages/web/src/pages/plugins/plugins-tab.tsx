@@ -7,10 +7,12 @@ import { pluginNotice } from '@agnes/web-admin/admin/plugins/admin'
 import { KindFilter, pluginFailureMessage } from '@agnes/web-admin/admin/plugins/control-panel'
 import { PluginOperationFeedback } from '@agnes/web-admin/admin/plugins/operation-feedback'
 import {
+  Badge,
   Banner,
   Button,
   Count,
   Icon,
+  ListRow,
   type MenuItem,
   PluginList,
   Popover,
@@ -26,6 +28,7 @@ import { isBusinessAgent as sharedBusinessAgent } from '../business-agents.js'
 import type { HomePageData } from '../host.js'
 import type { PluginView } from './admin-view.js'
 import { ExternalPackageRows, filteredExternalPackages } from './external-packages.js'
+import { pluginsPageCatalog } from './page-locale.js'
 import { CAPABILITIES, type Capability, openPlugins, pluginPageId } from './route.js'
 import type { CapabilitySummaries } from './summaries.js'
 
@@ -33,6 +36,47 @@ const CAPABILITY_ICON: Readonly<Record<Capability, 'globe' | 'monitor' | 'bot'>>
   search: 'globe',
   'computer-use': 'monitor',
   subagents: 'bot',
+}
+
+const CAPABILITY_KINDS: Readonly<Record<Capability, readonly string[]>> = {
+  search: ['tool'],
+  'computer-use': ['tool'],
+  subagents: ['tool'],
+}
+
+export function filteredCapabilities({
+  query,
+  source,
+  kind,
+  summaries,
+  t,
+}: {
+  query: string
+  source: PluginSource | ''
+  kind: string
+  summaries: CapabilitySummaries
+  t: Text
+}): Capability[] {
+  if (source && source !== 'official') return []
+  const needle = query.trim().toLocaleLowerCase()
+  return CAPABILITIES.filter((id) => {
+    if (kind && !CAPABILITY_KINDS[id].includes(kind)) return false
+    if (!needle) return true
+    const haystack = [
+      id,
+      t(`cap.${id}.name`),
+      t(`cap.${id}.desc`),
+      pluginsPageCatalog.en?.[`cap.${id}.name`],
+      pluginsPageCatalog.en?.[`cap.${id}.desc`],
+      pluginsPageCatalog['zh-CN']?.[`cap.${id}.name`],
+      pluginsPageCatalog['zh-CN']?.[`cap.${id}.desc`],
+      summaries[id]?.text,
+    ]
+      .filter((value): value is string => Boolean(value))
+      .join(' ')
+      .toLocaleLowerCase()
+    return haystack.includes(needle)
+  })
 }
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
@@ -236,6 +280,13 @@ export function PluginsTab({
   const [source, setSource] = useState<PluginSource | ''>('')
   const pages = usePushStack()
   const locale = view.locale.getSnapshot()
+  const capabilityRows = filteredCapabilities({
+    query: view.query,
+    source,
+    kind: view.kind,
+    summaries,
+    t,
+  })
   const externalRows = filteredExternalPackages(view, source)
   const nameOf = (item: PackageInstalledDescriptor) =>
     resolvePluginMetadata(item.metadata, locale)?.displayName ?? item.id
@@ -244,6 +295,52 @@ export function PluginsTab({
     nameOf,
     locale,
   )
+  const leading =
+    capabilityRows.length > 0 || externalRows.length > 0 ? (
+      <>
+        {capabilityRows.map((id) => {
+          const summary = summaries[id]
+          const name = t(`cap.${id}.name`)
+          return (
+            <ListRow
+              key={`capability:${id}`}
+              className="plugin-row plugins-page-capability"
+              data-tab="installed"
+              data-testid="plugin-capability-row"
+              data-capability={id}
+              icon={<Icon name={CAPABILITY_ICON[id]} size={20} />}
+              titleClassName="plugin-details-button"
+              title={name}
+              description={t(`cap.${id}.desc`)}
+              status={
+                <>
+                  <Badge className="agnes-plugin-source-badge agnes-plugin-source-badge--builtin">
+                    {t('builtin.badge')}
+                  </Badge>
+                  {summary?.text && (
+                    <span className="plugins-capability-status-wrap">
+                      <span className="plugins-capability-sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <span
+                        className="plugins-capability-status"
+                        data-testid="plugin-capability-status"
+                        data-attention={summary.attention ? 'true' : undefined}
+                      >
+                        {summary.text}
+                      </span>
+                    </span>
+                  )}
+                </>
+              }
+              onOpen={() => pages.open(id)}
+              actions={<Icon name="chevron-right" size={16} aria-hidden="true" />}
+            />
+          )
+        })}
+        {externalRows.length > 0 && <ExternalPackageRows rows={externalRows} t={t} view={view} />}
+      </>
+    ) : undefined
   return (
     <>
       <PluginToolbar
@@ -252,41 +349,12 @@ export function PluginsTab({
         onQuery={() => view.render()}
         leading={<PluginSourceFilter value={source} onChange={setSource} t={t} />}
       />
-      <div className="plugins-page-actions" data-testid="plugin-capability-settings">
-        {CAPABILITIES.map((id) => {
-          const summary = summaries[id]
-          return (
-            <Button
-              key={id}
-              appearance="ghost"
-              className="plugins-capability-card"
-              onClick={() => pages.open(id)}
-            >
-              <span className="plugins-capability-icon" aria-hidden="true">
-                <Icon name={CAPABILITY_ICON[id]} size={16} />
-              </span>
-              <span className="plugins-capability-copy">
-                <strong>{t(`cap.${id}.name`)}</strong>
-                <span
-                  className="plugins-capability-meta"
-                  data-attention={summary?.attention ? 'true' : undefined}
-                >
-                  {summary?.text ?? t(`cap.${id}.desc`)}
-                </span>
-              </span>
-              <Icon name="chevron-right" size={16} className="plugins-capability-arrow" />
-            </Button>
-          )
-        })}
-      </div>
       <div data-testid="plugin-browser">
         <PluginList
           {...pluginListProps(view)}
           filtered={!!source || !!view.kind}
           tab="installed"
-          leading={
-            externalRows.length ? <ExternalPackageRows rows={externalRows} t={t} view={view} /> : undefined
-          }
+          leading={leading}
           rows={rows}
         />
       </div>

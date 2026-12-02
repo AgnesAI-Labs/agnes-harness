@@ -145,6 +145,45 @@
   }
   .plugins-page-capability .agh-list-row-actions {
     color: var(--agnes-text-tertiary);
+    padding-inline-end: var(--s4);
+  }
+  .plugins-page-capability:hover .agh-list-row-actions {
+    color: var(--agnes-text-secondary);
+  }
+  .plugins-capability-status-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .plugins-capability-sep {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.125rem;
+  }
+  .plugins-capability-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
+    line-height: 1.125rem;
+  }
+  .plugins-capability-status[data-attention="true"] {
+    color: var(--agnes-status-warning-text);
+    font-weight: var(--font-weight-medium);
+  }
+  .plugins-capability-status[data-attention="true"]::before {
+    content: "";
+    flex: 0 0 auto;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-full);
+    background: var(--agnes-status-warning-solid);
+  }
+  .plugins-capability-status[data-attention="true"]::after {
+    content: none;
   }
   .plugins-page-alias {
     margin-inline-start: var(--s8);
@@ -204,87 +243,7 @@
     flex: 1;
     margin: 0;
   }
-  /* Three equal-width interactive capability cards on desktop/medium widths; clean 1-column stack <= 760px. */
-  .plugins-page-actions {
-    box-sizing: border-box;
-    width: 100%;
-    min-width: 0;
-    max-width: 100%;
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--s12);
-  }
-  .plugins-capability-card.agnes-ui-button {
-    box-sizing: border-box;
-    width: 100%;
-    min-width: 0;
-    height: auto;
-    min-height: 4rem;
-    justify-content: flex-start;
-    gap: var(--s10);
-    padding: var(--s12) 0.875rem;
-    border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-card);
-    background: var(--agnes-bg-surface);
-    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
-    text-align: start;
-    white-space: normal;
-    transition:
-      border-color var(--transition-fast),
-      background-color var(--transition-fast),
-      box-shadow var(--transition-fast);
-  }
-  .plugins-capability-card.agnes-ui-button:hover:not(:disabled) {
-    border-color: var(--agnes-line-emphasis);
-    background: var(--agnes-bg-surface-elevated);
-    box-shadow: var(--shadow-card-hover);
-  }
-  .plugins-capability-icon {
-    flex: 0 0 auto;
-    width: 2rem;
-    height: 2rem;
-    display: grid;
-    place-items: center;
-    border-radius: var(--radius-control);
-    color: var(--agnes-brand-primary);
-    background: var(--agnes-brand-emphasis-soft);
-  }
-  .plugins-capability-copy {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: grid;
-    gap: var(--s2);
-  }
-  .plugins-capability-copy strong {
-    color: var(--agnes-text-primary);
-    font-size: var(--font-size-body);
-    font-weight: var(--font-weight-semibold);
-    line-height: 1.3;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .plugins-capability-meta {
-    overflow: hidden;
-    color: var(--agnes-text-secondary);
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-regular);
-    line-height: 1.4;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .plugins-capability-meta[data-attention="true"] {
-    color: var(--agnes-status-warning-text);
-    font-weight: var(--font-weight-medium);
-  }
-  .plugins-capability-arrow {
-    flex: 0 0 auto;
-    color: var(--agnes-text-tertiary);
-  }
   @media (max-width: 760px) {
-    .plugins-page-actions {
-      grid-template-columns: minmax(0, 1fr);
-    }
     .plugins-page-action-slot {
       flex: 0 1 auto;
       inline-size: auto;
@@ -303,9 +262,9 @@
   .plugins-page-resources > .admin-notice[hidden] {
     display: none;
   }
-  /* Installed rows already speak through their live switch: quiet the built-in origin label and
-     suppress only nominal ready/disabled status pills while keeping ready-with-history and all
-     actionable or non-nominal states visible. */
+  /* Installed rows already speak through their live switch and the list-level retained-version note:
+     quiet the built-in origin label and visually suppress nominal ready/disabled/ready-with-history
+     status pills (without actions) while keeping historical-only and actionable or attention states visible. */
   .plugin-row[data-tab="installed"] .agnes-plugin-source-badge--builtin {
     padding-inline: 0;
     border-color: transparent;
@@ -314,9 +273,11 @@
     font-weight: var(--font-weight-regular);
   }
   .plugin-row[data-tab="installed"]
-    .agnes-plugin-primary-status:is([data-reason="ready"], [data-reason="disabled"]):not(
-      [data-has-action="true"]
-    ) {
+    .agnes-plugin-primary-status:is(
+      [data-reason="ready"],
+      [data-reason="disabled"],
+      [data-reason="ready-with-history"]
+    ):not([data-has-action="true"]) {
     position: absolute;
     width: 1px;
     height: 1px;

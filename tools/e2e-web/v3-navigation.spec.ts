@@ -748,7 +748,10 @@ for (const locale of ['en', 'zh-CN'])
             'computer-use': /^(Computer use|电脑操控)/,
             subagents: /^(Subagents|子智能体)/,
           }[capability]!
-          await page.getByTestId('plugin-capability-settings').getByRole('button', { name: label }).click()
+          await page
+            .locator(`[data-testid="plugin-capability-row"][data-capability="${capability}"]`)
+            .getByRole('button', { name: label })
+            .click()
           await expect(page.getByTestId(`home-page-plugins-${capability}`)).toBeVisible()
           await translated(page)
           expect(

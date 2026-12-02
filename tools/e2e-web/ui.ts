@@ -303,7 +303,7 @@ export async function section(page: Page, id: string) {
         'computer-use': /^(Computer use|电脑操控|电脑操作)/,
       }
       await page
-        .getByTestId('plugin-capability-settings')
+        .locator(`[data-testid="plugin-capability-row"][data-capability="${capability}"]`)
         .getByRole('button', { name: labels[capability]! })
         .click()
       await expect(page.getByTestId(`home-page-plugins-${tab.slice(8)}`)).toBeVisible()

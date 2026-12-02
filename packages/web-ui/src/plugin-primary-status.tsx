@@ -65,9 +65,16 @@ const catalog: LocaleCatalog = {
 export function PluginPrimaryStatus({
   status,
   action,
+  presentation = 'default',
 }: {
   status: Status | undefined
   action?: { disabled: boolean; run(): void | Promise<void> } | undefined
+  /**
+   * Installed list rows already have a live switch and a list-level retained-version summary:
+   * visually quiet nominal ready/disabled/ready-with-history states with no next action while
+   * preserving DOM and screen-reader semantics. Non-list callers keep full visibility.
+   */
+  presentation?: 'default' | 'installed-row'
 }) {
   const { t } = useUiText('@agnes/web-ui/plugin-primary-status', catalog)
   const statusId = useId()
@@ -81,13 +88,18 @@ export function PluginPrimaryStatus({
   const nominal = reasonCode === 'ready' || reasonCode === 'disabled'
   const explanation = nominal ? '' : reason !== reasonKey ? reason : t('unconfirmed')
   const hasAction = Boolean(status && status.nextAction !== 'none' && action)
+  const quiet =
+    presentation === 'installed-row' &&
+    !hasAction &&
+    (reasonCode === 'ready' || reasonCode === 'disabled' || reasonCode === 'ready-with-history')
   return (
     <div
-      className="agnes-plugin-primary-status"
+      className={['agnes-plugin-primary-status', quiet && 'agh-visually-hidden'].filter(Boolean).join(' ')}
       data-testid="plugin-primary-status"
       data-state={state}
       data-reason={reasonCode ?? 'unknown'}
       data-has-action={hasAction ? 'true' : undefined}
+      data-quiet={quiet ? 'true' : undefined}
       role="group"
       aria-labelledby={statusId}
       aria-describedby={explanation ? reasonId : undefined}

@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 import type { PackageCatalogDescriptor, PackageInstalledDescriptor } from '@agnes/protocol'
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   Icon,
@@ -9,6 +9,7 @@ import {
   isBundledPlugin,
   mountRegion,
   PluginList,
+  PluginPrimaryStatus,
   PluginPurposeBadges,
   PluginPurposeSections,
   pluginIncludes,
@@ -438,7 +439,7 @@ describe('where a plugin comes from and what it includes', () => {
     ).toBe('bundle')
   })
 
-  it('puts the host rows at the top of the same list', () => {
+  it('puts the host rows at the top of the same list and ignores empty leading fragments', () => {
     const host = document.createElement('div')
     const dispose = mountRegion(
       host,
@@ -451,6 +452,17 @@ describe('where a plugin comes from and what it includes', () => {
     expect(host.querySelector('.agnes-settings-list [data-testid=leading-row]')).not.toBeNull()
     expect(host.querySelector('.plugin-empty')).toBeNull()
     dispose()
+    const disposeEmpty = mountRegion(
+      host,
+      createElement(PluginList, {
+        ...listProps,
+        rows: [],
+        query: 'missing',
+        leading: createElement(Fragment, null, false, null, []),
+      }),
+    )
+    expect(host.querySelector('.plugin-empty')).not.toBeNull()
+    disposeEmpty()
   })
 })
 
@@ -537,70 +549,93 @@ it.each(['en', 'zh-CN'] as const)(
 )
 
 it.each(['en', 'zh-CN'] as const)(
-  'keeps ready-with-history and historical-only visible with accessible descriptions while quieting nominal ready in %s',
+  'quiets ready-with-history inside installed rows with one list summary while keeping non-list and non-nominal states visible in %s',
   (locale) => {
+    const makeRow = (
+      id: string,
+      state: NonNullable<PackageInstalledDescriptor['primaryStatus']>['state'],
+      reasonCode: NonNullable<PackageInstalledDescriptor['primaryStatus']>['reasonCode'],
+      nextAction: NonNullable<PackageInstalledDescriptor['primaryStatus']>['nextAction'] = 'none',
+    ) => {
+      const primaryStatus: NonNullable<PackageInstalledDescriptor['primaryStatus']> = {
+        state,
+        reasonCode,
+        nextAction,
+        reason: { en: 'Backend reason', 'zh-CN': '后端原因' },
+      }
+      const row: PackageInstalledDescriptor = {
+        id,
+        version: '2.0.0',
+        source: { type: 'file', ref: `file:./${id}` },
+        integrity: `sha256-${'b'.repeat(64)}`,
+        trusted: state !== 'untrusted',
+        desired: state === 'ready' || state === 'blocked' ? 'enabled' : 'installed-disabled',
+        actual: state === 'restart-required' ? 'restart-required' : 'running',
+        blockers: [],
+        contributions: [],
+        primaryStatus,
+      }
+      return { row, primaryStatus }
+    }
     const cases = [
       {
-        id: '@acme/nominal',
-        state: 'ready' as const,
-        reasonCode: 'ready' as const,
+        ...makeRow('@acme/nominal', 'ready', 'ready'),
         expectedLabel: locale === 'en' ? 'Enabled' : '已启用',
         expectedReason: null,
+        expectedQuiet: true,
       },
       {
-        id: '@acme/draining',
-        state: 'ready' as const,
-        reasonCode: 'ready-with-history' as const,
+        ...makeRow('@acme/draining-1', 'ready', 'ready-with-history'),
         expectedLabel: locale === 'en' ? 'Enabled' : '已启用',
         expectedReason:
           locale === 'en'
             ? 'Existing conversations keep using their current version.'
             : '已有对话继续使用原来的版本。',
+        expectedQuiet: true,
       },
       {
-        id: '@acme/historical',
-        state: 'historical-only' as const,
-        reasonCode: 'historical-only' as const,
+        ...makeRow('@acme/historical', 'historical-only', 'historical-only'),
         expectedLabel: locale === 'en' ? 'Inactive for new conversations' : '新对话已停用',
         expectedReason:
           locale === 'en'
             ? 'Existing conversations keep using their current version.'
             : '已有对话继续使用原来的版本。',
+        expectedQuiet: false,
       },
-    ]
+      {
+        ...makeRow('@acme/disabled-action', 'disabled', 'disabled', 'enable'),
+        expectedLabel: locale === 'en' ? 'Disabled' : '已停用',
+        expectedReason: null,
+        expectedQuiet: false,
+      },
+      {
+        ...makeRow('@acme/blocked', 'blocked', 'policy-blocked'),
+        expectedLabel: locale === 'en' ? 'Needs attention' : '需要检查',
+        expectedReason:
+          locale === 'en'
+            ? 'Check this plugin’s permissions in its details.'
+            : '请在插件详情中查看需要确认的权限。',
+        expectedQuiet: false,
+      },
+    ] as const
     const host = document.createElement('div')
-    const rows: PackageInstalledDescriptor[] = cases.map((item) => ({
-      id: item.id,
-      version: '2.0.0',
-      source: { type: 'file', ref: `file:./${item.id}` },
-      integrity: `sha256-${'b'.repeat(64)}`,
-      trusted: true,
-      desired: item.state === 'ready' ? 'enabled' : 'installed-disabled',
-      actual: 'running',
-      blockers: [],
-      contributions: [],
-      primaryStatus: {
-        state: item.state,
-        reasonCode: item.reasonCode,
-        nextAction: 'none',
-        reason: { en: 'Backend reason', 'zh-CN': '后端原因' },
-      },
-    }))
-    const dispose = mountRegion(
+    const disposeSingle = mountRegion(
       host,
       createElement(
         UiLocaleProvider,
         { source: purposeSource(locale) },
-        createElement(PluginList, { ...listProps, tab: 'installed', rows }),
+        createElement(PluginList, { ...listProps, tab: 'installed', rows: cases.map((item) => item.row) }),
       ),
     )
     try {
       for (const item of cases) {
-        const row = host.querySelector(`[data-plugin-id="${item.id}"]`)
+        const row = host.querySelector(`[data-plugin-id="${item.row.id}"]`)
         const primary = row?.querySelector<HTMLElement>('.agnes-plugin-primary-status')
         expect(primary).not.toBeNull()
-        expect(primary?.getAttribute('data-state')).toBe(item.state)
-        expect(primary?.getAttribute('data-reason')).toBe(item.reasonCode)
+        expect(primary?.getAttribute('data-state')).toBe(item.primaryStatus.state)
+        expect(primary?.getAttribute('data-reason')).toBe(item.primaryStatus.reasonCode)
+        expect(primary?.getAttribute('data-quiet')).toBe(item.expectedQuiet ? 'true' : null)
+        expect(primary?.classList.contains('agh-visually-hidden')).toBe(item.expectedQuiet)
         expect(primary?.getAttribute('role')).toBe('group')
         const labelledBy = primary?.getAttribute('aria-labelledby')
         expect(labelledBy).toBeTruthy()
@@ -618,8 +653,94 @@ it.each(['en', 'zh-CN'] as const)(
           )
         }
       }
+      const summaries = host.querySelectorAll('[data-testid="plugins-held-history-summary"]')
+      expect(summaries).toHaveLength(1)
+      expect(summaries[0]?.getAttribute('role')).toBe('status')
+      expect(summaries[0]?.textContent).toBe(
+        locale === 'en'
+          ? 'Existing conversations keep the previous version for 1 enabled plugin; new chats use the current version.'
+          : '已有对话继续使用原来的插件版本（涉及 1 个插件）；新对话将使用当前版本，点击任意插件可查看详情。',
+      )
     } finally {
-      dispose()
+      disposeSingle()
+    }
+
+    // Multiple ready-with-history rows render exactly one pluralized summary.
+    const disposePlural = mountRegion(
+      host,
+      createElement(
+        UiLocaleProvider,
+        { source: purposeSource(locale) },
+        createElement(PluginList, {
+          ...listProps,
+          tab: 'installed',
+          rows: [
+            makeRow('@acme/draining-1', 'ready', 'ready-with-history').row,
+            makeRow('@acme/draining-2', 'ready', 'ready-with-history').row,
+          ],
+        }),
+      ),
+    )
+    try {
+      const summaries = host.querySelectorAll('[data-testid="plugins-held-history-summary"]')
+      expect(summaries).toHaveLength(1)
+      expect(summaries[0]?.textContent).toBe(
+        locale === 'en'
+          ? 'Existing conversations keep the previous version for 2 enabled plugins; new chats use the current version.'
+          : '已有对话继续使用原来的插件版本（涉及 2 个插件）；新对话将使用当前版本，点击任意插件可查看详情。',
+      )
+    } finally {
+      disposePlural()
+    }
+
+    // No ready-with-history rows renders no summary note at all.
+    const disposeNone = mountRegion(
+      host,
+      createElement(
+        UiLocaleProvider,
+        { source: purposeSource(locale) },
+        createElement(PluginList, {
+          ...listProps,
+          tab: 'installed',
+          rows: [
+            makeRow('@acme/nominal', 'ready', 'ready').row,
+            makeRow('@acme/historical', 'historical-only', 'historical-only').row,
+          ],
+        }),
+      ),
+    )
+    try {
+      expect(host.querySelector('[data-testid="plugins-held-history-summary"]')).toBeNull()
+    } finally {
+      disposeNone()
+    }
+
+    // Standalone PluginPrimaryStatus (details / agent cards without an inline switch) stays visible.
+    for (const standalone of [
+      makeRow('@acme/standalone-draining', 'ready', 'ready-with-history').primaryStatus,
+      makeRow('@acme/standalone-historical', 'historical-only', 'historical-only').primaryStatus,
+    ]) {
+      const disposeStandalone = mountRegion(
+        host,
+        createElement(
+          UiLocaleProvider,
+          { source: purposeSource(locale) },
+          createElement(PluginPrimaryStatus, { status: standalone }),
+        ),
+      )
+      try {
+        const primary = host.querySelector<HTMLElement>('.agnes-plugin-primary-status')
+        expect(primary).not.toBeNull()
+        expect(primary?.getAttribute('data-quiet')).toBeNull()
+        expect(primary?.classList.contains('agh-visually-hidden')).toBe(false)
+        expect(primary?.querySelector('[data-testid="plugin-status-reason"]')?.textContent).toBe(
+          locale === 'en'
+            ? 'Existing conversations keep using their current version.'
+            : '已有对话继续使用原来的版本。',
+        )
+      } finally {
+        disposeStandalone()
+      }
     }
   },
 )

@@ -1,6 +1,6 @@
 import type { PackageCatalogDescriptor, PackageInstalledDescriptor } from '@agnes/protocol'
 import { resolvePluginMetadata } from '@agnes/protocol'
-import { type JSX, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, isValidElement, type JSX, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { RuntimeStateView } from './admin-text.js'
 import { ADMIN_LIST_LOCALE_NAMESPACE, adminListLocaleCatalog } from './locales/admin-list.js'
 import { PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog } from './locales/plugin-presentation.js'
@@ -175,6 +175,15 @@ function RowControl({
   return actionButton()
 }
 
+function hasRenderableNode(node: ReactNode): boolean {
+  if (node === null || node === undefined || typeof node === 'boolean') return false
+  if (Array.isArray(node)) return node.some(hasRenderableNode)
+  if (isValidElement<{ children?: ReactNode }>(node) && node.type === Fragment) {
+    return hasRenderableNode(node.props.children)
+  }
+  return true
+}
+
 export function PluginList({
   tab,
   rows,
@@ -247,6 +256,7 @@ export function PluginList({
     const key = tab === 'discover' ? row.id : `${row.id}@${row.version}`
     groups.set(key, [...(groups.get(key) ?? []), row])
   }
+  const hasLeading = hasRenderableNode(leading)
   if (loading && !rows.length) {
     return (
       <SettingsState tone="loading" aria-busy="true">
@@ -254,7 +264,16 @@ export function PluginList({
       </SettingsState>
     )
   }
-  if (!rows.length && leading) return <SettingsList>{leading}</SettingsList>
+  if (!rows.length && hasLeading) {
+    return (
+      <>
+        {tab === 'installed' && !inventoryAuthoritative && !loading && (
+          <p className="plugin-inventory-status">{t('inventory.stale')}</p>
+        )}
+        <SettingsList>{leading}</SettingsList>
+      </>
+    )
+  }
   if (!rows.length) {
     const title =
       query || filtered
@@ -282,6 +301,22 @@ export function PluginList({
       />
     )
   }
+  const resolvedGroups = [...groups.values()].map((group) => {
+    const item = group.find((row) => row.version === versions[row.id]) ?? group[0]!
+    const alternatives = group.filter(
+      (row, index) => group.findIndex((entry) => entry.version === row.version) === index,
+    )
+    const primaryAction = primaryActionOf(item)
+    return { item, alternatives, primaryAction }
+  })
+  const heldCount =
+    tab === 'installed'
+      ? resolvedGroups.filter(({ item, primaryAction }) => {
+          const status = (item as PackageInstalledDescriptor).primaryStatus
+          const hasAction = Boolean(status && status.nextAction !== 'none' && primaryAction)
+          return status?.reasonCode === 'ready-with-history' && !hasAction
+        }).length
+      : 0
   return (
     <>
       {tab === 'installed' && !inventoryAuthoritative && !loading && (
@@ -289,11 +324,7 @@ export function PluginList({
       )}
       <SettingsList>
         {leading}
-        {[...groups.values()].map((group) => {
-          const item = group.find((row) => row.version === versions[row.id]) ?? group[0]!
-          const alternatives = group.filter(
-            (row, index) => group.findIndex((entry) => entry.version === row.version) === index,
-          )
+        {resolvedGroups.map(({ item, alternatives, primaryAction }) => {
           const purpose = resolvePluginMetadata(item.metadata, locale)
           const displayName = purpose?.displayName ?? item.id
           const description = purpose?.summary
@@ -319,7 +350,8 @@ export function PluginList({
                   ) : (
                     <PluginPrimaryStatus
                       status={(item as PackageInstalledDescriptor).primaryStatus}
-                      action={primaryActionOf(item)}
+                      action={primaryAction}
+                      presentation="installed-row"
                     />
                   )}
                 </>
@@ -331,7 +363,7 @@ export function PluginList({
                     tab={tab}
                     item={item}
                     runtime={runtimeOf(item.id)}
-                    primaryAction={primaryActionOf(item)}
+                    primaryAction={primaryAction}
                     busy={pendingOf?.(item) ?? false}
                     switchDisabled={
                       tab === 'installed' ? switchDisabledOf(item as PackageInstalledDescriptor) : true
@@ -380,6 +412,15 @@ export function PluginList({
           )
         })}
       </SettingsList>
+      {heldCount > 0 && (
+        <p
+          className="agnes-settings-note plugin-held-history-summary"
+          role="status"
+          data-testid="plugins-held-history-summary"
+        >
+          {t(heldCount === 1 ? 'held-history.one' : 'held-history.many', { count: heldCount })}
+        </p>
+      )}
       {tab === 'discover' && nextCursor && (
         <Button htmlType="button" className="plugin-more" onClick={onLoadMore}>
           {t('load-more')}

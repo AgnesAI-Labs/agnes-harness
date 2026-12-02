@@ -33,6 +33,10 @@ export const adminListLocaleCatalog: LocaleCatalog = {
       'The backend has not confirmed the installed state; it will refresh after recovery.',
     'empty.catalog-help': 'Adjust the search term or confirm the catalog connection and try again.',
     'inventory.stale': 'Showing the last-read state; the backend has not confirmed it yet.',
+    'held-history.one':
+      'Existing conversations keep the previous version for 1 enabled plugin; new chats use the current version.',
+    'held-history.many':
+      'Existing conversations keep the previous version for {count} enabled plugins; new chats use the current version.',
     'row.details': 'View details for {id}',
     'load-more': 'Load more catalog entries',
   },
@@ -65,6 +69,10 @@ export const adminListLocaleCatalog: LocaleCatalog = {
     'empty.installed-recovery': '后台尚未确认当前已安装状态；恢复后会自动刷新。',
     'empty.catalog-help': '请调整搜索词，或确认目录连接后重试。',
     'inventory.stale': '以下为上次读取的状态，当前后台尚未确认。',
+    'held-history.one':
+      '已有对话继续使用原来的插件版本（涉及 1 个插件）；新对话将使用当前版本，点击任意插件可查看详情。',
+    'held-history.many':
+      '已有对话继续使用原来的插件版本（涉及 {count} 个插件）；新对话将使用当前版本，点击任意插件可查看详情。',
     'row.details': '查看 {id} 的详情',
     'load-more': '加载更多目录条目',
   },

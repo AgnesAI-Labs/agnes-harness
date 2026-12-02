@@ -185,7 +185,13 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     }
     const installedPanel = page.locator('.plugins-page-panel[data-plugin-tab="plugins"]')
     await expect(installedPanel.getByTestId('plugin-toolbar')).toBeVisible()
-    await expect(page.getByTestId('plugin-capability-settings')).toBeVisible()
+    await expect(installedPanel.getByTestId('plugin-capability-settings')).toHaveCount(0)
+    await expect(installedPanel.locator('.plugins-capability-card')).toHaveCount(0)
+    await expect(
+      installedPanel.locator(
+        '[data-testid="plugin-browser"] .agnes-settings-list > [data-testid="plugin-capability-row"]',
+      ),
+    ).toHaveCount(3)
 
     const geometry = await page.evaluate(() => {
       const rect = (sel: string) => {
@@ -194,35 +200,56 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
         const r = el.getBoundingClientRect()
         return { left: r.left, right: r.right, top: r.top, width: r.width }
       }
-      const cards = [...document.querySelectorAll('.plugins-capability-card')].map((el) => {
+      const capabilityRows = [
+        ...document.querySelectorAll(
+          '[data-testid="plugin-browser"] .agnes-settings-list > [data-testid="plugin-capability-row"]',
+        ),
+      ].map((el) => {
         const r = el.getBoundingClientRect()
-        return { top: r.top, left: r.left, right: r.right, width: r.width }
+        return {
+          id: el.getAttribute('data-capability'),
+          top: r.top,
+          left: r.left,
+          right: r.right,
+          width: r.width,
+        }
       })
+      const firstInstalledPlugin = rect(
+        '[data-testid="plugin-browser"] .agnes-settings-list > .plugin-row[data-plugin-id]',
+      )
       return {
         toolbar: rect('.plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-toolbar"]'),
         searchControl: rect(
           '.plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-toolbar"] .agh-search-bar-input, .plugins-page-panel[data-plugin-tab="plugins"] #plugin-search',
         ),
-        capabilities: rect('[data-testid="plugin-capability-settings"]'),
         browser: rect('[data-testid="plugin-browser"]'),
-        cards,
+        capabilityRows,
+        firstInstalledPlugin,
       }
     })
-    expect(geometry.toolbar).not.toBeNull()
-    expect(geometry.capabilities).not.toBeNull()
-    expect(geometry.browser).not.toBeNull()
-    expect(Math.abs(geometry.toolbar!.left - geometry.capabilities!.left)).toBeLessThanOrEqual(1)
-    expect(Math.abs(geometry.toolbar!.right - geometry.capabilities!.right)).toBeLessThanOrEqual(1)
-    expect(Math.abs(geometry.capabilities!.left - geometry.browser!.left)).toBeLessThanOrEqual(1)
-    expect(Math.abs(geometry.capabilities!.right - geometry.browser!.right)).toBeLessThanOrEqual(1)
-    expect(geometry.cards).toHaveLength(3)
+    const { toolbar, searchControl, browser, capabilityRows, firstInstalledPlugin } = geometry
+    expect(toolbar).not.toBeNull()
+    expect(browser).not.toBeNull()
+    if (!toolbar || !browser) throw new Error('Expected plugin toolbar and browser rects')
+    expect(Math.abs(toolbar.left - browser.left)).toBeLessThanOrEqual(1)
+    expect(Math.abs(toolbar.right - browser.right)).toBeLessThanOrEqual(1)
+    expect(capabilityRows.map((row) => row.id)).toEqual(['search', 'computer-use', 'subagents'])
+    const [capSearch, capComputerUse, capSubagents] = capabilityRows
+    if (!capSearch || !capComputerUse || !capSubagents) throw new Error('Expected 3 capability rows')
+    expect(capSearch.top).toBeLessThan(capComputerUse.top)
+    expect(capComputerUse.top).toBeLessThan(capSubagents.top)
+    if (firstInstalledPlugin) {
+      expect(capSubagents.top).toBeLessThan(firstInstalledPlugin.top)
+      for (const row of capabilityRows) {
+        expect(Math.abs(row.left - firstInstalledPlugin.left)).toBeLessThanOrEqual(1)
+        expect(Math.abs(row.right - firstInstalledPlugin.right)).toBeLessThanOrEqual(1)
+      }
+    }
     if (vp.desktop) {
-      expect(Math.abs(geometry.cards[0]!.top - geometry.cards[1]!.top)).toBeLessThanOrEqual(1)
-      expect(Math.abs(geometry.cards[1]!.top - geometry.cards[2]!.top)).toBeLessThanOrEqual(1)
-      expect(Math.abs(geometry.toolbar!.right - geometry.cards[2]!.right)).toBeLessThanOrEqual(1)
-      expect(geometry.searchControl).not.toBeNull()
-      expect(geometry.searchControl!.left).toBeGreaterThanOrEqual(geometry.toolbar!.left - 1)
-      expect(geometry.searchControl!.right).toBeLessThanOrEqual(geometry.toolbar!.right + 1)
+      expect(searchControl).not.toBeNull()
+      if (!searchControl) throw new Error('Expected desktop search control rect')
+      expect(searchControl.left).toBeGreaterThanOrEqual(toolbar.left - 1)
+      expect(searchControl.right).toBeLessThanOrEqual(toolbar.right + 1)
     }
   }
 
