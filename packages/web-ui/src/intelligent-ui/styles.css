@@ -984,7 +984,7 @@
       :has(> li > :not(.deliverable-inline-media))
     )
     .turn-deliverable-earlier {
-    padding: var(--s6) 0 0;
+    padding: calc(var(--s4) + var(--s2)) 0 0;
   }
   .turn-deliverables-list > li + li {
     border-top: 1px solid var(--agnes-line-primary);
@@ -1269,7 +1269,7 @@
     min-height: 0;
     overflow: hidden;
     display: flex;
-    background: var(--agnes-bg-canvas, var(--agnes-bg-surface));
+    background: var(--agnes-bg-surface);
   }
   .agnes-image-editor-scroll {
     flex: 1 1 auto;
