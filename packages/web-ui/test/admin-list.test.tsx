@@ -344,6 +344,17 @@ it('says a Bundle-only plugin appears in conversations, and keeps the failure te
     presentation: { ...purposeRow.presentation, rows: [{ id: 'ext:lookup', settings: false }] },
   } as unknown as PackageCatalogDescriptor
   expect(appears(withRows, 'en')).not.toContain('only provides conversation entries')
+  // Bundles without a launch entry only add presets: no agent to point at, and no failed read either.
+  const presetsOnly = {
+    ...purposeRow,
+    contributions: [],
+    presentation: {
+      ...purposeRow.presentation,
+      rows: [],
+      includes: { provides: ['bundle'], counts: { bundles: 1 } },
+    },
+  } as unknown as PackageCatalogDescriptor
+  expect(appears(presetsOnly, 'zh-CN')).toBe('暂无可用功能信息。')
 })
 
 it('says the description once: the overview repeats nothing the detail header already shows', () => {

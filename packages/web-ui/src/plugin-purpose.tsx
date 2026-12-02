@@ -73,10 +73,12 @@ export function pluginIncludes(
  * package with any tool, skill or plugin row is not one, even while those are not running: the
  * same test the Host uses to call such a package ready.
  */
-const declaresConversationEntries = (item: PluginPurposeItem): boolean =>
-  !item.contributions.length &&
-  item.presentation?.rows.length === 0 &&
-  (!!item.agents?.length || (item.presentation.includes?.counts?.bundles ?? 0) > 0)
+const configurationOnly = (item: PluginPurposeItem): 'agents' | 'presets' | undefined => {
+  if (item.contributions.length || item.presentation?.rows.length !== 0) return undefined
+  if (item.agents?.length) return 'agents'
+  // Bundles without a launch entry add presets to compositions; there is no agent to choose.
+  return (item.presentation.includes?.counts?.bundles ?? 0) > 0 ? 'presets' : undefined
+}
 
 /** The row's small line describes the package's declared capabilities and static counts. */
 export function PluginPurposeBadges({
@@ -203,9 +205,11 @@ export function PluginPurposeSections({
           <p data-testid="plugin-appears">
             {value?.appearsIn.length
               ? value.appearsIn.map((surface) => t(`surface.${surface}`)).join(' · ')
-              : declaresConversationEntries(item)
+              : configurationOnly(item) === 'agents'
                 ? t('conversationOnly')
-                : t('unavailable')}
+                : configurationOnly(item) === 'presets'
+                  ? t('none')
+                  : t('unavailable')}
           </p>
           <p>{t('appearanceHelp')}</p>
         </section>

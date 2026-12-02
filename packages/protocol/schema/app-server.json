@@ -5103,11 +5103,11 @@
     },
     "mcpUnavailable": {
       "en": {
-        "reason": "Cannot start this agent: it needs MCP connections that are not configured, not enabled or not trusted.",
+        "reason": "Before this agent can start, these MCP connections must be configured, enabled and trusted.",
         "action": "Configure, trust and enable them under Plugins → Connections (MCP), then try again."
       },
       "zh-CN": {
-        "reason": "无法启动此智能体：它需要的 MCP 连接未配置、未启用或未受信任。",
+        "reason": "启动此智能体前，需要先配置、启用并信任这些 MCP 连接。",
         "action": "请在「插件 → 连接（MCP）」中配置、信任并启用后重试。"
       }
     },
