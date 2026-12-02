@@ -20,7 +20,6 @@ import { releaseTreeReservation } from '../child/runtime-budget.js'
 import { ModelExecution } from '../execution/model-execution.js'
 import { recordRequestComposition } from '../execution/request-composition.js'
 import { approvalContinuation, continueParked } from '../execution/turn/parked.js'
-import { approveAndExecute } from '../execution/turn/tools.js'
 import { unrecordedParkEvents } from '../execution/turn/unknown-outcome.js'
 import { hasCompleteToolPolicyEnvelope } from '../registry/tool-policy.js'
 import type { DeriveOutput } from '../request/derive.js'
@@ -41,6 +40,16 @@ import {
   prepareInferenceRequest,
 } from '../step/inference.js'
 import type { SessionImpl } from '../step/session.js'
+import {
+  armClaimedDeadline,
+  checkTurnAdmission,
+  closeStoppedAdmission,
+  isDeadlineExceeded,
+  requestTimeout,
+  TurnAdmissionStopped,
+  turnTimeLimit,
+} from '../step/time-limit.js'
+import { approveAndExecute } from '../step/tools.js'
 import { announcedTools } from './announce.js'
 import { loopChildStarts } from './child-starts.js'
 import { estimateLoopRequest } from './estimates.js'
@@ -205,6 +214,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         binding.invocationId,
         request,
         binding.output.stamp,
+        admitted.inputTokens,
       )) {
         events.push(event)
         if (event.type === 'done' || event.type === 'error') {
@@ -230,8 +240,10 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     invocationId: string,
     preparedRequest: LoopRequest,
     stamp?: ExperienceStamp,
+    inputTokens?: number,
   ): AsyncIterable<InferenceEvent> {
-    await recordRequestComposition(s, output, request, requireOp().step)
+    const op = requireOp()
+    await recordRequestComposition(s, output, request, op.step)
     const effect = s.effects.start({ kind: 'inference', replay: 'never', slot: request.slot })
     const pre = [
       s.ev('x/core/loop-effect', { invocationId, effectId: effect.effectId }, { ignorable: true }),
@@ -239,26 +251,35 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       s.ev('request/header', output.header),
       effect.intent,
     ]
-    const op = requireOp()
     const memory = s.turn
     const freshness = experienceCommitCheck(s, stamp)
-    const seqs = await s.transition(
-      () => [invocations.claimEvent(invocationId, preparedRequest), ...pre],
-      withPhase(op, {
-        kind: 'inference',
-        gen: { status: 'effect_pending', attempt: 0, effectId: effect.effectId, slot: request.slot },
-      }),
-      {
-        beforeCommit: async () => {
-          await invocations.checkModelReplay(invocationId, preparedRequest)
-          await freshness.beforeCommit?.()
+    const seqs = await s
+      .transition(
+        () => [invocations.claimEvent(invocationId, preparedRequest), ...pre],
+        (cur) => {
+          return withPhase(checkTurnAdmission(s, op.meta.turn, cur), {
+            kind: 'inference',
+            gen: { status: 'effect_pending', attempt: 0, effectId: effect.effectId, slot: request.slot },
+          })
         },
-        commitCheck: () => {
-          signal.throwIfAborted()
-          freshness.commitCheck()
+        {
+          beforeCommit: async () => {
+            await invocations.checkModelReplay(invocationId, preparedRequest)
+            await freshness.beforeCommit?.()
+          },
+          commitCheck: () => {
+            checkTurnAdmission(s, op.meta.turn)
+            signal.throwIfAborted()
+            freshness.commitCheck()
+          },
         },
-      },
-    )
+      )
+      .catch(async (error: unknown) => {
+        if (!(error instanceof TurnAdmissionStopped)) throw error
+        await closeStoppedAdmission(s, op.meta.turn)
+        const out = await finishAborted(s)
+        throw new CoreError('E_BUDGET', 'Request admission stopped the turn', { reason: out.reason })
+      })
     markExperienceCommitted(s, stamp)
     const headerSeq = seqs.at(-2)
     const intentSeq = seqs.at(-1)
@@ -278,6 +299,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       intentSeq,
       signal,
       publicIterator: true,
+      ...(inputTokens === undefined ? {} : { inputTokens }),
       turnId: op.meta.turn,
       step: op.step,
       memory,
@@ -387,6 +409,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     if (current) {
       if (!s.turn) await s.rehydrateTurn(current)
     } else if (!(await s.acceptInput())) return null
+    armClaimedDeadline(s)
     const op = requireOp()
     const [row] = await s.d.log.scan({ fromSeq: op.meta.triggerSeq, toSeq: op.meta.triggerSeq, limit: 1 })
     if (!row) throw new Error('Accepted input is missing from the session ledger')
@@ -655,6 +678,11 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         await s.locked(() => appendExtensionEvent(s, event, { loopTrigger: true }))
       },
       async finish(reason, error) {
+        const limit = turnTimeLimit(s.turn)
+        if (limit?.hardTimeLimit && isDeadlineExceeded(limit, s.d.clock())) {
+          await requestTimeout(s)
+          return publicOutcome(await finishAborted(s))
+        }
         // A side call settles inside its turn; ending the turn first would leave it unsettled.
         if (sideCallInFlight(s))
           throw new CoreError('E_RELATION', 'A side call is still in flight', {
@@ -665,7 +693,11 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
           const end =
             step && (await announced.endTurnRows([s.ev('step/end', { turn: step.turn, step: step.step })]))
           await s.endTurn(reason, { ...(error ? { error } : {}), ...(end ? { events: end } : {}) })
-          return { outcome: reason === 'parked' ? 'parked' : 'turn-ended', phase: 'terminal', reason }
+          return {
+            outcome: reason === 'parked' ? 'parked' : 'turn-ended',
+            phase: 'terminal',
+            reason: s.committedTurnReason ?? reason,
+          }
         }
         const done = s.beginLoopOperation()
         try {

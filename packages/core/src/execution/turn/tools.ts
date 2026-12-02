@@ -11,13 +11,14 @@ import { buildToolContext, type FsOps, type ToolContextDeps } from '@agnes/core-
 import type { HostDispatchObservation } from '@agnes/core-effects/effects/tool-dispatch'
 import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import { settlesWithin, withTimeout } from '@agnes/core-effects/effects/wrap'
+import type { WorkspaceInvocationView } from '@agnes/core-effects/workspace/runtime'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { DecisionHandle, ToolResult } from '@agnes/extension-api'
 import type { Actor, ExecutionDomain, JsonValue, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { automaticPermissionDecision } from '@agnes/protocol'
 import { dispatchChildEffect } from '../../child/non-interruptible-receipt.js'
 import { hardBlockedCall } from '../../command-table/floor.js'
-import { dispatchLoopEvent } from '../../loop/events.js'
+import { dispatchLoopEvent, gateDenialCode } from '../../loop/events.js'
 import { type ScopedSideCallPort, toolSideCallPort } from '../../loop/scoped-side-call.js'
 import { onToolSettled } from '../../refinement/triggers.js'
 import {
@@ -435,7 +436,7 @@ export async function approveAndExecute(
       o.signal ?? s.ac.signal,
     )
     // A hook denial is not an approval question: nobody is asked, because the answer is already no.
-    if (!gate.allow) return { result: await refuse(s, call.toolUseId, 'HOOK_DENIED', gate.reason) }
+    if (!gate.allow) return { result: await refuse(s, call.toolUseId, gateDenialCode(gate), gate.reason) }
     const risk = policy.requiresApproval
     const originalCall = s.state.toolCalls.get(call.toolUseId)
     const stepId = originalCall ? `${originalCall.turn}/${originalCall.step}` : `${op.meta.turn}/${op.step}`
@@ -1262,21 +1263,19 @@ export async function approveAndExecute(
             ...(scoped ? { sideCall: scoped } : {}),
           },
         )
+      const args = structuredClone(call.args)
       const invoke = (ctx: ReturnType<typeof context>) =>
         s.executeTool(
           call.name,
-          call.args,
+          structuredClone(args),
           ctx,
           { effectId: effect.effectId, startSeq },
-          () =>
-            dispatchChildEffect(s, call, effect.effectId, policy, () => def.execute(call.args as never, ctx)),
+          () => dispatchChildEffect(s, call, effect.effectId, policy, () => def.execute(args as never, ctx)),
           { executionDomain: call.executionDomain, attempt },
         )
       const workspaceInvocation = s.d.workspaceInvocation
       if (workspaceInvocation) {
-        const handler = async (
-          view: import('@agnes/core-effects/workspace/runtime').WorkspaceInvocationView,
-        ) => {
+        const handler = async (view: WorkspaceInvocationView) => {
           const confined = await view.ready(ac.signal)
           const ctx = context(view.fs(), {
             sandbox: view.hookSandbox(),

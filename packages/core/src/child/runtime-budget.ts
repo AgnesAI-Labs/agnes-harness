@@ -6,6 +6,7 @@ import {
 import { hasChildControl, hasDurableReservations } from '@agnes/core-child-control/child/store'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Seq } from '@agnes/core-common/types'
+import { budgetEffectIdError } from '@agnes/extension-api'
 import { sessionIdentity } from '../loop/scope.js'
 import type { SessionImpl, TurnEndReason } from '../step/session.js'
 
@@ -83,6 +84,12 @@ export async function treeBudgetApplies(s: SessionImpl): Promise<boolean> {
     (hasChildControl(storage) &&
       (!!(await storage.lookupByKey(s.key)) || s.preset.treeBudgetCredits !== null))
   )
+}
+
+export function primaryReservationPrefix(sessionKey: string) {
+  if (!budgetEffectIdError(sessionKey)) return `preflight:${sessionKey}:`
+  // Encode code units so even an unpaired surrogate retains its own identity.
+  return `preflight-u16:${Buffer.from(sessionKey, 'utf16le').toString('hex')}:`
 }
 
 async function reserveTreeBudgetPermit(
@@ -178,7 +185,7 @@ async function reserveTreeBudgetPermit(
     complete && recModel
       ? `${recModel.route}/${recModel.id}/${recModel.maxTokens}/${recModel.cost.input}/${recModel.cost.output}`
       : `${target.route}/${target.model}/unlisted`
-  const effectId = identity?.effectId ?? `preflight:${s.key}:${s.lastSeq}:${hold}`
+  const effectId = identity?.effectId ?? `${primaryReservationPrefix(s.key)}${s.lastSeq}:${hold}`
   const boundRequestHash = identity?.requestHash ?? requestHash
   const writerGeneration = (await storage.writerGeneration?.(rootTaskId)) ?? 1
   const reserved = await storage.reserve({
@@ -594,13 +601,13 @@ export async function releaseTreeReservation(s: SessionImpl): Promise<void> {
 /** Transfer a primary hold to a deferred receipt before a public iterator releases its scope. */
 export function takeTreeSpend(
   s: SessionImpl,
-): ((credits: number | undefined, seq: Seq) => Promise<void>) | undefined {
+): ((credits: number | undefined, seq: Seq, source?: 'gateway' | 'estimated') => Promise<void>) | undefined {
   const storage = s.d.log.storage
   if (!hasChildControl(storage)) return undefined
   const permit = lastTreePermit.get(s.loopScope)
   if (!permit) return undefined
   lastTreePermit.delete(s.loopScope)
-  return async (credits, originSeq) => {
+  return async (credits, originSeq, source = 'estimated') => {
     await storage.settleOrigin({
       permitId: permit.permitId,
       ...(permit.writerGeneration === undefined ? {} : { writerGeneration: permit.writerGeneration }),
@@ -608,7 +615,7 @@ export function takeTreeSpend(
       originCostSeq: originSeq,
       actualMicro: credits === undefined ? null : chargeToMicrocredits(credits),
       complete: credits !== undefined,
-      creditSource: credits === undefined ? 'unknown' : 'estimated',
+      creditSource: credits === undefined ? 'unknown' : source,
     })
   }
 }
@@ -617,6 +624,7 @@ export async function settleTreeSpend(
   s: SessionImpl,
   credits: number | undefined,
   originSeq: Seq,
+  source?: 'gateway' | 'estimated',
 ): Promise<void> {
-  await takeTreeSpend(s)?.(credits, originSeq)
+  await takeTreeSpend(s)?.(credits, originSeq, source)
 }

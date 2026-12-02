@@ -12,6 +12,8 @@ import type {
   ToolResult,
 } from '@agnes/extension-api'
 import { inspectJsonData } from '@agnes/protocol'
+import { commandRuleAction, hardBlockedCall } from '../command-table/floor.js'
+import { statefulShell } from '../command-table/outward.js'
 import { authorHookReturn } from '../hooks/returns.js'
 import type { DeriveOutput } from '../request/derive.js'
 import { applyBeforeRequestPatches } from '../request/transforms.js'
@@ -176,6 +178,12 @@ export async function beforeLoopModelRequest(
     : hooked
 }
 
+const commandTableDenial = Object.freeze({ allow: false, reason: 'blocked by the command policy' } as const)
+
+export function gateDenialCode(gate: { allow: false }) {
+  return gate === commandTableDenial ? 'POLICY_DENIED' : 'HOOK_DENIED'
+}
+
 /** Aliases reuse existing hook decisions; a denial is terminal and cannot be reversed. */
 export async function dispatchLoopEvent<E extends LoopEventName>(
   s: SessionImpl,
@@ -184,7 +192,37 @@ export async function dispatchLoopEvent<E extends LoopEventName>(
   signal: AbortSignal,
 ): Promise<LoopEventReturnMap[E]> {
   if (event === 'before_tool_call') {
-    const result = await s.hooks.toolCall(payload as LoopEventPayloadMap['before_tool_call'])
+    const call = payload as LoopEventPayloadMap['before_tool_call']
+    // The dispatcher records the mandatory hard-block code itself. Its immutable rule needs no hook.
+    if (hardBlockedCall(call.name, call.args, call.meta.commandArg))
+      return { allow: true } as LoopEventReturnMap[E]
+    if (s.d.outwardCommandRules && !call.meta.outward && statefulShell(call.name, call.args))
+      return { allow: true } as LoopEventReturnMap[E]
+    const rules =
+      s.roleAuthority?.commandRules(s.preset.approval.commandTable) ?? s.preset.approval.commandTable
+    if (rules?.some((rule) => rule.action === 'deny')) {
+      const action = await commandRuleAction(
+        {
+          sessionKey: s.key,
+          workspaceRoot: s.workspaceRoot,
+          cwd: s.d.cwd,
+          actor: s.d.actor,
+          call: { id: call.toolUseId, name: call.name, args: structuredClone(call.args) },
+          policy: call.resolvedPolicy,
+          tainted: call.taint,
+          fullAccess: s.yolo,
+          approvalMode: s.d.approvalMode ?? 'manual',
+        },
+        signal,
+        rules,
+        call.meta.commandArg,
+        call.meta,
+        s.d.commandPathScope,
+      )
+      if (action === 'deny') return commandTableDenial as LoopEventReturnMap[E]
+    }
+    // Neither a hook nor a preflight receives the mutable arguments that later reach admission and dispatch.
+    const result = await s.hooks.toolCall(structuredClone(call))
     if (!result.allow) return result as LoopEventReturnMap[E]
   }
   if (event === 'after_tool_result') {

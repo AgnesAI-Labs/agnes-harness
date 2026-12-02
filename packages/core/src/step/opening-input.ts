@@ -1,6 +1,6 @@
 import type { Actor } from '@agnes/protocol'
 import type { SessionImpl } from './session.js'
-import { childInputActor } from './turn-restore.js'
+import { childInputActor, isUnattended } from './turn-restore.js'
 
 /**
  * Attributes on the actor of the input that opened the session. Only the backend mints them on a
@@ -38,8 +38,34 @@ export function memoryWritesOff(s: SessionImpl): Promise<boolean> {
  * with the parent's first input; a role child starts a fresh ledger, so its input carries every
  * restriction the parent opened with.
  */
-export async function childFirstInputActor(parent: SessionImpl, child: SessionImpl): Promise<Actor> {
-  const actor = childInputActor(parent, child.d.actor)
+type Attendance = NonNullable<import('@agnes/extension-api').ChildTaskRecord['attendance']>
+
+export function delegationAttendance(parent: SessionImpl): Attendance {
+  if (!parent.turn || !isUnattended(parent.turn)) return 'attended'
+  const mode = childInputActor(parent, parent.d.actor).attrs.unattendedApproval
+  return mode === 'refuse' || mode === 'notify' ? mode : 'unattended'
+}
+
+export async function childFirstInputActor(
+  parent: SessionImpl,
+  child: SessionImpl,
+  record: Pick<import('@agnes/extension-api').ChildTaskRecord, 'attendance' | 'boundarySeq'>,
+): Promise<Actor> {
+  const original = child.d.actor
+  // The legacy fork boundary can be explicitly selected from an older turn. Without
+  // delegation-time policy evidence it cannot authorize an attended child launch.
+  const attendance = record.attendance ?? 'refuse'
+  const actor =
+    attendance === 'attended'
+      ? original
+      : {
+          ...original,
+          attrs: {
+            ...original.attrs,
+            interaction: 'unattended',
+            ...(attendance === 'unattended' ? {} : { unattendedApproval: attendance }),
+          },
+        }
   if (child.d.log.parent !== undefined) return actor
   const opened = await openingAttrs(parent)
   let attrs = actor.attrs

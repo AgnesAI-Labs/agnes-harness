@@ -3,13 +3,14 @@ import { presetDefaults } from '@agnes/core-common/step/preset'
 import { CoreError } from '@agnes/core-common/types'
 import { buildToolContext } from '@agnes/core-effects/effects/tool-context'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
-import type { ModelRecord, Provider, SystemInput } from '@agnes/protocol'
+import { type ModelRecord, type Provider, type SystemInput, validateHook } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { childResultSequence } from '../src/child/collected-result.js'
 import {
   childCompletionId,
   deliverChildCompletion,
   recoverChildCompletions,
+  scopedChild,
 } from '../src/child/completion-notice.js'
 import { retireIdleChildren } from '../src/child/idle-retirement.js'
 import { deliverCoalescedChildCompletion } from '../src/child/notice-coalescer.js'
@@ -118,6 +119,43 @@ function collectContext(parent: Parent) {
 }
 
 describe('child completion notice', () => {
+  it('retains the result of a scoped background child without admitting an autonomous follow-up', async () => {
+    const k = kernel()
+    try {
+      const parent = await k.session('parent', sessionOpts)
+      const historicalFork = parent.lastSeq
+      await parent.append([
+        parent.ev(
+          'x/core/permission-resume',
+          { from: 'workspace-write', to: 'read-only', receipt: 'scope' },
+          { ignorable: true },
+        ),
+      ])
+      const child = await parent.d.children.create({
+        parent: parent.key,
+        cwd: '/w',
+        input: 'work',
+        resident: true,
+        parentEffectId: 'background',
+        forkAt: historicalFork,
+      })
+      await child.run('work')
+      expect(notices(parent)).toEqual([])
+      await parent.append([
+        parent.ev('x/core/permission-resume-ended', { receipt: 'scope' }, { ignorable: true }),
+      ])
+      await recoverChildCompletions(parent)
+      expect(notices(parent)).toEqual([])
+      const stored = await (parent.d.log.storage as MemoryStorage).lookupByKey(child.key)
+      if (!stored) throw new Error('child record missing')
+      const { admissionSeq, ...legacy } = stored
+      expect(admissionSeq).toBeGreaterThan(historicalFork)
+      expect(await scopedChild(parent, legacy)).toBe(true)
+      expect(await collectContext(parent).collect(child.key)).toBeDefined()
+    } finally {
+      await k.close()
+    }
+  })
   it.each([false, true])(
     'idle retirement preserves one result identity across collection and reopen (collected=%s)',
     async (collected) => {
@@ -1263,4 +1301,38 @@ describe('child completion notice', () => {
       await second.close()
     }
   })
+})
+
+it('retains the 5.25.0 numeric hook credits and omits unpriced completion notice credits', async () => {
+  const script = textTurn('finished').map((row) =>
+    row.type === 'usage' ? { type: row.type, tokens: row.tokens, creditSource: row.creditSource } : row,
+  )
+  const k = kernel(
+    new MemoryStorage(),
+    Object.assign(fakeProvider([script]), { models: () => [catalogue()] }),
+  )
+  try {
+    const parent = await k.session('parent', sessionOpts)
+    const ends: unknown[] = []
+    parent.hooks.subagentEnd = async (input) => {
+      ends.push([
+        validateHook('subagent_end', 'payload', input).ok,
+        input.credits.toFixed(2),
+        Object.keys(input).sort(),
+      ])
+    }
+    const child = await parent.d.children.create({
+      parent: parent.key,
+      cwd: '/w',
+      input: 'work',
+      parentEffectId: 'background',
+    })
+    await child.run('work')
+    expect(ends).toHaveLength(1)
+    expect(ends[0]).toEqual([true, '0.00', ['childKey', 'credits', 'outcome']])
+    expect(notices(parent)).toHaveLength(1)
+    expect(notices(parent)[0]?.data).not.toHaveProperty('credits')
+  } finally {
+    await k.close()
+  }
 })

@@ -1,6 +1,7 @@
 import { CoreError, type Event, type Seq } from '@agnes/core-common/types'
 import { isEventType, normalize, type SessionStart } from '@agnes/protocol'
 import { isRegisterTombstone, registerKey } from '../log/storage.js'
+import { addCredits } from '../project/credits-math.js'
 import { contextAnchorOf } from './anchor.js'
 import { ChunkedMap } from './chunked-map.js'
 import { reduceDecision } from './decision.js'
@@ -198,6 +199,8 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
         reset('refinementRuns')
         reset('refinementSaves')
         s.toolCalls = ChunkedMap.empty()
+        s.budgetEffects = ChunkedMap.empty()
+        delete s.exactCreditsUsed
         s.creditsUsed = 0
         if (start.delegation?.kind === 'spawn') s.lastLedgerTokens = null
       }
@@ -385,9 +388,14 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
       const c = d as unknown as CostLedger
       const inherited = s.session?.parent !== undefined && e.seq <= s.session.parent.boundarySeq
       // Background maintenance has its own budget root; its spend never counts against a turn's cap.
-      if (!inherited && lane !== MAINTENANCE_LANE) {
-        if (!c.adjustment || !s.session?.parent || c.adjustment.of > s.session.parent.boundarySeq)
-          s.creditsUsed += c.adjustment?.delta ?? c.credits ?? 0
+      if (!inherited && lane !== MAINTENANCE_LANE && !s.budgetEffects.has(c.effectId)) {
+        s.budgetEffects = s.budgetEffects.set(c.effectId, true)
+        if (!c.adjustment || !s.session?.parent || c.adjustment.of > s.session.parent.boundarySeq) {
+          const total = addCredits(s.exactCreditsUsed ?? s.creditsUsed, c.adjustment?.delta ?? c.credits ?? 0)
+          s.creditsUsed = Number(total)
+          if (typeof total === 'string') s.exactCreditsUsed = total
+          else delete s.exactCreditsUsed
+        }
       }
       break
     }

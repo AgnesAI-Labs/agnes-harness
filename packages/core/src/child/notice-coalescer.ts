@@ -12,6 +12,7 @@ import {
   type ChildCompletionOptions,
   childCompletionInput,
   isBackgroundChild,
+  scopedChild,
 } from './completion-notice.js'
 import { childLifecycle } from './lifecycle.js'
 
@@ -201,6 +202,10 @@ export async function deliverCoalescedChildCompletion(
     !isBackgroundChild(parent, record)
   )
     return
+  if (await scopedChild(parent, record)) {
+    active.get(parentEpoch)?.delete(record.childKey)
+    return
+  }
   const owner = { parentKey: parent.key, parentEpoch }
   let queue = queues.get(parentEpoch)
   if (!queue) {

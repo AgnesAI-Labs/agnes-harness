@@ -1440,6 +1440,9 @@ describe('hard block at dispatch', () => {
           },
         }),
       })
+      opened.session.loopEvents.on('before_tool_call', () => {
+        throw new Error('A hard-blocked call reached an extension hook')
+      })
       await opened.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
       await opened.session.acceptInput()
       await opened.session.runInference()

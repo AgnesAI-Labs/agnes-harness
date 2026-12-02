@@ -179,8 +179,41 @@ describe('SessionLogImpl', () => {
     const { log } = await openLog(broken)
     await expect(log.append([user('a')])).rejects.toThrow(/disk full/)
     expect(log.faulted).toBe(true)
+    await storage.open('k', { writerRunId: 'replacement', ttlMs: 30_000 })
     await expect(log.append([user('b')])).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
     await expect(log.scan({ limit: 1 })).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
+  })
+
+  it('drains an admitted renewal before releasing a faulted writer', async () => {
+    const storage = new MemoryStorage()
+    let finishRenew!: () => void
+    const delayed = new Promise<void>((resolve) => {
+      finishRenew = resolve
+    })
+    const writes: string[] = []
+    const broken = wrap(storage, {
+      renew: async (...args) => {
+        await delayed
+        await storage.renew(...args)
+        writes.push('renew')
+      },
+      release: async (...args) => {
+        await storage.release(...args)
+        writes.push('release')
+      },
+      commit: async () => {
+        throw new Error('failed commit')
+      },
+    })
+    const { log, t } = await openLog(broken)
+    log.holdRenewal()
+    t.flush()
+    await expect(log.append([user('a')])).rejects.toThrow('failed commit')
+    t.flush()
+    finishRenew()
+    await log.close()
+    expect(writes).toEqual(['renew', 'release'])
+    await storage.open('k', { writerRunId: 'replacement', ttlMs: 30_000 })
   })
 
   it('only a refusal is exempt from faulting; any other CoreError seals the session', async () => {

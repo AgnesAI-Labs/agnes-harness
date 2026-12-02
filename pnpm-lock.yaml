@@ -16,6 +16,9 @@ importers:
 
   .:
     devDependencies:
+      '@agnes/ai':
+        specifier: workspace:*
+        version: link:packages/ai
       '@agnes/core':
         specifier: workspace:*
         version: link:packages/core

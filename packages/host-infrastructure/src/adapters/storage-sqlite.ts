@@ -29,6 +29,7 @@ import { DDL } from './ddl.js'
 import { preparedStatement } from './prepared-statements.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
 import { syncCheckpointsToMedium } from './sqlite-durability.js'
+import { preserveLedgerText } from './sqlite-utf16-bindings.js'
 import {
   assertDataDirVersion,
   checkDataDirBeforeOpen,
@@ -318,6 +319,7 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
   const clock = opts.clock ?? (() => Date.now())
   // Another process (the artifact GC, a second daemon) may hold the write lock briefly: wait for it
   // instead of failing the commit. The wait is synchronous and blocks this thread for up to 5 s.
+  preserveLedgerText(db)
   db.exec('PRAGMA busy_timeout = 5000')
   // Recheck after opening and again under the initialization lock before creating tables.
   assertDataDirVersion(db, { file: opts.file, tablesDir })

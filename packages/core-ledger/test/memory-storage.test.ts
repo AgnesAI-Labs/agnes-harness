@@ -1,4 +1,5 @@
 import type { Event } from '@agnes/core-common/types'
+import { verifyHeldReservationPrefixes } from '@agnes/extension-api/testkit/persistence-contract'
 import { describe, expect, it } from 'vitest'
 import { MemoryStorage } from '../src/log/memory-storage.js'
 import { cacheKey, isRegisterTombstone, RegisterMap, registerKey } from '../src/log/storage.js'
@@ -18,6 +19,36 @@ const ev = (type: string, data: unknown, extra: Partial<Event> = {}): Event =>
   }) as Event
 
 describe('MemoryStorage', () => {
+  it('lists only held reservations for literal and nested session prefixes', async () => {
+    const s = new MemoryStorage()
+    await verifyHeldReservationPrefixes(s)
+    const ids = ['preflight:a:1', 'preflight:a:b:1', 'preflight:ab:1', 'other:%_:', 'preflight-u16:abcd:1']
+    const permits = []
+    for (const effectId of ids) {
+      const permit = await s.reserve({
+        rootTaskId: 'root',
+        scopeIds: [],
+        qMicro: 0n,
+        writerGeneration: 1,
+        requestHash: 'hash',
+        effectId,
+      })
+      if (!permit.ok) throw new Error(permit.message)
+      permits.push({ effectId, permitId: permit.permitId })
+    }
+    expect(await s.listHeldReservations('preflight:a:')).toEqual(permits.slice(0, 2))
+    expect(await s.listHeldReservations('preflight:a:b:')).toEqual([permits[1]])
+    expect(await s.listHeldReservations('preflight:missing:')).toEqual([])
+    expect(await s.listHeldReservations('other:%_')).toEqual([permits[3]])
+    expect(await s.listHeldReservations('preflight-u16:abcd:')).toEqual([permits[4]])
+    expect(await s.listHeldReservations('preflight-u16:')).toEqual([permits[4]])
+    await s.releaseReservation(permits[4]!.permitId)
+    expect(await s.listHeldReservations('preflight-u16:abcd:')).toEqual([])
+    await s.releaseReservation(permits[1]!.permitId)
+    expect(await s.listHeldReservations('preflight:a:b:')).toEqual([])
+    expect(await s.listHeldReservations('preflight:a:')).toEqual([permits[0]])
+  })
+
   it('assigns strictly increasing seq per session and returns them in order', async () => {
     const s = new MemoryStorage()
     await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })

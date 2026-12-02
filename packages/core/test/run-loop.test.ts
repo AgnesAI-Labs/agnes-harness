@@ -252,6 +252,43 @@ describe('run loop', () => {
     },
   )
 
+  it('enforces the hard per-request credit cap before the extra summary', async () => {
+    let estimate = 1
+    const registry = new ToolRegistry()
+    registry.add(
+      readTool(async () => {
+        estimate = 25
+        return { content: [{ type: 'text', text: 'read complete' }] }
+      }),
+      { source: 'test', trust: 'builtin' },
+    )
+    const provider = Object.assign(fakeProvider([toolTurn('read', {}), textTurn('summary')]), {
+      models: () => [modelRecord('default', 'm')],
+    })
+    const { session, log } = await openSession({
+      provider,
+      registry,
+      seams: fakeSeams({
+        billing: { projected: async () => ({ credits: estimate, creditSource: 'estimated' }) },
+      }),
+    })
+    try {
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'go' }],
+        budget: 10,
+        hardBudget: true,
+        maxSteps: 1,
+        wrapUpOnMaxSteps: true,
+      })
+      expect((await session.run({ until: 'turn-end', signal: sig() })).reason).toBe('budget')
+      expect(provider.requests).toHaveLength(1)
+      expect(await log.scan({ type: 'cost/ledger', limit: 2 })).toHaveLength(1)
+    } finally {
+      await session.close()
+    }
+  })
+
   it('budget quote: a rejected quote ends with budget; the deny policy ends without asking', async () => {
     const preset = { ...presetDefaults(), budget: { ...presetDefaults().budget, perRequestCap: 1 } }
     const seams = fakeSeams({

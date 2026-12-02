@@ -63,6 +63,7 @@ export type LedgerState = {
   resumedRequests: Set<string>
   taint: Map<string, boolean>
   toolCalls: Map<string, { seq: Seq; name: string; turn: number; step: number; lane: string }>
+  budgetEffects: Set<string>
   creditsUsed: number
   refinementRuns: Map<string, RefinementRunRecord>
   refinementEntryMeta: Map<string, RefinementEntryMeta>
@@ -99,6 +100,7 @@ function cloneMaps(s: LedgerState): LedgerState {
     lastStep: new Map(s.lastStep),
     pendingEffects: new Map(s.pendingEffects),
     resumedRequests: new Set(s.resumedRequests),
+    budgetEffects: new Set(s.budgetEffects),
     taint: new Map(s.taint),
     toolCalls: new Map(s.toolCalls),
     refinementRuns: new Map(s.refinementRuns),
@@ -209,6 +211,7 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
         s.toolCalls.clear()
         s.refinementRuns.clear()
         s.refinementSaves.clear()
+        s.budgetEffects.clear()
         s.creditsUsed = 0
       }
       s.session = start
@@ -360,7 +363,8 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
     case 'cost/ledger': {
       const c = d as unknown as CostLedger
       const inherited = s.session?.parent !== undefined && e.seq <= s.session.parent.boundarySeq
-      if (!inherited) {
+      if (!inherited && lane !== 'refinement' && !s.budgetEffects.has(c.effectId)) {
+        s.budgetEffects.add(c.effectId)
         if (!c.adjustment || !s.session?.parent || c.adjustment.of > s.session.parent.boundarySeq)
           s.creditsUsed += c.adjustment?.delta ?? c.credits ?? 0
       }
@@ -425,6 +429,7 @@ export function initialState(): LedgerState {
     resumedRequests: new Set(),
     taint: new Map(),
     toolCalls: new Map(),
+    budgetEffects: new Set(),
     creditsUsed: 0,
     refinementRuns: new Map(),
     refinementEntryMeta: new Map(),

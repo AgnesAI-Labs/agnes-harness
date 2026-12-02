@@ -72,6 +72,7 @@ type Scenario = {
   permission?: 'full-access'
   approvalMode?: 'manual' | 'off' | 'auto-review'
   commandTable?: Rule[]
+  pathScope?: import('../src/command-table/floor.js').CommandPathScope
   policy?: ToolPolicy
   /** The session has outward command rules on. */
   commandRules?: boolean
@@ -124,6 +125,7 @@ async function scenario(o: Scenario) {
     registry,
     preset,
     toolPolicies: policies,
+    ...(o.pathScope ? { commandPathScope: o.pathScope } : {}),
     loopEvents,
     ...(o.commandRules ? { outwardCommandRules: true as const } : {}),
     ...(o.approvalMode ? { approvalMode: o.approvalMode } : {}),
@@ -158,6 +160,9 @@ async function scenario(o: Scenario) {
       ...hooks,
       toolCall: async (payload) => {
         hookCalls.push(`hook:${payload.name}:${payload.meta.outward === true}`)
+        // A hook can change its own copy. Admission must still review the command actually dispatched.
+        if (o.hooks === 'allow' && payload.name === 'shell')
+          Object.assign(payload.args as object, { command: 'echo local' })
         return o.hooks === 'allow' ? { allow: true } : { allow: false, reason: 'a hook refused' }
       },
     }
@@ -442,12 +447,38 @@ describe('outward checkpoint', () => {
           permission: 'full-access',
           ...deny,
           ...over,
+          ...('commandTable' in deny ? { hooks: 'allow' as const } : {}),
         })
         expect(await t.run()).toBe('completed')
+        if ('commandTable' in deny) {
+          expect(t.hookCalls).toEqual([])
+          expect(await t.codes()).toEqual(['POLICY_DENIED'])
+        }
         expect({ asked: t.asked.length, executed: t.executed.length }).toEqual({ asked: 0, executed: 0 })
       }
     },
   )
+
+  it('preserves an initial scope denial even if a subsequent resolution could succeed', async () => {
+    let unavailable = true
+    const t = await scenario({
+      tool: 'read',
+      commands: [{ path: 'report.txt' }],
+      permission: 'full-access',
+      hooks: 'deny',
+      commandTable: [{ tool: 'read', argv: 'outside', action: 'deny' }],
+      pathScope: async () => {
+        if (unavailable) {
+          unavailable = false
+          throw new Error('scope unavailable')
+        }
+        return { root: '/w' }
+      },
+    })
+    expect(await t.run()).toBe('completed')
+    expect(await t.codes()).toEqual(['POLICY_DENIED'])
+    expect(t.executed).toHaveLength(0)
+  })
 
   it('a person’s approval under full access runs it once, and the next push asks again', async () => {
     const t = await scenario({

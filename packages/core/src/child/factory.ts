@@ -17,8 +17,9 @@ import type { Actor } from '@agnes/protocol'
 import { bestEffort } from '../best-effort.js'
 import { listUncertainEffects } from '../execution/turn/unknown-outcome-fence.js'
 import type { Kernel } from '../kernel.js'
-import { childFirstInputActor } from '../step/opening-input.js'
+import { childFirstInputActor, delegationAttendance } from '../step/opening-input.js'
 import type { SessionImpl } from '../step/session.js'
+import { appendChildCost, childNoticeCredits } from './child-cost-summary.js'
 import { bindChildPrompt } from './child-prompt-budget.js'
 import { recordChildResultCollected } from './collected-result.js'
 import { type ChildCompletionOptions, isBackgroundChild } from './completion-notice.js'
@@ -143,10 +144,19 @@ export class KernelChildren implements ChildrenFactory {
   }
 
   createWithKind(kind: ChildKind, opts: CreateOpts): Promise<ChildHandle> {
-    return withChildAdmission(this.parent(), () => this.createAdmitted(kind, opts))
+    const parent = this.parent()
+    const attendance = delegationAttendance(parent)
+    const boundary =
+      opts.forkAt ?? (kind === 'fork' ? parent.op()?.meta.triggerSeq : undefined) ?? parent.lastSeq
+    return withChildAdmission(parent, () => this.createAdmitted(kind, opts, attendance, boundary))
   }
 
-  private async createAdmitted(kind: ChildKind, opts: CreateOpts): Promise<ChildHandle> {
+  private async createAdmitted(
+    kind: ChildKind,
+    opts: CreateOpts,
+    attendance: ReturnType<typeof delegationAttendance>,
+    boundarySeq: SessionImpl['lastSeq'],
+  ): Promise<ChildHandle> {
     const parent = this.parent()
     const lifecycle = childLifecycle(parent)
     lifecycle.assertActive()
@@ -210,8 +220,6 @@ export class KernelChildren implements ChildrenFactory {
     const childKey = `${parent.key}/${this.kernel.ids.ulid()}`
     if (childKey.length > 512)
       throw new CoreError('E_CHILD_LIMIT', 'child session key exceeds protocol limit')
-    const boundarySeq =
-      opts.forkAt ?? (kind === 'fork' ? parent.op()?.meta.triggerSeq : undefined) ?? parent.lastSeq
     const modelTarget =
       opts.model === undefined ? undefined : requireChildModel(parent.d.provider, parent.preset, opts.model)
 
@@ -229,6 +237,7 @@ export class KernelChildren implements ChildrenFactory {
         childKey,
         parentKey: parent.key,
         boundarySeq,
+        admissionSeq: parent.lastSeq,
         creationId,
         attemptId,
         attemptStartedAt: parent.d.clock(),
@@ -240,6 +249,7 @@ export class KernelChildren implements ChildrenFactory {
         maxFanOut: parent.preset.maxFanOut,
         inputHash,
         inputText: opts.input,
+        attendance,
         cwd: opts.cwd,
         actorId: parent.d.actor.id,
         isolation: opts.isolation ?? 'shared',
@@ -704,7 +714,7 @@ export class KernelChildren implements ChildrenFactory {
           },
           { type: 'text', text: body },
         ],
-        actor: await childFirstInputActor(parent, child),
+        actor: await childFirstInputActor(parent, child, record),
         ...(parent.preset.budget.maxSteps === null ? { maxSteps: 40 } : {}),
       })
       checkParent()
@@ -712,47 +722,53 @@ export class KernelChildren implements ChildrenFactory {
 
     let state: 'ready' | 'running' | 'done' | 'error' | 'cancelled' =
       record.state === 'running' && !opts.recovering ? 'running' : 'ready'
-    let ended = false
+    let ending: Promise<void> | undefined
     let cachedText = ''
     const lastText = () => lastChildText(child)
-    const emitEnd = async (outcome: 'completed' | 'cancelled' | 'failed'): Promise<void> => {
-      if (ended) return
-      ended = true
-      const live = await store.lookupByKey(record.childKey)
-      if (live && !isTerminalChildState(live.state)) {
+    const settleEnd = async (outcome: 'completed' | 'cancelled' | 'failed'): Promise<void> => {
+      let live = await store.lookupByKey(record.childKey)
+      while (live && !isTerminalChildState(live.state)) {
         const locked = live.state === 'cancelling'
         await store.casState(
           record.childKey,
           live.stateRevision,
           locked || outcome === 'cancelled' ? 'cancelled' : outcome === 'completed' ? 'completed' : 'failed',
         )
+        live = await store.lookupByKey(record.childKey)
       }
       // Hooks and the cost row report what was stored, which an earlier settlement may have decided.
-      const stored = (await store.lookupByKey(record.childKey))?.state
+      const stored = live?.state
       if (stored && isTerminalChildState(stored)) outcome = stored as typeof outcome
+      let credits: number | undefined
+      const settle = () =>
+        appendChildCost(
+          parent,
+          child,
+          record.childKey,
+          Math.max(1, live?.stateRevision ?? 1),
+          outcome === 'completed',
+        )
+      try {
+        let settlement = await settle()
+        if (!settlement.detailed) settlement = await settle()
+        credits = settlement.credits
+      } catch (error) {
+        if (outcome === 'completed' || (!parent.closingOrClosed && !parent.d.log.faulted)) throw error
+        bestEffort(parent.d.logger, 'child-settlement-parent-unavailable')(error)
+      }
+      const priced = credits === undefined ? {} : { credits }
       await parent.hooks
         .subagentEnd?.({ childKey: record.childKey, outcome, credits: Math.max(0, child.state.creditsUsed) })
         .catch(bestEffort(parent.d.logger, 'child-end-hook'))
-      const cost = (await child.scan({ type: 'cost/ledger', order: 'desc', limit: 1 }).catch(() => []))[0]
-      const credits = Math.max(0, child.state.creditsUsed)
-      await parent.d.log
-        .append([
-          parent.ev('subagent/cost', {
-            childKey: record.childKey,
-            originSessionKey: child.key,
-            originCostSeq: Math.max(1, cost?.seq ?? child.lastSeq),
-            settlementRevision: Math.max(1, live?.stateRevision ?? 1),
-            complete: outcome === 'completed',
-            ...(outcome === 'completed'
-              ? { credits, creditSource: 'estimated' as const }
-              : { creditSource: 'unknown' as const }),
-          }),
-        ])
-        .catch(bestEffort(parent.d.logger, 'child-cost-write')) // Only after the terminal state is durable; a missed delivery is repaired by the parent's recovery scan.
-      await notify(outcome, { credits, end: this.ends.get(record.childKey) }).catch(
+      await notify(outcome, { ...priced, end: this.ends.get(record.childKey) }).catch(
         bestEffort(parent.d.logger, 'child-completion-delivery'),
       )
     }
+    const emitEnd = (outcome: Parameters<typeof settleEnd>[0]) =>
+      (ending ??= settleEnd(outcome).catch((error) => {
+        ending = undefined
+        throw error
+      }))
     const handle: ChildHandle = {
       key: record.childKey,
       ...(child.d.roleDelegation ? { role: child.d.roleDelegation.role } : {}),
@@ -789,7 +805,7 @@ export class KernelChildren implements ChildrenFactory {
           if (!inbox?.items?.length && !child.op()) {
             await child.enqueue('next-turn', {
               content: [{ type: 'text', text: input ?? '' }],
-              actor: await childFirstInputActor(parent, child),
+              actor: await childFirstInputActor(parent, child, record),
             })
           }
           if (opts.recovering && child.op()) await child.resume()
@@ -851,7 +867,7 @@ export class KernelChildren implements ChildrenFactory {
             this.markIdle(record.childKey, status === 'idle')
             if (status === 'idle')
               await notify('completed', {
-                credits: Math.max(0, child.state.creditsUsed),
+                ...(await childNoticeCredits(child)),
                 continuable: true,
               }).catch(bestEffort(parent.d.logger, 'child-continuation-delivery'))
             queueMicrotask(() => this.pump(record.childKey))
@@ -933,6 +949,7 @@ export class KernelChildren implements ChildrenFactory {
         const live = await store.lookupByKey(record.childKey)
         if (live && live.state !== 'cancelled' && live.state !== 'completed' && live.state !== 'failed')
           await store.casState(record.childKey, live.stateRevision, idle ? 'cancelled' : 'cancelling')
+        await this.runningTasks.get(record.childKey)?.catch(() => undefined)
         await emitEnd('cancelled')
         // Unstarted children never enter run.finally; release now. An in-flight run still owns the
         // session until that path ends — aborting is not proof it has stopped writing.

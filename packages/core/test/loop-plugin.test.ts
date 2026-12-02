@@ -32,6 +32,7 @@ import {
   noTimers,
   openSession,
   readTool,
+  shellTool,
   testFsOps,
   testWorkspaceInvocation,
 } from './helpers/open-session.js'
@@ -205,6 +206,32 @@ describe('loop plugins', () => {
     })
     return { ...echo, id, create, resume: create } satisfies LoopFactory
   }
+  it('returns an explicit unattended refusal through a custom tool port', async () => {
+    const loop = working('test.refusing', async (ctx, signal) => {
+      const result = await ctx.tools.execute({ name: 'shell', args: { command: 'echo ok' } }, signal)
+      expect(result).toMatchObject({
+        isError: true,
+        details: { code: 'UNATTENDED_APPROVAL_REFUSED', reason: 'no-approver' },
+      })
+    })
+    const loops = defaultLoops()
+    loops.register('@test/refusing', loop)
+    const k = kernel(new MemoryStorage(), loops)
+    k.tools.add(shellTool(), { source: 'test', trust: 'builtin' })
+    try {
+      const session = await k.session('refusing', { ...options, loop })
+      await session.enqueue('next-turn', {
+        actor: { ...actor, attrs: { interaction: 'unattended', unattendedApproval: 'refuse' } },
+        content: [{ type: 'text', text: 'run' }],
+      })
+      expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      expect(await session.scan({ type: 'x/core/unattended-refused', limit: 10 })).toHaveLength(1)
+    } finally {
+      await k.close()
+    }
+  })
   const later = <T>(ms: number, value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms))
   const never = () => new Promise<never>(() => undefined)
   const modelCall = async (ctx: LoopContext, signal: AbortSignal) =>

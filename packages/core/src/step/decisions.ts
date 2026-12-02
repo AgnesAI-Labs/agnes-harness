@@ -28,9 +28,11 @@ import {
 } from '@agnes/protocol/gen/session-v1'
 import { ROLE_APPROVAL_REFUSAL } from '../child/roles.js'
 import { automaticAnswer, delegatedDecisionRefused, humanDecisionActorAllowed } from './decision-authority.js'
+import { decisionCheckpoints } from './decision-checkpoints.js'
 
 /** Minimal authority needed by the decision commands; the session supplies the writer gate. */
 export interface DecisionAuthority {
+  unattendedRefuse?(): boolean
   readonly refuseApprovals?: boolean
   /** The role's application declared that core tool gates follow the live parent's full access. */
   readonly delegatedFullAccess?: boolean
@@ -163,22 +165,8 @@ export class DecisionCommands {
   ): Promise<void> {
     const cell = this.s.readDecisions().get(value.handle.id)
     const event = this.event(value)
-    const { register: _register, ...checkpoint } = event
     await this.s.log.append(
-      [
-        ...(initial ? [this.event(initial)] : []),
-        event,
-        ...(value.consumption && !cell?.value.consumption
-          ? [
-              {
-                ...checkpoint,
-                type: 'x/core/decision-checkpoint',
-                data: { handle: value.handle, operationId: value.request.operationId },
-                ignorable: true as const,
-              },
-            ]
-          : []),
-      ],
+      [...(initial ? [this.event(initial)] : []), event, ...decisionCheckpoints(event, value, cell?.value)],
       {
         beforeFullVerify: 'refuse',
         expectedRegisterSeq: { register: 'decision/state', key: value.handle.id, seq: cell?.seq ?? null },
@@ -431,14 +419,15 @@ export class DecisionCommands {
       // A gate the declaring role may answer under full access is never refused, even when unattended,
       // exactly as the main session answers it.
       const automatic = automaticAnswer(this.s, spec, source.permission === true, source)
-      const refused = !automatic && delegatedDecisionRefused(this.s, source, spec)
+      const unattended = !automatic && this.s.unattendedRefuse?.() === true && source.permission === true
+      const refused = unattended || (!automatic && delegatedDecisionRefused(this.s, source, spec))
       // Persist request and refusal in one commit, following the existing decision transition contract.
       const initial = refused ? detached(value) : undefined
       if (refused) {
         value.revision = 2
         value.result = {
           reason: 'unavailable',
-          code: 'delegated-approval-refused',
+          code: unattended ? 'unattended-refused' : 'delegated-approval-refused',
           at: new Date(now).toISOString(),
         }
       }
@@ -549,6 +538,8 @@ export class DecisionCommands {
     return this.s.transact(async () => {
       this.live()
       const value = await this.expire(this.read(handle, source))
+      // An answer admitted while the trigger was read keeps its original authority.
+      if (code === 'unattended-refused' && value.result) return detached(value)
       if (value.consumption || value.invalidation || (value.result && value.result.reason !== 'answered'))
         return detached(value)
       const at = new Date(this.s.clock()).toISOString()

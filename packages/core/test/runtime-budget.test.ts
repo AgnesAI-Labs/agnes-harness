@@ -4,6 +4,7 @@ import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ModelRecord } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  primaryReservationPrefix,
   reconcileTreeReservationHandle,
   releaseTreeReservation,
   releaseTreeReservationHandle,
@@ -60,6 +61,14 @@ const sessionOpts = { actor, resolvedProfileHash: 'h1', cwd: '/w', writerRunId: 
 const target = { route: 'aux', model: 'vision' }
 
 describe('explicit tree budget reservation handles', () => {
+  it('keeps legacy preflight keys and gives each unsupported UTF-16 sequence a distinct prefix', () => {
+    expect(primaryReservationPrefix('ascii')).toBe('preflight:ascii:')
+    const keys = ['x\uFFFF', 'x\uFFFE', 'x\uD800', 'x\uDC00', 'x\uFFFD']
+    expect(new Set(keys.map(primaryReservationPrefix)).size).toBe(keys.length)
+    for (const key of keys.slice(0, -1))
+      expect(primaryReservationPrefix(key)).toMatch(/^preflight-u16:[0-9a-f]+:$/)
+  })
+
   it('fences stale primary permit release and settlement after writer takeover', async () => {
     for (const terminal of ['release', 'settle'] as const) {
       const { kernel, storage } = setup()
