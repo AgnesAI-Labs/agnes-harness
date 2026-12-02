@@ -8,6 +8,7 @@ export type CliResult = {
   exitCode: number
   lastSeq: number
   credits?: unknown
+  cancelledTools?: Array<{ toolUseId: string; name: string; outcome: 'aborted' }>
   ticket?: string
   text?: string
   /** An `error` turn's code (never its message, which can carry provider text). */

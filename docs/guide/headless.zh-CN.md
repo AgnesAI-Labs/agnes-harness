@@ -26,7 +26,11 @@ CLI 将临时 profile inputs 交给 Host composition 和常规验证，不保存
 
 定时任务与 Webhook 会话沿用有效权限级别。完全访问的权限请求自动允许并记录证据，不转交人工审批；其他权限级别继续遵循无人值守的交接或拒绝设置。明确选择的计划／只读模式保持原有行为。
 
+每次执行 `agh -p` 都会新建独立会话。用 `agh -p --session ID "提示"` 或 `--resume ID` 复用指定会话，用 `--continue` 延续上一会话。本地所有者可以在恢复未加载的空闲会话时传入 `--permission read-only`，为当前一轮降权。daemon 记录实际权限，并在本轮结束时释放会话。带权限恢复返回的 SDK 句柄只能在当前连接提交一次提示，等待 60 秒未使用即过期。下一轮需要重新加载句柄。中断的任务先在原降权限制下取消，随后普通恢复沿用会话的初始权限。会话忙、权限升级或 daemon、沙箱不支持时，命令会在发送提示前报错退出。
+
 ## 无人值守的轮次
+
+打印模式到达墙钟超时时返回退出码 124。遇到需要人工审批的工具会返回 `UNATTENDED_APPROVAL_REFUSED`，模型可继续处理。父回合预约的子会话即使在父回合结束或崩溃恢复后启动，也继承该策略。SDK 的 `runHeadless` 默认保留转交审批，可用 `unattendedApproval: 'refuse'` 显式启用拒止。请求无人值守拒止或服务端硬超时时，SDK 会在每次提交前核对当前连接声明的能力。转发客户端可以按值复制提示选项和引用数组。旧守护进程缺少相应能力时，SDK 会在回合开始前报告兼容性错误。
 
 `agh run`、`runHeadless` 和 `agh -p`（任何 `--mode`）把提示作为无人值守提示发送（SDK 中为 `session.prompt(input, { unattended: true })`）：运行结束前没有人能回答问题。由该提示开启的轮次不向模型提供需要有人在场、会等待或面向在场用户的工具（`ToolMeta.requiresUser`）：`ask_user_question` 以及界面工具 `ui_render`、`ui_update`、`ui_close`、`ui_guide` 不出现在该轮的工具 schema 和发现结果中，对它们的调用按未知工具拒绝。模型还会收到一条上下文说明：本次运行无人值守，应凭自己的判断完成任务，并在最终回复中写明所作的假设。系统提示不变。该标记只属于这一条提示：同一会话的下一轮（例如在 TUI 或 Web 中 `agh --resume ID` 之后）恢复为有人值守，工具全部恢复，上下文说明会注明先前那条已不再适用。审批是另一回事：完全访问不会询问审批；其他权限级别下，没有审批处理器的一次性运行按上文拒绝或挂起，不会静默等待。早于该标记的 daemon 会忽略它。
 
@@ -38,7 +42,7 @@ CLI 将临时 profile inputs 交给 Host composition 和常规验证，不保存
 
 ## 回合上限
 
-提示词自带上限时，模型会通过一条上下文说明得知这一回合的上限，以便安排在上限内完成。提示词可带的上限包括：墙钟时间上限（`agh -p --timeout`、`session.prompt(input, { timeLimitMs })`）、步数上限（`--max-turns`、`maxSteps`）和额度上限（`--max-budget`、`creditLimit`）；只要设了其中一项，说明里就列出生效的步数上限，其中包括 preset 的 `budget.max_steps`。回合的第一次请求列出所有已设置的上限，截止时间以 UTC 时间给出。最接近用尽的那项上限用掉约 50%、75%、90% 时，这条说明各更新一次，写明该上限还剩多少，并依次要求先把核心需求做出来并验证、然后收尾、最后用简短总结结束。开头的说明和前两条阈值说明还会写明：提前结束是预期结果，一旦所要的结果可用且其检查通过，模型就结束这一回合；上限中剩余的部分是天花板，不是用来做额外信心检查、更大范围测试或请求未要求的打磨的预算。开头的说明还写明：从未运行过的结果不算通过检查，模型在结束前要把它运行一次。有时间上限时，每次请求的末尾还附一条简短的 `[turn time]` 说明，给出组装该请求时实测的时间：上限已用多少、还剩多少（精确到 10 秒），并说明这个数字取代之前的任何时间数字，模型不应凭自己的估算断定时间已到。由于它是请求中最新的一条消息，这条说明放在 `<system-reminder>` 块中，标明是运行框架的上下文、不是用户发来的消息，这样模型不会把它当作用户的最新一轮来回应。这条说明只属于这一次请求，从不写入对话，因此长回合的历史里不会每次请求都留下一条过时的数字。模型适配器会把提示词缓存断点放在这条说明之前的对话上，缓存的前缀保持不变。恢复的回合从账本读回截止时间，在下一次请求时据此重新测量。之后没有时间上限的回合不带这条说明。这类回合中的前台 `shell` 命令以及 `job_output` 的等待也会在截止前结束（见[默认工具](../reference/default-tools.zh-CN.md)）。触发条件只看时间、步数和额度。上限说明是实时上下文说明：系统提示及其缓存不变；恢复的回合从账本（`x/core/turn-time-limit`、`x/core/turn-step-cap`）重建上限，不会重复已经发过的说明。提示词没有设置任何上述上限的回合（例如普通的交互回合）不会收到说明（仅有 preset 的步数上限不会触发说明），之后这样的回合会注明先前那条已不再适用。Core 不会在时间上限到达时结束回合：由设置它的客户端在截止时取消回合，`agh -p` 就是这样做的。这些 Core 说明使用英文；其中凡是要求模型去做或去写什么的（上限说明、时间说明、进度检查、无人值守说明和子会话回执说明），末尾都带一行写明本回合提示词所用语言的话，例如 `The user writes in English; keep working and replying in English.`，这样模型回应说明时不会改换工作语言。语言只按提示词的文字书写系统判断（中文、日文、韩文或英文，代码部分不计）；提示词为空、混合多种语言或使用其他语言时，这一行是 `Keep working and replying in the language the user and the task use.`。
+提示词自带上限时，模型会通过一条上下文说明得知这一回合的上限，以便安排在上限内完成。提示词可带的上限包括：墙钟时间上限（`agh -p --timeout`、`session.prompt(input, { timeLimitMs })`）、步数上限（`--max-turns`、`maxSteps`）和额度上限（`--max-budget`、`creditLimit`）；只要设了其中一项，说明里就列出生效的步数上限，其中包括 preset 的 `budget.max_steps`。回合的第一次请求列出所有已设置的上限，截止时间以 UTC 时间给出。最接近用尽的那项上限用掉约 50%、75%、90% 时，这条说明各更新一次，写明该上限还剩多少，并依次要求先把核心需求做出来并验证、然后收尾、最后用简短总结结束。开头的说明和前两条阈值说明还会写明：提前结束是预期结果，一旦所要的结果可用且其检查通过，模型就结束这一回合；上限中剩余的部分是天花板，不是用来做额外信心检查、更大范围测试或请求未要求的打磨的预算。开头的说明还写明：从未运行过的结果不算通过检查，模型在结束前要把它运行一次。有时间上限时，每次请求的末尾还附一条简短的 `[turn time]` 说明，给出组装该请求时实测的时间：上限已用多少、还剩多少（精确到 10 秒），并说明这个数字取代之前的任何时间数字，模型不应凭自己的估算断定时间已到。由于它是请求中最新的一条消息，这条说明放在 `<system-reminder>` 块中，标明是运行框架的上下文、不是用户发来的消息，这样模型不会把它当作用户的最新一轮来回应。这条说明只属于这一次请求，从不写入对话，因此长回合的历史里不会每次请求都留下一条过时的数字。模型适配器会把提示词缓存断点放在这条说明之前的对话上，缓存的前缀保持不变。恢复的回合从账本读回截止时间，在下一次请求时据此重新测量。之后没有时间上限的回合不带这条说明。这类回合中的前台 `shell` 命令以及 `job_output` 的等待也会在截止前结束（见[默认工具](../reference/default-tools.zh-CN.md)）。触发条件只看时间、步数和额度。上限说明是实时上下文说明：系统提示及其缓存不变；恢复的回合从账本（`x/core/turn-time-limit`、`x/core/turn-step-cap`）重建上限，不会重复已经发过的说明。提示词没有设置任何上述上限的回合（例如普通的交互回合）不会收到说明（仅有 preset 的步数上限不会触发说明），之后这样的回合会注明先前那条已不再适用。对于 `agh -p --timeout`，Core 会在截止时取消回合并记录 `aborted` 和 `TIMEOUT`。普通限时回合在步间到期时可发一次禁用工具的收尾请求。`agh -p --max-turns` 用完步数后可额外发一次禁用工具的总结请求，照常计费，退出码仍为 5。这些 Core 说明使用英文；其中凡是要求模型去做或去写什么的（上限说明、时间说明、进度检查、无人值守说明和子会话回执说明），末尾都带一行写明本回合提示词所用语言的话，例如 `The user writes in English; keep working and replying in English.`，这样模型回应说明时不会改换工作语言。语言只按提示词的文字书写系统判断（中文、日文、韩文或英文，代码部分不计）；提示词为空、混合多种语言或使用其他语言时，这一行是 `Keep working and replying in the language the user and the task use.`。
 
 ### 进度检查
 
@@ -82,6 +86,10 @@ CLI 额外添加 `input`。SDK 尚未生成会话 result 时的单项失败会�
 
 指标覆盖各 lane 已观察到的 `turn/start` 至 `turn/end`。耗时为 ledger 时间戳之差，最小为零，不代表 adapter 原始回放耗时。toolCalls 计数 `tool/call` 行。tokens 累加同一 lane/turn 中非 adjustment 的 `cost/ledger`，包括 inference、compaction；字段为 input、output、cacheRead、cacheWrite、reasoning。usageRecords 表示纳入统计的行数；没有 usage 时 tokens 为 null。turn 结束后的延迟/后台行仍在 event stream 中，不回填指标。子会话成本见原始 `subagent/cost` 行，不自动汇总。文本 preview 非持久化事件，不包含在此流中。
 
+CLI 按顺序写出标准输出帧。如果标准输出连续 10 秒没有写入进展，命令会以错误状态退出。回合超时或收到信号时，CLI 会给待写数据短暂的宽限期，并保留超时或信号对应的退出码。如果标准错误仍可写入，CLI 会报告输出不完整。退出时两个输出流共用一个等待期限，即使它们指向同一管道。
+
+Linux 管道和 FIFO 输出需要当前运行时自带的原生模块。如果 CLI 提示模块缺失或过旧，请更新运行时或重新构建 `@agnes/system-node` 后再试。
+
 ## 录制、回放与教学
 
 可选 [`@agnes/model-adapters`](../../packages/model-adapters/README.zh-CN.md) 插件用 `defineModelAdapter` 注册 local-openai、replay、scripted。录制位于模型 adapter 边界，保留 text/thinking delta、工具调用、媒体、usage 和终止事件，不从 UI preview 重建回复。
@@ -114,3 +122,5 @@ const recording = await recordModelResponses(instance, '/absolute/responses.json
 ```
 
 课程作者显式填写 usage，并标为 estimated。成功回复需要一个 usage 和一个终止 done；错误可以用 error 结束。该 adapter 属于 runtime 包，不导入 testkit。
+
+以临时权限恢复单轮会话时，客户端会收到一次性收据。调用 `_agnes/v1/session.promptWithPermission` 时，通过 `_meta["ai.agnes.harness"].permissionReceipt` 传入收据。SDK 句柄可以取消正在执行的这一轮。该轮结束、收据过期或连接重建后，客户端需要重新申请。

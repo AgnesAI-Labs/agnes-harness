@@ -3,14 +3,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { operations } from '@agnes/code'
+import { operations, presets } from '@agnes/code'
 import * as followUpRunner from '@agnes/daemon-rpc/local/follow-up-runner'
 import { createTestHost } from '@agnes/host/testkit'
 import type { Actor, InferenceEvent } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { parseArgs } from '../src/args.js'
 import { bootLocal } from '../src/boot/local.js'
-import { runPrint } from '../src/modes/print.js'
+import { runPrint } from '../src/run-print.js'
 import { TuiApp } from '../src/tui/app.js'
 import { FakeTerminal } from '../src/tui/terminal.js'
 import { testDeps } from './boot-host.js'
@@ -59,8 +59,47 @@ const completion = (): InferenceEvent[] => [
   { type: 'done', reason: 'stop' },
 ]
 
-describe('parked approval across the CLI one-shot boundary', () => {
-  it('print reports the durable ticket and a reopened TUI decides it through Host/daemon/SDK/core', async () => {
+it('runs a cold named print turn read-only and refuses an upgrade before inference', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'agh-print-permission-'))
+  const deps = testDeps(home, {
+    createHostImpl: async () =>
+      (
+        await createTestHost({
+          dataDir: home,
+          presets: {
+            'permission-read-only': presets['permission-read-only']!,
+            'permission-workspace-write': presets['permission-workspace-write']!,
+          },
+          script: [completion()],
+        })
+      ).host,
+  })
+  const print = async (args: string[]) => {
+    const parsed = parseArgs(['-p', 'hello', '--mode', 'json', ...args])
+    const boot = await bootLocal(parsed, deps)
+    try {
+      const io = printIo(home)
+      expect(await runPrint(boot, parsed, io)).toBe(0)
+      return JSON.parse(io.out()) as { sessionId: string; text: string }
+    } finally {
+      await boot.close()
+    }
+  }
+  try {
+    const { sessionId } = await print(['--permission', 'workspace-write'])
+    await expect(print(['--resume', sessionId, '--permission', 'full-access'])).rejects.toThrow()
+    expect(await print(['--session', sessionId, '--permission', 'read-only'])).toMatchObject({
+      sessionId,
+      text: 'approved continuation completed',
+    })
+    expect(await print(['--resume', sessionId])).toMatchObject({ sessionId })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+describe('parked approval across a CLI restart', () => {
+  it('a reopened TUI decides an attended prompt’s durable ticket through Host/daemon/SDK/core', async () => {
     const home = mkdtempSync(join(tmpdir(), 'agnes-resume-flow-'))
     let opens = 0
     const createHostImpl = async () => {
@@ -84,7 +123,7 @@ describe('parked approval across the CLI one-shot boundary', () => {
     let first: Awaited<ReturnType<typeof bootLocal>> | undefined
     let second: Awaited<ReturnType<typeof bootLocal>> | undefined
     let app: TuiApp | undefined
-    let phase = 'initial-print'
+    let phase = 'initial-prompt'
     let targetSessionId: string | undefined
     let approvalSubmitted = false
     const continuation = { started: 0, ended: 0 }
@@ -109,27 +148,20 @@ describe('parked approval across the CLI one-shot boundary', () => {
     )
     try {
       first = await bootLocal(parseArgs(['-p', 'clean']), testDeps(home, { createHostImpl }))
-      const output = printIo(home)
-      expect(await runPrint(first, parseArgs(['-p', 'clean']), output)).toBe(3)
-      const match = /ticket=(\S+) session=(\S+)/.exec(output.out())
-      expect(output.err()).toContain('turn ended: parked (exit 3)')
-      const sessionId = match?.[2]
-      expect(sessionId).toEqual(expect.any(String))
-      const pending = (await first.client.approval.list(sessionId as string)).decisions.find(
+      const initial = await first.client.session.new({ cwd: home })
+      expect((await initial.prompt('clean')).reason).toBe('parked')
+      const sessionId = initial.id
+      const pending = (await first.client.approval.list(sessionId)).decisions.find(
         (value) => value.request.owner === 'core/tool-permission' && !value.result && !value.invalidation,
       )
       expect(pending).toBeDefined()
-      expect(match?.[1]).toBe(pending?.handle.id)
       await first.close()
       first = undefined
 
       phase = 'reopened-boot'
-      second = await bootLocal(
-        parseArgs(['--resume', sessionId as string]),
-        testDeps(home, { createHostImpl }),
-      )
+      second = await bootLocal(parseArgs(['--resume', sessionId]), testDeps(home, { createHostImpl }))
       phase = 'reopened-load'
-      const session = await second.client.session.load(sessionId as string, { cwd: home })
+      const session = await second.client.session.load(sessionId, { cwd: home })
       targetSessionId = session.id
       const term = new FakeTerminal({ columns: 100, rows: 30 })
       app = new TuiApp({ session, term, header: 'Agnes' })
