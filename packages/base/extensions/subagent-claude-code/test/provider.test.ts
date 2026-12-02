@@ -34,7 +34,8 @@ it('streams Claude Code text once and interrupts the process', async () => {
   try {
     await expect(handle.result()).resolves.toMatchObject({ status: 'completed', text: 'echo:hello' })
     const text = events.filter((event) => event.type === 'text')
-    expect(text).toEqual([{ type: 'text', text: 'echo:hello' }])
+    // The child event queue stamps a sequence number on every event; the running status takes 1.
+    expect(text).toEqual([{ type: 'text', text: 'echo:hello', seq: 2 }])
     expect(JSON.stringify(events)).not.toContain('super-secret')
   } finally {
     delete process.env.CLAUDE_CHILD_SECRET

@@ -679,7 +679,11 @@ export async function createCompositionHost(
         const publication = await broadcast('runtime-target', async (container) => {
           const projected = project(target, container.tree, container.host)
           const effective = effectiveCompositionTarget(projected)
-          const nextSources = selectGenerationSources(sources, projected, container.host.profile.packages)
+          // Selected only after the trust check below: selection throws on a removed snapshot, and a
+          // revoked grant must refuse as untrusted before anything is resolved from the new sources.
+          let selected: ReturnType<typeof selectGenerationSources> | undefined
+          const nextSources = () =>
+            (selected ??= selectGenerationSources(sources, projected, container.host.profile.packages))
           container.draining = draining(target.tree.rows, container.tree, container.host)
           // A composition the change does not reach (say a plugin its sessions never enabled) runs the
           // same rows and resources as before; rebuilding its generation would change nothing.
@@ -694,11 +698,11 @@ export async function createCompositionHost(
               options.runtimePluginSources,
             )
             // The same code under a relocated source still needs a fresh authority assembly.
-            if (sameGenerationSourceIdentity(container.applied.sources, nextSources)) return undefined
+            if (sameGenerationSourceIdentity(container.applied.sources, nextSources())) return undefined
           }
           delete container.applied
           const report = await container.host.applyRuntimeTarget(projected)
-          if (report.ok) container.applied = { target: effective, sources: structuredClone(nextSources) }
+          if (report.ok) container.applied = { target: effective, sources: structuredClone(nextSources()) }
           return report
         })
         if (publication.ok) {

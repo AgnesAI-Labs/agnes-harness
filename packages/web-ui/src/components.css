@@ -3141,7 +3141,7 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: var(--s6, 0.375rem);
+    gap: calc(var(--s4) + var(--s2));
     flex-wrap: wrap;
   }
   .agh-catalog-card-title.agnes-ui-button,

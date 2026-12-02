@@ -144,6 +144,9 @@ export async function runPackageLoad(
     snapshotDirectory: () => join(f.home, `client-cache-${run}`),
     runtimeArtifacts: () => ({ desired: artifact, lastGood: artifact }),
   })
+  // Production reads name the adapter owner (the package handler) so concurrent page reads share one
+  // verification batch; each input() here builds fresh closures, so the scope must be named too.
+  const assetAdapterScope = {}
   const input = async (approved = true) => ({
     profile: 'local-dev',
     profileDirectory: f.profileDir,
@@ -153,7 +156,7 @@ export async function runPackageLoad(
       actualIntegrity: cold.value.packages.find((pkg) => pkg.id === id)?.entry.integrity ?? '',
     }),
     refreshInventory: () => inventoryReader.inventory(f.profileDir, { fresh: true }),
-    ...(approved ? { presentation } : {}),
+    ...(approved ? { presentation, assetAdapterScope } : {}),
   })
   try {
     for (const stage of ['readonlyCold', 'readonlyWarm'] as const) {

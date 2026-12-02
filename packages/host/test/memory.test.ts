@@ -381,6 +381,7 @@ it.each(
       expect(JSON.stringify(provider.calls.at(-1)?.system)).not.toContain('Agent memory')
       expect((await memory.readFile('MEMORY.md')).content).toBe('Prefer precise answers.')
     } finally {
+      await memory.close?.()
       await host.close()
       await collector.close()
     }
@@ -444,12 +445,16 @@ it('pins index and topic revisions across tool requests and a model retry, then 
         if (this.calls.length === 0) {
           const memory = host.memory(home, 'human')
           if (!memory) throw new Error('missing memory')
-          for (const [file, content] of [
-            ['topic.md', 'New topic'],
-            ['MEMORY.md', 'New preference [topic](topic.md)'],
-          ] as const) {
-            const prior = await memory.readFile(file)
-            await memory.editFile(file, content, prior.hash)
+          try {
+            for (const [file, content] of [
+              ['topic.md', 'New topic'],
+              ['MEMORY.md', 'New preference [topic](topic.md)'],
+            ] as const) {
+              const prior = await memory.readFile(file)
+              await memory.editFile(file, content, prior.hash)
+            }
+          } finally {
+            await memory.close?.()
           }
         }
         yield* infer(request, options)
@@ -457,8 +462,9 @@ it('pins index and topic revisions across tool requests and a model retry, then 
       return provider
     },
   })
+  let memory: import('@agnes/extension-api').MemorySession | undefined
   try {
-    const memory = host.memory(home, 'human')
+    memory = host.memory(home, 'human')
     if (!memory || !provider) throw new Error('missing memory or provider')
     await memory.configure({ mode: 'auto' })
     for (const [file, content] of [
@@ -512,6 +518,7 @@ it('pins index and topic revisions across tool requests and a model retry, then 
     const refreshed = /Revision: ([a-f0-9]+)/.exec(memoryIndex(provider.calls.at(-1)))?.[1]
     expect(provider.calls.at(-1)?.traceContext?.memoryRevision).toBe(refreshed)
   } finally {
+    await memory?.close?.()
     await host.close()
   }
 })
@@ -597,8 +604,9 @@ it.each(['@agnes/base', '@agnes/code'])(
         () => done,
       ],
     })
+    let sessionMemory: import('@agnes/extension-api').MemorySession | undefined
     try {
-      const sessionMemory = host.memory(home, 'human')
+      sessionMemory = host.memory(home, 'human')
       if (!sessionMemory) throw new Error('Missing memory provider')
       await sessionMemory.configure({ mode: 'auto' })
       const body = '<!-- refinement:r0000000001 -->\nHidden lesson\n<!-- /refinement:r0000000001 -->'
@@ -618,6 +626,7 @@ it.each(['@agnes/base', '@agnes/code'])(
       else expect(result).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
       expect((await sessionMemory.readFile('MEMORY.md')).content).toBe(body)
     } finally {
+      await sessionMemory?.close?.()
       await host.close()
     }
   },
@@ -689,6 +698,7 @@ it('records the official provider’s pre-commit refusals for ordinary write and
     )
     expect((await memory.readFile('MEMORY.md')).hash).toBe(stored.hash)
   } finally {
+    await memory?.close?.()
     await host.close()
   }
 })
@@ -722,8 +732,9 @@ it('a session opened with memory writes off can recall a preference and cannot o
       () => done,
     ],
   })
+  let inspection: import('@agnes/extension-api').MemorySession | undefined
   try {
-    const inspection = host.memory(workspace, 'human')
+    inspection = host.memory(workspace, 'human')
     if (!inspection) throw new Error('Memory unavailable')
     await inspection.configure({ mode: 'auto' })
     const saved = 'Use alpine for the build.'
@@ -754,6 +765,7 @@ it('a session opened with memory writes off can recall a preference and cannot o
     expect(results[2]?.data).toMatchObject({ isError: true })
     expect((await inspection.readFile('MEMORY.md')).content).toBe(saved)
   } finally {
+    await inspection?.close?.()
     await host.close()
   }
 })

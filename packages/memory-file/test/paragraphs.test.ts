@@ -7,6 +7,7 @@ import type {
   MemoryFilePort,
   MemoryParagraphValidity,
   MemoryProposal,
+  MemorySession,
   MemorySource,
   MemoryValidityView,
 } from '@agnes/extension-api'
@@ -23,6 +24,8 @@ const block = (id: string, text: string) => `<!-- refinement:${id} -->\n${text}\
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 
 const homes: string[] = []
+// A session holds its SQLite index open until closed, and Windows cannot remove an open file.
+const sessions: MemorySession[] = []
 const fallback: MemoryFilePort = {
   read: async () => {
     throw new Error('outside memory')
@@ -66,6 +69,7 @@ async function fixture(options: { validity?: MemoryValidityView; home?: string }
     sessionKey: 'one',
     ...(options.validity ? { validity: options.validity } : {}),
   })
+  sessions.push(session)
   const files = (
     turn: number,
     approve: (proposal: MemoryProposal) => Promise<MemoryApprovalResult> = async () => ({
@@ -89,6 +93,7 @@ async function fixture(options: { validity?: MemoryValidityView; home?: string }
 }
 
 afterEach(async () => {
+  for (const session of sessions.splice(0)) await session.close?.()
   await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })))
 })
 

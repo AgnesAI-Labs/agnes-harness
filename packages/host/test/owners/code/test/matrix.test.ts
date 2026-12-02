@@ -120,6 +120,8 @@ describe('preset matrix through the host resolver', () => {
         'ui_close',
         'ui_submit',
         'present',
+        'generate_image',
+        'generate_video',
         'job_output',
         'job_list',
         'job_kill',
@@ -130,7 +132,14 @@ describe('preset matrix through the host resolver', () => {
       ],
       timeout_ms: 120000,
       output_max_bytes: 32768,
-      timeouts: { web_fetch: 30000, skill_helper_import: 240000, shell: 600000, job_output: 310000 },
+      timeouts: {
+        web_fetch: 30000,
+        skill_helper_import: 240000,
+        shell: 600000,
+        job_output: 310000,
+        generate_image: 180000,
+        generate_video: 900000,
+      },
     })
   })
 

@@ -1571,7 +1571,7 @@
   .side-model-row-actions {
     display: inline-flex;
     align-items: center;
-    gap: var(--s6, 6px);
+    gap: calc(var(--s4) + var(--s2));
   }
   .account-media-protocol-wrap {
     margin-top: var(--s8);

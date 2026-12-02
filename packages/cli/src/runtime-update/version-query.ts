@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { createPlatform } from '@agnes/host'
 import type { RuntimeVersionQueryPort } from '@agnes/protocol'
 import type { RuntimeBuildInfo, RuntimeUpdateCheck } from '@agnes/protocol/gen/app-server'
 import { GithubReadError, githubMainSha } from './github-read.js'
@@ -9,14 +10,16 @@ export function createVersionQuery(
   options: { fetcher?: typeof fetch; now?: () => number } = {},
 ): RuntimeVersionQueryPort {
   const identity = Object.freeze({ ...build })
+  // Host owns platform detection; the snapshot is read once because neither value changes at runtime.
+  const { os: platform, arch } = createPlatform().snapshot()
   let pending: Promise<RuntimeUpdateCheck> | undefined
   let lastCheck: RuntimeUpdateCheck | null = null
   let lastError: string | null = null
   const get = () => ({
     build: { ...identity },
     node: process.version,
-    platform: process.platform, // guards-allow-platform: version snapshot only; no platform-dependent behavior.
-    arch: process.arch, // guards-allow-platform: version snapshot only; no platform-dependent behavior.
+    platform,
+    arch,
     canCheck: true,
     canInstall: false as const,
     lastCheck: lastCheck && { ...lastCheck },

@@ -23,7 +23,7 @@
   .plugins-segment-label {
     display: inline-flex;
     align-items: center;
-    gap: var(--s6, 0.375rem);
+    gap: calc(var(--s4) + var(--s2));
   }
   .plugins-market-sections {
     display: grid;
@@ -39,7 +39,7 @@
     margin: 0;
     display: inline-flex;
     align-items: center;
-    gap: var(--s6, 0.375rem);
+    gap: calc(var(--s4) + var(--s2));
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-caption);
     font-weight: var(--font-weight-semibold, 600);
@@ -129,7 +129,7 @@
   .plugins-market-files {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--s6, 0.375rem);
+    gap: calc(var(--s4) + var(--s2));
   }
   .plugins-market-files code {
     padding: var(--s2) var(--s8);
@@ -145,7 +145,7 @@
     border-top: 1px solid var(--agnes-line-primary);
     display: flex;
     align-items: center;
-    gap: var(--s6, 0.375rem);
+    gap: calc(var(--s4) + var(--s2));
     color: var(--agnes-text-tertiary);
     font-size: var(--font-size-caption);
   }
