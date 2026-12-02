@@ -108,10 +108,13 @@ async function setup(
   await controller.open()
   const doc = window.document
   if (options.snapshot) must(doc.querySelector<HappyButton>('.config-account-select')).click()
-  else {
-    must(doc.querySelector<HappyButton>('.config-accounts-welcome [data-provider=more]')).click()
-    must(doc.querySelector<HappyButton>('#config-save')).click()
-  }
+  else must(doc.querySelector<HappyButton>('.config-accounts-welcome [data-provider=more]')).click()
+  // The form submits only while its account page shows it, so act once the page has taken it.
+  const page = options.snapshot ? 'edit' : 'add'
+  await vi.waitFor(() =>
+    expect(doc.querySelector(`[data-testid="account-page-${page}"] #config-provider`)).not.toBeNull(),
+  )
+  if (!options.snapshot) must(doc.querySelector<HappyButton>('#config-save')).click()
   expect((doc.getElementById('config-provider') as unknown as HTMLSelectElement).value).not.toBe('')
   ;(doc.getElementById('config-account-name') as unknown as HTMLInputElement).value = 'Work account'
   const panel = must(doc.querySelector('section[aria-label="订阅登录"]'))
