@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./input-author": "./src/input-author.ts",
     "./command-line": "./src/command-line.ts",
     "./intelligent-ui": "./src/ui-surface-validation.ts",
     "./memory-expiry": "./src/memory-expiry.ts",

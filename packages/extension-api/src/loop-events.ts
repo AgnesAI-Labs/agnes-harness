@@ -21,7 +21,7 @@ export interface LoopEventReturnMap {
   before_model_request: HookReturnMap['before_request']
   after_model_response: void
   before_tool_call: HookReturnMap['tool_call']
-  after_tool_result: HookReturnMap['tool_result']
+  after_tool_result: Pick<HookReturnMap['tool_result'], 'result'>
   turn_end: void
 }
 export type LoopEventName = keyof LoopEventPayloadMap
@@ -52,6 +52,7 @@ export interface LoopEventPort {
   ): Promise<LoopEventReturnMap[E]>
 }
 export interface LoopEventRegistryPort extends LoopEventRegistration {
+  has?(event: LoopEventName): boolean
   dispatch<E extends LoopEventName>(
     event: E,
     payload: LoopEventPayloadMap[E],

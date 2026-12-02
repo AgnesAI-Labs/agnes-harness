@@ -64,6 +64,8 @@ export interface Provider {
     req: RequestBody,
     opts: { signal: AbortSignal; toolNames: string[]; retry?: false },
   ): AsyncIterable<InferenceEvent>
+  /** Pin the deployment conversion and model tariff for this finalized transport request. */
+  bindPricing?: ((req: RequestBody, model: ModelRecord) => number | undefined) | undefined
   models(): ModelRecord[]
   count?(req: RequestBody, opts: { signal: AbortSignal }): Promise<CountResult>
   describeRoute?(

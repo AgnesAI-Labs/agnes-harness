@@ -62,6 +62,8 @@ export interface WorkspacePathArgument {
   arg: string
   access: 'read' | 'write'
   default?: string
+  /** Resolve this path and its literal default relative to the tool's working directory. */
+  relativeTo?: 'cwd'
   nonWorkspaceSchemes?: readonly string[]
 }
 export interface ToolMeta {
@@ -368,6 +370,7 @@ export interface ToolContext {
     list(path: string): Promise<FsEntry[]>
     stat(path: string): Promise<FsStat>
     /** Revision of a snapshot-backed read, when the filesystem supplies one. */
+    resolveResource?(path: string): Promise<string | undefined>
     revision?(path: string): Promise<string | undefined>
     /** Id of the checkpoint taken before this call's latest write to `path`, when the host keeps one. */
     checkpointOf?(path: string): string | undefined
@@ -670,7 +673,13 @@ export function checkToolMeta(meta: unknown): CheckResult {
             ))
         )
           problems.push('paths.nonWorkspaceSchemes: expected URI scheme names')
-        if (Object.keys(p).some((key) => !['arg', 'access', 'default', 'nonWorkspaceSchemes'].includes(key)))
+        if (p.relativeTo !== undefined && p.relativeTo !== 'cwd')
+          problems.push('paths.relativeTo: expected cwd')
+        if (
+          Object.keys(p).some(
+            (key) => !['arg', 'access', 'default', 'relativeTo', 'nonWorkspaceSchemes'].includes(key),
+          )
+        )
           problems.push('paths: unknown key')
       }
     }

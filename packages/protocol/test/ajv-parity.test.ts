@@ -3247,7 +3247,7 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     invalid: [
       { kind: 'compaction', id: 'c', seq: 5, range: [1] },
       { kind: 'compaction', id: 'c', seq: 5, range: [1, 2, 3] },
-      { kind: 'cost', id: 'c', seq: 1, source: 'unknown' },
+      { kind: 'cost', id: 'c', seq: 1, source: 'forecast' },
     ],
     note: 'historical compaction lacks token measurements; range cardinality and source are enforced',
   },

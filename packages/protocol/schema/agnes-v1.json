@@ -91,6 +91,7 @@
               "maxLength": 128,
               "type": "string"
             },
+            "purpose": { "enum": ["image", "file"] },
             "size": {
               "minimum": 0,
               "maximum": 9007199254740991,
@@ -3390,7 +3391,7 @@
                 "type": "number"
               },
               "creditSource": {
-                "enum": ["gateway", "estimated"]
+                "enum": ["gateway", "estimated", "unknown"]
               },
               "purpose": {
                 "type": "string"
@@ -4262,7 +4263,7 @@
               "type": "number"
             },
             "source": {
-              "enum": ["gateway", "estimated"]
+              "enum": ["gateway", "estimated", "unknown"]
             },
             "caller": { "type": "string", "minLength": 1, "maxLength": 256 },
             "label": { "type": "string", "minLength": 1, "maxLength": 64 },
@@ -4698,7 +4699,7 @@
           "minimum": 0
         },
         "creditSource": {
-          "enum": ["gateway", "estimated"]
+          "enum": ["gateway", "estimated", "unknown"]
         },
         "billing": {
           "$ref": "session-v1.json#/$defs/Billing"
@@ -7311,7 +7312,11 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": { "enum": ["text", "image"] },
-          "description": "Explicit accepted input types; omission inherits the model catalogue or text fallback."
+          "description": "Accepted input types from the catalogue or a user override."
+        },
+        "inputUserOverride": {
+          "type": "boolean",
+          "description": "True only for an explicit user input override."
         },
         "reasoning": { "type": "boolean" },
         "thinkingLevelMap": { "type": "object", "additionalProperties": { "type": "string" } },
@@ -7561,6 +7566,12 @@
       "additionalProperties": false,
       "required": ["models", "verified"],
       "properties": {
+        "catalogueEffect": { "enum": ["new-sessions", "restart-required"] },
+        "excludedModelIds": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 256 },
+          "maxItems": 4096
+        },
         "models": {
           "type": "array",
           "items": {

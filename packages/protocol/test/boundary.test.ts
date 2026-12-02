@@ -191,6 +191,7 @@ describe('protocol src boundary', () => {
         'parseLoopSpecifier',
         'pluginFailureHelp',
         'decodeAttachmentData',
+        'decodeOriginalImage',
         'USER_MESSAGE_ATTACHMENT_LIMITS',
         'validateUserAttachments',
         'fromAcpPrompt',

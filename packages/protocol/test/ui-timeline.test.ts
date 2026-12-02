@@ -30,7 +30,7 @@ const nodes = [
     expiresAt: '2026-09-10T00:00:00Z',
     requestSeq: 4,
   },
-  { kind: 'cost', id: 'c', seq: 5, source: 'estimated' },
+  { kind: 'cost', id: 'c', seq: 5, source: 'unknown' },
   {
     kind: 'artifact',
     id: 'f',
