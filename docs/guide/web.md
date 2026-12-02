@@ -33,7 +33,7 @@ The gallery promotes showcase applications. Missing flagship packages produce no
 
 ## Start and connect
 
-The **MHS** sidebar entry embeds the online MHS website in the main area (`https://agh.agnes-ai.cn/` in Simplified Chinese and `https://agh.agnes-ai.cn/en/` in English) and collapses the desktop sidebar; choosing **Open Hub** (`进入使用` in Simplified Chinese) navigates the embedded frame to the MHS Hub console (`https://mhs.agnes-ai.cn`). A bar above the embedded frame keeps an internet-access / offline notice and an **Open in browser** link so you can open the site directly if the embedded frame cannot reach it.
+The **MHS** sidebar entry embeds the online MHS website in the main area (`https://agh.agnes-ai.cn/` in Simplified Chinese and `https://agh.agnes-ai.cn/en/` in English) while keeping the same sidebar collapse behavior as other pages (showing a floating expand toggle when collapsed); choosing **Open Hub** (`进入使用` in Simplified Chinese) navigates the embedded frame to the MHS Hub console (`https://mhs.agnes-ai.cn`). When offline, a notice bar above the embedded frame provides an **Open in browser** link.
 
 Because the MHS page loads external online sites, it requires network access and is not bundled with Harness. The main Web page admits only explicit site and Hub origins in `frame-src` (never wildcards); `AGNES_MHS_SITE_URL` and `AGNES_MHS_HUB_URL` can configure explicit `https:` (or loopback/private-IPv4 `http:`) origins for local or staging environments. `cos-agent-default.agnes-ai.cn` and `cos-agent-default.agnes-ai.com` remain permitted only for images and media; scripts and API connections retain their existing policy.
 
