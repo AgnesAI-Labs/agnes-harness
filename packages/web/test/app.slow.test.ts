@@ -4877,7 +4877,6 @@ it.each([false, true])(
     await vi.waitFor(() => expect(config).toHaveBeenCalledTimes(reads.configs + 2))
     await vi.waitFor(() => expect(skins).toHaveBeenCalledTimes(reads.skins + 2))
     const recoveringConfig = deferred<{ configured: boolean; profile: string }>()
-    config.mockImplementationOnce(() => recoveringConfig.promise)
     const beforeRecovery = rosters()
     const connection = (event: string) => {
       for (const [name, listener] of on.mock.calls) if (name === event) listener()
@@ -4886,10 +4885,15 @@ it.each([false, true])(
       connection('reconnecting')
       // Let the offline invalidation finish before returning online; it cannot stand in for recovery.
       await new Promise((resolve) => setTimeout(resolve, 300))
+      const beforeReconnect = config.mock.calls.length
+      // Other controls also read configuration on reconnect. Hold every read so the model
+      // refresh cannot finish, without coupling this regression to those controls' read counts.
+      config.mockImplementation(() => recoveringConfig.promise)
       connection('reconnected')
-      await vi.waitFor(() => expect(config).toHaveBeenCalledTimes(reads.configs + 3))
+      await vi.waitFor(() => expect(config.mock.calls.length).toBeGreaterThan(beforeReconnect))
       await vi.waitFor(() => expect(rosters()).toBeGreaterThan(beforeRecovery))
     } finally {
+      config.mockResolvedValue({ configured: true, profile: 'local-dev' })
       recoveringConfig.resolve({ configured: true, profile: 'local-dev' })
     }
   },
