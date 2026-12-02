@@ -47,6 +47,8 @@ export interface ClientModuleStatus {
 
 export interface ClientRoster {
   application?: import('@agnes/protocol').ApplicationState
+  /** Suspend approved UI when either read fails; a readable roster can still confirm withdrawal. */
+  presentationUnavailable?: 'roster' | 'application'
   revision: string
   modules: ReadyClientModule[]
   statuses: ClientModuleStatus[]

@@ -71,9 +71,13 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
   let disposed = false
   const startedExceptions = new Map<string, ReadyClientModule>()
   let reloadRequired = false
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryIdentity: string | undefined
+  let retryAttempt = 0
   let blockedPackages = new Set<string>()
   ctx.effect(() => () => {
     disposed = true
+    clearTimeout(retryTimer)
     generation++
     latestRead?.replace()
     for (const state of packages.values()) state.attempt?.abort()
@@ -282,7 +286,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
     const modules = roster.modules.filter((mod) =>
       validDocumentAdmission(mod.documentAdmission, mod.contentDigest),
     )
-    if (!reloadRequired && startedExceptions.size) {
+    if (roster.presentationUnavailable !== 'roster' && !reloadRequired && startedExceptions.size) {
       const byRow = new Map(modules.map((mod) => [rowKey(mod), mod]))
       reloadRequired = [...startedExceptions].some(([rowId, previous]) => {
         const next = byRow.get(rowId)
@@ -297,7 +301,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       })
       if (reloadRequired) source.reloadRequired?.()
     }
-    if (!reloadRequired) return { ...roster, modules }
+    if (!reloadRequired && !roster.presentationUnavailable) return { ...roster, modules }
     const { application: _application, ...facts } = roster
     return { ...facts, modules: modules.filter((mod) => mod.documentAdmission.kind === 'release') }
   }
@@ -519,7 +523,9 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       const roster = selectRoster(
         raw ?? {
           revision: '',
-          // Keep mounted release UI for offline history, but retire exceptions and pending targets.
+          // An unreadable grant is not a withdrawal. Suspend exceptions and pending targets,
+          // retaining their imported identities for verification when authority can be read again.
+          presentationUnavailable: 'roster',
           modules: [...packages.values()].flatMap(({ active, phase }) =>
             phase === 'active' && active?.documentAdmission.kind === 'release' ? [active] : [],
           ),
@@ -529,6 +535,8 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       const waits = plan(roster, raw && { reload })
       source.commit?.(roster)
       projectBlockedStatuses(roster)
+      if (raw && !raw.presentationUnavailable) retryAttempt = 0
+      else retryAuthorityRead(request, identity)
       return waits
     })
     planning = commit.then(
@@ -536,6 +544,19 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       () => undefined,
     )
     return commit
+  }
+
+  function retryAuthorityRead(request: number, identity: string | undefined): void {
+    if (reloadRequired || !startedExceptions.size || source.available?.() !== true) return
+    const delay = [1000, 2000, 5000][retryAttempt]
+    if (delay === undefined) return
+    retryAttempt++
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      if (disposed || request !== generation || identity !== source.identity?.() || !source.available?.())
+        return
+      void runDiff().catch(() => console.warn('[client-modules] authority retry failed'))
+    }, delay)
   }
 
   function retirePending(): number {
@@ -561,6 +582,10 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
   function runDiff(reload?: ReloadHint, join = false): Promise<void> {
     if (disposed) return Promise.resolve()
     const identity = source.identity?.()
+    if (identity !== retryIdentity) {
+      retryIdentity = identity
+      retryAttempt = 0
+    }
     // Readiness callers may share the same in-flight authority read. Invalidation and reload
     // always retire pending work and reread; they must not reuse a possibly revoked grant.
     if (
@@ -571,6 +596,8 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       latestRead.request === generation
     )
       return awaitLatest(latestRead)
+    clearTimeout(retryTimer)
+    retryTimer = undefined
     const request = retirePending()
     const planned = Promise.resolve()
       .then(() => source.list())

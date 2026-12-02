@@ -45,12 +45,16 @@ export function createBrowserClientRoster(
           client.request('_agnes/v1/applications.get', { profile }),
         ).catch(() => undefined),
       ])
+      // Preserve readable roster facts for withdrawal checks. The reconciler suspends all
+      // approved assets until the application read succeeds, even when their rows remain here.
       const modules = readyRosterModules(roster.rows ?? [], profile).filter(
         ({ documentAdmission }) =>
           documentAdmission.kind === 'release' ||
+          application === undefined ||
           documentAdmission.presentationRevision === application?.revision,
       )
       return {
+        ...(application === undefined ? { presentationUnavailable: 'application' as const } : {}),
         ...(application && modules.length ? { application } : {}),
         revision: roster.revision,
         modules,
