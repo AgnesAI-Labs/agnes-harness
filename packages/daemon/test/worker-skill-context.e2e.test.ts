@@ -27,13 +27,16 @@ const roots: string[] = []
 // Includes candidate merge/remove edits and bounded shell waits with retained background children.
 // Tool schemas now carry standard #/$defs refs and no $id (8db85dc27).
 // Background job tools (job_kill, job_list, job_output) are loaded up front.
-const EXPECTED_SKILL_TOOL_SCHEMA_HASH = '9d748eaa9204746efd27360f9f06775f524bfb657efb8c16cecc9a9e2698b500'
+// Media tools (generate_image, generate_video) from agnes/media-gen are loaded up front.
+const EXPECTED_SKILL_TOOL_SCHEMA_HASH = '1848f466717c8e79b4fff5b94c725faa919c9e2f6e5d89afcc99904dc80ffcfa'
 const expectedToolNames = [
   'ask_user_question',
   'compact',
   'edit',
   'exit_plan_mode',
   'find',
+  'generate_image',
+  'generate_video',
   'grep',
   'job_kill',
   'job_list',

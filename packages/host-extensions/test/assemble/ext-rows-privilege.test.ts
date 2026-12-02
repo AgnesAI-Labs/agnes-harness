@@ -62,17 +62,17 @@ describe('verified ext: row privilege grants', () => {
         contextBlocking: true,
         isolatedHooks: true,
         governanceHooks: true,
-        hookRank: 15,
+        hookRank: 16,
       },
-      { sessionTasks: true, childControl: true, computerUse: true, hookRank: 13 },
+      { sessionTasks: true, childControl: true, computerUse: true, hookRank: 14 },
       {
         sessionTasks: true,
         childControl: true,
         privacyTrajectory: true,
         governanceHooks: true,
-        hookRank: 16,
+        hookRank: 17,
       },
-      { sessionTasks: true, childControl: true, skillDiscovery: true, hookRank: 18 },
+      { sessionTasks: true, childControl: true, skillDiscovery: true, hookRank: 19 },
     ])
     // The task scope goes to the goal plugin alone; the refine plugin gets the refinement switch.
     expect(h.authority.extension(h.pkg.id, 'agnes/goal', h.modules.get(h.pkg.id))).toMatchObject({
@@ -121,7 +121,7 @@ describe('verified ext: row privilege grants', () => {
       sessionTasks: true,
       childControl: true,
       computerUse: true,
-      hookRank: 13,
+      hookRank: 14,
     })
   })
   it.each([
