@@ -110,20 +110,17 @@ describe('home entry names', () => {
       await act(async () => root.render(createElement(MhsEmbeddedPage, { context: { t: zhT } })))
       const zhFrame = await waitFor(() => {
         const frame = host.querySelector('[data-testid="mhs-embed-frame"]')
-        if (!frame || !document.body.classList.contains('sidebar-collapsed'))
-          throw new Error('mhs zh page not yet mounted')
+        if (!frame) throw new Error('mhs zh iframe missing')
         return frame
+      })
+      // Flush React's post-commit passive effects after React.lazy resolves before firing window events.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
       })
       expect(zhFrame.tagName).toBe('IFRAME')
       expect(zhFrame.getAttribute('src')).toBe(`${DEFAULT_MHS_SITE_URL}/`)
-      const zhHint = host.querySelector('[data-testid="mhs-network-hint"]')
-      const zhExternal = host.querySelector('[data-testid="mhs-open-external"]')
-      expect(zhHint?.textContent).toBe(zhT('home.mhs.networkHint'))
-      expect(zhExternal?.tagName).toBe('A')
-      expect(zhExternal?.getAttribute('href')).toBe(`${DEFAULT_MHS_SITE_URL}/`)
-      expect(zhExternal?.getAttribute('target')).toBe('_blank')
-      expect(zhExternal?.getAttribute('rel')).toBe('noopener noreferrer')
-      expect(zhExternal?.textContent).toContain('在浏览器中打开')
+      expect(document.body.classList.contains('sidebar-collapsed')).toBe(false)
+      expect(host.querySelector('[data-testid="mhs-embed-bar"]')).toBeNull()
       await act(async () => {
         window.dispatchEvent(new Event('offline'))
       })
@@ -131,13 +128,16 @@ describe('home entry names', () => {
       expect(host.querySelector('[data-testid="mhs-network-hint"]')?.textContent).toBe(
         zhT('home.mhs.offlineHint'),
       )
+      const zhExternal = host.querySelector('[data-testid="mhs-open-external"]')
+      expect(zhExternal?.tagName).toBe('A')
+      expect(zhExternal?.getAttribute('href')).toBe(`${DEFAULT_MHS_SITE_URL}/`)
+      expect(zhExternal?.getAttribute('target')).toBe('_blank')
+      expect(zhExternal?.getAttribute('rel')).toBe('noopener noreferrer')
+      expect(zhExternal?.textContent).toContain('在浏览器中打开')
       await act(async () => {
         window.dispatchEvent(new Event('online'))
       })
-      expect(host.querySelector('[data-testid="mhs-embed-bar"]')?.getAttribute('data-offline')).toBeNull()
-      expect(host.querySelector('[data-testid="mhs-network-hint"]')?.textContent).toBe(
-        zhT('home.mhs.networkHint'),
-      )
+      expect(host.querySelector('[data-testid="mhs-embed-bar"]')).toBeNull()
       await act(async () => root.render(createElement(MhsEmbeddedPage, { context: { t: enT } })))
       const enFrame = await waitFor(() => {
         const frame = host.querySelector('[data-testid="mhs-embed-frame"]')
@@ -145,12 +145,19 @@ describe('home entry names', () => {
         return frame
       })
       expect(enFrame.getAttribute('src')).toBe(`${DEFAULT_MHS_SITE_URL}/en/`)
+      expect(host.querySelector('[data-testid="mhs-embed-bar"]')).toBeNull()
+      await act(async () => {
+        window.dispatchEvent(new Event('offline'))
+      })
       expect(host.querySelector('[data-testid="mhs-network-hint"]')?.textContent).toBe(
-        enT('home.mhs.networkHint'),
+        enT('home.mhs.offlineHint'),
       )
       const enExternal = host.querySelector('[data-testid="mhs-open-external"]')
       expect(enExternal?.getAttribute('href')).toBe(`${DEFAULT_MHS_SITE_URL}/en/`)
       expect(enExternal?.textContent).toContain('Open in browser')
+      await act(async () => {
+        window.dispatchEvent(new Event('online'))
+      })
       await act(async () => root.unmount())
       expect(document.body.classList.contains('sidebar-collapsed')).toBe(false)
       expect(requestedUrls).toEqual([])
