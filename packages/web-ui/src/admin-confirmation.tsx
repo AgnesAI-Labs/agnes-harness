@@ -21,6 +21,26 @@ import { type LocaleTranslator, useUiText } from './ui-locale.js'
 
 type Fact = readonly [label: string, value: ReactNode, mono?: boolean]
 
+/** Extracts the explicit algorithm prefix from an SRI digest (e.g. "sha256-..." -> "SHA256"). */
+export function digestAlgorithm(value: string | undefined): string | undefined {
+  if (!value) return undefined
+  const match = /^(sha256|sha384|sha512)-/i.exec(value.trim())
+  return match?.[1]?.toUpperCase()
+}
+
+function formatDigestLabel(t: LocaleTranslator, baseKey: string, value: string | undefined): string {
+  const alg = digestAlgorithm(value)
+  return alg ? t(`${baseKey}-with-alg`, { alg }) : t(baseKey)
+}
+
+function normalizeSourceRef(value: string): string {
+  return value.trim().replace(/^(?:file|path|local):/i, '')
+}
+
+function samePackageSource(a: PackagePreview['source'], b: PackagePreview['source']): boolean {
+  return a.type === b.type && normalizeSourceRef(a.ref) === normalizeSourceRef(b.ref)
+}
+
 function FactsList({ items, flat = false }: { items: readonly Fact[]; flat?: boolean }): JSX.Element {
   const rows: FactRow[] = items.map(([label, value, mono], index) => ({
     key: `${index}:${label}`,
@@ -313,10 +333,30 @@ function Dependencies({
   )
 }
 
-function Warnings({ preview, t }: { preview: PackagePreview; t: LocaleTranslator }): JSX.Element {
+function filterWarnings(
+  warnings: PackagePreview['warnings'],
+  omitCodes?: readonly string[],
+): PackagePreview['warnings'] {
+  const seen = new Set(omitCodes ?? [])
+  const result: PackagePreview['warnings'][number][] = []
+  for (const warning of warnings) {
+    if (seen.has(warning.code)) continue
+    seen.add(warning.code)
+    result.push(warning)
+  }
+  return result
+}
+
+function Warnings({
+  warnings,
+  t,
+}: {
+  warnings: PackagePreview['warnings']
+  t: LocaleTranslator
+}): JSX.Element {
   return (
     <TextList
-      items={preview.warnings.map((warning) =>
+      items={warnings.map((warning) =>
         t('warning.label', { code: warning.code, message: warning.safeMessage }),
       )}
       empty={t('empty.warnings')}
@@ -339,27 +379,65 @@ function hasCapabilityDiff(preview: PackagePreview): boolean {
 export function PreviewConfirmationFacts({
   preview,
   embedded = false,
+  omitWarningCodes,
 }: {
   preview: PackagePreview
   /** Embedded inside InstallReview's Technical Details: omits lead boilerplate and empty accordions. */
   embedded?: boolean
+  /** Warning codes already rendered in an enclosing review banner so each code is shown once. */
+  omitWarningCodes?: readonly string[] | undefined
 }): JSX.Element {
   const { locale, t } = useUiText(ADMIN_CONFIRMATION_LOCALE_NAMESPACE, adminConfirmationLocaleCatalog)
   const { t: adminText } = useUiText(ADMIN_LOCALE_NAMESPACE, adminLocaleCatalog)
-  const treeDigest = preview.provenance.treeIntegrity ?? preview.provenance.integrity
-  const distinctTreeDigest = treeDigest && treeDigest !== preview.integrity
-  const resolvedSource = preview.provenance.resolvedLocation
-    ? `${sourceLabel(preview.source, adminText)} · ${preview.provenance.resolvedLocation}`
-    : sourceLabel(preview.source, adminText)
+  const requestedSource = sourceLabel(preview.source, adminText)
+  const provenanceSourceDiffers = !samePackageSource(preview.source, preview.provenance.source)
+  const resolvedLocation = preview.provenance.resolvedLocation?.trim()
+  const normalizedLocation = resolvedLocation ? normalizeSourceRef(resolvedLocation) : ''
+  const distinctLocation =
+    resolvedLocation &&
+    normalizedLocation !== normalizeSourceRef(preview.source.ref) &&
+    normalizedLocation !== normalizeSourceRef(preview.provenance.source.ref)
+      ? resolvedLocation
+      : undefined
+  const treeIntegrity = preview.provenance.treeIntegrity
+  const provenanceIntegrity = preview.provenance.integrity
+  const treeMatchesPackage = treeIntegrity !== undefined && treeIntegrity === preview.integrity
+  const distinctTreeIntegrity = treeIntegrity && !treeMatchesPackage ? treeIntegrity : undefined
+  const distinctProvenanceIntegrity =
+    provenanceIntegrity && provenanceIntegrity !== preview.integrity && provenanceIntegrity !== treeIntegrity
+      ? provenanceIntegrity
+      : undefined
+  const primaryDigestLabel = formatDigestLabel(
+    t,
+    treeMatchesPackage ? 'fact.tree-digest' : 'fact.integrity',
+    preview.integrity,
+  )
   const facts: Fact[] = [
     [t('fact.version'), preview.version, true],
-    [t('fact.source'), resolvedSource, true],
-    [
-      t(distinctTreeDigest ? 'fact.integrity' : 'fact.tree-digest'),
-      hashValue(preview.integrity, t(distinctTreeDigest ? 'fact.integrity' : 'fact.tree-digest')),
-    ],
-    ...(distinctTreeDigest
-      ? ([[t('fact.tree-digest'), hashValue(treeDigest, t('fact.tree-digest'))]] as const)
+    [t('fact.source'), requestedSource, true],
+    ...(provenanceSourceDiffers
+      ? ([[t('fact.provenance-source'), sourceLabel(preview.provenance.source, adminText), true]] as const)
+      : []),
+    ...(distinctLocation ? ([[t('fact.resolved-location'), distinctLocation, true]] as const) : []),
+    [primaryDigestLabel, hashValue(preview.integrity, primaryDigestLabel)],
+    ...(distinctProvenanceIntegrity
+      ? ([
+          [
+            formatDigestLabel(t, 'fact.provenance-integrity', distinctProvenanceIntegrity),
+            hashValue(
+              distinctProvenanceIntegrity,
+              formatDigestLabel(t, 'fact.provenance-integrity', distinctProvenanceIntegrity),
+            ),
+          ],
+        ] as const)
+      : []),
+    ...(distinctTreeIntegrity
+      ? ([
+          [
+            formatDigestLabel(t, 'fact.tree-digest', distinctTreeIntegrity),
+            hashValue(distinctTreeIntegrity, formatDigestLabel(t, 'fact.tree-digest', distinctTreeIntegrity)),
+          ],
+        ] as const)
       : []),
     [
       t('fact.capability-hash'),
@@ -385,14 +463,15 @@ export function PreviewConfirmationFacts({
       t(preview.provenance.signatureVerified ? 'value.verified' : 'value.unverified'),
     ],
   ]
+  const visibleWarnings = filterWarnings(preview.warnings, omitWarningCodes)
   const hasContributions = preview.contributions.length > 0
   const hasDiff = hasCapabilityDiff(preview)
   const hasDependencies = Object.keys(preview.dependencies).length > 0
-  const hasAlerts = preview.warnings.length > 0 || preview.blockers.length > 0
+  const hasAlerts = visibleWarnings.length > 0 || preview.blockers.length > 0
   return (
     <>
       {!embedded && <p className="confirm-facts-lead">{t('lead.preview')}</p>}
-      <FactsList items={facts} />
+      <FactsList items={facts} flat={embedded} />
       {(!embedded || hasContributions) && (
         <ReviewSection title={t('section.reported-contributions')}>
           <Contributions values={preview.contributions} t={t} adminText={adminText} />
@@ -410,7 +489,7 @@ export function PreviewConfirmationFacts({
       )}
       {(!embedded || hasAlerts) && (
         <ReviewSection title={t('section.warnings-blockers')}>
-          <Warnings preview={preview} t={t} />
+          <Warnings warnings={visibleWarnings} t={t} />
           <Blockers values={preview.blockers} t={t} adminText={adminText} />
         </ReviewSection>
       )}
@@ -493,15 +572,17 @@ export function UpdateActivationFacts({
   installed,
   preview,
   embedded = false,
+  omitWarningCodes,
 }: {
   installed: PackageInstalledDescriptor
   preview: PackagePreview
   embedded?: boolean
+  omitWarningCodes?: readonly string[] | undefined
 }): JSX.Element {
   const { t } = useUiText(ADMIN_CONFIRMATION_LOCALE_NAMESPACE, adminConfirmationLocaleCatalog)
   return (
     <>
-      <PreviewConfirmationFacts preview={preview} embedded={embedded} />
+      <PreviewConfirmationFacts preview={preview} embedded={embedded} omitWarningCodes={omitWarningCodes} />
       <ReviewSection title={t('section.current-baseline')}>
         <FactsList
           flat
@@ -521,16 +602,12 @@ export function UpdateActivationFacts({
                   : t('fact.not-confirmed'),
               !installed.actualIntegrity,
             ],
-            [
-              t('fact.target-trust-integrity'),
-              hashValue(preview.integrity, t('fact.target-trust-integrity')),
-            ],
+            [t('fact.target-trust-integrity'), t('value.same-as-target-above')],
             [
               t('fact.target-capability-hash'),
               preview.capabilityHash
-                ? hashValue(preview.capabilityHash, t('fact.target-capability-hash'))
+                ? t('value.same-as-target-capability-above')
                 : t('value.not-reported-cannot-activate'),
-              !preview.capabilityHash,
             ],
           ]}
         />

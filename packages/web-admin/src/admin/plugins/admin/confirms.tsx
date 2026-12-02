@@ -46,10 +46,15 @@ export function PreviewFacts({
 }) {
   const bundled = preview.bundledOrigin !== undefined
   const origin = resolveTrustOrigin({
-    builtin: current ? isBuiltinPlugin(current) : false,
     bundled,
     provenance: preview.provenance,
+    source: preview.source,
   })
+  const omitWarningCodes =
+    preview.provenance.signatureVerified !== true ? (['unverified-provenance'] as const) : undefined
+  const hasVisibleAlerts =
+    preview.blockers.length > 0 ||
+    preview.warnings.some((warning) => !omitWarningCodes?.includes(warning.code as 'unverified-provenance'))
   return (
     <>
       {current ? (
@@ -63,9 +68,16 @@ export function PreviewFacts({
           t={t}
         />
       )}
-      <ProvenanceReview value={preview.provenance} bundled={bundled} t={t} />
+      <ProvenanceReview
+        value={preview.provenance}
+        source={preview.source}
+        integrity={preview.integrity}
+        bundled={bundled}
+        showFacts={false}
+        t={t}
+      />
       {/* A blocker or warning is why the user is reading this: show it without a click. */}
-      <Technical open={preview.blockers.length > 0 || preview.warnings.length > 0}>
+      <Technical open={hasVisibleAlerts}>
         {current && (
           <CapabilityReview
             value={preview.declaredCapabilities}
@@ -76,9 +88,14 @@ export function PreviewFacts({
           />
         )}
         {current && combined ? (
-          <UpdateActivationFacts installed={current} preview={preview} embedded />
+          <UpdateActivationFacts
+            installed={current}
+            preview={preview}
+            embedded
+            omitWarningCodes={omitWarningCodes}
+          />
         ) : (
-          <PreviewConfirmationFacts preview={preview} embedded />
+          <PreviewConfirmationFacts preview={preview} embedded omitWarningCodes={omitWarningCodes} />
         )}
       </Technical>
     </>
@@ -93,18 +110,20 @@ export function PreviewTechnicalFacts({
   preview,
   current,
   combined,
+  omitWarningCodes,
   t,
 }: {
   preview: PackagePreview
   current: PackageInstalledDescriptor | undefined
   combined: boolean
+  omitWarningCodes?: readonly string[] | undefined
   t: Text
 }) {
   const bundled = preview.bundledOrigin !== undefined
   const origin = resolveTrustOrigin({
-    builtin: current ? isBuiltinPlugin(current) : false,
     bundled,
     provenance: preview.provenance,
+    source: preview.source,
   })
   return (
     <div className="install-review-technical-body">
@@ -132,9 +151,14 @@ export function PreviewTechnicalFacts({
         />
       )}
       {current && combined ? (
-        <UpdateActivationFacts installed={current} preview={preview} embedded />
+        <UpdateActivationFacts
+          installed={current}
+          preview={preview}
+          embedded
+          omitWarningCodes={omitWarningCodes}
+        />
       ) : (
-        <PreviewConfirmationFacts preview={preview} embedded />
+        <PreviewConfirmationFacts preview={preview} embedded omitWarningCodes={omitWarningCodes} />
       )}
     </div>
   )
@@ -143,9 +167,9 @@ export function PreviewTechnicalFacts({
 export function EnableFacts({ item, t }: { item: PackageInstalledDescriptor; t: Text }) {
   const bundled = item.bundledOrigin !== undefined
   const origin = resolveTrustOrigin({
-    builtin: isBuiltinPlugin(item),
     bundled,
     provenance: item.provenance,
+    source: item.source,
   })
   return (
     <>
@@ -155,7 +179,13 @@ export function EnableFacts({ item, t }: { item: PackageInstalledDescriptor; t: 
         origin={origin}
         t={t}
       />
-      <ProvenanceReview value={item.provenance} bundled={bundled} t={t} />
+      <ProvenanceReview
+        value={item.provenance}
+        source={item.source}
+        integrity={item.integrity}
+        bundled={bundled}
+        t={t}
+      />
       {!item.trusted && (
         <Technical open={item.blockers.length > 0}>
           <TrustConfirmationFacts item={item} leadKey="lead.trust-enable" />

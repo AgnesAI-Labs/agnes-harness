@@ -204,7 +204,23 @@ export function PluginInstallReview({
   const requests = capabilityRequests(preview.declaredCapabilities, t)
   const blocked = preview.blockers.length > 0
   const bundled = preview.bundledOrigin !== undefined
-  const origin = resolveTrustOrigin({ bundled, provenance: preview.provenance })
+  const origin = resolveTrustOrigin({
+    bundled,
+    provenance: preview.provenance,
+    source: preview.source,
+  })
+  const bannerWarnings: PackagePreview['warnings'][number][] = []
+  const seenWarningCodes = new Set<string>()
+  for (const warning of preview.warnings) {
+    if (warning.code === 'unverified-provenance' && preview.provenance.signatureVerified !== true) continue
+    if (seenWarningCodes.has(warning.code)) continue
+    seenWarningCodes.add(warning.code)
+    bannerWarnings.push(warning)
+  }
+  const omitWarningCodes = [
+    ...(preview.provenance.signatureVerified !== true ? ['unverified-provenance'] : []),
+    ...bannerWarnings.map((warning) => warning.code),
+  ]
   return (
     <InstallReview
       name={name}
@@ -247,12 +263,7 @@ export function PluginInstallReview({
       verified={preview.provenance.signatureVerified}
       bundled={bundled}
       source={[tier, shortSource(preview.source)].filter(Boolean).join(' · ')}
-      warnings={preview.warnings
-        .filter(
-          (warning) =>
-            warning.code !== 'unverified-provenance' || preview.provenance.signatureVerified === true,
-        )
-        .map((warning) => warningText(warning, t))}
+      warnings={bannerWarnings.map((warning) => warningText(warning, t))}
       notices={
         blocked ? (
           <Banner tone="error" data-testid="install-review-blocked">
@@ -265,7 +276,15 @@ export function PluginInstallReview({
           </Banner>
         ) : undefined
       }
-      technical={<PreviewTechnicalFacts preview={preview} current={current} combined={combined} t={t} />}
+      technical={
+        <PreviewTechnicalFacts
+          preview={preview}
+          current={current}
+          combined={combined}
+          omitWarningCodes={omitWarningCodes}
+          t={t}
+        />
+      }
       error={error ? (error.message ? error.message : t('error.operation-failed')) : undefined}
       {...(error ? { onRetry: () => onConfirm(enableAfter) } : {})}
       actions={

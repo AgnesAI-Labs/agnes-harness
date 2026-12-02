@@ -46,7 +46,7 @@
     line-height: 1.5;
   }
   .runtime-table-scroll :is(th, td) {
-    padding: var(--s8) var(--s10, 0.625rem);
+    padding: var(--s8);
     text-align: start;
     vertical-align: top;
     overflow-wrap: anywhere;
@@ -56,7 +56,8 @@
     background: var(--agnes-bg-subtle);
     color: var(--agnes-text-secondary);
     font-weight: var(--font-weight-semibold);
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: break-word;
   }
   .runtime-table-scroll tbody td {
     border-top: 1px solid var(--agnes-line-subtle);

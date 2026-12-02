@@ -723,6 +723,19 @@
     font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
   }
+  .agnes-settings-choices--inline .appearance-option-name {
+    color: inherit;
+    font-size: var(--font-size-xs);
+    font-weight: inherit;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+  @media (max-width: 520px) {
+    .agnes-settings-choices--inline .appearance-option-name {
+      white-space: normal;
+      overflow-wrap: break-word;
+    }
+  }
   .appearance-option-hint {
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
@@ -976,6 +989,61 @@
     margin: 0;
     opacity: 0;
     cursor: pointer;
+  }
+  /* Inline segmented-pill choices (Prompt preview view, OTLP policies) keep real radios while
+     overriding @layer app .appearance-option card padding and checked tint. */
+  fieldset.agnes-settings-choices.agnes-settings-choices--inline {
+    display: inline-flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s2);
+    width: fit-content;
+    max-width: 100%;
+    padding: 3px;
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-segmented);
+    background: var(--agnes-segment-track);
+    box-shadow: none;
+  }
+  fieldset.agnes-settings-choices.agnes-settings-choices--inline > * + *::before {
+    content: none;
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option {
+    align-items: center;
+    min-height: 1.875rem;
+    padding: var(--s4) var(--s10);
+    border-radius: calc(var(--radius-segmented) - 3px);
+    gap: 0.375rem;
+    color: var(--agnes-text-secondary);
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:hover {
+    color: var(--agnes-text-primary);
+    background: transparent;
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:has(input:checked) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-control);
+    box-shadow: var(--shadow-control);
+    font-weight: var(--font-weight-semibold);
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:has(input:focus-visible) {
+    outline-offset: 1px;
+  }
+  #config-form .agnes-settings-choices.agnes-settings-choices--inline .appearance-option input {
+    margin-top: 0;
+  }
+  @media (max-width: 520px) {
+    fieldset.agnes-settings-choices.agnes-settings-choices--inline {
+      display: flex;
+      width: 100%;
+    }
+    .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option {
+      flex: 1 1 auto;
+      justify-content: center;
+      min-height: var(--control-height-touch);
+      padding: var(--s4) var(--s8);
+    }
   }
 
   /* On a settings page the page header names the account form, so the form drops its own title

@@ -206,12 +206,32 @@ describe('plugin confirmation facts (React)', () => {
     expect(untrust).toContain('Contributions and capability fields to be revoked')
   })
 
-  it('shows both baselines for the atomic update-and-activate confirmation', () => {
-    const rendered = renderText(createElement(UpdateActivationFacts, { installed, preview }))
+  it('shows both baselines for the atomic update-and-activate confirmation without duplicating target hashes', () => {
+    const targetIntegrity = `sha256-${'c'.repeat(64)}`
+    const targetCapability = 'd'.repeat(64)
+    const targetPreview = {
+      ...preview,
+      version: '2.0.0',
+      integrity: targetIntegrity,
+      capabilityHash: targetCapability,
+      provenance: { ...preview.provenance, integrity: targetIntegrity },
+    } as unknown as PackagePreview
+    const host = document.createElement('div')
+    document.body.append(host)
+    mountRegion(host, createElement(UpdateActivationFacts, { installed, preview: targetPreview }))
+    const rendered = host.textContent ?? ''
 
     expect(rendered).toContain('Current installation and runtime baseline')
     expect(rendered).toContain('Target trust digest')
+    expect(rendered).toContain('Same as target digest above')
+    expect(rendered).toContain('Same as target capability hash above')
     expect(rendered).toContain('1.2.3')
+    expect(rendered).toContain('2.0.0')
+    // Each target hash appears once as a full copyable value, while current baselines remain distinct.
+    const copiedValues = [...host.querySelectorAll('.agh-copy-value pre')].map((node) => node.textContent)
+    expect(copiedValues.filter((v) => v === targetIntegrity)).toHaveLength(1)
+    expect(copiedValues.filter((v) => v === targetCapability)).toHaveLength(1)
+    expect(copiedValues).toContain(integrity)
   })
 
   it('shows the verified rollback target without exposing internal tree hashes', () => {
@@ -222,14 +242,14 @@ describe('plugin confirmation facts (React)', () => {
     expect(rendered).toContain('Current blockers')
   })
 
-  it('deduplicates provenance in embedded preview facts and renders inline copyable digests', () => {
+  it('deduplicates provenance and warnings in embedded preview facts with flat layout and inline copyable digests', () => {
     const host = document.createElement('div')
     document.body.append(host)
     const minimal = {
       ...preview,
       contributions: [],
       dependencies: {},
-      warnings: [],
+      warnings: [{ code: 'unverified-provenance', safeMessage: 'Package signature has not been verified.' }],
       blockers: [],
       capabilityDiff: {
         added: [],
@@ -239,15 +259,159 @@ describe('plugin confirmation facts (React)', () => {
         serviceGrantsAdded: [],
       },
     } as unknown as PackagePreview
-    mountRegion(host, createElement(PreviewConfirmationFacts, { preview: minimal, embedded: true }))
+    mountRegion(
+      host,
+      createElement(PreviewConfirmationFacts, {
+        preview: minimal,
+        embedded: true,
+        omitWarningCodes: ['unverified-provenance'],
+      }),
+    )
 
     expect(host.textContent).not.toContain('Review integrity, capability hash')
+    expect(host.textContent).not.toContain('Package signature has not been verified.')
     expect(host.querySelectorAll('.confirm-review-section')).toHaveLength(0)
+    expect(host.querySelector('.confirm-facts-list')?.getAttribute('data-flat')).toBe('true')
     const copyValues = [...host.querySelectorAll('.agh-copy-value')]
     expect(copyValues.length).toBe(2)
     expect(copyValues[0]?.querySelector('pre')?.textContent).toBe(integrity)
     expect(copyValues[0]?.querySelector('button')?.getAttribute('aria-label')).toBe('Copy')
     expect(copyValues[1]?.querySelector('pre')?.textContent).toBe(capabilityHash)
+  })
+
+  it.each(['en', 'zh-CN'] as const)(
+    'labels package, provenance and tree digests by field purpose and real algorithm in %s',
+    (locale) => {
+      document.documentElement.lang = locale
+      const sha512 = `sha512-${'A'.repeat(86)}==`
+      const treeSha256 = `sha256-${'f'.repeat(64)}`
+      const altProvSha512 = `sha512-${'B'.repeat(86)}==`
+      const source: UiLocaleSource = {
+        getSnapshot: () => locale,
+        getVersion: () => 0,
+        subscribe: () => () => undefined,
+        t: (key) => key,
+        bind: () => (key, vars) =>
+          (adminConfirmationLocaleCatalog[locale][key] ?? key).replace(
+            /\{([^}]+)\}/g,
+            (match, name: string) => String(vars?.[name] ?? match),
+          ),
+      }
+      const renderPreview = (value: PackagePreview) => {
+        const host = document.createElement('div')
+        document.body.append(host)
+        mountRegion(
+          host,
+          createElement(
+            UiLocaleProvider,
+            { source },
+            createElement(PreviewConfirmationFacts, { preview: value }),
+          ),
+        )
+        return host
+      }
+
+      // 1. SHA512 archive without treeIntegrity: never labeled Tree integrity or SHA256.
+      const archiveOnly = renderPreview({
+        ...preview,
+        integrity: sha512,
+        provenance: { ...preview.provenance, integrity: sha512, treeIntegrity: undefined },
+      } as unknown as PackagePreview)
+      expect(archiveOnly.textContent).toContain(
+        locale === 'zh-CN' ? '完整性摘要（SHA512）' : 'Integrity digest (SHA512)',
+      )
+      expect(archiveOnly.textContent).not.toContain('SHA256')
+      expect(archiveOnly.textContent).not.toContain(locale === 'zh-CN' ? '文件树摘要' : 'Tree integrity')
+      expect([...archiveOnly.querySelectorAll('.agh-copy-value pre')].map((n) => n.textContent)).toContain(
+        sha512,
+      )
+
+      // 2. SHA256 tree matching package integrity: single tree digest row.
+      const treeOnly = renderPreview({
+        ...preview,
+        integrity: treeSha256,
+        provenance: { ...preview.provenance, integrity: treeSha256, treeIntegrity: treeSha256 },
+      } as unknown as PackagePreview)
+      expect(treeOnly.textContent).toContain(
+        locale === 'zh-CN' ? '文件树摘要（SHA256）' : 'Tree integrity (SHA256)',
+      )
+      expect(
+        [...treeOnly.querySelectorAll('.agh-copy-value pre')].filter((n) => n.textContent === treeSha256),
+      ).toHaveLength(1)
+
+      // 3. Archive SHA512 + distinct provenance SHA512 + distinct tree SHA256: all preserved & copyable.
+      const distinctAll = renderPreview({
+        ...preview,
+        integrity: sha512,
+        provenance: { ...preview.provenance, integrity: altProvSha512, treeIntegrity: treeSha256 },
+      } as unknown as PackagePreview)
+      expect(distinctAll.textContent).toContain(
+        locale === 'zh-CN' ? '完整性摘要（SHA512）' : 'Integrity digest (SHA512)',
+      )
+      expect(distinctAll.textContent).toContain(
+        locale === 'zh-CN' ? '溯源摘要（SHA512）' : 'Provenance digest (SHA512)',
+      )
+      expect(distinctAll.textContent).toContain(
+        locale === 'zh-CN' ? '文件树摘要（SHA256）' : 'Tree integrity (SHA256)',
+      )
+      const values = [...distinctAll.querySelectorAll('.agh-copy-value pre')].map((n) => n.textContent)
+      expect(values).toEqual(expect.arrayContaining([sha512, altProvSha512, treeSha256, capabilityHash]))
+      document.documentElement.lang = 'en'
+    },
+  )
+
+  it('deduplicates identical source refs and resolvedLocation while preserving genuine differences', () => {
+    // 1. path:/srv/... and /srv/... collapse to one value without repeating the path.
+    const samePath = renderText(
+      createElement(PreviewConfirmationFacts, {
+        preview: {
+          ...preview,
+          source: { type: 'path', ref: 'path:/srv/demo/plugin/v1' },
+          provenance: {
+            ...preview.provenance,
+            source: { type: 'path', ref: 'path:/srv/demo/plugin/v1' },
+            resolvedLocation: '/srv/demo/plugin/v1',
+          },
+        } as unknown as PackagePreview,
+      }),
+    )
+    expect(samePath.split('/srv/demo/plugin/v1')).toHaveLength(2)
+
+    // 2. Identical npm ref and resolvedLocation appear once.
+    const sameNpm = renderText(
+      createElement(PreviewConfirmationFacts, {
+        preview: {
+          ...preview,
+          source: { type: 'npm', ref: 'npm:@example/app@1.0.0' },
+          provenance: {
+            ...preview.provenance,
+            source: { type: 'npm', ref: 'npm:@example/app@1.0.0' },
+            resolvedLocation: 'npm:@example/app@1.0.0',
+          },
+        } as unknown as PackagePreview,
+      }),
+    )
+    expect(sameNpm.split('npm:@example/app@1.0.0')).toHaveLength(2)
+
+    // 3. Distinct provenance.source (even without resolvedLocation) and distinct resolvedLocation are both preserved.
+    const differentSources = renderText(
+      createElement(PreviewConfirmationFacts, {
+        preview: {
+          ...preview,
+          source: { type: 'file', ref: 'file:./examples/demo' },
+          provenance: {
+            ...preview.provenance,
+            source: { type: 'npm', ref: 'npm:@upstream/demo@1.2.3' },
+            resolvedLocation: '/abs/path/examples/demo',
+          },
+        } as unknown as PackagePreview,
+      }),
+    )
+    expect(differentSources).toContain('file:./examples/demo')
+    expect(differentSources).toContain('Provenance source')
+    expect(differentSources).toContain('npm:@upstream/demo@1.2.3')
+    expect(differentSources).toContain('Resolved location')
+    expect(differentSources).toContain('/abs/path/examples/demo')
   })
 
   it('renders FactList, CopyableValue and CapabilityList primitives with clean semantic structure', () => {

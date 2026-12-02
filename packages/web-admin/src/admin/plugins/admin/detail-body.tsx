@@ -14,7 +14,6 @@ import {
   type DetailActionSpec,
   FactList,
   type FactRow,
-  isBuiltinPlugin,
   PluginPrimaryStatus,
   PluginPurposeSections,
   SettingsState,
@@ -40,6 +39,19 @@ import type { PluginAdminViewContext } from './page.js'
 
 type Item = PackageInstalledDescriptor | PackageCatalogDescriptor
 
+function collectDeclaredSlots(installed: PackageInstalledDescriptor | undefined): string[] {
+  if (!installed) return []
+  const declared = new Set<string>()
+  for (const slot of installed.declaredCapabilities?.slots ?? []) declared.add(slot)
+  for (const contribution of installed.contributions) {
+    if (contribution.kind === 'extension') {
+      for (const slot of contribution.capabilities.slots ?? []) declared.add(slot)
+      for (const slot of contribution.client?.slots ?? []) declared.add(slot)
+    }
+  }
+  return [...declared]
+}
+
 function buildTechnicalRows(
   item: Item,
   installed: PackageInstalledDescriptor | undefined,
@@ -48,7 +60,8 @@ function buildTechnicalRows(
   t: PluginAdminViewContext['t'],
   adminT: PluginAdminViewContext['adminT'],
 ): FactRow[] {
-  const declaredSlots = (item.presentation?.rows ?? []).map((row) => row.id)
+  const extensionEntries = (item.presentation?.rows ?? []).map((row) => row.id)
+  const declaredSlots = collectDeclaredSlots(installed)
   return [
     { key: 'package-id', label: t('fact.package-id'), value: item.id, mono: true },
     {
@@ -62,6 +75,16 @@ function buildTechnicalRows(
       label: t('fact.integrity'),
       value: <CopyableValue label={t('fact.integrity')} value={item.integrity} />,
     },
+    ...(extensionEntries.length
+      ? [
+          {
+            key: 'extension-entries',
+            label: t('fact.extension-entries'),
+            value: extensionEntries.join(', '),
+            mono: true,
+          },
+        ]
+      : []),
     ...(declaredSlots.length
       ? [
           {
@@ -302,11 +325,11 @@ export function PluginDetailBody({
   const grouped = (group: DetailActionSpec['group']) => actions.filter((action) => action.group === group)
   const trustOrigin = installed
     ? resolveTrustOrigin({
-        builtin: isBuiltinPlugin(installed),
         bundled: installed.bundledOrigin !== undefined,
         provenance: installed.provenance,
+        source: installed.source,
       })
-    : 'community'
+    : resolveTrustOrigin({ source: item.source })
   const technicalRows = buildTechnicalRows(item, installed, slots, locale, t, adminT)
   const overviewRows: FactRow[] = installed
     ? [
@@ -402,6 +425,8 @@ export function PluginDetailBody({
             <>
               <ProvenanceReview
                 value={installed.provenance}
+                source={installed.source}
+                integrity={installed.integrity}
                 bundled={installed.bundledOrigin !== undefined}
                 t={t}
               />

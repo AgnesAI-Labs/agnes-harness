@@ -259,6 +259,8 @@ it('asks once with what the package gets, then installs, trusts, enables and ope
   const technical = review?.querySelector('[data-testid="install-review-technical"]')
   expect(technical?.getAttribute('data-open')).toBe('false')
   expect(technical?.textContent).toContain('sha512-a')
+  expect(technical?.textContent).toContain('Integrity digest (SHA512)')
+  expect(technical?.textContent).not.toContain('SHA256')
   expect(review?.querySelector('[data-testid="install-review-unverified"]')).not.toBeNull()
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   await click('[data-testid="agent-start-confirm"]')

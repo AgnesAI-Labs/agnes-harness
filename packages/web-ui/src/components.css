@@ -1750,10 +1750,13 @@
       min-width: var(--control-height-touch);
       min-height: var(--control-height-touch);
       padding: var(--s8) var(--s4);
+      justify-content: center;
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-tab-btn {
       width: 100%;
-      white-space: nowrap;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.25;
       text-align: center;
     }
   }
@@ -2211,19 +2214,23 @@
   .agnes-settings-choices.agnes-settings-choices--inline > * + *::before {
     content: none;
   }
-  .agnes-settings-choices.agnes-settings-choices--inline > .agnes-settings-item {
-    min-height: 1.75rem;
-    padding: var(--s2) var(--s10);
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option {
+    align-items: center;
+    min-height: 1.875rem;
+    padding: var(--s4) var(--s10);
     border-radius: calc(var(--radius-segmented) - 3px);
     gap: 0.375rem;
+    color: var(--agnes-text-secondary);
   }
-  .agnes-settings-choices.agnes-settings-choices--inline > .agnes-settings-item:has(input:checked) {
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:has(input:checked) {
+    color: var(--agnes-text-primary);
     background: var(--agnes-bg-control);
     box-shadow: var(--shadow-control);
   }
-  .agnes-settings-choices.agnes-settings-choices--inline .agnes-settings-item-label {
-    white-space: nowrap;
+  .agnes-settings-choices.agnes-settings-choices--inline .appearance-option-name {
+    color: inherit;
     font-size: var(--font-size-xs);
+    line-height: 1.35;
   }
   .agnes-settings-item-description {
     max-width: 60ch;
@@ -3523,11 +3530,18 @@
     align-items: center;
     gap: var(--s8);
     min-width: 0;
+    max-width: 100%;
     padding: var(--s4) var(--s8) var(--s4) var(--s10);
     border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-control);
     background: var(--agnes-bg-code);
-    overflow: hidden;
+  }
+  @media (max-width: 767px) {
+    /* Full 44x44 touch hit target fits inside the padding box on single-line values without clipping. */
+    .agh-copy-value {
+      min-height: var(--control-height-touch);
+      padding: var(--s8) var(--s8) var(--s8) var(--s10);
+    }
   }
   .agh-copy-value-text {
     margin: 0;

@@ -1,0 +1,257 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
+import { expect, type Page, test } from '@playwright/test'
+import { build } from 'esbuild'
+import { inCssLayer, readWebStyleSource, readWebUiStyleSource } from '../../../tools/web-style-source.mjs'
+import { tabsAria } from '../../../tools/web-tabs-aria.mjs'
+
+const root = resolve(import.meta.dirname, '../../..')
+const css = [
+  readWebStyleSource(resolve(root, 'packages/web/public/style.css')),
+  inCssLayer(readFileSync(createRequire(import.meta.url).resolve('antd/dist/antd.css'), 'utf8'), 'vendor'),
+  readWebUiStyleSource(resolve(root, 'packages/web-ui/src/tokens.css')),
+].join('\n')
+
+async function settled(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(() => ({
+        preparing: [...document.querySelectorAll('[class]')].some((node) =>
+          [...node.classList].some((name) => /^ant-.*-(?:appear|enter|leave)-(?:prepare|start)$/.test(name)),
+        ),
+        running: document
+          .getAnimations()
+          .filter(
+            (animation) =>
+              animation.playState === 'running' &&
+              Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity),
+          ).length,
+      })),
+    )
+    .toEqual({ preparing: false, running: 0 })
+}
+
+test('narrow 5-tab hit targeting (320/360/390px), CopyableValue 44x44 touch target, and inline choice pills', async ({
+  page,
+}) => {
+  const result = await build({
+    stdin: {
+      loader: 'tsx',
+      resolveDir: resolve(root, 'packages/web-ui'),
+      contents: `
+    import React, { useState } from 'react'
+    import { createAntdRoot } from './src/antd-root.js'
+    import { Button } from './src/ui/button.js'
+    import { CopyableValue } from './src/ui/copy-value.js'
+    import { SettingsChoice, SettingsGroup } from './src/settings-layout.js'
+    import { Tabs } from './src/ui/tabs.js'
+    function Probe() {
+      const [enTab, setEnTab] = useState('overview')
+      const [zhTab, setZhTab] = useState('overview')
+      const [mode, setMode] = useState('metadata')
+      return <main style={{ padding: '0 16px' }}>
+        <div id="en-tabs">
+          <p data-testid="en-active">{enTab}</p>
+          <Tabs
+            aria-label="English plugin tabs"
+            activeKey={enTab}
+            onChange={setEnTab}
+            items={[
+              ['overview', 'Overview'],
+              ['settings', 'Settings'],
+              ['permissions', 'Permissions & trust'],
+              ['versions', 'Versions'],
+              ['docs', 'Docs'],
+            ].map(([key, label]) => ({ key, label, children: <p>{label} pane</p> }))}
+          />
+        </div>
+        <div id="zh-tabs">
+          <p data-testid="zh-active">{zhTab}</p>
+          <Tabs
+            aria-label="Chinese plugin tabs"
+            activeKey={zhTab}
+            onChange={setZhTab}
+            items={[
+              ['overview', '概览'],
+              ['settings', '设置'],
+              ['permissions', '权限与信任'],
+              ['versions', '版本'],
+              ['docs', '文档'],
+            ].map(([key, label]) => ({ key, label, children: <p>{label} pane</p> }))}
+          />
+        </div>
+        <div id="copy-probe" style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+          <CopyableValue id="copy-short" label="Short digest" value="sha256-short" />
+          <CopyableValue id="copy-long" label="Long digest" value={'sha256-' + 'a'.repeat(64)} />
+          <Button id="copy-sibling">Sibling action</Button>
+        </div>
+        <form id="config-form" style={{ marginTop: 12 }}>
+          <SettingsGroup as="fieldset" className="agnes-settings-choices agnes-settings-choices--inline" id="inline-choices">
+            <SettingsChoice
+              type="radio"
+              name="policy"
+              label="Metadata only"
+              checked={mode === 'metadata'}
+              onChange={() => setMode('metadata')}
+            />
+            <SettingsChoice
+              type="radio"
+              name="policy"
+              label="Include prompts & outputs"
+              checked={mode === 'full'}
+              onChange={() => setMode('full')}
+            />
+          </SettingsGroup>
+        </form>
+      </main>
+    }
+    createAntdRoot(document.getElementById('fixture')).render(<Probe />)
+  `,
+    },
+    bundle: true,
+    write: false,
+    jsx: 'automatic',
+    format: 'iife',
+    plugins: [tabsAria],
+  })
+  const probeScript = result.outputFiles[0]?.text ?? ''
+  await page.setContent(
+    `<!doctype html><html lang="en"><head><title>V5 R2 probes</title><style>${css}
+      body { display: block; margin: 0; }
+    </style></head><body><div id="fixture"></div></body></html>`,
+  )
+  await page.addScriptTag({ content: probeScript })
+
+  // P2-3: 320, 360, 390px en & zh-CN 5-tab hit targeting (start & end of each label hit its own tab, 0 overflow).
+  for (const width of [320, 360, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    await settled(page)
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      `viewport ${width}px has zero horizontal overflow`,
+    ).toBeLessThanOrEqual(0)
+
+    for (const [containerId, activeTestId, keys] of [
+      ['en-tabs', 'en-active', ['overview', 'settings', 'permissions', 'versions', 'docs']],
+      ['zh-tabs', 'zh-active', ['overview', 'settings', 'permissions', 'versions', 'docs']],
+    ] as const) {
+      const checks = await page.evaluate((id) => {
+        const tabs = [...document.querySelectorAll<HTMLElement>(`#${id} .ant-tabs-tab`)]
+        return tabs.map((tab) => {
+          const btn = tab.querySelector<HTMLElement>('.ant-tabs-tab-btn')
+          if (!btn) return { ok: false, reason: 'missing btn' }
+          const tabRect = tab.getBoundingClientRect()
+          const range = document.createRange()
+          range.selectNodeContents(btn)
+          const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0)
+          const first = rects[0]
+          const last = rects[rects.length - 1]
+          const textInside = rects.every((r) => r.left >= tabRect.left - 1 && r.right <= tabRect.right + 1)
+          const startPoint = first
+            ? { x: Math.min(first.right - 1, first.left + 2), y: first.top + first.height / 2 }
+            : null
+          const endPoint = last
+            ? { x: Math.max(last.left + 1, last.right - 2), y: last.top + last.height / 2 }
+            : null
+          const startHit = startPoint ? document.elementFromPoint(startPoint.x, startPoint.y) : null
+          const endHit = endPoint ? document.elementFromPoint(endPoint.x, endPoint.y) : null
+          return {
+            ok:
+              textInside &&
+              tabRect.height >= 43.5 &&
+              !!startHit?.closest('.ant-tabs-tab') &&
+              startHit.closest('.ant-tabs-tab') === tab &&
+              !!endHit?.closest('.ant-tabs-tab') &&
+              endHit.closest('.ant-tabs-tab') === tab,
+            textInside,
+            startPoint,
+            endPoint,
+            label: btn.textContent,
+          }
+        })
+      }, containerId)
+      expect(
+        checks.every((c) => c.ok),
+        `${containerId} at ${width}px: ${JSON.stringify(checks)}`,
+      ).toBe(true)
+      const permEnd = checks[2]?.endPoint
+      if (!permEnd) throw new Error('missing permissions endPoint')
+      await page.mouse.click(permEnd.x, permEnd.y)
+      await expect(page.getByTestId(activeTestId)).toHaveText(keys[2])
+      const versionsStart = checks[3]?.startPoint
+      if (!versionsStart) throw new Error('missing versions startPoint')
+      await page.mouse.click(versionsStart.x, versionsStart.y)
+      await expect(page.getByTestId(activeTestId)).toHaveText(keys[3])
+    }
+  }
+
+  // P2-4: CopyableValue single-line & multi-line 44x44 actual hit target at 390px without overflow or sibling overlap.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await settled(page)
+  for (const id of ['copy-short', 'copy-long']) {
+    const hit = await page.evaluate((targetId) => {
+      const box = document.getElementById(targetId)
+      const btn = box?.querySelector<HTMLButtonElement>('button')
+      const sibling = document.getElementById('copy-sibling')
+      if (!box || !btn || !sibling) return null
+      const rect = btn.getBoundingClientRect()
+      const cx = Math.round(rect.left + rect.width / 2)
+      const cy = Math.round(rect.top + rect.height / 2)
+      const hitsBtn = (x: number, y: number) => {
+        const el = document.elementFromPoint(x, y)
+        return el === btn || (el !== null && btn.contains(el))
+      }
+      let minX = cx,
+        maxX = cx,
+        minY = cy,
+        maxY = cy
+      while (hitsBtn(minX - 1, cy)) minX--
+      while (hitsBtn(maxX + 1, cy)) maxX++
+      while (hitsBtn(cx, minY - 1)) minY--
+      while (hitsBtn(cx, maxY + 1)) maxY++
+      const sibRect = sibling.getBoundingClientRect()
+      const sibHit = document.elementFromPoint(
+        sibRect.left + sibRect.width / 2,
+        sibRect.top + sibRect.height / 2,
+      )
+      return {
+        hitWidth: maxX - minX + 1,
+        hitHeight: maxY - minY + 1,
+        docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        siblingOwnHit: sibHit === sibling || (sibHit !== null && sibling.contains(sibHit)),
+      }
+    }, id)
+    if (!hit) throw new Error(`missing hit measurement for ${id}`)
+    expect(hit.hitWidth, `${id} horizontal hit`).toBeGreaterThanOrEqual(44)
+    expect(hit.hitHeight, `${id} vertical hit`).toBeGreaterThanOrEqual(44)
+    expect(hit.docOverflow).toBeLessThanOrEqual(0)
+    expect(hit.siblingOwnHit).toBe(true)
+  }
+
+  // P2-7: Inline segmented-pill radios style real .appearance-option nodes at 1440px and 390px without overflow.
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    await settled(page)
+    const pills = await page.evaluate(() => {
+      const group = document.getElementById('inline-choices')
+      const [first, second] = [
+        ...document.querySelectorAll<HTMLElement>('#inline-choices .appearance-option'),
+      ]
+      if (!group || !first || !second) return null
+      const checkedStyle = getComputedStyle(first)
+      const uncheckedStyle = getComputedStyle(second)
+      return {
+        display: getComputedStyle(group).display,
+        checkedBg: checkedStyle.backgroundColor,
+        uncheckedBg: uncheckedStyle.backgroundColor,
+        checkedShadow: checkedStyle.boxShadow,
+        docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      }
+    })
+    if (!pills) throw new Error('missing inline choice pill measurement')
+    expect(pills.checkedBg).not.toBe(pills.uncheckedBg)
+    expect(pills.checkedShadow).not.toBe('none')
+    expect(pills.docOverflow).toBeLessThanOrEqual(0)
+  }
+})

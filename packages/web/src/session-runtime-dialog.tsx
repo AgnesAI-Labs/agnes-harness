@@ -11,7 +11,6 @@ import {
   ListRow,
   MetaText,
   renderRegion,
-  SettingsBlock,
   SettingsGroup,
   SettingsItem,
   SettingsList,
@@ -327,7 +326,7 @@ export function createRuntimeDialog(options: {
               permission={sessionId ? options.permissionOf?.(sessionId) : undefined}
               t={t}
             >
-              <SettingsBlock label={t('session.integrity.title')}>
+              <SettingsGroup aria-label={t('session.integrity.title')}>
                 <SettingsItem
                   icon="shield-check"
                   label={t('session.integrity.title')}
@@ -368,7 +367,7 @@ export function createRuntimeDialog(options: {
                     {t('session.integrity.verify')}
                   </Button>
                 </SettingsItem>
-              </SettingsBlock>
+              </SettingsGroup>
               <SessionGrantList
                 grants={grants}
                 revoking={revoking}

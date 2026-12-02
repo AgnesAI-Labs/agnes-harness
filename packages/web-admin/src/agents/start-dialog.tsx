@@ -3,6 +3,7 @@ import {
   Banner,
   Button,
   CopyableValue,
+  digestAlgorithm,
   FactList,
   Icon,
   type IconName,
@@ -504,51 +505,78 @@ export function useBusinessAgentStart(options: {
                   )}
                 </>
               }
-              technical={
-                <FactList
-                  flat
-                  className="agent-start-technical"
-                  rows={[
-                    {
-                      key: 'integrity',
-                      label: t('tech.integrity'),
-                      value: <CopyableValue label={t('tech.integrity')} value={reviewed.integrity} />,
-                    },
-                    ...(reviewed.capabilityHash
-                      ? [
-                          {
-                            key: 'capabilityHash',
-                            label: t('tech.capabilityHash'),
-                            value: (
-                              <CopyableValue
-                                label={t('tech.capabilityHash')}
-                                value={reviewed.capabilityHash}
-                              />
-                            ),
-                          },
-                        ]
-                      : []),
-                    ...(('license' in reviewed ? reviewed.license : phase.agent.entry.license)
-                      ? [
-                          {
-                            key: 'license',
-                            label: t('tech.license'),
-                            value: 'license' in reviewed ? reviewed.license : phase.agent.entry.license,
-                          },
-                        ]
-                      : []),
-                    ...(signed !== undefined
-                      ? [
-                          {
-                            key: 'signature',
-                            label: t('tech.signature'),
-                            value: t(signed ? 'tech.signed' : 'tech.unsigned'),
-                          },
-                        ]
-                      : []),
-                  ]}
-                />
-              }
+              technical={(() => {
+                const treeIntegrity =
+                  'provenance' in reviewed ? reviewed.provenance?.treeIntegrity : undefined
+                const treeMatchesPackage = treeIntegrity !== undefined && treeIntegrity === reviewed.integrity
+                const primaryAlg = digestAlgorithm(reviewed.integrity)
+                const primaryLabel = treeMatchesPackage
+                  ? primaryAlg
+                    ? t('tech.treeIntegrityWithAlg', { alg: primaryAlg })
+                    : t('tech.treeIntegrity')
+                  : primaryAlg
+                    ? t('tech.integrityWithAlg', { alg: primaryAlg })
+                    : t('tech.integrity')
+                const distinctTree = treeIntegrity && !treeMatchesPackage ? treeIntegrity : undefined
+                const treeAlg = digestAlgorithm(distinctTree)
+                const treeLabel = treeAlg
+                  ? t('tech.treeIntegrityWithAlg', { alg: treeAlg })
+                  : t('tech.treeIntegrity')
+                return (
+                  <FactList
+                    flat
+                    className="agent-start-technical"
+                    rows={[
+                      {
+                        key: 'integrity',
+                        label: primaryLabel,
+                        value: <CopyableValue label={primaryLabel} value={reviewed.integrity} />,
+                      },
+                      ...(distinctTree
+                        ? [
+                            {
+                              key: 'treeIntegrity',
+                              label: treeLabel,
+                              value: <CopyableValue label={treeLabel} value={distinctTree} />,
+                            },
+                          ]
+                        : []),
+                      ...(reviewed.capabilityHash
+                        ? [
+                            {
+                              key: 'capabilityHash',
+                              label: t('tech.capabilityHash'),
+                              value: (
+                                <CopyableValue
+                                  label={t('tech.capabilityHash')}
+                                  value={reviewed.capabilityHash}
+                                />
+                              ),
+                            },
+                          ]
+                        : []),
+                      ...(('license' in reviewed ? reviewed.license : phase.agent.entry.license)
+                        ? [
+                            {
+                              key: 'license',
+                              label: t('tech.license'),
+                              value: 'license' in reviewed ? reviewed.license : phase.agent.entry.license,
+                            },
+                          ]
+                        : []),
+                      ...(signed !== undefined
+                        ? [
+                            {
+                              key: 'signature',
+                              label: t('tech.signature'),
+                              value: t(signed ? 'tech.signed' : 'tech.unsigned'),
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                )
+              })()}
               actions={
                 <>
                   {pluginsLink}

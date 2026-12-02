@@ -117,7 +117,7 @@ export function RemoveConnection({
             ? '将断开此机器人的连接，并删除该实例的配置、聊天目标和绑定。已有会话与保存的凭据会保留。'
             : 'Disconnect this bot and remove its instance configuration, chat targets and bindings. Existing sessions and saved credentials are kept.'}
         </p>
-        <CopyableValue copyable={false} value={row.id} />
+        <CopyableValue value={row.id} label={zh ? '实例 ID' : 'Instance ID'} />
         {message && <p role="status">{message}</p>}
       </ConfirmDialog>
     </>
