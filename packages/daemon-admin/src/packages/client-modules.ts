@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join, posix } from 'node:path'
 import { clientModuleRowIdForContribution } from '@agnes/daemon-foundation/composite-desired'
@@ -160,6 +159,7 @@ type Reconciled = {
   roster: ClientModuleListResult
   assets: readonly RowAssets[]
   state: ProfileState
+  resourcesChanged: boolean
   checkCurrent(includePresentation: boolean): Promise<ObservationStatus>
 }
 
@@ -416,10 +416,23 @@ function supportsClientSlots(client: ClientContribution): boolean {
   )
 }
 
-function rosterRevision(
-  value: Pick<ClientModuleListResult, 'modules' | 'statuses' | 'rows' | 'rowAliases'>,
-): string {
-  return `sha256-${createHash('sha256').update(jcs(value), 'utf8').digest('hex')}`
+function rosterRevision({
+  modules,
+  statuses,
+  rows,
+  rowAliases,
+  presentationAuthority,
+}: Pick<
+  ClientModuleListResult,
+  'modules' | 'statuses' | 'rows' | 'rowAliases' | 'presentationAuthority'
+>): string {
+  return `sha256-${admissionDigest({
+    modules,
+    statuses,
+    ...(rows === undefined ? {} : { rows }),
+    rowAliases: rowAliases ?? {},
+    ...(presentationAuthority === undefined ? {} : { presentationAuthority }),
+  })}`
 }
 
 function withRosterRows(
@@ -518,11 +531,19 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
 
   const emitResourceFailure = (input: Parameters<ClientModuleRegistry['list']>[0]): void => {
     const revision =
-      lastRevision.get(input.profile) ??
-      `sha256-${createHash('sha256')
-        .update(jcs({ modules: [], statuses: [] }), 'utf8')
-        .digest('hex')}`
+      lastRevision.get(input.profile) ?? `sha256-${admissionDigest({ modules: [], statuses: [] })}`
     emit({ profile: input.profile, revision, reason: 'resources' })
+  }
+
+  const recordRoster = (profile: string, roster: ClientModuleListResult, resourcesChanged?: boolean) => {
+    if (roster.presentationAuthority === 'unavailable') return
+    const { revision } = roster
+    const previous = lastRevision.get(profile)
+    lastRevision.set(profile, revision)
+    if (resourcesChanged === undefined) return
+    if (previous === undefined) emit({ profile, revision, reason: 'rebuilt' })
+    else if (resourcesChanged) emit({ profile, revision, reason: 'resources' })
+    else if (previous !== revision) emit({ profile, revision, reason: 'inventory' })
   }
 
   const serialize = async <T>(profile: string, task: () => Promise<T>): Promise<T> => {
@@ -566,7 +587,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           if (closed) return
           const fresh = { ...remembered, inventory }
           inputs.set(profile, fresh)
-          await reconcile(fresh, true)
+          const { roster, resourcesChanged } = await reconcile(fresh)
+          recordRoster(profile, roster, resourcesChanged)
         }).catch(() => emitResourceFailure(remembered))
       },
       Math.max(1, Math.min(2_147_483_647, expiry - clock().getTime())),
@@ -575,10 +597,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     timers.set(profile, timer)
   }
 
-  const reconcile = async (
-    input: Parameters<ClientModuleRegistry['list']>[0],
-    announce: boolean,
-  ): Promise<Reconciled> => {
+  const reconcile = async (input: ClientRegistryInput): Promise<Reconciled> => {
     if (!input.archive) publishedReads.invalidate(input.profile)
     const root = options.snapshotDirectory(input.profile, input.profileDirectory)
     await mkdir(root, { recursive: true, mode: 0o700 })
@@ -602,9 +621,13 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     const observedRuntime = runtimeObservation(artifacts)
     const activationEpoch = input.archive ? undefined : options.activationEpoch?.()
     const truth = runtimeClientTruth(artifacts)
-    const presentation = input.archive
-      ? undefined
-      : await input.presentation?.(input.inventory).catch(() => undefined)
+    let observedPresentation: PresentationObservation | undefined | null
+    try {
+      observedPresentation = input.archive ? undefined : await input.presentation?.(input.inventory)
+    } catch {
+      observedPresentation = null
+    }
+    const presentation = observedPresentation ?? undefined
     const observations = new Map<string, PackageActivationObservation>()
     const observedActual = presentation
       ? new Map<string, PackageActivationObservation | undefined>()
@@ -621,13 +644,20 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         for (const [id, prior] of observations)
           if (!sameActivation(await input.actual(id), prior)) return 'runtime-changed'
         if (input.archive) return (await input.archive.current()) ? 'current' : 'runtime-changed'
-        const presentationCurrent =
-          !includePresentation || (await presentation?.current().catch(() => false)) === true
+        let presentationCurrent: boolean | undefined | null = true
+        if (includePresentation) {
+          try {
+            presentationCurrent = await presentation?.current()
+          } catch {
+            presentationCurrent = null
+          }
+        }
         if (
           options.activationEpoch?.() !== activationEpoch ||
           runtimeObservation(options.runtimeArtifacts?.(input.profile)) !== observedRuntime
         )
           return 'runtime-changed'
+        if (presentationCurrent === null) return 'presentation-unavailable'
         return presentationCurrent ? 'current' : 'presentation-changed'
       } catch {
         return 'runtime-changed'
@@ -1106,7 +1136,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     const allowed = assets.filter(
       ({ admission }) =>
         freshness === 'current' ||
-        (freshness === 'presentation-changed' &&
+        (freshness !== 'runtime-changed' &&
           (admission.kind !== 'native' || admission.source !== 'approved-presentation')),
     )
     const allowedRows = new Set(allowed.map((asset) => asset.rowId))
@@ -1117,18 +1147,20 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     )
     resourceFailures.set(input.profile, resourceFailure)
     scheduleExpiry(input.profile, state)
-    const result: ClientModuleListResult = {
-      revision: rosterRevision({
-        modules: selectedModules,
-        statuses,
-        rows: selectedRows,
-        rowAliases: selectedAliases,
-      }),
+    const presentationUnavailable =
+      freshness === 'presentation-unavailable' ||
+      (observedPresentation === null && freshness !== 'runtime-changed')
+    const rosterContent = {
+      ...(presentationUnavailable ? { presentationAuthority: 'unavailable' as const } : {}),
       rows: selectedRows,
       modules: selectedModules,
       statuses,
-      serverTime: now.toISOString(),
       ...(Object.keys(selectedAliases).length ? { rowAliases: selectedAliases } : {}),
+    }
+    const result: ClientModuleListResult = {
+      ...rosterContent,
+      revision: rosterRevision(rosterContent),
+      serverTime: now.toISOString(),
     }
     if (
       !closed &&
@@ -1155,21 +1187,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         publishedReads.invalidate(input.profile)
       }
     }
-    const previous = lastRevision.get(input.profile)
-    lastRevision.set(input.profile, result.revision)
-    if (announce) {
-      if (previous === undefined)
-        emit({ profile: input.profile, revision: result.revision, reason: 'rebuilt' })
-      else if (previous !== result.revision)
-        emit({
-          profile: input.profile,
-          revision: result.revision,
-          reason: resourcesChanged ? 'resources' : 'inventory',
-        })
-      else if (resourcesChanged)
-        emit({ profile: input.profile, revision: result.revision, reason: 'resources' })
-    }
-    return { roster: result, assets: allowed, state, checkCurrent }
+    return { roster: result, assets: allowed, state, resourcesChanged, checkCurrent }
   }
 
   const retainedAsset = async (
@@ -1312,7 +1330,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           selected = { ...input, inventory: failure.inventory }
           inputs.set(profile, selected)
         }
-        const prepared = await reconcile(selected, true)
+        const prepared = await reconcile(selected)
+        recordRoster(profile, prepared.roster, prepared.resourcesChanged)
         await readBatch(remaining, prepared)
       } finally {
         for (const member of reads) settleRead(member)
@@ -1349,7 +1368,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         // Historical publication owns a separate directory/queue. Settle both reads before
         // releasing this profile's queue, including on failure; neither can publish a partial roster.
         const results = await Promise.allSettled([
-          reconcile(input, true),
+          reconcile(input),
           pin ? generationRoster(input, pin.generationId).catch(() => undefined) : Promise.resolve(undefined),
         ])
         for (const result of results) if (result.status === 'rejected') throw result.reason
@@ -1362,23 +1381,28 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           const freshness = await prepared.checkCurrent(
             current.rows.some((row) => row.documentAdmission?.kind === 'approved-presentation'),
           )
-          if (freshness !== 'current')
+          if (freshness === 'runtime-changed') {
+            const { presentationAuthority: _unavailable, ...runtimeRoster } = current
+            current = withRosterRows(runtimeRoster, [])
+          } else if (freshness !== 'current') {
             current = withRosterRows(
-              current,
-              freshness === 'presentation-changed'
-                ? current.rows.filter((row) => row.documentAdmission?.kind !== 'approved-presentation')
-                : [],
+              freshness === 'presentation-unavailable'
+                ? { ...current, presentationAuthority: 'unavailable' }
+                : current,
+              current.rows.filter((row) => row.documentAdmission?.kind !== 'approved-presentation'),
             )
+          }
         }
-        current = filterRoster(current, options.composition?.(input.profile))
-        if (!pin || !input.sessionId) return current
+        const visible = filterRoster(current, options.composition?.(input.profile))
+        recordRoster(input.profile, current, prepared.resourcesChanged)
+        if (!pin || !input.sessionId) return visible
         const historical = historicalRead.value
         const selection = new CompositionSessionStore(input.profileDirectory).read(input.sessionId)?.tree
           .selection
         const selected = historical
           ? filterRoster(historical, selection)
-          : { ...current, rows: [], modules: [], statuses: [], rowAliases: {} }
-        const result = combineContributionRosters(current, selected)
+          : { ...visible, rows: [], modules: [], statuses: [], rowAliases: {} }
+        const result = combineContributionRosters(visible, selected)
         return { ...result, revision: rosterRevision(result) }
       }).catch((error: unknown) => {
         emitResourceFailure(input)
@@ -1389,7 +1413,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
       serialize(input.profile, async () => {
         await pruneGenerationAssets(input)
         inputs.set(input.profile, input)
-        const { roster: result } = await reconcile(input, false)
+        const { roster: result } = await reconcile(input)
+        recordRoster(input.profile, result)
         emit({
           profile: input.profile,
           revision: result.revision,

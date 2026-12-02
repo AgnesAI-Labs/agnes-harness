@@ -14,7 +14,7 @@ import {
 import { UI_COMPONENT_MODULE_BYTES } from '@agnes/protocol/intelligent-ui'
 import { afterEach, expect, it, vi } from 'vitest'
 import { admissionDigest } from '../src/packages/client-admission.js'
-import { createClientModuleRegistry } from '../src/packages/client-modules.js'
+import { type ClientModulesChanged, createClientModuleRegistry } from '../src/packages/client-modules.js'
 import { createPackageAdminService } from '../src/packages/handler.js'
 import { FilePackageOperationStore } from '../src/packages/operations.js'
 import { scopedPackageProfileDirectory } from '../src/packages/project.js'
@@ -116,6 +116,8 @@ it('serves only the consented client closure, and accepts renderer source only a
   let consent = false
   let revokeDuringFinalCheck = false
   let presentationChecks = 0
+  let authorityFailure: 'initial' | 'recheck' | undefined
+  const authorityError = new Error('Private authority read failure')
   const input = {
     profile: inventory.profile,
     profileDirectory: root,
@@ -123,6 +125,7 @@ it('serves only the consented client closure, and accepts renderer source only a
     actual: async () => undefined,
     refreshInventory: async () => inventory,
     presentation: async () => {
+      if (authorityFailure === 'initial') throw authorityError
       const saved = consent
       return {
         revision: saved ? 7 : 8,
@@ -140,6 +143,7 @@ it('serves only the consented client closure, and accepts renderer source only a
             ]
           : [],
         current: async () => {
+          if (authorityFailure === 'recheck') throw authorityError
           if (revokeDuringFinalCheck && ++presentationChecks === 2) consent = false
           return consent === saved
         },
@@ -150,6 +154,7 @@ it('serves only the consented client closure, and accepts renderer source only a
     registry.read({ ...input, path: `/plugins/${row.id}/${row.entry.integrity}/${leaf}`, purpose })
   try {
     const blocked = await registry.list(input)
+    expect(blocked).not.toHaveProperty('presentationAuthority')
     expect(blocked.modules).toEqual([])
     expect(blocked.statuses).toContainEqual(expect.objectContaining({ reason: 'native-ui-not-admitted' }))
     expect(await asset('entry.js')).toEqual({ found: false })
@@ -183,6 +188,51 @@ it('serves only the consented client closure, and accepts renderer source only a
       found: true,
       base64: Buffer.from('export function render() {}').toString('base64'),
     })
+    const notices: ClientModulesChanged[] = []
+    registry.subscribe((event) => notices.push(event))
+    for (const phase of ['initial', 'recheck'] as const) {
+      authorityFailure = phase
+      expect(await asset('entry.js')).toEqual({ found: false })
+      const beforeList = notices.length
+      const unavailable = await registry.list(input)
+      expect(unavailable).toMatchObject({ presentationAuthority: 'unavailable', modules: [] })
+      expect(unavailable.rows).toEqual([
+        expect.objectContaining({
+          rendererDataUrl: expect.stringContaining('/renderer.js?agnes_ui_source=1'),
+        }),
+      ])
+      expect(unavailable.revision).not.toBe(blocked.revision)
+      expect(unavailable.revision).not.toBe(admitted.revision)
+      const projected = projectClientModuleRows(unavailable)
+      expect(projected.presentationAuthority).toBe('unavailable')
+      expect(JSON.stringify(projected)).not.toContain(authorityError.message)
+      expect(validatePackageAdminCall('_agnes/v1/clientModules.list', 'result', projected).ok).toBe(true)
+      expect(notices).toHaveLength(beforeList)
+      expect(await asset('style.css')).toEqual({ found: false })
+      expect(await asset('renderer.js', 'isolated-component')).toEqual({
+        found: true,
+        base64: Buffer.from('export function render() {}').toString('base64'),
+      })
+      const beforeRecovery = notices.length
+
+      authorityFailure = undefined
+      const recovered = await registry.list(input)
+      expect(recovered).not.toHaveProperty('presentationAuthority')
+      expect(recovered.revision).toBe(admitted.revision)
+      expect(projectClientModuleRows(recovered).rows?.find((item) => item.clientId === 'approved')).toEqual(
+        approvedRow,
+      )
+      expect(notices).toHaveLength(beforeRecovery)
+    }
+    notices.length = 0
+    authorityFailure = 'initial'
+    const refreshed = await registry.refresh(input, 'trust', row.id)
+    expect(refreshed.presentationAuthority).toBe('unavailable')
+    expect(notices.splice(0)).toEqual([
+      { profile: inventory.profile, revision: refreshed.revision, reason: 'trust', packageId: row.id },
+    ])
+    authorityFailure = undefined
+
     revokeDuringFinalCheck = true
     expect(
       await Promise.all([asset('entry.js'), asset('style.css'), asset('renderer.js', 'isolated-component')]),
@@ -191,8 +241,14 @@ it('serves only the consented client closure, and accepts renderer source only a
       { found: false },
       { found: true, base64: Buffer.from('export function render() {}').toString('base64') },
     ])
+    const withdrawn = await registry.list(input)
+    expect(withdrawn).not.toHaveProperty('presentationAuthority')
+    expect(withdrawn.modules).toEqual([])
+    expect(withdrawn.revision).toBe(blocked.revision)
+    expect(notices).toEqual([
+      { profile: inventory.profile, revision: withdrawn.revision, reason: 'inventory' },
+    ])
     expect(await asset('entry.js')).toEqual({ found: false })
-    expect((await registry.list(input)).modules).toEqual([])
   } finally {
     registry.close()
   }

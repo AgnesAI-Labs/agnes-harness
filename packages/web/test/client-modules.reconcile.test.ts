@@ -2,7 +2,7 @@
 // 慢包不占住全局临界区。
 
 import { Context } from '@agnes/cordis'
-import type { ApplicationState, ClientModuleRosterRow } from '@agnes/protocol'
+import type { ApplicationState, ClientModuleListResult, ClientModuleRosterRow } from '@agnes/protocol'
 import {
   AgnesClientService,
   type ClientContext,
@@ -17,6 +17,7 @@ import { Window } from 'happy-dom'
 import { createElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { createBrowserClientRoster } from '../src/app/client-roster.js'
+import { startPluginHotReload } from '../src/client-modules/hot-reload.js'
 import { readyRosterModules } from '../src/client-modules/reconcile/roster.js'
 import { prepareDocumentStyles } from '../src/client-modules/reconcile/styles.js'
 import {
@@ -383,6 +384,7 @@ describe('client reconciler（WC10 前端状态机）', () => {
     stubPlugin(h.ctx, { loaded: [], disposed: [] })
     const release = wireModule('release-ui', { kind: 'release', bindingDigest: 'd'.repeat(64) })
     let presentationRevision = 1
+    let applicationUnavailable = true
     const application: ApplicationState = {
       revision: 2,
       status: 'host',
@@ -411,7 +413,10 @@ describe('client reconciler（WC10 前端状态机）', () => {
             }
           },
         },
-        request: async () => application,
+        request: async () => {
+          if (applicationUnavailable) throw new Error('temporary application read failure')
+          return application
+        },
       },
       () => ({ profile: 'test', sessionId: undefined, generation: 1 }),
     )
@@ -431,6 +436,9 @@ describe('client reconciler（WC10 前端状态机）', () => {
       expect(h.loaded).toEqual(['/plugins/release-ui/v1/panel.js'])
       expect(prepared).toEqual(['/plugins/release-ui/v1/panel.css'])
 
+      applicationUnavailable = false
+      await reconciler.invalidate()
+      expect(h.loaded).toEqual(['/plugins/release-ui/v1/panel.js'])
       presentationRevision = application.revision
       await reconciler.invalidate()
       expect(h.loaded).toEqual(['/plugins/release-ui/v1/panel.js', '/plugins/approved-ui/v1/panel.js'])
@@ -473,33 +481,322 @@ describe('client reconciler（WC10 前端状态机）', () => {
     }
   })
 
-  it('revokes approved styling before slow disposal and never reloads an exception in that document', async () => {
-    const h = await harness()
-    const disposeStarted = latch()
-    const resume = latch()
-    const exception: ReadyClientModule = {
-      ...styledMod('exception', 'v1'),
-      documentAdmission: {
+  it.each([
+    'offline',
+    'roster-request',
+    'application-request',
+    'flagged-roster',
+    'flagged-roster-and-application',
+  ] as const)(
+    'revalidates approved UI after %s without treating an unreadable grant as withdrawal',
+    async (failure) => {
+      vi.useFakeTimers()
+      const browser = new Window({ url: 'http://localhost/' })
+      vi.stubGlobal('window', browser)
+      vi.stubGlobal('document', browser.document)
+      vi.stubGlobal('location', browser.location)
+      const h = await harness()
+      stubPlugin(h.ctx, { loaded: [], disposed: [] })
+      const release = wireModule('release-ui', { kind: 'release', bindingDigest: 'd'.repeat(64) })
+      const approved = wireModule('approved-ui', {
         kind: 'approved-presentation',
-        bindingDigest: 'b'.repeat(64),
+        bindingDigest: 'a'.repeat(64),
         presentationRevision: 1,
-      },
-    }
-    const styles = new Set<string>()
-    const reloadRequired = vi.fn()
-    let current = roster([exception])
-    ;(h.ctx as unknown as { plugin: unknown }).plugin = () => {
-      const fiber = {
-        dispose: async () => {
-          disposeStarted.release()
-          await resume.wait
-        },
+      })
+      const application: ApplicationState = {
+        revision: 1,
+        status: 'host',
+        selection: null,
+        effective: null,
+        assets: {},
+        candidates: [],
       }
-      return Object.assign(Promise.resolve(fiber), fiber)
-    }
+      let unavailable = false
+      let rows = [release, approved]
+      const adapter = createBrowserClientRoster(
+        {
+          clientModules: {
+            list: async (): Promise<ClientModuleListResult & { rows: ClientModuleRosterRow[] }> => {
+              if (unavailable && failure === 'roster-request') throw new Error('temporary roster failure')
+              const flagged =
+                unavailable && (failure === 'flagged-roster' || failure === 'flagged-roster-and-application')
+              return {
+                revision: 'same',
+                serverTime: '2026-01-01T00:00:00.000Z',
+                modules: [],
+                rows: flagged ? [release] : rows,
+                statuses: [],
+                ...(flagged ? { presentationAuthority: 'unavailable' } : {}),
+              }
+            },
+          },
+          request: async () => {
+            if (
+              unavailable &&
+              (failure === 'application-request' || failure === 'flagged-roster-and-application')
+            )
+              throw new Error('temporary application failure')
+            return application
+          },
+        },
+        () => ({ profile: 'test', sessionId: undefined, generation: 1 }),
+      )
+      adapter.setOnline(true)
+      const styles = new Set<string>()
+      const removed = vi.fn()
+      const reloadRequired = vi.fn()
+      const reconciler = createReconciler({
+        ctx: h.ctx,
+        source: { ...adapter.source, reloadRequired },
+        importer: h.importer,
+        removeOwner: removed,
+        prepareStyles: async (target) => ({
+          activate() {
+            styles.add(target.packageId)
+          },
+          dispose() {
+            styles.delete(target.packageId)
+          },
+        }),
+      })
+      try {
+        await reconciler.reconcileNow()
+        expect(styles.has('approved-ui')).toBe(true)
+        unavailable = true
+        if (failure === 'offline') adapter.setOnline(false)
+        await reconciler.invalidate()
+        expect(styles.has('approved-ui')).toBe(false)
+        expect(styles.has('release-ui')).toBe(true)
+        expect(removed).toHaveBeenCalledWith('web:approved-ui')
+        expect(reloadRequired).not.toHaveBeenCalled()
+        expect(reconciler.snapshot().get('web:approved-ui')?.phase).toBe('idle')
+        unavailable = false
+        if (failure === 'offline') {
+          adapter.setOnline(true)
+          await reconciler.invalidate()
+        } else {
+          await vi.advanceTimersByTimeAsync(1000)
+        }
+        expect(styles.has('approved-ui')).toBe(true)
+        expect(reconciler.snapshot().get('web:approved-ui')?.phase).toBe('active')
+        expect(reloadRequired).not.toHaveBeenCalled()
+        // A later authoritative withdrawal still poisons this document; recovery is not a grant.
+        // A failed application read must not hide a withdrawal confirmed by the readable roster.
+        if (failure === 'application-request') unavailable = true
+        rows = [release]
+        await reconciler.invalidate()
+        expect(reloadRequired).toHaveBeenCalledOnce()
+        expect(styles.has('approved-ui')).toBe(false)
+        unavailable = false
+        rows = [release, approved]
+        await reconciler.invalidate()
+        expect(styles.has('approved-ui')).toBe(false)
+      } finally {
+        await h.ctx.fiber.dispose()
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+        await browser.happyDOM.close()
+      }
+    },
+  )
+
+  it.each([
+    ['script', 'recover'],
+    ['styles', 'recover'],
+    ['script', 'scope-change'],
+    ['script', 'withdrawal'],
+    ['script', 'unrelated-load'],
+  ] as const)(
+    'settles a consumed same-revision reload across an approval retry (%s preparation, %s)',
+    async (stage, outcome) => {
+      vi.useFakeTimers()
+      const browser = new Window({ url: 'http://localhost/' })
+      vi.stubGlobal('window', browser)
+      vi.stubGlobal('document', browser.document)
+      vi.stubGlobal('location', browser.location)
+      const ctx = new Context()
+      await ctx.plugin(SlotRegistry)
+      new AgnesClientService(ctx, { sessions: { get: () => undefined } } as never)
+      new CommandService(ctx, async () => true)
+      new SessionService(ctx)
+      new ThemeService(ctx, 'light')
+      zhLocaleService(ctx)
+      const release = wireModule('reload-release', { kind: 'release', bindingDigest: 'd'.repeat(64) })
+      const approved = wireModule('retry-approved', {
+        kind: 'approved-presentation',
+        bindingDigest: 'a'.repeat(64),
+        presentationRevision: 1,
+      })
+      let applicationUnavailable = false
+      let rows = [release, approved]
+      let selection = 1
+      const adapter = createBrowserClientRoster(
+        {
+          clientModules: {
+            list: async () => ({
+              revision: 'same',
+              serverTime: '2026-01-01T00:00:00.000Z',
+              modules: [],
+              rows,
+              statuses: [],
+            }),
+          },
+          request: async () => {
+            if (applicationUnavailable) throw new Error('temporary application failure')
+            return {
+              revision: 1,
+              status: 'host',
+              selection: null,
+              effective: null,
+              assets: {},
+              candidates: [],
+            }
+          },
+        },
+        () => ({ profile: 'test', sessionId: undefined, generation: selection }),
+      )
+      adapter.setOnline(true)
+      const started = latch()
+      const finish = latch()
+      const approvedStarted = latch()
+      const finishApproved = latch()
+      let implementation = 1
+      const applied: number[] = []
+      const reconciler = createReconciler({
+        ctx,
+        source: { ...adapter.source, reloadRequired: () => {} },
+        importer: async (url) => {
+          const code = implementation
+          const isRelease = url === release.entryUrl
+          if (isRelease && code === 2 && stage === 'script') {
+            started.release()
+            await finish.wait
+          }
+          if (!isRelease && code === 2 && outcome === 'unrelated-load') {
+            approvedStarted.release()
+            await finishApproved.wait
+          }
+          return {
+            apply: () => {
+              if (isRelease) applied.push(code)
+            },
+          }
+        },
+        prepareStyles: async (target) => {
+          if (target.packageId === release.packageId && implementation === 2 && stage === 'styles') {
+            started.release()
+            await finish.wait
+          }
+          return { activate() {}, dispose() {} }
+        },
+      })
+      const requests: string[] = []
+      let stop = () => {}
+      try {
+        await reconciler.reconcileNow()
+        expect(applied).toEqual([1])
+        implementation = 2
+        applicationUnavailable = true
+        stop = startPluginHotReload({
+          reconciler,
+          fetch: async (url) => {
+            requests.push(String(url))
+            return Response.json({
+              epoch: 'one',
+              cursor: 1,
+              reset: false,
+              events: requests.length === 1 ? [{ id: release.packageId, rev: release.revision }] : [],
+            })
+          },
+        })
+        await started.wait
+        applicationUnavailable = false
+        if (outcome === 'scope-change') selection++
+        if (outcome === 'withdrawal') rows = [approved]
+        const recovers = outcome === 'recover' || outcome === 'unrelated-load'
+        const revalidation = recovers ? undefined : reconciler.invalidate()
+        await vi.advanceTimersByTimeAsync(1000)
+        finish.release()
+        await vi.advanceTimersByTimeAsync(0)
+        if (outcome === 'unrelated-load') {
+          await approvedStarted.wait
+          expect(applied).toEqual([1, 2])
+          const reread = reconciler.invalidate()
+          await vi.advanceTimersByTimeAsync(0)
+          finishApproved.release()
+          await reread
+        }
+        await revalidation
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(requests).toContain('/plugins/changes?epoch=one&cursor=1')
+        if (recovers) {
+          expect(applied).toEqual([1, 2])
+          expect(reconciler.snapshot().get(release.rowId)?.phase).toBe('active')
+        } else {
+          expect(applied).toEqual([1])
+          // A retired hint cannot force another update after a scope change or withdrawal.
+          rows = [release, approved]
+          await reconciler.invalidate()
+          await reconciler.invalidate()
+          expect(applied).toEqual(outcome === 'withdrawal' ? [1, 2] : [1])
+        }
+      } finally {
+        stop()
+        finish.release()
+        finishApproved.release()
+        await vi.advanceTimersByTimeAsync(0)
+        await ctx.fiber.dispose()
+        vi.unstubAllGlobals()
+        await browser.happyDOM.close()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each([
+    ['roster', 'recovery'],
+    ['application', 'recovery'],
+    ['roster', 'scope-change'],
+    ['roster', 'dispose'],
+    ['roster', 'exhaustion'],
+  ] as const)('bounds cold %s retries and respects %s', async (failure, outcome) => {
+    vi.useFakeTimers()
+    const h = await harness()
+    stubPlugin(h.ctx, { loaded: [], disposed: [] })
+    const release = wireModule('release-ui', { kind: 'release', bindingDigest: 'd'.repeat(64) })
+    const approved = wireModule('retry-approved', {
+      kind: 'approved-presentation',
+      bindingDigest: 'a'.repeat(64),
+      presentationRevision: 1,
+    })
+    let unavailable = true
+    let generation = 1
+    const list = vi.fn(async () => {
+      if (unavailable && failure === 'roster') throw new Error('temporary roster failure')
+      return {
+        revision: 'same',
+        serverTime: '2026-01-01T00:00:00.000Z',
+        modules: [],
+        rows: [release, approved],
+        statuses: [],
+      }
+    })
+    const request = vi.fn(async (): Promise<ApplicationState> => {
+      if (unavailable && failure === 'application') throw new Error('temporary application failure')
+      return { revision: 1, status: 'host', selection: null, effective: null, assets: {}, candidates: [] }
+    })
+    const adapter = createBrowserClientRoster({ clientModules: { list }, request }, () => ({
+      profile: 'test',
+      sessionId: undefined,
+      generation,
+    }))
+    adapter.setOnline(true)
+    const { list: readRoster, identity, available } = adapter.source
+    const reloadRequired = vi.fn()
+    const styles = new Set<string>()
     const reconciler = createReconciler({
       ctx: h.ctx,
-      source: { list: async () => current, reloadRequired },
+      source: { list: readRoster, identity, available, reloadRequired },
       importer: h.importer,
       prepareStyles: async (target) => ({
         activate() {
@@ -510,41 +807,142 @@ describe('client reconciler（WC10 前端状态机）', () => {
         },
       }),
     })
-    let removed: Promise<void> | undefined
     try {
       await reconciler.reconcileNow()
-      expect(styles.has('exception')).toBe(true)
-      current = {
-        ...roster([]),
-        statuses: [
-          {
-            packageId: 'exception',
-            installedRevision: 'v1',
-            backendRevision: 'v1',
-            state: 'blocked',
-            reason: 'native-ui-not-admitted',
-          },
-        ],
+      expect(styles.has('retry-approved')).toBe(false)
+      expect(styles.has('release-ui')).toBe(failure === 'application')
+      expect(h.loaded).not.toContain(approved.entryUrl)
+      if (outcome === 'scope-change') generation++
+      if (outcome === 'dispose') await h.ctx.fiber.dispose()
+      if (outcome !== 'exhaustion') unavailable = false
+      await vi.advanceTimersByTimeAsync(999)
+      expect(list).toHaveBeenCalledTimes(1)
+      expect(request).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      if (outcome === 'exhaustion') {
+        expect(list).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(1999)
+        expect(list).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(list).toHaveBeenCalledTimes(3)
+        await vi.advanceTimersByTimeAsync(4999)
+        expect(list).toHaveBeenCalledTimes(3)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(list).toHaveBeenCalledTimes(4)
       }
-      removed = reconciler.invalidate()
-      await disposeStarted.wait
-      expect(styles.has('exception')).toBe(false)
-      expect(reloadRequired).toHaveBeenCalledOnce()
-      expect([...reconciler.snapshot().values()]).toContainEqual(
-        expect.objectContaining({ packageId: 'exception', reason: 'native-ui-not-admitted', phase: 'idle' }),
-      )
-      resume.release()
-      await removed
-      current = roster([exception])
-      await reconciler.reload('exception', 'v1')
-      expect(h.loaded).toEqual([exception.entryUrl])
-      expect(styles.has('exception')).toBe(false)
+      if (outcome === 'recovery') {
+        expect(styles.has('retry-approved')).toBe(true)
+        expect(styles.has('release-ui')).toBe(true)
+        expect(reconciler.snapshot().get('web:retry-approved')?.phase).toBe('active')
+      } else expect(styles.size).toBe(0)
+      const reads = outcome === 'exhaustion' ? 4 : outcome === 'recovery' ? 2 : 1
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(list).toHaveBeenCalledTimes(reads)
+      expect(request).toHaveBeenCalledTimes(reads)
+      expect(reloadRequired).not.toHaveBeenCalled()
     } finally {
-      resume.release()
-      await removed
       await h.ctx.fiber.dispose()
+      vi.useRealTimers()
     }
   })
+
+  it.each(['withdrawal', 'approval-binding', 'content', 'activation', 'revision', 'entry'] as const)(
+    'revokes approved styling before slow disposal on %s and never restores it in that document',
+    async (change) => {
+      const h = await harness()
+      const disposeStarted = latch()
+      const resume = latch()
+      const binding = wireModule('exception', { kind: 'release', bindingDigest: 'a'.repeat(64) }).binding
+      const exception: ReadyClientModule = {
+        ...styledMod('exception', 'v1'),
+        binding,
+        documentAdmission: {
+          kind: 'approved-presentation',
+          bindingDigest: 'b'.repeat(64),
+          presentationRevision: 1,
+        },
+      }
+      const styles = new Set<string>()
+      const reloadRequired = vi.fn()
+      let current = roster([exception])
+      ;(h.ctx as unknown as { plugin: unknown }).plugin = () => {
+        const fiber = {
+          dispose: async () => {
+            disposeStarted.release()
+            await resume.wait
+          },
+        }
+        return Object.assign(Promise.resolve(fiber), fiber)
+      }
+      const reconciler = createReconciler({
+        ctx: h.ctx,
+        source: { list: async () => current, reloadRequired },
+        importer: h.importer,
+        prepareStyles: async (target) => ({
+          activate() {
+            styles.add(target.packageId)
+          },
+          dispose() {
+            styles.delete(target.packageId)
+          },
+        }),
+      })
+      let removed: Promise<void> | undefined
+      try {
+        await reconciler.reconcileNow()
+        expect(styles.has('exception')).toBe(true)
+        const replacement: ReadyClientModule = {
+          ...exception,
+          ...(change === 'approval-binding'
+            ? {
+                documentAdmission: { ...exception.documentAdmission, bindingDigest: 'a'.repeat(64) },
+              }
+            : {}),
+          ...(change === 'content' ? { contentDigest: `sha256-${'e'.repeat(64)}` } : {}),
+          ...(change === 'activation' ? { binding: { ...binding, activationId: 'replacement' } } : {}),
+          ...(change === 'revision' ? { revision: 'v2' } : {}),
+          ...(change === 'entry' ? { entryUrl: '/exception/v2/index.js' } : {}),
+        }
+        current =
+          change !== 'withdrawal'
+            ? roster([replacement])
+            : {
+                ...roster([]),
+                statuses: [
+                  {
+                    packageId: 'exception',
+                    installedRevision: 'v1',
+                    backendRevision: 'v1',
+                    state: 'blocked',
+                    reason: 'native-ui-not-admitted',
+                  },
+                ],
+              }
+        removed = reconciler.invalidate()
+        await disposeStarted.wait
+        expect(styles.has('exception')).toBe(false)
+        expect(reloadRequired).toHaveBeenCalledOnce()
+        if (change === 'withdrawal')
+          expect([...reconciler.snapshot().values()]).toContainEqual(
+            expect.objectContaining({
+              packageId: 'exception',
+              reason: 'native-ui-not-admitted',
+              phase: 'idle',
+            }),
+          )
+        resume.release()
+        await removed
+        current = roster([exception])
+        await reconciler.reload('exception', 'v1')
+        expect(h.loaded).toEqual([exception.entryUrl])
+        expect(styles.has('exception')).toBe(false)
+      } finally {
+        resume.release()
+        await removed
+        await h.ctx.fiber.dispose()
+      }
+    },
+  )
   it('真实 clientModule 以低 priority 替换已迁移区域，撤销名册后不会被下一次对账复活', async () => {
     const ctx = new Context()
     await ctx.plugin(SlotRegistry)

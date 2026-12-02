@@ -1568,7 +1568,8 @@ function setConnection(value: 'connecting' | 'connected' | 'reconnecting' | 'clo
   connected = value === 'connected'
   if (!connected) pluginUiConnection.disconnect()
   skinConnectionChanged?.(connected)
-  if (clientRoster.setOnline(connected) && !connected) scheduleClientRosterRead()
+  // Revalidate UI authority on recovery even if model or session catalog refreshes fail.
+  if (clientRoster.setOnline(connected)) scheduleClientRosterRead()
   const currentSessionId = clientModules.session.sessionId
   if (currentSessionId && clientModules.session.readiness.getSnapshot().status !== 'history-only')
     clientModules.session.setReadiness(
@@ -2135,7 +2136,6 @@ const stopConnectionEvents = bindConnectionEvents(appSessionContext, {
     void readSessionActivity()
     await modelRefresh.request()
     await list(undefined, true)
-    scheduleClientRosterRead()
   },
   recover(message) {
     if (!sessionRecovery) return false
