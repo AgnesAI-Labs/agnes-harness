@@ -175,7 +175,7 @@ describe('PluginsTab dual-segment market and installed view', () => {
     remove: vi.fn(async () => undefined),
   })
 
-  it('defaults to plugin market segment and renders recommendation cards and categorized MCP entries', async () => {
+  it('defaults to plugin market segment and renders categorized MCP entries without top promo banner', async () => {
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     try {
@@ -194,7 +194,7 @@ describe('PluginsTab dual-segment market and installed view', () => {
         )
       })
       expect(host.querySelector('[data-testid="plugins-segment-toolbar"]')).not.toBeNull()
-      expect(host.querySelector('[data-testid="market-recommend-card"]')).not.toBeNull()
+      expect(host.querySelector('[data-testid="market-recommend-card"]')).toBeNull()
       expect(host.querySelector('[data-testid="mcp-market-card"]')?.textContent).toContain('Fetch')
     } finally {
       await act(async () => root.unmount())

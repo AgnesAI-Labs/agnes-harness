@@ -20,8 +20,6 @@ import {
 import { type ReactNode, useCallback, useMemo, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 import { CatalogSections, catalogCategories, groupCatalog } from './catalog-sections.js'
-import { pickRecommendedItems, SKILL_RECOMMENDATIONS } from './market-recommendations.js'
-import { type RecommendationCardView, RecommendationRow } from './recommendation-cards.js'
 import { openPlugins, type PluginSegment, pluginPage, pluginPageId } from './route.js'
 import {
   skillFeedCategoryLabel,
@@ -89,44 +87,6 @@ export function SkillMarketTab({
     (entry: SkillFeedEntry) => pages.open(pluginPageId({ kind: 'skill-market', id: entry.id })),
     [pages],
   )
-
-  const recommendations = useMemo<readonly RecommendationCardView[]>(() => {
-    if (term) return []
-    return SKILL_RECOMMENDATIONS.flatMap((card) => {
-      const picked = pickRecommendedItems(sorted, card.categoryId, card.id)
-      if (picked.length === 0) return []
-      return [
-        {
-          card,
-          items: picked.map((entry) => {
-            const name = skillFeedDisplayName(entry, locale)
-            const installed = skillMarket.installedFor(entry)
-            const update = skillNeedsUpdate(entry, installed)
-            const installable = Boolean(entry.source && canInstall)
-            return {
-              id: entry.id,
-              name,
-              icon: <CatalogIcon id={entry.id} category="skills" marketCategory={entry.category} size={16} />,
-              onOpen: () => openSkillDetail(entry),
-              action:
-                installed && !update ? (
-                  <Badge tone="off">{t('market.installed')}</Badge>
-                ) : (
-                  <Button
-                    size="small"
-                    disabled={!installable}
-                    {...(installable ? {} : { disabledReason: t('add.forbidden') })}
-                    onClick={() => onInstallEntry(entry)}
-                  >
-                    {update ? t('market.update') : t('market.install')}
-                  </Button>
-                ),
-            }
-          }),
-        },
-      ]
-    })
-  }, [term, sorted, locale, skillMarket, canInstall, openSkillDetail, onInstallEntry, t])
 
   const renderCard = (entry: SkillFeedEntry) => {
     const name = skillFeedDisplayName(entry, locale)
@@ -235,7 +195,6 @@ export function SkillMarketTab({
               </Button>
             </Banner>
           )}
-          <RecommendationRow cards={recommendations} t={t} />
           {skillMarket.state.loading && filtered.length === 0 ? (
             <SettingsState tone="loading">{t('skill.market.loading')}</SettingsState>
           ) : filtered.length === 0 ? (

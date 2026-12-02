@@ -31,14 +31,12 @@ import {
   communityText,
   useCommunityDiscovery,
 } from './community-market.js'
-import { PLUGIN_RECOMMENDATIONS, pickRecommendedItems } from './market-recommendations.js'
 import {
   mcpCategoryLabelOf,
   mcpDescriptionOf,
   mcpEntryUnsupported,
   mcpMarketMatches,
 } from './mcp-market-logic.js'
-import { type RecommendationCardView, RecommendationRow } from './recommendation-cards.js'
 import { pluginPageId } from './route.js'
 import { SkillInstallDialog } from './skill-import.js'
 import type { useMcpMarket } from './use-mcp-market.js'
@@ -181,42 +179,6 @@ export function PluginMarketView({
     [pages],
   )
 
-  const recommendations = useMemo<readonly RecommendationCardView[]>(() => {
-    if (query.trim() || source === 'community') return []
-    const sorted = [...mcp.state.entries].sort((a, b) => a.name.localeCompare(b.name, locale))
-    return PLUGIN_RECOMMENDATIONS.flatMap((card) => {
-      const picked = pickRecommendedItems(sorted, card.categoryId, card.id)
-      if (picked.length === 0) return []
-      return [
-        {
-          card,
-          items: picked.map((entry) => {
-            const installed = serverById.has(entry.id)
-            const busy = mcp.state.busyId === entry.id
-            return {
-              id: entry.id,
-              name: entry.name,
-              icon: <CatalogIcon id={entry.id} category="mcp" marketCategory={entry.category} size={16} />,
-              onOpen: () => openMcp(entry),
-              action: installed ? (
-                <Badge tone="off">{t('market.installed')}</Badge>
-              ) : (
-                <Button
-                  size="small"
-                  loading={busy}
-                  disabled={busy || entry.showInstallLink === false || mcpEntryUnsupported(entry)}
-                  onClick={() => openMcp(entry)}
-                >
-                  {busy ? t('market.installing') : t('market.install')}
-                </Button>
-              ),
-            }
-          }),
-        },
-      ]
-    })
-  }, [query, source, mcp.state.entries, mcp.state.busyId, locale, serverById, t, openMcp])
-
   const renderRow = (row: UnifiedMarketRow) => {
     if (row.kind === 'mcp') {
       const { entry } = row
@@ -336,7 +298,6 @@ export function PluginMarketView({
           </Button>
         </Banner>
       )}
-      <RecommendationRow cards={recommendations} t={t} />
       {mcp.state.loading && rows.length === 0 ? (
         <SettingsState tone="loading">{t('market.loading')}</SettingsState>
       ) : rows.length === 0 ? (
