@@ -25,5 +25,6 @@ it('opens an in-place row and focuses its toggle when a deep link points at it',
 })
 
 it('routes side-models to its block on the model page', () => {
-  expect(settingsRoute('side-models')).toEqual({ id: 'model', anchor: 'side-models' })
+  // The side-model block became the decision-models block of the model page; old links follow it.
+  expect(settingsRoute('side-models')).toEqual({ id: 'model', anchor: 'decision-models' })
 })
