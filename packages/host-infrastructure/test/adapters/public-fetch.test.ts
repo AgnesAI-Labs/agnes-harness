@@ -5,6 +5,7 @@ import { createPublicFetch } from '../../src/adapters/public-fetch/index.js'
 import * as network from '../../src/adapters/public-fetch/network.js'
 import { bodyFormat, fetchUrl, LIMITS } from '../../src/adapters/public-fetch/policy.js'
 import type { PublicResponse, PublicTransport } from '../../src/adapters/public-fetch/transport.js'
+import { createPublicMediaFetch } from '../../src/public-media-fetch.js'
 
 const options = () => ({ signal: new AbortController().signal, timeoutMs: 1000 })
 const response = (
@@ -33,6 +34,10 @@ describe('public fetch address boundary', () => {
     'fe80::1',
     'fc00::1',
     '::ffff:127.0.0.1',
+    '::7f00:1',
+    '::a9fe:a9fe',
+    '::a00:1',
+    '::2',
     '64:ff9b::a00:1',
   ])('refuses non-public %s', (ip) => expect(network.isPublicIpAddress(ip)).toBe(false))
   it('accepts public addresses and rejects the entire mixed DNS set', async () => {
@@ -239,6 +244,77 @@ describe('bounded HTTP lifecycle', () => {
       expect(resolver).toHaveBeenCalledOnce()
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('createPublicMediaFetch rejects private/loopback DNS targets and streams bytes over pinned addresses', async () => {
+    const blockedFetch = createPublicMediaFetch({
+      resolver: async () => [{ address: '10.0.0.5', family: 4 }],
+    })
+    await expect(
+      blockedFetch('https://media.example.invalid/out.png', { signal: new AbortController().signal }),
+    ).rejects.toMatchObject({ code: 'WEB_BLOCKED_URL' })
+    await expect(
+      blockedFetch('https://user:pass@media.example.invalid/out.png', {
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toMatchObject({ code: 'WEB_BLOCKED_URL' })
+
+    const payload = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(payload)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const spy = vi
+      .spyOn(network, 'resolvePublicAddresses')
+      .mockResolvedValue([{ address: '127.0.0.1', family: 4 }])
+    try {
+      const mediaFetch = createPublicMediaFetch()
+      const res = await mediaFetch(
+        `http://fixture.invalid:${(server.address() as AddressInfo).port}/out.png`,
+        {
+          signal: new AbortController().signal,
+        },
+      )
+      expect(res.status).toBe(200)
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(payload)
+    } finally {
+      spy.mockRestore()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+
+    // Public IPv6 succeeds when ipv4only.arpa returns ENOTFOUND (standard non-DNS64 network)
+    const ipv6Only = await network.resolvePublicAddresses(
+      'cdn.example.invalid',
+      options().signal,
+      async (host) => {
+        if (host === 'ipv4only.arpa') {
+          throw Object.assign(new Error('not found'), { code: 'ENOTFOUND' })
+        }
+        return [{ address: '2606:4700:4700::1111', family: 6 }]
+      },
+    )
+    expect(ipv6Only).toEqual([{ address: '2606:4700:4700::1111', family: 6 }])
+
+    // Request object redirect:'error' is preserved and maps redirects to WEB_BLOCKED_URL
+    const redirServer = createServer((_req, res) => {
+      res.writeHead(302, { location: 'https://cdn.example.invalid/next.png' })
+      res.end()
+    })
+    await new Promise<void>((resolve) => redirServer.listen(0, '127.0.0.1', resolve))
+    vi.spyOn(network, 'resolvePublicAddresses').mockResolvedValue([{ address: '127.0.0.1', family: 4 }])
+    try {
+      const mediaFetch = createPublicMediaFetch()
+      await expect(
+        mediaFetch(
+          new Request(`http://fixture.invalid:${(redirServer.address() as AddressInfo).port}/out.png`, {
+            redirect: 'error',
+          }),
+        ),
+      ).rejects.toMatchObject({ code: 'WEB_BLOCKED_URL' })
+    } finally {
+      await new Promise<void>((resolve) => redirServer.close(() => resolve()))
     }
   })
 })

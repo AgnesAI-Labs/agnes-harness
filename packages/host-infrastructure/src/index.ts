@@ -10,3 +10,4 @@ export {
   MediaImageWireError,
   MediaVideoWireError,
 } from './configuration-payload-only.js'
+export { createPublicMediaFetch, type PublicMediaFetchOptions } from './public-media-fetch.js'

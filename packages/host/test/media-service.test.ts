@@ -276,4 +276,46 @@ describe('MediaCapabilityResolver & MediaService', () => {
     expect(Buffer.from(out.bytes)).toEqual(mp4Bytes)
     expect(progressEvents).toContain(60)
   })
+
+  it('routes external image downloads through downloadFetch and surfaces blocked private targets cleanly', async () => {
+    const slots: ModelSlotsSnapshot = {
+      revision: 1,
+      slots: { image: { route: 'account-acct-custom', model: 'gpt-image-2' } },
+    }
+    const downloadCalls: string[] = []
+    const service = new MediaService({
+      configuration: {
+        get: async () => ({
+          profile: 'local-dev',
+          revision: 1,
+          configured: true,
+          provider: null,
+          accounts: [customAccount],
+          defaultAccountId: 'acct-custom',
+          effect: 'new-sessions',
+        }),
+        modelSlots: async () => slots,
+        resolveRouteCredential: async (route: string) =>
+          route === 'account-acct-custom'
+            ? { baseUrl: 'https://relay.example/v1', apiKey: 'sk-relay', providerId: 'openai-compatible' }
+            : undefined,
+      },
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ data: [{ url: 'https://internal-alias.example/out.png' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })) as typeof globalThis.fetch,
+      downloadFetch: (async (url: string | URL | Request) => {
+        downloadCalls.push(String(url))
+        throw Object.assign(new Error('URL hostname resolves to a non-public IP address'), {
+          code: 'WEB_BLOCKED_URL',
+        })
+      }) as typeof globalThis.fetch,
+    })
+
+    await expect(
+      service.asPort().generateImage({ prompt: 'draw cat' }, new AbortController().signal),
+    ).rejects.toThrow(/non-public IP address/)
+    expect(downloadCalls).toEqual(['https://internal-alias.example/out.png'])
+  })
 })

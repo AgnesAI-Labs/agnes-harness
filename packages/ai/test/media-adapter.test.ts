@@ -163,7 +163,7 @@ describe('pollUntilDone', () => {
     expect(r.status).toBe('succeeded')
     expect(delays).toEqual([2000, 4000])
   })
-  it('expires on total timeout and cancels on abort', async () => {
+  it('expires on total timeout and cancels on abort (including mid-poll, rejecting sleep, and timeout)', async () => {
     let now = 0
     const c = client([{ status: 'running' }])
     const r = await pollUntilDone(c, 'j1', {
@@ -175,6 +175,8 @@ describe('pollUntilDone', () => {
       signal: new AbortController().signal,
     })
     expect(r.status).toBe('expired')
+    expect(c.cancelled).toEqual(['j1'])
+
     const ac = new AbortController()
     ac.abort()
     const c2 = client([{ status: 'running' }])
@@ -186,6 +188,63 @@ describe('pollUntilDone', () => {
     })
     expect(r2.status).toBe('cancelled')
     expect(c2.cancelled).toEqual(['j1'])
+
+    // Abort during rejecting sleep must still cancel upstream exactly once.
+    const acSleep = new AbortController()
+    const c3 = client([{ status: 'running' }])
+    const r3 = await pollUntilDone(c3, 'j3', {
+      sleep: async (_ms, sig) => {
+        acSleep.abort()
+        if (sig.aborted) throw new DOMException('Aborted', 'AbortError')
+      },
+      clock: () => 0,
+      timeoutMs: 10_000,
+      signal: acSleep.signal,
+    })
+    expect(r3.status).toBe('cancelled')
+    expect(c3.cancelled).toEqual(['j3'])
+
+    // Abort mid-poll (in-flight poll throws ABORTED) must still cancel upstream exactly once.
+    const acPoll = new AbortController()
+    const pollCancelled: string[] = []
+    const c4: VideoClient = {
+      submit: async () => ({ jobId: 'j4' }),
+      poll: async (_id, sig) => {
+        acPoll.abort()
+        if (sig.aborted) throw new MediaVideoWireError('ABORTED', 'cancelled mid-poll')
+        return { status: 'running' }
+      },
+      cancel: async (id) => {
+        pollCancelled.push(id)
+      },
+    }
+    const r4 = await pollUntilDone(c4, 'j4', {
+      sleep: async () => {},
+      clock: () => 0,
+      timeoutMs: 10_000,
+      signal: acPoll.signal,
+    })
+    expect(r4.status).toBe('cancelled')
+    expect(pollCancelled).toEqual(['j4'])
+
+    // Synchronous throw in client.cancel() and NaN timeoutMs must still settle cleanly without hanging.
+    let syncCancelAttempts = 0
+    const c5: VideoClient = {
+      submit: async () => ({ jobId: 'j5' }),
+      poll: async () => ({ status: 'running' }),
+      cancel: () => {
+        syncCancelAttempts += 1
+        throw new Error('sync cancel boom')
+      },
+    }
+    const r5 = await pollUntilDone(c5, 'j5', {
+      sleep: async () => {},
+      clock: () => 0,
+      timeoutMs: Number.NaN,
+      signal: new AbortController().signal,
+    })
+    expect(r5.status).toBe('expired')
+    expect(syncCancelAttempts).toBe(1)
   })
 })
 
@@ -491,6 +550,79 @@ describe('wire-image adapters', () => {
       expect(calls).toHaveLength(1)
     }
   })
+
+  it('blocks non-public image result URLs and routes external CDN downloads through downloadFetch', async () => {
+    const blockedUrls = [
+      'http://127.0.0.1:4180/secret.png',
+      'http://localhost:4180/secret.png',
+      'http://localhost.:4180/secret.png',
+      'http://sub.localhost./secret.png',
+      'http://169.254.169.254/latest/meta-data/',
+      'https://10.0.0.1/internal.png',
+      'https://[::1]/secret.png',
+      'https://[::ffff:127.0.0.1]/secret.png',
+      'https://[::7f00:1]/secret.png',
+      'https://user:pass@cdn.example.com/secret.png',
+    ]
+    for (const badUrl of blockedUrls) {
+      let downloadAttempts = 0
+      const fetchImpl = (async (url: string | URL | Request) => {
+        if (String(url).endsWith('/images/generations')) {
+          return new Response(JSON.stringify({ data: [{ url: badUrl }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        downloadAttempts += 1
+        return new Response(Buffer.from(pngB64, 'base64'), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        })
+      }) as typeof globalThis.fetch
+
+      await expect(
+        callOpenAiImages({
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: 'sk-test',
+          model: 'gpt-image-1',
+          prompt: 'cat',
+          signal: new AbortController().signal,
+          fetchImpl,
+          downloadFetch: (async () => {
+            downloadAttempts += 1
+            return new Response(Buffer.from(pngB64, 'base64'), {
+              status: 200,
+              headers: { 'content-type': 'image/png' },
+            })
+          }) as typeof globalThis.fetch,
+        }),
+      ).rejects.toSatisfy((err: unknown) => err instanceof MediaImageWireError && err.code === 'FORMAT')
+      expect(downloadAttempts).toBe(0)
+    }
+
+    const downloadSeen: string[] = []
+    const res = await callOpenAiImages({
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test',
+      model: 'gpt-image-1',
+      prompt: 'cat',
+      signal: new AbortController().signal,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ data: [{ url: 'https://cdn.example.com/cat.png' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })) as typeof globalThis.fetch,
+      downloadFetch: (async (url: string | URL | Request) => {
+        downloadSeen.push(String(url))
+        return new Response(Buffer.from(pngB64, 'base64'), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        })
+      }) as typeof globalThis.fetch,
+    })
+    expect(res.images).toHaveLength(1)
+    expect(downloadSeen).toEqual(['https://cdn.example.com/cat.png'])
+  })
 })
 
 describe('wire-video OpenAI /v1/videos', () => {
@@ -678,6 +810,358 @@ describe('wire-video OpenAI /v1/videos', () => {
     expect(cancelled).toEqual(['https://api.openai.com/v1/videos/vid_abort'])
   })
 
+  it('cancels upstream job once when aborted mid-poll or when local timeout expires', async () => {
+    // 1) Abort while GET /videos/{id} is in flight
+    const midPollCancelled: string[] = []
+    const ac = new AbortController()
+    const midPollFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      if (target.endsWith('/videos') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'vid_mid_poll' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_mid_poll') && init?.method === 'GET') {
+        ac.abort()
+        throw new DOMException('Aborted', 'AbortError')
+      }
+      if (target.endsWith('/videos/vid_mid_poll') && init?.method === 'DELETE') {
+        midPollCancelled.push(target)
+        return new Response(null, { status: 204 })
+      }
+      return new Response('unexpected', { status: 500 })
+    }) as typeof globalThis.fetch
+
+    await expect(
+      generateOpenAiVideo({
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-test-video',
+        model: 'sora-2',
+        prompt: 'stop mid-poll',
+        signal: ac.signal,
+        fetchImpl: midPollFetch,
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof MediaVideoWireError && err.code === 'ABORTED')
+    expect(midPollCancelled).toEqual(['https://api.openai.com/v1/videos/vid_mid_poll'])
+
+    // 2) Local timeout expires -> upstream DELETE (and 405 fallback POST /cancel) fires once
+    const timeoutCancelCalls: string[] = []
+    let now = 0
+    const timeoutFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      if (target.endsWith('/videos') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'vid_timeout' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_timeout') && init?.method === 'GET') {
+        return new Response(JSON.stringify({ id: 'vid_timeout', status: 'in_progress', progress: 20 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_timeout') && init?.method === 'DELETE') {
+        timeoutCancelCalls.push(`DELETE ${target}`)
+        return new Response(null, { status: 405 })
+      }
+      if (target.endsWith('/videos/vid_timeout/cancel') && init?.method === 'POST') {
+        timeoutCancelCalls.push(`POST ${target}`)
+        return new Response(null, { status: 200 })
+      }
+      return new Response('unexpected', { status: 500 })
+    }) as typeof globalThis.fetch
+
+    await expect(
+      generateOpenAiVideo({
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-test-video',
+        model: 'sora-2',
+        prompt: 'timeout me',
+        timeoutMs: 5_000,
+        clock: () => now,
+        sleep: async (ms) => {
+          now += ms
+        },
+        signal: new AbortController().signal,
+        fetchImpl: timeoutFetch,
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof MediaVideoWireError && err.code === 'TIMEOUT')
+    expect(timeoutCancelCalls).toEqual([
+      'DELETE https://api.openai.com/v1/videos/vid_timeout',
+      'POST https://api.openai.com/v1/videos/vid_timeout/cancel',
+    ])
+  })
+
+  it('blocks loopback/private video URLs and cross-origin 302 redirects to local services', async () => {
+    const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+    const blockedTargets = [
+      'http://127.0.0.1:4180/admin.mp4',
+      'http://localhost:4180/admin.mp4',
+      'https://169.254.169.254/latest/meta-data',
+      'https://10.0.0.1/internal.mp4',
+      'https://[::1]/local.mp4',
+      'https://user:pass@cdn.example.com/v.mp4',
+    ]
+
+    for (const badUrl of blockedTargets) {
+      let leakedFetch = false
+      const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+        const target = String(url)
+        if (target.endsWith('/videos') && init?.method === 'POST') {
+          return new Response(JSON.stringify({ id: 'vid_ssrf' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (target.endsWith('/videos/vid_ssrf') && init?.method === 'GET') {
+          return new Response(JSON.stringify({ id: 'vid_ssrf', status: 'completed', video_url: badUrl }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        leakedFetch = true
+        return new Response(mp4Bytes, { status: 200, headers: { 'content-type': 'video/mp4' } })
+      }) as typeof globalThis.fetch
+
+      await expect(
+        generateOpenAiVideo({
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: 'sk-test-video',
+          model: 'sora-2',
+          prompt: 'ssrf direct',
+          signal: new AbortController().signal,
+          fetchImpl,
+          sleep: async () => undefined,
+        }),
+      ).rejects.toSatisfy((err: unknown) => err instanceof MediaVideoWireError && err.code === 'FORMAT')
+      expect(leakedFetch).toBe(false)
+    }
+
+    // 302 redirect from /videos/{id}/content -> http://127.0.0.1:4180/secret must be blocked.
+    let hitRedirectTarget = false
+    const redirectFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      if (target.endsWith('/videos') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'vid_redir' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_redir') && init?.method === 'GET') {
+        return new Response(JSON.stringify({ id: 'vid_redir', status: 'completed' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_redir/content')) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://127.0.0.1:4180/secret' },
+        })
+      }
+      hitRedirectTarget = true
+      return new Response(mp4Bytes, { status: 200, headers: { 'content-type': 'video/mp4' } })
+    }) as typeof globalThis.fetch
+
+    await expect(
+      generateOpenAiVideo({
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-test-video',
+        model: 'sora-2',
+        prompt: 'ssrf redirect',
+        signal: new AbortController().signal,
+        fetchImpl: redirectFetch,
+        sleep: async () => undefined,
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof MediaVideoWireError && err.code === 'FORMAT')
+    expect(hitRedirectTarget).toBe(false)
+
+    // External CDN redirect back to base.origin must NEVER re-attach Authorization or regain loopback trust.
+    let hop2Auth: string | null = 'UNSET'
+    const backRedirectFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      if (target.endsWith('/videos') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'vid_back' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_back') && init?.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            id: 'vid_back',
+            status: 'completed',
+            video_url: 'https://cdn.thirdparty.example/v.mp4',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (target === 'https://cdn.thirdparty.example/v.mp4') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://api.openai.com/v1/admin/secret' },
+        })
+      }
+      if (target === 'https://api.openai.com/v1/admin/secret') {
+        hop2Auth = new Headers(init?.headers).get('authorization')
+        return new Response(mp4Bytes, { status: 200, headers: { 'content-type': 'video/mp4' } })
+      }
+      return new Response('unexpected', { status: 404 })
+    }) as typeof globalThis.fetch
+
+    await generateOpenAiVideo({
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-super-secret',
+      model: 'sora-2',
+      prompt: 'redirect back auth check',
+      signal: new AbortController().signal,
+      fetchImpl: backRedirectFetch,
+      sleep: async () => undefined,
+    })
+    expect(hop2Auth).toBeNull()
+
+    // External CDN redirecting back to a loopback baseUrl must be rejected (cannot regain loopback exemption).
+    let hitLoopbackOnHop2 = false
+    const loopbackBackRedirect = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      if (target.endsWith('/videos') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'vid_lb' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_lb') && init?.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            id: 'vid_lb',
+            status: 'completed',
+            video_url: 'https://cdn.thirdparty.example/v.mp4',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (target === 'https://cdn.thirdparty.example/v.mp4') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://127.0.0.1:19999/internal' },
+        })
+      }
+      hitLoopbackOnHop2 = true
+      return new Response(mp4Bytes, { status: 200, headers: { 'content-type': 'video/mp4' } })
+    }) as typeof globalThis.fetch
+
+    await expect(
+      generateOpenAiVideo({
+        baseUrl: 'http://127.0.0.1:19999/v1',
+        apiKey: 'sk-local',
+        model: 'sora-2',
+        prompt: 'loopback pivot check',
+        signal: new AbortController().signal,
+        fetchImpl: loopbackBackRedirect,
+        sleep: async () => undefined,
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof MediaVideoWireError && err.code === 'FORMAT')
+    expect(hitLoopbackOnHop2).toBe(false)
+
+    // Path-traversal jobId ("..") must be rejected at submit.
+    await expect(
+      generateOpenAiVideo({
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-test',
+        model: 'sora-2',
+        prompt: 'traversal id',
+        signal: new AbortController().signal,
+        fetchImpl: (async () =>
+          new Response(JSON.stringify({ id: '..' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })) as typeof globalThis.fetch,
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof MediaVideoWireError && err.code === 'FORMAT')
+  })
+
+  it('cancels upstream when onProgress throws, falls back on 404 cancel, and rejects aborted partial video downloads', async () => {
+    const cancelCalls: string[] = []
+    const onProgressFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      if (target.endsWith('/videos') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'vid_cb_err' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_cb_err') && init?.method === 'DELETE') {
+        cancelCalls.push(`DELETE ${target}`)
+        return new Response(null, { status: 404 })
+      }
+      if (target.endsWith('/videos/vid_cb_err/cancel') && init?.method === 'POST') {
+        cancelCalls.push(`POST ${target}`)
+        return new Response(null, { status: 200 })
+      }
+      return new Response('unexpected', { status: 500 })
+    }) as typeof globalThis.fetch
+
+    await expect(
+      generateOpenAiVideo({
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-test-video',
+        model: 'sora-2',
+        prompt: 'callback error',
+        signal: new AbortController().signal,
+        fetchImpl: onProgressFetch,
+        onProgress: (u) => {
+          if (u.status === 'submitted') throw new Error('consumer failed')
+        },
+      }),
+    ).rejects.toThrow('consumer failed')
+    expect(cancelCalls).toEqual([
+      'DELETE https://api.openai.com/v1/videos/vid_cb_err',
+      'POST https://api.openai.com/v1/videos/vid_cb_err/cancel',
+    ])
+
+    // Aborting mid-download must throw ABORTED instead of returning truncated MP4 bytes as success.
+    const ac = new AbortController()
+    const partialDownloadFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url)
+      if (target.endsWith('/videos') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'vid_dl_abort' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_dl_abort') && init?.method === 'GET') {
+        return new Response(JSON.stringify({ id: 'vid_dl_abort', status: 'completed' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (target.endsWith('/videos/vid_dl_abort/content')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0x00, 0x00, 0x00, 0x18]))
+            ac.abort()
+          },
+        })
+        return new Response(stream, { status: 200, headers: { 'content-type': 'video/mp4' } })
+      }
+      return new Response('unexpected', { status: 404 })
+    }) as typeof globalThis.fetch
+
+    await expect(
+      generateOpenAiVideo({
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-test-video',
+        model: 'sora-2',
+        prompt: 'abort download',
+        signal: ac.signal,
+        fetchImpl: partialDownloadFetch,
+        sleep: async () => undefined,
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof MediaVideoWireError && err.code === 'ABORTED')
+  })
+
   it('MediaAdapter streams video progress events immediately instead of buffering', async () => {
     let polls = 0
     const order: string[] = []
@@ -710,5 +1194,33 @@ describe('wire-video OpenAI /v1/videos', () => {
     }
     // `yield:running` must arrive BEFORE `poll:2` proves real-time streaming rather than post-poll buffering.
     expect(order).toEqual(['yield:submitted', 'poll:1', 'yield:running', 'poll:2', 'yield:succeeded'])
+
+    // Breaking out right after `submitted` (before poll starts) must still cancel upstream once.
+    const earlyCancelled: string[] = []
+    const earlyAdapter = new MediaAdapter({
+      imageRoute: { baseUrl: 'https://media.invalid', models: [imgModel] },
+      videoRoute: { baseUrl: 'https://media.invalid', models: [videoModel] },
+      videoClient: {
+        submit: async () => ({ jobId: 'j_early_break' }),
+        poll: async () => ({ status: 'running' }),
+        cancel: async (id) => {
+          earlyCancelled.push(id)
+        },
+      },
+      sleep: async () => undefined,
+    })
+    for await (const ev of earlyAdapter.stream(
+      'agnes-media-video',
+      fakeRequest({
+        slot: 'video',
+        route: 'agnes-media-video',
+        model: 'vid-1',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'early break' }] }],
+      }),
+      opts(),
+    )) {
+      if (ev.type === 'media' && ev.kind === 'video_job' && ev.status === 'submitted') break
+    }
+    expect(earlyCancelled).toEqual(['j_early_break'])
   })
 })
