@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { assert, describe, expect, it } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { queryBackend } from '../src/search/backends.js'
 import { endpointError, parseStoredConfig, searchSecretRef } from '../src/search/contract.js'
@@ -300,16 +300,13 @@ describe('official search providers', () => {
       const dir = mkdtempSync(join(tmpdir(), 'agh-search-verify-'))
       const store = credentials()
       let reject = false
-      const admin = createSearchAdmin({
-        dataDir: dir,
-        credentials: store,
-        fetchImpl: async () => {
-          if (!reject) return Response.json({ results: [] })
-          if (failure === 'network') throw new Error(`private upstream ${KEY}`)
-          if (failure === 'timeout') throw new DOMException(KEY, 'TimeoutError')
-          return Response.json({ message: KEY }, { status: Number(failure) })
-        },
-      })
+      const fetchImpl: typeof fetch = async () => {
+        if (!reject) return Response.json({ results: [] })
+        if (failure === 'network') throw new Error(`private upstream ${KEY}`)
+        if (failure === 'timeout') throw new DOMException(KEY, 'TimeoutError')
+        return Response.json({ message: KEY }, { status: Number(failure) })
+      }
+      const admin = createSearchAdmin({ dataDir: dir, credentials: store, fetchImpl })
       const original = {
         defaultProvider: 'exa',
         provider: { id: 'exa', enabled: true, maxResults: 5 },
@@ -330,6 +327,25 @@ describe('official search providers', () => {
       const probe = await admin.handle('POST', 'search/test', { provider: 'exa', query: 'test' })
       expect(probe.body).toMatchObject({ ok: false, code })
       expect(JSON.stringify(probe)).not.toContain(KEY)
+      const tool = createWebSearchTool(
+        createOfficialSearchProvider({
+          dataDir: dir,
+          fetchImpl,
+          resolveSecret: (ref) => store.values.get(ref),
+        }),
+      )
+      const result = await tool.execute({ queries: ['test'] }, fakeToolContext())
+      expect(result.isError).toBe(true)
+      expect(result.details).toEqual({ code })
+      const [block] = result.content
+      assert(block?.type === 'text')
+      expect(block.text.startsWith(`WEB_${code}:`)).toBe(true)
+      expect(block.text).toMatch(/stop keyword searching/i)
+      expect(block.text).toMatch(/real links on pages already read for the task/i)
+      expect(block.text).toMatch(/answer directly.*requested output format/i)
+      expect(block.text).toMatch(/limitation only when live verification is required/i)
+      expect(block.text).not.toMatch(/retry|check search settings|check account permissions/i)
+      expect(block.text).not.toContain(KEY)
       expect(
         (
           await admin.handle('PUT', 'search', {
