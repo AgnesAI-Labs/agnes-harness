@@ -142,22 +142,32 @@ export class MediaAdapter extends WireAdapter {
     }
     const idempotencyKey = sha256Hex(canonicalJson({ prompt, model: model.id }))
     const { jobId } = await client.submit({ prompt, idempotencyKey }, opts.signal)
-    yield { type: 'media', kind: 'video_job', jobId, status: 'submitted' }
+    let enteredPoll = false
     let last: VideoStatus = 'submitted'
     let result: { status: VideoStatus; url?: string } = { status: 'expired' }
-    for await (const tick of pollVideoStream(client, jobId, {
-      sleep: this.cfg.sleep ?? defaultSleep,
-      clock: this.cfg.clock ?? Date.now,
-      timeoutMs: this.cfg.videoTimeoutMs ?? 900_000,
-      signal: opts.signal,
-    })) {
-      result = tick
-      // Stream non-succeeded transitions in real time; emit `succeeded` once below with `url`.
-      if (tick.status !== last && tick.status !== 'succeeded') {
-        last = tick.status
-        if (tick.status === 'running' || tick.status === 'submitted') {
-          yield { type: 'media', kind: 'video_job', jobId, status: tick.status }
+    try {
+      yield { type: 'media', kind: 'video_job', jobId, status: 'submitted' }
+      enteredPoll = true
+      for await (const tick of pollVideoStream(client, jobId, {
+        sleep: this.cfg.sleep ?? defaultSleep,
+        clock: this.cfg.clock ?? Date.now,
+        timeoutMs: this.cfg.videoTimeoutMs ?? 900_000,
+        signal: opts.signal,
+      })) {
+        result = tick
+        // Stream non-succeeded transitions in real time; emit `succeeded` once below with `url`.
+        if (tick.status !== last && tick.status !== 'succeeded') {
+          last = tick.status
+          if (tick.status === 'running' || tick.status === 'submitted') {
+            yield { type: 'media', kind: 'video_job', jobId, status: tick.status }
+          }
         }
+      }
+    } finally {
+      if (!enteredPoll) {
+        await Promise.resolve()
+          .then(() => client.cancel(jobId, AbortSignal.timeout(10_000)))
+          .catch(() => undefined)
       }
     }
     if (result.status === 'succeeded') {
@@ -182,18 +192,20 @@ export class MediaAdapter extends WireAdapter {
   }
 }
 
-const defaultSleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, ms)
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(t)
-        resolve()
-      },
-      { once: true },
-    )
+const defaultSleep = (ms: number, signal: AbortSignal) => {
+  if (signal.aborted || ms <= 0) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(t)
+      resolve()
+    }
+    const t = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
   })
+}
 
 /**
  * The real pi-ai call, used whenever a caller does not inject its own `imagesImpl` (every test in

@@ -8,6 +8,7 @@ import type {
 import {
   callChatModalitiesImage,
   callOpenAiImages,
+  createPublicMediaFetch,
   DEFAULT_VIDEO_TIMEOUT_MS,
   generateOpenAiVideo,
   KNOWN_IMAGE_MODELS,
@@ -55,6 +56,7 @@ export type MediaServiceDeps = Readonly<{
   configuration?: MediaConfigurationReader | undefined
   dataDir?: string | undefined
   fetchImpl?: typeof globalThis.fetch | undefined
+  downloadFetch?: typeof globalThis.fetch | undefined
   knownImageModels?: ReadonlySet<string> | undefined
   knownVideoModels?: ReadonlySet<string> | undefined
   timeoutMs?: number | undefined
@@ -62,9 +64,11 @@ export type MediaServiceDeps = Readonly<{
   sleep?: ((ms: number, signal: AbortSignal) => Promise<void>) | undefined
 }>
 
-// Stay safely below Core's 180s per-tool hard abort ceiling so image timeouts always return a
-// model-attributed error instead of Core's generic "outcome unknown" interruption.
+// Stay safely below Core's per-tool hard abort ceilings (180s image, 900s video) so local
+// timeouts finish upstream cancellation and return a model-attributed error instead of Core's
+// generic "outcome unknown" interruption.
 const DEFAULT_IMAGE_TIMEOUT_MS = 150_000
+const DEFAULT_SERVICE_VIDEO_TIMEOUT_MS = Math.min(DEFAULT_VIDEO_TIMEOUT_MS, 840_000)
 
 /**
  * Host-level media generation service backing in-session agent tools
@@ -76,12 +80,14 @@ export class MediaService {
   private readonly knownVideoModels: ReadonlySet<string>
   private readonly timeoutMs: number
   private readonly videoTimeoutMs: number
+  private readonly downloadFetch: typeof globalThis.fetch | undefined
 
   constructor(private readonly deps: MediaServiceDeps) {
     this.knownImageModels = deps.knownImageModels ?? KNOWN_IMAGE_MODELS
     this.knownVideoModels = deps.knownVideoModels ?? KNOWN_VIDEO_MODELS
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_IMAGE_TIMEOUT_MS
-    this.videoTimeoutMs = deps.videoTimeoutMs ?? DEFAULT_VIDEO_TIMEOUT_MS
+    this.videoTimeoutMs = deps.videoTimeoutMs ?? DEFAULT_SERVICE_VIDEO_TIMEOUT_MS
+    this.downloadFetch = deps.downloadFetch ?? (deps.fetchImpl ? undefined : createPublicMediaFetch())
   }
 
   /** Notify subscribed session tool registries when accounts or default slots change. */
@@ -175,6 +181,7 @@ export class MediaService {
         ...(req.size ? { size: req.size } : {}),
         signal: combinedSignal,
         ...(this.deps.fetchImpl ? { fetchImpl: this.deps.fetchImpl } : {}),
+        ...(this.downloadFetch ? { downloadFetch: this.downloadFetch } : {}),
       }
       const res =
         candidate.wire === 'openai-images'
@@ -236,6 +243,7 @@ export class MediaService {
         timeoutMs: this.videoTimeoutMs,
         signal,
         ...(this.deps.fetchImpl ? { fetchImpl: this.deps.fetchImpl } : {}),
+        ...(this.downloadFetch ? { downloadFetch: this.downloadFetch } : {}),
         ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
         ...(req.onProgress ? { onProgress: req.onProgress } : {}),
       })

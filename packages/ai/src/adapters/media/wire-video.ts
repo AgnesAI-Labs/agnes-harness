@@ -10,6 +10,7 @@ import {
   readCappedBytes,
   WireFailure,
 } from '../payload-wire.js'
+import { assertPublicMediaHost, isBlockedDownloadError, validateMediaDownloadUrl } from './download-policy.js'
 import { pollVideoStream, type VideoClient, type VideoPollResult, type VideoStatus } from './video-job.js'
 
 export const MAX_GENERATED_VIDEO_BYTES = 100 * 1024 * 1024
@@ -60,6 +61,7 @@ export type OpenAiVideoClientOptions = Readonly<{
   durationSec?: number
   referenceImage?: MediaReferenceImage
   fetchImpl?: typeof globalThis.fetch
+  downloadFetch?: typeof globalThis.fetch
   clock?: () => number
 }>
 
@@ -167,19 +169,27 @@ function resolveVideoSize(size?: string, aspectRatio?: string): string | undefin
   }
 }
 
-function checkDownloadUrl(raw: string): URL {
-  let url: URL
-  try {
-    url = new URL(raw)
-  } catch {
-    throw new MediaVideoWireError('FORMAT', 'Invalid video download URL')
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+const MAX_TIMER_MS = 2_147_483_647
+
+function assertSafeJobId(jobId: string): string {
+  const trimmed = jobId.trim()
+  if (!trimmed || trimmed === '.' || trimmed === '..' || /[/\\?#\0\r\n]/.test(trimmed)) {
+    throw new MediaVideoWireError('FORMAT', 'Invalid video job id')
   }
-  const host = url.hostname.replace(/^\[|\]$/g, '')
-  const loopback = host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host)
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
-    throw new MediaVideoWireError('FORMAT', 'Unsafe video download URL scheme')
+  return trimmed
+}
+
+function checkDownloadUrl(
+  raw: string,
+  base: URL,
+  allowTrustedLocal = true,
+): { url: URL; isTrustedLocalOrigin: boolean } {
+  const checked = validateMediaDownloadUrl(raw, base, { requireHttps: true, allowTrustedLocal })
+  if (typeof checked === 'string') {
+    throw new MediaVideoWireError('FORMAT', checked)
   }
-  return url
+  return checked
 }
 
 function extForRefMime(mimeType: MediaReferenceImage['mimeType']): string {
@@ -200,18 +210,20 @@ async function throwHttpFailure(res: Response, signal: AbortSignal, clock: () =>
   })
 }
 
-const defaultSleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, ms)
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(t)
-        resolve()
-      },
-      { once: true },
-    )
+const defaultSleep = (ms: number, signal: AbortSignal) => {
+  if (signal.aborted || ms <= 0) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(t)
+      resolve()
+    }
+    const t = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
   })
+}
 
 /**
  * OpenAI `/v1/videos` compatible async video client (`POST /videos`, `GET /videos/{id}`,
@@ -220,6 +232,7 @@ const defaultSleep = (ms: number, signal: AbortSignal) =>
 export class OpenAiVideosClient implements VideoClient {
   private readonly base: URL
   private readonly fetchImpl: typeof globalThis.fetch
+  private readonly downloadFetch: typeof globalThis.fetch | undefined
   private readonly clock: () => number
 
   constructor(private readonly opts: OpenAiVideoClientOptions) {
@@ -229,6 +242,7 @@ export class OpenAiVideosClient implements VideoClient {
     }
     this.base = checked
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch
+    this.downloadFetch = opts.downloadFetch
     this.clock = opts.clock ?? Date.now
   }
 
@@ -297,6 +311,7 @@ export class OpenAiVideosClient implements VideoClient {
     }
     if (!res.ok) await throwHttpFailure(res, signal, this.clock)
     const raw = await readCapped(res, MAX_VIDEO_META_BYTES, signal)
+    if (signal.aborted) throw new MediaVideoWireError('ABORTED', 'Video generation cancelled')
     if (!raw) throw new MediaVideoWireError('FORMAT', 'Empty response from video submit endpoint')
     let parsed: unknown
     try {
@@ -306,7 +321,7 @@ export class OpenAiVideosClient implements VideoClient {
     }
     const obj = plain(parsed) ? parsed : undefined
     const nested = obj && plain(obj.data) ? obj.data : undefined
-    const jobId = agnesVideo
+    const rawJobId = agnesVideo
       ? (typeof obj?.video_id === 'string' && obj.video_id) ||
         (typeof nested?.video_id === 'string' && nested.video_id) ||
         (typeof obj?.id === 'string' && obj.id) ||
@@ -317,19 +332,20 @@ export class OpenAiVideosClient implements VideoClient {
         (typeof obj?.job_id === 'string' && obj.job_id) ||
         (typeof nested?.id === 'string' && nested.id) ||
         ''
-    if (!jobId) throw new MediaVideoWireError('FORMAT', 'Video submit response missing job id')
-    return { jobId }
+    if (!rawJobId) throw new MediaVideoWireError('FORMAT', 'Video submit response missing job id')
+    return { jobId: assertSafeJobId(rawJobId) }
   }
 
   async poll(jobId: string, signal: AbortSignal): Promise<VideoPollResult> {
+    const safeJobId = assertSafeJobId(jobId)
     let url: string
     if (isAgnesVideoModel(this.opts.model)) {
       const pollUrl = new URL('/agnesapi', this.base.origin)
-      pollUrl.searchParams.set('video_id', jobId)
+      pollUrl.searchParams.set('video_id', safeJobId)
       pollUrl.searchParams.set('model_name', this.opts.model)
       url = pollUrl.href
     } else {
-      url = appendPath(this.base, `/videos/${encodeURIComponent(jobId)}`).href
+      url = appendPath(this.base, `/videos/${encodeURIComponent(safeJobId)}`).href
     }
     let res: Response
     try {
@@ -352,6 +368,7 @@ export class OpenAiVideosClient implements VideoClient {
     }
     if (!res.ok) await throwHttpFailure(res, signal, this.clock)
     const raw = await readCapped(res, MAX_VIDEO_META_BYTES, signal)
+    if (signal.aborted) throw new MediaVideoWireError('ABORTED', 'Video generation cancelled')
     if (!raw) throw new MediaVideoWireError('FORMAT', 'Empty response from video status endpoint')
     let parsed: unknown
     try {
@@ -388,7 +405,13 @@ export class OpenAiVideosClient implements VideoClient {
   }
 
   async cancel(jobId: string, signal: AbortSignal): Promise<void> {
-    const deleteUrl = appendPath(this.base, `/videos/${encodeURIComponent(jobId)}`).href
+    let safeJobId: string
+    try {
+      safeJobId = assertSafeJobId(jobId)
+    } catch {
+      return
+    }
+    const deleteUrl = appendPath(this.base, `/videos/${encodeURIComponent(safeJobId)}`).href
     try {
       const res = await this.fetchImpl(deleteUrl, {
         method: 'DELETE',
@@ -396,9 +419,9 @@ export class OpenAiVideosClient implements VideoClient {
         redirect: 'error',
         signal,
       })
-      if (res.status === 405) {
+      if (res.status === 404 || res.status === 405 || res.status === 501) {
         await res.body?.cancel().catch(() => undefined)
-        const cancelUrl = appendPath(this.base, `/videos/${encodeURIComponent(jobId)}/cancel`).href
+        const cancelUrl = appendPath(this.base, `/videos/${encodeURIComponent(safeJobId)}/cancel`).href
         const fallback = await this.fetchImpl(cancelUrl, {
           method: 'POST',
           headers: { authorization: `Bearer ${this.opts.apiKey}` },
@@ -414,39 +437,67 @@ export class OpenAiVideosClient implements VideoClient {
     }
   }
 
+  private async fetchDownloadHop(
+    target: { url: URL; isTrustedLocalOrigin: boolean },
+    redirect: RequestRedirect,
+    allowAuth: boolean,
+    signal: AbortSignal,
+  ): Promise<Response> {
+    const sameOrigin = allowAuth && target.url.origin === this.base.origin
+    let hopFetch: typeof globalThis.fetch
+    if (target.isTrustedLocalOrigin) {
+      hopFetch = this.fetchImpl
+    } else if (this.downloadFetch) {
+      hopFetch = this.downloadFetch
+    } else {
+      if (this.fetchImpl === globalThis.fetch) {
+        await assertPublicMediaHost(target.url, signal)
+      }
+      hopFetch = this.fetchImpl
+    }
+    return hopFetch(target.url.href, {
+      method: 'GET',
+      // Never forward API key on cross-origin CDN downloads or redirects.
+      headers: sameOrigin ? { authorization: `Bearer ${this.opts.apiKey}` } : {},
+      redirect,
+      signal,
+    })
+  }
+
   async download(
     jobId: string,
     directUrl: string | undefined,
     signal: AbortSignal,
   ): Promise<Readonly<{ bytes: Uint8Array; mimeType: string }>> {
-    const targetUrl = directUrl
-      ? checkDownloadUrl(directUrl)
-      : appendPath(this.base, `/videos/${encodeURIComponent(jobId)}/content`)
-    const sameOrigin = targetUrl.origin === this.base.origin
+    const safeJobId = assertSafeJobId(jobId)
+    const target = checkDownloadUrl(
+      directUrl ?? appendPath(this.base, `/videos/${encodeURIComponent(safeJobId)}/content`).href,
+      this.base,
+    )
+    const hop1SameOrigin = target.url.origin === this.base.origin
     let res: Response
     try {
-      res = await this.fetchImpl(targetUrl.href, {
-        method: 'GET',
-        headers: sameOrigin ? { authorization: `Bearer ${this.opts.apiKey}` } : {},
-        redirect: 'manual',
-        signal,
-      })
-      if (res.status >= 300 && res.status < 400) {
+      res = await this.fetchDownloadHop(target, 'manual', hop1SameOrigin, signal)
+      if (REDIRECT_STATUSES.has(res.status)) {
         const location = res.headers.get('location')
         await res.body?.cancel().catch(() => undefined)
         if (!location) throw new MediaVideoWireError('FORMAT', 'Video download redirect missing location')
-        const nextUrl = checkDownloadUrl(new URL(location, targetUrl).href)
-        // Never forward API key on cross-origin CDN redirects.
-        const nextSameOrigin = nextUrl.origin === this.base.origin
-        res = await this.fetchImpl(nextUrl.href, {
-          method: 'GET',
-          headers: nextSameOrigin ? { authorization: `Bearer ${this.opts.apiKey}` } : {},
-          redirect: 'error',
-          signal,
-        })
+        let resolvedLocation: string
+        try {
+          resolvedLocation = new URL(location, target.url).href
+        } catch {
+          throw new MediaVideoWireError('FORMAT', 'Invalid video download redirect location')
+        }
+        // Once a download leaves the provider origin, a redirect back to base.origin must never
+        // regain Authorization headers or the local-origin loopback exemption.
+        const nextTarget = checkDownloadUrl(resolvedLocation, this.base, target.isTrustedLocalOrigin)
+        res = await this.fetchDownloadHop(nextTarget, 'error', hop1SameOrigin, signal)
       }
     } catch (error) {
       if (error instanceof MediaVideoWireError) throw error
+      if (isBlockedDownloadError(error)) {
+        throw new MediaVideoWireError('FORMAT', (error as Error).message)
+      }
       if (signal.aborted) throw new MediaVideoWireError('ABORTED', 'Video download cancelled')
       throw new MediaVideoWireError(
         'TRANSPORT',
@@ -458,6 +509,7 @@ export class OpenAiVideosClient implements VideoClient {
     const mimeType = normalizeVideoMime(res.headers.get('content-type'))
     try {
       const bytes = await readCappedBytes(res, MAX_GENERATED_VIDEO_BYTES, signal)
+      if (signal.aborted) throw new MediaVideoWireError('ABORTED', 'Video download cancelled')
       if (!bytes || bytes.byteLength === 0) {
         throw new MediaVideoWireError('FORMAT', 'Video download returned empty payload')
       }
@@ -473,29 +525,76 @@ export class OpenAiVideosClient implements VideoClient {
   }
 }
 
+function createDeadlineSignal(signal: AbortSignal, remainingMs: number) {
+  const timeout = new AbortController()
+  const timer =
+    Number.isFinite(remainingMs) && remainingMs > 0 && remainingMs <= MAX_TIMER_MS
+      ? setTimeout(() => timeout.abort(), remainingMs)
+      : undefined
+  if (remainingMs <= 0) timeout.abort()
+  return {
+    signal: AbortSignal.any([signal, timeout.signal]),
+    timedOut: () => timeout.signal.aborted && !signal.aborted,
+    dispose: () => {
+      if (timer !== undefined) clearTimeout(timer)
+    },
+  }
+}
+
 /**
  * Full OpenAI `/v1/videos` execution: submit job, stream poll updates until terminal status,
- * cancel upstream job on abort, and download final MP4/WebM bytes.
+ * cancel upstream job on abort/timeout, and download final MP4/WebM bytes within a shared budget.
  */
 export async function generateOpenAiVideo(input: MediaVideoWireInput): Promise<MediaVideoWireResult> {
   const client = new OpenAiVideosClient(input)
-  const { jobId } = await client.submit({ prompt: input.prompt, idempotencyKey: randomUUID() }, input.signal)
-  input.onProgress?.({ status: 'submitted', jobId })
+  const clock = input.clock ?? Date.now
+  const rawTimeout = input.timeoutMs ?? DEFAULT_VIDEO_TIMEOUT_MS
+  const totalTimeoutMs = Number.isFinite(rawTimeout) ? Math.max(0, rawTimeout) : 0
+  const started = clock()
+  const remaining = () => Math.max(0, totalTimeoutMs - (clock() - started))
 
+  const submitBudget = createDeadlineSignal(input.signal, remaining())
+  let jobId: string
+  try {
+    const submitted = await client.submit(
+      { prompt: input.prompt, idempotencyKey: randomUUID() },
+      submitBudget.signal,
+    )
+    jobId = submitted.jobId
+  } catch (error) {
+    if (submitBudget.timedOut()) {
+      throw new MediaVideoWireError('TIMEOUT', 'Video generation timed out before submit completed')
+    }
+    throw error
+  } finally {
+    submitBudget.dispose()
+  }
+
+  let enteredPoll = false
   let final: VideoPollResult = { status: 'expired' }
-  for await (const tick of pollVideoStream(client, jobId, {
-    sleep: input.sleep ?? defaultSleep,
-    clock: input.clock ?? Date.now,
-    timeoutMs: input.timeoutMs ?? DEFAULT_VIDEO_TIMEOUT_MS,
-    maxDelayMs: 15_000,
-    signal: input.signal,
-  })) {
-    final = tick
-    input.onProgress?.({
-      status: tick.status,
-      jobId,
-      ...(tick.progress === undefined ? {} : { progress: tick.progress }),
-    })
+  try {
+    input.onProgress?.({ status: 'submitted', jobId })
+    enteredPoll = true
+    for await (const tick of pollVideoStream(client, jobId, {
+      sleep: input.sleep ?? defaultSleep,
+      clock,
+      timeoutMs: remaining(),
+      maxDelayMs: 15_000,
+      signal: input.signal,
+    })) {
+      final = tick
+      input.onProgress?.({
+        status: tick.status,
+        jobId,
+        ...(tick.progress === undefined ? {} : { progress: tick.progress }),
+      })
+    }
+  } finally {
+    if (!enteredPoll) {
+      await Promise.resolve()
+        .then(() => client.cancel(jobId, AbortSignal.timeout(10_000)))
+        .catch(() => undefined)
+    }
   }
 
   if (final.status === 'cancelled') {
@@ -508,10 +607,20 @@ export async function generateOpenAiVideo(input: MediaVideoWireInput): Promise<M
     throw new MediaVideoWireError('TRANSPORT', final.error ?? 'Video generation failed', { retryable: false })
   }
 
-  const downloaded = await client.download(jobId, final.url, input.signal)
-  return {
-    bytes: downloaded.bytes,
-    mimeType: downloaded.mimeType,
-    jobId,
+  const downloadBudget = createDeadlineSignal(input.signal, remaining())
+  try {
+    const downloaded = await client.download(jobId, final.url, downloadBudget.signal)
+    return {
+      bytes: downloaded.bytes,
+      mimeType: downloaded.mimeType,
+      jobId,
+    }
+  } catch (error) {
+    if (downloadBudget.timedOut()) {
+      throw new MediaVideoWireError('TIMEOUT', 'Video download timed out before completing')
+    }
+    throw error
+  } finally {
+    downloadBudget.dispose()
   }
 }

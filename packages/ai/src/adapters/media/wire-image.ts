@@ -11,6 +11,7 @@ import {
   readCappedBytes,
   WireFailure,
 } from '../payload-wire.js'
+import { assertPublicMediaHost, isBlockedDownloadError, validateMediaDownloadUrl } from './download-policy.js'
 
 export const MEDIA_IMAGE_WIRE_API = 'agnes-media-image'
 export const MEDIA_IMAGE_ADAPTER_VERSION = '1.0.0'
@@ -56,6 +57,7 @@ export type MediaImageWireInput = Readonly<{
   size?: string
   signal: AbortSignal
   fetchImpl?: typeof globalThis.fetch
+  downloadFetch?: typeof globalThis.fetch
   clock?: () => number
 }>
 
@@ -161,6 +163,12 @@ async function fetchChecked(
   try {
     response = await fetchImpl(url, { ...init, redirect: 'error' })
   } catch (error) {
+    if (error instanceof MediaImageWireError) throw error
+    if (isBlockedDownloadError(error)) {
+      throw new MediaImageWireError('FORMAT', `${apiLabel} blocked: ${(error as Error).message}`, {
+        retryable: false,
+      })
+    }
     if (init.signal?.aborted) {
       throw new MediaImageWireError('ABORTED', `${apiLabel} aborted`, { retryable: false })
     }
@@ -191,22 +199,43 @@ async function fetchChecked(
 
 async function downloadExternalImage(
   rawUrl: string,
+  base: URL,
   signal: AbortSignal,
   fetchImpl: typeof globalThis.fetch,
+  downloadFetch: typeof globalThis.fetch | undefined,
   now: () => number,
 ): Promise<MediaImageWireItem> {
-  let parsed: URL
-  try {
-    parsed = new URL(rawUrl)
-  } catch {
-    throw new MediaImageWireError('FORMAT', 'image URL is invalid', { retryable: false })
+  const checked = validateMediaDownloadUrl(rawUrl, base, { requireHttps: false })
+  if (typeof checked === 'string') {
+    throw new MediaImageWireError('FORMAT', checked, { retryable: false })
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new MediaImageWireError('FORMAT', 'image URL scheme unsupported', { retryable: false })
+  const { url: parsed, isTrustedLocalOrigin } = checked
+  let effectiveFetch: typeof globalThis.fetch
+  if (isTrustedLocalOrigin) {
+    effectiveFetch = fetchImpl
+  } else if (downloadFetch) {
+    effectiveFetch = downloadFetch
+  } else {
+    if (fetchImpl === globalThis.fetch) {
+      try {
+        await assertPublicMediaHost(parsed, signal)
+      } catch (error) {
+        if (signal.aborted) {
+          throw new MediaImageWireError('ABORTED', 'media-image-download aborted', { retryable: false })
+        }
+        if (isBlockedDownloadError(error)) {
+          throw new MediaImageWireError('FORMAT', (error as Error).message, { retryable: false })
+        }
+        throw new MediaImageWireError('TRANSPORT', 'media-image-download host resolution failed', {
+          retryable: true,
+        })
+      }
+    }
+    effectiveFetch = fetchImpl
   }
   // Never forward API credentials when fetching a signed CDN URL.
   const response = await fetchChecked(
-    fetchImpl,
+    effectiveFetch,
     parsed.href,
     { method: 'GET', headers: { accept: 'image/*' }, signal },
     'media-image-download',
@@ -313,7 +342,14 @@ export async function callChatModalitiesImage(input: MediaImageWireInput): Promi
       return
     }
     if (/^https?:\/\//i.test(candidateUrl)) {
-      const downloaded = await downloadExternalImage(candidateUrl, input.signal, fetchImpl, now)
+      const downloaded = await downloadExternalImage(
+        candidateUrl,
+        base,
+        input.signal,
+        fetchImpl,
+        input.downloadFetch,
+        now,
+      )
       images.push({ ...downloaded, ...(revisedPrompt ? { revisedPrompt } : {}) })
     }
   }
@@ -458,6 +494,7 @@ function orderedEditStrategies(base: URL, model: string): readonly ImageEditStra
 
 async function parseOpenAiImagesResponse(
   response: Response,
+  base: URL,
   input: MediaImageWireInput,
   fetchImpl: typeof globalThis.fetch,
   now: () => number,
@@ -496,7 +533,14 @@ async function parseOpenAiImagesResponse(
         })
       }
     } else if (typeof item.url === 'string' && /^https?:\/\//i.test(item.url)) {
-      const downloaded = await downloadExternalImage(item.url, input.signal, fetchImpl, now)
+      const downloaded = await downloadExternalImage(
+        item.url,
+        base,
+        input.signal,
+        fetchImpl,
+        input.downloadFetch,
+        now,
+      )
       images.push({ ...downloaded, ...(revisedPrompt ? { revisedPrompt } : {}) })
     }
   }
@@ -556,7 +600,7 @@ export async function callOpenAiImages(input: MediaImageWireInput): Promise<Medi
         now,
         input.apiKey,
       )
-      return await parseOpenAiImagesResponse(response, input, fetchImpl, now)
+      return await parseOpenAiImagesResponse(response, base, input, fetchImpl, now)
     } catch (error) {
       const status = error instanceof MediaImageWireError ? error.detail.status : undefined
       if (!input.signal.aborted && (status === 404 || status === 405 || status === 501)) {
@@ -601,7 +645,7 @@ export async function callOpenAiImages(input: MediaImageWireInput): Promise<Medi
           now,
           input.apiKey,
         )
-        result = await parseOpenAiImagesResponse(response, input, fetchImpl, now)
+        result = await parseOpenAiImagesResponse(response, base, input, fetchImpl, now)
       } else if (strategy === 'generations-json') {
         const payload: Record<string, unknown> = {
           model: input.model,
@@ -634,7 +678,7 @@ export async function callOpenAiImages(input: MediaImageWireInput): Promise<Medi
           now,
           input.apiKey,
         )
-        result = await parseOpenAiImagesResponse(response, input, fetchImpl, now)
+        result = await parseOpenAiImagesResponse(response, base, input, fetchImpl, now)
       } else {
         result = await callChatModalitiesImage(input)
       }
