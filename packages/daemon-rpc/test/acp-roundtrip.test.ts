@@ -312,9 +312,21 @@ describe('local endpoint: ACP round trip', () => {
     const prompts = messages.filter((row) => row.origin === 'principal')
     expect(prompts.map((row) => row.actor.attrs)).toEqual([{ interaction: 'unattended' }, {}])
     // The unattended turn told the model so; the attended turn after it cleared the note.
-    const notes = messages.filter((row) => row.origin === 'system').map((row) => JSON.stringify(row.data))
-    expect(notes[0]).toContain('This run is unattended')
-    expect(notes.at(-1)).toContain('This context item no longer applies.')
+    const header = /^\[live context [a-f0-9]{64}\]\ncore:unattended-run\nUnattended run\n/
+    const notes = messages.flatMap((row) => {
+      const data = row.data as { kind?: string; content?: Array<{ text?: string }> }
+      if (row.origin !== 'system' || data.kind !== 'runtime_context') return []
+      const text = data.content?.[0]?.text ?? ''
+      const marker = header.exec(text)?.[0]
+      return marker ? [{ seq: row.seq, marker, body: text.slice(marker.length) }] : []
+    })
+    expect(notes).toHaveLength(2)
+    const [active, cleared] = notes
+    expect(active!.seq).toBeGreaterThan(prompts[0]!.seq)
+    expect(active!.seq).toBeLessThan(prompts[1]!.seq)
+    expect(active?.body).toContain('safe read-only inspection')
+    expect(cleared!.seq).toBeGreaterThan(prompts[1]!.seq)
+    expect(cleared).toMatchObject({ marker: active?.marker, body: 'This context item no longer applies.' })
     await ep.close()
     await h.close()
   })
