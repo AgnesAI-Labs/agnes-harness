@@ -371,7 +371,8 @@ export function SkillInstallDialog(props: Parameters<typeof useSkillInstall>[0])
               <SettingsDetails
                 title={t('skill.import.files', { count: result.fileCount ?? result.files.length })}
               >
-                <ul className="skill-import-files">
+                {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+                <ul role="list" className="skill-import-files">
                   {result.files.map((file) => (
                     <li key={file}>{file}</li>
                   ))}

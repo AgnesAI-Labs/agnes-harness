@@ -339,6 +339,42 @@ it('shows declared kinds and observable states without guessing draining or rest
   expect(singleHist.querySelector('.plugin-drain-row-meta .plugin-drain-meta')?.textContent).toBe(
     '1 historical session',
   )
+  // Singular ongoing drain headers for both desired='enabled' and desired='disabled' (with 1 open + 1 historical).
+  const oneOpenStatus = {
+    generations: [
+      {
+        id: 'gen-one-open',
+        state: 'draining' as const,
+        boundSessions: 2,
+        openSessions: 1,
+        live: true,
+        packages: [{ id: item.id, version: '0.9.0' }],
+      },
+    ],
+    plugins: [
+      { id: item.id, state: 'active' as const, boundSessions: 2, drainingSessions: 2, historicalSessions: 1 },
+    ],
+  }
+  for (const desired of ['enabled', 'installed-disabled'] as const) {
+    const oneOpen = await mount(
+      createElement(GenerationDrainSummary, {
+        installed: [{ ...item, desired }],
+        status: oneOpenStatus,
+        t,
+      }),
+    )
+    expect(oneOpen.querySelector('[data-testid=plugin-drain-summary]')?.textContent).toBe(
+      desired === 'enabled'
+        ? '1 ongoing session keeps its pinned backend tools.'
+        : '1 open session retains its version.',
+    )
+    expect(oneOpen.querySelector('[data-testid=plugin-historical-summary]')?.textContent).toContain(
+      '1 saved session uses older plugin versions',
+    )
+    expect(oneOpen.querySelector('.plugin-drain-row-meta .plugin-drain-meta')?.textContent).toBe(
+      '1 session · 1 historical session',
+    )
+  }
   const historicalStatus = {
     generations: [
       {

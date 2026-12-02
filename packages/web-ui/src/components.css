@@ -1063,6 +1063,9 @@
   @media (max-width: 767px) {
     .agh-field-head {
       min-height: var(--control-height-touch);
+      /* Add 8px below the 44px header slot (12px total with the 4px field gap) so mobile touch adjustment
+       cannot snap taps inside the top edge of the input onto the trailing action button. */
+      margin-block-end: var(--s8);
     }
     .agh-field-action > .agh-btn {
       height: var(--s32);

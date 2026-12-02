@@ -585,7 +585,7 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
     const summary = page.getByTestId('plugin-drain-summary')
     await expect(summary).toHaveCount(1)
     await expect(summary).toContainText(
-      locale === 'en' ? '1 open sessions retain their versions.' : '1 个已打开的会话继续保留各自版本。',
+      locale === 'en' ? '1 open session retains its version.' : '1 个已打开的会话继续保留各自版本。',
     )
     await expect(summary).not.toContainText('@agnes/')
     const details = page.getByTestId('plugin-drain-details')

@@ -129,8 +129,12 @@ export function GenerationDrainSummary({
             {t(
               sessions
                 ? installed.some((item) => item.desired !== 'enabled')
-                  ? 'status.retainedSummary'
-                  : 'drain.summary'
+                  ? sessions === 1
+                    ? 'status.retainedSummaryOne'
+                    : 'status.retainedSummary'
+                  : sessions === 1
+                    ? 'drain.summaryOne'
+                    : 'drain.summary'
                 : historical
                   ? 'state.historical'
                   : 'drain.summaryUnknown',

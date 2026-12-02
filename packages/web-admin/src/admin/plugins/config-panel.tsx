@@ -350,10 +350,13 @@ export function PluginConfigPanel({
       {entry && snapshot && configurable && (
         <>
           {issues.length > 0 && (
-            <ul className="plugin-config-errors" data-testid="plugin-config-errors">
+            // biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none.
+            <ul role="list" className="plugin-config-errors" data-testid="plugin-config-errors">
               {issues.map((issue) => (
-                <li role="alert" key={`${issue.path}:${issue.code}`}>
-                  {issue.path || '/'}: {t('fieldError', { code: issue.code })}
+                <li key={`${issue.path}:${issue.code}`}>
+                  <span role="alert">
+                    {issue.path || '/'}: {t('fieldError', { code: issue.code })}
+                  </span>
                 </li>
               ))}
             </ul>
