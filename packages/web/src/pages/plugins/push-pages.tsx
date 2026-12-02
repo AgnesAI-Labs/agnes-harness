@@ -6,11 +6,9 @@ import { CapabilityDetail } from './capabilities.js'
 import { ExternalLifecyclePage } from './external-lifecycle.js'
 import { ExternalPackagePages } from './external-packages.js'
 import { InstallReviewPage } from './install-page.js'
-import { McpMarketPages } from './mcp-market-page.js'
 import { PluginPages } from './plugin-pages.js'
 import {
   CAPABILITIES,
-  DEFAULT_SEGMENT,
   openPlugins,
   type PluginsRoute,
   plainPluginsAddress,
@@ -19,7 +17,6 @@ import {
 } from './route.js'
 import { SkillMarketPages } from './skill-market-page.js'
 import type { CapabilitySummaries } from './summaries.js'
-import type { useMcpMarket } from './use-mcp-market.js'
 import type { useSkillMarket } from './use-skill-market.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
@@ -33,7 +30,6 @@ type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => s
 export function PluginsPushPages({
   route,
   view,
-  mcp,
   skillMarket,
   onInstallSkill,
   t,
@@ -42,7 +38,6 @@ export function PluginsPushPages({
 }: {
   route: PluginsRoute
   view: PluginView | undefined
-  mcp?: ReturnType<typeof useMcpMarket>
   skillMarket?: ReturnType<typeof useSkillMarket>
   onInstallSkill?: (entry: SkillFeedEntry) => void
   t: Text
@@ -69,11 +64,9 @@ export function PluginsPushPages({
   const wanted =
     topPage?.kind === 'plugin'
       ? 'installed'
-      : topPage?.kind === 'market'
+      : topPage?.kind === 'market' || route.tab === 'market'
         ? 'discover'
-        : route.tab === 'plugins' && (route.segment ?? DEFAULT_SEGMENT.plugins) === 'market'
-          ? 'discover'
-          : 'installed'
+        : 'installed'
   const selectTab = view?.selectTab
   useEffect(() => {
     if (!selectTab || !listed || listed === wanted) return
@@ -110,7 +103,6 @@ export function PluginsPushPages({
         />
       ))}
       <PluginPages view={view} />
-      {mcp && <McpMarketPages mcp={mcp} t={t} />}
       {skillMarket && onInstallSkill && (
         <SkillMarketPages skillMarket={skillMarket} view={view} t={t} onInstall={onInstallSkill} />
       )}
