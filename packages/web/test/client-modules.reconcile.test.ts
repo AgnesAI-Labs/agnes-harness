@@ -17,6 +17,7 @@ import { Window } from 'happy-dom'
 import { createElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { createBrowserClientRoster } from '../src/app/client-roster.js'
+import { startPluginHotReload } from '../src/client-modules/hot-reload.js'
 import { readyRosterModules } from '../src/client-modules/reconcile/roster.js'
 import { prepareDocumentStyles } from '../src/client-modules/reconcile/styles.js'
 import {
@@ -577,6 +578,159 @@ describe('client reconciler（WC10 前端状态机）', () => {
         await h.ctx.fiber.dispose()
         vi.unstubAllGlobals()
         await browser.happyDOM.close()
+      }
+    },
+  )
+
+  it.each([
+    ['script', 'recover'],
+    ['styles', 'recover'],
+    ['script', 'scope-change'],
+    ['script', 'withdrawal'],
+    ['script', 'unrelated-load'],
+  ] as const)(
+    'settles a consumed same-revision reload across an approval retry (%s preparation, %s)',
+    async (stage, outcome) => {
+      vi.useFakeTimers()
+      const browser = new Window({ url: 'http://localhost/' })
+      vi.stubGlobal('window', browser)
+      vi.stubGlobal('document', browser.document)
+      vi.stubGlobal('location', browser.location)
+      const ctx = new Context()
+      await ctx.plugin(SlotRegistry)
+      new AgnesClientService(ctx, { sessions: { get: () => undefined } } as never)
+      new CommandService(ctx, async () => true)
+      new SessionService(ctx)
+      new ThemeService(ctx, 'light')
+      zhLocaleService(ctx)
+      const release = wireModule('reload-release', { kind: 'release', bindingDigest: 'd'.repeat(64) })
+      const approved = wireModule('retry-approved', {
+        kind: 'approved-presentation',
+        bindingDigest: 'a'.repeat(64),
+        presentationRevision: 1,
+      })
+      let applicationUnavailable = false
+      let rows = [release, approved]
+      let selection = 1
+      const adapter = createBrowserClientRoster(
+        {
+          clientModules: {
+            list: async () => ({
+              revision: 'same',
+              serverTime: '2026-01-01T00:00:00.000Z',
+              modules: [],
+              rows,
+              statuses: [],
+            }),
+          },
+          request: async () => {
+            if (applicationUnavailable) throw new Error('temporary application failure')
+            return {
+              revision: 1,
+              status: 'host',
+              selection: null,
+              effective: null,
+              assets: {},
+              candidates: [],
+            }
+          },
+        },
+        () => ({ profile: 'test', sessionId: undefined, generation: selection }),
+      )
+      adapter.setOnline(true)
+      const started = latch()
+      const finish = latch()
+      const approvedStarted = latch()
+      const finishApproved = latch()
+      let implementation = 1
+      const applied: number[] = []
+      const reconciler = createReconciler({
+        ctx,
+        source: { ...adapter.source, reloadRequired: () => {} },
+        importer: async (url) => {
+          const code = implementation
+          const isRelease = url === release.entryUrl
+          if (isRelease && code === 2 && stage === 'script') {
+            started.release()
+            await finish.wait
+          }
+          if (!isRelease && code === 2 && outcome === 'unrelated-load') {
+            approvedStarted.release()
+            await finishApproved.wait
+          }
+          return {
+            apply: () => {
+              if (isRelease) applied.push(code)
+            },
+          }
+        },
+        prepareStyles: async (target) => {
+          if (target.packageId === release.packageId && implementation === 2 && stage === 'styles') {
+            started.release()
+            await finish.wait
+          }
+          return { activate() {}, dispose() {} }
+        },
+      })
+      const requests: string[] = []
+      let stop = () => {}
+      try {
+        await reconciler.reconcileNow()
+        expect(applied).toEqual([1])
+        implementation = 2
+        applicationUnavailable = true
+        stop = startPluginHotReload({
+          reconciler,
+          fetch: async (url) => {
+            requests.push(String(url))
+            return Response.json({
+              epoch: 'one',
+              cursor: 1,
+              reset: false,
+              events: requests.length === 1 ? [{ id: release.packageId, rev: release.revision }] : [],
+            })
+          },
+        })
+        await started.wait
+        applicationUnavailable = false
+        if (outcome === 'scope-change') selection++
+        if (outcome === 'withdrawal') rows = [approved]
+        const recovers = outcome === 'recover' || outcome === 'unrelated-load'
+        const revalidation = recovers ? undefined : reconciler.invalidate()
+        await vi.advanceTimersByTimeAsync(1000)
+        finish.release()
+        await vi.advanceTimersByTimeAsync(0)
+        if (outcome === 'unrelated-load') {
+          await approvedStarted.wait
+          expect(applied).toEqual([1, 2])
+          const reread = reconciler.invalidate()
+          await vi.advanceTimersByTimeAsync(0)
+          finishApproved.release()
+          await reread
+        }
+        await revalidation
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(requests).toContain('/plugins/changes?epoch=one&cursor=1')
+        if (recovers) {
+          expect(applied).toEqual([1, 2])
+          expect(reconciler.snapshot().get(release.rowId)?.phase).toBe('active')
+        } else {
+          expect(applied).toEqual([1])
+          // A retired hint cannot force another update after a scope change or withdrawal.
+          rows = [release, approved]
+          await reconciler.invalidate()
+          await reconciler.invalidate()
+          expect(applied).toEqual(outcome === 'withdrawal' ? [1, 2] : [1])
+        }
+      } finally {
+        stop()
+        finish.release()
+        finishApproved.release()
+        await vi.advanceTimersByTimeAsync(0)
+        await ctx.fiber.dispose()
+        vi.unstubAllGlobals()
+        await browser.happyDOM.close()
+        vi.useRealTimers()
       }
     },
   )

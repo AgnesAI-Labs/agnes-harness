@@ -23,6 +23,11 @@ import { prepareDocumentStyles } from './reconcile/styles.js'
 
 const DEFAULT_TIMEOUTS = { import: 15_000, styles: 15_000, apply: 15_000, dispose: 5_000 }
 type ReloadHint = { packageId: string; revision: string }
+type ReloadPlan = {
+  hints: ReadonlyMap<string, ReloadHint>
+  deferred: Set<ReadyClientModule>
+  work: Map<ReadyClientModule, Promise<void>>
+}
 
 /** Reuse immutable module URLs across roster rebinding; only explicit code changes bust ESM. */
 export function createModuleImportUrls() {
@@ -74,10 +79,12 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let retryIdentity: string | undefined
   let retryAttempt = 0
+  const pendingReloads = new Map<string, ReloadHint>()
   let blockedPackages = new Set<string>()
   ctx.effect(() => () => {
     disposed = true
     clearTimeout(retryTimer)
+    pendingReloads.clear()
     generation++
     latestRead?.replace()
     for (const state of packages.values()) state.attempt?.abort()
@@ -333,7 +340,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
    * returns as soon as the work is enqueued: planning never awaits an import, a stylesheet fetch,
    * an apply or a teardown, so one slow module cannot delay another module's change.
    */
-  function plan(roster: ClientRoster, fresh?: { reload: ReloadHint | undefined }): Promise<void>[] {
+  function plan(roster: ClientRoster, reloads?: ReloadPlan): Promise<void>[] {
     const wanted = new Map(roster.modules.map((mod) => [rowKey(mod), mod]))
     const blockedRows = migrateRosterAliases(roster.rowAliases, wanted)
     // A generation rebuild can withdraw executable rows before their replacement is ready.
@@ -409,8 +416,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       state.rosterPresent = false
       fail(rowId, state, 'row-alias')
     }
-    if (!fresh) return waits
-    const { reload } = fresh
+    if (!reloads) return waits
     for (const [rowId, mod] of wanted) {
       if (blockedRows.has(rowId)) continue
       const state = stateOf(rowId)
@@ -425,6 +431,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
         JSON.stringify(state.active.presentationRoleBindings) ===
           JSON.stringify(mod.presentationRoleBindings) &&
         state.phase === 'active'
+      const reload = reloads.hints.get(mod.packageId)
       const forced =
         mod.documentAdmission.kind === 'release' &&
         reload?.packageId === mod.packageId &&
@@ -466,15 +473,19 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
             },
             Boolean(state.active),
           )
-        )
+        ) {
+          reloads.deferred.add(mod)
           continue
+        }
       } catch {
         fail(rowId, state, 'apply')
         continue
       }
       // Exact same-authority HMR can keep the mounted release until replacement is ready.
       state.retainsMountedDuringAttempt = unchanged
-      waits.push(applyTarget(rowId, state, mod))
+      const applied = applyTarget(rowId, state, mod)
+      if (forced) reloads.work.set(mod, applied)
+      waits.push(applied)
     }
     return waits
   }
@@ -516,7 +527,6 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
     request: number,
     identity: string | undefined,
     raw: ClientRoster | undefined,
-    reload?: ReloadHint,
   ): Promise<Promise<void>[]> {
     const commit = planning.then(() => {
       if (request !== generation || identity !== source.identity?.()) return []
@@ -532,18 +542,61 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
           statuses: [],
         },
       )
-      const waits = plan(roster, raw && { reload })
+      const reloads: ReloadPlan = { hints: new Map(pendingReloads), deferred: new Set(), work: new Map() }
+      const waits = plan(roster, raw ? reloads : undefined)
       source.commit?.(roster)
       projectBlockedStatuses(roster)
       if (raw && !raw.presentationUnavailable) retryAttempt = 0
       else retryAuthorityRead(request, identity)
-      return waits
+      return raw && reloads.hints.size ? [...waits, settleReloads(request, identity, roster, reloads)] : waits
     })
     planning = commit.then(
       () => undefined,
       () => undefined,
     )
     return commit
+  }
+
+  async function settleReloads(
+    request: number,
+    identity: string | undefined,
+    roster: ClientRoster,
+    reloads: ReloadPlan,
+  ): Promise<void> {
+    await Promise.all(
+      [...reloads.hints].map(async ([packageId, hint]) => {
+        const targets = roster.modules.filter(
+          (mod) =>
+            mod.packageId === packageId &&
+            mod.revision === hint.revision &&
+            mod.documentAdmission.kind === 'release',
+        )
+        // A slow unrelated module must not keep an already completed reload pending.
+        await Promise.allSettled(targets.flatMap((mod) => reloads.work.get(mod) ?? []))
+        if (
+          request !== generation ||
+          identity !== source.identity?.() ||
+          pendingReloads.get(packageId) !== hint
+        )
+          return
+        const transitioning = roster.statuses.some(
+          (status) =>
+            status.packageId === packageId &&
+            (status.state === 'pending-activation' ||
+              (status.state === 'blocked' && status.reason === 'backend-revision-unavailable')),
+        )
+        // Cancellation is not completion. Keep a consumed hint across authority reads until
+        // every matching row mounts, or a fresh roster conclusively retires its target.
+        // An unopened lazy page already has its import URL invalidated; no mount is due yet.
+        const settled = targets.length
+          ? targets.every((mod) => {
+              const state = packages.get(rowKey(mod))
+              return reloads.deferred.has(mod) || (state?.phase === 'active' && state.active === mod)
+            })
+          : !roster.presentationUnavailable && !transitioning
+        if (settled) pendingReloads.delete(packageId)
+      }),
+    )
   }
 
   function retryAuthorityRead(request: number, identity: string | undefined): void {
@@ -585,7 +638,9 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
     if (identity !== retryIdentity) {
       retryIdentity = identity
       retryAttempt = 0
+      pendingReloads.clear()
     }
+    if (reload) pendingReloads.set(reload.packageId, reload)
     // Readiness callers may share the same in-flight authority read. Invalidation and reload
     // always retire pending work and reread; they must not reuse a possibly revoked grant.
     if (
@@ -602,7 +657,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
     const planned = Promise.resolve()
       .then(() => source.list())
       .then(
-        (roster) => commitRoster(request, identity, roster, reload),
+        (roster) => commitRoster(request, identity, roster),
         () => commitRoster(request, identity, undefined),
       )
     const work = planned.then(async (waits) => {

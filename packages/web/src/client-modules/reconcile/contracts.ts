@@ -152,6 +152,8 @@ export interface ClientReconciler {
    * Reload one snapshot named by the public reload hints.  The hint is never trusted as an asset URL: we
    * first reread the daemon roster, then only apply its matching immutable module row.  A failed
    * reload remains retryable on the next event/invalidation; there is intentionally no blacklist.
+   * Same-revision hints remain pending in the current identity until replacement finishes;
+   * an intervening authority read cannot silently consume a cancelled hot reload.
    */
   reload(packageId: string, revision: string): Promise<void>
   subscribe(listener: (state: PluginRuntimeState) => void): () => void
