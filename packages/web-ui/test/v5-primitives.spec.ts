@@ -123,7 +123,7 @@ test('narrow 5-tab hit targeting (320/360/390px), CopyableValue 44x44 touch targ
   )
   await page.addScriptTag({ content: probeScript })
 
-  // P2-3: 320, 360, 390px en & zh-CN 5-tab hit targeting (start & end of each label hit its own tab, 0 overflow).
+  // Grok P1-1 + P2-3: 320, 360, 390px en & zh-CN 5-tab single-line horizontal scroll + hit targeting, 0 doc overflow.
   for (const width of [320, 360, 390]) {
     await page.setViewportSize({ width, height: 844 })
     await settled(page)
@@ -136,53 +136,68 @@ test('narrow 5-tab hit targeting (320/360/390px), CopyableValue 44x44 touch targ
       ['en-tabs', 'en-active', ['overview', 'settings', 'permissions', 'versions', 'docs']],
       ['zh-tabs', 'zh-active', ['overview', 'settings', 'permissions', 'versions', 'docs']],
     ] as const) {
-      const checks = await page.evaluate((id) => {
-        const tabs = [...document.querySelectorAll<HTMLElement>(`#${id} .ant-tabs-tab`)]
-        return tabs.map((tab) => {
-          const btn = tab.querySelector<HTMLElement>('.ant-tabs-tab-btn')
-          if (!btn) return { ok: false, reason: 'missing btn' }
-          const tabRect = tab.getBoundingClientRect()
-          const range = document.createRange()
-          range.selectNodeContents(btn)
-          const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0)
-          const first = rects[0]
-          const last = rects[rects.length - 1]
-          const textInside = rects.every((r) => r.left >= tabRect.left - 1 && r.right <= tabRect.right + 1)
-          const startPoint = first
-            ? { x: Math.min(first.right - 1, first.left + 2), y: first.top + first.height / 2 }
-            : null
-          const endPoint = last
-            ? { x: Math.max(last.left + 1, last.right - 2), y: last.top + last.height / 2 }
-            : null
-          const startHit = startPoint ? document.elementFromPoint(startPoint.x, startPoint.y) : null
-          const endHit = endPoint ? document.elementFromPoint(endPoint.x, endPoint.y) : null
-          return {
-            ok:
-              textInside &&
-              tabRect.height >= 43.5 &&
-              !!startHit?.closest('.ant-tabs-tab') &&
-              startHit.closest('.ant-tabs-tab') === tab &&
-              !!endHit?.closest('.ant-tabs-tab') &&
-              endHit.closest('.ant-tabs-tab') === tab,
-            textInside,
-            startPoint,
-            endPoint,
-            label: btn.textContent,
-          }
-        })
-      }, containerId)
-      expect(
-        checks.every((c) => c.ok),
-        `${containerId} at ${width}px: ${JSON.stringify(checks)}`,
-      ).toBe(true)
-      const permEnd = checks[2]?.endPoint
-      if (!permEnd) throw new Error('missing permissions endPoint')
-      await page.mouse.click(permEnd.x, permEnd.y)
-      await expect(page.getByTestId(activeTestId)).toHaveText(keys[2])
-      const versionsStart = checks[3]?.startPoint
-      if (!versionsStart) throw new Error('missing versions startPoint')
-      await page.mouse.click(versionsStart.x, versionsStart.y)
-      await expect(page.getByTestId(activeTestId)).toHaveText(keys[3])
+      // Walk every tab forward and then return to the first tab to catch transform/scroll conflicts.
+      for (const tabIndex of [0, 1, 2, 3, 4, 0]) {
+        const expectedKey = keys[tabIndex]
+        if (!expectedKey) throw new Error(`missing expected key at index ${tabIndex}`)
+        const target = await page.evaluate(
+          ({ id, index }) => {
+            const wrap = document.querySelector<HTMLElement>(`#${id} .ant-tabs-nav-wrap`)
+            const tabs = [...document.querySelectorAll<HTMLElement>(`#${id} .ant-tabs-tab`)]
+            const tab = tabs[index]
+            const btn = tab?.querySelector<HTMLElement>('.ant-tabs-tab-btn')
+            if (!wrap || !tab || !btn) return { ok: false as const, reason: 'missing tab' }
+            tab.scrollIntoView({ block: 'nearest', inline: 'center' })
+            const wrapRect = wrap.getBoundingClientRect()
+            const tabRect = tab.getBoundingClientRect()
+            const range = document.createRange()
+            range.selectNodeContents(btn)
+            const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0)
+            const lineCount = new Set(rects.map((r) => Math.round(r.top))).size
+            const first = rects[0]
+            const last = rects[rects.length - 1]
+            const textInside = rects.every((r) => r.left >= tabRect.left - 1 && r.right <= tabRect.right + 1)
+            const visibleInWrap = tabRect.left >= wrapRect.left - 1 && tabRect.right <= wrapRect.right + 1
+            const startPoint = first
+              ? { x: Math.min(first.right - 1, first.left + 2), y: first.top + first.height / 2 }
+              : null
+            const endPoint = last
+              ? { x: Math.max(last.left + 1, last.right - 2), y: last.top + last.height / 2 }
+              : null
+            const startHit = startPoint ? document.elementFromPoint(startPoint.x, startPoint.y) : null
+            const endHit = endPoint ? document.elementFromPoint(endPoint.x, endPoint.y) : null
+            return {
+              ok:
+                lineCount === 1 &&
+                textInside &&
+                visibleInWrap &&
+                tabRect.height >= 43.5 &&
+                !!startHit?.closest('.ant-tabs-tab') &&
+                startHit.closest('.ant-tabs-tab') === tab &&
+                !!endHit?.closest('.ant-tabs-tab') &&
+                endHit.closest('.ant-tabs-tab') === tab,
+              lineCount,
+              textInside,
+              visibleInWrap,
+              tabHeight: tabRect.height,
+              startPoint,
+              endPoint,
+              label: btn.textContent,
+              docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            }
+          },
+          { id: containerId, index: tabIndex },
+        )
+        expect(target.ok, `${containerId}[${tabIndex}] at ${width}px: ${JSON.stringify(target)}`).toBe(true)
+        if (!target.ok || !target.startPoint || !target.endPoint)
+          throw new Error(`missing target for ${containerId}[${tabIndex}]`)
+        expect(target.docOverflow).toBeLessThanOrEqual(0)
+        await page.mouse.click(target.endPoint.x, target.endPoint.y)
+        await expect(page.getByTestId(activeTestId)).toHaveText(expectedKey)
+        await page.mouse.click(target.startPoint.x, target.startPoint.y)
+        await expect(page.getByTestId(activeTestId)).toHaveText(expectedKey)
+        await settled(page)
+      }
     }
   }
 

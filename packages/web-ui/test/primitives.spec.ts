@@ -322,6 +322,7 @@ test('narrow icon hit area, focus tooltip and draggable bottom sheet', async ({ 
   const tabTargets = () =>
     page.locator('.agnes-ui-tabs .ant-tabs-tab').evaluateAll((tabs) =>
       tabs.map((tab) => {
+        tab.scrollIntoView({ block: 'nearest', inline: 'nearest' })
         const clip = tab.closest('.ant-tabs-nav-wrap')?.getBoundingClientRect()
         const rect = tab.getBoundingClientRect()
         const fits =

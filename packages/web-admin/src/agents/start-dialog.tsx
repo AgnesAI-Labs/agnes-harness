@@ -506,8 +506,9 @@ export function useBusinessAgentStart(options: {
                 </>
               }
               technical={(() => {
-                const treeIntegrity =
-                  'provenance' in reviewed ? reviewed.provenance?.treeIntegrity : undefined
+                const provenance = 'provenance' in reviewed ? reviewed.provenance : undefined
+                const treeIntegrity = provenance?.treeIntegrity
+                const provenanceIntegrity = provenance?.integrity
                 const treeMatchesPackage = treeIntegrity !== undefined && treeIntegrity === reviewed.integrity
                 const primaryAlg = digestAlgorithm(reviewed.integrity)
                 const primaryLabel = treeMatchesPackage
@@ -517,6 +518,16 @@ export function useBusinessAgentStart(options: {
                   : primaryAlg
                     ? t('tech.integrityWithAlg', { alg: primaryAlg })
                     : t('tech.integrity')
+                const distinctProvenanceIntegrity =
+                  provenanceIntegrity &&
+                  provenanceIntegrity !== reviewed.integrity &&
+                  provenanceIntegrity !== treeIntegrity
+                    ? provenanceIntegrity
+                    : undefined
+                const provenanceAlg = digestAlgorithm(distinctProvenanceIntegrity)
+                const provenanceLabel = provenanceAlg
+                  ? t('tech.provenanceIntegrityWithAlg', { alg: provenanceAlg })
+                  : t('tech.provenanceIntegrity')
                 const distinctTree = treeIntegrity && !treeMatchesPackage ? treeIntegrity : undefined
                 const treeAlg = digestAlgorithm(distinctTree)
                 const treeLabel = treeAlg
@@ -532,6 +543,17 @@ export function useBusinessAgentStart(options: {
                         label: primaryLabel,
                         value: <CopyableValue label={primaryLabel} value={reviewed.integrity} />,
                       },
+                      ...(distinctProvenanceIntegrity
+                        ? [
+                            {
+                              key: 'provenanceIntegrity',
+                              label: provenanceLabel,
+                              value: (
+                                <CopyableValue label={provenanceLabel} value={distinctProvenanceIntegrity} />
+                              ),
+                            },
+                          ]
+                        : []),
                       ...(distinctTree
                         ? [
                             {

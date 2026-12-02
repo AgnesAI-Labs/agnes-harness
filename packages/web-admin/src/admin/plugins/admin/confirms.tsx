@@ -183,12 +183,13 @@ export function EnableFacts({ item, t }: { item: PackageInstalledDescriptor; t: 
         value={item.provenance}
         source={item.source}
         integrity={item.integrity}
+        capabilityHash={item.trusted ? item.capabilityHash : undefined}
         bundled={bundled}
         t={t}
       />
       {!item.trusted && (
         <Technical open={item.blockers.length > 0}>
-          <TrustConfirmationFacts item={item} leadKey="lead.trust-enable" />
+          <TrustConfirmationFacts item={item} leadKey="lead.trust-enable" embedded />
         </Technical>
       )}
     </>

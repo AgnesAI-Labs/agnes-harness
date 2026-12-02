@@ -389,7 +389,9 @@ export function PreviewConfirmationFacts({
 }): JSX.Element {
   const { locale, t } = useUiText(ADMIN_CONFIRMATION_LOCALE_NAMESPACE, adminConfirmationLocaleCatalog)
   const { t: adminText } = useUiText(ADMIN_LOCALE_NAMESPACE, adminLocaleCatalog)
-  const requestedSource = sourceLabel(preview.source, adminText)
+  const requestedSource = sourceLabel(preview.source, adminText, {
+    bundled: preview.bundledOrigin !== undefined,
+  })
   const provenanceSourceDiffers = !samePackageSource(preview.source, preview.provenance.source)
   const resolvedLocation = preview.provenance.resolvedLocation?.trim()
   const normalizedLocation = resolvedLocation ? normalizeSourceRef(resolvedLocation) : ''
@@ -502,30 +504,41 @@ export function TrustConfirmationFacts({
   item,
   lead,
   leadKey = 'lead.trust',
+  embedded = false,
 }: {
   item: PackageInstalledDescriptor
   lead?: string
   leadKey?: 'lead.trust' | 'lead.trust-enable'
+  /** Embedded under ProvenanceReview inside Technical Details: omits source and integrity shown above. */
+  embedded?: boolean
 }): JSX.Element {
   const { t } = useUiText(ADMIN_CONFIRMATION_LOCALE_NAMESPACE, adminConfirmationLocaleCatalog)
   const { t: adminText } = useUiText(ADMIN_LOCALE_NAMESPACE, adminLocaleCatalog)
+  const integrityLabel = formatDigestLabel(t, 'fact.integrity', item.integrity)
+  const items: Fact[] = [
+    [t('fact.version'), item.version, true],
+    ...(!embedded
+      ? ([
+          [
+            t('fact.source'),
+            sourceLabel(item.source, adminText, { bundled: item.bundledOrigin !== undefined }),
+            true,
+          ],
+          [integrityLabel, hashValue(item.integrity, integrityLabel)],
+        ] as const)
+      : []),
+    [
+      t('fact.capability-hash'),
+      item.capabilityHash
+        ? hashValue(item.capabilityHash, t('fact.capability-hash'))
+        : t('value.not-reported'),
+      !item.capabilityHash,
+    ],
+  ]
   return (
     <>
       <p className="confirm-facts-lead">{lead ?? t(leadKey)}</p>
-      <FactsList
-        items={[
-          [t('fact.version'), item.version, true],
-          [t('fact.source'), sourceLabel(item.source, adminText), true],
-          [t('fact.integrity'), hashValue(item.integrity, t('fact.integrity'))],
-          [
-            t('fact.capability-hash'),
-            item.capabilityHash
-              ? hashValue(item.capabilityHash, t('fact.capability-hash'))
-              : t('value.not-reported'),
-            !item.capabilityHash,
-          ],
-        ]}
-      />
+      <FactsList items={items} flat={embedded} />
       <ReviewSection title={t('section.trust-contributions')}>
         <Contributions values={item.contributions} t={t} adminText={adminText} />
       </ReviewSection>
@@ -540,14 +553,19 @@ export function TrustConfirmationFacts({
 export function UntrustConfirmationFacts({ item }: { item: PackageInstalledDescriptor }): JSX.Element {
   const { t } = useUiText(ADMIN_CONFIRMATION_LOCALE_NAMESPACE, adminConfirmationLocaleCatalog)
   const { t: adminText } = useUiText(ADMIN_LOCALE_NAMESPACE, adminLocaleCatalog)
+  const integrityLabel = formatDigestLabel(t, 'fact.integrity', item.integrity)
   return (
     <>
       <p className="confirm-facts-lead">{t('lead.untrust')}</p>
       <FactsList
         items={[
           [t('fact.version'), item.version, true],
-          [t('fact.source'), sourceLabel(item.source, adminText), true],
-          [t('fact.integrity'), hashValue(item.integrity, t('fact.integrity'))],
+          [
+            t('fact.source'),
+            sourceLabel(item.source, adminText, { bundled: item.bundledOrigin !== undefined }),
+            true,
+          ],
+          [integrityLabel, hashValue(item.integrity, integrityLabel)],
           [
             t('fact.capability-hash'),
             item.capabilityHash

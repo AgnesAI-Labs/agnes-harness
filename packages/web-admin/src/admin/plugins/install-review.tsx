@@ -262,7 +262,7 @@ export function PluginInstallReview({
       getsNote={t(`capability.${origin}`)}
       verified={preview.provenance.signatureVerified}
       bundled={bundled}
-      source={[tier, shortSource(preview.source)].filter(Boolean).join(' · ')}
+      source={[bundled ? undefined : tier, shortSource(preview.source)].filter(Boolean).join(' · ')}
       warnings={bannerWarnings.map((warning) => warningText(warning, t))}
       notices={
         blocked ? (

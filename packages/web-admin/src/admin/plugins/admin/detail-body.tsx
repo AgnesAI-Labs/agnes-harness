@@ -39,13 +39,16 @@ import type { PluginAdminViewContext } from './page.js'
 
 type Item = PackageInstalledDescriptor | PackageCatalogDescriptor
 
-function collectDeclaredSlots(installed: PackageInstalledDescriptor | undefined): string[] {
-  if (!installed) return []
+function collectDeclaredSlots(item: Item): string[] {
   const declared = new Set<string>()
-  for (const slot of installed.declaredCapabilities?.slots ?? []) declared.add(slot)
-  for (const contribution of installed.contributions) {
+  if ('declaredCapabilities' in item) {
+    for (const slot of item.declaredCapabilities?.slots ?? []) declared.add(slot)
+  }
+  for (const contribution of item.contributions) {
     if (contribution.kind === 'extension') {
       for (const slot of contribution.capabilities.slots ?? []) declared.add(slot)
+      for (const slot of contribution.client?.slots ?? []) declared.add(slot)
+    } else if (contribution.kind === 'client' && 'client' in contribution) {
       for (const slot of contribution.client?.slots ?? []) declared.add(slot)
     }
   }
@@ -61,13 +64,15 @@ function buildTechnicalRows(
   adminT: PluginAdminViewContext['adminT'],
 ): FactRow[] {
   const extensionEntries = (item.presentation?.rows ?? []).map((row) => row.id)
-  const declaredSlots = collectDeclaredSlots(installed)
+  const declaredSlots = collectDeclaredSlots(item)
   return [
     { key: 'package-id', label: t('fact.package-id'), value: item.id, mono: true },
     {
       key: 'source',
       label: t('fact.source'),
-      value: sourceLabel(item.source as PackageSource, adminT),
+      value: sourceLabel(item.source as PackageSource, adminT, {
+        bundled: installed?.bundledOrigin !== undefined,
+      }),
       mono: true,
     },
     {
@@ -349,7 +354,9 @@ export function PluginDetailBody({
         {
           key: 'source',
           label: t('fact.source'),
-          value: sourceLabel(item.source as PackageSource, adminT),
+          value: sourceLabel(item.source as PackageSource, adminT, {
+            bundled: installed.bundledOrigin !== undefined,
+          }),
         },
       ]
     : [
@@ -427,6 +434,7 @@ export function PluginDetailBody({
                 value={installed.provenance}
                 source={installed.source}
                 integrity={installed.integrity}
+                capabilityHash={installed.capabilityHash}
                 bundled={installed.bundledOrigin !== undefined}
                 t={t}
               />

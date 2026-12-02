@@ -9,12 +9,14 @@ import {
   mountRegion,
   PreviewConfirmationFacts,
   RollbackActivationFacts,
+  sourceLabel,
   TrustConfirmationFacts,
   UiLocaleProvider,
   UntrustConfirmationFacts,
   UpdateActivationFacts,
   UpdateDiff,
 } from '../src/index.js'
+import { adminLocaleCatalog } from '../src/locales/admin.js'
 import { adminConfirmationLocaleCatalog } from '../src/locales/admin-confirmation.js'
 import type { UiLocaleSource } from '../src/ui-locale.js'
 
@@ -437,4 +439,61 @@ describe('plugin confirmation facts (React)', () => {
     expect(host.querySelector('.agh-copy-value button')?.getAttribute('aria-label')).toBe('Copy')
     expect(host.querySelectorAll('.agh-capability-item')).toHaveLength(2)
   })
+
+  it.each(['en', 'zh-CN'] as const)(
+    'never infers built-in from bundled-plugins path without Host proof and deduplicates embedded trust facts in %s',
+    (locale) => {
+      document.documentElement.lang = locale
+      const adminT = (key: string) => adminLocaleCatalog[locale][key] ?? key
+      const unverifiedBundledPath = { type: 'file', ref: 'file:./bundled-plugins/superagent' }
+      const unverifiedLabel = sourceLabel(unverifiedBundledPath, adminT)
+      expect(unverifiedLabel).toContain('file:./bundled-plugins/superagent')
+      expect(unverifiedLabel).toContain(locale === 'zh-CN' ? '本地文件' : 'Local file')
+      expect(unverifiedLabel).not.toContain(locale === 'zh-CN' ? '内置插件' : 'Built-in plugin')
+
+      const verifiedLabel = sourceLabel(unverifiedBundledPath, adminT, { bundled: true })
+      expect(verifiedLabel).toContain(locale === 'zh-CN' ? '内置插件' : 'Built-in plugin')
+      expect(verifiedLabel).toContain('file:./bundled-plugins/superagent')
+
+      const source: UiLocaleSource = {
+        getSnapshot: () => locale,
+        getVersion: () => 0,
+        subscribe: () => () => undefined,
+        t: (key) => key,
+        bind: (ns) => (key, vars) => {
+          const catalog =
+            ns === '@agnes/web-ui/admin' ? adminLocaleCatalog[locale] : adminConfirmationLocaleCatalog[locale]
+          return (catalog[key] ?? key).replace(/\{([^}]+)\}/g, (match, name: string) =>
+            String(vars?.[name] ?? match),
+          )
+        },
+      }
+      const host = document.createElement('div')
+      document.body.append(host)
+      const untrustedInstalled: PackageInstalledDescriptor = {
+        ...installed,
+        trusted: false,
+        blockers: [{ code: 'policy', references: ['policy/require-review'] }],
+      }
+      mountRegion(
+        host,
+        createElement(
+          UiLocaleProvider,
+          { source },
+          createElement(TrustConfirmationFacts, {
+            item: untrustedInstalled,
+            leadKey: 'lead.trust-enable',
+            embedded: true,
+          }),
+        ),
+      )
+      expect(host.querySelector('.confirm-facts-list')?.getAttribute('data-flat')).toBe('true')
+      expect(host.textContent).toContain(adminConfirmationLocaleCatalog[locale]['lead.trust-enable'])
+      expect(host.textContent).toContain(capabilityHash)
+      expect(host.textContent).toContain('policy/require-review')
+      expect(host.textContent).not.toContain(untrustedInstalled.source.ref)
+      expect(host.textContent).not.toContain(integrity)
+      document.documentElement.lang = 'en'
+    },
+  )
 })

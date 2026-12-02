@@ -6,11 +6,14 @@ import {
   pluginFailureHelp,
 } from '@agnes/protocol'
 import {
+  ADMIN_LOCALE_NAMESPACE,
+  adminLocaleCatalog,
   CapabilityList,
   CopyableValue,
   digestAlgorithm,
   FactList,
   type FactRow,
+  sourceLabel,
   useDocumentLanguage,
   useUiText,
 } from '@agnes/web-ui'
@@ -23,6 +26,11 @@ const LOCAL_SOURCE_TYPES = new Set(['file', 'local', 'workspace', 'path'])
 
 function normalizeSourceRef(value: string): string {
   return value.trim().replace(/^(?:file|path|local):/i, '')
+}
+
+function sameSourceRef(a: PackageSource | undefined, b: PackageSource | undefined): boolean {
+  if (!a || !b) return false
+  return a.type === b.type && normalizeSourceRef(a.ref) === normalizeSourceRef(b.ref)
 }
 
 function formatDigestLabel(t: Text, baseKey: string, value: string | undefined): string {
@@ -194,27 +202,37 @@ export function ProvenanceReview({
   value,
   source,
   integrity,
+  capabilityHash,
   bundled = false,
   showFacts = true,
   t,
 }: {
   value: PackageProvenance | undefined
-  /** Top-level package source fallback for legacy records lacking provenance. */
+  /** Top-level package source for the target record. */
   source?: PackageSource | undefined
-  /** Top-level package integrity fallback when distinct or when provenance is absent. */
+  /** Top-level package integrity digest for the target record. */
   integrity?: string | undefined
+  /** Optional capability summary hash shown when no companion trust table renders it. */
+  capabilityHash?: string | undefined
   /** The Host proved this is the copy shipped with this AGH; shown apart from publisher evidence. */
   bundled?: boolean
   /** When embedded above PreviewConfirmationFacts, omit the fact list so source and digests appear once. */
   showFacts?: boolean
   t: Text
 }) {
+  const { t: adminText } = useUiText(ADMIN_LOCALE_NAMESPACE, adminLocaleCatalog)
   const language = useDocumentLanguage()
   const zh = language === 'zh-CN'
-  const effectiveSource = value?.source ?? source
-  const local = isLocalProvenance(value) || (!value && isLocalSource(source))
-  const originPrefix =
-    value?.signatureVerified && value.verification === 'official-ed25519'
+  const primarySource = source ?? value?.source
+  const distinctProvenanceSource =
+    source && value?.source && !sameSourceRef(source, value.source) ? value.source : undefined
+  const primaryLocal =
+    (primarySource ? isLocalSource(primarySource) : false) || (!source && isLocalProvenance(value))
+  const originPrefix = bundled
+    ? zh
+      ? '内置插件'
+      : 'Built-in plugin'
+    : value?.signatureVerified && value.verification === 'official-ed25519'
       ? zh
         ? '官方签名包'
         : 'Signed official package'
@@ -222,7 +240,7 @@ export function ProvenanceReview({
         ? zh
           ? '本地创作插件'
           : 'Locally authored plugin'
-        : local
+        : primaryLocal
           ? zh
             ? '本地文件夹或文件'
             : 'Local folder or file'
@@ -231,70 +249,86 @@ export function ProvenanceReview({
             : 'Remote plugin source'
   const installedAt = value?.installedAt && new Date(value.installedAt)
   const resolvedLocation = value?.resolvedLocation?.trim()
-  const locationDiffers =
-    !!resolvedLocation &&
-    !!effectiveSource &&
-    normalizeSourceRef(resolvedLocation) !== normalizeSourceRef(effectiveSource.ref)
+  const normalizedLocation = resolvedLocation ? normalizeSourceRef(resolvedLocation) : ''
+  const distinctLocation =
+    resolvedLocation &&
+    (!primarySource || normalizedLocation !== normalizeSourceRef(primarySource.ref)) &&
+    (!value?.source || normalizedLocation !== normalizeSourceRef(value.source.ref))
+      ? resolvedLocation
+      : undefined
   const digestRows: FactRow[] = []
-  if (value) {
-    const treeIntegrity = value.treeIntegrity
-    if (treeIntegrity && treeIntegrity === value.integrity) {
-      const label = formatDigestLabel(t, 'provenance.digest', treeIntegrity)
-      digestRows.push({
-        key: 'tree-digest',
-        label,
-        value: <CopyableValue label={label} value={treeIntegrity} />,
-      })
-    } else {
-      const pkgLabel = formatDigestLabel(t, 'provenance.integrity', value.integrity)
-      digestRows.push({
-        key: 'integrity',
-        label: pkgLabel,
-        value: <CopyableValue label={pkgLabel} value={value.integrity} />,
-      })
-      if (treeIntegrity) {
-        const treeLabel = formatDigestLabel(t, 'provenance.digest', treeIntegrity)
-        digestRows.push({
-          key: 'tree-digest',
-          label: treeLabel,
-          value: <CopyableValue label={treeLabel} value={treeIntegrity} />,
-        })
-      }
-    }
-    if (integrity && integrity !== value.integrity && integrity !== value.treeIntegrity) {
-      const topLabel = formatDigestLabel(t, 'provenance.integrity', integrity)
-      digestRows.push({
-        key: 'package-integrity',
-        label: topLabel,
-        value: <CopyableValue label={topLabel} value={integrity} />,
-      })
-    }
-  } else if (integrity) {
-    const fallbackLabel = formatDigestLabel(t, 'provenance.integrity', integrity)
+  const primaryIntegrity = integrity ?? value?.integrity
+  const provenanceIntegrity = value?.integrity
+  const treeIntegrity = value?.treeIntegrity
+  const treeMatchesPrimary = !!primaryIntegrity && treeIntegrity === primaryIntegrity
+  if (primaryIntegrity) {
+    const primaryLabel = formatDigestLabel(
+      t,
+      treeMatchesPrimary ? 'provenance.digest' : 'provenance.integrity',
+      primaryIntegrity,
+    )
     digestRows.push({
-      key: 'integrity',
-      label: fallbackLabel,
-      value: <CopyableValue label={fallbackLabel} value={integrity} />,
+      key: treeMatchesPrimary ? 'tree-digest' : 'integrity',
+      label: primaryLabel,
+      value: <CopyableValue label={primaryLabel} value={primaryIntegrity} />,
+    })
+  }
+  if (
+    provenanceIntegrity &&
+    provenanceIntegrity !== primaryIntegrity &&
+    provenanceIntegrity !== treeIntegrity
+  ) {
+    const recordLabel = formatDigestLabel(t, 'provenance.recordIntegrity', provenanceIntegrity)
+    digestRows.push({
+      key: 'provenance-integrity',
+      label: recordLabel,
+      value: <CopyableValue label={recordLabel} value={provenanceIntegrity} />,
+    })
+  }
+  if (treeIntegrity && !treeMatchesPrimary) {
+    const treeLabel = formatDigestLabel(t, 'provenance.digest', treeIntegrity)
+    digestRows.push({
+      key: 'tree-digest',
+      label: treeLabel,
+      value: <CopyableValue label={treeLabel} value={treeIntegrity} />,
+    })
+  }
+  if (capabilityHash) {
+    const capLabel = t('fact.capability-hash')
+    digestRows.push({
+      key: 'capability-hash',
+      label: capLabel,
+      value: <CopyableValue label={capLabel} value={capabilityHash} />,
     })
   }
   const rows: FactRow[] = showFacts
     ? [
-        ...(effectiveSource
+        ...(primarySource
           ? [
               {
                 key: 'source',
                 label: t('provenance.source'),
-                value: `${originPrefix} · ${locationDiffers ? effectiveSource.ref : (resolvedLocation ?? effectiveSource.ref)}`,
+                value: `${originPrefix} · ${primarySource.ref}`,
                 mono: true,
               },
             ]
           : []),
-        ...(locationDiffers && resolvedLocation
+        ...(distinctProvenanceSource
+          ? [
+              {
+                key: 'provenance-source',
+                label: t('provenance.recordedSource'),
+                value: sourceLabel(distinctProvenanceSource, adminText),
+                mono: true,
+              },
+            ]
+          : []),
+        ...(distinctLocation
           ? [
               {
                 key: 'location',
                 label: t('provenance.location'),
-                value: resolvedLocation,
+                value: distinctLocation,
                 mono: true,
               },
             ]

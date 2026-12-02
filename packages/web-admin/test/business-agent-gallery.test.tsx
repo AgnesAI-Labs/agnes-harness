@@ -3,8 +3,20 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAgentLaunches } from '@agnes/daemon-admin/packages/agent-launches'
-import type { PackageCatalogDescriptor, PackageInstalledDescriptor, PackageOperation } from '@agnes/protocol'
-import { clearResources, PushStack, searchParamRoute } from '@agnes/web-ui'
+import {
+  type PackageCatalogDescriptor,
+  type PackageInstalledDescriptor,
+  type PackageOperation,
+  type PackagePreview,
+  validatePackageAdminData,
+} from '@agnes/protocol'
+import {
+  clearResources,
+  createDocumentLocaleSource,
+  PushStack,
+  searchParamRoute,
+  UiLocaleProvider,
+} from '@agnes/web-ui'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -470,6 +482,165 @@ it.each(['lost', 'unknown'] as const)(
     } finally {
       for (const root of roots.splice(0)) await act(async () => root.unmount())
       rmSync(directory, { recursive: true, force: true })
+    }
+  },
+)
+
+it.each(['en', 'zh-CN'] as const)(
+  'renders and copies all 4 distinct digests and deduplicates equal SHA512-no-tree previews in real start() flow (%s)',
+  async (locale) => {
+    document.documentElement.lang = locale
+    const localeState = createDocumentLocaleSource({ agents: agentsCatalog })
+    const copied: string[] = []
+    const writeText = vi.fn(async (value: string) => {
+      copied.push(value)
+    })
+    const originalClipboard = navigator.clipboard
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const pkgSha512 = `sha512-${'A'.repeat(86)}==`
+    const provSha512 = `sha512-${'B'.repeat(86)}==`
+    const treeSha256 = `sha256-${'d'.repeat(64)}`
+    const capHash = 'e'.repeat(64)
+
+    const makePreview = (
+      options: { includeCapabilityHash?: boolean; provenance?: PackagePreview['provenance'] } = {},
+    ): PackagePreview => {
+      const candidate = {
+        id: ID,
+        version: '1.1.0',
+        source: entry(ID, 'x').source,
+        integrity: pkgSha512,
+        license: 'Apache-2.0',
+        provides: ['loop', 'tool'],
+        contributions: [],
+        dependencies: {},
+        blockers: [],
+        warnings: [],
+        declaredCapabilities: {
+          tools: { prefix: 'report_', names: ['read_csv'] },
+        },
+        capabilityDiff: {
+          added: [],
+          removed: [],
+          runtimeSupportRemoved: [],
+          dependenciesAdded: [],
+          serviceGrantsAdded: [],
+        },
+        provenance: options.provenance ?? {
+          source: entry(ID, 'x').source,
+          integrity: provSha512,
+          treeIntegrity: treeSha256,
+          signatureVerified: false,
+        },
+        ...(options.includeCapabilityHash === false ? {} : { capabilityHash: capHash }),
+      }
+      const checked = validatePackageAdminData('PackagePreview', candidate)
+      expect(checked.ok, JSON.stringify(checked)).toBe(true)
+      return checked.ok ? (checked.value as PackagePreview) : (candidate as unknown as PackagePreview)
+    }
+
+    const runPreview = async (previewData: PackagePreview) => {
+      const kit = setup()
+      const { api, context } = await kit.source.connect()
+      const originalOp = api.operation
+      api.operation = async (id: string) =>
+        id === 'inspect'
+          ? ({ operationId: id, state: 'completed', preview: previewData } as unknown as PackageOperation)
+          : originalOp(id)
+      const wrappedSource = { connect: async () => ({ api, context }) }
+      function Page() {
+        return createElement(BusinessAgentGallery, {
+          data: useBusinessAgents(wrappedSource),
+          openSession: () => {},
+        })
+      }
+      const host = document.createElement('div')
+      document.body.append(host)
+      const root = createRoot(host)
+      roots.push(root)
+      await act(async () =>
+        root.render(
+          createElement(
+            UiLocaleProvider,
+            { source: localeState.source },
+            createElement(
+              PushStack,
+              { rootTitle: 'Agent FDE', route: searchParamRoute('view') },
+              createElement(Page),
+            ),
+          ),
+        ),
+      )
+      await vi.waitFor(() =>
+        expect(host.querySelector('[data-testid="business-agent-start-data-report-work"]')).not.toBeNull(),
+      )
+      await click('[data-testid="business-agent-start-data-report-work"]')
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-testid="agent-start-review"]')).not.toBeNull(),
+      )
+      const tech = document.querySelector('[data-testid="install-review-technical"]')
+      const toggle = tech?.querySelector<HTMLButtonElement>('button')
+      if (toggle?.getAttribute('aria-expanded') === 'false') {
+        await act(async () => toggle.click())
+      }
+      return { tech, root, host }
+    }
+
+    try {
+      // 1. 4-value schema-validated preview: package SHA512, distinct provenance SHA512, SHA256 tree, capabilityHash.
+      copied.length = 0
+      const four = await runPreview(makePreview({}))
+      const fourText = four.tech?.textContent ?? ''
+      expect(fourText).toContain(locale === 'zh-CN' ? '完整性摘要（SHA512）' : 'Integrity digest (SHA512)')
+      expect(fourText).toContain(locale === 'zh-CN' ? '溯源摘要（SHA512）' : 'Provenance digest (SHA512)')
+      expect(fourText).toContain(locale === 'zh-CN' ? '文件树摘要（SHA256）' : 'Tree integrity (SHA256)')
+      expect(fourText).toContain(locale === 'zh-CN' ? '能力摘要哈希' : 'Capability hash')
+      const copyButtons = [
+        ...(four.tech?.querySelectorAll<HTMLButtonElement>('.agh-copy-value button') ?? []),
+      ]
+      expect(copyButtons).toHaveLength(4)
+      for (const btn of copyButtons) {
+        await act(async () => btn.click())
+      }
+      expect(copied).toEqual([pkgSha512, provSha512, treeSha256, capHash])
+      for (const root of roots.splice(0)) await act(async () => root.unmount())
+      document.body.replaceChildren()
+      clearResources()
+      history.replaceState(null, '', '/')
+
+      // 2. Equal SHA512 without treeIntegrity and without capabilityHash: single SHA512 digest row, no SHA256/tree.
+      copied.length = 0
+      const noTree = await runPreview(
+        makePreview({
+          includeCapabilityHash: false,
+          provenance: {
+            source: entry(ID, 'x').source,
+            integrity: pkgSha512,
+            signatureVerified: false,
+          },
+        }),
+      )
+      const noTreeText = noTree.tech?.textContent ?? ''
+      expect(noTreeText).toContain(locale === 'zh-CN' ? '完整性摘要（SHA512）' : 'Integrity digest (SHA512)')
+      expect(noTreeText).not.toContain(locale === 'zh-CN' ? '溯源摘要' : 'Provenance digest')
+      expect(noTreeText).not.toContain(locale === 'zh-CN' ? '文件树摘要' : 'Tree integrity')
+      expect(noTreeText).not.toContain('SHA256')
+      const singleButtons = [
+        ...(noTree.tech?.querySelectorAll<HTMLButtonElement>('.agh-copy-value button') ?? []),
+      ]
+      expect(singleButtons).toHaveLength(1)
+      await act(async () => singleButtons[0]?.click())
+      expect(copied).toEqual([pkgSha512])
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      })
+      localeState.dispose()
+      document.documentElement.lang = 'en'
     }
   },
 )

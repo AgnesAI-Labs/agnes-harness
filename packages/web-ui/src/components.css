@@ -1735,27 +1735,46 @@
     min-height: var(--s32);
   }
 
-  /* Phone navigation shares the available strip; long labels wrap inside full touch targets. */
+  /* Phone navigation scrolls horizontally as crisp single-line tabs; never splits words mid-word. */
   @media (max-width: 767px) {
     .ant-tabs-dropdown .ant-tabs-dropdown-menu-item {
       min-height: var(--control-height-touch);
     }
+    .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-wrap {
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-wrap::-webkit-scrollbar {
+      display: none;
+    }
+    .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-wrap::before,
+    .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-wrap::after {
+      display: none;
+    }
+    .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-operations {
+      display: none;
+    }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-list {
-      flex: 1 1 auto;
-      width: 100%;
-      min-width: 0;
+      flex: 0 0 auto;
+      width: max-content;
+      min-width: 100%;
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-tab {
-      flex: 1 1 auto;
+      flex: 0 0 auto;
       min-width: var(--control-height-touch);
       min-height: var(--control-height-touch);
-      padding: var(--s8) var(--s2);
+      padding: var(--s8) var(--s8);
       justify-content: center;
+      white-space: nowrap;
+      word-break: normal;
+      overflow-wrap: normal;
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-tab-btn {
-      width: 100%;
-      white-space: normal;
-      overflow-wrap: break-word;
+      white-space: nowrap;
+      word-break: normal;
+      overflow-wrap: normal;
       line-height: 1.25;
       text-align: center;
     }
