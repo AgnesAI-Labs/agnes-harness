@@ -297,7 +297,9 @@ test('narrow Tabs auto-reveal controlled/resized active tabs, preserve manual sc
     function Probe() {
       const [initialLast, setInitialLast] = useState('docs')
       const [controlled, setControlled] = useState('overview')
+      const [rerenderCount, setRerenderCount] = useState(0)
       const [resizeTab, setResizeTab] = useState('overview')
+      const [kbResizeTab, setKbResizeTab] = useState('overview')
       const [verticalTab, setVerticalTab] = useState('v-12')
       const [editItems, setEditItems] = useState(fiveItems)
       const [editActive, setEditActive] = useState('overview')
@@ -309,11 +311,17 @@ test('narrow Tabs auto-reveal controlled/resized active tabs, preserve manual sc
         <div id="controlled-tabs">
           <button id="jump-docs" type="button" onClick={() => setControlled('docs')}>Jump Docs</button>
           <button id="jump-overview" type="button" onClick={() => setControlled('overview')}>Jump Overview</button>
+          <button id="rerender-tabs" type="button" onClick={() => setRerenderCount((n) => n + 1)}>Rerender {rerenderCount}</button>
           <p data-testid="controlled-active">{controlled}</p>
           <Tabs aria-label="Controlled" activeKey={controlled} onChange={setControlled} items={fiveItems} />
         </div>
         <div id="resize-tabs">
           <Tabs aria-label="Resize" activeKey={resizeTab} onChange={setResizeTab} items={fiveItems} />
+        </div>
+        <div id="kb-resize-tabs">
+          <button id="kb-reset" type="button" onClick={() => setKbResizeTab('overview')}>Reset KB</button>
+          <p data-testid="kb-active">{kbResizeTab}</p>
+          <Tabs aria-label="Keyboard resize" activeKey={kbResizeTab} onChange={setKbResizeTab} items={fiveItems} />
         </div>
         <div id="vertical-tabs">
           <p data-testid="vertical-active">{verticalTab}</p>
@@ -408,20 +416,26 @@ test('narrow Tabs auto-reveal controlled/resized active tabs, preserve manual sc
     .poll(() => measureActiveVisibleX('controlled-tabs'), { message: 'controlled jump back to Overview' })
     .toMatchObject({ key: 'overview', visible: true })
 
-  // 3. P2-A manual horizontal scroll preservation: manually scrolling does not snap back; clicking visible Docs works.
+  // 3. P2-A manual horizontal scroll preservation: manually scrolling + ordinary re-render does not snap back; clicking visible Docs works.
   await page.evaluate(() => {
     const wrap = document.querySelector<HTMLElement>('#controlled-tabs .ant-tabs-nav-wrap')
     if (wrap) wrap.scrollLeft = wrap.scrollWidth
   })
   await settled(page)
-  const scrolledLeft = await page.evaluate(
+  const scrolledLeftBefore = await page.evaluate(
     () => document.querySelector<HTMLElement>('#controlled-tabs .ant-tabs-nav-wrap')?.scrollLeft ?? 0,
   )
-  expect(scrolledLeft).toBeGreaterThan(20)
+  expect(scrolledLeftBefore).toBeGreaterThan(20)
+  await page.click('#rerender-tabs')
+  await settled(page)
+  const scrolledLeftAfter = await page.evaluate(
+    () => document.querySelector<HTMLElement>('#controlled-tabs .ant-tabs-nav-wrap')?.scrollLeft ?? 0,
+  )
+  expect(scrolledLeftAfter).toBe(scrolledLeftBefore)
   await page.locator('#controlled-tabs .ant-tabs-tab', { hasText: 'Docs' }).click()
   await expect(page.getByTestId('controlled-active')).toHaveText('docs')
 
-  // 4. P2-A path 3: Cross-breakpoint shrink (1100px -> 390px) while Docs is focused keeps Docs in view.
+  // 4. P2-A path 3a: Cross-breakpoint shrink (1100px -> 390px) while Docs is clicked & focused keeps Docs in view.
   await page.setViewportSize({ width: 1100, height: 844 })
   await settled(page)
   await page.locator('#resize-tabs .ant-tabs-tab', { hasText: 'Docs' }).click()
@@ -433,6 +447,61 @@ test('narrow Tabs auto-reveal controlled/resized active tabs, preserve manual sc
       message: 'Docs stays visible after 1100 -> 390 shrink',
     })
     .toMatchObject({ key: 'docs', visible: true })
+
+  // 4b. P2-A path 3b: Pure keyboard path — Overview selected at 1100px, Tab + End focuses Docs (aria-selected=false),
+  // shrinking to 390/360/320px keeps DOM focus on Docs, Overview selected, Docs bounds inside nav wrap, and Enter selects Docs.
+  for (const width of [390, 360, 320]) {
+    await page.setViewportSize({ width: 1100, height: 844 })
+    await settled(page)
+    await page.click('#kb-reset')
+    await expect(page.getByTestId('kb-active')).toHaveText('overview')
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('End')
+    await page.setViewportSize({ width, height: 844 })
+    await settled(page)
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            const wrap = document.querySelector<HTMLElement>('#kb-resize-tabs .ant-tabs-nav-wrap')
+            const overviewTab = document.querySelector<HTMLElement>(
+              '#kb-resize-tabs .ant-tabs-tab[data-node-key="overview"] .ant-tabs-tab-btn',
+            )
+            const docsTab = document.querySelector<HTMLElement>(
+              '#kb-resize-tabs .ant-tabs-tab[data-node-key="docs"]',
+            )
+            const docsBtn = docsTab?.querySelector<HTMLElement>('.ant-tabs-tab-btn')
+            if (!wrap || !overviewTab || !docsTab || !docsBtn) return null
+            const wrapRect = wrap.getBoundingClientRect()
+            const docsRect = docsTab.getBoundingClientRect()
+            return {
+              focusedKey: document.activeElement
+                ?.closest<HTMLElement>('.ant-tabs-tab')
+                ?.getAttribute('data-node-key'),
+              focusedIsDocsBtn: document.activeElement === docsBtn,
+              overviewSelected: overviewTab.getAttribute('aria-selected'),
+              docsSelected: docsBtn.getAttribute('aria-selected'),
+              docsVisible: docsRect.left >= wrapRect.left - 1 && docsRect.right <= wrapRect.right + 1,
+              scrollLeft: wrap.scrollLeft,
+            }
+          }),
+        { message: `keyboard-focused Docs visible after 1100 -> ${width}px shrink` },
+      )
+      .toMatchObject({
+        focusedKey: 'docs',
+        focusedIsDocsBtn: true,
+        overviewSelected: 'true',
+        docsSelected: 'false',
+        docsVisible: true,
+      })
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('kb-active')).toHaveText('docs')
+    await expect
+      .poll(() => measureActiveVisibleX('kb-resize-tabs'), {
+        message: `Docs remains visible after Enter at ${width}px`,
+      })
+      .toMatchObject({ key: 'docs', visible: true })
+  }
 
   // 5. P2-B vertical start tabs at 390px keep last item visible inside 150px nav and preserve keyboard reachability.
   const verticalLast = await page.evaluate(() => {
@@ -462,6 +531,7 @@ test('narrow Tabs auto-reveal controlled/resized active tabs, preserve manual sc
 
   // 6. P2-B editable-card at 320px overflowing keeps a visible, focusable, clickable add button that triggers onEdit('add').
   await page.setViewportSize({ width: 320, height: 844 })
+  await page.locator('#editable-tabs').scrollIntoViewIfNeeded()
   await settled(page)
   const visibleAddButtons = await page.evaluate(() =>
     [...document.querySelectorAll<HTMLButtonElement>('#editable-tabs .ant-tabs-nav-add')]

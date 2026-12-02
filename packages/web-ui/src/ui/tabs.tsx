@@ -42,6 +42,7 @@ function pickVisibleTargetTab(nav: HTMLElement): HTMLElement | null {
 export function Tabs({ className, renderTabBar, ...props }: TabsProps) {
   const navRef = useRef<HTMLDivElement | null>(null)
   const savedScrollLeftRef = useRef<number | null>(null)
+  const lastActiveKeyRef = useRef<string | undefined>(props.activeKey)
   const [narrow, setNarrow] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(max-width: 767px)').matches
@@ -106,7 +107,9 @@ export function Tabs({ className, renderTabBar, ...props }: TabsProps) {
     }
   }, [mobileHorizontal])
   useLayoutEffect(() => {
-    if (!mobileHorizontal) return
+    const activeKeyChanged = lastActiveKeyRef.current !== props.activeKey
+    lastActiveKeyRef.current = props.activeKey
+    if (!mobileHorizontal || !activeKeyChanged) return
     const nav = navRef.current
     if (!nav) return
     const wrap = nav.querySelector<HTMLElement>('.ant-tabs-nav-wrap')
