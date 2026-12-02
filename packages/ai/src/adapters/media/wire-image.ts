@@ -135,7 +135,10 @@ function extractUpstreamErrorMessage(raw: string, secretToRedact?: string): stri
     // Only surface structured JSON error messages; never echo arbitrary raw response bodies.
     return undefined
   }
-  let sanitized = msg.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim()
+  let sanitized = msg
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
   if (!sanitized) return undefined
   if (secretToRedact && secretToRedact.length >= 6) {
     sanitized = sanitized.split(secretToRedact).join('[REDACTED]')
@@ -161,11 +164,7 @@ async function fetchChecked(
     if (init.signal?.aborted) {
       throw new MediaImageWireError('ABORTED', `${apiLabel} aborted`, { retryable: false })
     }
-    throw new MediaImageWireError(
-      'TRANSPORT',
-      `${apiLabel} transport failed`,
-      { retryable: true },
-    )
+    throw new MediaImageWireError('TRANSPORT', `${apiLabel} transport failed`, { retryable: true })
   }
   if (!response.ok) {
     let rawBody = ''
@@ -301,9 +300,10 @@ export async function callChatModalitiesImage(input: MediaImageWireInput): Promi
   if (!message) {
     throw new MediaImageWireError('FORMAT', 'image response missing message', { retryable: false })
   }
-  const revisedPrompt = typeof message.content === 'string' && message.content.trim()
-    ? message.content.trim().slice(0, 2000)
-    : undefined
+  const revisedPrompt =
+    typeof message.content === 'string' && message.content.trim()
+      ? message.content.trim().slice(0, 2000)
+      : undefined
   const images: MediaImageWireItem[] = []
 
   const extractUrl = async (candidateUrl: string): Promise<void> => {
@@ -322,13 +322,14 @@ export async function callChatModalitiesImage(input: MediaImageWireInput): Promi
     for (const entry of message.images) {
       if (!plain(entry)) continue
       const urlField = entry.image_url
-      const target = typeof urlField === 'string'
-        ? urlField
-        : plain(urlField) && typeof urlField.url === 'string'
-          ? urlField.url
-          : typeof entry.url === 'string'
-            ? entry.url
-            : undefined
+      const target =
+        typeof urlField === 'string'
+          ? urlField
+          : plain(urlField) && typeof urlField.url === 'string'
+            ? urlField.url
+            : typeof entry.url === 'string'
+              ? entry.url
+              : undefined
       if (target) await extractUrl(target)
     }
   }
@@ -336,11 +337,12 @@ export async function callChatModalitiesImage(input: MediaImageWireInput): Promi
     for (const part of message.content) {
       if (!plain(part)) continue
       const urlField = part.image_url
-      const target = typeof urlField === 'string'
-        ? urlField
-        : plain(urlField) && typeof urlField.url === 'string'
-          ? urlField.url
-          : undefined
+      const target =
+        typeof urlField === 'string'
+          ? urlField
+          : plain(urlField) && typeof urlField.url === 'string'
+            ? urlField.url
+            : undefined
       if (target) await extractUrl(target)
     }
   }

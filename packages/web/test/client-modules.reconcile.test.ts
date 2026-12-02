@@ -796,7 +796,12 @@ describe('client reconciler（WC10 前端状态机）', () => {
     const styles = new Set<string>()
     const reconciler = createReconciler({
       ctx: h.ctx,
-      source: { list: readRoster, identity, available, reloadRequired },
+      source: {
+        list: readRoster,
+        ...(identity ? { identity } : {}),
+        ...(available ? { available } : {}),
+        reloadRequired,
+      },
       importer: h.importer,
       prepareStyles: async (target) => ({
         activate() {

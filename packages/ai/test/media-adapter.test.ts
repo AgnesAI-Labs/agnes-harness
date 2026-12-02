@@ -303,9 +303,7 @@ describe('wire-image adapters', () => {
       }),
     ).rejects.toSatisfy(
       (err: unknown) =>
-        err instanceof MediaImageWireError &&
-        err.code === 'AUTH' &&
-        !err.message.includes('sk-test-secret'),
+        err instanceof MediaImageWireError && err.code === 'AUTH' && !err.message.includes('sk-test-secret'),
     )
   })
 
@@ -313,10 +311,10 @@ describe('wire-image adapters', () => {
     const urls: string[] = []
     const fetchImpl = (async (url: string | URL | Request) => {
       urls.push(String(url))
-      return new Response(
-        JSON.stringify({ data: [{ b64_json: pngB64, revised_prompt: 'refined cat' }] }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      )
+      return new Response(JSON.stringify({ data: [{ b64_json: pngB64, revised_prompt: 'refined cat' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
     }) as typeof globalThis.fetch
 
     const gen = await callOpenAiImages({
@@ -582,7 +580,9 @@ describe('wire-video OpenAI /v1/videos', () => {
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
       }
-      if (target === 'https://apihub.agnes-ai.com/agnesapi?video_id=video_abc&model_name=agnes-video-2.5-flash') {
+      if (
+        target === 'https://apihub.agnes-ai.com/agnesapi?video_id=video_abc&model_name=agnes-video-2.5-flash'
+      ) {
         polls += 1
         return new Response(
           JSON.stringify(

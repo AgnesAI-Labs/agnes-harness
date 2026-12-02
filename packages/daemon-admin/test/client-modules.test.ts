@@ -483,11 +483,19 @@ describe('client module immutable snapshots', () => {
       const sessionInput = { ...profileInput, sessionId: 'old-session' }
       const notices: ClientModulesChanged[] = []
       registry.subscribe((event) => notices.push(event))
+      // Promise.withResolvers is ES2024; the repository compiles against ES2023.
+      const deferred = () => {
+        let resolve = (): void => undefined
+        const promise = new Promise<void>((done) => {
+          resolve = () => done()
+        })
+        return { promise, resolve }
+      }
       const raceArchive = async (outcome: 'withdrawn' | 'unavailable') => {
         consent = 'current'
-        const { promise: checked, resolve: signalCheck } = Promise.withResolvers<void>()
+        const { promise: checked, resolve: signalCheck } = deferred()
         onConsentCheck = signalCheck
-        const { promise: held, resolve: releaseArchive } = Promise.withResolvers<void>()
+        const { promise: held, resolve: releaseArchive } = deferred()
         const originalRead = RuntimeGenerationSnapshotStore.prototype.readAsync
         const pauseArchive = vi
           .spyOn(RuntimeGenerationSnapshotStore.prototype, 'readAsync')

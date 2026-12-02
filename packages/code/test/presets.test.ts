@@ -224,6 +224,8 @@ describe('standard.yaml', () => {
         'ui_close',
         'ui_submit',
         'present',
+        'generate_image',
+        'generate_video',
         'job_output',
         'job_list',
         'job_kill',
