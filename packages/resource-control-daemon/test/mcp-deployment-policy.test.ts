@@ -14,7 +14,7 @@ it('retains complete Windows paths and filters shell or command text from deploy
 
 it('allows local development MCPs by default with explicit opt-out and unchanged enterprise policy', () => {
   expect(deploymentMcpPolicy({}, 'local-dev')).toMatchObject({
-    allowedExecutables: ['node', 'npx', 'python', 'python3', 'uv', 'uvx'],
+    allowedExecutables: ['node', 'npx', 'python', 'python3'],
     allowLoopbackHttp: true,
   })
   for (const policy of [

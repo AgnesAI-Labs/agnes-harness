@@ -7,7 +7,6 @@
     ".": "./src/index.ts",
     "./schema": "./src/gen/resource-control.ts",
     "./mcp-presets": "./src/mcp-presets.ts",
-    "./mcp-market": "./src/mcp-market.ts",
     "./skill-feed": "./src/skill-feed.ts"
   },
   "scripts": {

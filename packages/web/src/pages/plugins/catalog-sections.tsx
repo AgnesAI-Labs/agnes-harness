@@ -3,7 +3,6 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { CatalogCategory, CatalogGroup } from './catalog-order.js'
 
 export {
-  AGH_NATIVE_CATEGORY,
   type CatalogCategory,
   type CatalogGroup,
   catalogCategories,

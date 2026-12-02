@@ -9,7 +9,6 @@ export type ClosedNetworkConfineOptions = Readonly<{
   /** Empty closes the network; ['*'] opens it; host-filtered network enforcement is not implemented. */
   networkAllow?: readonly string[]
   readPaths?: readonly string[]
-  readMetadataPaths?: readonly string[]
   network?: 'deny' | 'allow'
   loopbackServe?: boolean
   /** Host-selected full access retains an explicit private-store deny floor. */
@@ -99,7 +98,6 @@ export function validateClosedNetworkOptions(options: ClosedNetworkConfineOption
   denyPaths: string[]
   fileDenyPaths?: string[]
   readPaths?: string[]
-  readMetadataPaths?: string[]
   network?: 'deny' | 'allow'
   loopbackServe?: boolean
 } {
@@ -124,9 +122,6 @@ export function validateClosedNetworkOptions(options: ClosedNetworkConfineOption
     cwd,
     ...(options.loopbackServe ? { loopbackServe: true } : {}),
     ...(options.readPaths ? { readPaths: validateAbsolutePaths(options.readPaths, 'deny') } : {}),
-    ...(options.readMetadataPaths
-      ? { readMetadataPaths: validateAbsolutePaths(options.readMetadataPaths, 'deny') }
-      : {}),
     ...(network ? { network } : {}),
     allowPaths: validateAbsolutePaths(options.allowPaths, 'allow', options.fullAccess),
     denyPaths,

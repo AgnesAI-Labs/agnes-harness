@@ -9,11 +9,6 @@ import type {
   SkillDescriptor,
 } from '@agnes/protocol'
 import type {
-  McpMarketEntry,
-  McpMarketField,
-  McpMarketSnapshot,
-} from '@agnes/resource-control-contracts/mcp-market'
-import type {
   SkillFeedEntry,
   SkillFeedSource,
   SkillFeedStatus,
@@ -37,9 +32,6 @@ export type SkillFeedSnapshot = Readonly<{
 }>
 
 export type {
-  McpMarketEntry,
-  McpMarketField,
-  McpMarketSnapshot,
   McpServerDefinitionInput,
   McpServerDescriptor,
   McpStatus,

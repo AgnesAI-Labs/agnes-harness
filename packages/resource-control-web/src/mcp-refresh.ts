@@ -1,6 +1,4 @@
-import type { McpServerDescriptor, ResourceOperation, ResourceOperationReceipt } from '@agnes/protocol'
-import { resourceDesiredEnabled } from '@agnes/web-ui'
-import type { ResourceAdminApi } from './api.js'
+import type { ResourceOperation } from '@agnes/protocol'
 /** Revalidate visible MCP panels on real invalidations or return to the panel, without a timer. */
 export function watchMcpPanel(options: {
   root: HTMLElement
@@ -96,19 +94,4 @@ export async function pollResourceOperation(
     await resourcePollDelay(attempt, signal)
   }
   return undefined
-}
-
-/** Disables an enabled MCP server before submitting removal so active servers can be uninstalled cleanly. */
-export async function disableAndRemoveMcp(
-  api: Pick<ResourceAdminApi, 'mcpDisable' | 'mcpGet' | 'mcpRemove'>,
-  server: McpServerDescriptor,
-  trackDisable: (receipt: ResourceOperationReceipt) => Promise<boolean>,
-): Promise<ResourceOperationReceipt | undefined> {
-  let target = server
-  if (resourceDesiredEnabled(target)) {
-    const disabled = await trackDisable(await api.mcpDisable(target.serverId, target.revision))
-    if (!disabled) return undefined
-    target = await api.mcpGet(target.serverId)
-  }
-  return api.mcpRemove(target.serverId, target.revision)
 }

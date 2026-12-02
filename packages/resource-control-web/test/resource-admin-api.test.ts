@@ -149,51 +149,27 @@ it('rebases Skill pagination through the visible rows only when another page is 
   ])
 })
 
-it('reads MCP market and Skill feed from fixed BFF routes and drops malformed entries', async () => {
-  const fetcher = vi
-    .fn<typeof fetch>()
-    .mockResolvedValueOnce(
-      Response.json({
-        status: 'ok',
-        entries: [
-          {
-            id: 'fetch',
-            name: 'Fetch',
-            description: { en: 'Fetch web pages', 'zh-CN': '网页抓取' },
-            transport: { kind: 'stdio', executable: 'uvx', args: ['mcp-server-fetch'] },
-            env: [],
-            headers: [],
+it('reads Skill feed from fixed BFF route and drops malformed entries', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(
+    Response.json({
+      status: 'ok',
+      entries: [
+        {
+          id: 'demo-skill',
+          name: 'demo-skill',
+          nameZh: '示例技能',
+          description: 'Demo',
+          source: {
+            type: 'url',
+            ref: 'url:https://agnescode.agnes-ai.com/skills-data-zips/demo-skill.zip',
           },
-          { id: 'BAD ID', name: 'Broken' },
-        ],
-      }),
-    )
-    .mockResolvedValueOnce(
-      Response.json({
-        status: 'ok',
-        entries: [
-          {
-            id: 'demo-skill',
-            name: 'demo-skill',
-            nameZh: '示例技能',
-            description: 'Demo',
-            source: {
-              type: 'url',
-              ref: 'url:https://agnescode.agnes-ai.com/skills-data-zips/demo-skill.zip',
-            },
-          },
-          { id: 'bad', name: 123 },
-        ],
-      }),
-    )
-  const mcp = await ResourceAdminApi.mcpMarket({ retry: true }, fetcher)
-  expect(mcp.status).toBe('ok')
-  expect(mcp.entries.map((entry) => entry.id)).toEqual(['fetch'])
+        },
+        { id: 'bad', name: 123 },
+      ],
+    }),
+  )
   const feed = await ResourceAdminApi.skillFeed({ force: true }, fetcher)
   expect(feed.status).toBe('ok')
   expect(feed.entries.map((entry) => entry.id)).toEqual(['demo-skill'])
-  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-    '/admin/resources/api/mcp/market/refresh',
-    '/admin/resources/api/skills/feed/refresh',
-  ])
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/admin/resources/api/skills/feed/refresh'])
 })

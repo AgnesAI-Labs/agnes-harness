@@ -88,7 +88,7 @@ const ITEM_KINDS = [
 ] as const
 const FORM_KINDS = ['add-plugin', 'add-mcp', 'operations', 'search-engine'] as const
 
-/** The route segment for a page: `search`, `plugin:<id>`, `mcp-market:<id>`, `add-plugin`. */
+/** The route segment for a page: `search`, `plugin:<id>`, `skill-market:<id>`, `add-plugin`. */
 export function pluginPageId(page: PluginPage): string {
   if (page.kind === 'capability') return page.id
   return 'id' in page ? `${page.kind}:${page.id}` : page.kind

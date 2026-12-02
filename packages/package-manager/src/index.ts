@@ -84,7 +84,6 @@ export { publishModelAdapterCatalog, readPublishedModelAdapters } from './publis
 export * from './release-policy.js'
 export {
   DEFAULT_REMOTE_CATALOG_BASE,
-  marketplaceMcpDocument,
   marketplaceSkillDocument,
   REMOTE_CATALOG_BASE_ENV,
   remoteCatalogBase,
