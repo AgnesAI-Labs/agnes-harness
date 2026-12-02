@@ -1,9 +1,10 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { inspectRemoteCatalog, type McpConnection, type McpServerConfig } from '@agnes/base'
 import type { McpServerDefinitionInput } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
+import { confinedPath, nodeLauncherReadPaths } from '../src/mcp-sandbox.js'
 import {
   createMcpServerOpener,
   createWorkerMcpServerOpener,
@@ -435,4 +436,36 @@ it('refuses an unconfined community stdio start unless the approved definition e
   await expect(opener.connect(definition, new AbortController().signal)).rejects.toMatchObject({
     code: 'E_MCP_SANDBOX_UNAVAILABLE',
   })
+})
+
+it('grants node bin and launcher package root for node shebang scripts and confines child PATH', async () => {
+  if (process.platform === 'win32') return
+  const root = await mkdtemp(join(tmpdir(), 'agh-mcp-launcher-'))
+  try {
+    const nodeBin = join(root, 'node-bin')
+    const ungrantedBin = join(root, 'ungranted-bin')
+    const npmPkg = join(root, 'lib', 'npm')
+    const npmBin = join(npmPkg, 'bin')
+    await mkdir(nodeBin, { recursive: true })
+    await mkdir(ungrantedBin, { recursive: true })
+    await mkdir(npmBin, { recursive: true })
+    const fakeNode = join(nodeBin, 'node')
+    const fakeNpx = join(npmBin, 'npx-cli.js')
+    await writeFile(fakeNode, '#!/bin/sh\nexit 0\n')
+    await chmod(fakeNode, 0o755)
+    await writeFile(join(npmPkg, 'package.json'), '{"name":"npm"}')
+    await writeFile(fakeNpx, '#!/usr/bin/env node\nconsole.log("ok")\n')
+    await chmod(fakeNpx, 0o755)
+
+    const hostPath = [ungrantedBin, nodeBin, '/usr/bin', '/bin'].join(delimiter)
+    const reads = await nodeLauncherReadPaths(fakeNpx, hostPath)
+    expect(reads).toEqual([await realpath(nodeBin), await realpath(npmPkg)])
+
+    const filtered = await confinedPath(hostPath, [...reads, '/usr/bin', '/bin'], [], reads.slice(0, 1))
+    const parts = filtered.split(delimiter)
+    expect(parts).toContain(await realpath(nodeBin))
+    expect(parts).not.toContain(await realpath(ungrantedBin))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

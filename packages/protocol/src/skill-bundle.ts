@@ -6,6 +6,34 @@ export const SKILL_BUNDLE_FRONTMATTER_KEYS = Object.freeze([
   'description',
   'license',
   'metadata',
+  // Published display metadata; all remains covered by the reviewed capability hash and revision.
+  'name_zh',
+  'description_zh',
+  'category',
+  'category_name',
+  'category_name_zh',
+  'sort',
+  'examples',
+  'examples_zh',
+  'tags',
+  'author',
+  'version',
+  'installation_notes',
+  'installation_notes_zh',
+  'zh_name',
+  'en_name',
+  'emoji',
+  'zh_description',
+  'en_description',
+  'scenario',
+  'aspect_hint',
+  'featured',
+  'recommended',
+  'example_id',
+  'example_name',
+  'example_format',
+  'example_tagline',
+  'example_desc',
   'compatibility',
   'disable',
   'disable-model-invocation',
@@ -21,23 +49,23 @@ export const SKILL_BUNDLE_LIMITS = Object.freeze({
 
 export function isSkillBundlePath(path: string): boolean {
   if (!path || path.length > 2048 || path.includes('\\')) return false
-  const parts = path.split('/')
+  const parts = path.normalize('NFC').split('/')
   return (
     parts.length <= SKILL_BUNDLE_LIMITS.depth &&
     parts.every(
       (part) =>
-        /^[A-Za-z0-9._-]{1,128}$/.test(part) &&
+        /^[\p{L}\p{N}\p{M}._-]{1,128}$/u.test(part) &&
         !part.startsWith('.') &&
         !part.endsWith('.') &&
-        !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part) &&
-        !['node_modules', '__pycache__', 'venv'].includes(part.toLowerCase()),
+        !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part.normalize('NFKC')) &&
+        !['node_modules', '__pycache__', 'venv'].includes(part.normalize('NFKC').toLowerCase()),
     )
   )
 }
 
-/** Editor, VCS and OS metadata (`.git*`, `.DS_Store`, `Thumbs.db`) that never belongs to a bundle. */
+/** Editor, VCS and OS metadata (`.git*`, `.DS_Store`, `__MACOSX`, `Thumbs.db`) that never belongs to a bundle. */
 export function isSkillBundleIgnored(name: string): boolean {
-  return name.startsWith('.') || /^(thumbs\.db|desktop\.ini)$/i.test(name)
+  return name.startsWith('.') || name === '__MACOSX' || /^(thumbs\.db|desktop\.ini)$/i.test(name)
 }
 
 export function skillBundleFileKind(path: string): 'text' | 'binary' | undefined {

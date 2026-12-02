@@ -12,7 +12,11 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { SideModelsClient } from '../src/settings/side-models.js'
-import { registerVoiceSettingsSection, VoiceSettingsPanel } from '../src/settings/voice.js'
+import {
+  getVoiceSettingsBinding,
+  registerVoiceSettingsSection,
+  VoiceSettingsPanel,
+} from '../src/settings/voice.js'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const roots: Root[] = []
@@ -337,17 +341,11 @@ it('tells a failed save and a failed read apart from a conflict', async () => {
   expect(api.read).toHaveBeenCalledTimes(1)
 })
 
-it('registers the voice section under General', () => {
-  const dispose = registerVoiceSettingsSection(fakeApi())
-  expect(settingsSections.get('voice')).toMatchObject({
-    id: 'voice',
-    group: 'general',
-    order: 20,
-    icon: 'mic',
-    runtimeCatalog: false,
-    titleKey: 'settings-shell.voice',
-    groupTitleKey: 'settings-shell.group.general',
-  })
-  dispose()
+it('binds voice settings into the Model page instead of registering a separate General section', () => {
+  const api = fakeApi()
+  const dispose = registerVoiceSettingsSection(api)
   expect(settingsSections.get('voice')).toBeUndefined()
+  expect(getVoiceSettingsBinding()?.api).toBe(api)
+  dispose()
+  expect(getVoiceSettingsBinding()).toBeUndefined()
 })

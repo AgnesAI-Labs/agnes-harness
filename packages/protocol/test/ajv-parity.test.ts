@@ -750,6 +750,13 @@ const AGNES_DEFS: Record<string, TSchema> = {
   SessionVoiceTranscribeResult: AgnesGen.SessionVoiceTranscribeResult,
   SessionVoiceSpeakParams: AgnesGen.SessionVoiceSpeakParams,
   SessionVoiceSpeakResult: AgnesGen.SessionVoiceSpeakResult,
+  MediaKind: AgnesGen.MediaKind,
+  MediaWire: AgnesGen.MediaWire,
+  MediaCandidateSource: AgnesGen.MediaCandidateSource,
+  MediaCandidate: AgnesGen.MediaCandidate,
+  MediaSlotSelection: AgnesGen.MediaSlotSelection,
+  MediaCatalogResult: AgnesGen.MediaCatalogResult,
+  MediaReferenceImage: AgnesGen.MediaReferenceImage,
   SessionPreferences: AgnesGen.SessionPreferences,
   SessionRenameParams: AgnesGen.SessionRenameParams,
   SessionArchiveParams: AgnesGen.SessionArchiveParams,
@@ -4857,6 +4864,51 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       { audio: 'AA*A', mimeType: 'audio/mpeg' }, // pattern: base64 alphabet only
     ],
     note: 'read-aloud result: base64 mp3 and its fixed mime type',
+  },
+  MediaKind: {
+    valid: 'image',
+    invalid: ['audio', ''],
+    note: 'media generation kind enum',
+  },
+  MediaWire: {
+    valid: 'openrouter-images',
+    invalid: ['unknown'],
+    note: 'media wire protocol enum',
+  },
+  MediaCandidateSource: {
+    valid: 'existing-auto',
+    invalid: ['other'],
+    note: 'media candidate origin enum',
+  },
+  MediaCandidate: {
+    valid: {
+      route: 'account-or',
+      model: 'google/gemini-2.5-flash-image',
+      label: 'Gemini Image',
+      accountId: 'or',
+      accountLabel: 'OpenRouter',
+      source: 'existing-auto',
+      mediaKind: 'image',
+      wire: 'openrouter-images',
+      supportsReferenceImage: true,
+    },
+    invalid: [{ route: 'r' }],
+    note: 'resolved media candidate entry',
+  },
+  MediaSlotSelection: {
+    valid: { route: 'account-or', model: 'google/gemini-2.5-flash-image', automatic: true },
+    invalid: [{ route: '' }],
+    note: 'selected default media slot target',
+  },
+  MediaCatalogResult: {
+    valid: { candidates: [], imageReason: 'unconfigured' },
+    invalid: [{}],
+    note: 'media catalog response',
+  },
+  MediaReferenceImage: {
+    valid: { data: 'AAAA', mimeType: 'image/png' },
+    invalid: [{ data: '', mimeType: 'image/gif' }],
+    note: 'reference image for image-to-image',
   },
   WorkspaceEntry: {
     valid: {

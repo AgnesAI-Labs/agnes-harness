@@ -7,27 +7,39 @@ import { pluginNotice } from '@agnes/web-admin/admin/plugins/admin'
 import { KindFilter, pluginFailureMessage } from '@agnes/web-admin/admin/plugins/control-panel'
 import { PluginOperationFeedback } from '@agnes/web-admin/admin/plugins/operation-feedback'
 import {
+  Badge,
   Banner,
   Button,
+  CatalogCard,
+  CatalogIcon,
   Count,
   Icon,
   type MenuItem,
+  PLUGIN_PRESENTATION_NAMESPACE,
   PluginList,
   Popover,
   pluginOrigin,
+  pluginPresentationCatalog,
   SearchBar,
+  Segmented,
   SettingsSelect,
   SettingsState,
+  StateSwitch,
+  Tag,
   terminal,
   usePushStack,
+  useUiText,
 } from '@agnes/web-ui'
 import { type ComponentProps, type ReactNode, useId, useState } from 'react'
 import { isBusinessAgent as sharedBusinessAgent } from '../business-agents.js'
 import type { HomePageData } from '../host.js'
 import type { PluginView } from './admin-view.js'
 import { ExternalPackageRows, filteredExternalPackages } from './external-packages.js'
-import { CAPABILITIES, openPlugins, pluginPageId } from './route.js'
+import { mcpDescriptionOf, mcpServerMatches } from './mcp-market-logic.js'
+import { type MarketSourceFilter, PluginMarketView, usePluginMarketRows } from './plugin-market-view.js'
+import { CAPABILITIES, openPlugins, type PluginSegment, pluginPageId } from './route.js'
 import type { CapabilitySummaries } from './summaries.js'
+import type { useMcpMarket } from './use-mcp-market.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 type Row = PackageInstalledDescriptor | PackageCatalogDescriptor
@@ -214,18 +226,190 @@ export function PluginStatus({ view, t, data }: { view: PluginView; t: Text; dat
   )
 }
 
+function MarketSourceSelect({
+  value,
+  onChange,
+  t,
+}: {
+  value: MarketSourceFilter
+  onChange(value: MarketSourceFilter): void
+  t: Text
+}) {
+  const id = useId()
+  return (
+    <label className="plugin-source-filter" htmlFor={id}>
+      <span className="visually-hidden">{t('source.label')}</span>
+      <SettingsSelect
+        id={id}
+        aria-label={t('source.label')}
+        value={value}
+        onChange={(event) => {
+          const next = event.target.value
+          onChange(next === 'mcp' || next === 'community' ? next : 'all')
+        }}
+      >
+        <option value="all">{t('market.sourceAll')}</option>
+        <option value="mcp">{t('market.sourceMcp')}</option>
+        <option value="community">{t('market.sourceCommunity')}</option>
+      </SettingsSelect>
+    </label>
+  )
+}
+
+function InstalledMcpSection({
+  mcp,
+  query,
+  locale,
+  t,
+}: {
+  mcp: ReturnType<typeof useMcpMarket>
+  query: string
+  locale: string
+  t: Text
+}) {
+  const pages = usePushStack()
+  const term = query.trim().toLowerCase()
+  const servers = mcp.state.servers.filter((server) => mcpServerMatches(server, term, mcp.state.entries))
+  if (servers.length === 0) return null
+  return (
+    <section className="plugins-market-section" data-testid="installed-mcp-section">
+      <header className="plugins-market-section-head">
+        <h2>
+          {t('mcp.market.installedSection')}
+          <span className="plugins-market-section-count">{servers.length}</span>
+        </h2>
+      </header>
+      <div className="plugins-market-grid">
+        {servers.map((server) => {
+          const entry = mcp.state.entries.find((row) => row.id === server.serverId)
+          const busy = mcp.state.busyId === server.serverId
+          const enabled = server.desired === 'enabled'
+          const attention = server.actual === 'unavailable' || server.actual === 'degraded'
+          return (
+            <CatalogCard
+              key={server.serverId}
+              testId="installed-mcp-card"
+              pluginId={server.serverId}
+              icon={<CatalogIcon id={server.serverId} category="mcp" marketCategory={entry?.category} />}
+              title={server.displayName}
+              badge={
+                <>
+                  <Tag tone="info">{t('market.tagMcp')}</Tag>
+                  <Badge tone={attention ? 'warn' : enabled ? 'ok' : 'off'}>
+                    {attention
+                      ? t('mcp.market.statusAttention')
+                      : enabled
+                        ? t('mcp.market.statusReady')
+                        : t('mcp.market.statusDisabled')}
+                  </Badge>
+                </>
+              }
+              description={entry ? mcpDescriptionOf(entry, locale) : server.serverId}
+              onOpen={() =>
+                entry ? pages.open(pluginPageId({ kind: 'mcp-market', id: entry.id })) : openPlugins('mcp')
+              }
+              actions={
+                <StateSwitch
+                  label={server.displayName}
+                  checked={enabled}
+                  disabled={busy || !mcp.canManage}
+                  testId={`installed-mcp-toggle-${server.serverId}`}
+                  onToggle={(next) => void mcp.toggle(server, next).catch(() => undefined)}
+                />
+              }
+            />
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
+function PluginsMarketToolbar({
+  segment,
+  marketCount,
+  installedCount,
+  query,
+  onQuery,
+  marketSource,
+  onMarketSource,
+  t,
+  onSegment,
+}: {
+  segment: PluginSegment
+  marketCount: number
+  installedCount: number
+  query: string
+  onQuery(value: string): void
+  marketSource: MarketSourceFilter
+  onMarketSource(value: MarketSourceFilter): void
+  t: Text
+  onSegment(next: PluginSegment): void
+}) {
+  return (
+    <div className="plugins-market-toolbar" data-testid="plugins-segment-toolbar">
+      <Segmented<PluginSegment>
+        navigation="tabs"
+        label={t('segment.aria')}
+        value={segment}
+        onChange={onSegment}
+        options={[
+          {
+            value: 'market',
+            testId: 'plugins-segment-market',
+            label: (
+              <span className="plugins-segment-label">
+                <span>{t('segment.pluginMarket')}</span>
+                <Count value={marketCount} label={t('segment.pluginMarket')} />
+              </span>
+            ),
+          },
+          {
+            value: 'installed',
+            testId: 'plugins-segment-installed',
+            label: (
+              <span className="plugins-segment-label">
+                <span>{t('segment.installed')}</span>
+                <Count value={installedCount} label={t('segment.installed')} />
+              </span>
+            ),
+          },
+        ]}
+      />
+      {segment === 'market' && (
+        <div className="plugins-market-toolbar-controls">
+          <SearchBar
+            label={t('segment.pluginMarket')}
+            placeholder={t('market.sourceAll')}
+            value={query}
+            onChange={onQuery}
+          />
+          <MarketSourceSelect value={marketSource} onChange={onMarketSource} t={t} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function PluginsTab({
   view,
   t,
   summaries,
+  segment,
+  mcp,
 }: {
   view: PluginView
   t: Text
   summaries: CapabilitySummaries
+  segment?: PluginSegment | undefined
+  mcp?: ReturnType<typeof useMcpMarket> | undefined
 }) {
   const [source, setSource] = useState<PluginSource | ''>('')
+  const [marketQuery, setMarketQuery] = useState('')
+  const [marketSource, setMarketSource] = useState<MarketSourceFilter>('all')
+  const { locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const pages = usePushStack()
-  const locale = view.locale.getSnapshot()
+  const activeSegment: PluginSegment = segment ?? (mcp ? 'market' : 'installed')
   const externalRows = filteredExternalPackages(view, source)
   const nameOf = (item: PackageInstalledDescriptor) =>
     resolvePluginMetadata(item.metadata, locale)?.displayName ?? item.id
@@ -234,33 +418,71 @@ export function PluginsTab({
     nameOf,
     locale,
   )
+  const { rows: marketRows } = usePluginMarketRows({
+    view,
+    mcp: mcp ?? {
+      state: { entries: [], marketStatus: 'empty', servers: [], loading: false },
+      canManage: false,
+      load: async () => undefined,
+      install: async () => undefined,
+      toggle: async () => undefined,
+      remove: async () => undefined,
+    },
+    query: marketQuery,
+    source: marketSource,
+    locale,
+    t,
+  })
+  const installedCount = view.state.installed.length + (mcp?.state.servers.length ?? 0)
   return (
     <>
-      <PluginToolbar
-        view={view}
-        t={t}
-        onQuery={() => view.render()}
-        leading={<PluginSourceFilter value={source} onChange={setSource} t={t} />}
-      />
-      <div className="plugins-page-actions" data-testid="plugin-capability-settings">
-        {CAPABILITIES.map((id) => (
-          <Button key={id} onClick={() => pages.open(id)}>
-            {t(`cap.${id}.name`)}
-            {summaries[id] ? ` · ${summaries[id]?.text}` : ''}
-          </Button>
-        ))}
-      </div>
-      <div data-testid="plugin-browser">
-        <PluginList
-          {...pluginListProps(view)}
-          filtered={!!source || !!view.kind}
-          tab="installed"
-          leading={
-            externalRows.length ? <ExternalPackageRows rows={externalRows} t={t} view={view} /> : undefined
-          }
-          rows={rows}
+      {mcp && (
+        <PluginsMarketToolbar
+          segment={activeSegment}
+          marketCount={marketRows.length}
+          installedCount={installedCount}
+          query={marketQuery}
+          onQuery={setMarketQuery}
+          marketSource={marketSource}
+          onMarketSource={setMarketSource}
+          t={t}
+          onSegment={(next) => openPlugins('plugins', next)}
         />
-      </div>
+      )}
+      {mcp && activeSegment === 'market' ? (
+        <PluginMarketView view={view} mcp={mcp} query={marketQuery} source={marketSource} t={t} />
+      ) : (
+        <>
+          <PluginToolbar
+            view={view}
+            t={t}
+            onQuery={() => view.render()}
+            leading={<PluginSourceFilter value={source} onChange={setSource} t={t} />}
+          />
+          <div className="plugins-page-actions" data-testid="plugin-capability-settings">
+            {CAPABILITIES.map((id) => (
+              <Button key={id} onClick={() => pages.open(id)}>
+                {t(`cap.${id}.name`)}
+                {summaries[id] ? ` · ${summaries[id]?.text}` : ''}
+              </Button>
+            ))}
+          </div>
+          {mcp && <InstalledMcpSection mcp={mcp} query={view.query} locale={locale} t={t} />}
+          <div data-testid="plugin-browser">
+            <PluginList
+              {...pluginListProps(view)}
+              filtered={!!source || !!view.kind}
+              tab="installed"
+              leading={
+                externalRows.length ? (
+                  <ExternalPackageRows rows={externalRows} t={t} view={view} />
+                ) : undefined
+              }
+              rows={rows}
+            />
+          </div>
+        </>
+      )}
     </>
   )
 }

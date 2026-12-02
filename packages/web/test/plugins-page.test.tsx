@@ -650,7 +650,7 @@ describe('plugins page pushed pages', () => {
     expect(pages.map((page) => pluginPageTab(page))).toEqual([
       'plugins',
       'plugins',
-      'market',
+      'plugins',
       'skills',
       'mcp',
       'review',
@@ -662,6 +662,15 @@ describe('plugins page pushed pages', () => {
       undefined,
       undefined,
     ])
+    expect(pluginsRoute({ tab: 'market' })).toEqual({ tab: 'plugins', segment: 'market' })
+    expect(pluginsRoute({ tab: 'skills', segment: 'installed' })).toEqual({
+      tab: 'skills',
+      segment: 'installed',
+    })
+    expect(pluginPage('mcp-market:fetch')).toEqual({ kind: 'mcp-market', id: 'fetch' })
+    expect(pluginPage('skill-market:paper-notes')).toEqual({ kind: 'skill-market', id: 'paper-notes' })
+    expect(pluginPageTab({ kind: 'mcp-market', id: 'fetch' })).toBe('plugins')
+    expect(pluginPageTab({ kind: 'skill-market', id: 'paper-notes' })).toBe('skills')
   })
 
   it('puts the plain plugins address in place of an old link to a built-in, keeping everything else', () => {

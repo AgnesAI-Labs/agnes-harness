@@ -47,7 +47,7 @@ import {
   saveToolDisclosure,
 } from './mcp-form.js'
 import { mountMcpPresets } from './mcp-presets.js'
-import { pollResourceOperation, watchMcpPanel } from './mcp-refresh.js'
+import { disableAndRemoveMcp, pollResourceOperation, watchMcpPanel } from './mcp-refresh.js'
 import { mountMcpWizard } from './mcp-wizard.js'
 import { type ResourceCompletion, ResourcePageFeedback } from './operation-feedback.js'
 import { resourceActionMenu, skillDetailActions } from './skill-actions.js'
@@ -804,7 +804,8 @@ class ResourceAdminPage {
     add(
       this.#t('action.remove-mcp'),
       this.#t('action.remove-mcp-summary', { name: server.displayName, revision }),
-      () => this.api().mcpRemove(server.serverId, server.revision),
+      () =>
+        disableAndRemoveMcp(this.api(), server, (receipt) => this.track(receipt, undefined, undefined, true)),
       { className: 'agh-btn--danger' },
     )
     return specs

@@ -156,9 +156,10 @@ export function createMcpServerOpener(deps: McpServerOpenerDeps): McpServerOpene
           }
         : {}),
     }
+    const connectTimeoutMs = deps.connectTimeoutMs ?? (candidate.transport === 'stdio' ? 90_000 : undefined)
     const budget =
       candidate.transport === 'stdio' && candidate.sandboxProfile !== 'off-with-warning'
-        ? mcpConnectionBudget(deps.connectTimeoutMs)
+        ? mcpConnectionBudget(connectTimeoutMs)
         : undefined
     const config = await sandboxMcpConfig(candidate, deps.sandbox, signal, budget)
     // Worker-local HMAC avoids persisting credentials or exposing guessable credential digests.
@@ -173,8 +174,8 @@ export function createMcpServerOpener(deps: McpServerOpenerDeps): McpServerOpene
           signal,
           ...(budget
             ? { connectTimeoutMs: budget.remaining() }
-            : deps.connectTimeoutMs !== undefined
-              ? { connectTimeoutMs: deps.connectTimeoutMs }
+            : connectTimeoutMs !== undefined
+              ? { connectTimeoutMs }
               : {}),
           validateRedirectUrl: (url) => validateManagedHttpUrl(url, deps.httpPolicy),
           ...(authorize ? { authorize } : {}),

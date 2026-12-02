@@ -4,8 +4,38 @@ export { AGNES_SYS1_WIRE_API, AgnesSys1Adapter } from './adapters/agnes-sys1/ind
 export { JEV_WIRE_API, JevAdapter } from './adapters/jev/index.js'
 export type { ImagesImpl } from './adapters/media/index.js'
 export { IMAGE_ROUTE, MediaAdapter, VIDEO_ROUTE } from './adapters/media/index.js'
-export type { VideoClient, VideoStatus } from './adapters/media/video-job.js'
-export { pollUntilDone } from './adapters/media/video-job.js'
+export { MediaImageSideAdapter } from './adapters/media/media-side-adapter.js'
+export type { VideoClient, VideoPollResult, VideoStatus } from './adapters/media/video-job.js'
+export { pollUntilDone, pollVideoStream } from './adapters/media/video-job.js'
+export type {
+  MediaImageWireInput,
+  MediaImageWireItem,
+  MediaImageWireResult,
+} from './adapters/media/wire-image.js'
+export {
+  callChatModalitiesImage,
+  callOpenAiImages,
+  clearImageEditStrategyCache,
+  type ImageEditStrategy,
+  KNOWN_IMAGE_MODELS,
+  MAX_GENERATED_IMAGE_BYTES,
+  MEDIA_IMAGE_ADAPTER_VERSION,
+  MEDIA_IMAGE_WIRE_API,
+  MediaImageWireError,
+} from './adapters/media/wire-image.js'
+export type {
+  MediaVideoWireInput,
+  MediaVideoWireResult,
+  OpenAiVideoClientOptions,
+} from './adapters/media/wire-video.js'
+export {
+  DEFAULT_VIDEO_TIMEOUT_MS,
+  generateOpenAiVideo,
+  KNOWN_VIDEO_MODELS,
+  MAX_GENERATED_VIDEO_BYTES,
+  MediaVideoWireError,
+  OpenAiVideosClient,
+} from './adapters/media/wire-video.js'
 export {
   MAX_SPEECH_BYTES,
   OPENAI_AUDIO_WIRE_API,

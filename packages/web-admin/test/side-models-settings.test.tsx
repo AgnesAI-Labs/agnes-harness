@@ -870,14 +870,16 @@ it('refills endpoint, label and both models for the StepFun preset', async () =>
   expect(input(host, 'side-voice-model-speech')?.value).toBe('stepaudio-3-tts')
 })
 
-it('saves a voice entry as two models with audioRole and the fixed limits', async () => {
-  const api = client([chatAccount])
-  const { host } = await openVoiceEditor(api)
+it('saves a voice entry as two models with audioRole and avoids colliding with non-voice account IDs', async () => {
+  const existingSiliconflow = { ...chatAccount, accountId: 'siliconflow' }
+  const api = client([existingSiliconflow])
+  const { host } = await mount(api, { accounts: [existingSiliconflow], kind: 'voice' })
+  await click(host, 'voice-model-add')
   await choose(host, 'side-credential', GENERIC)
   await click(host, 'side-save')
   expect(api.save).toHaveBeenCalledTimes(1)
   const sent = api.save.mock.calls[0]?.[0] as Record<string, unknown>
-  expect(sent).toMatchObject({ providerId: 'openai-audio', accountId: 'siliconflow', model: SENSE })
+  expect(sent).toMatchObject({ providerId: 'openai-audio', accountId: 'siliconflow-2', model: SENSE })
   expect(sent.models).toEqual([
     { id: SENSE, name: SENSE, ...fixed, audioRole: 'transcribe' },
     { id: COSY, name: COSY, ...fixed, audioRole: 'speech' },

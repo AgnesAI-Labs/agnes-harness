@@ -16,11 +16,10 @@ export function isConfiguredCredential(
   payloadOnly: boolean,
 ): boolean {
   if (!payloadOnly && authType === 'oauth') return isSubscriptionCredential(credential, providerId)
-  return (
-    credential?.kind === 'api-key' &&
-    credential.provider === (payloadOnly ? 'generic' : providerId) &&
-    isUsableCredential(credential.value)
-  )
+  if (credential?.kind !== 'api-key' || !isUsableCredential(credential.value)) return false
+  // Dedicated media generation accounts may bind either a generic credential or reuse an existing account's API key.
+  if (providerId === 'agnes-media-image') return true
+  return credential.provider === (payloadOnly ? 'generic' : providerId)
 }
 
 // Reads keep settings reachable. Mutations and connection tests retain their strict checks.

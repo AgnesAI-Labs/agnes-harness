@@ -34,7 +34,11 @@ const merged: Readonly<Record<string, readonly [string, string]>> = {
 /** Existing links keep their destination after sections are consolidated. */
 export function settingsRoute(id: string): { id: string; anchor?: string; terminal?: boolean } {
   if (id === 'auxiliary-models') return { id: 'model', anchor: 'auxiliary-models' }
-  if (id === 'side-models') return { id: 'model', anchor: 'side-models' }
+  if (id === 'side-models' || id === 'decision-models') return { id: 'model', anchor: 'decision-models' }
+  if (id === 'voice' || id === 'voice-models') return { id: 'model', anchor: 'voice-models' }
+  if (id === 'image-models') return { id: 'model', anchor: 'image-models' }
+  if (id === 'video-models') return { id: 'model', anchor: 'video-models' }
+  if (id === 'media') return { id: 'model' }
   if (id === 'terminal' || id === 'jobs') return { id: 'jobs', terminal: true }
   const target = merged[id]
   return target ? { id: target[0], anchor: `settings-subsection-${target[1]}` } : { id }
@@ -140,10 +144,14 @@ export function matchesSettings(query: string, text: string): boolean {
 }
 
 export function revealSettingsAnchor(anchor: string): void {
-  const node = document.getElementById(anchor)
+  const node =
+    document.getElementById(anchor) ??
+    document.getElementById(`settings-subsection-${anchor}`) ??
+    (anchor === 'side-models' ? document.getElementById('settings-subsection-decision-models') : null)
   if (!node) return
-  // A row that opens a subpage is revealed by opening that subpage.
+  // A row that opens a subpage is revealed by opening that subpage, unless a subpage is already open.
   if (node.dataset.settingsDrill !== undefined) {
+    if (node.closest('.agnes-settings-subpages')?.getAttribute('data-subpage') === 'true') return
     if (node.getAttribute('aria-expanded') !== 'true') node.click()
     return
   }

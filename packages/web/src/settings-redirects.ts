@@ -6,24 +6,43 @@ import { hasPendingCloudBoot, localLocationUrl } from './backends/local-workbenc
 export const isDeferredCloudSettings = (): boolean =>
   !backendFrame() && (hasPendingCloudBoot() || new URLSearchParams(location.search).has('remote'))
 
+const FRAME_DETAIL_COLLAPSE: Readonly<Record<string, string>> = {
+  'model/account': 'model',
+  'model/image-models/image-account': 'model/image-models',
+  'model/video-models/video-account': 'model/video-models',
+  'model/decision-models/side-model': 'model/decision-models',
+  'model/voice-models/voice-account': 'model/voice-models',
+}
+
 export function redirectFrameSettingsLink(
   section: string | null = new URLSearchParams(location.search).get('settings'),
 ): boolean {
   if (!backendFrame() || !section) return false
-  const relayed = section === 'model/account' ? 'model' : section
+  const relayed = FRAME_DETAIL_COLLAPSE[section] ?? section
   if (!requestLocalManagement({ kind: 'settings', section: relayed })) return false
   clearSettingsLink()
   return true
 }
 
+function normalizeSettingsLevels(levels: readonly string[]): string[] {
+  const [head, ...rest] = levels
+  if (!head) return []
+  if (head === 'voice') return ['model', 'voice-models', ...rest]
+  if (head === 'media') return ['model', ...rest]
+  if (head === 'auxiliary-models') return ['model', 'auxiliary-models', ...rest]
+  if (head === 'side-models') return ['model', 'decision-models', ...rest]
+  if (head === 'model' && (rest[0] === 'side-model' || rest[0] === 'add-side-model')) {
+    return ['model', 'decision-models', ...rest]
+  }
+  return [settingsRoute(head).id, ...rest]
+}
+
 export function applySettingsSectionRoute(section: string): string {
-  const [head = section, ...subpages] = section.split('/').filter(Boolean)
+  const rawLevels = section.split('/').filter(Boolean)
+  const normalized = normalizeSettingsLevels(rawLevels)
+  const [head = section, ...subpages] = normalized
   if (subpages.length) {
-    history.replaceState(
-      history.state,
-      '',
-      searchParamRoute('settings').href([settingsRoute(head).id, ...subpages]),
-    )
+    history.replaceState(history.state, '', searchParamRoute('settings').href([head, ...subpages]))
     window.dispatchEvent(new Event(SETTINGS_ROUTE_EVENT))
   }
   return head
@@ -150,8 +169,11 @@ export function consumeSettingsLink(): { id: string; anchor: string } {
   const anchor = requested ? (subsection ? url.hash.slice(1) : (route.anchor ?? '')) : ''
   const currentHref = `${location.pathname}${location.search}${location.hash}`
   if (!deferred && requested) {
-    const nextHref = address.href([route.id, ...levels.slice(1)])
-    if (nextHref !== currentHref) history.replaceState(history.state, '', nextHref)
+    const nextHref = address.href(normalizeSettingsLevels(levels))
+    if (nextHref !== currentHref) {
+      history.replaceState(history.state, '', nextHref)
+      window.dispatchEvent(new Event(SETTINGS_ROUTE_EVENT))
+    }
   }
   if (!deferred && subsection && !requested) {
     const normalized = localLocationUrl()

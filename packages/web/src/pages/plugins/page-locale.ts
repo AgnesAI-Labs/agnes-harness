@@ -1,12 +1,14 @@
 import type { LocaleCatalog } from '@agnes/web-ui'
 import { communityReleaseCatalog } from './community-release-locale.js'
 import { externalCompatibilityCatalog } from './external-compatibility-locale.js'
+import { marketLocaleCatalog } from './market-locale.js'
 
 export const PLUGINS_PAGE_NAMESPACE = '@agnes/web/plugins-page'
 
 export const pluginsPageCatalog: LocaleCatalog = {
   en: {
     ...externalCompatibilityCatalog.en,
+    ...marketLocaleCatalog.en,
     'external.summary': 'Provides MCP connections and reusable Skills for Agnes.',
     'external.actions': 'Plugin actions',
     'external.enable': 'Enable {name}',
@@ -325,6 +327,8 @@ export const pluginsPageCatalog: LocaleCatalog = {
     'market.agents.open': 'Go to agents',
     'market.official': 'Official',
     'market.community': 'Community',
+    'market.tagAgh': 'AGH',
+    'market.tagMcp': 'MCP',
     'market.install': 'Install',
     'market.installed': 'Installed',
     'market.update': 'Update',
@@ -413,6 +417,7 @@ export const pluginsPageCatalog: LocaleCatalog = {
   },
   'zh-CN': {
     ...externalCompatibilityCatalog['zh-CN'],
+    ...marketLocaleCatalog['zh-CN'],
     'external.summary': '为 Agnes 提供 MCP 连接及可复用技能。',
     'external.actions': '插件操作',
     'external.enable': '启用 {name}',
@@ -779,5 +784,7 @@ export const pluginsPageCatalog: LocaleCatalog = {
     'folders.retry': '重试',
     'folders.failed': '无法读取或保存技能目录，请重试。',
     'cu.more': '详情与维护',
+    'market.tagAgh': 'AGH',
+    'market.tagMcp': 'MCP',
   },
 }

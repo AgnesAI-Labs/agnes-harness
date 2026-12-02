@@ -1,4 +1,9 @@
 export {
+  marketplaceMcpDocument,
+  marketplaceSkillDocument,
+  remoteCatalogBase,
+} from '@agnes/package-manager'
+export {
   type AdminSurfaceAction,
   type AdminSurfaceLink,
   type AdminSurfaceOptions,

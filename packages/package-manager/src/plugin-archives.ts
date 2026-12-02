@@ -114,6 +114,7 @@ export async function extractPluginArchive(
   into: string,
   exec: ExecFn,
   signal?: AbortSignal,
+  contentOnly = false,
 ): Promise<void> {
   if (statSync(archive).size > MAX_BYTES) invalid()
   const temp = into + '.archive'
@@ -137,6 +138,15 @@ export async function extractPluginArchive(
       }
       if (size > MAX_BYTES) invalid()
       await exec('tar', ['-xf', archive, '-C', temp, '--no-same-owner', '--no-same-permissions'], opts)
+    }
+    if (contentOnly) {
+      const [directory, ...others] = readdirSync(temp)
+      const root =
+        directory && !others.length && statSync(join(temp, directory)).isDirectory()
+          ? join(temp, directory)
+          : temp
+      renameSync(root, into)
+      return
     }
     const entries = readdirSync(temp)
     let root = temp

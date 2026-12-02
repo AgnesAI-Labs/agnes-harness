@@ -491,7 +491,7 @@ export async function fetchSource(
         if (contained(from, canonicalTarget))
           throw sourceError('package destination is inside its source', 'destination-inside-source')
         if (statSync(from).isFile()) {
-          await extractPluginArchive(from, payload, exec, opts.signal)
+          await extractPluginArchive(from, payload, exec, opts.signal, opts.contentOnly)
           integrity = hashDirectory(payload)
         } else integrity = await copyLocal(from, payload, opts.signal)
         pkg = opts.contentOnly
@@ -593,7 +593,7 @@ export async function fetchSource(
         }
         const archive = join(work, 'download')
         writeFileSync(archive, Buffer.concat(chunks))
-        await extractPluginArchive(archive, payload, exec, opts.signal)
+        await extractPluginArchive(archive, payload, exec, opts.signal, opts.contentOnly)
         pkg = opts.contentOnly
           ? { name: 'skill-source', version: '0.0.0', dependencies: {} }
           : metadata(payload)
