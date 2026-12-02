@@ -2,7 +2,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { PackageError, withLock } from '@agnes/package-manager'
-import { type AgentPlan, type ApplicationState, jcs, parseAgentRef } from '@agnes/protocol'
+import {
+  type AgentPlan,
+  type ApplicationState,
+  jcs,
+  parseAgentRef,
+  publicErrorSubjects,
+} from '@agnes/protocol'
 import { applicationLaunchChanges, applicationLaunchConsent } from './application-launch-consent.js'
 import { readReceiptDates, saveReceiptJournal } from './receipt-journal.js'
 import { OPERATION_CAPACITY, type RetainedOperation, sweepReceipts } from './receipt-retention.js'
@@ -27,6 +33,8 @@ type Operation = RetainedOperation & {
   cause?: string
   /** The daemon's own diagnostic id for that answer; it finds the row in `diagnostics/errors.jsonl`. */
   diagnosticId?: string
+  /** What a refusal names, e.g. the missing MCP connection ids of `MCP_UNAVAILABLE`. */
+  subjects?: string[]
 }
 type State = { reviews: Record<string, Review>; operations: Record<string, Operation> }
 export interface AgentLaunchBackend {
@@ -36,6 +44,11 @@ export interface AgentLaunchBackend {
   application?(): Promise<ApplicationState>
   /** Re-enters ordinary session/workspace authorization with strict Host admission. */
   open(plan: AgentPlan, sessionKey: string, workspace?: string): Promise<string>
+  /**
+   * The MCP connections the agent's own bundle requires that are not configured, enabled and trusted,
+   * as its plugin status reads them. Empty, or a failed read, refuses nothing.
+   */
+  missingMcp?(plan: AgentPlan): Promise<readonly string[]>
 }
 const hash = (value: unknown) => createHash('sha256').update(jcs(value)).digest('hex')
 const deny = (code = 'E_PACKAGE_PREVIEW_STALE'): never => {
@@ -152,6 +165,7 @@ export function createAgentLaunches(options: {
           ...(op.code ? { code: op.code } : {}),
           ...(op.cause ? { cause: op.cause } : {}),
           ...(op.diagnosticId ? { diagnosticId: op.diagnosticId } : {}),
+          ...(op.subjects ? { subjects: op.subjects } : {}),
           ...(op.sessionId ? result(op) : {}),
         }
       }
@@ -222,6 +236,11 @@ export function createAgentLaunches(options: {
           await check(review, await backend.caller())
           // Dispatch deadline: resolution and consent reads may have crossed the ticket's expiry.
           if (review.expires <= now()) deny()
+          const missing = (await backend.missingMcp?.(review.plan).catch(() => undefined)) ?? []
+          if (missing.length)
+            throw Object.assign(new Error('MCP_UNAVAILABLE'), {
+              data: { code: 'MCP_UNAVAILABLE', subjects: missing.slice(0, 64) },
+            })
           stage = 'opening'
           op.sessionId = await backend.open(review.plan, `agent:${key}`, review.workspace)
           stage = 'opened'
@@ -233,7 +252,7 @@ export function createAgentLaunches(options: {
         } catch (error) {
           const value = error as {
             message?: unknown
-            data?: { code?: unknown; diagnosticId?: unknown }
+            data?: { code?: unknown; diagnosticId?: unknown; subjects?: unknown }
           } | null
           const known = [
             'E_PACKAGE_PREVIEW_STALE',
@@ -243,6 +262,8 @@ export function createAgentLaunches(options: {
             'E_PRESET_UNRESOLVED',
             'E_PRESET_UNSUPPORTED',
             'E_MODEL_UNSUPPORTED',
+            // Refused before `open`: an MCP connection the agent's bundle needs is not set up.
+            'MCP_UNAVAILABLE',
           ]
           const answered = value?.data?.code
           // Only a refusal before `open` was dispatched proves nothing exists. After dispatch, even a coded
@@ -268,6 +289,8 @@ export function createAgentLaunches(options: {
             /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)
           )
             op.diagnosticId = id
+          const subjects = publicErrorSubjects(value)
+          if (code === 'MCP_UNAVAILABLE' && subjects.length) op.subjects = [...subjects]
           op.state = code === 'OUTCOME_UNKNOWN' ? 'unknown' : 'failed'
           op.code = code
           op.terminalAt = now()

@@ -96,6 +96,7 @@ function fixture() {
   const opened: { plan: AgentPlan; key: string }[] = []
   let onResolve = () => {}
   let onOpen = () => {}
+  let missingMcp = async (): Promise<readonly string[]> => []
   const facade = createAgentLaunches({
     directory,
     now: () => time,
@@ -111,6 +112,7 @@ function fixture() {
         opened.push({ plan: value, key })
         return 'session-review'
       },
+      missingMcp: () => missingMcp(),
     },
   })
   const call = (request: Record<string, unknown>) => facade.call(request)
@@ -135,6 +137,9 @@ function fixture() {
     },
     onResolve: (value: () => void) => {
       onResolve = value
+    },
+    onMissingMcp: (value: () => Promise<readonly string[]>) => {
+      missingMcp = value
     },
     onOpen: (value: () => void) => {
       onOpen = value
@@ -411,6 +416,33 @@ it.each([
     })
   },
 )
+it('launch-review: an agent whose bundle needs an MCP connection that is not set up is refused before session.new', async () => {
+  const f = fixture()
+  const { launchTicket } = await f.prepare()
+  f.onMissingMcp(async () => ['career-map'])
+  await expect(f.call({ action: 'start', launchTicket, operationId: 'needs-mcp' })).rejects.toThrow(
+    'MCP_UNAVAILABLE',
+  )
+  expect(f.opened).toEqual([])
+  await expect(f.call({ action: 'read', operationId: 'needs-mcp' })).resolves.toEqual({
+    state: 'failed',
+    code: 'MCP_UNAVAILABLE',
+    subjects: ['career-map'],
+  })
+})
+it('launch-review: a failed or empty MCP read refuses nothing', async () => {
+  for (const [operationId, missing] of [
+    ['mcp-unread', async () => Promise.reject(new Error('list unavailable'))],
+    ['mcp-ready', async () => []],
+  ] as const) {
+    const f = fixture()
+    const { launchTicket } = await f.prepare()
+    f.onMissingMcp(missing)
+    await expect(f.call({ action: 'start', launchTicket, operationId })).resolves.toMatchObject({
+      sessionId: 'session-review',
+    })
+  }
+})
 it('launch-review: a refusal before session.new is dispatched is failed, not unknown', async () => {
   const f = fixture()
   const { launchTicket } = await f.prepare()

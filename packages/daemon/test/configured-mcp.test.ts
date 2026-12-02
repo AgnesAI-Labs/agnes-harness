@@ -1,0 +1,87 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  createResourceControlService,
+  McpResourceStore,
+  RESOURCE_ALL_PERMISSIONS,
+  type ResourceAuthority,
+} from '@agnes/resource-control-store'
+import { afterEach, expect, it } from 'vitest'
+import { configuredMcpReader } from '../src/supervisor/configured-mcp.js'
+
+const profile = 'local-dev'
+const owner: ResourceAuthority = {
+  audience: 'admin',
+  principalId: 'owner',
+  clientId: 'client',
+  permissions: RESOURCE_ALL_PERMISSIONS,
+}
+let directory = ''
+afterEach(async () => {
+  if (directory) await rm(directory, { recursive: true, force: true })
+  directory = ''
+})
+
+it('reads the enabled, trusted MCP connections with its own read-only authority, following each change', async () => {
+  directory = await mkdtemp(join(tmpdir(), 'agnes-configured-mcp-'))
+  const store = new McpResourceStore(directory, { allowedProfiles: [profile] }, {
+    reconcile: async ({ serverId }: { serverId: string }) => ({
+      status: {
+        serverId,
+        connectionState: 'disabled' as const,
+        observedRevision: null,
+        catalogRevision: null,
+        toolCount: 0,
+        observedAt: new Date().toISOString(),
+      },
+    }),
+    reconnect: async () => {
+      throw new Error('not used')
+    },
+    test: async () => ({ toolCount: 0, catalogRevision: 'a'.repeat(64) }),
+  } as never)
+  store.setDeferredDrive(true)
+  const control = createResourceControlService(store)
+  const run = async (method: string, params: Record<string, unknown>, commandId: string) => {
+    const receipt = (await control.call(
+      method as never,
+      { profile, ...params, clientId: 'client', commandId },
+      owner,
+    )) as { operationId: string }
+    await store.driveOperation(profile, receipt.operationId)
+  }
+  const revision = async (serverId: string) =>
+    ((await control.call('_agnes/v1/mcp.servers.get', { profile, serverId }, owner)) as { revision: string })
+      .revision
+  const read = configuredMcpReader(control)
+  expect(await read(profile)).toEqual(new Set())
+  const definition = {
+    serverId: 'career-map',
+    displayName: 'Career map',
+    transport: { kind: 'http' as const, url: 'https://mcp.example.test/mcp' },
+    secretBinding: { kind: 'none' as const },
+  }
+  await run('_agnes/v1/mcp.servers.create', { definition }, 'create')
+  // A connection is configured but starts disabled: it does not count until it is enabled.
+  expect(await read(profile)).toEqual(new Set())
+  let commands = 0
+  const set = async (method: string, extra: Record<string, unknown> = {}) =>
+    run(
+      `_agnes/v1/mcp.servers.${method}`,
+      { serverId: 'career-map', expectedRevision: await revision('career-map'), ...extra },
+      `${method.replace('.', '-')}-${++commands}`,
+    )
+  // Enabled but not trusted never connects: it does not count either.
+  await set('enable')
+  expect(await read(profile)).toEqual(new Set())
+  await set('trust.set', { trust: 'trusted' })
+  expect(await read(profile)).toEqual(new Set(['career-map']))
+  await set('disable')
+  expect(await read(profile)).toEqual(new Set())
+  await set('enable')
+  expect(await read(profile)).toEqual(new Set(['career-map']))
+  // Trust revoked while enabled.
+  await set('trust.set', { trust: 'rejected' })
+  expect(await read(profile)).toEqual(new Set())
+})

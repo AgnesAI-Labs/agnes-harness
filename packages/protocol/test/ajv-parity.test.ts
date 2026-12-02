@@ -7856,6 +7856,26 @@ PackageAdminSamples.ContributionBinding = {
   invalid: [{ lifetime: 'profile', availability: 'active' }],
   note: 'Current roster authority binding',
 }
+Object.assign(PackageAdminSamples, {
+  PackageMcpId: {
+    valid: 'career-map',
+    invalid: ['Career Map', 'mcp/career-map', ''],
+    note: 'MCP connection id',
+  },
+  PackageRequiredMcp: {
+    valid: { id: 'career-map', bundles: ['@fixture/career#workflow'] },
+    invalid: [{ id: 'career-map', bundles: [] }, { id: 'career-map' }],
+    note: 'Required MCP connection and the bundles that need it',
+  },
+  PackageMcpRequirement: {
+    valid: { id: 'career-map', bundles: ['@fixture/career#workflow'], configured: false },
+    invalid: [
+      { id: 'career-map', bundles: ['@fixture/career#workflow'] },
+      { id: 'career-map', configured: true },
+    ],
+    note: 'Required MCP connection and whether it is configured, enabled and trusted',
+  },
+})
 const communityRelease = {
   version: '1.0.0',
   source: { type: 'git', ref: `git:https://github.com/acme/reports.git#${'a'.repeat(40)}` },
@@ -9243,6 +9263,9 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     PresentationRoleSelections: PackageAdminGen.PresentationRoleSelections,
     PresentationRoleState: PackageAdminGen.PresentationRoleState,
 
+    PackageMcpId: PackageAdminGen.PackageMcpId,
+    PackageMcpRequirement: PackageAdminGen.PackageMcpRequirement,
+    PackageRequiredMcp: PackageAdminGen.PackageRequiredMcp,
     PackagePresentation: PackageAdminGen.PackagePresentation,
     PluginConfigAudit: PackageAdminGen.PluginConfigAudit,
     PluginConfigEntry: PackageAdminGen.PluginConfigEntry,

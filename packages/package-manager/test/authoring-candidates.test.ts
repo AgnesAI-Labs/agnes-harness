@@ -7,6 +7,7 @@ import { AuthoringCandidates } from '../src/authoring-candidates.js'
 import { discoverLocalPlugins, localPluginRoots } from '../src/local-source.js'
 import { emptyLock, writeLock } from '../src/lockfile.js'
 import { createPackageManager } from '../src/manager.js'
+import { presentPluginRows } from '../src/package-presentation.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -586,4 +587,20 @@ it('retains incomplete replacement drafts with exact missing-file diagnostics an
       new AbortController().signal,
     ),
   ).rejects.toMatchObject({ detail: { diagnostics: dropped.diagnostics } })
+})
+
+it('does not store the derived required MCP list in a reviewed candidate, so an older Host can read it', async () => {
+  const s = setup()
+  const manifest = JSON.parse(files[0]!.content) as { agnes: Record<string, unknown> }
+  manifest.agnes.bundles = { workflow: { profile: { mcp: ['career-map'] } } }
+  const withBundle = [{ path: 'package.json', content: JSON.stringify(manifest) }, ...files.slice(1)]
+  const reviewed = await review(s, 'draft-mcp', withBundle)
+  expect(reviewed.preview?.presentation).toBeDefined()
+  expect(reviewed.preview?.presentation?.requiredMcp).toBeUndefined()
+  const stored = s.candidates.show(s.profile, reviewed.candidateId, 'owner')
+  expect(JSON.stringify(stored)).not.toContain('requiredMcp')
+  // The live inspection still derives it.
+  expect(
+    presentPluginRows([], { packageId: 'reviewed-tool', bundles: manifest.agnes.bundles }).requiredMcp,
+  ).toEqual([{ id: 'career-map', bundles: ['reviewed-tool#workflow'] }])
 })

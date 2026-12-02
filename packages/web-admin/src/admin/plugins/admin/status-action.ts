@@ -1,4 +1,5 @@
 import type { PackageCatalogDescriptor, PackageInstalledDescriptor } from '@agnes/protocol'
+import { homeNavigation } from '@agnes/web-client'
 import type { PluginAdminPage } from './page.js'
 
 /** All mutations continue through the existing review/confirmation and permission checks. */
@@ -29,6 +30,8 @@ export function projectedStatusAction(page: PluginAdminPage, item: PackageInstal
         return
       }
       page.closeDetail()
+      // The connections live on the plugins page's MCP tab, where they are added and enabled.
+      if (action === 'configure-mcp') return homeNavigation.open('plugins', { tab: 'mcp' })
       document.dispatchEvent(
         new CustomEvent('agnes:settings-page', {
           detail:

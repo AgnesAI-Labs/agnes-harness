@@ -72,6 +72,16 @@ export function businessAgentView(entry: PackageCatalogDescriptor, locale: Local
   }
 }
 
+/**
+ * The MCP connections this agent's own bundle needs that are not set up yet. The agent stays listed
+ * and startable: launching it is refused, naming them, until they are configured, enabled and trusted.
+ */
+export function agentMissingMcp(installed: PackageInstalledDescriptor | undefined, ref: string): string[] {
+  return (installed?.mcpRequirements ?? [])
+    .filter((row) => !row.configured && row.bundles.includes(ref))
+    .map((row) => row.id)
+}
+
 /** Display the backend readiness projection; launch admission still runs on explicit start. */
 export function businessAgentState(
   installed: PackageInstalledDescriptor | undefined,

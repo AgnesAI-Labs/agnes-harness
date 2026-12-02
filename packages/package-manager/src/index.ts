@@ -44,6 +44,7 @@ export {
   type InstalledInventory,
   type InstalledPackage,
   type InventoryVerificationCache,
+  isConfigurationOnlyPackage,
   isReservedRowIdPackageError,
   isRuntimePackageEligible,
   isSnapshotPackageEligible,

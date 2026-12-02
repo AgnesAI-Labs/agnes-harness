@@ -21,7 +21,11 @@ import {
   createSecretsFile,
   overlayChildEngineTarget,
 } from '@agnes/host'
-import { isRuntimePackageEligible, releaseChildEngineOwner } from '@agnes/package-manager'
+import {
+  isConfigurationOnlyPackage,
+  isRuntimePackageEligible,
+  releaseChildEngineOwner,
+} from '@agnes/package-manager'
 import type { RuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
 import { HARNESS_VERSION } from '@agnes/protocol'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
@@ -31,6 +35,7 @@ import type { AssemblyBase } from './assembly-options.js'
 import { secretsDirectory } from './assembly-secrets.js'
 import type { StoresState } from './assembly-stores.js'
 import type { WorkersState } from './assembly-workers.js'
+import { configuredMcpReader } from './configured-mcp.js'
 import { describeGenerationSessions } from './generation-sessions.js'
 import { readRunningGenerationStatus } from './generation-status-read.js'
 import { quietGrantPruner, releaseManagedSessions } from './managed-workspace-grants.js'
@@ -118,6 +123,7 @@ export async function initializeRuntime(
               ...(o.packageRuntime.catalog ? { catalog: o.packageRuntime.catalog } : {}),
               ...(compositeActivation ? { activation: compositeActivation } : {}),
               ...(compositePins ? { runtimePins: compositePins } : {}),
+              configuredMcp: configuredMcpReader(state.resourceControl.service),
               ...(runtimeStore ? { pluginTree: runtimeStore } : {}),
               ...(pluginTreePublisher ? { pluginTreePublisher } : {}),
               ...(pinCoordinator ? { revokeRuntimePackage: pinCoordinator.revokePackage } : {}),
@@ -499,6 +505,8 @@ async function openRuntimeActivation(
           const pkg = latestInventory.packages.find((row) => row.id === packageId)
           return pkg !== undefined && isRuntimePackageEligible(pkg)
         },
+        configurationOnly: (id) =>
+          isConfigurationOnlyPackage(latestInventory.packages.find((row) => row.id === id)),
         deliver: (artifact) => deliverDesiredToWorkers(pool, artifact),
       })
     : undefined

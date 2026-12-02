@@ -67,6 +67,17 @@ export function pluginIncludes(
   return ''
 }
 
+/**
+ * A package whose content is only Bundle configuration (agents, presets) has no surface of its own
+ * to appear on: it is chosen when a conversation starts. That is a fact, not a failed read. A
+ * package with any tool, skill or plugin row is not one, even while those are not running: the
+ * same test the Host uses to call such a package ready.
+ */
+const declaresConversationEntries = (item: PluginPurposeItem): boolean =>
+  !item.contributions.length &&
+  item.presentation?.rows.length === 0 &&
+  (!!item.agents?.length || (item.presentation.includes?.counts?.bundles ?? 0) > 0)
+
 /** The row's small line describes the package's declared capabilities and static counts. */
 export function PluginPurposeBadges({
   item,
@@ -189,10 +200,12 @@ export function PluginPurposeSections({
       {(!section || section === 'overview') && (
         <section data-testid="plugin-appears-detail">
           <h3>{t('appears')}</h3>
-          <p>
+          <p data-testid="plugin-appears">
             {value?.appearsIn.length
               ? value.appearsIn.map((surface) => t(`surface.${surface}`)).join(' · ')
-              : t('unavailable')}
+              : declaresConversationEntries(item)
+                ? t('conversationOnly')
+                : t('unavailable')}
           </p>
           <p>{t('appearanceHelp')}</p>
         </section>
