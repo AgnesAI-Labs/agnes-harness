@@ -1749,13 +1749,13 @@
       flex: 1 1 auto;
       min-width: var(--control-height-touch);
       min-height: var(--control-height-touch);
-      padding: var(--s8) var(--s4);
+      padding: var(--s8) var(--s2);
       justify-content: center;
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-tab-btn {
       width: 100%;
       white-space: normal;
-      overflow-wrap: anywhere;
+      overflow-wrap: break-word;
       line-height: 1.25;
       text-align: center;
     }
