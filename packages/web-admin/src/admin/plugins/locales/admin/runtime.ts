@@ -5,10 +5,16 @@ export const runtimeCatalog: LocaleCatalog = {
     'state.historical': 'Saved sessions use an older version',
     'drain.historicalTooltip':
       'Saved sessions keep the plugin version they started with so they can resume. New sessions use only enabled plugins. This does not mean a task is running.',
+    'drain.historicalSummaryOne':
+      '{sessions} saved session uses older plugin versions. Use “Migrate session to current plugins” in runtime settings to migrate eligible sessions.',
     'drain.historicalSummary':
       '{sessions} saved sessions use older plugin versions. Use “Migrate session to current plugins” in runtime settings to migrate eligible sessions.',
     'drain.historicalDetails': 'Historical sessions',
-    'drain.historicalVersion': 'Version {version} · {sessions} historical sessions',
+    'drain.versionLabel': 'Version {version}',
+    'drain.openCountOne': '{sessions} session',
+    'drain.openCountMany': '{sessions} sessions',
+    'drain.historicalCountOne': '{sessions} historical session',
+    'drain.historicalCountMany': '{sessions} historical sessions',
     'drain.failedSummary':
       'Retained version failures: {versions}. Expand the version details to inspect them.',
     'drain.failedVersion': 'Retained version failed',
@@ -21,7 +27,6 @@ export const runtimeCatalog: LocaleCatalog = {
     'drain.summaryUnknown': 'Existing sessions keep their pinned backend tools.',
     'drain.details': 'Ongoing sessions',
     'drain.generationId': 'Generation ID',
-    'drain.version': 'Version {version} · {sessions} sessions',
     'defaults.stale-short': 'Saved choice unavailable',
     'defaults.slot.memory': 'Memory service',
     'defaults.slot.child-agent': 'Sub-agent service',
@@ -78,10 +83,16 @@ export const runtimeCatalog: LocaleCatalog = {
     'state.historical': '历史会话保留旧版',
     'drain.historicalTooltip':
       '已保存的会话保留其开始时的插件版本，以便继续会话；新会话仅使用已启用的插件。这不表示有任务正在运行。',
+    'drain.historicalSummaryOne':
+      '{sessions} 个历史会话保留旧版插件。可在运行时设置中使用“将会话迁移到当前插件”迁移符合条件的会话。',
     'drain.historicalSummary':
       '{sessions} 个历史会话保留旧版插件。可在运行时设置中使用“将会话迁移到当前插件”迁移符合条件的会话。',
     'drain.historicalDetails': '历史会话',
-    'drain.historicalVersion': '版本 {version} · {sessions} 个历史会话',
+    'drain.versionLabel': '版本 {version}',
+    'drain.openCountOne': '{sessions} 个会话',
+    'drain.openCountMany': '{sessions} 个会话',
+    'drain.historicalCountOne': '{sessions} 个历史会话',
+    'drain.historicalCountMany': '{sessions} 个历史会话',
     'drain.failedSummary': '{versions} 个保留版本失败，请展开版本详情查看。',
     'drain.failedVersion': '保留版本失败',
     'drain.pluginOne': '插件',
@@ -93,7 +104,6 @@ export const runtimeCatalog: LocaleCatalog = {
     'drain.summaryUnknown': '已有会话保留其固定版本的后端工具',
     'drain.details': '进行中的会话',
     'drain.generationId': '代次标识',
-    'drain.version': '版本 {version} · {sessions} 个会话',
     'defaults.stale-short': '已保存的选择不可用',
     'defaults.slot.memory': '记忆服务',
     'defaults.slot.child-agent': '子代理服务',

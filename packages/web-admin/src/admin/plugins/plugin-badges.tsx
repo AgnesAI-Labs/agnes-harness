@@ -144,7 +144,9 @@ export function GenerationDrainSummary({
           </p>
           {historical > 0 && (
             <p className="plugin-drain-sub" data-testid="plugin-historical-summary">
-              {t('drain.historicalSummary', { sessions: historical })}
+              {t(historical === 1 ? 'drain.historicalSummaryOne' : 'drain.historicalSummary', {
+                sessions: historical,
+              })}
             </p>
           )}
           {failed.length > 0 && (
@@ -160,7 +162,8 @@ export function GenerationDrainSummary({
         data-testid="plugin-drain-details"
         summary={t(historical && !sessions ? 'drain.historicalDetails' : 'drain.details')}
       >
-        <ul className="plugin-drain-list">
+        {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+        <ul role="list" className="plugin-drain-list">
           {plugins.map((plugin) => {
             const entries = generations.flatMap((generation) =>
               generation.packages
@@ -173,30 +176,42 @@ export function GenerationDrainSummary({
                   <strong className="plugin-drain-group-title">{displayName(plugin.id)}</strong>
                 )}
                 {entries.length > 0 && (
-                  <ul className="plugin-drain-gen-list">
+                  // biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none.
+                  <ul role="list" className="plugin-drain-gen-list">
                     {entries.map(({ generation, item }) => {
-                      const versionMeta = t(
-                        generation.openSessions === 0 ? 'drain.historicalVersion' : 'drain.version',
-                        {
-                          version: item.version,
-                          sessions:
-                            generation.openSessions === 0
-                              ? generation.boundSessions
-                              : generation.openSessions,
-                        },
-                      )
+                      const openCount = generation.openSessions
+                      const historicalCount = Math.max(0, generation.boundSessions - generation.openSessions)
+                      const countParts: string[] = []
+                      if (openCount > 0) {
+                        countParts.push(
+                          t(openCount === 1 ? 'drain.openCountOne' : 'drain.openCountMany', {
+                            sessions: openCount,
+                          }),
+                        )
+                      }
+                      if (historicalCount > 0) {
+                        countParts.push(
+                          t(
+                            historicalCount === 1 ? 'drain.historicalCountOne' : 'drain.historicalCountMany',
+                            { sessions: historicalCount },
+                          ),
+                        )
+                      }
+                      const versionLabel = t('drain.versionLabel', { version: item.version })
+                      const sessionCounts = countParts.join(' · ')
                       return (
                         <li key={generation.id} className="plugin-drain-row">
                           <div className="plugin-drain-row-head">
                             {entries.length === 1 ? (
-                              <strong className="plugin-drain-name">{displayName(plugin.id)}</strong>
+                              <span className="plugin-drain-row-lead">
+                                <strong className="plugin-drain-name">{displayName(plugin.id)}</strong>
+                                <span className="plugin-drain-version">{versionLabel}</span>
+                              </span>
                             ) : (
-                              <span className="plugin-drain-meta">{versionMeta}</span>
+                              <span className="plugin-drain-version">{versionLabel}</span>
                             )}
                             <span className="plugin-drain-row-meta">
-                              {entries.length === 1 && (
-                                <span className="plugin-drain-meta">{versionMeta}</span>
-                              )}
+                              {sessionCounts && <span className="plugin-drain-meta">{sessionCounts}</span>}
                               {generation.state === 'failed' && (
                                 <Tag tone="bad">{t('drain.failedVersion')}</Tag>
                               )}

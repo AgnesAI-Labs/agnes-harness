@@ -994,7 +994,6 @@
   }
   .confirm-contributions li {
     padding: var(--s8) 0;
-    border-bottom: 1px solid var(--agnes-line-subtle);
   }
   .resource-roots li + li,
   .confirm-review-content li + li {
@@ -1003,9 +1002,6 @@
   .plugin-config-errors > li + li,
   .plugin-blockers li + li {
     border-top: 1px solid var(--agnes-status-danger-border);
-  }
-  .confirm-contributions li:last-child {
-    border-bottom: 0;
   }
   .confirm-contributions p,
   .confirm-empty-fact {

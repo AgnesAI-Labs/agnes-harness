@@ -208,7 +208,8 @@ function CapabilityDetails({ value, t }: { value: SessionCapabilitySet; t(key: s
                       </th>
                       <td>{t(item.enabled ? 'capabilityEnabled' : 'capabilityDisabled')}</td>
                       <td>
-                        <ul className="agh-structured-list agh-structured-list--compact">
+                        {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+                        <ul role="list" className="agh-structured-list agh-structured-list--compact">
                           {[
                             ...new Map(
                               item.reasons.map((reason) => [

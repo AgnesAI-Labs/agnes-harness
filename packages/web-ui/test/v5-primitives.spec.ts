@@ -603,9 +603,9 @@ test('V6 visual craft: FactList right-aligned scalar + stacked rows, pill breadc
           ]}
         />
         <section className="plugin-drain-notice" id="v6-drain">
-          <ul className="plugin-drain-list">
+          <ul role="list" className="plugin-drain-list">
             <li className="plugin-drain-plugin">
-              <ul className="plugin-drain-gen-list">
+              <ul role="list" className="plugin-drain-gen-list">
                 <li className="plugin-drain-row">Version 0.1.1 · 1 session</li>
               </ul>
             </li>
@@ -616,10 +616,17 @@ test('V6 visual craft: FactList right-aligned scalar + stacked rows, pill breadc
             <SettingsInput id="v6-cred-name" defaultValue="API token" />
           </Field>
           <div className="credential-secret-group">
-            <Field label="Secret value" hint="Write-only.">
+            <Field
+              label="Secret value"
+              hint="Write-only."
+              labelAction={
+                <Button size="small" id="v6-cred-toggle" className="credential-secret-toggle">
+                  Show secret
+                </Button>
+              }
+            >
               <SettingsInput id="v6-cred-secret" type="password" defaultValue="secret" />
             </Field>
-            <Button size="small" id="v6-cred-toggle" className="credential-secret-toggle">Show secret</Button>
           </div>
         </form>
       </main>

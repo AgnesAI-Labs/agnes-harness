@@ -76,7 +76,8 @@ function ReviewSection({ title, children }: { title: string; children: ReactNode
 function TextList({ items, empty }: { items: readonly string[]; empty: string }): JSX.Element {
   if (!items.length) return <p className="confirm-empty-fact">{empty}</p>
   return (
-    <ul className="agh-structured-list agh-structured-list--compact">
+    // biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none.
+    <ul role="list" className="agh-structured-list agh-structured-list--compact">
       {items.map((item) => (
         <li key={item}>{item}</li>
       ))}
@@ -240,7 +241,8 @@ function Contributions({
     return <TextList items={[]} empty={t('empty.contributions')} />
   }
   return (
-    <ul className="confirm-contributions agh-structured-list">
+    // biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none.
+    <ul role="list" className="confirm-contributions agh-structured-list">
       {values.map((contribution) => (
         <li
           key={`${contribution.kind}:${contribution.id}:${contributionLines(contribution, t, adminText).join('|')}`}

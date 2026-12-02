@@ -630,6 +630,7 @@ export function SearchPanel({
               key: row.id,
               label: row.label,
               mono: true,
+              layout: row.label.length > 24 || row.secretRef.length > 28 ? 'stacked' : undefined,
               value: (
                 <span translate="no" data-testid={`search-secret-${row.id}`}>
                   {row.secretRef}

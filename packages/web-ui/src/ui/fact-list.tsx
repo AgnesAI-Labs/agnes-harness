@@ -32,18 +32,27 @@ export function FactList({ rows, flat = false, className, ...props }: FactListPr
       data-flat={flat ? 'true' : undefined}
       className={['agh-fact-list', className].filter(Boolean).join(' ')}
     >
-      {rows.map((row, index) => (
-        <div
-          key={row.key ?? (typeof row.label === 'string' ? row.label : String(index))}
-          className="agh-fact-row"
-          data-mono={row.mono ? 'true' : undefined}
-          data-layout={row.layout}
-          data-testid={row.testId}
-        >
-          <dt className="agh-fact-label">{row.label}</dt>
-          <dd className="agh-fact-value">{row.value}</dd>
-        </div>
-      ))}
+      {rows.map((row, index) => {
+        const stacked =
+          row.layout === 'stacked' ||
+          (row.layout === undefined &&
+            typeof row.label === 'string' &&
+            row.label.length >= 28 &&
+            typeof row.value === 'string' &&
+            row.value.length >= 20)
+        return (
+          <div
+            key={row.key ?? (typeof row.label === 'string' ? row.label : String(index))}
+            className="agh-fact-row"
+            data-mono={row.mono ? 'true' : undefined}
+            data-layout={stacked ? 'stacked' : row.layout}
+            data-testid={row.testId}
+          >
+            <dt className="agh-fact-label">{row.label}</dt>
+            <dd className="agh-fact-value">{row.value}</dd>
+          </div>
+        )
+      })}
     </dl>
   )
 }
@@ -71,6 +80,8 @@ export function CapabilityList({
   if (!items.length) return null
   return (
     <ul
+      // biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none.
+      role="list"
       {...props}
       data-variant={variant}
       className={['agh-capability-list', className].filter(Boolean).join(' ')}

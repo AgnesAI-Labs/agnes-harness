@@ -155,7 +155,8 @@ export function PluginPurposeSections({
           <PluginProvidesChips value={value} />
           {!!value?.provides.length && (
             <SettingsTechnicalDetails title={t('technical')}>
-              <ul className="agh-structured-list agh-structured-list--compact">
+              {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+              <ul role="list" className="agh-structured-list agh-structured-list--compact">
                 {value.provides.map((entry) => (
                   <li key={`${entry.kind}:${entry.id}`}>
                     <code>{entry.id}</code> ·{' '}

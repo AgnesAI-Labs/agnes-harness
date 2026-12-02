@@ -119,7 +119,7 @@ function buildTechnicalRows(
             key: 'browser-slots',
             label: t('fact.browser-slots'),
             value: browserSlotsText,
-            layout: slots.length > 1 || browserSlotsText.length > 36 ? ('stacked' as const) : undefined,
+            layout: 'stacked' as const,
           },
           {
             key: 'cleanup',
@@ -353,6 +353,11 @@ export function PluginDetailBody({
       })
     : resolveTrustOrigin({ source: item.source })
   const technicalRows = buildTechnicalRows(item, installed, slots, locale, t, adminT)
+  const overviewSource = installed
+    ? sourceLabel(item.source as PackageSource, adminT, {
+        bundled: installed.bundledOrigin !== undefined,
+      })
+    : undefined
   const overviewRows: FactRow[] = installed
     ? [
         {
@@ -371,9 +376,11 @@ export function PluginDetailBody({
         {
           key: 'source',
           label: t('fact.source'),
-          value: sourceLabel(item.source as PackageSource, adminT, {
-            bundled: installed.bundledOrigin !== undefined,
-          }),
+          value: overviewSource ?? '',
+          layout:
+            overviewSource && (overviewSource.includes('/') || overviewSource.length > 32)
+              ? 'stacked'
+              : undefined,
         },
       ]
     : [

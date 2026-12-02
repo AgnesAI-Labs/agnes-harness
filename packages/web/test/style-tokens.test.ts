@@ -345,8 +345,54 @@ describe('style.css token 门禁', () => {
         contrast(terminalColor!, '--agnes-bg-fill', theme, 1, '--agnes-bg-subtle'),
         `${theme} terminal runtime`,
       ).toBeGreaterThanOrEqual(4.5)
+      // Tool trace badge text must stay >= 4.5:1 over both resting page and active/selected trace rows.
+      expect(
+        contrast('--agnes-trace-badge-tool-text', '--agnes-trace-badge-tool-bg', theme, 1, '--agnes-bg-page'),
+        `${theme} tool trace badge on page`,
+      ).toBeGreaterThanOrEqual(4.5)
+      const rowCurrent = resolveColor('--agnes-trace-row-current', theme)
+      const pageBg = resolveColor('--agnes-bg-page', theme)
+      const badgeBg = resolveColor('--agnes-trace-badge-tool-bg', theme)
+      const badgeFg = resolveColor('--agnes-trace-badge-tool-text', theme)
+      if (!rowCurrent || !pageBg || !badgeBg || !badgeFg) {
+        throw new Error(`${theme} tool trace badge tokens missing`)
+      }
+      const rowSurface = compositeOver(rowCurrent, pageBg)
+      const activeBadgeBg = compositeOver(badgeBg, { rgb: rowSurface, alpha: 1 })
+      const activeRatio =
+        (Math.max(luminance(badgeFg.rgb), luminance(activeBadgeBg)) + 0.05) /
+        (Math.min(luminance(badgeFg.rgb), luminance(activeBadgeBg)) + 0.05)
+      expect(activeRatio, `${theme} tool trace badge on active row`).toBeGreaterThanOrEqual(4.5)
     }
     expect(failures.join('\n')).toBe('')
+  })
+
+  it('输入框、次级按钮与柔红危险按钮边界在深浅主题均达到 3:1 非文字对比度', () => {
+    const boundaryPairs: Array<[string, string]> = [
+      ['--agnes-input-border', '--agnes-bg-surface'],
+      ['--agnes-input-border', '--agnes-bg-page'],
+      ['--agnes-input-border', '--agnes-input-surface'],
+      ['--agnes-input-border-emphasis', '--agnes-bg-surface'],
+      ['--agnes-control-border', '--agnes-bg-surface'],
+      ['--agnes-control-border', '--agnes-bg-page'],
+      ['--agnes-control-border', '--agnes-bg-control'],
+      ['--agnes-control-border-hover', '--agnes-bg-surface'],
+      ['--agnes-danger-border', '--agnes-bg-surface'],
+      ['--agnes-danger-border', '--agnes-bg-page'],
+      ['--agnes-danger-border', '--agnes-status-danger-bg'],
+      ['--agnes-danger-border-hover', '--agnes-bg-surface'],
+      ['--agnes-danger-border-hover', '--agnes-status-danger-bg'],
+    ]
+    for (const theme of ['light', 'dark'] as const) {
+      for (const [fg, bg] of boundaryPairs) {
+        const ratio = contrast(fg, bg, theme)
+        expect(ratio, `${theme}: ${fg} on ${bg}`).not.toBeNull()
+        expect(
+          ratio as number,
+          `${theme}: ${fg} on ${bg} = ${(ratio as number).toFixed(2)}:1`,
+        ).toBeGreaterThanOrEqual(3)
+      }
+    }
   })
 
   it('占位符比真实值弱、但仍可辨认（区间门禁，不是正文门禁）', () => {

@@ -157,7 +157,8 @@ export function SkillDetailContent({
               className="confirm-review-section"
               summary={t('shadowed', { count: skill.resolution.shadowed.length })}
             >
-              <ul className="agh-structured-list agh-structured-list--compact">
+              {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+              <ul role="list" className="agh-structured-list agh-structured-list--compact">
                 {skill.resolution.shadowed.map((candidate) => (
                   <li
                     key={`${candidate.sourceIdentity.scope}:${candidate.sourceIdentity.rootKey}:${candidate.reason}`}

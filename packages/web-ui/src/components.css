@@ -97,15 +97,15 @@
   .agh-btn--link:is(:hover, :focus-visible):not(:disabled):not([aria-disabled="true"]) {
     text-decoration: underline;
   }
-  /* Destructive: a soft red fill with a crisp danger hairline; the label carries the colour. */
+  /* Destructive: a soft red fill with a crisp 3:1 danger outline; the label carries the colour. */
   .agh-btn--danger:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-status-danger-text);
-    border-color: color-mix(in srgb, var(--agnes-status-danger-text) 20%, transparent);
+    border-color: var(--agnes-danger-border);
     background: var(--agnes-status-danger-bg);
   }
   .agh-btn--danger:hover:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-status-danger-text);
-    border-color: color-mix(in srgb, var(--agnes-status-danger-text) 34%, transparent);
+    border-color: var(--agnes-danger-border-hover);
     background: color-mix(in srgb, var(--agnes-status-danger-text) 8%, var(--agnes-status-danger-bg));
   }
   /* Filled danger is reserved for destructive confirmation footers. */
@@ -145,7 +145,7 @@
     opacity: 1;
     cursor: not-allowed;
   }
-  :is(.agh-btn--ghost, .agh-btn--link, .icon-button):is(:disabled, [aria-disabled="true"]) {
+  :is(.agh-btn--link, .icon-button):is(:disabled, [aria-disabled="true"]) {
     background: transparent;
     border-color: transparent;
   }
@@ -184,13 +184,13 @@
   .agh-btn--secondary:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-control);
-    border-color: var(--agnes-line-emphasis);
+    border-color: var(--agnes-control-border);
     box-shadow: var(--shadow-hairline);
   }
   .agh-btn--secondary:hover:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
     background: color-mix(in srgb, var(--agnes-bg-control) 95%, var(--agnes-text-primary));
-    border-color: var(--agnes-input-border-emphasis);
+    border-color: var(--agnes-control-border-hover);
   }
   /* Keyboard hint: one small rounded keycap per key, a light fill and no outline, never the primary
    label. */
@@ -1040,6 +1040,37 @@
   .agh-field {
     width: 100%;
     max-width: 560px;
+  }
+  .agh-field-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s4) var(--s12);
+    min-width: 0;
+  }
+  :where(.agh-field-head) > .agnes-ui-field-label {
+    min-height: var(--control-height-xs);
+    display: inline-flex;
+    align-items: center;
+  }
+  .agh-field-action {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    margin-inline-start: auto;
+  }
+  @media (max-width: 767px) {
+    .agh-field-head {
+      min-height: var(--control-height-touch);
+    }
+    .agh-field-action > .agh-btn {
+      height: var(--s32);
+      min-height: var(--s32);
+      min-width: var(--control-height-touch);
+      /* Reserve the 44px touch target inside the header row so ::after never reaches the input below. */
+      margin-block: calc((var(--control-height-touch) - var(--s32)) / 2);
+    }
   }
   .agh-field-optional {
     color: var(--agnes-text-secondary);
@@ -3656,7 +3687,7 @@
   .agh-fact-row {
     position: relative;
     display: grid;
-    grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+    grid-template-columns: fit-content(min(16rem, 45%)) minmax(0, 1fr);
     align-items: center;
     gap: var(--s8) var(--s24);
     min-height: var(--row-min-height);

@@ -14,6 +14,7 @@ export default defineConfig({
     '**/web-ui/test/primitives.spec.ts',
     '**/web-ui/test/switch.spec.ts',
     '**/web-ui/test/v5-primitives.spec.ts',
+    '**/web-ui/test/v6-remediation.spec.ts',
     '**/superagent-ui/test/panel-styles.spec.ts',
   ],
   forbidOnly: true,

@@ -2250,21 +2250,9 @@
     box-shadow: var(--shadow-card);
   }
   .credential-secret-group {
-    position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     min-width: 0;
-  }
-  .credential-secret-group .agnes-ui-field-label {
-    min-height: var(--control-height-xs);
-    display: inline-flex;
-    align-items: center;
-    padding-inline-end: 6rem;
-  }
-  .credential-secret-toggle {
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline-end: 0;
   }
   .otlp-header-form {
     display: grid;

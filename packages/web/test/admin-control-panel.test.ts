@@ -247,6 +247,98 @@ it('shows declared kinds and observable states without guessing draining or rest
   expect(removed.textContent).toContain('0.9.0')
   expect(removed.textContent).toContain('old')
   expect(removed.textContent).not.toContain('@agnes/base')
+  expect(removed.querySelector('.plugin-drain-list')?.getAttribute('role')).toBe('list')
+  expect(removed.querySelector('.plugin-drain-gen-list')?.getAttribute('role')).toBe('list')
+  expect(removed.querySelector('.plugin-drain-row-meta .plugin-drain-meta')?.textContent).toBe('3 sessions')
+
+  // Mixed generations (gen A: 3 bound / 2 open -> 2 open + 1 historical; gen B: 1 bound / 0 open -> 1 historical)
+  // must reconcile 100% with the header totals, use singular/plural wording, and keep count pills trailing.
+  const mixedStatus = {
+    generations: [
+      {
+        id: 'gen-mixed',
+        state: 'draining' as const,
+        boundSessions: 3,
+        openSessions: 2,
+        live: true,
+        packages: [{ id: item.id, version: '0.1.0' }],
+      },
+      {
+        id: 'gen-hist-one',
+        state: 'historical' as const,
+        boundSessions: 1,
+        openSessions: 0,
+        live: false,
+        packages: [{ id: item.id, version: '0.1.0' }],
+      },
+    ],
+    plugins: [
+      { id: item.id, state: 'active' as const, boundSessions: 4, drainingSessions: 4, historicalSessions: 2 },
+    ],
+  }
+  for (const locale of ['en', 'zh-CN'] as const) {
+    const locT = (key: string, params?: Readonly<Record<string, string | number>>) =>
+      (pluginAdminLocaleCatalog[locale][key] ?? key).replace(/\{(\w+)\}/g, (_, name) =>
+        String(params?.[name] ?? name),
+      )
+    const mixed = await mount(
+      createElement(GenerationDrainSummary, { installed: [item], status: mixedStatus, t: locT }),
+    )
+    expect(mixed.querySelector('[data-testid=plugin-drain-summary]')?.textContent).toContain(
+      locale === 'en' ? '2 ongoing sessions' : '2 个进行中的会话',
+    )
+    expect(mixed.querySelector('[data-testid=plugin-historical-summary]')?.textContent).toContain(
+      locale === 'en' ? '2 saved sessions' : '2 个历史会话',
+    )
+    const lists = [...mixed.querySelectorAll('ul')]
+    expect(lists).toHaveLength(2)
+    for (const ul of lists) expect(ul.getAttribute('role')).toBe('list')
+    const rowHeads = [...mixed.querySelectorAll('.plugin-drain-row-head')]
+    expect(rowHeads).toHaveLength(2)
+    const metaPills = rowHeads.map(
+      (head) => head.querySelector('.plugin-drain-row-meta .plugin-drain-meta')?.textContent,
+    )
+    expect(metaPills).toEqual(
+      locale === 'en'
+        ? ['2 sessions · 1 historical session', '1 historical session']
+        : ['2 个会话 · 1 个历史会话', '1 个历史会话'],
+    )
+    expect(mixed.textContent).not.toContain('1 historical sessions')
+  }
+  // Single historical session uses singular summary wording in English.
+  const singleHist = await mount(
+    createElement(GenerationDrainSummary, {
+      installed: [item],
+      status: {
+        generations: [
+          {
+            id: 'saved-one',
+            state: 'historical' as const,
+            boundSessions: 1,
+            openSessions: 0,
+            live: false,
+            packages: [{ id: item.id, version: '0.8.0' }],
+          },
+        ],
+        plugins: [
+          {
+            id: item.id,
+            state: 'active' as const,
+            boundSessions: 1,
+            drainingSessions: 1,
+            historicalSessions: 1,
+          },
+        ],
+      },
+      t,
+    }),
+  )
+  expect(singleHist.querySelector('[data-testid=plugin-historical-summary]')?.textContent).toContain(
+    '1 saved session uses older plugin versions',
+  )
+  expect(singleHist.querySelector('.plugin-drain-row-meta .plugin-drain-meta')?.textContent).toBe(
+    '1 historical session',
+  )
   const historicalStatus = {
     generations: [
       {

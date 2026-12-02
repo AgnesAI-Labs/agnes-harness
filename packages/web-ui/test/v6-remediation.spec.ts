@@ -1,0 +1,464 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
+import { expect, type Page, test } from '@playwright/test'
+import { build } from 'esbuild'
+import { inCssLayer, readWebStyleSource, readWebUiStyleSource } from '../../../tools/web-style-source.mjs'
+import { tabsAria } from '../../../tools/web-tabs-aria.mjs'
+
+const root = resolve(import.meta.dirname, '../../..')
+const css = [
+  readWebStyleSource(resolve(root, 'packages/web/public/style.css')),
+  inCssLayer(readFileSync(createRequire(import.meta.url).resolve('antd/dist/antd.css'), 'utf8'), 'vendor'),
+  readWebUiStyleSource(resolve(root, 'packages/web-ui/src/tokens.css')),
+].join('\n')
+
+async function settled(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(() => ({
+        preparing: [...document.querySelectorAll('[class]')].some((node) =>
+          [...node.classList].some((name) => /^ant-.*-(?:appear|enter|leave)-(?:prepare|start)$/.test(name)),
+        ),
+        running: document
+          .getAnimations()
+          .filter(
+            (animation) =>
+              animation.playState === 'running' &&
+              Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity),
+          ).length,
+      })),
+    )
+    .toEqual({ preparing: false, running: 0 })
+}
+
+test('V6 R2 remediation: mobile secret touch isolation, FactList bounds LTR/RTL, 3:1 boundaries, rollback parity, drain inset focus, single contribution hairline, active search cue', async ({
+  page,
+}) => {
+  const result = await build({
+    stdin: {
+      resolveDir: resolve(root, 'packages/web-ui'),
+      loader: 'tsx',
+      contents: `
+    import React, { useState } from 'react'
+    import { createAntdRoot } from './src/antd-root.js'
+    import { Button } from './src/ui/button.js'
+    import { Disclosure } from './src/ui/disclosure.js'
+    import { FactList } from './src/ui/fact-list.js'
+    import { Field } from './src/ui/field.js'
+    import { SettingsInput } from './src/settings-layout.js'
+    function Probe() {
+      const [visible, setVisible] = useState(false)
+      const [wrappedVisible, setWrappedVisible] = useState(false)
+      return <main style={{ maxWidth: 912, margin: '0 auto', padding: 16, display: 'grid', gap: 16 }}>
+        <form className="credential-editor-form credential-editor-card" id="r2-cred-card">
+          <div className="credential-secret-group" id="r2-secret-short">
+            <Field
+              label="Secret"
+              hint="Write-only."
+              labelAction={
+                <Button
+                  size="small"
+                  className="credential-secret-toggle"
+                  data-testid="credential-show"
+                  aria-pressed={visible}
+                  onClick={() => setVisible((v) => !v)}
+                >
+                  {visible ? 'Hide' : 'Show'}
+                </Button>
+              }
+            >
+              <SettingsInput
+                id="credential-value"
+                data-testid="credential-value"
+                type={visible ? 'text' : 'password'}
+                defaultValue=""
+              />
+            </Field>
+          </div>
+          <div className="credential-secret-group" id="r2-secret-wrapped">
+            <Field
+              label="Long wrapped API credential secret value label for narrow mobile phones"
+              labelAction={
+                <Button
+                  size="small"
+                  className="credential-secret-toggle"
+                  data-testid="credential-show-wrapped"
+                  aria-pressed={wrappedVisible}
+                  onClick={() => setWrappedVisible((v) => !v)}
+                >
+                  {wrappedVisible ? 'Hide' : 'Show'}
+                </Button>
+              }
+            >
+              <SettingsInput
+                id="credential-value-wrapped"
+                data-testid="credential-value-wrapped"
+                type={wrappedVisible ? 'text' : 'password'}
+                defaultValue=""
+              />
+            </Field>
+          </div>
+        </form>
+
+        <FactList
+          id="r2-facts"
+          rows={[
+            { key: 'version', label: 'Current version', value: '0.1.1', mono: true, testId: 'r2-short' },
+            {
+              key: 'browser-slots',
+              label: 'Browser slots registered in this session',
+              value: 'No browser slots are registered',
+              testId: 'r2-prose',
+            },
+            {
+              key: 'adversarial',
+              label: 'SuperLongUnbrokenProviderConfigurationIdentifierLabelForAuditTest',
+              value: 'Enabled',
+              testId: 'r2-long-label',
+            },
+          ]}
+        />
+
+        <div className="plugin-detail-actions" id="r2-actions">
+          <Button id="r2-btn-enabled" appearance="secondary">Update from source</Button>
+          <Button
+            id="r2-btn-rollback"
+            appearance="secondary"
+            disabled
+            disabledReason="No verified rollback target is available."
+          >
+            Rollback (target unknown)
+          </Button>
+          <Button id="r2-btn-danger" appearance="danger">Revoke trust</Button>
+        </div>
+
+        <section className="plugin-drain-notice" id="r2-drain">
+          <div className="plugin-drain-header">
+            <div className="plugin-drain-copy">
+              <p className="plugin-drain-lead">2 ongoing sessions</p>
+            </div>
+          </div>
+          <Disclosure variant="plain" className="plugin-drain-disclosure" summary="Ongoing sessions">
+            <ul role="list" className="plugin-drain-list">
+              <li className="plugin-drain-plugin">
+                <strong className="plugin-drain-group-title">Navigation</strong>
+                <ul role="list" className="plugin-drain-gen-list">
+                  <li className="plugin-drain-row">
+                    <div className="plugin-drain-row-head">
+                      <span className="plugin-drain-version">Version 0.1.0</span>
+                      <span className="plugin-drain-row-meta">
+                        <span className="plugin-drain-meta">2 sessions · 1 historical session</span>
+                      </span>
+                    </div>
+                  </li>
+                  <li className="plugin-drain-row">
+                    <div className="plugin-drain-row-head">
+                      <span className="plugin-drain-version">Version 0.1.0</span>
+                      <span className="plugin-drain-row-meta">
+                        <span className="plugin-drain-meta">1 historical session</span>
+                      </span>
+                    </div>
+                  </li>
+                </ul>
+              </li>
+            </ul>
+          </Disclosure>
+        </section>
+
+        <div className="confirm-review-content" id="r2-contribs">
+          <ul role="list" className="confirm-contributions agh-structured-list">
+            <li><p>Extension · alpha</p></li>
+            <li><p>Skill · beta</p></li>
+          </ul>
+        </div>
+
+        <div className="session-search-results" role="listbox" id="r2-search">
+          <div className="session-search-option" role="option" aria-selected="true" id="r2-opt-active">
+            <span className="session-search-option-heading"><strong>Active result</strong></span>
+          </div>
+          <div className="session-search-option" role="option" aria-selected="false" id="r2-opt-idle">
+            <span className="session-search-option-heading"><strong>Second result</strong></span>
+          </div>
+        </div>
+      </main>
+    }
+    createAntdRoot(document.getElementById('fixture')).render(<Probe />)
+  `,
+    },
+    bundle: true,
+    write: false,
+    jsx: 'automatic',
+    format: 'iife',
+    plugins: [tabsAria],
+  })
+  const probeScript = result.outputFiles[0]?.text ?? ''
+  await page.setContent(
+    `<!doctype html><html lang="en"><head><title>V6 R2</title><style>${css}
+      body { display: block; margin: 0; background: var(--agnes-bg-page); }
+    </style></head><body data-agnes-region="app"><div id="fixture"></div></body></html>`,
+  )
+  await page.addScriptTag({ content: probeScript })
+  await settled(page)
+
+  // 1. [P1 #1] Mobile touch hit-test across 320, 360, 390px: tapping all 4 inner edges of Secret input NEVER unmasks.
+  for (const width of [320, 360, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    await settled(page)
+    for (const [inputId, toggleTestId] of [
+      ['credential-value', 'credential-show'],
+      ['credential-value-wrapped', 'credential-show-wrapped'],
+    ] as const) {
+      const input = page.locator(`#${inputId}`)
+      const toggle = page.getByTestId(toggleTestId)
+      await input.fill('dummy-secret-value')
+      await expect(input).toHaveAttribute('type', 'password')
+      await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+      const box = await input.boundingBox()
+      if (!box) throw new Error(`missing bounding box for ${inputId} at ${width}px`)
+      const points: Array<[string, number, number]> = [
+        ['top-right (12px in, 2px down)', box.x + box.width - 12, box.y + 2],
+        ['top-left (12px in, 2px down)', box.x + 12, box.y + 2],
+        ['bottom-right (12px in, 2px up)', box.x + box.width - 12, box.y + box.height - 2],
+        ['bottom-left (12px in, 2px up)', box.x + 12, box.y + box.height - 2],
+        ['center', box.x + box.width / 2, box.y + box.height / 2],
+      ]
+      for (const [label, x, y] of points) {
+        const hitId = await page.evaluate(
+          ([px, py]) => {
+            const el = document.elementFromPoint(px, py)
+            return el?.id || el?.getAttribute('data-testid') || el?.tagName || ''
+          },
+          [x, y] as const,
+        )
+        expect(hitId, `${width}px ${inputId} ${label}`).toBe(inputId)
+        await page.mouse.click(x, y)
+        await expect(input, `${width}px ${inputId} ${label} must stay masked`).toHaveAttribute(
+          'type',
+          'password',
+        )
+        await expect(toggle, `${width}px ${inputId} ${label} must not toggle`).toHaveAttribute(
+          'aria-pressed',
+          'false',
+        )
+      }
+      await toggle.click()
+      await expect(input).toHaveAttribute('type', 'text')
+      await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+      await toggle.click()
+      await expect(input).toHaveAttribute('type', 'password')
+    }
+  }
+
+  // 2. [P2 #2] Bullet-free semantic lists preserve explicit role="list".
+  const listChecks = await page.evaluate(() =>
+    [...document.querySelectorAll('#r2-drain ul, #r2-contribs ul')].map((ul) => ({
+      role: ul.getAttribute('role'),
+      listStyleType: getComputedStyle(ul).listStyleType,
+    })),
+  )
+  expect(listChecks).toEqual([
+    { role: 'list', listStyleType: 'none' },
+    { role: 'list', listStyleType: 'none' },
+    { role: 'list', listStyleType: 'none' },
+  ])
+
+  // 3. [P2 #3] FactList bounded label track & stacked prose rows at 320px & 912px in BOTH LTR & RTL.
+  for (const dir of ['ltr', 'rtl'] as const) {
+    await page.evaluate((d) => {
+      document.documentElement.dir = d
+    }, dir)
+    for (const width of [320, 912]) {
+      await page.setViewportSize({ width, height: 900 })
+      await settled(page)
+      const measured = await page.evaluate(() => {
+        const probe = (testId: string) => {
+          const row = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`)
+          const label = row?.querySelector<HTMLElement>('.agh-fact-label')
+          const value = row?.querySelector<HTMLElement>('.agh-fact-value')
+          if (!row || !label || !value) throw new Error(`missing row ${testId}`)
+          const r = row.getBoundingClientRect()
+          const lr = label.getBoundingClientRect()
+          const vr = value.getBoundingClientRect()
+          return {
+            rowWidth: r.width,
+            rowHeight: r.height,
+            labelBottom: lr.bottom,
+            valueTop: vr.top,
+            valueWidth: vr.width,
+            valueHeight: vr.height,
+          }
+        }
+        return {
+          prose: probe('r2-prose'),
+          longLabel: probe('r2-long-label'),
+          docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        }
+      })
+      expect(measured.docOverflow, `${dir} ${width}px overflow`).toBeLessThanOrEqual(0)
+      expect(measured.prose.valueTop, `${dir} ${width}px prose stacked`).toBeGreaterThanOrEqual(
+        measured.prose.labelBottom - 1,
+      )
+      expect(measured.prose.valueWidth, `${dir} ${width}px prose value width`).toBeGreaterThanOrEqual(
+        measured.prose.rowWidth - 40,
+      )
+      expect(measured.prose.rowHeight, `${dir} ${width}px prose height`).toBeLessThanOrEqual(96)
+      expect(measured.longLabel.valueWidth, `${dir} ${width}px longLabel value width`).toBeGreaterThanOrEqual(
+        45,
+      )
+      expect(measured.longLabel.valueHeight, `${dir} ${width}px longLabel value height`).toBeLessThanOrEqual(
+        32,
+      )
+    }
+  }
+  await page.evaluate(() => {
+    document.documentElement.dir = 'ltr'
+  })
+
+  // 4. [P2 #6] Tooltip-wrapped unavailable rollback matches enabled sibling height on desktop, 390px, and 320px.
+  for (const [width, expectedHeight] of [
+    [1280, 32],
+    [390, 44],
+    [320, 44],
+  ] as const) {
+    await page.setViewportSize({ width, height: 900 })
+    await settled(page)
+    const heights = await page.evaluate(() => {
+      const enabled = document.getElementById('r2-btn-enabled')?.getBoundingClientRect().height ?? 0
+      const rollback = document.getElementById('r2-btn-rollback')?.getBoundingClientRect().height ?? 0
+      return { enabled, rollback }
+    })
+    expect(Math.round(heights.enabled), `${width}px enabled`).toBe(expectedHeight)
+    expect(Math.round(heights.rollback), `${width}px rollback`).toBe(expectedHeight)
+  }
+
+  // 5. [P2 #8 & #9] Drain trailing count pills + unclipped inset focus ring collapsed & expanded at 390px.
+  await page.setViewportSize({ width: 390, height: 900 })
+  await settled(page)
+  const drainSummary = page.locator('#r2-drain .plugin-drain-disclosure > .agh-disclosure-summary')
+  for (const state of ['collapsed', 'expanded'] as const) {
+    if (state === 'expanded') await drainSummary.click()
+    await drainSummary.focus()
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Tab')
+    await settled(page)
+    const focusCheck = await page.evaluate(() => {
+      const card = document.getElementById('r2-drain')
+      const summary = card?.querySelector<HTMLElement>('.plugin-drain-disclosure > .agh-disclosure-summary')
+      if (!card || !summary) throw new Error('missing drain notice')
+      const cardStyle = getComputedStyle(card)
+      const s = getComputedStyle(summary)
+      return {
+        cardOverflow: cardStyle.overflow,
+        boxShadow: s.boxShadow,
+        outlineOffset: Number.parseFloat(s.outlineOffset),
+      }
+    })
+    expect(focusCheck.cardOverflow, `drain ${state} card overflow`).not.toBe('hidden')
+    expect(focusCheck.boxShadow, `drain ${state} inset focus line`).toContain('inset')
+    expect(focusCheck.outlineOffset, `drain ${state} negative outline-offset`).toBeLessThan(0)
+  }
+  const trailingDeltas = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>('#r2-drain .plugin-drain-row-head')].map((head) => {
+      const pill = head.querySelector<HTMLElement>('.plugin-drain-row-meta .plugin-drain-meta')
+      if (!pill) throw new Error('missing trailing pill')
+      return Math.abs(head.getBoundingClientRect().right - pill.getBoundingClientRect().right)
+    }),
+  )
+  expect(trailingDeltas).toHaveLength(2)
+  for (const delta of trailingDeltas) expect(delta).toBeLessThanOrEqual(2)
+
+  // 6. [P2 #13] Single 1px divider between .confirm-contributions items (zero 2px seam).
+  const contribBorders = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>('#r2-contribs .confirm-contributions > li')].map((li) => {
+      const s = getComputedStyle(li)
+      return { top: s.borderTopWidth, bottom: s.borderBottomWidth }
+    }),
+  )
+  expect(contribBorders).toEqual([
+    { top: '0px', bottom: '0px' },
+    { top: '1px', bottom: '0px' },
+  ])
+
+  // 7. [P2 #4, #5, #12] 3:1 control/input/danger boundaries, distinct enabled vs disabled secondary buttons,
+  // and >= 3:1 active search option indicator in BOTH light and dark themes.
+  await page.setViewportSize({ width: 1280, height: 900 })
+  for (const theme of ['light', 'dark'] as const) {
+    await page.evaluate((dark) => {
+      document.documentElement.classList.toggle('dark', dark)
+    }, theme === 'dark')
+    await settled(page)
+    const contrastMetrics = await page.evaluate(() => {
+      const parseRgb = (str: string): [number, number, number, number] => {
+        const m = str.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)/)
+        if (!m) throw new Error(`Cannot parse color: ${str}`)
+        return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])]
+      }
+      const composite = (
+        fg: [number, number, number, number],
+        bg: [number, number, number],
+      ): [number, number, number] => [
+        fg[0] * fg[3] + bg[0] * (1 - fg[3]),
+        fg[1] * fg[3] + bg[1] * (1 - fg[3]),
+        fg[2] * fg[3] + bg[2] * (1 - fg[3]),
+      ]
+      const lum = (rgb: [number, number, number]) =>
+        rgb
+          .map((c) => {
+            const s = c / 255
+            return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+          })
+          .reduce((acc, v, i) => acc + v * ([0.2126, 0.7152, 0.0722][i] ?? 0), 0)
+      const cr = (a: [number, number, number], b: [number, number, number]) =>
+        (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05)
+
+      const card = document.getElementById('r2-cred-card')
+      const input = document.getElementById('credential-value')
+      const enabled = document.getElementById('r2-btn-enabled')
+      const disabled = document.getElementById('r2-btn-rollback')
+      const danger = document.getElementById('r2-btn-danger')
+      const activeOpt = document.getElementById('r2-opt-active')
+      if (!card || !input || !enabled || !disabled || !danger || !activeOpt) {
+        throw new Error('missing contrast probe elements')
+      }
+      const cardBg = parseRgb(getComputedStyle(card).backgroundColor).slice(0, 3) as [number, number, number]
+      const pageBg = parseRgb(getComputedStyle(document.body).backgroundColor).slice(0, 3) as [
+        number,
+        number,
+        number,
+      ]
+      const inputBorder = composite(parseRgb(getComputedStyle(input).borderTopColor), cardBg)
+      const enabledBtn = getComputedStyle(enabled)
+      const disabledBtn = getComputedStyle(disabled)
+      const dangerBtn = getComputedStyle(danger)
+      const activeOptBg = composite(parseRgb(getComputedStyle(activeOpt).backgroundColor), pageBg)
+      const activeMarker = getComputedStyle(activeOpt, '::before')
+      const activeMarkerBg = composite(parseRgb(activeMarker.backgroundColor), activeOptBg)
+      return {
+        inputVsCard: cr(inputBorder, cardBg),
+        secondaryVsPage: cr(composite(parseRgb(enabledBtn.borderTopColor), pageBg), pageBg),
+        dangerVsPage: cr(composite(parseRgb(dangerBtn.borderTopColor), pageBg), pageBg),
+        enabledBg: enabledBtn.backgroundColor,
+        disabledBg: disabledBtn.backgroundColor,
+        enabledBorder: enabledBtn.borderTopColor,
+        disabledBorder: disabledBtn.borderTopColor,
+        activeMarkerWidth: Number.parseFloat(activeMarker.width),
+        activeMarkerContrast: cr(activeMarkerBg, activeOptBg),
+      }
+    })
+    expect(contrastMetrics.inputVsCard, `${theme} empty input border`).toBeGreaterThanOrEqual(3)
+    expect(contrastMetrics.secondaryVsPage, `${theme} secondary button border`).toBeGreaterThanOrEqual(3)
+    expect(contrastMetrics.dangerVsPage, `${theme} soft-danger button border`).toBeGreaterThanOrEqual(3)
+    expect(contrastMetrics.enabledBorder, `${theme} enabled vs disabled border`).not.toBe(
+      contrastMetrics.disabledBorder,
+    )
+    expect(contrastMetrics.enabledBg, `${theme} enabled vs disabled surface`).not.toBe(
+      contrastMetrics.disabledBg,
+    )
+    expect(contrastMetrics.activeMarkerWidth, `${theme} search active marker width`).toBeGreaterThanOrEqual(3)
+    expect(
+      contrastMetrics.activeMarkerContrast,
+      `${theme} search active marker contrast`,
+    ).toBeGreaterThanOrEqual(3)
+  }
+})

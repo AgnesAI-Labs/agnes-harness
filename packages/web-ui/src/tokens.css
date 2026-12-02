@@ -45,7 +45,7 @@
     --agnes-bg-scrim: rgb(15 23 42 / 40%);
     --agnes-segment-track: rgb(15 23 42 / 6%);
 
-    /* Hairlines & refined input boundaries */
+    /* Hairlines & 3:1 control/input boundaries */
     --agnes-line-subtle: rgb(15 23 42 / 6.5%);
     --agnes-line-primary: rgb(15 23 42 / 10%);
     --agnes-line-emphasis: rgb(15 23 42 / 16%);
@@ -53,9 +53,13 @@
     --agnes-input-surface: #fbfcfe;
     --agnes-input-content-strong: #111827;
     --agnes-input-placeholder: var(--agnes-text-tertiary);
-    --agnes-input-border: rgb(15 23 42 / 17%);
-    --agnes-input-border-emphasis: rgb(15 23 42 / 29%);
+    --agnes-input-border: #828998;
+    --agnes-input-border-emphasis: #666e7e;
     --agnes-input-border-focus: #2f54c6;
+    --agnes-control-border: #828998;
+    --agnes-control-border-hover: #666e7e;
+    --agnes-danger-border: #d86057;
+    --agnes-danger-border-hover: #c24138;
 
     /* Buttons & menus */
     --agnes-button-primary-bg: #2f54c6;
@@ -78,6 +82,7 @@
     --agnes-status-info-text: #1d57a8;
     --agnes-status-info-bg: #e9f2fe;
     --agnes-status-info-solid: #2e72d2;
+    --agnes-trace-badge-tool-text: #764a0a;
 
     /* Tight macOS System Settings + Linear hairline micro-shadows */
     --agnes-card-highlight: inset 0 1px 0 rgb(255 255 255 / 92%);
@@ -154,7 +159,7 @@
     --agnes-bg-scrim: rgb(4 6 11 / 72%);
     --agnes-segment-track: rgb(255 255 255 / 6%);
 
-    /* Hairlines & recessed dark inputs */
+    /* Hairlines & 3:1 recessed dark control/input boundaries */
     --agnes-line-subtle: rgb(255 255 255 / 6%);
     --agnes-line-primary: rgb(255 255 255 / 9%);
     --agnes-line-emphasis: rgb(255 255 255 / 17%);
@@ -162,9 +167,13 @@
     --agnes-input-surface: #0c0f15;
     --agnes-input-content-strong: #f4f6fb;
     --agnes-input-placeholder: var(--agnes-text-tertiary);
-    --agnes-input-border: rgb(255 255 255 / 17%);
-    --agnes-input-border-emphasis: rgb(255 255 255 / 29%);
+    --agnes-input-border: #687285;
+    --agnes-input-border-emphasis: #828fa8;
     --agnes-input-border-focus: #7da2ff;
+    --agnes-control-border: #687285;
+    --agnes-control-border-hover: #828fa8;
+    --agnes-danger-border: #bc575b;
+    --agnes-danger-border-hover: #d0686c;
 
     /* Buttons & menus */
     --agnes-button-primary-bg: #7da2ff;
@@ -187,6 +196,7 @@
     --agnes-status-info-text: #85c7ff;
     --agnes-status-info-bg: #162740;
     --agnes-status-info-solid: #60a5fa;
+    --agnes-trace-badge-tool-text: #e8bb6f;
 
     /* Top specular hairline + crisp obsidian shadows */
     --agnes-card-highlight: inset 0 1px 0 rgb(255 255 255 / 5%);

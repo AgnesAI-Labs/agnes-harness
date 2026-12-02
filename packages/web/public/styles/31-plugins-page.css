@@ -471,7 +471,12 @@
     align-items: center;
     gap: var(--s8);
   }
-  .plugin-detail-actions > .agh-btn {
+  .plugin-detail-actions > .agh-tooltip-anchor {
+    display: inline-flex;
+    align-items: center;
+  }
+  .plugin-detail-actions > .agh-btn,
+  .plugin-detail-actions > .agh-tooltip-anchor > .agh-btn {
     height: var(--control-height-form);
     min-height: var(--control-height-form);
     padding-inline: var(--s12);

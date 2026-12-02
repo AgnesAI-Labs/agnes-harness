@@ -552,15 +552,26 @@
     display: none;
   }
   .session-search-option {
+    position: relative;
     min-width: 0;
     display: grid;
     gap: var(--s2);
     padding: var(--s8) var(--s10);
+    padding-inline-start: var(--s12);
     border-radius: var(--radius-control);
     cursor: default;
   }
   .session-search-option[aria-selected="true"] {
     background: var(--agnes-bg-selected);
+  }
+  .session-search-option[aria-selected="true"]::before {
+    content: "";
+    position: absolute;
+    inset-block: var(--s4);
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: var(--radius-pill);
+    background: var(--agnes-brand-primary);
   }
   .session-search-option-heading {
     min-width: 0;
@@ -608,6 +619,9 @@
   .session-search-count {
     color: var(--agnes-text-tertiary);
     font-size: var(--font-size-xs);
+  }
+  .session-search-meta {
+    display: block;
   }
   .session-search-status {
     margin: 0;

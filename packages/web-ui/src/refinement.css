@@ -155,12 +155,12 @@
   /* Buttons: crisp macOS/Linear hairline control surface for secondary actions, lit top edge on primary. */
   :is(.agh-btn--secondary, .secondary-button):not(:disabled):not([aria-disabled="true"]) {
     background: var(--agnes-bg-control);
-    border-color: var(--agnes-line-emphasis);
+    border-color: var(--agnes-control-border);
     box-shadow: var(--shadow-hairline);
   }
   :is(.agh-btn--secondary, .secondary-button):hover:not(:disabled):not([aria-disabled="true"]) {
     background: color-mix(in srgb, var(--agnes-bg-control) 95%, var(--agnes-text-primary));
-    border-color: var(--agnes-input-border-emphasis);
+    border-color: var(--agnes-control-border-hover);
   }
   :is(.agh-btn--primary, .primary-button, .agh-btn--danger-filled):not(:disabled):not(
     [aria-disabled="true"]

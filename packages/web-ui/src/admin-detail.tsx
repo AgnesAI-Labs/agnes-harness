@@ -39,7 +39,8 @@ function BlockersSection({
   return (
     <section className="plugin-blockers">
       <h3>{title}</h3>
-      <ul className="agh-structured-list agh-structured-list--compact">
+      {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+      <ul role="list" className="agh-structured-list agh-structured-list--compact">
         {items.map((item) => (
           <li key={item}>{item}</li>
         ))}

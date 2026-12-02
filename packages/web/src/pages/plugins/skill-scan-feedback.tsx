@@ -125,7 +125,8 @@ export function SkillScanFeedback({
           {!current.complete && <p>{t('folders.lowerBound')}</p>}
           <p>{t('folders.countMeaning')}</p>
           {current.truncated && <p>{t('folders.truncated')}</p>}
-          <ul className="agh-structured-list agh-structured-list--card">
+          {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+          <ul role="list" className="agh-structured-list agh-structured-list--card">
             {matched?.map(({ path, scan }) => (
               <li key={path}>
                 <p>
