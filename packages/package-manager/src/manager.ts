@@ -120,7 +120,7 @@ export interface PackageManager {
   reportLocalPluginFailure(profileDir: string, id: string): void
 
   refreshLocalPlugins(profileDir: string): Promise<readonly string[]>
-  watchLocalPlugins(profileDir: string, reload?: LocalPluginReload): LocalPluginWatcher
+  watchLocalPlugins(profileDir: string, reload?: LocalPluginReload, lazy?: boolean): LocalPluginWatcher
 
   inspect(profileDir: string, source: PackageSource, opts?: OperationOptions): Promise<PackagePreview>
   install(
@@ -668,10 +668,11 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
     async refreshLocalPlugins(profileDir) {
       return locked(profileDir, async () => scanLocal(profileDir))
     },
-    watchLocalPlugins(profileDir, reload) {
+    watchLocalPlugins(profileDir, reload, lazy) {
       if (!options.localPlugins) throw new Error('Local plugins roots are not configured')
       return watchLocalPlugins({
         roots: options.localPlugins,
+        ...(lazy ? { lazyWorkspace: true } : {}),
         // Rescan also retries every reload still pending (a trust, a lost lock race) unless the
         // plugin itself failed to activate; that failure stays until its source changes.
         scan: async () => {

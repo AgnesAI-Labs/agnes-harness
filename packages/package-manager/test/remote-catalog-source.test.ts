@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isSkillBundlePath } from '@agnes/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
+import { extractPluginArchive } from '../src/plugin-archives.js'
 import {
   DEFAULT_REMOTE_CATALOG_BASE,
   marketplaceSkillDocument,
@@ -145,5 +146,23 @@ describe('remote-catalog-source', () => {
     await expect(
       fetchSource(parseSource(`file:${archive.replaceAll('\\', '/')}`), join(dir, 'as-plugin'), { cwd: dir }),
     ).rejects.toThrow(/Archive is unsafe or unsupported/)
+  })
+
+  it('preserves filesystem busy errors during archive extraction instead of misreporting invalid archive', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agnes-archive-busy-'))
+    dirs.push(dir)
+    const archive = join(dir, 'demo.tar.gz')
+    writeFileSync(archive, 'not-a-zip')
+    await expect(
+      extractPluginArchive(
+        archive,
+        join(dir, 'into'),
+        async () => {
+          throw Object.assign(new Error('EBUSY: file locked'), { code: 'EBUSY' })
+        },
+        undefined,
+        true,
+      ),
+    ).rejects.toMatchObject({ code: 'EBUSY' })
   })
 })

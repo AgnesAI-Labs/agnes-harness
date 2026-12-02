@@ -9,9 +9,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { type PackageLock, type Lockfile as ValidatedLockfile, validateLockfile } from '@agnes/protocol'
-import { renameWriteThroughSync, syncFileSync } from '@agnes/system-node'
+import { renameWriteThroughSync, retryWindowsBusySync, syncFileSync } from '@agnes/system-node'
 import { PackageError } from './errors.js'
 import { assertCurrentPackageFormat } from './package-format.js'
 import { checkCancelled } from './ports.js'
@@ -39,7 +39,7 @@ const STALE_LOCK_MS = 30_000
  */
 function ownerIsDead(file: string): boolean {
   try {
-    const pid = Number(readFileSync(file, 'utf8'))
+    const pid = Number(retryWindowsBusySync(sep === '\\', () => readFileSync(file, 'utf8')))
     if (!Number.isSafeInteger(pid) || pid <= 0) return Date.now() - statSync(file).mtimeMs > STALE_LOCK_MS
     try {
       process.kill(pid, 0)
@@ -65,7 +65,7 @@ function ownerIsDead(file: string): boolean {
  */
 function removeLockArtifact(file: string): void {
   try {
-    unlinkSync(file)
+    retryWindowsBusySync(sep === '\\', () => unlinkSync(file))
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
@@ -168,11 +168,29 @@ export async function withLock<T>(
       // A live holder cannot be acquired yet. Avoid creating a temporary owner file on every
       // poll; linkSync still arbitrates the race after this hint.
       if (existsSync(lockFile)) throw Object.assign(new Error('package lock held'), { code: 'EEXIST' })
+      let acquired = false
       try {
         writeFileSync(pending, String(process.pid), { flag: 'wx', mode: 0o600 })
-        linkSync(pending, lockFile)
-      } finally {
+        retryWindowsBusySync(sep === '\\', () => linkSync(pending, lockFile))
+        acquired = true
+      } catch (error) {
+        try {
+          removeLockArtifact(pending)
+        } catch {
+          // Preserve the primary lock acquisition error.
+        }
+        const code = (error as NodeJS.ErrnoException).code
+        if (
+          code === 'EEXIST' ||
+          (sep === '\\' && ['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '') && existsSync(lockFile))
+        )
+          throw Object.assign(new Error('package lock held'), { code: 'EEXIST' })
+        throw error
+      }
+      try {
         removeLockArtifact(pending)
+      } catch (cleanup) {
+        if (!acquired) throw cleanup
       }
       break
     } catch (error) {

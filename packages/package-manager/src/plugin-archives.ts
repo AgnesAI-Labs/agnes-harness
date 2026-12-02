@@ -1,6 +1,8 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, sep } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
+import { replacePublishedFileSync } from '@agnes/system-node'
 import { PackageError } from './errors.js'
 import type { ExecFn } from './sources.js'
 
@@ -117,16 +119,24 @@ export async function extractPluginArchive(
   contentOnly = false,
 ): Promise<void> {
   if (statSync(archive).size > MAX_BYTES) invalid()
-  const temp = into + '.archive'
+  const temp = `${into}.${randomUUID()}.archive`
   mkdirSync(temp, { recursive: true })
+  let hostIo = false
   try {
-    if (readFileSync(archive).readUInt32LE(0) === 0x04034b50) unzip(archive, temp)
+    hostIo = true
+    const header = readFileSync(archive).readUInt32LE(0)
+    hostIo = false
+    if (header === 0x04034b50) unzip(archive, temp)
     else {
       const opts = { cwd: dirname(archive), ...(signal ? { signal } : {}) }
+      hostIo = true
       const names = (await exec('tar', ['-tf', archive], opts)).stdout.split(/\r?\n/).filter(Boolean)
+      hostIo = false
       if (!names.length || names.length > 10000) invalid()
       for (const name of names) if (name !== './') safePath(name)
+      hostIo = true
       const listing = (await exec('tar', ['-tvf', archive], opts)).stdout.split(/\r?\n/).filter(Boolean)
+      hostIo = false
       let size = 0
       for (const line of listing) {
         if (line[0] !== '-' && line[0] !== 'd') invalid()
@@ -137,7 +147,9 @@ export async function extractPluginArchive(
         size += value
       }
       if (size > MAX_BYTES) invalid()
+      hostIo = true
       await exec('tar', ['-xf', archive, '-C', temp, '--no-same-owner', '--no-same-permissions'], opts)
+      hostIo = false
     }
     if (contentOnly) {
       const [directory, ...others] = readdirSync(temp)
@@ -145,22 +157,30 @@ export async function extractPluginArchive(
         directory && !others.length && statSync(join(temp, directory)).isDirectory()
           ? join(temp, directory)
           : temp
-      renameSync(root, into)
-      return
+      hostIo = true
+      replacePublishedFileSync(root, into, sep === '\\')
+    } else {
+      const entries = readdirSync(temp)
+      let root = temp
+      if (!entries.includes('package.json')) {
+        if (entries.length !== 1 || !statSync(join(temp, entries[0]!)).isDirectory()) invalid()
+        root = join(temp, entries[0]!)
+      }
+      if (!statSync(join(root, 'package.json')).isFile()) invalid()
+      hostIo = true
+      replacePublishedFileSync(root, into, sep === '\\')
     }
-    const entries = readdirSync(temp)
-    let root = temp
-    if (!entries.includes('package.json')) {
-      if (entries.length !== 1 || !statSync(join(temp, entries[0]!)).isDirectory()) invalid()
-      root = join(temp, entries[0]!)
-    }
-    if (!statSync(join(root, 'package.json')).isFile()) invalid()
-    renameSync(root, into)
   } catch (error) {
+    try {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    } catch {
+      // Preserve the primary extraction error if Windows still briefly holds a staging handle.
+    }
     if (signal?.aborted) throw error
     if (error instanceof PackageError) throw error
+    if (hostIo && ['EBUSY', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException)?.code ?? ''))
+      throw error
     invalid()
-  } finally {
-    rmSync(temp, { recursive: true, force: true })
   }
+  rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 }

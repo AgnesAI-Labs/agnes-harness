@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGH_DIR } from '@agnes/protocol'
@@ -461,6 +461,10 @@ describe('createSkillWatcher on the real filesystem', () => {
     expect(seen).toContainEqual({ rootKey: 'user-claude' })
     await settle(300)
     seen.length = 0
+    // Without .agh/skills yet, the watcher must not hold an NTFS handle blocking workspace rename.
+    const renamed = join(directory, 'ws-renamed')
+    await rename(workspace, renamed)
+    await rename(renamed, workspace)
     await mkdir(join(workspace, AGH_DIR, 'skills', 'demo'), { recursive: true })
     await writeFile(
       join(workspace, AGH_DIR, 'skills', 'demo', 'SKILL.md'),
@@ -470,6 +474,9 @@ describe('createSkillWatcher on the real filesystem', () => {
       timeout: 8000,
     })
     expect(seen.every((call) => call.rootKey === 'workspace-agnes')).toBe(true)
+    catalog.remove(workspaceId, undefined, { running: () => false, archive: () => undefined })
+    // Removing the workspace releases its watch handle immediately so the folder can be removed.
+    await rm(workspace, { recursive: true, force: true })
     await watcher.close()
   })
 

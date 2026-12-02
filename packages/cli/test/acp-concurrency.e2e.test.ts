@@ -48,7 +48,7 @@ describe.skipIf(!enabled)('--ephemeral ACP concurrency', () => {
           stderr += String(chunk)
         })
         child.once('error', reject)
-        child.once('exit', (code) => {
+        child.once('close', (code) => {
           clearTimeout(timer)
           resolve({ code, stdout, stderr })
         })
@@ -165,7 +165,7 @@ describe.skipIf(!enabled)('--ephemeral ACP concurrency', () => {
             }
           }
         })
-        child.once('exit', (code, signal) => {
+        child.once('close', (code, signal) => {
           if (failure) return finish(failure)
           if (code !== 0 || !completed || startupMs === 0 || updates === 0)
             finish(
