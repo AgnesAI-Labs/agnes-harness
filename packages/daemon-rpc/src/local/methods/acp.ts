@@ -7,7 +7,7 @@ import {
   type Handler,
   type LocalEndpoint,
 } from '@agnes/daemon-foundation/local/endpoint'
-import { type MetaState, stampMeta } from '@agnes/daemon-foundation/local/meta'
+import { type MetaState, stampMeta, terminalErrorMeta } from '@agnes/daemon-foundation/local/meta'
 import { PreviewPipe } from '@agnes/daemon-foundation/local/preview'
 import type { PreviewSnapshotEntry, PreviewUpdate, Registry } from '@agnes/daemon-foundation/registry'
 import { notify } from '@agnes/daemon-foundation/rpc'
@@ -304,6 +304,7 @@ export class Feed {
             setHarnessMeta(
               {
                 sessionId: this.entry.key,
+                _meta: terminalErrorMeta(e),
                 update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' } },
               },
               meta,
@@ -605,6 +606,8 @@ export function registerAcp(
             hardTurnBudget: true,
             turnMaxSteps: true,
             turnTimeLimit: true,
+            hardTimeLimit: true,
+            unattendedRefusal: true,
             sessionOpen: true,
             sessionLoadPreparation: true,
             ...(cx.sessionPromptTitles ? { sessionPromptTitles: true } : {}),
@@ -636,10 +639,9 @@ export function registerAcp(
     return result
   })
 
-  registerSessionLoading(ep, cx, feedFor, requireOwner, throwSessionOpenRpcError)
   registerSessionIntegrity(ep, cx, requireOwner)
 
-  ep.register('session/prompt', async (params, c) => {
+  const runPrompt = async (params: unknown, c: CallContext, permissionReceipt?: string) => {
     const p = params as { sessionId: string; prompt: unknown[] }
     requireOwner('session/prompt', p.sessionId)
     let content: ReturnType<typeof fromAcpPrompt>
@@ -683,6 +685,16 @@ export function registerAcp(
     const unattended = pocket(params).unattended
     if (unattended !== undefined && typeof unattended !== 'boolean')
       throw rpcError('INVALID_PARAMS', { reason: 'invalid unattended flag' })
+    const { unattendedApproval, wrapUpOnMaxSteps, hardTimeLimit } = pocket(params)
+    if (
+      unattendedApproval !== undefined &&
+      (!unattended || (unattendedApproval !== 'notify' && unattendedApproval !== 'refuse'))
+    )
+      throw rpcError('INVALID_PARAMS', { reason: 'invalid unattended approval policy' })
+    if (wrapUpOnMaxSteps !== undefined && (maxSteps === undefined || typeof wrapUpOnMaxSteps !== 'boolean'))
+      throw rpcError('INVALID_PARAMS', { reason: 'invalid step wrap-up flag' })
+    if (hardTimeLimit !== undefined && (timeLimitMs === undefined || typeof hardTimeLimit !== 'boolean'))
+      throw rpcError('INVALID_PARAMS', { reason: 'invalid hard time limit flag' })
     const titleLocale = pocket(params).titleLocale
     if (titleLocale !== undefined && titleLocale !== 'en' && titleLocale !== 'zh-CN')
       throw rpcError('SEMANTIC_REJECTED', { reason: 'unsupported title language' })
@@ -704,7 +716,7 @@ export function registerAcp(
       queued.cancel()
       throw rpcError('SESSION_BUSY', { sessionId: p.sessionId })
     }
-    entry.inflight = { promptId: 'prompt', abort }
+    entry.inflight = { promptId: permissionReceipt ?? 'prompt', abort }
     cx.onPromptStart?.(p.sessionId)
     try {
       let running: ReturnType<typeof entry.session.run> | undefined
@@ -717,13 +729,26 @@ export function registerAcp(
             pocket(params).references,
             abort.signal,
           )
-          const commandId = randomUUID()
+          const commandId = permissionReceipt ?? randomUUID()
           const actor = connActor(c.conn)
           await entry.session.enqueue('next-turn', {
             content,
-            actor: unattended ? { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } } : actor,
+            actor: unattended
+              ? {
+                  ...actor,
+                  attrs: {
+                    ...actor.attrs,
+                    interaction: 'unattended',
+                    ...(unattendedApproval === 'notify' || unattendedApproval === 'refuse'
+                      ? { unattendedApproval }
+                      : {}),
+                  },
+                }
+              : actor,
             kind: 'prompt',
             commandId,
+            ...(wrapUpOnMaxSteps !== undefined ? { wrapUpOnMaxSteps } : {}),
+            ...(hardTimeLimit === true ? { hardTimeLimit } : {}),
             ...(titleLocale ? { titleLocale } : {}),
             ...(creditLimit !== undefined ? { budget: creditLimit as number, hardBudget: true } : {}),
             ...(maxSteps !== undefined ? { maxSteps: maxSteps as number } : {}),
@@ -759,11 +784,17 @@ export function registerAcp(
         })
       return {
         stopReason: toAcpStopReason(out.reason as Exclude<TurnEndReason, 'error'>),
-        _meta: { [HARNESS]: { phase: 'terminalQuiescence', turnEnd: { reason: out.reason } } },
+        _meta: {
+          [HARNESS]: { phase: 'terminalQuiescence', turnEnd: { reason: out.reason } },
+          ...(out.error
+            ? { [`${HARNESS}.turnError`]: { code: out.error.code, message: out.error.message } }
+            : {}),
+        },
       }
     } finally {
       queued.cancel()
       const followUps =
+        !permissionReceipt &&
         entry.inflight?.abort === abort &&
         completed &&
         !abort.signal.aborted &&
@@ -782,12 +813,21 @@ export function registerAcp(
         cx.onPromptEnd?.(p.sessionId)
       }
     }
-  })
+  }
+  ep.register('session/prompt', runPrompt)
+  registerSessionLoading(ep, cx, feedFor, requireOwner, throwSessionOpenRpcError, runPrompt)
 
   ep.register('session/cancel', async (params, c) => {
     const sessionId = (params as { sessionId: string }).sessionId
     requireOwner('session/cancel', sessionId)
     const e = cx.registry.get(sessionId)
+    const receipt = pocket(params).permissionReceipt
+    if (receipt !== undefined && (!e?.inflight || receipt !== e.inflight.promptId)) return
+    const running = e?.inflight
+    if (running && receipt !== undefined) {
+      running.abort.abort()
+      return
+    }
     if (e) await e.session.controls.apply('cancel', connActor(c.conn), `acp-cancel:${cx.clock()}`)
     e?.inflight?.abort.abort()
   })

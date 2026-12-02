@@ -1,3 +1,10 @@
+export {
+  bindPermissionScope,
+  canAccessPermissionTurn,
+  checkPermissionTurn,
+  reservePermissionTurn,
+} from './local/permission-turn.js'
+
 import type { EventEnvelope, LoopSelection, SessionPreviewParams } from '@agnes/protocol'
 import type { Disposer } from './local/tail.js'
 import type { WorkspaceBindingEnvelope } from './workspace-binding.js'
@@ -29,6 +36,7 @@ export type PreviewUpdate = Omit<SessionPreviewParams, 'sessionId'>
 export type PreviewSnapshotEntry = { lane: string; effectId: string; text: string; thinking: string }
 
 export interface Registry<Entry> {
+  readonly permissionScope?: object
   open(o: {
     key?: string
     cwd: string
@@ -36,6 +44,7 @@ export interface Registry<Entry> {
     preset?: string
     /** A permission level or `default`; absent keeps the pre-split meaning of `preset`. */
     permission?: string
+    resumePermission?: string
     agent?: string
     agentDigest?: string
     bundles?: readonly string[]

@@ -21,3 +21,30 @@ export function waitForWorkerExit(child: ChildProcess | undefined, timeoutMs?: n
     }
   })
 }
+
+/** Capture the actual process generation that owns this channel before a slot can be reused. */
+export function fenceWorker(link: { close(reason: string): void }, child: ChildProcess | undefined) {
+  return async () => {
+    link.close('permission-scoped teardown failed')
+    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    if (!(await waitForWorkerExit(child, 5000))) throw new Error('permission-scoped worker has not exited')
+  }
+}
+
+/** Nobody owns an entry yet. Keep admission reserved even if its initial kill cannot be confirmed. */
+export async function closeUnpublishedSession(
+  channel: { closeSession(reason: string): Promise<void> },
+  child: ChildProcess | undefined,
+) {
+  try {
+    await channel.closeSession('permission admission failed')
+  } catch {
+    while (!(await waitForWorkerExit(child, 1000))) {
+      try {
+        child?.kill('SIGKILL')
+      } catch {
+        /* Keep the writer isolated until its exit is observed. */
+      }
+    }
+  }
+}

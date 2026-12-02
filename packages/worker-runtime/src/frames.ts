@@ -274,6 +274,7 @@ export type SessionOpenFrame = {
     binding: WorkspaceBindingFrame
     preset?: string
     permission?: string
+    resumePermission?: string
     agent?: string
     agentDigest?: string
     bundles?: readonly string[]

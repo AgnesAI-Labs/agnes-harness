@@ -653,6 +653,7 @@ export class RemoteSession {
   }
 
   async close(): Promise<void> {
-    await this.link.closeSession().catch(() => undefined)
+    if (this.link.permissionScoped) await this.link.closeSession()
+    else await this.link.closeSession().catch(() => undefined)
   }
 }

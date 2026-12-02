@@ -146,7 +146,7 @@ describe('production supervisor storage', () => {
     const delivered: string[] = []
     const order: string[] = []
     const registry = {
-      get: () => ({ session: { cwd: '/workspace/project' } }),
+      liveFacts: () => ({ cwd: '/workspace/project' }),
       deliver: (key: string, _event: unknown, beforePublish?: () => void) => {
         beforePublish?.()
         order.push(`indexed:${tickets.get('ticket-one') ?? 'missing'}`)

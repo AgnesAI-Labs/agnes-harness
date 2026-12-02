@@ -73,6 +73,8 @@ function bind(socket: WebSocket, endpoint: RpcEndpoint, onClose: () => void): vo
       stop(1013)
       return Promise.resolve()
     }
+    const checked = endpoint.beforeSend?.(message) ?? message
+    if (checked !== message) return send(checked)
     return new Promise((resolve) => {
       socket.send(text, (error) => {
         if (error) stop(1011)
