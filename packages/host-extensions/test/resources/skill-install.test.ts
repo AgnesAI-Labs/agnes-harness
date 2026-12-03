@@ -244,6 +244,36 @@ describe('controlled Skill installer', () => {
       expect(existsSync(join(s.home, 'skills/demo'))).toBe(false)
     },
   )
+  it('prepares portable attachment names and names an oversized file', async () => {
+    const s = setup()
+    mkdirSync(join(s.source, 'notes'))
+    writeFileSync(join(s.source, 'notes', 'Quick Start (1).md'), '# start\n')
+    writeFileSync(join(s.source, 'view.vue'), '<template><p>inert</p></template>\n')
+    writeFileSync(join(s.source, 'experiment.ipynb'), '{}\n')
+    writeFileSync(join(s.source, 'graph.dot'), 'digraph { a -> b }\n')
+    writeFileSync(join(s.source, 'templates.tar.gz'), Buffer.from([1, 2, 3]))
+    const prepared = await s.prepare({
+      action: 'prepare-bundle',
+      sourceDirectory: s.source,
+      scope: 'user',
+      enable: false,
+    })
+    expect(prepared.files).toEqual(
+      expect.arrayContaining([
+        'notes/Quick Start (1).md',
+        'view.vue',
+        'experiment.ipynb',
+        'graph.dot',
+        'templates.tar.gz',
+      ]),
+    )
+    expect(prepared.fileCount).toBe(prepared.files?.length)
+    const limit = 8 * 1024 * 1024
+    writeFileSync(join(s.source, 'blob.txt'), Buffer.alloc(limit + 1))
+    await expect(
+      s.prepare({ action: 'prepare-bundle', sourceDirectory: s.source, scope: 'user', enable: false }),
+    ).rejects.toMatchObject({ code: 'SKILL_FILE_REFUSED', skillFile: 'blob.txt', actual: limit + 1, limit })
+  })
   it('refuses an unsupported file nested in a complete bundle', async () => {
     const s = setup()
     mkdirSync(join(s.source, 'bin'))

@@ -44,9 +44,32 @@ import {
   pluginsRoute,
 } from '../src/pages/plugins/route.js'
 import { SkillFolders } from '../src/pages/plugins/skill-folders.js'
-import { SkillInstallDialog } from '../src/pages/plugins/skill-import.js'
+import { SkillInstallDialog, skillImportReason } from '../src/pages/plugins/skill-import.js'
 
 afterEach(() => document.body.replaceChildren())
+
+it('names the refused attachment and the description limit in the import reason', () => {
+  const t = (key: string, vars?: Readonly<Record<string, string | number>>) =>
+    vars ? `${key} ${JSON.stringify(vars)}` : key
+  expect(skillImportReason(t, 'SKILL_FILE_REFUSED', { file: 'notes/Quick Start (1).vue' })).toBe(
+    'skill.import.unsupportedFile {"file":"notes/Quick Start (1).vue"}',
+  )
+  expect(skillImportReason(t, 'SKILL_FILE_REFUSED', { file: 'blob.txt', actual: 9, limit: 8 })).toContain(
+    '"actual":9',
+  )
+  expect(
+    skillImportReason(t, 'SKILL_DESCRIPTION_TOO_LONG', {
+      file: 'SKILL.md',
+      field: 'description',
+      actual: 2049,
+      limit: 2048,
+    }),
+  ).toContain('"actual":2049')
+  expect(
+    skillImportReason(t, 'SKILL_DOCUMENT_PROFILE_UNSUPPORTED', { file: 'SKILL.md', field: 'allowed-tools' }),
+  ).toContain('allowed-tools')
+  expect(skillImportReason((key) => key, 'SKILL_FILE_REFUSED')).toBe('skill.import.failed')
+})
 
 it('confirms instance deletion, requests native approval and retries the same uncertain operation', async () => {
   const host = document.body.appendChild(document.createElement('div')),

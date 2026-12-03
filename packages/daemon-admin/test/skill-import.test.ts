@@ -344,6 +344,66 @@ it('refuses a foreign activation bundle and native declarations without falling 
   expect(await s.request({ action: 'prepare', source, subdirectory: 'first' })).toMatchObject({
     state: 'unsupported',
     message: 'SKILL_DOCUMENT_PROFILE_UNSUPPORTED',
+    diagnostic: { file: 'SKILL.md', field: 'allowed-tools' },
+  })
+})
+
+it('accepts portable attachments and reports the document or file that failed', async () => {
+  const s = fixture()
+  const source = { type: 'path' as const, ref: `path:${s.source.replaceAll('\\', '/')}` }
+  mkdirSync(join(s.source, 'first', 'notes'), { recursive: true })
+  writeFileSync(join(s.source, 'first', 'notes', 'Quick Start (1).md'), '# start\n')
+  writeFileSync(join(s.source, 'first', 'view.vue'), '<template><p>inert</p></template>\n')
+  writeFileSync(join(s.source, 'first', 'experiment.ipynb'), '{}\n')
+  writeFileSync(join(s.source, 'first', 'graph.dot'), 'digraph { a -> b }\n')
+  writeFileSync(join(s.source, 'first', 'templates.tar.gz'), Buffer.from([1, 2, 3]))
+  const prepared = await s.request({ action: 'prepare', source, subdirectory: 'first' })
+  expect(prepared.state).toBe('prepared')
+  expect(prepared.files).toEqual(
+    expect.arrayContaining([
+      'notes/Quick Start (1).md',
+      'view.vue',
+      'experiment.ipynb',
+      'graph.dot',
+      'templates.tar.gz',
+    ]),
+  )
+  writeFileSync(join(s.source, 'second', 'payload.exe'), 'no')
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'second' })).toMatchObject({
+    state: 'failed',
+    phase: 'validating',
+    message: 'SKILL_FILE_REFUSED',
+    diagnostic: { file: 'payload.exe' },
+  })
+  const long = join(s.source, 'long')
+  mkdirSync(long)
+  writeFileSync(join(long, 'SKILL.md'), `---\nname: long\ndescription: ${'d'.repeat(2049)}\n---\nbody\n`)
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'long' })).toMatchObject({
+    state: 'unsupported',
+    message: 'SKILL_DESCRIPTION_TOO_LONG',
+    diagnostic: { file: 'SKILL.md', field: 'description', actual: 2049, limit: 2048 },
+  })
+  writeFileSync(join(long, 'SKILL.md'), 'x'.repeat(256 * 1024 + 1))
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'long' })).toMatchObject({
+    state: 'unsupported',
+    message: 'SKILL_SIZE_LIMIT',
+    diagnostic: { file: 'SKILL.md', actual: 256 * 1024 + 1, limit: 256 * 1024 },
+  })
+})
+
+it('keeps status available and admits a new prepare after settled commands fill the history', async () => {
+  const s = fixture()
+  for (let index = 0; index < 64; index += 1)
+    await expect(s.request({ action: 'cancel', proposalId: `missing-${index}` })).rejects.toMatchObject({
+      data: { reason: 'SKILL_PROPOSAL_UNAVAILABLE' },
+    })
+  await expect(s.request({ action: 'status', proposalId: 'missing-status' })).rejects.not.toMatchObject({
+    data: { reason: 'SKILL_INSTALL_BUSY' },
+  })
+  const source = { type: 'path' as const, ref: `path:${s.source.replaceAll('\\', '/')}` }
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'first' })).toMatchObject({
+    state: 'prepared',
+    name: 'first',
   })
 })
 

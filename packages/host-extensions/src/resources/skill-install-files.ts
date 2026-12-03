@@ -118,7 +118,14 @@ export function unlinked(path: string): string {
   return target
 }
 
-export function boundedInstallFile(path: string, maxBytes = 1024 * 1024): Buffer {
+const LEGACY_FILE_BYTES = 1024 * 1024
+
+function refusedBundleFile(name: string, extra?: { actual: number; limit: number }): never {
+  if (!isSkillBundlePath(name)) throw installError('SKILL_FILE_REFUSED')
+  throw Object.assign(installError('SKILL_FILE_REFUSED'), { skillFile: name, ...extra })
+}
+
+export function boundedInstallFile(path: string, maxBytes = LEGACY_FILE_BYTES): Buffer {
   unlinked(path)
   const before = lstatSync(path)
   if (!before.isFile() || before.nlink !== 1 || before.size > maxBytes)
@@ -222,16 +229,21 @@ export async function readInstallBundle(
           const name = relative(source, full).split(sep).join('/')
           if (files.size >= (complete ? SKILL_BUNDLE_LIMITS.files - 1 : MAX_FILES))
             throw installError('SKILL_SIZE_LIMIT')
-          if (complete && !skillBundleFileKind(name)) throw installError('SKILL_FILE_REFUSED')
-          const content = boundedInstallFile(full, complete ? SKILL_BUNDLE_LIMITS.fileBytes : undefined)
+          if (complete && !skillBundleFileKind(name)) refusedBundleFile(name)
+          const limit = complete ? SKILL_BUNDLE_LIMITS.fileBytes : LEGACY_FILE_BYTES
+          const before = lstatSync(full)
+          if (before.isFile() && before.nlink === 1 && before.size > limit)
+            refusedBundleFile(name, { actual: before.size, limit })
+          const content = boundedInstallFile(full, limit)
           if (complete && name === SKILL_BUNDLE_MARKER) {
             if (content.length > 256 || !isSkillBundleMarker(JSON.parse(content.toString('utf8'))))
               throw installError('SKILL_FILE_REFUSED')
             continue
           }
           bytes += content.length
-          if (bytes > (complete ? SKILL_BUNDLE_LIMITS.bytes - 256 : MAX_BYTES))
-            throw installError('SKILL_SIZE_LIMIT')
+          const byteCap = complete ? SKILL_BUNDLE_LIMITS.bytes - 256 : MAX_BYTES
+          if (bytes > byteCap)
+            throw Object.assign(installError('SKILL_SIZE_LIMIT'), { actual: bytes, limit: byteCap })
           if ([...files.keys()].some((path) => path.toLowerCase() === name.toLowerCase()))
             throw installError('SKILL_FILE_CONFLICT')
           files.set(name, content)

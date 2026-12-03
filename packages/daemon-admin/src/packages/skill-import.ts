@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { createSkillInstaller, type SkillInstallInvocation } from '@agnes/host'
 import { assertSkillSourceLocation, fetchSource, selectSkillSource } from '@agnes/package-manager'
 import {
+  isSkillBundlePath,
   jcs,
   type ResourceControlMethodName,
   type ResourcePermission,
@@ -17,6 +18,13 @@ import type { PackageAdminAuthority } from './permissions.js'
 import { skillEnvironment } from './skill-environment.js'
 import { createSkillImportChecks } from './skill-import-checks.js'
 
+type ImportCommand = {
+  payload: string
+  task: Promise<SkillImportResult>
+  expires: number
+  settled: boolean
+  result?: SkillImportResult
+}
 type ImportPlan = {
   owner: string
   invocation: SkillInstallInvocation
@@ -29,6 +37,46 @@ const publicInstallResult = (
 ): SkillImportResult => {
   const { files, ...rest } = result
   return { ...rest, ...(files ? { files: [...files] } : {}) }
+}
+
+const terminalPlan = new Set(['ready', 'installed', 'failed', 'cancelled', 'interrupted'])
+type ImportRefusal = {
+  code?: unknown
+  skillFile?: unknown
+  actual?: unknown
+  limit?: unknown
+}
+
+function counted(value: unknown, minimum: number): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum ? value : undefined
+}
+
+/** Turn a named install refusal into the result the import window and API already render. */
+function importFailure(error: unknown): SkillImportResult | undefined {
+  const refusal = error as ImportRefusal | null
+  if (!refusal || typeof refusal.code !== 'string') return undefined
+  const file =
+    typeof refusal.skillFile === 'string' && isSkillBundlePath(refusal.skillFile)
+      ? refusal.skillFile
+      : undefined
+  const actual = counted(refusal.actual, 0)
+  const limit = counted(refusal.limit, 1)
+  const sizes = actual !== undefined && limit !== undefined ? { actual, limit } : undefined
+  if (refusal.code === 'SKILL_FILE_REFUSED' && file)
+    return {
+      state: 'failed',
+      phase: 'validating',
+      message: refusal.code,
+      diagnostic: { file, ...sizes },
+    }
+  if (refusal.code === 'SKILL_SIZE_LIMIT' && sizes)
+    return {
+      state: 'failed',
+      phase: 'validating',
+      message: refusal.code,
+      diagnostic: { ...(file ? { file } : {}), ...sizes },
+    }
+  return undefined
 }
 
 const installerResourcePermissions: Partial<Record<ResourceControlMethodName, ResourcePermission[]>> = {
@@ -63,7 +111,7 @@ export function createSkillImportService(options: {
       return false
     }
   }
-  const commands = new Map<string, { payload: string; task: Promise<SkillImportResult>; expires: number }>()
+  const commands = new Map<string, ImportCommand>()
   const controller = new AbortController()
   const cleanup = () => {
     checks.cleanup()
@@ -195,6 +243,13 @@ export function createSkillImportService(options: {
       return plan.result
     }
     if (!params.source || params.proposalId || params.expectedDigest) throw rpcError('INVALID_PARAMS')
+    if (plans.size + preparing >= 16) {
+      for (const [id, plan] of plans) {
+        if (running.has(id) || !terminalPlan.has(plan.result.state)) continue
+        if (removeStage(plan.stage)) plans.delete(id)
+        if (plans.size + preparing < 16) break
+      }
+    }
     if (plans.size + preparing >= 16 || preparing >= 4)
       throw rpcError('SEMANTIC_REJECTED', { reason: 'SKILL_INSTALL_BUSY' })
     mkdirSync(options.directory, { recursive: true, mode: 0o700 })
@@ -258,7 +313,13 @@ export function createSkillImportService(options: {
       let selection = selectSkillSource(fetched.dir, params.subdirectory)
       if (!selection.reason && !selection.directory && selection.candidates.length === 1)
         selection = selectSkillSource(fetched.dir, selection.candidates[0])
-      if (selection.reason) return { state: 'unsupported', message: selection.reason, ...origin }
+      if (selection.reason)
+        return {
+          state: 'unsupported',
+          message: selection.reason,
+          ...(selection.diagnostic ? { diagnostic: selection.diagnostic } : {}),
+          ...origin,
+        }
       if (!selection.directory)
         return { state: 'selection_required', candidates: selection.candidates, ...origin }
       const invocation: SkillInstallInvocation = {
@@ -299,6 +360,10 @@ export function createSkillImportService(options: {
       plans.set(prepared.proposalId, { owner, invocation, result, expires: Date.now() + 10 * 60_000, stage })
       retained = true
       return result
+    } catch (error) {
+      const failed = importFailure(error)
+      if (failed) return failed
+      throw error
     } finally {
       preparing--
       if (!retained) removeStage(stage)
@@ -326,10 +391,35 @@ export function createSkillImportService(options: {
           throw rpcError('SEMANTIC_REJECTED', { reason: 'COMMAND_ID_CONFLICT' })
         return existing.task
       }
-      if (commands.size >= 64) throw rpcError('SEMANTIC_REJECTED', { reason: 'SKILL_INSTALL_BUSY' })
+      // A status read must stay available after the replay history fills.
+      if (params.action === 'status') return execute(params, granted)
+      if (commands.size >= 64) {
+        for (const [id, command] of commands) {
+          if (!command.settled) continue
+          const proposalId = command.result?.proposalId
+          const plan = proposalId ? plans.get(proposalId) : undefined
+          if (
+            proposalId &&
+            (running.has(proposalId) || (plan && ['prepared', 'running'].includes(plan.result.state)))
+          )
+            continue
+          commands.delete(id)
+          if (commands.size < 64) break
+        }
+        if (commands.size >= 64) throw rpcError('SEMANTIC_REJECTED', { reason: 'SKILL_INSTALL_BUSY' })
+      }
       const task = execute(params, granted)
-      // Status is live, never frozen by a prior read command.
-      if (params.action !== 'status') commands.set(key, { payload, task, expires: Date.now() + 10 * 60_000 })
+      const command: ImportCommand = { payload, task, expires: Date.now() + 10 * 60_000, settled: false }
+      commands.set(key, command)
+      void task.then(
+        (result) => {
+          command.result = result
+          command.settled = true
+        },
+        () => {
+          command.settled = true
+        },
+      )
       return task
     },
     async close() {
