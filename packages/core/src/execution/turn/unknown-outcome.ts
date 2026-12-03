@@ -17,6 +17,8 @@ export type UnknownOutcomeReconciliation = Readonly<{
   rows: EventInput[]
   park?: EventInput
   answer?: 'happened' | 'not-happened'
+  /** Refused because nobody attends the turn: no one could confirm it, and the turn goes on. */
+  unconfirmed?: true
 }>
 
 /** Shared human reconciliation, before the unknown result and settlement commit together. */
@@ -97,7 +99,7 @@ export async function unknownOutcomeRows(
   // the outcome still unknown. Nothing runs again: an uncertain call is never replayed, and the
   // model's result says to inspect the state before retrying.
   if (snapshot.result?.reason === 'unavailable' && snapshot.result.code === 'unattended-refused')
-    return { rows: [marker] }
+    return { rows: [marker], unconfirmed: true }
   // Still open, or closed without an answer (deadline, no approver): the turn stops on the question.
   return { rows: [marker, ...(decision.park ? [decision.park] : [])], park: marker }
 }
@@ -137,7 +139,12 @@ export function unknownOutcomeMessage(
 }
 
 /** The person's answer to "did it happen?", for the model reading the unknown result. */
-export function reconciledMessage(answer: 'happened' | 'not-happened' | undefined): string {
+export function reconciledMessage({
+  answer,
+  unconfirmed,
+}: Pick<UnknownOutcomeReconciliation, 'answer' | 'unconfirmed'>): string {
+  if (unconfirmed)
+    return '. Nobody could confirm whether it happened in this unattended run; inspect the current state before retrying, and do not rerun it unchanged.'
   if (answer === 'happened') return '. The user confirmed that it happened; do not run it again.'
   if (answer === 'not-happened')
     return '. The user confirmed that it did not happen; check the current state before trying again.'

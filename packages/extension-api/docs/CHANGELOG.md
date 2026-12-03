@@ -17,7 +17,11 @@ API additions require a minor version; removals or semantic changes require a ma
   tool permission request or outward checkpoint is withdrawn after delivery and the call's result is
   `UNATTENDED_APPROVAL_REFUSED`; a `business.confirm` request that full access cannot answer is
   answered at once with `{ reason: 'unavailable', code: 'unattended-refused' }`, which
-  `decisions.get` and `decisions.wait` return as resolved.
+  `decisions.get` and `decisions.wait` return as resolved. An unknown-outcome question refused this
+  way no longer parks: the call's result stays `TOOL_OUTCOME_UNKNOWN`, says nobody could confirm it,
+  and the turn continues (the call is never run again). This also applies to scheduled and webhook
+  runs whose input sets `unattendedApproval: 'refuse'`, and to a child session (not opened for a
+  role) started from an unattended turn, which refuses unanswered approvals instead of parking.
 - Persistence providers can record an unbounded child's admission reservation in
   `ChildTaskRecord.unboundedFloorMicro`. This optional field keeps the original
   grant available when another caller uses a different fan-out limit.

@@ -1,4 +1,5 @@
 import type { Disposer, HookReturnMap } from '@agnes/extension-api'
+import { sanitize } from '@agnes/extension-api/host'
 import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
 import type {
   McpCatalogAdjustment,
@@ -50,11 +51,14 @@ const PLAIN_NAME = /^[A-Za-z0-9_.:-]{1,64}$/
 const MAX_LISTED = 8
 const MAX_SERVERS = 4
 
-/** A configured display name on one line and bounded, as the deferred-tool listing shows it. */
+/**
+ * A configured display name on one bounded line: the shared sanitizer drops zero-width, bidi and
+ * framing characters, and every other control character (C0, C1, U+2028/2029) becomes a space.
+ */
 function serverName(name: string): string {
   return (
-    name
-      .replace(/[\t\r\n]+/gu, ' ')
+    sanitize(name)
+      .replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')
       .trim()
       .slice(0, 100) || 'unnamed'
   )

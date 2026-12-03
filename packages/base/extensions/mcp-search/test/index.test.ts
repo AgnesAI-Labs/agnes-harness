@@ -127,7 +127,7 @@ describe('mcpReadinessContext', () => {
   })
 
   it('puts each server name on one bounded line and caps how many servers it names', () => {
-    const names = ['Docs\n\tTools', ...['B', 'C', 'D', 'E', 'F'], 'x'.repeat(150)]
+    const names = ['Docs\n\tTo\u202eo\u200bls\u2028\u0085', ...['B', 'C', 'D', 'E', 'F'], 'x'.repeat(150)]
     const note = mcpReadinessContext(names.map((name) => ({ name, state: 'connecting' as const })))
     const content = note.sections?.[0]?.content ?? ''
     expect(content).toMatch(/^MCP servers still connecting: Docs Tools, B, C, D, and 3 more\. /)

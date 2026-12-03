@@ -198,6 +198,7 @@ describe('an unknown outcome the user answers', () => {
       const [status] = await results(s)
       expect(status).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
       expect(status?.content[0]?.text).toContain('the outcome of remote_action is unknown')
+      expect(status?.content[0]?.text.includes('Nobody could confirm whether it happened')).toBe(!parks)
       if (parks) expect(phase).toEqual({ phase: 'terminal', reason: 'parked' })
       else {
         expect(phase).not.toEqual({ phase: 'terminal', reason: 'parked' })
