@@ -1,6 +1,7 @@
 import { withRemoteFrontend } from '@agnes/protocol'
 import { Button, Disclosure, MetaText, useDocumentLanguage } from '@agnes/web-ui'
 import { useEffect, useRef, useState } from 'react'
+import { channelText } from '../channels/channel-locale.js'
 import { openChannelDialog } from './channel-dialog-state.js'
 import { channelsChanged } from './channel-model.js'
 import { ChannelPairings } from './channel-pairing.js'
@@ -66,6 +67,8 @@ export function ConnectionCard({
     }
   }
   const first = row.bindings[0]
+  const connectionState = channelConnectionState(row.connection)
+  const lang = zh ? 'zh-CN' : 'en'
   const title =
     row.label ||
     first?.sessionTitle ||
@@ -129,15 +132,27 @@ export function ConnectionCard({
             {row.recovery && (
               <span>{zh ? '启动失败，可删除实例' : 'Startup failed; instance can be deleted'}</span>
             )}
+            {connectionState === 'degraded' && (
+              <span>{channelText('channel.status.degradedHint', undefined, lang)}</span>
+            )}
+            {connectionState === 'auth-expired' && (
+              <span data-testid="channel-auth-expired-hint">
+                {channelText('channel.status.authExpiredHint', undefined, lang)}
+              </span>
+            )}
           </div>
         </div>
-        <ChannelStatus state={channelConnectionState(row.connection)} zh={zh} />
+        <ChannelStatus state={connectionState} zh={zh} />
         <Button
           size="small"
           disabled={busy || removing || !!pending.current || row.unavailable}
           onClick={() => openChannelDialog({ extension: group.provider.extension, instanceId: row.id })}
         >
-          {zh ? '配置与绑定' : 'Manage connection'}
+          {connectionState === 'auth-expired'
+            ? channelText('channel.status.reauthenticate', undefined, lang)
+            : zh
+              ? '配置与绑定'
+              : 'Manage connection'}
         </Button>
       </div>
       <Disclosure

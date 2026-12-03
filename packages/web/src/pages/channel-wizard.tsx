@@ -1,6 +1,12 @@
-import type { ProfileServiceReceipt } from '@agnes/protocol'
+import type { ChannelAuthAccountMeta, ProfileServiceReceipt } from '@agnes/protocol'
 import { Button, Field, Segmented, Select, SettingsInput } from '@agnes/web-ui'
 import { useEffect, useId, useRef, useState } from 'react'
+import {
+  type ChannelAuthCompletedPayload,
+  type ChannelAuthMode,
+  ChannelAuthSection,
+  defaultAuthMode,
+} from './channel-auth-flow.js'
 import { closeChannelDialog } from './channel-dialog-state.js'
 import { type CredentialResolver, InstanceForm } from './channel-instance.js'
 import { channelsChanged, useApprovalAutoResume } from './channel-model.js'
@@ -105,6 +111,10 @@ export function ConnectionWizard({
   const [failed, setFailed] = useState(false)
   const [restarted, setRestarted] = useState(false)
   const [message, setMessage] = useState('')
+  const [authMode, setAuthMode] = useState<ChannelAuthMode>(() =>
+    defaultAuthMode(group.provider, Boolean(existing)),
+  )
+  const [authCompletedMeta, setAuthCompletedMeta] = useState<ChannelAuthAccountMeta | null | undefined>()
   const alive = useRef(false)
   const busyRef = useRef(false)
   const queuedResume = useRef(false)
@@ -299,6 +309,16 @@ export function ConnectionWizard({
   const selectedWorkspace = context?.workspaces.find((item) => item.path === value.workspace)
   const locked = busy || !!pending
 
+  const handleAuthCompleted = ({ credentialRefs, accountMeta }: ChannelAuthCompletedPayload) => {
+    setAuthCompletedMeta(accountMeta ?? null)
+    setValue((previous) => ({
+      ...previous,
+      credentialRefs: { ...previous.credentialRefs, ...credentialRefs },
+      ...(!previous.label?.trim() && accountMeta?.displayName ? { label: accountMeta.displayName } : {}),
+    }))
+    setMessage('')
+  }
+
   return (
     <>
       <Field label={zh ? '连接名称' : 'Connection name'} optional htmlFor={`${id}-label`}>
@@ -386,12 +406,28 @@ export function ConnectionWizard({
           </p>
         )}
       </div>
+      <ChannelAuthSection
+        call={call}
+        provider={group.provider}
+        config={value.config}
+        authMode={authMode}
+        completedMeta={authCompletedMeta}
+        zh={zh}
+        disabled={locked}
+        onAuthModeChange={(nextMode) => {
+          setAuthMode(nextMode)
+          if (nextMode !== 'credentials') setAuthCompletedMeta(undefined)
+        }}
+        onCompleted={handleAuthCompleted}
+        onRestart={() => setAuthCompletedMeta(undefined)}
+      />
       <InstanceForm
         value={value}
         provider={group.provider}
         credentials={credentials}
         disabled={locked}
         zh={zh}
+        hideCredentials={authMode !== 'credentials' && authCompletedMeta === undefined}
         onChange={setValue}
         resolveCredentials={resolveCredentials}
       />

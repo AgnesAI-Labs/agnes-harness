@@ -5,16 +5,17 @@ import { type Client, JsonRpcError } from '@agnes/sdk'
 import {
   type Block,
   type ChannelAdapter,
+  type ChannelCheckpointPort,
   type ChannelEvent,
   type ChannelMessage,
   type ChatTarget,
   type MessageRef,
   sessionKeyFor,
 } from '../adapter.js'
+import type { ReadChannelArtifact } from '../artifact-delivery.js'
 import { fromBot } from '../builtin-subscriptions.js'
 import { ChannelError } from '../errors.js'
 import { Approval } from './approval.js'
-import { backoffDelays } from './backoff.js'
 import type { RunnerConfig } from './config.js'
 import { type HealthzHandle, startHealthz } from './health.js'
 import { Inbound } from './inbound.js'
@@ -23,7 +24,6 @@ import { noticeText } from './notices.js'
 import { Outbound } from './outbound.js'
 import { RefStore } from './ref-store.js'
 import {
-  abortableDelay,
   cancelled,
   isDaemonNotice,
   nodeHasSlotAction,
@@ -33,6 +33,12 @@ import {
   settleTasks,
 } from './runner-utils.js'
 import { type BoundSession, SessionCache } from './session-cache.js'
+import {
+  connectAdapterWithRetry,
+  createTransportController,
+  type RunnerAccountMeta,
+  type RunnerChannelState,
+} from './transport-state.js'
 import { createUnboundHandler, type RunnerBindingHooks } from './unbound.js'
 
 export type RunnerLog = {
@@ -70,12 +76,16 @@ export type RunnerDeps = {
   strictShutdown?: boolean
   bindings?: RunnerBindingHooks
   interactions?: InteractionAdmission
+  checkpoint?: ChannelCheckpointPort
+  readArtifact?: ReadChannelArtifact
   now?: () => number
 }
 
 export type RunnerStatus = {
-  channel: 'connected' | 'reconnecting' | 'stopped'
+  channel: RunnerChannelState
   daemon: 'connecting' | 'connected' | 'reconnecting' | 'closed'
+  reasonCode?: string
+  account?: RunnerAccountMeta
   lastEventAt?: string
   sessions: number
   degraded: string[]
@@ -141,6 +151,18 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   const now = dependencies.now ?? Date.now
   const refMaxAgeMs = dependencies.refMaxAgeMs ?? 30 * 24 * 60 * 60 * 1_000
   refs.gc(now() - refMaxAgeMs)
+  let phase: 'new' | 'starting' | 'running' | 'stopping' | 'stopped' = 'new'
+  let intake = true
+  const approvalWatches = new Map<string, { session: object; dispose(): void }>()
+  const transport = createTransportController({
+    onAuthExpired() {
+      intake = false
+      for (const watch of approvalWatches.values()) watch.dispose()
+      approvalWatches.clear()
+      outbound.halt()
+      if (phase === 'running') void dependencies.adapter.disconnect().catch(() => undefined)
+    },
+  })
   const outbound = new Outbound({
     adapter: dependencies.adapter,
     nativeInteractions: !!dependencies.interactions,
@@ -150,6 +172,8 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     caps: dependencies.adapter.capabilities(),
     limits: dependencies.adapter.manifest.limits,
     log: dependencies.log,
+    assertSendable: () => transport.assertSendable(),
+    ...(dependencies.readArtifact ? { readArtifact: dependencies.readArtifact } : {}),
     onHistoryRefused: async (key, error) => {
       const target = targets.get(key)
       return target !== undefined && inbound.refuseHistory(key, target, error)
@@ -157,7 +181,6 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   })
   const targets = new Map<string, { chatId: string; threadId?: string }>()
   const requesters = new Map<string, string>()
-  const approvalWatches = new Map<string, { session: object; dispose(): void }>()
   const approval = new Approval({
     adapter: dependencies.adapter,
     client: dependencies.client,
@@ -276,13 +299,10 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       })
     : undefined
   const subscribers: Array<(event: ChannelEvent) => void> = []
-  let phase: 'new' | 'starting' | 'running' | 'stopping' | 'stopped' = 'new'
-  let channelState: RunnerStatus['channel'] = 'stopped'
   let daemonState: RunnerStatus['daemon'] = 'closed'
   let lastEventAt: string | undefined
   let startPromise: Promise<void> | undefined
   let shutdownPromise: Promise<void> | undefined
-  let intake = true
   let healthz: HealthzHandle | undefined
   const unsubscribers: Array<() => void> = []
   const pendingInbound = new Set<Promise<void>>()
@@ -318,6 +338,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       }
     },
     async activate(key, target) {
+      transport.assertSendable()
       if ((dependencies.bindings?.resolve(key)?.mode ?? 'sync') === 'context-only') {
         outbound.detach(key)
         return
@@ -330,6 +351,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     },
 
     async watchManaged(key, sessionId, target, assertCurrent) {
+      transport.assertSendable()
       const pending = managedActivations.get(key)
       if (pending) {
         await pending
@@ -433,7 +455,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
 
     status() {
       return {
-        channel: channelState,
+        ...transport.status(),
         daemon: daemonState,
         ...(lastEventAt === undefined ? {} : { lastEventAt }),
         sessions: cache.keys().length,
@@ -458,7 +480,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   }
 
   const receive = (event: ChannelEvent): void => {
-    if (!intake || abort.signal.aborted) return
+    if (!intake || transport.isAuthExpired() || abort.signal.aborted) return
     dependencies.bindings?.observe(event)
     if (dependencies.bindings?.intercept?.(event)) {
       lastEventAt = new Date().toISOString()
@@ -584,7 +606,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       unsubscribers.push(dependencies.client.on('generationChanged', recover('generationChanged')))
       unsubscribers.push(
         dependencies.client.on('notice', (payload) => {
-          if (abort.signal.aborted || !isDaemonNotice(payload)) return
+          if (abort.signal.aborted || transport.isAuthExpired() || !isDaemonNotice(payload)) return
           // Profile invalidations are consumed by the Web client. They deliberately carry
           // profile scope instead of a session id, so channel routing must ignore them before
           // narrowing to the session-scoped notice variants below.
@@ -616,43 +638,24 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         }),
       )
 
-      await connectWithRetry(3)
+      await connectAdapterWithRetry({
+        adapter: dependencies.adapter,
+        secrets: dependencies.secrets,
+        log: dependencies.log,
+        signal: abort.signal,
+        ...(dependencies.backoff ? { backoff: dependencies.backoff } : {}),
+        ...(dependencies.checkpoint ? { checkpoint: dependencies.checkpoint } : {}),
+        maxAttempts: 3,
+        transport,
+        onEvent: receive,
+        ...(dependencies.bindings?.restore ? { restore: dependencies.bindings.restore } : {}),
+        safeWarn,
+      })
       if (abort.signal.aborted) throw cancelled()
       phase = 'running'
     } catch (error) {
       await shutdown()
       throw error
-    }
-  }
-
-  async function connectWithRetry(maxAttempts: number): Promise<void> {
-    const delays = backoffDelays(dependencies.backoff)
-    channelState = 'reconnecting'
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (abort.signal.aborted) throw cancelled()
-      try {
-        await dependencies.adapter.connect({
-          credentials: dependencies.secrets,
-          signal: abort.signal,
-          onEvent: receive,
-          log: dependencies.log,
-        })
-        if (abort.signal.aborted) {
-          await dependencies.adapter.disconnect().catch(() => undefined)
-          throw cancelled()
-        }
-        await dependencies.bindings?.restore?.()
-        channelState = 'connected'
-        return
-      } catch {
-        await dependencies.adapter.disconnect().catch(() => undefined)
-        if (abort.signal.aborted) throw cancelled()
-        safeWarn('channel connection attempt failed', { attempt })
-        if (attempt === maxAttempts) {
-          throw new ChannelError('E_CONNECT_FAILED', `channel connection failed after ${attempt} attempts`)
-        }
-        await abortableDelay(delays.next().value, abort.signal)
-      }
     }
   }
 
@@ -667,7 +670,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       phase = 'stopping'
       intake = false
       clearInterval(gcTimer)
-      channelState = 'stopped'
+      transport.markStopped()
       if (healthz !== undefined) {
         const closed = await settlePromises(
           [healthz.close().catch(() => safeWarn('channel health server close failed'))],

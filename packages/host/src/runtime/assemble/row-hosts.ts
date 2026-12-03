@@ -185,6 +185,7 @@ export function createRowHosts(
     resolveSecret: proc.secrets,
     channelLog: deps.log,
     channelDirectory: proc.channelDirectory,
+    ...channelAuthBackend(proc),
     channelRemember: channels.remember,
     channelTargets: proc.channelTargets,
     channelCurrent: (owner, integrity, revision) =>
@@ -265,6 +266,16 @@ function bundledAppBackend(ctx: AssemblyContext, scope: ReturnType<typeof backen
   // One hub per assembly: its channel rows attach here and the bundled app's grant reads it.
   const channels = new BundledAppChannelHub()
   return { bundledApp: { stateRoot: join(ctx.deps.dataDir, 'bundled-apps'), scope, client, channels } }
+}
+
+/** Channel auth provider registry and unload cleanup bound to the profile's Host-held auth manager. */
+function channelAuthBackend(proc: ProcessServices) {
+  return {
+    channelAuthProviders: proc.channelAuthProviders,
+    onChannelUnloaded: (extension: string) => {
+      void proc.channelAuth.cancelExtension(extension)
+    },
+  }
 }
 
 export type RowHosts = ReturnType<typeof createRowHosts>

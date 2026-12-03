@@ -1,4 +1,4 @@
-import { dirname } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { hasChildControl, recoverCreatingChildAttempts } from '@agnes/core'
 import { ownHomes, ownStateRoots, privateStateRoots } from '@agnes/host-common/paths'
 import {
@@ -6,10 +6,17 @@ import {
   type HostLockedPackageMutationRuntime,
 } from '@agnes/host-computer-use/computer-use/locked-package-mutation-runtime'
 import { ProfileActivations } from '@agnes/host-extensions/profile/activation'
+import {
+  type ChannelAuthManager,
+  type ChannelAuthProviderEntry,
+  createChannelAuthManager,
+} from '@agnes/host-extensions/profile/channel-auth'
 import { ChannelTargets } from '@agnes/host-extensions/profile/channel-targets'
 import { ProfileManagedResources } from '@agnes/host-extensions/profile/managed'
 import { ProfileStreams } from '@agnes/host-extensions/profile/streams'
 import { ProfileWakeBindings } from '@agnes/host-extensions/profile/wakes'
+import { createCredentialStore } from '@agnes/host-infrastructure/adapters/credential-store'
+import { resolveFileSecretsDirectory } from '@agnes/host-infrastructure/adapters/file-secrets-dir'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import { createSessionGitWorktreeService } from '@agnes/host-infrastructure/git-worktrees'
 import type { WindowsAclExecution } from '@agnes/host-infrastructure/windows-acl/execution'
@@ -29,6 +36,8 @@ import type { PackageSet } from './packages.js'
  */
 export type ProcessServices = Readonly<{
   channelDirectory: Map<string, () => import('@agnes/protocol').JsonValue>
+  channelAuthProviders: Map<string, () => ChannelAuthProviderEntry>
+  channelAuth: ChannelAuthManager
   /** Pairings of channel chats to managed services; one per profile in this process. */
   channelTargets: ChannelTargets
   profileManaged: ProfileManagedResources
@@ -76,6 +85,31 @@ async function openWindowsAcl(
     localProviderId: RELEASE_DEFAULTS.sandboxProvider,
     pid: process.pid,
     nodeExecutable: adapters.windowsNodeExecutable,
+  })
+}
+
+function openChannelAuth(
+  ctx: AssemblyContext,
+  providers: ReadonlyMap<string, () => ChannelAuthProviderEntry>,
+): ChannelAuthManager {
+  const secretsConfig = ctx.profile.adapters.secrets
+  const secretsDir =
+    secretsConfig.kind === 'file'
+      ? resolveFileSecretsDirectory({ path: secretsConfig.path, dataDir: ctx.dataDir })
+      : undefined
+  const store =
+    secretsDir && basename(secretsDir) === 'secrets'
+      ? createCredentialStore({ root: dirname(secretsDir) })
+      : undefined
+  return createChannelAuthManager({
+    providers,
+    ...(store
+      ? {
+          writeSecret: (ref, value) => store.putApiKey(ref, value),
+          removeSecret: (ref) => store.remove(ref),
+        }
+      : {}),
+    log: ctx.deps.log,
   })
 }
 
@@ -171,8 +205,13 @@ export async function openProcessServices(ctx: AssemblyContext, pkgs: PackageSet
     channelTargets.targets,
   )
   rollback.push('profile-managed', () => profileManaged.close())
+  const channelAuthProviders = new Map<string, () => ChannelAuthProviderEntry>()
+  const channelAuth = openChannelAuth(ctx, channelAuthProviders)
+  rollback.push('channel-auth', () => channelAuth.close())
   return {
     channelDirectory: new Map(),
+    channelAuthProviders,
+    channelAuth,
     channelTargets: channelTargets.targets,
     profileManaged,
     profileStreams: new ProfileStreams(ctx.profile.name, profileActivations),

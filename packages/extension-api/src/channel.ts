@@ -1,7 +1,34 @@
 import type { ChannelManifest, JsonValue } from '@agnes/protocol'
 import { validateChannelManifest } from '@agnes/protocol'
-import type { ChannelAdapter } from './channel-contract.js'
+import type {
+  ChannelAdapter,
+  ChannelAdapterLog,
+  ChannelAuthAccountMeta,
+  ChannelAuthFlow,
+  ChannelAuthMode,
+  ChannelAuthPublicStep,
+  ChannelAuthStartInput,
+  ChannelAuthStep,
+  ChannelCheckpointPort,
+  ChannelInteractiveAuthMode,
+  ChannelTransportState,
+  ChannelTransportStateUpdate,
+} from './channel-contract.js'
 import { defineKind, type ProviderIdentity } from './provider-kind.js'
+
+export type {
+  ChannelAdapterLog,
+  ChannelAuthAccountMeta,
+  ChannelAuthFlow,
+  ChannelAuthMode,
+  ChannelAuthPublicStep,
+  ChannelAuthStartInput,
+  ChannelAuthStep,
+  ChannelCheckpointPort,
+  ChannelInteractiveAuthMode,
+  ChannelTransportState,
+  ChannelTransportStateUpdate,
+}
 
 /** Platform implementation; the backend owns credentials, routing and runners. */
 export interface ChannelProvider extends ProviderIdentity {
@@ -9,19 +36,30 @@ export interface ChannelProvider extends ProviderIdentity {
   /** Non-sensitive adapter options rendered by the shared channel settings page. */
   readonly configSchema?: import('./services.js').ServiceDef['inputSchema']
   create(input: { config: JsonValue }): Promise<ChannelAdapter> | ChannelAdapter
+  /** Optional Host-driven interactive authentication flow (QR or device-code). */
+  startAuth?(input: ChannelAuthStartInput): Promise<ChannelAuthFlow>
 }
 export const channelKind = defineKind<ChannelProvider>({
   kind: 'channel',
   scope: 'generation',
   validate(provider) {
     const result = validateChannelManifest(provider.manifest)
-    if (!result.ok || provider.manifest.id !== provider.id || typeof provider.create !== 'function')
+    if (
+      !result.ok ||
+      provider.manifest.id !== provider.id ||
+      typeof provider.create !== 'function' ||
+      (provider.startAuth !== undefined && typeof provider.startAuth !== 'function')
+    )
       throw new TypeError('Invalid channel provider')
     const m = provider.manifest
+    const declaredCredentialKeys = new Set([...m.credentials.required, ...m.credentials.optional])
     if (
       !m.connection.modes.includes(m.connection.default) ||
       m.credentials.required.some((key) => m.credentials.optional.includes(key)) ||
-      (m.events.supported.includes('cardAction') && !m.capabilities.card)
+      (m.events.supported.includes('cardAction') && !m.capabilities.card) ||
+      (m.auth !== undefined &&
+        (!m.auth.modes.includes(m.auth.default) ||
+          m.auth.credentialKeys.some((key) => !declaredCredentialKeys.has(key))))
     )
       throw new TypeError('Invalid channel manifest relationships')
   },
@@ -67,6 +105,7 @@ export interface ChannelRuntime {
     session: { id: string; workspace: string },
   ): Promise<JsonValue>
   reconfigure?(next: ChannelConfiguration): Promise<void>
+  startAuth?(input: ChannelAuthStartInput): Promise<ChannelAuthFlow>
 }
 
 /** Current-session binding uses the normal session effect journal and backend session identity. */

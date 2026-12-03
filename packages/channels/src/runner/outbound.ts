@@ -2,6 +2,7 @@ import type { ChannelAttachmentVerbosity } from '@agnes/extension-api'
 import type { ChannelCapabilities, ChannelManifest, UITimeline } from '@agnes/protocol'
 import type { Session } from '@agnes/sdk'
 import type { Block, ChannelAdapter, ChannelMessage, ChatTarget, MessageRef } from '../adapter.js'
+import { hydrateOutboundMessage, type ReadChannelArtifact } from '../artifact-delivery.js'
 import { type DegradedCap, degrade } from '../degrade.js'
 import { backoffDelays } from './backoff.js'
 import type { RunnerConfig } from './config.js'
@@ -38,6 +39,8 @@ type OutboundDeps = {
   reconcileMs?: number
   nativeInteractions?: boolean
   onHistoryRefused?: (key: string, error: unknown) => Promise<boolean>
+  assertSendable?: () => void
+  readArtifact?: ReadChannelArtifact
 }
 
 type Watermark = Pick<UITimeline, 'generation' | 'upto'>
@@ -148,7 +151,12 @@ export class Outbound {
    * owner. It shares the account rate with session lanes and keeps one message per second per chat.
    */
   async sendDirect(chat: ChatTarget, block: Block, deliveryKey: string): Promise<MessageRef> {
-    return this.sendThrottled(chat, degrade({ blocks: [block] }, this.dependencies.caps).msg, deliveryKey)
+    this.dependencies.assertSendable?.()
+    return this.sendThrottled(
+      chat,
+      degrade({ blocks: [block] }, this.dependencies.caps, { limits: this.dependencies.limits }).msg,
+      deliveryKey,
+    )
   }
 
   /**
@@ -156,7 +164,10 @@ export class Outbound {
    * reply is, each part throttled as `sendDirect`. Part `i > 0` sends under `<deliveryKey>:<i>`.
    */
   async sendMessage(chat: ChatTarget, message: ChannelMessage, deliveryKey?: string): Promise<MessageRef> {
-    const pieces = this.split(degrade(message, this.dependencies.caps).msg)
+    this.dependencies.assertSendable?.()
+    const pieces = this.split(
+      degrade(message, this.dependencies.caps, { limits: this.dependencies.limits }).msg,
+    )
     let first: MessageRef | undefined
     for (const [index, piece] of pieces.entries()) {
       const key = deliveryKey === undefined || index === 0 ? deliveryKey : `${deliveryKey}:${index}`
@@ -168,6 +179,7 @@ export class Outbound {
   }
 
   private async sendThrottled(chat: ChatTarget, message: ChannelMessage, deliveryKey?: string) {
+    this.dependencies.assertSendable?.()
     if (this.stopped) throw new Error('channel outbound stopped')
     let bucket = this.chatBuckets.get(chat.chatId)
     if (bucket === undefined) {
@@ -176,6 +188,7 @@ export class Outbound {
       this.chatBuckets.set(chat.chatId, bucket)
     }
     await this.takeTokens(bucket, this.direct.signal)
+    this.dependencies.assertSendable?.()
     const { deliveryKey: _replaced, ...target } = chat
     return this.dependencies.adapter.send(
       deliveryKey === undefined ? target : { ...target, deliveryKey },
@@ -184,8 +197,17 @@ export class Outbound {
   }
 
   async updateDirect(ref: MessageRef, block: Block): Promise<void> {
+    this.dependencies.assertSendable?.()
     if (this.stopped) throw new Error('channel outbound stopped')
-    await this.dependencies.adapter.update(ref, degrade({ blocks: [block] }, this.dependencies.caps).msg)
+    await this.dependencies.adapter.update(
+      ref,
+      degrade({ blocks: [block] }, this.dependencies.caps, { limits: this.dependencies.limits }).msg,
+    )
+  }
+
+  halt(): void {
+    this.direct.abort()
+    for (const key of this.keys()) this.detach(key)
   }
 
   async stop(): Promise<void> {
@@ -233,11 +255,14 @@ export class Outbound {
         const delays = backoffDelays(retry)
         for (let attempt = 1; attempt <= attempts; attempt++) {
           try {
+            this.dependencies.assertSendable?.()
             await this.take(lane)
+            this.dependencies.assertSendable?.()
             await this.dependencies.adapter.send({ ...lane.chat, deliveryKey }, message)
             return
           } catch (error) {
             if (!this.isCurrent(sessionKey, lane) || attempt === attempts) throw error
+            this.dependencies.assertSendable?.()
             await delay(delays.next().value, lane.stop.signal)
           }
         }
@@ -382,8 +407,24 @@ export class Outbound {
       // An incomplete first delivery is still a new message on retry; changing degradation
       // semantics mid-revision would invalidate already persisted multipart progress.
       const updating = previous?.complete === true || previous?.isUpdate === true
-      const rendered = degrade(message, this.dependencies.caps, { updating })
-      this.recordDegradation(sessionKey, lane, rendered.degraded)
+      const hydrated = await hydrateOutboundMessage({
+        sessionId: lane.session.id,
+        message,
+        caps: this.dependencies.caps,
+        limits: this.dependencies.limits,
+        ...(this.dependencies.readArtifact ? { readArtifact: this.dependencies.readArtifact } : {}),
+        signal: lane.stop.signal,
+        log: this.dependencies.log,
+      })
+      if (!this.isCurrent(sessionKey, lane)) return
+      const rendered = degrade(hydrated.message, this.dependencies.caps, {
+        updating,
+        limits: this.dependencies.limits,
+      })
+      const degradedCaps: DegradedCap[] = hydrated.degradedAttachment
+        ? [...new Set<DegradedCap>([...rendered.degraded, 'attachment'])]
+        : rendered.degraded
+      this.recordDegradation(sessionKey, lane, degradedCaps)
       const delivered = await this.deliverNode(
         sessionKey,
         lane,
@@ -417,7 +458,9 @@ export class Outbound {
       const pieceHash = contentHash(piece)
       const existing = parts[index]
       if (existing?.contentHash === pieceHash) continue
+      this.dependencies.assertSendable?.()
       await this.take(lane)
+      this.dependencies.assertSendable?.()
       let ref: MessageRef
       if (existing !== undefined && canReuse) {
         await this.dependencies.adapter.update(existing.ref, piece)
@@ -427,16 +470,19 @@ export class Outbound {
           ...lane.chat,
           deliveryKey: `${sessionKey}\0${lane.session.id}\0${nodeId}\0${index}\0${pieceHash}`,
         }
-        this.dependencies.refs.putIntent(sessionKey, lane.session.id, {
-          nodeId,
-          hash,
-          index,
-          pieceHash,
-          piece,
-          target,
-          parts: [...parts],
-          isUpdate,
-        })
+        const hasBinaryFile = piece.blocks.some((block) => block.kind === 'file' && block.bytes !== undefined)
+        if (!hasBinaryFile) {
+          this.dependencies.refs.putIntent(sessionKey, lane.session.id, {
+            nodeId,
+            hash,
+            index,
+            pieceHash,
+            piece,
+            target,
+            parts: [...parts],
+            isUpdate,
+          })
+        }
         ref = await this.dependencies.adapter.send(target, piece)
       }
       const interactive = piece.blocks.find((block) => block.kind === 'surface' || block.kind === 'approval')
@@ -471,7 +517,9 @@ export class Outbound {
         blocks: [{ kind: 'text', markdown: tombstoneText }],
       }
       for (const extra of parts.slice(pieces.length)) {
+        this.dependencies.assertSendable?.()
         await this.take(lane)
+        this.dependencies.assertSendable?.()
         await this.dependencies.adapter.update(extra.ref, tombstone)
       }
       parts.length = pieces.length
@@ -485,7 +533,9 @@ export class Outbound {
   private async recoverIntent(sessionKey: string, lane: Lane, intent: SendIntent): Promise<void> {
     if (!this.isCurrent(sessionKey, lane)) return
     await lane.assertCurrent?.()
+    this.dependencies.assertSendable?.()
     await this.take(lane)
+    this.dependencies.assertSendable?.()
     const ref = await this.dependencies.adapter.send(intent.target, intent.piece)
     const interactive = intent.piece.blocks.find(
       (block) => block.kind === 'surface' || block.kind === 'approval',

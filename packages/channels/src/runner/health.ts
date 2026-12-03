@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import type { Socket } from 'node:net'
 import type { Runner, RunnerStatus } from './runner.js'
+import { sanitizeReasonCode } from './transport-state.js'
 
 export type HealthzHandle = {
   port: number
@@ -30,9 +31,11 @@ export async function startHealthz(runner: Pick<Runner, 'status'>, port: number)
       status = { channel: 'stopped', daemon: 'closed', sessions: 0, degraded: [] }
     }
     const healthy = status.channel === 'connected' && status.daemon === 'connected'
+    const reasonCode = sanitizeReasonCode(status.reasonCode)
     const body = JSON.stringify({
       channel: status.channel,
       daemon: status.daemon,
+      ...(reasonCode === undefined ? {} : { reasonCode }),
       ...(status.lastEventAt === undefined ? {} : { lastEventAt: status.lastEventAt }),
       sessions: status.sessions,
       uptimeSec: Math.floor(Math.max(0, Date.now() - startedAt) / 1_000),

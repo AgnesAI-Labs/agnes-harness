@@ -26,13 +26,19 @@ export type Instance = {
   requireMention: boolean
   config?: JsonValue
 }
+export type ConnectionStatus = {
+  channel: string
+  daemon: string
+  reasonCode?: string
+  account?: { accountId?: string; displayName?: string }
+}
 export type SessionInstance = {
   id: string
   label?: string
   mode?: 'shared' | 'dedicated'
   unboundPolicy?: 'guide' | 'auto-create' | 'silent'
   version: number
-  connection: { channel: string; daemon: string } | null
+  connection: ConnectionStatus | null
   recovery?: boolean
   targets: {
     id: string

@@ -58,7 +58,12 @@ export function channelState(metadata: PersistenceMetadataPort, profile: string)
         const store = metadata.namespace(owner, `profile:${profile}:managed:channel`)
         store.transaction(() => {
           for (const { key } of store.entries())
-            if (key === 'managed-config:channel' || key.startsWith('bindings:')) store.delete(key)
+            if (
+              key === 'managed-config:channel' ||
+              key.startsWith('bindings:') ||
+              key.startsWith('checkpoint:')
+            )
+              store.delete(key)
         })
       }
       index.delete(packageId)
@@ -261,6 +266,7 @@ export function channelControls(
   }
   return {
     ...createSessionChannels({ proc, kernel, seams: tree.seams, log }),
+    channelAuth: proc.channelAuth,
     channelCatalog: () => {
       const providers = [...proc.channelDirectory].flatMap(([extension, read]) => {
         try {

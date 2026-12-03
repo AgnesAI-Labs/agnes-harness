@@ -12,6 +12,7 @@ import { rpcError } from '@agnes/protocol'
 import { frozenJson } from '../ext-host/frozen-json.js'
 import { pluginRowSource } from '../ext-host/row-extension-host.js'
 import type { BundledAppHost } from './bundled-app.js'
+import type { ChannelAuthProviderEntry } from './channel-auth.js'
 import type { ChannelRuntimeFactory } from './channel-runtime.js'
 import type { ChannelTargets } from './channel-targets.js'
 import type { ProfileManagedResources } from './managed.js'
@@ -30,6 +31,8 @@ export function installProfileRuntime(
     resolveSecret?(ref: string): string
     channelLog?: import('@agnes/extension-api').Logger
     channelDirectory?: Map<string, () => import('@agnes/protocol').JsonValue>
+    channelAuthProviders?: Map<string, () => ChannelAuthProviderEntry>
+    onChannelUnloaded?(extension: string): void
     channelCurrent?(owner: string, integrity: string, revision: string): unknown
     channelRemember?(packageId: string, owner: string): void
     channelTargets?: ChannelTargets
@@ -103,6 +106,7 @@ export function installProfileRuntime(
           ? { configSchema: frozenJson(structuredClone(provider.configSchema)) }
           : {}),
         create: provider.create.bind(provider),
+        ...(typeof provider.startAuth === 'function' ? { startAuth: provider.startAuth.bind(provider) } : {}),
       })
       // Register through the same row-attributed provider port; no plugin can select another owner.
       this.ctx.get('providers').register(channelKind, registered)
@@ -217,10 +221,30 @@ export function installProfileRuntime(
           bindingAvailable,
         } as unknown as import('@agnes/protocol').JsonValue
       }
+      const authProvider = (): ChannelAuthProviderEntry => {
+        row.assert()
+        deps.channelCurrent?.(row.owner, row.integrity, row.revision)
+        return {
+          extension: row.owner,
+          packageId: row.origin.packageId,
+          manifest: registered.manifest,
+          ...(row.capabilities ? { capabilities: row.capabilities } : {}),
+          assertCurrent: () => {
+            row.assert()
+            deps.channelCurrent?.(row.owner, row.integrity, row.revision)
+          },
+          ...(registered.startAuth ? { startAuth: registered.startAuth } : {}),
+        }
+      }
       row.fiber.effect(() => {
         deps.channelDirectory?.set(row.owner, describe)
+        deps.channelAuthProviders?.set(row.owner, authProvider)
         return () => {
           if (deps.channelDirectory?.get(row.owner) === describe) deps.channelDirectory.delete(row.owner)
+          if (deps.channelAuthProviders?.get(row.owner) === authProvider) {
+            deps.channelAuthProviders.delete(row.owner)
+            deps.onChannelUnloaded?.(row.owner)
+          }
         }
       }, 'channel.directory')
       return handle

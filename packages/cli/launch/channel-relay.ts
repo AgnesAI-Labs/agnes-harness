@@ -19,7 +19,15 @@ const SESSION_CHANNEL_METHODS = {
   'channels.sessionUnbind': '_agnes/v1/session.channels.unbind',
 } as const
 
+const CHANNEL_AUTH_METHODS = {
+  'channels.auth.start': '_agnes/v1/channels.auth.start',
+  'channels.auth.poll': '_agnes/v1/channels.auth.poll',
+  'channels.auth.submitCode': '_agnes/v1/channels.auth.submitCode',
+  'channels.auth.cancel': '_agnes/v1/channels.auth.cancel',
+} as const
+
 type SessionChannelMethod = keyof typeof SESSION_CHANNEL_METHODS
+type ChannelAuthMethod = keyof typeof CHANNEL_AUTH_METHODS
 
 function dispatchWorkbench(
   api: ReturnType<typeof channelWorkbench>,
@@ -53,6 +61,14 @@ function dispatchWorkbench(
       return api.sessionUpdate(record)
     case 'channels.sessionUnbind':
       return api.sessionUnbind(record)
+    case 'channels.auth.start':
+      return api.authStart(record)
+    case 'channels.auth.poll':
+      return api.authPoll(record)
+    case 'channels.auth.submitCode':
+      return api.authSubmitCode(record)
+    case 'channels.auth.cancel':
+      return api.authCancel(record)
     default:
       return api.configure(record)
   }
@@ -71,7 +87,7 @@ function replyWorkbenchError(
     reply(response, 409, { error: { ...refused, data: { ...refused.data, ...reason } } })
     return
   }
-  if (Object.hasOwn(SESSION_CHANNEL_METHODS, method)) {
+  if (Object.hasOwn(SESSION_CHANNEL_METHODS, method) || Object.hasOwn(CHANNEL_AUTH_METHODS, method)) {
     const code = (error as { data?: { code?: unknown } }).data?.code
     if (code === 'CAPABILITY_DENIED') {
       reply(response, 403, { error: httpRpcError(403, 'CAPABILITY_DENIED') })
@@ -79,6 +95,10 @@ function replyWorkbenchError(
     }
     if (code === 'INVALID_PARAMS') {
       reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
+      return
+    }
+    if (code === 'OVERLOADED') {
+      reply(response, 429, { error: httpRpcError(429, 'OVERLOADED') })
       return
     }
     if (code === 'SEMANTIC_REJECTED' || code === 'ID_CONFLICT') {
@@ -254,6 +274,10 @@ const WORKBENCH_FIELDS: Record<string, readonly string[]> = {
     'expectedVersion',
     'commandId',
   ],
+  'channels.auth.start': ['extension', 'mode', 'config'],
+  'channels.auth.poll': ['attemptId'],
+  'channels.auth.submitCode': ['attemptId', 'code'],
+  'channels.auth.cancel': ['attemptId'],
 }
 
 function isNonEmptyText(record: Record<string, unknown>, key: string, max = 512): boolean {
@@ -325,6 +349,11 @@ function workbenchParams(method: string, body: Record<string, unknown>) {
     return undefined
   if (Object.hasOwn(SESSION_CHANNEL_METHODS, method)) {
     return validateMethod(SESSION_CHANNEL_METHODS[method as SessionChannelMethod], 'params', record).ok
+      ? record
+      : undefined
+  }
+  if (Object.hasOwn(CHANNEL_AUTH_METHODS, method)) {
+    return validateMethod(CHANNEL_AUTH_METHODS[method as ChannelAuthMethod], 'params', record).ok
       ? record
       : undefined
   }

@@ -2248,3 +2248,302 @@ it('validates unboundPolicy auto-create fail-closed and runs guide/auto-create p
     ],
   })
 })
+
+it('persists bounded per-instance checkpoints across supervised restarts, enforces caps & retirement fences, and cleans up on credential rotation or deletion', async () => {
+  const f = await fixture()
+  const checkpointsByAdapter: Array<import('../src/adapter.js').ChannelCheckpointPort | undefined> = []
+  const manifestWithCred = {
+    ...FAKE_MANIFEST,
+    credentials: { ...FAKE_MANIFEST.credentials, optional: ['botToken'] },
+  }
+  f.provider = {
+    ...f.provider,
+    manifest: manifestWithCred,
+    create() {
+      const adapter = new FakeChannel({ manifest: manifestWithCred })
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = async (options) => {
+        checkpointsByAdapter.push(options.checkpoint)
+        await origConnect(options)
+      }
+      f.adapters.push(adapter)
+      return adapter
+    },
+  }
+  const instA: ChannelInstance = {
+    ...f.instance,
+    id: 'inst-a',
+    credentialRefs: { botToken: 'secret://chan/token-a' },
+  }
+  const instB: ChannelInstance = {
+    ...f.instance,
+    id: 'inst-b',
+    credentialRefs: { botToken: 'secret://chan/token-b' },
+  }
+  Object.assign(f.init, { config: { instances: [instA, instB] } })
+  const runtime = await startChannelBridge(f.provider, f.init, f.options)
+  cleanups.push(f.stop)
+
+  const cpA1 = checkpointsByAdapter[0]
+  const cpB1 = checkpointsByAdapter[1]
+  expect(cpA1).toBeDefined()
+  expect(cpB1).toBeDefined()
+
+  // Initial read is undefined; writing persists and isolates across instances.
+  expect(await cpA1!.get()).toBeUndefined()
+  await cpA1!.set({ cursor: 'abc', seq: 42 })
+  expect(await cpA1!.get()).toEqual({ cursor: 'abc', seq: 42 })
+  expect(await cpB1!.get()).toBeUndefined()
+
+  // Reject payloads > 64 KiB (including UTF-8 multi-byte) and nesting depth > 8 without corrupting stored checkpoint.
+  await expect(cpA1!.set({ blob: 'x'.repeat(65_537) })).rejects.toThrow(/65536|size|byte/i)
+  await expect(cpA1!.set({ blob: '中'.repeat(22_000) })).rejects.toThrow(/65536|size|byte/i)
+  const nest = (levels: number): import('@agnes/protocol').JsonValue => {
+    let cur: import('@agnes/protocol').JsonValue = 1
+    for (let i = 0; i < levels; i++) cur = { n: cur }
+    return cur
+  }
+  await expect(cpA1!.set(nest(9))).rejects.toThrow(/depth/i)
+  const cyclic: Record<string, unknown> = {}
+  cyclic.self = cyclic
+  await expect(cpA1!.set(cyclic as never)).rejects.toThrow()
+  await expect(cpA1!.set({ bad: undefined } as never)).rejects.toThrow()
+  expect(await cpA1!.get()).toEqual({ cursor: 'abc', seq: 42 })
+
+  // Depth === 8 is allowed, then restore cursor payload for restart check.
+  await cpA1!.set(nest(8))
+  expect(await cpA1!.get()).toEqual(nest(8))
+  await cpA1!.set({ cursor: 'abc', seq: 42 })
+
+  // Supervised restart of inst-a (SDK client terminal close) preserves checkpoint and fences old adapter handle.
+  f.clients[0]!.emit('closed', { reason: 'eof' })
+  await vi.waitFor(() => expect(checkpointsByAdapter).toHaveLength(3))
+  const cpA2 = checkpointsByAdapter[2]!
+  expect(await cpA2.get()).toEqual({ cursor: 'abc', seq: 42 })
+  await expect(cpA1!.set({ stale: true })).rejects.toThrow()
+  await expect(cpA1!.clear()).rejects.toThrow()
+
+  // Write a checkpoint for inst-b too so we can test deletion cleanup.
+  await cpB1!.set({ cursor: 'b-cursor' })
+
+  // Credential rotation on inst-a deletes its checkpoint, and deleting inst-b removes inst-b's checkpoint and fences cpB1.
+  await runtime.reconfigure!({
+    instances: [{ ...instA, credentialRefs: { botToken: 'secret://chan/token-a-rotated' } }],
+  })
+  await vi.waitFor(() => expect(checkpointsByAdapter).toHaveLength(4))
+  const cpA3 = checkpointsByAdapter[3]!
+  expect(await cpA3.get()).toBeUndefined()
+  await expect(cpA2.set({ retired: true })).rejects.toThrow()
+  await expect(cpB1!.set({ retired: true })).rejects.toThrow()
+  await expect(cpB1!.clear()).rejects.toThrow()
+  expect(f.init.store.scan({ prefix: 'checkpoint:', limit: 50 }).rows).toEqual([])
+
+  // Clear works while live, and writes after bridge stop throw.
+  await cpA3.set({ cursor: 'live' })
+  expect(await cpA3.get()).toEqual({ cursor: 'live' })
+  await cpA3.clear()
+  expect(await cpA3.get()).toBeUndefined()
+  await cpA3.set({ cursor: 'before-stop' })
+  await f.stop()
+  await expect(cpA3.get()).rejects.toThrow()
+  await expect(cpA3.set({ cursor: 'after-stop' })).rejects.toThrow()
+  await expect(cpA3.clear()).rejects.toThrow()
+
+  // Restarting bridge with the instance removed prunes orphaned checkpoint:* entries.
+  Object.assign(f.init, { config: { instances: [] } })
+  const pruned = await startChannelBridge(f.provider, f.init, f.options)
+  cleanups.push(f.stop)
+  expect(pruned.status()).toMatchObject({ instances: [] })
+  expect(f.init.store.scan({ prefix: 'checkpoint:', limit: 50 }).rows).toEqual([])
+})
+
+it('propagates live onStateChange to runner status, ChannelTargets, and BundledAppChannelLink and halts supervisor retries on auth-expired', async () => {
+  const f = await fixture()
+  const targets = memoryTargets()
+  const subLinks = new Map<string, import('../src/builtin-subscriptions.js').ChannelSubscriptionLink>()
+  const subscriptionsPort: import('../src/builtin-subscriptions.js').ChannelSubscriptionsPort = {
+    attach(instanceId, link) {
+      subLinks.set(instanceId, link)
+      return () => {
+        if (subLinks.get(instanceId) === link) subLinks.delete(instanceId)
+      }
+    },
+    claimedInstance: () => false,
+    claimed: () => false,
+    deliver: () => {},
+  }
+  const stateHandlers: Array<NonNullable<import('../src/adapter.js').ConnectOptions['onStateChange']>> = []
+  let connectCount = 0
+  f.provider = {
+    ...f.provider,
+    create() {
+      const adapter = new FakeChannel()
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = async (options) => {
+        connectCount++
+        if (options.onStateChange) stateHandlers.push(options.onStateChange)
+        await origConnect(options)
+      }
+      f.adapters.push(adapter)
+      return adapter
+    },
+  }
+  Object.assign(f.init, { config: { instances: [f.instance] } })
+  const runtime = await startChannelBridge(f.provider, f.init, {
+    ...f.options,
+    targets: targets.port,
+    subscriptions: subscriptionsPort,
+  })
+  cleanups.push(f.stop)
+
+  const targetLink = targets.links.get('first')!
+  const subLink = subLinks.get('first')!
+  const report = stateHandlers[0]!
+  expect(report).toBeDefined()
+  expect(targetLink.connected()).toBe(true)
+  expect(subLink.connected()).toBe(true)
+
+  // Reconnecting immediately updates status, sets reasonCode, and flips both connected() checks to false.
+  report({ status: 'reconnecting', code: 'ws-drop' })
+  expect(runtime.status()).toMatchObject({
+    instances: [{ id: 'first', connection: { channel: 'reconnecting', reasonCode: 'ws-drop' } }],
+  })
+  expect(targetLink.connected()).toBe(false)
+  expect(subLink.connected()).toBe(false)
+
+  // Recovering to connected restores connected() to true and clears reasonCode.
+  report({ status: 'connected' })
+  expect(targetLink.connected()).toBe(true)
+  expect(subLink.connected()).toBe(true)
+
+  // Auth-expired flips connected() to false, rejects outbound sends, and halts supervisor reconnect even if client closes.
+  report({ status: 'auth-expired', code: 'token-revoked' })
+  expect(runtime.status()).toMatchObject({
+    instances: [{ id: 'first', connection: { channel: 'auth-expired', reasonCode: 'token-revoked' } }],
+  })
+  expect(targetLink.connected()).toBe(false)
+  expect(subLink.connected()).toBe(false)
+  await expect(
+    targetLink.send(
+      { chatId: 'owner-chat', accountId: 'account', chatType: 'dm' },
+      { kind: 'text', markdown: 'hi' },
+      'k-expired',
+    ),
+  ).rejects.toThrow(/auth/i)
+  await expect(
+    subLink.send(
+      { chatId: 'group-a', deliveryKey: 'k-sub-expired' },
+      { blocks: [{ kind: 'text', markdown: 'hi' }] },
+    ),
+  ).rejects.toThrow(/auth/i)
+  expect(f.adapters[0]!.sent).toHaveLength(0)
+
+  // Closing the SDK client must NOT trigger supervised reconnect while in auth-expired.
+  f.clients[0]!.emit('closed', { reason: 'eof' })
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  expect(connectCount).toBe(1)
+  expect(runtime.status()).toMatchObject({
+    instances: [{ id: 'first', connection: { channel: 'auth-expired', reasonCode: 'token-revoked' } }],
+  })
+
+  // Reconfiguring the instance cleanly recovers and starts a fresh adapter.
+  await runtime.reconfigure!({ instances: [f.instance] })
+  expect(connectCount).toBe(2)
+  expect(runtime.status()).toMatchObject({
+    instances: [{ id: 'first', connection: { channel: 'connected' } }],
+  })
+  expect(targets.links.get('first')!.connected()).toBe(true)
+  expect(subLinks.get('first')!.connected()).toBe(true)
+})
+
+it('wires ChannelBridgeOptions.readArtifact into managed instance outbound delivery', async () => {
+  const f = await fixture()
+  const shaOk = 'e'.repeat(64)
+  const shaDenied = 'f'.repeat(64)
+  const okBytes = new Uint8Array([1, 2, 3, 4])
+  const readArtifact = vi.fn(async (sessionId: string, sha256: string) => {
+    if (sessionId === 'sess-bridge-art' && sha256 === shaOk) {
+      return { name: '/tmp/private/out.png', mime: 'image/png', bytes: okBytes }
+    }
+    return null
+  })
+  Object.assign(f.init, { config: { instances: [f.instance] } })
+  const runtime = await startChannelBridge(f.provider, f.init, {
+    ...f.options,
+    readArtifact,
+  })
+  cleanups.push(f.stop)
+  const adapter = f.adapters[0]!
+  const client = f.clients[0]!
+  const session = { id: 'sess-bridge-art', workspace: f.root }
+  client.setTimeline(session.id, {
+    sessionId: session.id,
+    upto: 0,
+    generation: 1,
+    opState: null,
+    turns: [],
+    nodes: [],
+  })
+  adapter.emit(dm('seed', { eventId: 'seed-art' }))
+  const view = (await runtime.session!(session)) as {
+    instances: { version: number; targets: { id: string }[] }[]
+  }
+  await runtime.binding!(
+    'bind',
+    {
+      instanceId: 'first',
+      targetId: view.instances[0]!.targets[0]!.id,
+      expectedVersion: view.instances[0]!.version,
+    },
+    session,
+  )
+  client.setTimeline(session.id, {
+    sessionId: session.id,
+    upto: 3,
+    generation: 1,
+    opState: null,
+    turns: [],
+    nodes: [
+      {
+        kind: 'artifact',
+        id: 'art-ok',
+        seq: 1,
+        name: 'out.png',
+        ref: { sha256: shaOk, size: okBytes.byteLength, mime: 'image/png' },
+      },
+      {
+        kind: 'artifact',
+        id: 'art-denied',
+        seq: 2,
+        name: 'other.pdf',
+        ref: { sha256: shaDenied, size: 12, mime: 'application/pdf' },
+      },
+      { kind: 'assistant', id: 'a-art', seq: 3, text: 'Done!' },
+    ],
+  })
+  client.pushEvent(session.id, {
+    seq: 3,
+    ts: '2026-09-12T00:00:00.000Z',
+    id: '01J6ZM2Q3R4S5T6V7W8X9Y0Z03',
+    type: 'turn/end',
+    data: { reason: 'completed', lastAssistantSeq: 3 },
+    actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+    origin: 'system',
+    trust: 'trusted',
+    _meta: { promptTurnId: '1', eventSequence: 3, generation: 1, lane: 'main', phase: 'event' },
+  })
+  await vi.waitFor(() => expect(adapter.sent).toHaveLength(3), { timeout: 5_000 })
+  expect(adapter.sent[0]?.msg.blocks).toEqual([
+    { kind: 'file', name: 'out.png', mime: 'image/png', bytes: okBytes },
+  ])
+  expect(adapter.sent[1]?.msg.blocks).toEqual([{ kind: 'text', markdown: 'other.pdf (请在 AGH 中查看)' }])
+  expect(adapter.sent[2]?.msg.blocks).toEqual([{ kind: 'text', markdown: 'Done!' }])
+  expect(readArtifact).toHaveBeenCalledWith('sess-bridge-art', shaOk, {
+    maxBytes: 20 * 1024 * 1024,
+    signal: expect.any(AbortSignal),
+  })
+  expect(readArtifact).toHaveBeenCalledWith('sess-bridge-art', shaDenied, {
+    maxBytes: 20 * 1024 * 1024,
+    signal: expect.any(AbortSignal),
+  })
+})

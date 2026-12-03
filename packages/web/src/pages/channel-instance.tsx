@@ -2,6 +2,7 @@ import { CredentialCreate, useCredentialWrite } from '@agnes/resource-control-we
 import { CREDENTIALS_CHANGED, credentialFailure } from '@agnes/resource-control-web/credentials-api'
 import { Field, Select, SettingsCheckbox, SettingsDetails, SettingsInput } from '@agnes/web-ui'
 import { type MutableRefObject, useEffect, useId, useRef, useState } from 'react'
+import { channelText } from '../channels/channel-locale.js'
 import { channelName } from './channel-name.js'
 import { ChannelOptions } from './channel-options.js'
 import type { Instance, Provider } from './channel-types.js'
@@ -45,6 +46,7 @@ export function InstanceForm({
   credentials,
   disabled,
   zh,
+  hideCredentials = false,
   onChange,
   resolveCredentials,
 }: {
@@ -53,6 +55,7 @@ export function InstanceForm({
   credentials: { id: string; label: string }[]
   disabled: boolean
   zh: boolean
+  hideCredentials?: boolean | undefined
   onChange(value: Instance): void
   resolveCredentials?: MutableRefObject<CredentialResolver | undefined>
 }) {
@@ -64,7 +67,19 @@ export function InstanceForm({
   const [inlineError, setInlineError] = useState('')
   // Secret drafts live only in uncontrolled password inputs, never in React state.
   const inlineInputs = useRef<Record<string, HTMLInputElement | null>>({})
-  const choices = [...credentials, ...created.filter((item) => !credentials.some((c) => c.id === item.id))]
+  const lang = zh ? 'zh-CN' : 'en'
+  const knownIds = new Set([...credentials.map((c) => c.id), ...created.map((c) => c.id)])
+  const externalRefs = Object.values(value.credentialRefs)
+    .filter((ref) => ref && !knownIds.has(ref))
+    .map((ref) => ({
+      id: ref,
+      label: `${channelText('channel.auth.storedCredential', undefined, lang)} (${ref})`,
+    }))
+  const choices = [
+    ...credentials,
+    ...created.filter((item) => !credentials.some((c) => c.id === item.id)),
+    ...externalRefs,
+  ]
 
   useEffect(() => {
     const inputs = inlineInputs.current
@@ -232,22 +247,24 @@ export function InstanceForm({
   return (
     <fieldset disabled={disabled} className="channel-instance channel-credential-form">
       <legend className="visually-hidden">{value.id || (zh ? '新实例' : 'New instance')}</legend>
-      <div className="channel-form-section">
-        <h5>{zh ? '连接凭据' : 'Connection credentials'}</h5>
-        <p>
-          {zh
-            ? '选择已保存的凭据，或在字段下方直接输入新密钥；密钥只写入、不会显示在此页面。'
-            : 'Choose a saved credential or paste a new secret below. Secret values are write-only.'}
-        </p>
-        <div className="channel-field-grid">
-          {provider.manifest.credentials.required.map((key) => credential(key))}
-        </div>
-        {inlineError && (
-          <p role="alert" className="channel-notice" data-testid="channel-credential-inline-error">
-            {inlineError}
+      {!hideCredentials && (
+        <div className="channel-form-section">
+          <h5>{zh ? '连接凭据' : 'Connection credentials'}</h5>
+          <p>
+            {zh
+              ? '选择已保存的凭据，或在字段下方直接输入新密钥；密钥只写入、不会显示在此页面。'
+              : 'Choose a saved credential or paste a new secret below. Secret values are write-only.'}
           </p>
-        )}
-      </div>
+          <div className="channel-field-grid">
+            {provider.manifest.credentials.required.map((key) => credential(key))}
+          </div>
+          {inlineError && (
+            <p role="alert" className="channel-notice" data-testid="channel-credential-inline-error">
+              {inlineError}
+            </p>
+          )}
+        </div>
+      )}
       <ChannelOptions
         provider={provider}
         value={value.config ?? {}}

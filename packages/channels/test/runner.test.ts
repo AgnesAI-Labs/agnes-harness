@@ -1018,4 +1018,157 @@ describe('createRunner', () => {
     expect(attempts).toBe(1)
     expect(runner.status()).toMatchObject({ channel: 'stopped', daemon: 'closed' })
   })
+
+  it('reports real-time transport state via onStateChange, sanitizes reasonCode/account, and fences stale epochs', async () => {
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    const callbacks: Array<NonNullable<import('../src/adapter.js').ConnectOptions['onStateChange']>> = []
+    let attempt = 0
+    const origConnect = adapter.connect.bind(adapter)
+    adapter.connect = vi.fn(async (options) => {
+      attempt++
+      if (options.onStateChange) callbacks.push(options.onStateChange)
+      if (attempt === 1) throw new Error('transient network failure')
+      await origConnect(options)
+    })
+    const runner = createRunner({
+      adapter,
+      cfg: config,
+      secrets: {},
+      client,
+      log: logger(),
+      backoff: { baseMs: 1, maxMs: 2, jitter: () => 0.5 },
+    })
+    await runner.start()
+    expect(callbacks).toHaveLength(2)
+    const [staleCallback, activeCallback] = callbacks as [
+      NonNullable<import('../src/adapter.js').ConnectOptions['onStateChange']>,
+      NonNullable<import('../src/adapter.js').ConnectOptions['onStateChange']>,
+    ]
+
+    // Stale callback from failed attempt 1 must be ignored.
+    staleCallback({ status: 'reconnecting', code: 'ws-drop' })
+    staleCallback({ status: 'auth-expired', code: 'token-revoked' })
+    expect(runner.status()).toMatchObject({ channel: 'connected' })
+    expect(runner.status().reasonCode).toBeUndefined()
+
+    // Active callback updates state & sanitized reasonCode immediately.
+    activeCallback({ status: 'reconnecting', code: 'ws-drop' })
+    expect(runner.status()).toMatchObject({ channel: 'reconnecting', reasonCode: 'ws-drop' })
+
+    activeCallback({ status: 'degraded', code: 'poll-lag', accountId: 'bot-42', displayName: 'Ops Bot' })
+    expect(runner.status()).toMatchObject({
+      channel: 'degraded',
+      reasonCode: 'poll-lag',
+      account: { accountId: 'bot-42', displayName: 'Ops Bot' },
+    })
+
+    // Malformed reasonCode values (whitespace/tokens/uppercase/oversized) must be stripped.
+    for (const bad of ['secret token=xyz', 'BAD CODE', 'UPPER', 'a'.repeat(49), 'a'.repeat(100), 'a\nb']) {
+      activeCallback({ status: 'reconnecting', code: bad })
+      expect(runner.status().channel).toBe('reconnecting')
+      expect(runner.status().reasonCode).toBeUndefined()
+    }
+
+    // Malformed account fields (control chars / oversized) must be stripped while valid status applies.
+    activeCallback({
+      status: 'connected',
+      accountId: 'bad\naccount',
+      displayName: 'x'.repeat(200),
+    })
+    expect(runner.status()).toMatchObject({ channel: 'connected' })
+    expect(runner.status().reasonCode).toBeUndefined()
+
+    await runner.stop()
+    expect(runner.status().channel).toBe('stopped')
+
+    // Stale callback after runner.stop() must be ignored.
+    activeCallback({ status: 'connected', code: 'late' })
+    activeCallback({ status: 'reconnecting', code: 'late' })
+    expect(runner.status().channel).toBe('stopped')
+    expect(runner.status().reasonCode).toBeUndefined()
+  })
+
+  it('transitions to auth-expired, halts retries, aborts transport, ignores teardown clobber, and rejects outbound sends', async () => {
+    // 1. Auth-expired during initial connect halts retry loop after attempt 1 without waiting on backoff.
+    vi.useFakeTimers()
+    try {
+      const client1 = createFakeClient()
+      const adapter1 = new FakeChannel()
+      let connectCalls = 0
+      adapter1.connect = vi.fn(async (options) => {
+        connectCalls++
+        options.onStateChange?.({ status: 'auth-expired', code: 'token-revoked' })
+        throw new Error('401 Unauthorized')
+      })
+      const runner1 = createRunner({
+        adapter: adapter1,
+        cfg: config,
+        secrets: {},
+        client: client1,
+        log: logger(),
+        backoff: { baseMs: 1_000, maxMs: 5_000, jitter: () => 0.5 },
+      })
+      await runner1.start()
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(connectCalls).toBe(1)
+      expect(runner1.status()).toMatchObject({ channel: 'auth-expired', reasonCode: 'token-revoked' })
+      await expect(
+        runner1.sendDirect({ chatId: 'chat-1' }, { kind: 'text', markdown: 'hi' }, 'dk-1'),
+      ).rejects.toThrow(/auth/i)
+      await expect(
+        runner1.sendMessage({ chatId: 'chat-1' }, { blocks: [{ kind: 'text', markdown: 'hi' }] }, 'dk-2'),
+      ).rejects.toThrow(/auth/i)
+      expect(adapter1.sent).toHaveLength(0)
+      await runner1.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // 2. Auth-expired during live connected runtime disconnects cleanly, preserves auth-expired against teardown updates, and rejects outbound sends.
+    const client2 = createFakeClient()
+    const adapter2 = new FakeChannel()
+    let onState: import('../src/adapter.js').ConnectOptions['onStateChange']
+    let connectSignal: AbortSignal | undefined
+    const origConnect2 = adapter2.connect.bind(adapter2)
+    adapter2.connect = vi.fn(async (options) => {
+      onState = options.onStateChange
+      connectSignal = options.signal
+      await origConnect2(options)
+    })
+    const origDisconnect2 = adapter2.disconnect.bind(adapter2)
+    adapter2.disconnect = vi.fn(async () => {
+      // Simulate an adapter reporting disconnected inside disconnect(); must not clobber auth-expired.
+      onState?.({ status: 'disconnected', code: 'closed' })
+      await origDisconnect2()
+    })
+    const runner2 = createRunner({
+      adapter: adapter2,
+      cfg: config,
+      secrets: {},
+      client: client2,
+      log: logger(),
+    })
+    await runner2.start()
+    expect(runner2.status().channel).toBe('connected')
+
+    onState?.({ status: 'auth-expired', code: 'token-revoked' })
+    expect(connectSignal?.aborted).toBe(true)
+    expect(runner2.status()).toMatchObject({ channel: 'auth-expired', reasonCode: 'token-revoked' })
+    await vi.waitFor(() => expect(adapter2.disconnect).toHaveBeenCalled())
+    expect(runner2.status()).toMatchObject({ channel: 'auth-expired', reasonCode: 'token-revoked' })
+
+    await expect(
+      runner2.sendDirect({ chatId: 'chat-1' }, { kind: 'text', markdown: 'blocked' }, 'dk-3'),
+    ).rejects.toThrow(/auth/i)
+    await expect(
+      runner2.sendMessage({ chatId: 'chat-1' }, { blocks: [{ kind: 'text', markdown: 'blocked' }] }, 'dk-4'),
+    ).rejects.toThrow(/auth/i)
+    await expect(
+      runner2.updateDirect({ chatId: 'chat-1', messageId: 'm1' }, { kind: 'text', markdown: 'blocked' }),
+    ).rejects.toThrow(/auth/i)
+    expect(adapter2.sent).toHaveLength(0)
+    expect(adapter2.updates).toHaveLength(0)
+    await runner2.stop()
+  })
 })

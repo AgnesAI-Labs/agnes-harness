@@ -102,6 +102,14 @@ export function createEndpoints(state: EndpointInput, _lifetime: AssemblyLifetim
       const link = await pool.acquireSharedWorker()
       return link.command('channels.pairing', params as Record<string, unknown>)
     })
+    for (const op of ['start', 'poll', 'submitCode', 'cancel'] as const) {
+      ep.register(`_agnes/v1/channels.auth.${op}`, async (params, call) => {
+        if (call.conn.authKind !== 'local' || call.conn.credentialKind !== 'local')
+          throw rpcError('CAPABILITY_DENIED')
+        const link = await pool.acquireSharedWorker()
+        return link.command(`channels.auth.${op}`, params as Record<string, unknown>)
+      })
+    }
     const context = createEndpointContext(state, transport, ep)
     registerSessionEndpoints(state, transport, ep, context)
     registerEvidenceEndpoints(state, transport, ep, context)

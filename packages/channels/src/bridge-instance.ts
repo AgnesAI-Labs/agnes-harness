@@ -8,9 +8,11 @@ import type {
   ProfileManagedInit,
 } from '@agnes/extension-api'
 import { sessionKeyFor } from './adapter.js'
+import type { ReadChannelArtifact } from './artifact-delivery.js'
 import { instanceStorageKey, stableBindingKey } from './binding-migration.js'
 import { ChannelBindings } from './bindings.js'
 import { type ChannelSubscriptionsPort, createSubscriptionRouter, fromBot } from './builtin-subscriptions.js'
+import { createInstanceCheckpointPort } from './checkpoint.js'
 import { decideAttention } from './runner/attention.js'
 import type { RunnerConfig } from './runner/config.js'
 import { createRunner, type Runner, type RunnerDeps, type RunnerLog } from './runner/runner.js'
@@ -32,6 +34,8 @@ export interface ChannelBridgeOptions {
   targets?: ChannelTargetsPort
   /** Host claims of this row's group chats by a bundled app; absent, no chat is claimed. */
   subscriptions?: ChannelSubscriptionsPort
+  /** Authorized session-scoped artifact reader for outbound attachments. */
+  readArtifact?: ReadChannelArtifact
   /** Test seam for the retries of a delivery to a paired service. */
   targetBackoff?: { baseMs: number; maxMs: number }
 }
@@ -176,6 +180,7 @@ export async function discoverRowChats(
     row.rowEnded ||
     !row.adapter ||
     !row.cfg ||
+    row.active?.status().channel === 'auth-expired' ||
     row.subscriptions?.claimedInstance()
   )
     return
@@ -413,14 +418,17 @@ export async function startInstanceRow(input: {
             }
           },
         })
+        const checkpoint = createInstanceCheckpointPort(init.store, key, assertRowCurrent)
         const runner = createRunner({
           adapter: guarded,
           client,
           cfg,
           secrets,
           log,
+          checkpoint,
           strictShutdown: true,
           ...(options.interactions ? { interactions: options.interactions } : {}),
+          ...(options.readArtifact ? { readArtifact: options.readArtifact } : {}),
           bindings: {
             resolve: (route) => bindings.resolve(route),
             restore: () => bindings.restore(),

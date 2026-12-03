@@ -163,6 +163,43 @@ describe('Task21 public contracts and existing consumer', () => {
       }).ok,
     ).toBe(false)
     expect(
+      validateChannelManifest({
+        ...manifest,
+        limits: {
+          ...manifest.limits,
+          maxAttachmentBytes: 10 * 1024 * 1024,
+          allowedAttachmentMimes: ['image/*', 'application/pdf', 'text/plain'],
+        },
+      }).ok,
+    ).toBe(true)
+    expect(
+      validateChannelManifest({
+        ...manifest,
+        limits: { ...manifest.limits, maxAttachmentBytes: 0 },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validateChannelManifest({
+        ...manifest,
+        limits: { ...manifest.limits, allowedAttachmentMimes: ['*/*'] },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validateChannelManifest({
+        ...manifest,
+        limits: { ...manifest.limits, allowedAttachmentMimes: ['image/png\nX-Injected: 1'] },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validateChannelManifest({
+        ...manifest,
+        limits: {
+          ...manifest.limits,
+          allowedAttachmentMimes: Array.from({ length: 65 }, (_, i) => `application/x-t${i}`),
+        },
+      }).ok,
+    ).toBe(false)
+    expect(
       validateMethod('_agnes/v1/channels.catalog', 'result', {
         providers: [],
         installedChannels: [

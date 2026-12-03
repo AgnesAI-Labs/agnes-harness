@@ -1,4 +1,10 @@
 export * from './adapter.js'
+export {
+  MAX_CHANNEL_ATTACHMENT_BYTES,
+  type ReadChannelArtifact,
+  type ReadChannelArtifactResult,
+  sanitizeAttachmentName,
+} from './artifact-delivery.js'
 export * from './degrade.js'
 export * from './errors.js'
 export * from './manifest.js'

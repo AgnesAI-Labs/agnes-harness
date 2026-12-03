@@ -31,6 +31,7 @@ import {
 } from './bridge-instance.js'
 import { credentialFingerprint } from './targets.js'
 
+export type { ReadChannelArtifact } from './artifact-delivery.js'
 export type { ChannelBridgeOptions }
 
 /** Recovery projection for a stopped failed runtime. No credentials, fresh targets or transport. */
@@ -143,8 +144,10 @@ export async function startChannelBridge(
     const toRestart = new Set<string>()
     for (const instance of nextConfig.instances) {
       const existing = currentById.get(instance.id)
-      if (!existing || (!existing.failed && isDeepStrictEqual(existing.instance, instance))) continue
-      if (!existing.failed && sameNonPolicyFields(existing.instance, instance) && existing.cfg) {
+      const needsRestart =
+        existing?.failed !== undefined || existing?.active?.status().channel === 'auth-expired'
+      if (!existing || (!needsRestart && isDeepStrictEqual(existing.instance, instance))) continue
+      if (!needsRestart && sameNonPolicyFields(existing.instance, instance) && existing.cfg) {
         let nextWorkspace: string | undefined
         let nextAllowedWorkspaces: string[] | undefined
         let resolvedPaths = true
@@ -334,6 +337,14 @@ export async function startChannelBridge(
         reconcileQueue = task
         await task
       },
+      ...(typeof provider.startAuth === 'function'
+        ? {
+            startAuth(input) {
+              assertCurrent()
+              return provider.startAuth!(input)
+            },
+          }
+        : {}),
     }
   } catch (error) {
     await stop()

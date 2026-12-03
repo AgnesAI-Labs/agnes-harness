@@ -13,6 +13,7 @@ import {
 import { callChannel } from '../src/pages/channel-api.js'
 import { ChannelDialogHost } from '../src/pages/channel-dialog.js'
 import { closeChannelDialog } from '../src/pages/channel-dialog-state.js'
+import { ChannelSetup } from '../src/pages/channel-setup.js'
 import { ChannelsPanel } from '../src/pages/channels.js'
 import type { HomePageData } from '../src/pages/host.js'
 import { createRuntimeDialog } from '../src/session-runtime-dialog.js'
@@ -649,6 +650,257 @@ it('shows Attached channels section in RuntimeInfo dialog and allows quick detac
     dialog.dispose()
     trigger.remove()
     resetDraftChannelRuntime()
+    document.documentElement.lang = language
+  }
+})
+
+it('renders Scan QR to connect in ConnectionWizard and ChannelSetup, polls through scanned to completed, and auto-fills returned credentialRefs', async () => {
+  const writable: Awaited<ReturnType<CredentialsApi['context']>> = {
+    profile: 'local-dev',
+    clientId: 'test',
+    permissions: ['packages.read', 'packages.activate', 'credentials.read', 'credentials.write'],
+    readOnly: false,
+  }
+  const contextSpy = vi.spyOn(CredentialsApi.prototype, 'context').mockResolvedValue(writable)
+  const listSpy = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  const attemptId = 'a'.repeat(32)
+  const returnedRef = 'secret://wechat/ch-wechat-1234abcd-bottoken'
+  const provider = {
+    extension: 'plugin/wechat',
+    packageId: '@acme/wechat',
+    rowId: 'wechat',
+    bindingAvailable: true,
+    configSchema: { type: 'object', properties: {} },
+    manifest: {
+      id: 'wechat',
+      displayName: 'WeChat',
+      version: '1.0.0',
+      connection: { modes: ['longpoll'] as const, default: 'longpoll' as const },
+      capabilities: { edit: false, card: false, thread: false, attachment: true },
+      credentials: { required: ['botToken'], optional: [], exposes: [] },
+      limits: { textChars: 4000, cardBytes: 8192, editWindowMs: 0 },
+      events: { supported: ['message'] as const },
+      auth: {
+        modes: ['qr', 'credentials'] as const,
+        default: 'qr' as const,
+        credentialKeys: ['botToken'],
+      },
+    },
+  }
+  let pollCount = 0
+  const configuredInputs: Record<string, unknown>[] = []
+  const call = vi.fn(async (method: string, params?: unknown) => {
+    if (method === 'channels.overview')
+      return {
+        sessions: [],
+        channels: [{ provider, configurationRevision: 'rev-qr-1', instances: [] }],
+      }
+    if (method === 'channels.context')
+      return {
+        sessionId: 'sess-qr',
+        title: 'QR Session',
+        workspace: '/work/qr',
+        agent: 'default',
+        agentTitle: { en: 'General assistant', 'zh-CN': '通用助手' },
+        instanceId: 's-1234567890ab-abcdef',
+      }
+    if (method === 'channels.auth.start') {
+      pollCount = 0
+      return {
+        attemptId,
+        state: 'qr',
+        qrPayload: 'https://auth.example.com/qr/login-42',
+        expiresAt: '2026-12-03T15:00:00.000Z',
+        hint: 'Scan with WeChat',
+      }
+    }
+    if (method === 'channels.auth.poll') {
+      pollCount++
+      if (pollCount === 1) return { attemptId, state: 'scanned', hint: 'Confirm on phone' }
+      return {
+        attemptId,
+        state: 'completed',
+        credentialRefs: { botToken: returnedRef },
+        accountMeta: { accountId: 'wx-1', displayName: 'Alice WeChat' },
+      }
+    }
+    if (method === 'channels.auth.cancel') return { cancelled: true }
+    if (method === 'channels.configureConnection' || method === 'channels.configure') {
+      configuredInputs.push(params as Record<string, unknown>)
+      return { receipt: { state: 'completed', operationId: 'op-qr' }, instanceId: 'bot-wechat-1' }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const data = {
+    call,
+    channelCall: call,
+    sessionId: () => undefined,
+    openSettings: vi.fn(),
+  } as unknown as HomePageData
+  try {
+    // 1. Test ConnectionWizard via ChannelsPanel + ChannelDialogHost
+    await act(async () =>
+      root.render(
+        createElement(
+          'div',
+          null,
+          createElement(ChannelsPanel, { data }),
+          createElement(ChannelDialogHost, { data }),
+        ),
+      ),
+    )
+    await vi.waitFor(() => expect(host.querySelector('.channel-group-shell')).not.toBeNull())
+    const addBtn = getByRole(host, 'button', { name: 'Add connection: WeChat' })
+    await act(async () => addBtn.click())
+
+    // Mode selector renders Scan QR to connect and starts QR auth, rendering local SVG QR code
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('Scan QR to connect')
+      expect(host.querySelector('[data-testid="channel-auth-qr"] svg')).not.toBeNull()
+    })
+
+    // Polls through scanned -> completed and auto-fills label & credentialRefs
+    await vi.waitFor(
+      () => {
+        expect(host.querySelector('[data-testid="channel-auth-completed"]')).not.toBeNull()
+        const labelInput = host.querySelector<HTMLInputElement>('[data-testid="channel-connection-label"]')
+        expect(labelInput?.value).toBe('Alice WeChat')
+      },
+      { timeout: 5000 },
+    )
+
+    const createBtn = getByRole(host, 'button', { name: 'Create connection' })
+    await act(async () => createBtn.click())
+    await vi.waitFor(() => expect(configuredInputs).toHaveLength(1))
+    expect(configuredInputs[0]?.credentialRefs).toEqual({ botToken: returnedRef })
+    expect(configuredInputs[0]?.label).toBe('Alice WeChat')
+    closeChannelDialog()
+
+    // 2. Test ChannelSetup directly
+    const group = {
+      provider,
+      configurationRevision: 'rev-qr-1',
+      instances: [],
+    }
+    await act(async () =>
+      root.render(
+        createElement(ChannelSetup, {
+          data,
+          group: group as never,
+          sessionId: 'sess-qr',
+          credentials: [],
+          zh: false,
+        }),
+      ),
+    )
+    await vi.waitFor(
+      () => {
+        expect(host.textContent).toContain('Scan QR to connect')
+        expect(host.querySelector('[data-testid="channel-auth-completed"]')).not.toBeNull()
+      },
+      { timeout: 5000 },
+    )
+    const connectBtn = getByRole(host, 'button', { name: 'Connect and continue' })
+    await act(async () => connectBtn.click())
+    await vi.waitFor(() => expect(configuredInputs).toHaveLength(2))
+    expect(configuredInputs[1]?.credentialRefs).toEqual({ botToken: returnedRef })
+  } finally {
+    closeChannelDialog()
+    await act(async () => root.unmount())
+    host.remove()
+    contextSpy.mockRestore()
+    listSpy.mockRestore()
+    document.documentElement.lang = language
+  }
+})
+
+it('renders localized degraded and auth-expired status badges with re-authentication guidance', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  const overview = {
+    sessions: [],
+    channels: [
+      {
+        provider: {
+          extension: 'plugin/wechat',
+          packageId: '@agnes/channel-wechat',
+          rowId: 'ext:wechat',
+          manifest: { id: 'wechat', displayName: 'WeChat' },
+          configSchema: { type: 'object', properties: {} },
+          bindingAvailable: true,
+        },
+        configurationRevision: 'rev-state-1',
+        instances: [
+          {
+            id: 'bot-degraded',
+            label: 'Degraded Bot',
+            mode: 'shared',
+            version: 1,
+            credentialRefs: { botToken: 'secret://wechat/a' },
+            allowFrom: [],
+            requireMention: true,
+            connection: { channel: 'degraded', daemon: 'connected', reasonCode: 'poll-lag' },
+            unavailable: false,
+            bindings: [],
+          },
+          {
+            id: 'bot-expired',
+            label: 'Expired Bot',
+            mode: 'shared',
+            version: 1,
+            credentialRefs: { botToken: 'secret://wechat/b' },
+            allowFrom: [],
+            requireMention: true,
+            connection: { channel: 'auth-expired', daemon: 'connected', reasonCode: 'token-revoked' },
+            unavailable: false,
+            bindings: [],
+          },
+        ],
+      },
+    ],
+  }
+  const data = {
+    call: vi.fn(async () => overview),
+    channelCall: vi.fn(async () => overview),
+    sessionId: () => undefined,
+  } as unknown as HomePageData
+  try {
+    document.documentElement.lang = 'en'
+    await act(async () => root.render(createElement(ChannelsPanel, { data })))
+    await vi.waitFor(() => expect(host.querySelectorAll('.channel-connection')).toHaveLength(2))
+    const degradedRow = host.querySelector<HTMLElement>('[data-instance-id="bot-degraded"]')!
+    const expiredRow = host.querySelector<HTMLElement>('[data-instance-id="bot-expired"]')!
+    const degradedBadge = degradedRow.querySelector<HTMLElement>('.agnes-ui-badge')!
+    const expiredBadge = expiredRow.querySelector<HTMLElement>('.agnes-ui-badge')!
+    expect(degradedBadge.textContent).toBe('Degraded')
+    expect(degradedBadge.dataset.tone).toBe('warn')
+    expect(expiredBadge.textContent).toBe('Auth expired')
+    expect(expiredBadge.dataset.tone).toBe('bad')
+    expect(expiredRow.textContent).toContain('Re-authenticate')
+    expect(getByRole(expiredRow, 'button', { name: 'Re-authenticate' })).toBeTruthy()
+
+    document.documentElement.lang = 'zh-CN'
+    await act(async () => root.render(createElement(ChannelsPanel, { data: { ...data } })))
+    await vi.waitFor(() => expect(host.textContent).toContain('认证已过期'))
+    expect(host.querySelector('[data-instance-id="bot-degraded"] .agnes-ui-badge')?.textContent).toBe(
+      '连接降级',
+    )
+    expect(host.querySelector('[data-instance-id="bot-expired"] .agnes-ui-badge')?.textContent).toBe(
+      '认证已过期',
+    )
+    expect(
+      getByRole(host.querySelector<HTMLElement>('[data-instance-id="bot-expired"]')!, 'button', {
+        name: '重新认证',
+      }),
+    ).toBeTruthy()
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
     document.documentElement.lang = language
   }
 })

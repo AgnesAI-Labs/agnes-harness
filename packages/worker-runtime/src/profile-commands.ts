@@ -51,6 +51,26 @@ export async function profileServiceCommand(
       return host.channelPairing(
         p as unknown as import('@agnes/protocol').AppServerMethods['_agnes/v1/channels.pairing']['params'],
       )
+    case 'channels.auth.start':
+      if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
+      return host.channelAuth.start(
+        p as unknown as import('@agnes/protocol').AppServerMethods['_agnes/v1/channels.auth.start']['params'],
+      )
+    case 'channels.auth.poll':
+      if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
+      return host.channelAuth.poll(
+        p as unknown as import('@agnes/protocol').AppServerMethods['_agnes/v1/channels.auth.poll']['params'],
+      )
+    case 'channels.auth.submitCode':
+      if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
+      return host.channelAuth.submitCode(
+        p as unknown as import('@agnes/protocol').AppServerMethods['_agnes/v1/channels.auth.submitCode']['params'],
+      )
+    case 'channels.auth.cancel':
+      if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
+      return host.channelAuth.cancel(
+        p as unknown as import('@agnes/protocol').AppServerMethods['_agnes/v1/channels.auth.cancel']['params'],
+      )
     case 'channels.receipts':
       if (!host?.channelReceipts) throw rpcError('CAPABILITY_DENIED')
       return host.channelReceipts(p)

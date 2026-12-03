@@ -624,3 +624,44 @@ it('forwards sessionList, sessionBind, sessionUpdate, and sessionUnbind to host-
     expect.objectContaining({ sessionId: 'owned', commandId: 'cmd-3' }),
   )
 })
+
+it('forwards authStart, authPoll, authSubmitCode, and authCancel to host-native channels.auth RPCs', async () => {
+  const f = fixture()
+  const attemptId = 'a'.repeat(32)
+  const original = f.call.getMockImplementation()!
+  f.call.mockImplementation(async (method, params) => {
+    if (method === '_agnes/v1/channels.auth.start')
+      return {
+        attemptId,
+        state: 'qr',
+        qrPayload: 'https://auth.example.com/qr',
+        expiresAt: '2026-12-03T15:00:00.000Z',
+      } as never
+    if (method === '_agnes/v1/channels.auth.poll') return { attemptId, state: 'scanned' } as never
+    if (method === '_agnes/v1/channels.auth.submitCode')
+      return {
+        attemptId,
+        state: 'completed',
+        credentialRefs: { botToken: 'secret://chat/ch-chat-0123-bottoken' },
+      } as never
+    if (method === '_agnes/v1/channels.auth.cancel') return { cancelled: true } as never
+    return original(method, params)
+  })
+  expect(await f.api.authStart({ extension: 'plugin/chat', mode: 'qr' })).toMatchObject({
+    attemptId,
+    state: 'qr',
+  })
+  expect(await f.api.authPoll({ attemptId })).toEqual({ attemptId, state: 'scanned' })
+  expect(await f.api.authSubmitCode({ attemptId, code: '123456' })).toMatchObject({
+    attemptId,
+    state: 'completed',
+  })
+  expect(await f.api.authCancel({ attemptId })).toEqual({ cancelled: true })
+  expect(f.call).toHaveBeenCalledWith('_agnes/v1/channels.auth.start', {
+    extension: 'plugin/chat',
+    mode: 'qr',
+  })
+  expect(f.call).toHaveBeenCalledWith('_agnes/v1/channels.auth.poll', { attemptId })
+  expect(f.call).toHaveBeenCalledWith('_agnes/v1/channels.auth.submitCode', { attemptId, code: '123456' })
+  expect(f.call).toHaveBeenCalledWith('_agnes/v1/channels.auth.cancel', { attemptId })
+})

@@ -3,7 +3,7 @@ import type { Runner, RunnerLog } from './runner.js'
 
 type Instance = Readonly<{
   client: Pick<Client, 'on'>
-  runner: Pick<Runner, 'start' | 'stopIntake' | 'stop'>
+  runner: Pick<Runner, 'start' | 'stopIntake' | 'stop'> & Partial<Pick<Runner, 'status'>>
 }>
 
 async function backoff(ms: number, signal: AbortSignal): Promise<void> {
@@ -70,7 +70,7 @@ export function createRunnerSupervisor(
     }
     let closedDuringStart = false
     const unsubscribe = instance.client.on('closed', () => {
-      if (stopping) return
+      if (stopping || instance.runner.status?.().channel === 'auth-expired') return
       closedDuringStart = true
       scheduleRecovery()
     })
@@ -85,7 +85,7 @@ export function createRunnerSupervisor(
   }
 
   function scheduleRecovery(): void {
-    if (stopping || recovery) return
+    if (stopping || recovery || active?.runner.status?.().channel === 'auth-expired') return
     recovery = (async () => {
       // A terminal event may arrive while runner.start is still subscribing. Let that startup
       // settle before teardown so a late subscription cannot outlive the retired runner.

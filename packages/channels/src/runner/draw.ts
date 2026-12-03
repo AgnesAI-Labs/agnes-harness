@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import type { ChannelAttachmentVerbosity } from '@agnes/extension-api'
 import type { AcpPermissionKind, ChannelCapabilities, UINode, UiSurfaceRecord } from '@agnes/protocol'
 import { surfaceText } from '@agnes/protocol/intelligent-ui'
-import type { Block, CardBlock, ChannelMessage } from '../adapter.js'
+import type { Block, CardBlock, ChannelMessage, FileBlock } from '../adapter.js'
+import { attachPendingArtifact, pendingArtifactOf } from '../artifact-delivery.js'
 import { decisionKey } from '../decision.js'
 import { escapeReviewText } from '../degrade.js'
 import { surfaceBlock } from './surface.js'
@@ -90,12 +91,41 @@ export function whatToDraw(
       // Old projections have no correlation: never backfill their previously private user input.
       if (!node.commandId || node.origin === 'system' || /^channel:[a-f0-9]{64}$/.test(node.commandId))
         return null
-      const lines = node.content.flatMap((block) => {
-        if (block.type === 'text') return block.reference ? [] : [block.text]
-        return ['[附件请在 AGH 中查看]']
-      })
+      const lines: string[] = []
+      const files: FileBlock[] = []
+      const base = context.artifactsUrl?.replace(/\/+$/, '')
+      for (const block of node.content) {
+        if (block.type === 'text') {
+          if (!block.reference) lines.push(block.text)
+          continue
+        }
+        if (block.type === 'resource_link' && block.attachment?.artifact) {
+          const artifact = block.attachment.artifact
+          const name = block.name ?? 'attachment'
+          const mime = block.mimeType ?? artifact.mime
+          const fileBlock: FileBlock = {
+            kind: 'file',
+            name,
+            mime,
+            ...(base === undefined ? {} : { url: `${base}/${artifact.sha256}` }),
+          }
+          attachPendingArtifact(fileBlock, {
+            sha256: artifact.sha256,
+            size: artifact.size,
+            mime,
+            name,
+          })
+          files.push(fileBlock)
+          continue
+        }
+        lines.push('[附件请在 AGH 中查看]')
+      }
       const body = lines.join('\n')
-      return body.trim() ? { blocks: [{ kind: 'text', markdown: `来自 AGH 的用户消息：\n\n${body}` }] } : null
+      const blocks: Block[] = []
+      if (body.trim()) blocks.push({ kind: 'text', markdown: `来自 AGH 的用户消息：\n\n${body}` })
+      else if (files.length > 0) blocks.push({ kind: 'text', markdown: '来自 AGH 的用户消息：' })
+      blocks.push(...files)
+      return blocks.length > 0 ? { blocks } : null
     }
     case 'compaction':
       return null
@@ -154,15 +184,20 @@ export function whatToDraw(
         : null
     case 'artifact': {
       const base = context.artifactsUrl?.replace(/\/+$/, '')
+      const fileBlock: FileBlock = {
+        kind: 'file',
+        name: node.name,
+        mime: node.ref.mime,
+        ...(base === undefined ? {} : { url: `${base}/${node.ref.sha256}` }),
+      }
+      attachPendingArtifact(fileBlock, {
+        sha256: node.ref.sha256,
+        size: node.ref.size,
+        mime: node.ref.mime,
+        name: node.name,
+      })
       return {
-        blocks: [
-          {
-            kind: 'file',
-            name: node.name,
-            mime: node.ref.mime,
-            ...(base === undefined ? {} : { url: `${base}/${node.ref.sha256}` }),
-          },
-        ],
+        blocks: [fileBlock],
       }
     }
     case 'slot': {
@@ -245,9 +280,12 @@ export function drawSurfaceMessage(
 export function contentHash(message: ChannelMessage): string {
   const normalized = {
     ...message,
-    blocks: message.blocks.map((block) =>
-      block.kind === 'file' && block.bytes !== undefined ? { ...block, bytes: block.bytes.length } : block,
-    ),
+    blocks: message.blocks.map((block) => {
+      if (block.kind !== 'file') return block
+      const pending = pendingArtifactOf(block)
+      const base = block.bytes !== undefined ? { ...block, bytes: block.bytes.length } : block
+      return pending ? { ...base, artifactSha256: pending.sha256, artifactSize: pending.size } : base
+    }),
   }
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
 }

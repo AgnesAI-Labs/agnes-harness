@@ -1,0 +1,545 @@
+import type { ChannelAuthAccountMeta, ChannelAuthStepResult, JsonValue } from '@agnes/protocol'
+import {
+  Banner,
+  Button,
+  CopyButton,
+  Field,
+  MetaText,
+  QrCodeSvg,
+  SettingsChoice,
+  SettingsGroup,
+  SettingsInput,
+  Tag,
+} from '@agnes/web-ui'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { channelText } from '../channels/channel-locale.js'
+import type { Provider } from './channel-types.js'
+
+export type ChannelAuthMode = 'credentials' | 'qr' | 'device-code'
+export type ChannelAuthCompletedPayload = {
+  credentialRefs: Record<string, string>
+  accountMeta?: ChannelAuthAccountMeta | undefined
+}
+
+const POLL_DELAY_MS = 250
+
+function hasControlOrSpace(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) return true
+  }
+  return false
+}
+
+function safeHttpsVerificationUrl(raw: string | undefined): string | undefined {
+  if (!raw || raw !== raw.trim() || hasControlOrSpace(raw) || !raw.startsWith('https://')) {
+    return undefined
+  }
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.href : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function secondsUntil(expiresAt: string | undefined, nowMs: number): number | undefined {
+  if (!expiresAt) return undefined
+  const target = Date.parse(expiresAt)
+  if (!Number.isFinite(target)) return undefined
+  return Math.max(0, Math.ceil((target - nowMs) / 1000))
+}
+
+function isTerminalState(state: ChannelAuthStepResult['state'] | undefined): boolean {
+  return state === 'completed' || state === 'expired' || state === 'failed'
+}
+
+function shouldPollState(state: ChannelAuthStepResult['state']): boolean {
+  return state === 'qr' || state === 'device-code' || state === 'scanned'
+}
+
+export function interactiveAuthModes(provider: Provider): ChannelAuthMode[] {
+  const modes = provider.manifest.auth?.modes
+  if (!modes?.length) return []
+  return modes.some((mode) => mode === 'qr' || mode === 'device-code') ? [...modes] : []
+}
+
+export function defaultAuthMode(provider: Provider, hasExisting: boolean): ChannelAuthMode {
+  const modes = interactiveAuthModes(provider)
+  if (!modes.length) return 'credentials'
+  if (hasExisting && modes.includes('credentials')) return 'credentials'
+  return provider.manifest.auth?.default ?? modes[0] ?? 'credentials'
+}
+
+function ChannelAuthStepView({
+  step,
+  loading,
+  errorText,
+  remaining,
+  disabled,
+  submitting,
+  codeInputId,
+  codeValue,
+  codeError,
+  t,
+  onCodeChange,
+  onSubmitCode,
+  onCancel,
+  onRetry,
+}: {
+  step?: ChannelAuthStepResult | undefined
+  loading: boolean
+  errorText: string
+  remaining?: number | undefined
+  disabled?: boolean | undefined
+  submitting: boolean
+  codeInputId: string
+  codeValue: string
+  codeError: string
+  t: (key: string, vars?: Readonly<Record<string, string | number>>) => string
+  onCodeChange(value: string): void
+  onSubmitCode(): void
+  onCancel(): void
+  onRetry(): void
+}) {
+  const isDisabled = Boolean(disabled)
+  const verificationUrl =
+    step?.state === 'device-code' ? safeHttpsVerificationUrl(step.verificationUrl) : undefined
+  return (
+    <div className="channel-auth-flow" data-testid="channel-auth-flow">
+      {loading && <MetaText>{t('channel.auth.starting')}</MetaText>}
+      {step?.state === 'qr' && (
+        <div className="channel-auth-qr-card" data-testid="channel-auth-qr">
+          <QrCodeSvg
+            payload={step.qrPayload}
+            size={200}
+            label={t('channel.auth.qrLabel')}
+            invalidLabel={t('channel.auth.qrInvalid')}
+          />
+          <div className="channel-auth-meta">
+            <Tag tone="info">{t('channel.auth.waitingScan')}</Tag>
+            {remaining !== undefined && (
+              <MetaText>{t('channel.auth.expiresIn', { seconds: remaining })}</MetaText>
+            )}
+          </div>
+          <MetaText>{step.hint || t('channel.auth.qrHint')}</MetaText>
+          <div className="channel-auth-actions">
+            <Button appearance="ghost" disabled={isDisabled} onClick={onCancel}>
+              {t('channel.auth.cancel')}
+            </Button>
+          </div>
+        </div>
+      )}
+      {step?.state === 'device-code' && (
+        <div className="channel-auth-device-card" data-testid="channel-auth-device-code">
+          <div className="channel-auth-code-row">
+            <div className="channel-auth-code-box">
+              <MetaText>{t('channel.auth.deviceCodeLabel')}</MetaText>
+              <code className="channel-auth-user-code">{step.userCode}</code>
+            </div>
+            <CopyButton
+              text={step.userCode}
+              label={t('channel.auth.deviceCodeCopy')}
+              copiedLabel={t('channel.auth.deviceCodeCopied')}
+            />
+          </div>
+          {verificationUrl && (
+            <a
+              className="channel-auth-link"
+              href={verificationUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="channel-auth-verification-link"
+            >
+              {t('channel.auth.deviceCodeOpen')}
+            </a>
+          )}
+          <div className="channel-auth-meta">
+            <Tag tone="info">{t('channel.auth.deviceCodeWaiting')}</Tag>
+            {remaining !== undefined && (
+              <MetaText>{t('channel.auth.expiresIn', { seconds: remaining })}</MetaText>
+            )}
+          </div>
+          {step.hint && <MetaText>{step.hint}</MetaText>}
+          <div className="channel-auth-actions">
+            <Button appearance="ghost" disabled={isDisabled} onClick={onCancel}>
+              {t('channel.auth.cancel')}
+            </Button>
+          </div>
+        </div>
+      )}
+      {step?.state === 'scanned' && (
+        <div className="channel-auth-status" data-testid="channel-auth-scanned">
+          <Banner tone="info">{step.hint || t('channel.auth.scanned')}</Banner>
+          <div className="channel-auth-actions">
+            <Button appearance="ghost" disabled={isDisabled} onClick={onCancel}>
+              {t('channel.auth.cancel')}
+            </Button>
+          </div>
+        </div>
+      )}
+      {step?.state === 'verify-code' && (
+        <div className="channel-auth-verify" data-testid="channel-auth-verify">
+          <Field label={step.prompt || t('channel.auth.verifyPrompt')} htmlFor={codeInputId}>
+            <SettingsInput
+              id={codeInputId}
+              data-testid="channel-auth-code-input"
+              maxLength={step.maxLength ?? 12}
+              disabled={isDisabled || submitting}
+              placeholder={t('channel.auth.verifyPlaceholder')}
+              value={codeValue}
+              onChange={(event) => onCodeChange(event.target.value)}
+            />
+          </Field>
+          {codeError && <Banner tone="error">{codeError}</Banner>}
+          <div className="channel-auth-actions">
+            <Button appearance="ghost" disabled={isDisabled || submitting} onClick={onCancel}>
+              {t('channel.auth.cancel')}
+            </Button>
+            <Button
+              appearance="primary"
+              disabled={isDisabled || submitting || !codeValue.trim()}
+              loading={submitting}
+              onClick={onSubmitCode}
+            >
+              {t('channel.auth.verifySubmit')}
+            </Button>
+          </div>
+        </div>
+      )}
+      {step?.state === 'completed' && (
+        <div className="channel-auth-completed" data-testid="channel-auth-completed">
+          <Banner tone="info">
+            {step.accountMeta?.displayName
+              ? t('channel.auth.completedAccount', { name: step.accountMeta.displayName })
+              : t('channel.auth.completed')}
+          </Banner>
+        </div>
+      )}
+      {(step?.state === 'expired' || step?.state === 'failed' || errorText) && (
+        <div className="channel-auth-error" data-testid="channel-auth-error">
+          <Banner tone={step?.state === 'expired' ? 'warning' : 'error'}>
+            {errorText ||
+              (step?.state === 'expired'
+                ? step.message || t('channel.auth.expired')
+                : step?.state === 'failed'
+                  ? step.message || t('channel.auth.failed')
+                  : t('channel.auth.failed'))}
+          </Banner>
+          <div className="channel-auth-actions">
+            <Button appearance="secondary" disabled={isDisabled} onClick={onRetry}>
+              {t('channel.auth.retry')}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function ChannelAuthFlow({
+  call,
+  extension,
+  mode,
+  config,
+  zh,
+  disabled,
+  onCompleted,
+  onCancel,
+}: {
+  call: <T = unknown>(method: string, params?: unknown) => Promise<T>
+  extension: string
+  mode: 'qr' | 'device-code'
+  config?: JsonValue | undefined
+  zh: boolean
+  disabled?: boolean | undefined
+  onCompleted(result: ChannelAuthCompletedPayload): void
+  onCancel?(): void
+}) {
+  const lang = zh ? 'zh-CN' : 'en'
+  const t = useCallback(
+    (key: string, vars?: Readonly<Record<string, string | number>>) => channelText(key, vars, lang),
+    [lang],
+  )
+  const codeInputId = useId()
+  const [step, setStep] = useState<ChannelAuthStepResult>()
+  const [loading, setLoading] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [codeValue, setCodeValue] = useState('')
+  const [codeError, setCodeError] = useState('')
+  const [errorText, setErrorText] = useState('')
+  const [runNonce, setRunNonce] = useState(0)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  const aliveRef = useRef(false)
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const attemptIdRef = useRef<string>()
+  const terminalRef = useRef(false)
+  const completedAttemptRef = useRef<string>()
+  const onCompletedRef = useRef(onCompleted)
+  onCompletedRef.current = onCompleted
+  const configRef = useRef(config)
+  configRef.current = config
+
+  const clearPoll = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = undefined
+    }
+  }, [])
+
+  const cancelAttempt = useCallback(
+    (id: string | undefined) => {
+      if (!id) return
+      void call('channels.auth.cancel', { attemptId: id }).catch(() => undefined)
+    },
+    [call],
+  )
+
+  const applyStep = useCallback((next: ChannelAuthStepResult) => {
+    attemptIdRef.current = next.attemptId
+    terminalRef.current = isTerminalState(next.state)
+    setStep(next)
+    setErrorText('')
+    if (next.state === 'completed' && completedAttemptRef.current !== next.attemptId) {
+      completedAttemptRef.current = next.attemptId
+      onCompletedRef.current({
+        credentialRefs: next.credentialRefs,
+        ...(next.accountMeta ? { accountMeta: next.accountMeta } : {}),
+      })
+    }
+  }, [])
+
+  const schedulePoll = useCallback(
+    (attemptId: string) => {
+      clearPoll()
+      pollTimerRef.current = setTimeout(() => {
+        if (!aliveRef.current || terminalRef.current || attemptIdRef.current !== attemptId) return
+        void call<ChannelAuthStepResult>('channels.auth.poll', { attemptId })
+          .then((next) => {
+            if (!aliveRef.current || attemptIdRef.current !== attemptId) return
+            applyStep(next)
+            if (shouldPollState(next.state)) schedulePoll(next.attemptId)
+          })
+          .catch(() => {
+            if (!aliveRef.current) return
+            terminalRef.current = true
+            setErrorText(t('channel.auth.failed'))
+          })
+      }, POLL_DELAY_MS)
+    },
+    [applyStep, call, clearPoll, t],
+  )
+
+  useEffect(() => {
+    if (disabled || runNonce < 0) return
+    aliveRef.current = true
+    terminalRef.current = false
+    attemptIdRef.current = undefined
+    clearPoll()
+    setStep(undefined)
+    setCodeValue('')
+    setCodeError('')
+    setErrorText('')
+    setLoading(true)
+
+    let current = true
+    void call<ChannelAuthStepResult>('channels.auth.start', {
+      extension,
+      mode,
+      ...(configRef.current !== undefined ? { config: configRef.current } : {}),
+    })
+      .then((initial) => {
+        if (!current || !aliveRef.current) {
+          if (!isTerminalState(initial.state)) cancelAttempt(initial.attemptId)
+          return
+        }
+        setLoading(false)
+        applyStep(initial)
+        if (shouldPollState(initial.state)) schedulePoll(initial.attemptId)
+      })
+      .catch(() => {
+        if (!current || !aliveRef.current) return
+        setLoading(false)
+        terminalRef.current = true
+        setErrorText(t('channel.auth.failed'))
+      })
+
+    return () => {
+      current = false
+      aliveRef.current = false
+      clearPoll()
+      const currentId = attemptIdRef.current
+      if (currentId && !terminalRef.current) {
+        terminalRef.current = true
+        cancelAttempt(currentId)
+      }
+    }
+  }, [applyStep, call, cancelAttempt, clearPoll, disabled, extension, mode, runNonce, schedulePoll, t])
+
+  const expiresAt =
+    step && (step.state === 'qr' || step.state === 'device-code' || step.state === 'verify-code')
+      ? step.expiresAt
+      : undefined
+
+  useEffect(() => {
+    if (!expiresAt) return
+    setNowMs(Date.now())
+    const timer = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [expiresAt])
+
+  const submitVerifyCode = async () => {
+    if (!step || step.state !== 'verify-code') return
+    const trimmed = codeValue.trim()
+    const min = step.minLength ?? 4
+    const max = step.maxLength ?? 12
+    if (trimmed.length < min || trimmed.length > max) {
+      setCodeError(t('channel.auth.verifyInvalid', { min, max }))
+      return
+    }
+    setCodeError('')
+    setSubmitting(true)
+    try {
+      const next = await call<ChannelAuthStepResult>('channels.auth.submitCode', {
+        attemptId: step.attemptId,
+        code: trimmed,
+      })
+      if (!aliveRef.current) return
+      applyStep(next)
+      setCodeValue('')
+      if (shouldPollState(next.state)) schedulePoll(next.attemptId)
+    } catch {
+      if (aliveRef.current) setCodeError(t('channel.auth.failed'))
+    } finally {
+      if (aliveRef.current) setSubmitting(false)
+    }
+  }
+
+  const handleCancel = () => {
+    clearPoll()
+    const id = attemptIdRef.current
+    if (id && !terminalRef.current) {
+      terminalRef.current = true
+      cancelAttempt(id)
+    }
+    onCancel?.()
+  }
+
+  const handleRetry = () => {
+    completedAttemptRef.current = undefined
+    setRunNonce((n) => n + 1)
+  }
+
+  return (
+    <ChannelAuthStepView
+      step={step}
+      loading={loading}
+      errorText={errorText}
+      remaining={secondsUntil(expiresAt, nowMs)}
+      disabled={disabled}
+      submitting={submitting}
+      codeInputId={codeInputId}
+      codeValue={codeValue}
+      codeError={codeError}
+      t={t}
+      onCodeChange={(next) => {
+        setCodeValue(next)
+        if (codeError) setCodeError('')
+      }}
+      onSubmitCode={() => void submitVerifyCode()}
+      onCancel={handleCancel}
+      onRetry={handleRetry}
+    />
+  )
+}
+
+export function ChannelAuthSection({
+  call,
+  provider,
+  config,
+  authMode,
+  completedMeta,
+  zh,
+  disabled,
+  onAuthModeChange,
+  onCompleted,
+  onRestart,
+}: {
+  call: <T = unknown>(method: string, params?: unknown) => Promise<T>
+  provider: Provider
+  config?: JsonValue | undefined
+  authMode: ChannelAuthMode
+  completedMeta?: ChannelAuthAccountMeta | null | undefined
+  zh: boolean
+  disabled?: boolean | undefined
+  onAuthModeChange(mode: ChannelAuthMode): void
+  onCompleted(result: ChannelAuthCompletedPayload): void
+  onRestart(): void
+}) {
+  const radioName = useId()
+  const modes = interactiveAuthModes(provider)
+  if (!modes.length) return null
+  const lang = zh ? 'zh-CN' : 'en'
+  const t = (key: string, vars?: Readonly<Record<string, string | number>>) => channelText(key, vars, lang)
+  const isDisabled = Boolean(disabled)
+  const fallbackMode: ChannelAuthMode = modes.includes('credentials')
+    ? 'credentials'
+    : (modes[0] ?? 'credentials')
+
+  return (
+    <div className="channel-auth-section" data-testid="channel-auth-section">
+      <Field label={t('channel.auth.modeLabel')}>
+        <SettingsGroup
+          role="radiogroup"
+          aria-label={t('channel.auth.modeLabel')}
+          className="channel-auth-modes"
+        >
+          {modes.map((m) => (
+            <SettingsChoice
+              key={m}
+              type="radio"
+              name={radioName}
+              value={m}
+              label={t(`channel.auth.mode.${m}`)}
+              checked={authMode === m}
+              disabled={isDisabled}
+              data-testid={`channel-auth-mode-${m}`}
+              onChange={() => onAuthModeChange(m)}
+            />
+          ))}
+        </SettingsGroup>
+      </Field>
+      {authMode !== 'credentials' &&
+        (completedMeta !== undefined ? (
+          <div className="channel-auth-completed" data-testid="channel-auth-completed">
+            <Banner
+              tone="info"
+              action={
+                <Button appearance="ghost" disabled={isDisabled} onClick={onRestart}>
+                  {t('channel.auth.reauthenticate')}
+                </Button>
+              }
+            >
+              {completedMeta?.displayName
+                ? t('channel.auth.completedAccount', { name: completedMeta.displayName })
+                : t('channel.auth.completed')}
+            </Banner>
+          </div>
+        ) : (
+          <ChannelAuthFlow
+            call={call}
+            extension={provider.extension}
+            mode={authMode}
+            config={config}
+            zh={zh}
+            disabled={disabled}
+            onCompleted={onCompleted}
+            onCancel={() => {
+              if (fallbackMode !== authMode) onAuthModeChange(fallbackMode)
+            }}
+          />
+        ))}
+    </div>
+  )
+}

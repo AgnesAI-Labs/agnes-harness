@@ -336,6 +336,58 @@ describe('whatToDraw', () => {
     )
     expect(message.blocks[0]?.bytes).toBe(bytes)
   })
+
+  it('projects stored user attachments as file blocks without leaking sha256 or paths and differentiates artifact hashes', () => {
+    const shaA = 'a'.repeat(64)
+    const shaB = 'b'.repeat(64)
+    const userWithStored: UINode = {
+      kind: 'user',
+      id: 'u-att',
+      seq: 9,
+      commandId: 'web-att',
+      content: [
+        { type: 'text', text: 'check this report' },
+        {
+          type: 'resource_link',
+          uri: `artifact://${shaA}`,
+          name: 'report.pdf',
+          mimeType: 'application/pdf',
+          attachment: { artifact: { sha256: shaA, size: 128, mime: 'application/pdf' } },
+        },
+      ],
+    }
+    const drawn = whatToDraw(userWithStored, context)
+    expect(drawn).toEqual({
+      blocks: [
+        { kind: 'text', markdown: '来自 AGH 的用户消息：\n\ncheck this report' },
+        { kind: 'file', name: 'report.pdf', mime: 'application/pdf' },
+      ],
+    })
+    expect(Object.keys(drawn?.blocks[1] ?? {})).toEqual(['kind', 'name', 'mime'])
+
+    const artA = whatToDraw(
+      {
+        kind: 'artifact',
+        id: 'art-1',
+        seq: 10,
+        name: 'same.png',
+        ref: { sha256: shaA, size: 64, mime: 'image/png' },
+      },
+      context,
+    )
+    const artB = whatToDraw(
+      {
+        kind: 'artifact',
+        id: 'art-1',
+        seq: 11,
+        name: 'same.png',
+        ref: { sha256: shaB, size: 64, mime: 'image/png' },
+      },
+      context,
+    )
+    expect(artA?.blocks[0]).toEqual({ kind: 'file', name: 'same.png', mime: 'image/png' })
+    expect(contentHash(artA!)).not.toBe(contentHash(artB!))
+  })
 })
 
 it('renders numbered surface choices with an authenticated Web fallback and no permission buttons', async () => {

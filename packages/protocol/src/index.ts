@@ -304,7 +304,17 @@ export type {
   WorkspaceRevealParams,
   WorkspaceRevealResult,
 } from '../gen/ts/agnes-v1.js'
-export type { ChannelCatalogResult, InstalledChannelSummary } from '../gen/ts/app-server.js'
+export type {
+  ChannelAuthAccountMeta,
+  ChannelAuthCancelParams,
+  ChannelAuthCancelResult,
+  ChannelAuthPollParams,
+  ChannelAuthStartParams,
+  ChannelAuthStepResult,
+  ChannelAuthSubmitCodeParams,
+  ChannelCatalogResult,
+  InstalledChannelSummary,
+} from '../gen/ts/app-server.js'
 export type * from '../gen/ts/app-server-methods.js'
 export { APP_SERVER_SCHEMA } from '../gen/ts/app-server-schema.js'
 export type { Action, Decision, RowScope, Target } from '../gen/ts/authz.js'

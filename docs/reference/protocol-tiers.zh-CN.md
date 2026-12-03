@@ -284,6 +284,10 @@
 - `_agnes/v1/extension.call`
 - `_agnes/v1/channels.catalog`
 - `_agnes/v1/channels.pairing`
+- `_agnes/v1/channels.auth.start`
+- `_agnes/v1/channels.auth.poll`
+- `_agnes/v1/channels.auth.submitCode`
+- `_agnes/v1/channels.auth.cancel`
 - `_agnes/v1/session.channels.list`
 - `_agnes/v1/session.channels.bind`
 - `_agnes/v1/session.channels.update`

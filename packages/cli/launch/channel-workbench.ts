@@ -49,7 +49,12 @@ type Pairing = {
 export type Health = {
   id: string
   version: number
-  connection: { channel: string; daemon: string } | null
+  connection: {
+    channel: string
+    daemon: string
+    reasonCode?: string
+    account?: { accountId?: string; displayName?: string }
+  } | null
   targets?: {
     id: string
     label: string
@@ -94,6 +99,14 @@ function sessionChannelActions(client: Client) {
       client.call<JsonValue>('_agnes/v1/session.channels.update', params),
     sessionUnbind: (params: Record<string, unknown>) =>
       client.call<JsonValue>('_agnes/v1/session.channels.unbind', params),
+    authStart: (params: Record<string, unknown>) =>
+      client.call<JsonValue>('_agnes/v1/channels.auth.start', params),
+    authPoll: (params: Record<string, unknown>) =>
+      client.call<JsonValue>('_agnes/v1/channels.auth.poll', params),
+    authSubmitCode: (params: Record<string, unknown>) =>
+      client.call<JsonValue>('_agnes/v1/channels.auth.submitCode', params),
+    authCancel: (params: Record<string, unknown>) =>
+      client.call<JsonValue>('_agnes/v1/channels.auth.cancel', params),
   }
 }
 

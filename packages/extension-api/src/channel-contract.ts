@@ -4,6 +4,7 @@ import type {
   ChannelManifest,
   ContentBlock,
   DirectoryEntry,
+  JsonValue,
   ChannelCapabilities as ProtocolChannelCapabilities,
   ChannelCredential as ProtocolChannelCredential,
   UINode,
@@ -235,15 +236,76 @@ export type SlotActionIntent = {
 
 export type Attention = 'respond' | 'observe' | 'ignore'
 
+export type ChannelAdapterLog = {
+  info(message: string, meta?: Record<string, unknown>): void
+  warn(message: string, meta?: Record<string, unknown>): void
+  error(message: string, meta?: Record<string, unknown>): void
+}
+
+export type ChannelAuthMode = 'credentials' | 'qr' | 'device-code'
+export type ChannelInteractiveAuthMode = 'qr' | 'device-code'
+
+export type ChannelAuthAccountMeta = {
+  accountId?: string
+  displayName?: string
+}
+
+/** Step yielded by a channel provider's `startAuth` flow to the Host. Plaintext credentials stay inside Host. */
+export type ChannelAuthStep =
+  | { state: 'qr'; qrPayload: string; expiresAt: string; hint?: string }
+  | { state: 'device-code'; userCode: string; verificationUrl: string; expiresAt: string; hint?: string }
+  | { state: 'scanned'; hint?: string }
+  | { state: 'verify-code'; prompt?: string; minLength?: number; maxLength?: number; expiresAt?: string }
+  | { state: 'completed'; credentials: Record<string, string>; accountMeta?: ChannelAuthAccountMeta }
+  | { state: 'expired'; message?: string }
+  | { state: 'failed'; code?: string; message?: string }
+
+/** Sanitized RPC-safe auth step returned to clients; plaintext credentials are replaced by `secret://` refs. */
+export type ChannelAuthPublicStep =
+  | Exclude<ChannelAuthStep, { state: 'completed' }>
+  | { state: 'completed'; credentialRefs: Record<string, string>; accountMeta?: ChannelAuthAccountMeta }
+
+export type ChannelAuthStartInput = {
+  mode: ChannelInteractiveAuthMode
+  config: JsonValue
+  signal: AbortSignal
+  log: ChannelAdapterLog
+}
+
+export interface ChannelAuthFlow {
+  next(signal: AbortSignal): Promise<ChannelAuthStep>
+  submitCode?(code: string, signal: AbortSignal): Promise<ChannelAuthStep>
+  cancel?(): Promise<void>
+}
+
+export type ChannelCheckpointPort = {
+  get(): Promise<JsonValue | undefined>
+  set(value: JsonValue): Promise<void>
+  clear(): Promise<void>
+}
+
+export type ChannelTransportState =
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'degraded'
+  | 'auth-expired'
+  | 'disconnected'
+
+export type ChannelTransportStateUpdate = {
+  status: ChannelTransportState
+  code?: string
+  accountId?: string
+  displayName?: string
+}
+
 export type ConnectOptions = {
   credentials: Record<string, string>
   signal: AbortSignal
   onEvent: (event: ChannelEvent) => void
-  log: {
-    info(message: string, meta?: Record<string, unknown>): void
-    warn(message: string, meta?: Record<string, unknown>): void
-    error(message: string, meta?: Record<string, unknown>): void
-  }
+  log: ChannelAdapterLog
+  checkpoint?: ChannelCheckpointPort
+  onStateChange?: (update: ChannelTransportStateUpdate) => void
 }
 
 export interface ChannelAdapter {

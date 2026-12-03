@@ -159,6 +159,7 @@ it('publishes and retires a channel factory through current-profile managed reso
             ],
           })
           init.store.set('bindings:saved', { sessionId: 'previous-session' })
+          init.store.set('checkpoint:saved', { cursor: 'abc', seq: 42 })
           init.store.set('other-state', { retained: true })
         }
         expect(() => context.resolveSecret('secret://unreviewed/key')).toThrow()
@@ -258,6 +259,7 @@ it('publishes and retires a channel factory through current-profile managed reso
     await publish(false)
     expect(configurations[3]).toEqual({ instances: [] })
     expect(channelStores[3]?.get('bindings:saved')).toBeUndefined()
+    expect(channelStores[3]?.get('checkpoint:saved')).toBeUndefined()
     expect(channelStores[3]?.get('other-state')).toEqual({ retained: true })
     await publish(true)
     failStartup = true

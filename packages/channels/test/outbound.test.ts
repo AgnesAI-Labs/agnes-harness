@@ -1063,4 +1063,325 @@ describe('Outbound', () => {
       await outbound.stop()
     }
   })
+
+  it('hydrates authorized outbound artifacts within byte and MIME limits without leaking paths or sha256', async () => {
+    const sha = 'a'.repeat(64)
+    const payload = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+    const readArtifact = vi.fn(async () => ({
+      name: '/var/private/dir/chart.png',
+      mime: 'IMAGE/PNG; charset=binary',
+      bytes: payload,
+    }))
+    const client = createFakeClient()
+    const manifest = {
+      ...FAKE_MANIFEST,
+      limits: {
+        ...FAKE_MANIFEST.limits,
+        maxAttachmentBytes: 50 * 1024 * 1024,
+        allowedAttachmentMimes: ['image/*', 'application/pdf'],
+      },
+    }
+    const adapter = new FakeChannel({ manifest, caps: { attachment: true } })
+    const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+    const { session } = await cache.get('k')
+    const refs = new RefStore(':memory:')
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: manifest.limits,
+      log,
+      rates: { sessionPerSec: 10_000 },
+      readArtifact,
+    })
+    outbound.attach('k', session, { chatId: 'chat-1' })
+    client.setTimeline(
+      'k',
+      timeline(
+        [
+          {
+            kind: 'artifact',
+            id: 'art-1',
+            seq: 1,
+            name: '../../tmp/chart.png',
+            ref: { sha256: sha, size: payload.byteLength, mime: 'image/png' },
+          },
+          { kind: 'assistant', id: 'a-1', seq: 2, text: 'Chart attached.' },
+        ],
+        2,
+      ),
+    )
+    try {
+      await outbound.flush('k')
+      await outbound.flush('k')
+      expect(readArtifact).toHaveBeenCalledTimes(1)
+      expect(readArtifact).toHaveBeenCalledWith(session.id, sha, {
+        maxBytes: 20 * 1024 * 1024,
+        signal: expect.any(AbortSignal),
+      })
+      expect(adapter.sent).toHaveLength(2)
+      const fileBlock = adapter.sent[0]?.msg.blocks[0]
+      expect(fileBlock).toEqual({
+        kind: 'file',
+        name: 'chart.png',
+        mime: 'image/png',
+        bytes: payload,
+      })
+      expect(Object.keys(fileBlock ?? {}).sort()).toEqual(['bytes', 'kind', 'mime', 'name'])
+      expect(JSON.stringify(adapter.sent[0]?.msg)).not.toContain('/var/private')
+      expect(JSON.stringify(adapter.sent[0]?.msg)).not.toContain(sha)
+      expect(adapter.sent[1]?.msg.blocks).toEqual([{ kind: 'text', markdown: 'Chart attached.' }])
+    } finally {
+      await outbound.stop()
+      refs.close()
+    }
+  })
+
+  it('never calls readArtifact when caps.attachment is false and degrades without blocking text replies', async () => {
+    const sha = 'b'.repeat(64)
+    const readArtifact = vi.fn(async () => ({
+      name: 'report.pdf',
+      mime: 'application/pdf',
+      bytes: new Uint8Array([1, 2, 3]),
+    }))
+    const client = createFakeClient()
+    const adapter = new FakeChannel({ caps: { attachment: false } })
+    const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+    const { session } = await cache.get('k')
+    const refs = new RefStore(':memory:')
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: FAKE_MANIFEST.limits,
+      log,
+      rates: { sessionPerSec: 10_000 },
+      readArtifact,
+    })
+    outbound.attach('k', session, { chatId: 'chat-1' })
+    client.setTimeline(
+      'k',
+      timeline(
+        [
+          {
+            kind: 'artifact',
+            id: 'art-no-cap',
+            seq: 1,
+            name: 'report.pdf',
+            ref: { sha256: sha, size: 3, mime: 'application/pdf' },
+          },
+          { kind: 'assistant', id: 'a-no-cap', seq: 2, text: 'Summary ready.' },
+        ],
+        2,
+      ),
+    )
+    try {
+      await outbound.flush('k')
+      expect(readArtifact).not.toHaveBeenCalled()
+      expect(adapter.sent.map((row) => row.msg.blocks)).toEqual([
+        [{ kind: 'text', markdown: 'report.pdf (请在 AGH 中查看)' }],
+        [{ kind: 'text', markdown: 'Summary ready.' }],
+      ])
+    } finally {
+      await outbound.stop()
+      refs.close()
+    }
+  })
+
+  it.each([
+    {
+      label: 'oversized manifest cap',
+      size: 2048,
+      mime: 'image/png',
+      maxAttachmentBytes: 1024,
+      allowedAttachmentMimes: ['image/*'],
+      reader: async () => ({ name: 'big.png', mime: 'image/png', bytes: new Uint8Array(2048) }),
+      expectReadCalled: false,
+    },
+    {
+      label: 'returned bytes exceed maxBytes',
+      size: 10,
+      mime: 'image/png',
+      maxAttachmentBytes: 16,
+      allowedAttachmentMimes: ['image/*'],
+      reader: async () => ({ name: 'sneaky.png', mime: 'image/png', bytes: new Uint8Array(32) }),
+      expectReadCalled: true,
+    },
+    {
+      label: 'disallowed MIME pre-flight',
+      size: 10,
+      mime: 'application/x-msdownload',
+      maxAttachmentBytes: 1024,
+      allowedAttachmentMimes: ['image/*', 'application/pdf'],
+      reader: async () => ({ name: 'bad.exe', mime: 'application/x-msdownload', bytes: new Uint8Array(10) }),
+      expectReadCalled: false,
+    },
+    {
+      label: 'disallowed MIME returned by reader',
+      size: 10,
+      mime: 'image/png',
+      maxAttachmentBytes: 1024,
+      allowedAttachmentMimes: ['image/*'],
+      reader: async () => ({ name: 'spoof.png', mime: 'text/html', bytes: new Uint8Array(10) }),
+      expectReadCalled: true,
+    },
+    {
+      label: 'unauthorized null result',
+      size: 10,
+      mime: 'application/pdf',
+      maxAttachmentBytes: 1024,
+      allowedAttachmentMimes: ['application/pdf'],
+      reader: async () => null,
+      expectReadCalled: true,
+    },
+    {
+      label: 'reader rejection',
+      size: 10,
+      mime: 'application/pdf',
+      maxAttachmentBytes: 1024,
+      allowedAttachmentMimes: ['application/pdf'],
+      reader: async () => {
+        throw new Error('EACCES: /private/secret/path')
+      },
+      expectReadCalled: true,
+    },
+  ])(
+    'degrades outbound artifact cleanly on $label without failing assistant text',
+    async ({ size, mime, maxAttachmentBytes, allowedAttachmentMimes, reader, expectReadCalled }) => {
+      const sha = 'c'.repeat(64)
+      const readArtifact = vi.fn(reader)
+      const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = []
+      const client = createFakeClient()
+      const manifest = {
+        ...FAKE_MANIFEST,
+        limits: { ...FAKE_MANIFEST.limits, maxAttachmentBytes, allowedAttachmentMimes },
+      }
+      const adapter = new FakeChannel({ manifest, caps: { attachment: true } })
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      const { session } = await cache.get('k')
+      const refs = new RefStore(':memory:')
+      const outbound = new Outbound({
+        adapter,
+        refs,
+        cache,
+        cfg: { outbound: { costLine: false } },
+        caps: adapter.capabilities(),
+        limits: manifest.limits,
+        log: {
+          info() {},
+          warn(message, meta) {
+            warnings.push({ message, ...(meta ? { meta } : {}) })
+          },
+          error() {},
+        },
+        rates: { sessionPerSec: 10_000 },
+        readArtifact,
+      })
+      outbound.attach('k', session, { chatId: 'chat-1' })
+      client.setTimeline(
+        'k',
+        timeline(
+          [
+            {
+              kind: 'artifact',
+              id: 'art-degrade',
+              seq: 1,
+              name: '/secret/dir/file.bin',
+              ref: { sha256: sha, size, mime },
+            },
+            { kind: 'assistant', id: 'a-after', seq: 2, text: 'Reply still delivered.' },
+          ],
+          2,
+        ),
+      )
+      try {
+        await outbound.flush('k')
+        expect(readArtifact.mock.calls.length > 0).toBe(expectReadCalled)
+        expect(adapter.sent.map((row) => row.msg.blocks)).toEqual([
+          [{ kind: 'text', markdown: 'file.bin (请在 AGH 中查看)' }],
+          [{ kind: 'text', markdown: 'Reply still delivered.' }],
+        ])
+        expect(JSON.stringify(warnings)).not.toContain('/private/secret/path')
+      } finally {
+        await outbound.stop()
+        refs.close()
+      }
+    },
+  )
+
+  it('hydrates AGH stored user attachments and persists binary file delivery safely on disk RefStore', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'channel-file-ref-'))
+    const sha = 'd'.repeat(64)
+    const bytes = new Uint8Array([10, 20, 30, 40])
+    const readArtifact = vi.fn(async () => ({
+      name: '../nested/photo.png',
+      mime: 'image/png',
+      bytes,
+    }))
+    const client = createFakeClient()
+    const manifest = {
+      ...FAKE_MANIFEST,
+      limits: { ...FAKE_MANIFEST.limits, maxAttachmentBytes: 1024, allowedAttachmentMimes: ['image/*'] },
+    }
+    const adapter = new FakeChannel({ manifest, caps: { attachment: true } })
+    const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+    const { session } = await cache.get('k')
+    const refsPath = join(dir, 'refs.sqlite')
+    const refs = new RefStore(refsPath)
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: manifest.limits,
+      log,
+      rates: { sessionPerSec: 10_000 },
+      readArtifact,
+    })
+    outbound.attach('k', session, { chatId: 'chat-1' })
+    client.setTimeline(
+      'k',
+      timeline(
+        [
+          {
+            kind: 'user',
+            id: 'u-stored',
+            seq: 1,
+            commandId: 'web-stored-1',
+            content: [
+              { type: 'text', text: 'Look at this image' },
+              {
+                type: 'resource_link',
+                uri: `artifact://${sha}`,
+                name: 'photo.png',
+                mimeType: 'image/png',
+                attachment: { artifact: { sha256: sha, size: bytes.byteLength, mime: 'image/png' } },
+              },
+            ],
+          },
+        ],
+        1,
+      ),
+    )
+    try {
+      await outbound.flush('k')
+      expect(readArtifact).toHaveBeenCalledTimes(1)
+      expect(adapter.sent).toHaveLength(1)
+      expect(adapter.sent[0]?.msg.blocks).toEqual([
+        { kind: 'text', markdown: '来自 AGH 的用户消息：\n\nLook at this image' },
+        { kind: 'file', name: 'photo.png', mime: 'image/png', bytes },
+      ])
+      expect(refs.intents('k', session.id)).toEqual([])
+      expect(refs.getState('k', 'u-stored', session.id)?.complete).toBe(true)
+    } finally {
+      await outbound.stop()
+      refs.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

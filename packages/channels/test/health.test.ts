@@ -26,10 +26,22 @@ describe('startHealthz', () => {
       expect(ready.headers.get('content-type')).toBe('application/json; charset=utf-8')
       expect(await ready.json()).toEqual({ ...connected, uptimeSec: expect.any(Number) })
 
-      status = { ...connected, channel: 'reconnecting' }
+      status = { ...connected, channel: 'reconnecting', reasonCode: 'ws-drop' }
+      const reconnecting = await fetch(`http://127.0.0.1:${health.port}/healthz`)
+      expect(reconnecting.status).toBe(503)
+      expect(await reconnecting.json()).toMatchObject({ channel: 'reconnecting', reasonCode: 'ws-drop' })
+
+      status = { ...connected, channel: 'degraded', reasonCode: 'poll-lag' }
       const degraded = await fetch(`http://127.0.0.1:${health.port}/healthz`)
       expect(degraded.status).toBe(503)
-      expect(await degraded.json()).toMatchObject({ channel: 'reconnecting' })
+      expect(await degraded.json()).toMatchObject({ channel: 'degraded', reasonCode: 'poll-lag' })
+
+      status = { ...connected, channel: 'auth-expired', reasonCode: 'BAD TOKEN=secret' }
+      const expired = await fetch(`http://127.0.0.1:${health.port}/healthz`)
+      expect(expired.status).toBe(503)
+      const expiredBody = (await expired.json()) as Record<string, unknown>
+      expect(expiredBody).toMatchObject({ channel: 'auth-expired' })
+      expect(expiredBody).not.toHaveProperty('reasonCode')
 
       expect((await fetch(`http://127.0.0.1:${health.port}/healthz?verbose=1`)).status).toBe(404)
       expect((await fetch(`http://127.0.0.1:${health.port}/healthz`, { method: 'POST' })).status).toBe(404)
