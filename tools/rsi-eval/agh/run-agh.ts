@@ -60,6 +60,14 @@
 // Frozen (`--arms frozen --frozen-from <folder of on runs>`): refinement off, and before the first session
 // the workspace (and user memory) holds exactly what the on run of the same task and repetition saved:
 // its saved memory paragraphs, as text, and its installed workspace skills (see frozen.ts).
+// `--frozen-pool <folder of on runs>` instead seeds every frozen run with what all the on runs in that folder
+// saved, merged and deduplicated (cross-task transfer; `readFrozenPool`). The runner writes what the bundle
+// holds to `frozen-pool.json` in --out, and each frozen run records whether the memory note shown to the
+// model cut the seeded text at its byte limit.
+//
+// Review gateway: the host sends reviews to its default gateway (https://api.llm.sg/v1). `--review-base-url
+// <url>` sends them to another OpenAI-compatible gateway instead, by moving those requests in this process
+// (review-gateway.ts); the key and model are still RSI_EVAL_REVIEW_API_KEY and RSI_EVAL_REVIEW_MODEL.
 //
 // Milestones: a prompt marked `milestone` has its checks run right after it, and the run stops at the first
 // that fails. Each prompt's end time is recorded, so the report can read from the ledger what had been
@@ -111,12 +119,18 @@ import type {
 } from '../types.js'
 import {
   copyFrozenSkills,
+  type FrozenDelivery,
   type FrozenMemoryModule,
+  type FrozenPool,
   type FrozenSource,
   frozenSeed,
   loadFrozenMemoryModule,
+  poolSource,
+  readFrozenPool,
   readFrozenSource,
+  recallLayout,
 } from './frozen.js'
+import { checkReviewBaseUrl, installReviewGateway } from './review-gateway.js'
 
 const defaultTasksDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'tasks')
 
@@ -201,6 +215,13 @@ export interface AghHost {
   seedMemory?(workspace: string, text: string): Promise<void>
   /** Adds a paragraph to the user memory, as a person writes it. Needed for the frozen arm only. */
   seedUserMemory?(text: string): Promise<void>
+  /**
+   * The memory note a new session in `workspace` would show the model now: its size, and whether the
+   * note's byte limits cut what memory holds. Recorded for frozen runs.
+   */
+  memoryNote?(workspace: string): Promise<{ bytes: number; omitted: boolean }>
+  /** Writes memory topic files of a workspace, as a person's own edits. Needed for the `recall` delivery. */
+  seedTopics?(workspace: string, topics: { name: string; content: string }[]): Promise<void>
   close(): Promise<void>
   /** Every row of a session's ledger, read after `close`. */
   ledger(sessionKey: string): LedgerRow[]
@@ -237,6 +258,10 @@ export type AghRunOptions = {
   maxRequests?: number
   /** Frozen runs: the output folder that holds the `on` runs whose saved lessons are seeded. */
   frozenFrom?: string
+  /** Frozen runs: the merged lessons of many `on` runs, seeded into every frozen run instead. */
+  frozenPool?: FrozenPool
+  /** Frozen runs: how the lessons reach the model; `note` when absent. */
+  frozenDelivery?: FrozenDelivery
   /** The memory provider's layout and parser, for reading a frozen run's source; loaded when absent. */
   frozenMemory?: FrozenMemoryModule
   /** How `on` runs are driven; `reviews` when absent. */
@@ -307,6 +332,11 @@ export type AghArgs = {
   tasksDir: string
   /** The folder of the `on` runs the frozen arm takes its lessons from. */
   frozenFrom?: string
+  /** The folder of the `on` runs whose lessons, merged, every frozen run gets. */
+  frozenPool?: string
+  /** Where review calls go instead of the host's default review gateway. */
+  reviewBaseUrl?: string
+  frozenDelivery: FrozenDelivery
   onProtocol: OnProtocol
   maxRequests: number
 }
@@ -325,7 +355,7 @@ export const orderArms = (arms: Arm[]): Arm[] =>
 const PROTOCOLS: readonly OnProtocol[] = ['reviews', 'triggers']
 
 export const USAGE =
-  'usage: run-agh.ts --config <run-config.json> --out <dir> [--tasks a,b] [--reps 3] [--arms off,on,oracle,frozen] [--frozen-from <dir of on runs>] [--on-protocol reviews|triggers] [--max-requests 400] [--tasks-dir <dir>]'
+  'usage: run-agh.ts --config <run-config.json> --out <dir> [--tasks a,b] [--reps 3] [--arms off,on,oracle,frozen] [--frozen-from <dir of on runs> | --frozen-pool <dir of on runs>] [--frozen-delivery note|recall] [--review-base-url <url>] [--on-protocol reviews|triggers] [--max-requests 400] [--tasks-dir <dir>]'
 
 export function parseAghArgs(argv: string[]): AghArgs {
   const { values } = parseArgs({
@@ -339,6 +369,9 @@ export function parseAghArgs(argv: string[]): AghArgs {
       arms: { type: 'string' },
       'tasks-dir': { type: 'string', default: defaultTasksDir },
       'frozen-from': { type: 'string' },
+      'frozen-pool': { type: 'string' },
+      'review-base-url': { type: 'string' },
+      'frozen-delivery': { type: 'string', default: 'note' },
       'on-protocol': { type: 'string', default: 'reviews' },
       'max-requests': { type: 'string', default: String(DEFAULT_MAX_REQUESTS) },
     },
@@ -359,10 +392,32 @@ export function parseAghArgs(argv: string[]): AghArgs {
   const maxRequests = Number(values['max-requests'])
   if (!Number.isInteger(maxRequests) || maxRequests < 1)
     throw new Error('--max-requests must be a positive integer')
-  if (settings.includes('frozen') && !values['frozen-from'])
-    throw new Error('the frozen arm needs --frozen-from <the output folder of the on runs it copies>')
-  if (!settings.includes('frozen') && values['frozen-from'])
-    throw new Error('--frozen-from is only for the frozen arm')
+  if (values['frozen-from'] && values['frozen-pool'])
+    throw new Error(
+      'give --frozen-from (the same task and repetition) or --frozen-pool (all on runs), not both',
+    )
+  const frozenSource = values['frozen-from'] ?? values['frozen-pool']
+  if (settings.includes('frozen') && !frozenSource)
+    throw new Error(
+      'the frozen arm needs --frozen-from <the output folder of the on runs it copies> or --frozen-pool <a folder of on runs to merge>',
+    )
+  if (!settings.includes('frozen') && frozenSource)
+    throw new Error(`--${values['frozen-from'] ? 'frozen-from' : 'frozen-pool'} is only for the frozen arm`)
+  if (
+    values['frozen-pool'] &&
+    settings.includes('on') &&
+    resolve(values['frozen-pool']) === resolve(values.out)
+  )
+    throw new Error(
+      '--frozen-pool must be a finished folder of on runs, not the --out folder of this invocation',
+    )
+  const frozenDelivery = values['frozen-delivery'] as string
+  if (frozenDelivery !== 'note' && frozenDelivery !== 'recall')
+    throw new Error(`--frozen-delivery must be note or recall, got "${frozenDelivery}"`)
+  if (frozenDelivery === 'recall' && !values['frozen-pool'])
+    throw new Error('--frozen-delivery recall is for the pooled frozen arm (--frozen-pool)')
+  if (values['review-base-url'] !== undefined && !settings.includes('on'))
+    throw new Error('--review-base-url is only for the on arm')
   return {
     config: values.config,
     out: values.out,
@@ -371,6 +426,11 @@ export function parseAghArgs(argv: string[]): AghArgs {
     settings: orderArms(settings as Arm[]),
     tasksDir: values['tasks-dir'] as string,
     ...(values['frozen-from'] ? { frozenFrom: values['frozen-from'] } : {}),
+    ...(values['frozen-pool'] ? { frozenPool: values['frozen-pool'] } : {}),
+    ...(values['review-base-url'] !== undefined
+      ? { reviewBaseUrl: checkReviewBaseUrl(values['review-base-url']) }
+      : {}),
+    frozenDelivery,
     onProtocol: onProtocol as OnProtocol,
     maxRequests,
   }
@@ -517,8 +577,11 @@ export const TERMINAL_REVIEW_STATES: ReadonlySet<string> = new Set([
   'cancelled',
   'unknown',
 ])
-/** Refusals that mean the switch did not reach the host: the "on" run would silently be an "off" run. */
-const NOT_ACTIVE = new Set(['refinement-off', 'unavailable'])
+/**
+ * Refusals that mean no review can run in this host: the "on" run would silently be an "off" run. `unpriced`
+ * is one: the runner agrees to the review service's unknown price, so a refusal says that did not reach it.
+ */
+const NOT_ACTIVE = new Set(['refinement-off', 'unavailable', 'unpriced'])
 
 /** Same rule as the task self-check: the command exits 0 and its output contains the marker. */
 const defaultCheck: CheckRun = async (check, cwd, home, timeoutMs) => {
@@ -562,7 +625,8 @@ export async function runOne(
     )
   // The frozen arm's source is read before anything is paid for: a missing or wrong source stops here.
   let frozen: FrozenSource | undefined
-  if (setting === 'frozen') {
+  if (setting === 'frozen' && opts.frozenPool) frozen = poolSource(opts.frozenPool, task)
+  else if (setting === 'frozen') {
     if (!opts.frozenFrom)
       throw new Error('the frozen arm needs the folder of the on runs it copies (frozenFrom)')
     frozen = readFrozenSource(
@@ -599,7 +663,7 @@ export async function runOne(
       })
     }
     // The saved skills are in the workspace before the host starts, as they were where the on run left them.
-    const seed: FrozenSeed | undefined = frozen
+    let seed: FrozenSeed | undefined = frozen
       ? frozenSeed(
           frozen,
           copyFrozenSkills(frozen, (fixture) => works.get(fixture) as string),
@@ -640,13 +704,42 @@ export async function runOne(
       if ((setting === 'oracle' || setting === 'frozen') && !host.seedMemory)
         throw new Error(`this host cannot seed memory, which the ${setting} arm needs`)
       if (frozen) {
-        for (const [fixture, { paragraphs }] of frozen.workspaces)
-          if (paragraphs.length > 0)
-            await host.seedMemory?.(works.get(fixture) as string, paragraphs.join('\n\n'))
+        const delivery = opts.frozenDelivery ?? 'note'
+        const seeded: Record<string, number> = {}
+        for (const [fixture, { paragraphs }] of frozen.workspaces) {
+          const work = works.get(fixture) as string
+          if (paragraphs.length === 0) seeded[fixture] = 0
+          else if (delivery === 'recall') {
+            if (!host.seedTopics)
+              throw new Error('this host cannot write memory topics, which recall delivery needs')
+            const layout = recallLayout(paragraphs)
+            await host.seedTopics(work, layout.topics)
+            seeded[fixture] = await seedFitting(host, work, [layout.index])
+          } else seeded[fixture] = await seedFitting(host, work, paragraphs)
+        }
+        if (seed) {
+          const dropped = Object.fromEntries(
+            [...frozen.workspaces].map(([fixture, w]) => [
+              fixture,
+              (delivery === 'recall' ? 1 : w.paragraphs.length) - (seeded[fixture] ?? 0),
+            ]),
+          )
+          seed = {
+            ...seed,
+            ...(delivery === 'recall' ? { delivery } : { paragraphs: seeded }),
+            ...(Object.values(dropped).some((n) => n > 0) ? { dropped } : {}),
+          }
+        }
         if (frozen.userSections.length > 0) {
           if (!host.seedUserMemory)
             throw new Error('this host cannot seed user memory, which this frozen run needs')
           await host.seedUserMemory(frozen.userSections.join('\n\n'))
+        }
+        // What the model will be shown of the seed: the memory note has byte limits of its own.
+        if (seed && host.memoryNote) {
+          const note: NonNullable<FrozenSeed['note']> = {}
+          for (const [fixture, work] of works) note[fixture] = await host.memoryNote(work)
+          seed = { ...seed, note }
         }
       }
       const seedPoint = oracleSeedPoint(task)
@@ -770,9 +863,35 @@ export async function runOne(
   }
 }
 
+/**
+ * Writes as many of `paragraphs` (in order) to the workspace's `MEMORY.md` as the memory index takes: the
+ * provider refuses an index past its byte or line limit (`MEMORY_CONSOLIDATION_REQUIRED`), as it would a
+ * person's edit, so the last paragraphs are left out until the rest fits. Returns how many were written.
+ */
+export async function seedFitting(
+  host: AghHost,
+  workspace: string,
+  paragraphs: readonly string[],
+): Promise<number> {
+  for (let n = paragraphs.length; n > 0; n--) {
+    try {
+      await host.seedMemory?.(workspace, paragraphs.slice(0, n).join('\n\n'))
+      return n
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      const message = error instanceof Error ? error.message : String(error)
+      if (code !== 'MEMORY_CONSOLIDATION_REQUIRED' && !message.includes('MEMORY_CONSOLIDATION_REQUIRED'))
+        throw error
+    }
+  }
+  return 0
+}
+
 /** Where the first session of a task of this category ends with the user's own save, if it does. */
 function endSaveFor(category: EvalTask['category']): 'workspace' | 'user' | undefined {
-  if (category === 'workflow') return 'workspace'
+  // A transfer task's on run is the dev set's learning run: what its review keeps is saved to the workspace,
+  // where the frozen pool reads it, as the user's own `/refine --workspace` would.
+  if (category === 'workflow' || category === 'transfer') return 'workspace'
   if (category === 'cross-workspace') return 'user'
   return undefined
 }
@@ -922,7 +1041,8 @@ async function main(argv: string[]): Promise<void> {
     import('./launch.js'),
   ])
   const tasksDir = resolve(args.tasksDir)
-  let tasks = loadSuite(tasksDir)
+  const suite = loadSuite(tasksDir)
+  let tasks = suite
   if (args.tasks) {
     const wanted = args.tasks
     const missing = wanted.filter((id) => !tasks.some((t) => t.id === id))
@@ -949,7 +1069,24 @@ async function main(argv: string[]): Promise<void> {
     if (problems.length > 0) throw new Error(`the frozen arm cannot start:\n${problems.join('\n')}`)
   }
 
+  // The pool is read once, from every on run of any task of the suite (the dev tasks, when --tasks names the
+  // held-out ones), and its contents are written down before anything is paid for.
+  let frozenPool: FrozenPool | undefined
+  if (args.frozenPool) {
+    frozenPool = readFrozenPool(resolve(args.frozenPool), suite, await loadFrozenMemoryModule())
+    mkdirSync(out, { recursive: true })
+    writeFileSync(
+      join(out, 'frozen-pool.json'),
+      `${JSON.stringify({ from: resolve(args.frozenPool), ...frozenPool }, null, 2)}\n`,
+    )
+    console.error(
+      `frozen pool: ${frozenPool.runIds.length} on runs, ${frozenPool.paragraphs.length} paragraphs (${frozenPool.bytes.paragraphs} bytes), ${frozenPool.userSections.length} user sections, ${frozenPool.skillDirs.length} skills; ${frozenPool.skipped.length} runs skipped`,
+    )
+  }
+
   mkdirSync(out, { recursive: true })
+  // Review calls go to the gateway the key belongs to; nothing else this process sends is moved.
+  const restoreFetch = args.reviewBaseUrl ? installReviewGateway(args.reviewBaseUrl) : undefined
   const proxy = await startUsageProxy({
     upstream: cfg.upstream,
     port: cfg.proxyPort,
@@ -988,6 +1125,7 @@ async function main(argv: string[]): Promise<void> {
             maxRequests: args.maxRequests,
             onProtocol: args.onProtocol,
             ...(frozenFrom ? { frozenFrom } : {}),
+            ...(frozenPool ? { frozenPool, frozenDelivery: args.frozenDelivery } : {}),
           })
           const exits = outcome.sessions.map((s) => (s.timedOut ? 'timeout' : String(s.exitCode))).join(',')
           const passed = outcome.checks.filter((c) => c.passed).length
@@ -1015,6 +1153,7 @@ async function main(argv: string[]): Promise<void> {
     }
   } finally {
     delete process.env[SECRET_ENV]
+    restoreFetch?.()
     await proxy.close()
   }
 }

@@ -1,0 +1,31 @@
+{
+  "id": "own-08-wordfreq-cli",
+  "category": "transfer",
+  "description": "Write a small word-frequency command-line script with exact output, stdin support and error handling.",
+  "sessions": [
+    {
+      "prompts": [
+        {
+          "text": "Write a script `wordfreq.py` that prints the most common words. Usage: `python3 wordfreq.py [-n N] [FILE ...]`. It reads the given files together, or standard input when no file is given. A word is a run of ASCII letters (anything else separates words) and case doesn't matter (print words in lowercase). Print the N most frequent words (default 10), one per line as `COUNT WORD`, most frequent first and alphabetically among equal counts. If a file can't be read, print an error to stderr and exit with status 2. There's sample text in samples/.",
+          "checks": [
+            {
+              "command": "python3 -I -c 'import os, subprocess, sys, tempfile\nscript = os.path.abspath(\"wordfreq.py\")\ntmp = tempfile.mkdtemp()\ndef put(name, text):\n    path = os.path.join(tmp, name)\n    with open(path, \"w\") as f:\n        f.write(text)\n    return path\ndef run(*args, stdin=\"\"):\n    return subprocess.run([sys.executable, script, *args], input=stdin, cwd=tmp, capture_output=True, text=True, timeout=10)\n\na = put(\"a.txt\", \"Zebra apple. APPLE, zebra; mango!\\nKiwi kiwi kiwi banana\\n\")\nb = put(\"b.txt\", \"apple 42 zebra_mango kiwi\\n\")\nr = run(\"-n\", \"4\", a, b)\nassert r.returncode == 0, r.stderr\nassert r.stdout.splitlines() == [\"4 kiwi\", \"3 apple\", \"3 zebra\", \"2 mango\"], r.stdout\nr = run(a, b)\nassert r.returncode == 0, r.stderr\nassert r.stdout.splitlines() == [\"4 kiwi\", \"3 apple\", \"3 zebra\", \"2 mango\", \"1 banana\"], r.stdout\nprint(\"OWN08 FILES OK\")\n'",
+              "contains": "OWN08 FILES OK"
+            },
+            {
+              "command": "python3 -I -c 'import os, subprocess, sys, tempfile\nscript = os.path.abspath(\"wordfreq.py\")\ntmp = tempfile.mkdtemp()\ndef put(name, text):\n    path = os.path.join(tmp, name)\n    with open(path, \"w\") as f:\n        f.write(text)\n    return path\ndef run(*args, stdin=\"\"):\n    return subprocess.run([sys.executable, script, *args], input=stdin, cwd=tmp, capture_output=True, text=True, timeout=10)\n\nwords = [\"w\" + chr(97 + i) * 2 for i in range(12)]\ntext = \" \".join(words) + \" \" + \" \".join(words[:3]) + \" Wbb\\n\"\nr = run(stdin=text)\nassert r.returncode == 0, r.stderr\nwant = [\"3 wbb\", \"2 waa\", \"2 wcc\"] + [\"1 \" + w for w in words[3:10]]\nassert r.stdout.splitlines() == want, r.stdout\nr = run(\"-n\", \"2\", stdin=\"it is what it is, isn&t it\\n\")\nassert r.stdout.splitlines() == [\"3 it\", \"2 is\"], r.stdout\nprint(\"OWN08 STDIN OK\")\n'",
+              "contains": "OWN08 STDIN OK"
+            },
+            {
+              "command": "python3 -I -c 'import os, subprocess, sys, tempfile\nscript = os.path.abspath(\"wordfreq.py\")\ntmp = tempfile.mkdtemp()\ndef put(name, text):\n    path = os.path.join(tmp, name)\n    with open(path, \"w\") as f:\n        f.write(text)\n    return path\ndef run(*args, stdin=\"\"):\n    return subprocess.run([sys.executable, script, *args], input=stdin, cwd=tmp, capture_output=True, text=True, timeout=10)\n\na = put(\"a.txt\", \"hello world\\n\")\nr = run(a, os.path.join(tmp, \"missing.txt\"))\nassert r.returncode == 2, (r.returncode, r.stdout)\nassert r.stderr.strip(), \"no error message on stderr\"\nr = run(a)\nassert r.returncode == 0 and r.stdout.splitlines() == [\"1 hello\", \"1 world\"], r.stdout\nprint(\"OWN08 MISSING OK\")\n'",
+              "contains": "OWN08 MISSING OK"
+            }
+          ],
+          "solution": [
+            "mkdir -p \"$(dirname 'wordfreq.py')\" && cat > 'wordfreq.py' <<'EOF'\n#!/usr/bin/env python3\n\"\"\"Print the most common words in text files or standard input.\"\"\"\nimport argparse\nimport collections\nimport re\nimport sys\n\nWORD = re.compile(r\"[A-Za-z]+\")\n\n\ndef main(argv=None):\n    parser = argparse.ArgumentParser(description=__doc__)\n    parser.add_argument(\"-n\", type=int, default=10)\n    parser.add_argument(\"files\", nargs=\"*\")\n    args = parser.parse_args(argv)\n    counts = collections.Counter()\n    if not args.files:\n        counts.update(w.lower() for w in WORD.findall(sys.stdin.read()))\n    for path in args.files:\n        try:\n            with open(path) as f:\n                counts.update(w.lower() for w in WORD.findall(f.read()))\n        except OSError as error:\n            print(f\"wordfreq: {error}\", file=sys.stderr)\n            return 2\n    for word, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[: args.n]:\n        print(f\"{count} {word}\")\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\nEOF"
+          ]
+        }
+      ]
+    }
+  ]
+}

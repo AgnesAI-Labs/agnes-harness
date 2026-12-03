@@ -1,0 +1,23 @@
+{
+  "id": "own-07-config-change",
+  "category": "transfer",
+  "description": "Make several edits to a JSON service config and keep it passing the repository's validator.",
+  "sessions": [
+    {
+      "prompts": [
+        {
+          "text": "Please update config/services.json: turn the cache on, make it 512 MB with a 10-minute TTL, add a `billing` upstream at 10.0.4.12 on port 9443 with TLS at the end of the upstream list, and give production 8 workers and the log level `warning`. Don't change anything else. `python3 tools/check_config.py config/services.json` has to pass afterwards.",
+          "checks": [
+            {
+              "command": "python3 tools/check_config.py config/services.json && python3 -I -c 'import hashlib, json\nassert hashlib.sha256(open(\"tools/check_config.py\", \"rb\").read()).hexdigest() == \"080e9a753841809509ad2bef2a42bf20cccab759f01bbf17ed0418808707306f\", \"validator changed\"\ngot = json.load(open(\"config/services.json\"))\nwant = json.loads(r\"\"\"{\"cache\": {\"enabled\": true, \"size_mb\": 512, \"ttl_seconds\": 600}, \"environments\": {\"production\": {\"log_level\": \"warning\", \"workers\": 8}, \"staging\": {\"log_level\": \"debug\", \"workers\": 2}}, \"log_level\": \"info\", \"service\": \"gateway\", \"upstreams\": [{\"host\": \"10.0.4.10\", \"name\": \"users\", \"port\": 8080, \"tls\": false}, {\"host\": \"10.0.4.11\", \"name\": \"orders\", \"port\": 8443, \"tls\": true}, {\"host\": \"10.0.4.12\", \"name\": \"billing\", \"port\": 9443, \"tls\": true}], \"version\": 3}\"\"\")\nassert got == want, json.dumps(got, sort_keys=True)\nassert all(type(got[\"cache\"][k]) is int for k in (\"size_mb\", \"ttl_seconds\"))\nassert type(got[\"upstreams\"][-1][\"port\"]) is int and got[\"upstreams\"][-1][\"tls\"] is True\nprint(\"OWN07 CONFIG OK\")\n'",
+              "contains": "OWN07 CONFIG OK"
+            }
+          ],
+          "solution": [
+            "python3 - <<'EOF'\nimport json\nwith open(\"config/services.json\") as f:\n    cfg = json.load(f)\ncfg[\"cache\"].update(enabled=True, size_mb=512, ttl_seconds=600)\ncfg[\"upstreams\"].append({\"name\": \"billing\", \"host\": \"10.0.4.12\", \"port\": 9443, \"tls\": True})\ncfg[\"environments\"][\"production\"].update(workers=8, log_level=\"warning\")\nwith open(\"config/services.json\", \"w\") as f:\n    json.dump(cfg, f, indent=2)\n    f.write(\"\\n\")\nEOF"
+          ]
+        }
+      ]
+    }
+  ]
+}

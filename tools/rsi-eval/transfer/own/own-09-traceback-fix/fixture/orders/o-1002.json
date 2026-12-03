@@ -1,0 +1,12 @@
+{
+  "id": "o-1002",
+  "customer": "c-08",
+  "coupon": "SPRING10",
+  "lines": [
+    {
+      "sku": "lamp",
+      "qty": 2,
+      "unit_price": 45.0
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "id": "o-1003",
+  "customer": "c-21",
+  "coupon": "vip20 ",
+  "lines": [
+    {
+      "sku": "desk",
+      "qty": 1,
+      "unit_price": 240.0
+    },
+    {
+      "sku": "pen",
+      "qty": 5,
+      "unit_price": 2.0
+    }
+  ]
+}

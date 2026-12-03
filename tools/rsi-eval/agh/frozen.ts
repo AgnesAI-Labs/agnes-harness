@@ -140,3 +140,158 @@ export const frozenSeed = (source: FrozenSource, skills: Record<string, string[]
   skills,
   userSections: source.userSections.length,
 })
+
+// ------------------------------------------------------------------ the pooled source (cross-task transfer)
+//
+// `--frozen-pool <folder>`: every frozen run starts with what ALL the `on` runs in that folder saved, merged
+// into one bundle, whatever task they ran: the transfer evaluation learns on the dev tasks and applies the
+// lessons to other (held-out) tasks. Paragraphs and user sections are deduplicated on their text with the
+// white space collapsed; skills by name (the first in run order is kept, a different skill of the same name
+// is counted as a conflict). The bundle is the same for every frozen run.
+
+export type FrozenPool = {
+  /** The on runs merged, in order. */
+  runIds: string[]
+  /** On runs that could not be a source (blocked, ended by the upstream, ...), with why. */
+  skipped: { runId: string; reason: string }[]
+  paragraphs: string[]
+  userSections: string[]
+  /** Skill folders, one per name. */
+  skillDirs: string[]
+  duplicates: { paragraphs: number; userSections: number; skills: number }
+  /** Skills of the same name whose SKILL.md differed; the first was kept. */
+  skillConflicts: string[]
+  /** UTF-8 bytes of the paragraphs as seeded (joined by blank lines), and of the user sections. */
+  bytes: { paragraphs: number; userSections: number }
+}
+
+const normal = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
+/** The `<task>.on.r<n>` run ids in `dir` whose task is one of `tasks`, by task then repetition. */
+export function poolRunIds(dir: string, tasks: readonly EvalTask[]): { task: EvalTask; rep: number }[] {
+  const byId = new Map(tasks.map((task) => [task.id, task]))
+  const found: { task: EvalTask; rep: number }[] = []
+  for (const name of existsSync(dir) ? readdirSync(dir).sort() : []) {
+    const match = /^(.+)\.on\.r(\d+)$/.exec(name)
+    const task = match ? byId.get(match[1] as string) : undefined
+    if (match && task && existsSync(join(dir, name, 'outcome.json')))
+      found.push({ task, rep: Number(match[2]) })
+  }
+  return found.sort((a, b) => a.task.id.localeCompare(b.task.id) || a.rep - b.rep)
+}
+
+/** Merges what every `on` run in `dir` (of one of `tasks`) saved; refuses a folder with no usable on run. */
+export function readFrozenPool(
+  dir: string,
+  tasks: readonly EvalTask[],
+  memory: FrozenMemoryModule,
+): FrozenPool {
+  const pool: FrozenPool = {
+    runIds: [],
+    skipped: [],
+    paragraphs: [],
+    userSections: [],
+    skillDirs: [],
+    duplicates: { paragraphs: 0, userSections: 0, skills: 0 },
+    skillConflicts: [],
+    bytes: { paragraphs: 0, userSections: 0 },
+  }
+  const seenParagraphs = new Set<string>()
+  const seenSections = new Set<string>()
+  const skills = new Map<string, string>()
+  for (const { task, rep } of poolRunIds(dir, tasks)) {
+    let source: FrozenSource
+    try {
+      source = readFrozenSource(dir, task, rep, memory)
+    } catch (error) {
+      pool.skipped.push({
+        runId: runId(task.id, 'on', rep),
+        reason: error instanceof Error ? error.message : String(error),
+      })
+      continue
+    }
+    pool.runIds.push(source.runId)
+    for (const { paragraphs, skillDirs } of source.workspaces.values()) {
+      for (const text of paragraphs) {
+        if (seenParagraphs.has(normal(text))) pool.duplicates.paragraphs++
+        else {
+          seenParagraphs.add(normal(text))
+          pool.paragraphs.push(text)
+        }
+      }
+      for (const skill of skillDirs) {
+        const name = basename(skill)
+        const kept = skills.get(name)
+        if (kept === undefined) {
+          skills.set(name, skill)
+          pool.skillDirs.push(skill)
+        } else {
+          pool.duplicates.skills++
+          if (readFileSync(join(kept, 'SKILL.md'), 'utf8') !== readFileSync(join(skill, 'SKILL.md'), 'utf8'))
+            pool.skillConflicts.push(`${name} (${source.runId})`)
+        }
+      }
+    }
+    for (const text of source.userSections) {
+      if (seenSections.has(normal(text))) pool.duplicates.userSections++
+      else {
+        seenSections.add(normal(text))
+        pool.userSections.push(text)
+      }
+    }
+  }
+  if (pool.runIds.length === 0)
+    throw new Error(
+      `the frozen pool ${dir} holds no usable on run of the given tasks${pool.skipped.length ? `: ${pool.skipped.map((s) => s.reason).join('; ')}` : ''}`,
+    )
+  pool.bytes = {
+    paragraphs: Buffer.byteLength(pool.paragraphs.join('\n\n')),
+    userSections: Buffer.byteLength(pool.userSections.join('\n\n')),
+  }
+  return pool
+}
+
+/** The pool as the source of one frozen run of `task`: every fixture gets the whole bundle. */
+export const poolSource = (pool: FrozenPool, task: EvalTask): FrozenSource => ({
+  runId: POOL_RUN_ID,
+  workspaces: new Map(
+    taskFixtures(task).map((fixture) => [
+      fixture,
+      { paragraphs: pool.paragraphs, skillDirs: pool.skillDirs },
+    ]),
+  ),
+  userSections: pool.userSections,
+})
+
+/** What a pooled frozen run records as the run its lessons came from. */
+export const POOL_RUN_ID = 'pool'
+
+/**
+ * How a frozen run's lessons reach the model. `note`: as paragraphs of the workspace's `MEMORY.md`, which
+ * every turn's memory note shows (within its byte limit). `recall`: each lesson as a memory topic file
+ * (`lesson-NN.md`), which the note does not show but `memory_recall` finds, with one index line per lesson
+ * (its title and file) in `MEMORY.md`, the way the memory guide keeps an index and topics.
+ */
+export type FrozenDelivery = 'note' | 'recall'
+
+/** The topic files and the index paragraph of the `recall` delivery. */
+export function recallLayout(paragraphs: readonly string[]): {
+  topics: { name: string; content: string }[]
+  index: string
+} {
+  const width = String(paragraphs.length).length < 2 ? 2 : String(paragraphs.length).length
+  const topics = paragraphs.map((text, i) => ({
+    name: `lesson-${String(i + 1).padStart(width, '0')}.md`,
+    content: `${text.trim()}\n`,
+  }))
+  const title = (text: string): string => {
+    const first = text.split('\n').find((line) => line.trim() !== '') ?? ''
+    const clean = first.replace(/^#+\s*/, '').trim()
+    return clean.length > 100 ? `${clean.slice(0, 97)}...` : clean
+  }
+  const index = [
+    'Lessons from earlier tasks (topic files of this memory; recall a lesson when it may apply):',
+    ...topics.map((topic, i) => `- ${title(paragraphs[i] as string)} (${topic.name})`),
+  ].join('\n')
+  return { topics, index }
+}

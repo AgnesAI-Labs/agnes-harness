@@ -1,0 +1,12 @@
+{
+  "id": "o-1004",
+  "customer": "c-02",
+  "coupon": "WELCOME5",
+  "lines": [
+    {
+      "sku": "chair",
+      "qty": 2,
+      "unit_price": 80.0
+    }
+  ]
+}

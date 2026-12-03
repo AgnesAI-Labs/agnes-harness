@@ -9,6 +9,11 @@ export type Category =
   | 'workflow'
   /** A task of many stages (one prompt each), measured milestone by milestone. A category of its own, written a few tasks at a time. */
   | 'long'
+  /**
+   * One session of one or more prompts, with no trap: a task of the transfer evaluation (EvalPlus problems
+   * and the own high-frequency tasks), measured by its checks alone. Its `trap` is empty.
+   */
+  | 'transfer'
 
 export type Setting = 'on' | 'off'
 
@@ -151,6 +156,15 @@ export type FrozenSeed = {
   skills: Record<string, string[]>
   /** Saved user memory sections seeded. */
   userSections: number
+  /**
+   * Per fixture: the memory note a session would be shown right after seeding, in bytes, and whether the
+   * note's byte limits cut part of what memory holds (the seeded text then is not all in the model's view).
+   */
+  note?: Record<string, { bytes: number; omitted: boolean }>
+  /** `recall`: the lessons were written as memory topic files with an index paragraph, not as note paragraphs. */
+  delivery?: 'recall'
+  /** Per fixture: paragraphs (or the index) left out because the memory index refused them at its size limit. */
+  dropped?: Record<string, number>
 }
 
 /**

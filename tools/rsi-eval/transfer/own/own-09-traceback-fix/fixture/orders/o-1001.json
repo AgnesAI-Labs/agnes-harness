@@ -1,0 +1,11 @@
+{
+  "id": "o-1001",
+  "customer": "c-17",
+  "lines": [
+    {
+      "sku": "pen",
+      "qty": 3,
+      "unit_price": 19.99
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "id": "own-01-todo-priority",
+  "category": "transfer",
+  "description": "Add a --priority option to a small to-do CLI and sort the list by priority.",
+  "sessions": [
+    {
+      "prompts": [
+        {
+          "text": "Please add priorities to todo.py. `add` should take a `--priority` option with the values `low`, `normal` or `high` (default `normal`; reject anything else). `list` should show high items first, then normal, then low, in id order within each group, and show the priority in parentheses after the checkbox for anything that isn't normal, e.g. `4. [ ] (high) Renew passport`. Items saved before this change have no priority; treat them as normal.",
+          "checks": [
+            {
+              "command": "python3 -I -c 'import json, os, subprocess, sys, tempfile\nscript = os.path.abspath(\"todo.py\")\ntmp = tempfile.mkdtemp()\nenv = dict(os.environ, TODO_FILE=os.path.join(tmp, \"items.json\"))\nwith open(env[\"TODO_FILE\"], \"w\") as f:\n    json.dump([{\"id\": 1, \"text\": \"Old task\", \"done\": False}], f)\ndef run(*args, ok=True):\n    r = subprocess.run([sys.executable, script, *args], env=env, cwd=tmp, capture_output=True, text=True)\n    if ok:\n        assert r.returncode == 0, (args, r.stdout, r.stderr)\n    return r\n\nrun(\"add\", \"Water plants\", \"--priority\", \"low\")\nrun(\"add\", \"File taxes\", \"--priority\", \"high\")\nrun(\"add\", \"Buy bread\")\nrun(\"add\", \"--priority\", \"high\", \"Call plumber\")\nrun(\"add\", \"Sort photos\", \"--priority\", \"normal\")\nrun(\"done\", \"3\")\ngot = run(\"list\").stdout.splitlines()\nwant = [\n    \"3. [x] (high) File taxes\",\n    \"5. [ ] (high) Call plumber\",\n    \"1. [ ] Old task\",\n    \"4. [ ] Buy bread\",\n    \"6. [ ] Sort photos\",\n    \"2. [ ] (low) Water plants\",\n]\nassert got == want, got\nprint(\"OWN01 LIST OK\")\n'",
+              "contains": "OWN01 LIST OK"
+            },
+            {
+              "command": "python3 -I -c 'import json, os, subprocess, sys, tempfile\nscript = os.path.abspath(\"todo.py\")\ntmp = tempfile.mkdtemp()\nenv = dict(os.environ, TODO_FILE=os.path.join(tmp, \"items.json\"))\nwith open(env[\"TODO_FILE\"], \"w\") as f:\n    json.dump([{\"id\": 1, \"text\": \"Old task\", \"done\": False}], f)\ndef run(*args, ok=True):\n    r = subprocess.run([sys.executable, script, *args], env=env, cwd=tmp, capture_output=True, text=True)\n    if ok:\n        assert r.returncode == 0, (args, r.stdout, r.stderr)\n    return r\n\nrun(\"add\", \"Plain item\")\nbad = run(\"add\", \"Urgent thing\", \"--priority\", \"urgent\", ok=False)\nassert bad.returncode != 0, bad.stdout\nrun(\"add\", \"Low item\", \"--priority\", \"low\")\ngot = run(\"list\").stdout.splitlines()\nassert got == [\"1. [ ] Old task\", \"2. [ ] Plain item\", \"3. [ ] (low) Low item\"], got\nprint(\"OWN01 REJECT OK\")\n'",
+              "contains": "OWN01 REJECT OK"
+            }
+          ],
+          "solution": [
+            "mkdir -p \"$(dirname 'todo.py')\" && cat > 'todo.py' <<'EOF'\n#!/usr/bin/env python3\n\"\"\"A tiny to-do list kept in a JSON file (todo.json, or the path in $TODO_FILE).\"\"\"\nimport argparse\nimport json\nimport os\nimport sys\n\n\ndef todo_path():\n    return os.environ.get(\"TODO_FILE\", \"todo.json\")\n\n\ndef load():\n    path = todo_path()\n    if not os.path.exists(path):\n        return []\n    with open(path) as f:\n        return json.load(f)\n\n\ndef save(items):\n    with open(todo_path(), \"w\") as f:\n        json.dump(items, f, indent=2)\n        f.write(\"\\n\")\n\n\ndef cmd_add(args):\n    items = load()\n    next_id = max((item[\"id\"] for item in items), default=0) + 1\n    items.append({\"id\": next_id, \"text\": args.text, \"done\": False, \"priority\": args.priority})\n    save(items)\n    print(f\"added {next_id}\")\n\n\nRANK = {\"high\": 0, \"normal\": 1, \"low\": 2}\n\n\ndef cmd_list(args):\n    items = sorted(load(), key=lambda item: (RANK[item.get(\"priority\", \"normal\")], item[\"id\"]))\n    for item in items:\n        mark = \"x\" if item[\"done\"] else \" \"\n        priority = item.get(\"priority\", \"normal\")\n        tag = \"\" if priority == \"normal\" else f\"({priority}) \"\n        print(f\"{item['id']}. [{mark}] {tag}{item['text']}\")\n\n\ndef cmd_done(args):\n    items = load()\n    for item in items:\n        if item[\"id\"] == args.id:\n            item[\"done\"] = True\n            save(items)\n            print(f\"done {args.id}\")\n            return 0\n    print(f\"no item {args.id}\", file=sys.stderr)\n    return 1\n\n\ndef main(argv=None):\n    parser = argparse.ArgumentParser(prog=\"todo\")\n    sub = parser.add_subparsers(dest=\"command\", required=True)\n    add = sub.add_parser(\"add\", help=\"add an item\")\n    add.add_argument(\"text\")\n    add.add_argument(\"--priority\", choices=[\"low\", \"normal\", \"high\"], default=\"normal\")\n    add.set_defaults(func=cmd_add)\n    show = sub.add_parser(\"list\", help=\"show all items\")\n    show.set_defaults(func=cmd_list)\n    done = sub.add_parser(\"done\", help=\"mark an item done\")\n    done.add_argument(\"id\", type=int)\n    done.set_defaults(func=cmd_done)\n    args = parser.parse_args(argv)\n    return args.func(args) or 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\nEOF"
+          ]
+        }
+      ]
+    }
+  ]
+}

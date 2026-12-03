@@ -108,6 +108,32 @@ describe('loadSuite', () => {
     expect(loadSuite(goodCross, relaxed)).toHaveLength(1)
   })
 
+  it('reads a transfer task: one session of one prompt or more, without a trap or an oracle', () => {
+    const { trap: _trap, ...plain } = sampleTask('a', { sessions: [{ prompts: [prompt(1)] }] })
+    const transfer = { ...plain, category: 'transfer' }
+    const [task] = loadSuite(writeSuite([{ dir: 'a', json: transfer }]), relaxed)
+    expect(task?.trap).toEqual({ signatures: [], reproduce: '', note: '' })
+    expect(task?.sessions[0]?.prompts).toHaveLength(1)
+    const twoSessions = { ...transfer, sessions: [{ prompts: [prompt(1)] }, { prompts: [prompt(2)] }] }
+    expect(() => loadSuite(writeSuite([{ dir: 'a', json: twoSessions }]), relaxed)).toThrow(
+      /exactly 1 session/,
+    )
+    const withTrap = { ...transfer, trap: sampleTask('a').trap }
+    expect(() => loadSuite(writeSuite([{ dir: 'a', json: withTrap }]), relaxed)).toThrow(/unknown key "trap"/)
+    const withOracle = { ...transfer, oracle: { afterPrompt: 0 } }
+    expect(() => loadSuite(writeSuite([{ dir: 'a', json: withOracle }]), relaxed)).toThrow(
+      /unknown key "oracle"/,
+    )
+  })
+
+  it('bundles ten own transfer tasks that pass their self-check', async () => {
+    const own = join(dirname(defaultTasksDir), 'transfer', 'own')
+    const tasks = loadSuite(own)
+    expect(tasks.map((t) => t.category)).toEqual(Array(10).fill('transfer'))
+    for (const task of tasks)
+      expect(await selfCheckTask(task, join(own, task.id))).toEqual({ ok: true, problems: [] })
+  })
+
   it('suite requires 2 sessions with distinct fixtures for cross-workspace', () => {
     const prompts = [prompt(1), prompt(2), prompt(3)]
     const xws = (sessions: EvalTask['sessions']) => sampleTask('a', { category: 'cross-workspace', sessions })

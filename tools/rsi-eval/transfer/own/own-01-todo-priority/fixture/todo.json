@@ -1,0 +1,17 @@
+[
+  {
+    "id": 1,
+    "text": "Book dentist appointment",
+    "done": true
+  },
+  {
+    "id": 2,
+    "text": "Reply to Sam about the offsite",
+    "done": false
+  },
+  {
+    "id": 3,
+    "text": "Order printer toner",
+    "done": false
+  }
+]

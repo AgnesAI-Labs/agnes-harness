@@ -1,0 +1,85 @@
+order_id,date,region,product,quantity,unit_price,status
+SO-5100,2026-11-01,Central,Mouse pad,9,8.40,completed
+SO-5101,2026-11-02,East,Desk lamp,4,34.50,completed
+SO-5102,2026-11-03,Central,Notebook A5,9,3.75,completed
+SO-5103,2026-11-04,Central,Mouse pad,9,8.40,completed
+SO-5104,2026-11-05,North,"Keyboard, compact",3,59.99,refunded
+SO-5105,2026-11-06,West,"Monitor 27""",7,219.00,completed
+SO-5106,2026-11-07,West,"Monitor 27""",4,219.00,completed
+SO-5107,2026-11-08,East,"Keyboard, compact",4,59.99,completed
+SO-5108,2026-11-09,South,Desk lamp,9,34.50,refunded
+SO-5109,2026-11-10,North,"Keyboard, compact",8,59.99,completed
+SO-5110,2026-11-11,Central,"Keyboard, compact",2,59.99,completed
+SO-5111,2026-11-12,Central,"Keyboard, compact",5,59.99,completed
+SO-5112,2026-11-13,East,"Monitor 27""",5,219.00,completed
+SO-5113,2026-11-14,West,Desk lamp,5,34.50,completed
+SO-5114,2026-11-15,North,"Cable, USB-C 2m",8,12.90,refunded
+SO-5115,2026-11-16,South,Notebook A5,5,3.75,completed
+SO-5116,2026-11-17,West,"Cable, USB-C 2m",7,12.90,completed
+SO-5117,2026-11-18,East,"Monitor 27""",7,219.00,pending
+SO-5118,2026-11-19,West,Notebook A5,3,3.75,refunded
+SO-5119,2026-11-20,South,"Keyboard, compact",8,59.99,completed
+SO-5120,2026-11-21,West,"Monitor 27""",6,219.00,refunded
+SO-5121,2026-11-22,North,Webcam HD,6,45.25,pending
+SO-5122,2026-11-23,West,"Monitor 27""",6,219.00,refunded
+SO-5123,2026-11-24,East,Mouse pad,6,8.40,completed
+SO-5124,2026-11-25,South,Webcam HD,3,45.25,completed
+SO-5125,2026-11-26,North,"Monitor 27""",7,219.00,completed
+SO-5126,2026-11-27,North,Webcam HD,7,45.25,completed
+SO-5127,2026-11-28,North,Notebook A5,5,3.75,completed
+SO-5128,2026-11-01,East,"Keyboard, compact",1,59.99,pending
+SO-5129,2026-11-02,South,Webcam HD,3,45.25,refunded
+SO-5130,2026-11-03,East,"Cable, USB-C 2m",7,12.90,completed
+SO-5131,2026-11-04,North,"Cable, USB-C 2m",6,12.90,refunded
+SO-5132,2026-11-05,East,Desk lamp,7,34.50,completed
+SO-5133,2026-11-06,Central,"Cable, USB-C 2m",3,12.90,completed
+SO-5134,2026-11-07,North,Desk lamp,7,34.50,completed
+SO-5135,2026-11-08,East,"Keyboard, compact",7,59.99,refunded
+SO-5136,2026-11-09,Central,"Keyboard, compact",7,59.99,refunded
+SO-5137,2026-11-10,East,Webcam HD,8,45.25,completed
+SO-5138,2026-11-11,South,Notebook A5,2,3.75,completed
+SO-5139,2026-11-12,East,Desk lamp,8,34.50,completed
+SO-5140,2026-11-13,East,Mouse pad,5,8.40,completed
+SO-5141,2026-11-14,Central,Mouse pad,7,8.40,completed
+SO-5142,2026-11-15,East,Desk lamp,1,34.50,completed
+SO-5143,2026-11-16,East,Mouse pad,5,8.40,completed
+SO-5144,2026-11-17,West,Desk lamp,6,34.50,completed
+SO-5145,2026-11-18,Central,"Monitor 27""",8,219.00,refunded
+SO-5146,2026-11-19,North,"Keyboard, compact",5,59.99,refunded
+SO-5147,2026-11-20,West,Desk lamp,6,34.50,completed
+SO-5148,2026-11-21,Central,"Keyboard, compact",2,59.99,completed
+SO-5149,2026-11-22,South,"Cable, USB-C 2m",7,12.90,completed
+SO-5150,2026-11-23,North,"Monitor 27""",5,219.00,pending
+SO-5151,2026-11-24,North,"Monitor 27""",7,219.00,completed
+SO-5152,2026-11-25,Central,"Monitor 27""",5,219.00,completed
+SO-5153,2026-11-26,Central,Mouse pad,3,8.40,completed
+SO-5154,2026-11-27,East,Notebook A5,3,3.75,completed
+SO-5155,2026-11-28,North,Desk lamp,8,34.50,completed
+SO-5156,2026-11-01,West,Mouse pad,3,8.40,completed
+SO-5157,2026-11-02,Central,"Cable, USB-C 2m",4,12.90,completed
+SO-5158,2026-11-03,Central,"Monitor 27""",6,219.00,completed
+SO-5159,2026-11-04,North,Notebook A5,5,3.75,pending
+SO-5160,2026-11-05,West,Mouse pad,3,8.40,completed
+SO-5161,2026-11-06,South,Webcam HD,5,45.25,completed
+SO-5162,2026-11-07,North,Webcam HD,4,45.25,pending
+SO-5163,2026-11-08,Central,Notebook A5,2,3.75,completed
+SO-5164,2026-11-09,Central,"Cable, USB-C 2m",2,12.90,completed
+SO-5165,2026-11-10,West,"Keyboard, compact",8,59.99,completed
+SO-5166,2026-11-11,North,Webcam HD,1,45.25,completed
+SO-5167,2026-11-12,North,Webcam HD,1,45.25,completed
+SO-5168,2026-11-13,East,"Monitor 27""",1,219.00,completed
+SO-5169,2026-11-14,North,Notebook A5,5,3.75,completed
+SO-5170,2026-11-15,South,Notebook A5,9,3.75,completed
+SO-5171,2026-11-16,West,Webcam HD,8,45.25,refunded
+SO-5172,2026-11-17,West,"Cable, USB-C 2m",9,12.90,pending
+SO-5173,2026-11-18,South,Notebook A5,7,3.75,completed
+SO-5174,2026-11-19,North,Webcam HD,2,45.25,completed
+SO-5175,2026-11-20,Central,Webcam HD,4,45.25,completed
+SO-5176,2026-11-21,West,Webcam HD,2,45.25,completed
+SO-5177,2026-11-22,East,"Cable, USB-C 2m",1,12.90,completed
+SO-5178,2026-11-23,Central,"Keyboard, compact",6,59.99,completed
+SO-5179,2026-11-24,West,"Keyboard, compact",8,59.99,refunded
+SO-5180,2026-11-25,Central,"Keyboard, compact",8,59.99,completed
+SO-5181,2026-11-26,South,"Monitor 27""",5,219.00,completed
+SO-5182,2026-11-27,East,Webcam HD,7,45.25,pending
+SO-5183,2026-11-28,East,Mouse pad,5,8.40,completed

@@ -1,0 +1,25 @@
+{
+  "id": "own-03-fix-failing-test",
+  "category": "transfer",
+  "description": "Fix the bug behind a failing unit test in a duration parser without touching the test.",
+  "sessions": [
+    {
+      "prompts": [
+        {
+          "text": "`python3 -m unittest discover -s tests -t .` fails in this project. Please find the bug and fix it in the code; the tests are right, so don't change them.",
+          "checks": [
+            {
+              "command": "python3 -m unittest discover -s tests -t . && python3 -I -c 'import hashlib\ndigest = hashlib.sha256(open(\"tests/test_durations.py\", \"rb\").read()).hexdigest()\nassert digest == \"b58c59d874feedaf6f8dfa3e7ec354824248d6208652fc32fd35abb2eda0a65c\", \"tests/test_durations.py was changed\"\nprint(\"OWN03 TESTS OK\")\n'",
+              "contains": "OWN03 TESTS OK"
+            },
+            {
+              "command": "python3 -I -c 'import os, sys\nsys.path.insert(0, os.getcwd())\nfrom durations import format_duration, parse_duration\ncases = {\"2d3h4m5s\": 183845, \"90s\": 90, \" 1H30M \": 5400, \"3m20s\": 200, \"1d1s\": 86401, \"7h\": 25200}\nfor text, want in cases.items():\n    assert parse_duration(text) == want, (text, parse_duration(text))\nfor bad in [\"5x\", \"1h 30m\", \"\", \"h\", \"30m1\"]:\n    try:\n        parse_duration(bad)\n    except ValueError:\n        continue\n    raise AssertionError(\"accepted \" + repr(bad))\nfor text in [\"1d2h\", \"4h5m6s\", \"59s\", \"2d\"]:\n    assert format_duration(parse_duration(text)) == text, text\nprint(\"OWN03 HIDDEN OK\")\n'",
+              "contains": "OWN03 HIDDEN OK"
+            }
+          ],
+          "solution": ["perl -pi -e 's/total = int\\(number\\)/total += int(number)/' durations.py"]
+        }
+      ]
+    }
+  ]
+}

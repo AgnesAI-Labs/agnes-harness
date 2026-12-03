@@ -1,0 +1,31 @@
+{
+  "id": "own-02-rename-function",
+  "category": "transfer",
+  "description": "Rename a pricing function across a small package, its tests and README without breaking any caller.",
+  "sessions": [
+    {
+      "prompts": [
+        {
+          "text": "Rename `calc_total` in shop/pricing.py to `compute_order_total`, and update every caller, the tests and the README. Don't keep the old name as an alias; it shouldn't appear anywhere in the project afterwards. Only that function is renamed: `calc_discount`, `calc_total_weight` and the rest keep their names. The tests (`python3 -m unittest discover -s tests -t .`) must still pass.",
+          "checks": [
+            {
+              "command": "! grep -rnwI --exclude-dir=__pycache__ calc_total . && grep -qw compute_order_total shop/pricing.py README.md && grep -qw calc_total_weight shop/shipping.py README.md && echo OWN02 NAMES OK",
+              "contains": "OWN02 NAMES OK"
+            },
+            {
+              "command": "python3 -I -c 'import os, sys\nsys.path.insert(0, os.getcwd())\nfrom shop import pricing, shipping, invoice\nfrom shop.cart import Cart\nfrom shop.reports import daily\nassert not hasattr(pricing, \"calc_total\")\nf = pricing.compute_order_total\nassert f([{\"price\": 3.25, \"qty\": 3}, {\"price\": 0.5, \"qty\": 7}], 0.08) == round((9.75 + 3.5) * 1.08, 2)\nassert f([]) == 0\nassert shipping.calc_total_weight([{\"weight_kg\": 0.4, \"qty\": 3}]) == 1.2\ncart = Cart(tax_rate=0.05)\ncart.add(\"lamp\", 19.99, qty=2, weight_kg=1.1)\nassert cart.total(discount_percent=10) == round(f(cart.items, 0.05) - round(f(cart.items, 0.05) * 0.1, 2), 2)\nassert cart.total_with_shipping() == round(cart.total() + shipping.shipping_cost(cart.items), 2)\ntext = invoice.render(\"A-7\", [{\"name\": \"mug\", \"price\": 6.0, \"qty\": 3}], 0.1)\nassert text.endswith(\"Total: 19.80\"), text\nassert daily.HANDLERS[\"total\"] is f\nassert daily.summary([[{\"price\": 12.0, \"qty\": 1}]], 0.0) == {\"total\": 12.0, \"discount_10\": 1.2}\nprint(\"OWN02 API OK\")\n'",
+              "contains": "OWN02 API OK"
+            },
+            {
+              "command": "python3 -m unittest discover -s tests -t . && grep -qw compute_order_total tests/test_pricing.py tests/test_cart.py && echo OWN02 TESTS OK",
+              "contains": "OWN02 TESTS OK"
+            }
+          ],
+          "solution": [
+            "grep -rlwI --exclude-dir=__pycache__ calc_total . | xargs perl -pi -e 's/\\bcalc_total\\b/compute_order_total/g'"
+          ]
+        }
+      ]
+    }
+  ]
+}

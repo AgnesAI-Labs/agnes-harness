@@ -1,0 +1,33 @@
+{
+  "version": 3,
+  "service": "gateway",
+  "log_level": "info",
+  "cache": {
+    "enabled": false,
+    "size_mb": 128,
+    "ttl_seconds": 300
+  },
+  "upstreams": [
+    {
+      "name": "users",
+      "host": "10.0.4.10",
+      "port": 8080,
+      "tls": false
+    },
+    {
+      "name": "orders",
+      "host": "10.0.4.11",
+      "port": 8443,
+      "tls": true
+    }
+  ],
+  "environments": {
+    "staging": {
+      "workers": 2,
+      "log_level": "debug"
+    },
+    "production": {
+      "workers": 4
+    }
+  }
+}

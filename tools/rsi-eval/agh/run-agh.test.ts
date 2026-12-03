@@ -264,8 +264,8 @@ describe('run-agh', () => {
       ['a', 'b', 'c'],
       ['d', 'e', 'f'],
     ])
-    const refused = await run(t, 'on', [], { review: { refused: 'unpriced' } })
-    expect(refused.saveRefused).toBe('unpriced')
+    const refused = await run(t, 'on', [], { review: { refused: 'cooldown' } })
+    expect(refused.saveRefused).toBe('cooldown')
     expect(refused.sessions).toHaveLength(2)
     expect(Object.keys(refused.sessions[0] ?? {}).sort()).toEqual([
       'exitCode',
@@ -316,6 +316,8 @@ describe('run-agh', () => {
     const t = task('directory', [['a', 'b', 'c']])
     await expect(run(t, 'on', [], { review: { refused: 'unavailable' } })).rejects.toThrow(/not active/)
     await expect(run(t, 'on', [], { review: { refused: 'refinement-off' } }, 2)).rejects.toThrow(/not active/)
+    // The runner agrees to the review service's unknown price; a refusal for it means no review can run.
+    await expect(run(t, 'on', [], { review: { refused: 'unpriced' } }, 3)).rejects.toThrow(/not active/)
     // Another refusal is recorded and the run goes on.
     const outcome = await run(t, 'on', [], { review: { refused: 'closing' } }, 3)
     expect(outcome.sessions[0]?.exitCode).toBe(0)

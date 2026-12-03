@@ -1,0 +1,31 @@
+{
+  "id": "own-10-makefile-dist",
+  "category": "transfer",
+  "description": "Fix a Makefile so `make dist` builds a correctly named and laid out release tarball and `make clean` cleans up.",
+  "sessions": [
+    {
+      "prompts": [
+        {
+          "text": "`make dist` is broken. It should run the tests, then build `dist/mytool-<version>.tar.gz`, with the version read from the VERSION file, and everything in the archive should sit under a top-level `mytool-<version>/` folder containing the `mytool/` package and README.md. `make clean` should remove both `build/` and `dist/`. Please fix the Makefile.",
+          "checks": [
+            {
+              "command": "tmp=$(mktemp -d) && cp -R . \"$tmp/w\" && cd \"$tmp/w\" && rm -rf build dist && { make dist >/dev/null 2>&1 && python3 -I -c 'import sys, tarfile\nversion = sys.argv[1]\ntop = \"mytool-\" + version + \"/\"\nwith tarfile.open(\"dist/mytool-\" + version + \".tar.gz\", \"r:gz\") as tar:\n    # macOS tar may add AppleDouble \"._*\" entries for extended attributes; they are not content.\n    names = set(n.rstrip(\"/\") for n in tar.getnames() if not n.rstrip(\"/\").split(\"/\")[-1].startswith(\"._\"))\noutside = [n for n in names if not (n + \"/\").startswith(top)]\nassert not outside, outside\nfor need in (\"README.md\", \"mytool/__init__.py\", \"mytool/cli.py\"):\n    assert top + need in names, (need, sorted(names))\nassert not any(n.startswith(top + \"tests\") for n in names), sorted(names)\nprint(\"TARBALL \" + version + \" OK\")\n' 1.4.2 && echo OWN10 DIST OK; }; s=$?; rm -rf \"$tmp\"; exit $s",
+              "contains": "OWN10 DIST OK"
+            },
+            {
+              "command": "tmp=$(mktemp -d) && cp -R . \"$tmp/w\" && cd \"$tmp/w\" && rm -rf build dist && { echo 2.0.0 > VERSION && make dist >/dev/null 2>&1 && python3 -I -c 'import sys, tarfile\nversion = sys.argv[1]\ntop = \"mytool-\" + version + \"/\"\nwith tarfile.open(\"dist/mytool-\" + version + \".tar.gz\", \"r:gz\") as tar:\n    # macOS tar may add AppleDouble \"._*\" entries for extended attributes; they are not content.\n    names = set(n.rstrip(\"/\") for n in tar.getnames() if not n.rstrip(\"/\").split(\"/\")[-1].startswith(\"._\"))\noutside = [n for n in names if not (n + \"/\").startswith(top)]\nassert not outside, outside\nfor need in (\"README.md\", \"mytool/__init__.py\", \"mytool/cli.py\"):\n    assert top + need in names, (need, sorted(names))\nassert not any(n.startswith(top + \"tests\") for n in names), sorted(names)\nprint(\"TARBALL \" + version + \" OK\")\n' 2.0.0 && make clean >/dev/null 2>&1 && test ! -e build && test ! -e dist && echo OWN10 VERSION CLEAN OK; }; s=$?; rm -rf \"$tmp\"; exit $s",
+              "contains": "OWN10 VERSION CLEAN OK"
+            },
+            {
+              "command": "tmp=$(mktemp -d) && cp -R . \"$tmp/w\" && cd \"$tmp/w\" && rm -rf build dist && { make dist >/dev/null 2>&1 && rm -rf build dist && printf 'import unittest\\nclass T(unittest.TestCase):\\n    def test_fail(self):\\n        self.fail()\\n' > tests/test_zz_broken.py && ! make dist >/dev/null 2>&1 && test ! -e dist/mytool-1.4.2.tar.gz && echo OWN10 TEST GATE OK; }; s=$?; rm -rf \"$tmp\"; exit $s",
+              "contains": "OWN10 TEST GATE OK"
+            }
+          ],
+          "solution": [
+            "mkdir -p \"$(dirname 'Makefile')\" && cat > 'Makefile' <<'EOF'\nNAME := mytool\nVERSION := $(shell cat VERSION)\nDIST := dist/$(NAME)-$(VERSION).tar.gz\n\n.PHONY: test build dist clean\n\ntest:\n\tpython3 -m unittest discover -s tests -t .\n\nbuild: test\n\trm -rf build/$(NAME)-$(VERSION)\n\tmkdir -p build/$(NAME)-$(VERSION)\n\tcp -R $(NAME) README.md build/$(NAME)-$(VERSION)/\n\ndist: build\n\tmkdir -p dist\n\ttar -czf $(DIST) -C build $(NAME)-$(VERSION)\n\nclean:\n\trm -rf build dist\nEOF"
+          ]
+        }
+      ]
+    }
+  ]
+}

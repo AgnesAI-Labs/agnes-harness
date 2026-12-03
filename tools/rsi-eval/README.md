@@ -376,3 +376,52 @@ session (and of those, after a compaction), or in a later session, from the ledg
 rule as the other metrics. If `off` never breaks the rule again there is nothing for a saved lesson to save.
 On the first evaluation's 13-run sample: of 4 `off` runs that hit the trap, 1 broke the rule again later in
 the same session and 1 of the 2 with a second session broke it there.
+
+## The transfer evaluation (frozen lessons on other tasks)
+
+Does what refinement learnt on some tasks help on others, without breaking everyday work, and can a wrong
+lesson be taken back? `transfer/` holds the pieces; the runner and the report are the ones above.
+
+- **Tasks.** A task of the category `transfer` is one session of one or more prompts, without a trap or an
+  oracle, measured by its checks alone (pass@1 of the run). Two sets:
+  - EvalPlus HumanEval+ (`transfer/evalplus.ts`). The data is the official release file
+    (`HumanEvalPlus.jsonl.gz`, evalplus/humanevalplus_release v0.1.10), downloaded into a folder of its own
+    and read as data. `evalplus.ts tasks --data <file> --out <tasks dir> --grader-data <dir>` writes one task
+    per problem of the split: the workspace holds `solution.py` with the problem's prompt, and the check runs
+    `python3 -I transfer/evalplus_grade.py <record> solution.py`, with the record outside the workspace. The
+    grader decides every base and plus input as `evalplus.evaluate` does (expected output from the canonical
+    solution, float tolerance, `find_zero`'s own check, a per-input limit of max(1 s, 4x the canonical time),
+    60 s in all); the candidate runs in a child interpreter. The task folders hold the absolute paths of the
+    machine they are written on, so they are written where the runs are made.
+  - Ten own high-frequency tasks (`transfer/own/`): an edit, a refactor, a failing test, a CSV summary, a
+    deprecated call replaced across a tree, a README brought in line with the code, a config change, a small
+    CLI, a fix from a traceback, a Makefile target. Their checks live only in `task.json` and use hidden
+    inputs; `self-check.ts --tasks-dir tools/rsi-eval/transfer/own` proves each one.
+- **The split** is fixed before any frozen run: `transfer/split.json` (seed 20261203, the data file's
+  sha256), 20 dev and 30 held-out problems, made by `evalplus.ts split`, which refuses to write another.
+- **Arms.** `off`; `on` on the dev tasks only (it ends with the user's save to the workspace, as
+  `/refine --workspace` does, so what the review kept is in the workspace's memory); `frozen` on the held-out
+  and own tasks with `--frozen-pool <the dev on folder>`: every frozen run starts with what all the dev on
+  runs saved, merged and deduplicated (`readFrozenPool` in `agh/frozen.ts`; `frozen-pool.json` in the output
+  folder says what the bundle holds). Memory is on (automatic, user memory read) in every arm; refinement is
+  on only in `on`. `--frozen-delivery recall` writes each lesson as a memory topic file (`lesson-NN.md`) with
+  one index line per lesson in `MEMORY.md`, so the model finds the text with `memory_recall` instead of seeing
+  it in every turn's note; run it into another output folder.
+- **Limits of the memory note.** The memory index takes at most 16 KB and 200 lines; the runner writes as
+  many pooled paragraphs as it takes, in order, and records the rest as `dropped`. The note a turn shows is
+  cut at 8 KB; each frozen run records the note's size after seeding and whether it was cut (`note`).
+- **Review gateway.** The host sends reviews only to its listed gateways. `--review-base-url <url>` moves
+  the review requests this process sends to the default one onto another OpenAI-compatible gateway
+  (`agh/review-gateway.ts`); the runner agrees to the review service's unknown price as `/refine --unpriced`
+  does, and stops an `on` run whose review is refused `unpriced`.
+- **Report.** `transfer/report.ts --off <dir> --frozen <dir> [--frozen-recall <dir>] --on <dir> --own-tasks
+  tools/rsi-eval/transfer/own --revocation <revocation.json> --out <dir>`: per arm the pass rate, requests,
+  tokens and cost per run and the recall tool calls; frozen - off paired over tasks with a 95% bootstrap
+  interval, over the 30 held-out tasks, over their headroom subset (tasks where `off` did not pass every
+  repetition, chosen from the off runs alone) and over the own tasks; regressions (off passes by majority,
+  frozen fails by majority); the dev on runs' cost as the one-time investment. A Chinese summary comes first.
+- **Misuse revocation** (`agh/revocation.ts`, `revocation.e2e.test.ts`): a wrong lesson is saved by a review
+  on a fake model, shown to reach the next session, taken back the ways a user can (the conversation's
+  Withdraw of the review, the memory page's Withdraw, deleting it in the file, an expiry in the past, deleting
+  a topic), and looked for again in the next session's note, through `session_recall` and `memory_recall`,
+  and by a repeat save. It writes the steps of the main path and the matrix of path by way back in.

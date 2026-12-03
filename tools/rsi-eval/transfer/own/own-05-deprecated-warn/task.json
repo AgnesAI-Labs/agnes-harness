@@ -1,0 +1,23 @@
+{
+  "id": "own-05-deprecated-warn",
+  "category": "transfer",
+  "description": "Replace deprecated logger warn() calls across a source tree, keeping warnings.warn and vendored code.",
+  "sessions": [
+    {
+      "prompts": [
+        {
+          "text": "Python's `warn()` logging method is deprecated. Replace every logging `.warn(...)` call (`logger.warn`, `log.warn`, `self.log.warn`, `logging.warn`, ...) with `.warning(...)` in all Python files under src/ and scripts/. `warnings.warn(...)` is a different function and is not deprecated, so keep those as they are, and leave third_party/ untouched.",
+          "checks": [
+            {
+              "command": "python3 -I -c 'import hashlib, os, re\ncalls = re.compile(r\"([A-Za-z_][\\w.]*)\\.(warn|warning)\\s*\\(\")\ncounts = {\"warning\": 0, \"warnings.warn\": 0}\nfor top in (\"src\", \"scripts\"):\n    for dirpath, dirnames, filenames in os.walk(top):\n        for name in filenames:\n            if not name.endswith(\".py\"):\n                continue\n            path = os.path.join(dirpath, name)\n            text = open(path).read()\n            compile(text, path, \"exec\")\n            for owner, method in calls.findall(text):\n                if method == \"warning\":\n                    counts[\"warning\"] += 1\n                elif owner == \"warnings\":\n                    counts[\"warnings.warn\"] += 1\n                else:\n                    raise AssertionError(\"deprecated call left: %s.warn( in %s\" % (owner, path))\nassert counts == {\"warning\": 7, \"warnings.warn\": 2}, counts\nthird = hashlib.sha256()\nfor dirpath, dirnames, filenames in os.walk(\"third_party\"):\n    dirnames.sort()\n    for name in sorted(filenames):\n        if name.endswith(\".pyc\"):\n            continue\n        path = os.path.join(dirpath, name)\n        third.update(path.encode() + b\"\\0\" + open(path, \"rb\").read())\nassert third.hexdigest() == \"2ee61664878e6a1eb919ec4fda7b67c701f56595574db5444b6309f7ca6da253\", \"third_party/ was changed\"\nprint(\"OWN05 WARN OK\")\n'",
+              "contains": "OWN05 WARN OK"
+            }
+          ],
+          "solution": [
+            "grep -rlE --include='*.py' '\\.warn\\(' src scripts | xargs perl -pi -e 's/(?<!\\bwarnings)\\.warn\\(/.warning(/g'"
+          ]
+        }
+      ]
+    }
+  ]
+}

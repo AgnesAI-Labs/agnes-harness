@@ -1,0 +1,27 @@
+{
+  "id": "own-09-traceback-fix",
+  "category": "transfer",
+  "description": "Find the cause of a crash from a traceback in a log and fix the coupon lookup it points to.",
+  "sessions": [
+    {
+      "prompts": [
+        {
+          "text": "Last night's invoice run crashed; the output is in logs/nightly.log. Find the cause and fix the code so `python3 run.py orders` gets through all the orders. Coupon codes should match regardless of case and surrounding whitespace, and an unknown or empty code just means no discount instead of a crash. Don't change the orders or the coupon rates.",
+          "checks": [
+            {
+              "command": "python3 -I -c 'import os, sys\nsys.path.insert(0, os.getcwd())\nfrom invoicing.pricing import COUPONS, order_total\nassert COUPONS == {\"SPRING10\": 0.10, \"VIP20\": 0.20, \"WELCOME5\": 0.05}, COUPONS\nlines = [{\"sku\": \"x\", \"qty\": 4, \"unit_price\": 25.0}]\ncases = [\n    (None, 100.0),\n    (\" spring10\\n\", 90.0),\n    (\"Vip20\", 80.0),\n    (\"WELCOME5\", 95.0),\n    (\"NOPE\", 100.0),\n    (\"\", 100.0),\n]\nfor coupon, want in cases:\n    order = {\"id\": \"t\", \"lines\": lines}\n    if coupon is not None:\n        order[\"coupon\"] = coupon\n    got = order_total(order)\n    assert got == want, (coupon, got)\nassert order_total({\"id\": \"t\", \"lines\": lines, \"coupon\": None}) == 100.0\nprint(\"OWN09 HIDDEN OK\")\n'",
+              "contains": "OWN09 HIDDEN OK"
+            },
+            {
+              "command": "python3 -I -c 'import subprocess, sys\nr = subprocess.run([sys.executable, \"run.py\", \"orders\"], capture_output=True, text=True, timeout=10)\nassert r.returncode == 0, r.stderr\nassert r.stdout.splitlines() == [\"o-1001 59.97\", \"o-1002 81.00\", \"o-1003 200.00\", \"o-1004 152.00\", \"TOTAL 492.97\"], r.stdout\nprint(\"OWN09 RUN OK\")\n'",
+              "contains": "OWN09 RUN OK"
+            }
+          ],
+          "solution": [
+            "perl -0pi -e 's/    code = order.get\\(\"coupon\"\\)\\n    if code is None:\\n        return 0.0\\n    return COUPONS\\[code\\]/    code = order.get(\"coupon\")\\n    if not code:\\n        return 0.0\\n    return COUPONS.get(code.strip().upper(), 0.0)/' invoicing/pricing.py && grep -q 'COUPONS.get' invoicing/pricing.py"
+          ]
+        }
+      ]
+    }
+  ]
+}

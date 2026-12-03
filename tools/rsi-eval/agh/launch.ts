@@ -110,7 +110,7 @@ export type MemoryModule = {
     readFile(path: string): Promise<{ content: string; hash: string }>
     editFile(path: string, content: string, baseHash: string): Promise<unknown>
     /** What the agent is shown at the start of a turn; none while memory is off. */
-    snapshot(turn: number): Promise<{ content: string } | undefined>
+    snapshot(turn: number): Promise<{ content: string; omitted?: boolean } | undefined>
     close?(): Promise<void> | void
   }
   /** Where the provider keeps a workspace's memory and the user memory, under the home. */
@@ -185,6 +185,51 @@ export function seedUserMemory(
   const file = join(userRoot, MEMORY_INDEX)
   const kept = existsSync(file) ? readFileSync(file, 'utf8').trimEnd() : ''
   writeFileSync(file, `${kept === '' ? '' : `${kept}\n\n`}${input.text.trim()}\n`, { mode: 0o600 })
+}
+
+/**
+ * Writes memory topic files of a workspace the way a person saves them on the memory page (the provider's
+ * own edit, which also updates the recall index), each replacing what the file held. Used for the frozen
+ * arm's `recall` delivery: the lessons are found by `memory_recall`, not shown in every turn's note.
+ */
+export async function seedWorkspaceTopics(
+  input: { home: string; workspace: string; topics: { name: string; content: string }[] },
+  memory: MemoryModule,
+): Promise<void> {
+  const session = memory.openMemory({
+    home: input.home,
+    workspaceRoot: input.workspace,
+    sessionKey: 'rsi-eval-seed',
+  })
+  try {
+    for (const topic of input.topics) {
+      const current = await session.readFile(topic.name)
+      await session.editFile(topic.name, topic.content, current.hash)
+    }
+  } finally {
+    await session.close?.()
+  }
+}
+
+/**
+ * The memory note a new session in `workspace` would show the model now (the provider's own snapshot of a
+ * first turn): its size in bytes and whether the note's byte limits left something out.
+ */
+export async function memoryNote(
+  input: { home: string; workspace: string },
+  memory: MemoryModule,
+): Promise<{ bytes: number; omitted: boolean }> {
+  const session = memory.openMemory({
+    home: input.home,
+    workspaceRoot: input.workspace,
+    sessionKey: 'rsi-eval-note',
+  })
+  try {
+    const snapshot = await session.snapshot(0)
+    return { bytes: Buffer.byteLength(snapshot?.content ?? ''), omitted: snapshot?.omitted === true }
+  } finally {
+    await session.close?.()
+  }
 }
 
 const refusal = (error: unknown): string | undefined => {
@@ -336,7 +381,9 @@ async function bootRun(input: LaunchInput, host: HostModule, data: string): Prom
         try {
           const owned = embedded.kernel.get(session.id)
           if (!owned) return { refused: 'unavailable' }
-          return await host.requestRefinement(owned, undefined, saveTo)
+          // The review service bills by usage at a price the host does not know, so a manual review runs only
+          // with the user's agreement to that (`/refine --unpriced`); the evaluation's owner agreed to it.
+          return await host.requestRefinement(owned, undefined, saveTo, true)
         } catch (error) {
           const reason = refusal(error)
           if (reason === undefined) throw error
@@ -374,6 +421,12 @@ async function bootRun(input: LaunchInput, host: HostModule, data: string): Prom
     },
     seedUserMemory: async (text) => {
       seedUserMemory({ home: input.home, workspace: input.workspace, text }, await loadMemoryModule())
+    },
+    memoryNote: async (workspace) => memoryNote({ home: input.home, workspace }, await loadMemoryModule()),
+    seedTopics: async (workspace, topics) => {
+      if (!input.workspaces.includes(workspace))
+        throw new Error(`${workspace} is not one of the run's workspaces`)
+      await seedWorkspaceTopics({ home: input.home, workspace, topics }, await loadMemoryModule())
     },
     close: async () => {
       try {

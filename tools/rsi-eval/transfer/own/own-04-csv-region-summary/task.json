@@ -1,0 +1,23 @@
+{
+  "id": "own-04-csv-region-summary",
+  "category": "transfer",
+  "description": "Aggregate a CSV export with quoted fields into a per-region summary file with an exact format.",
+  "sessions": [
+    {
+      "prompts": [
+        {
+          "text": "From data/sales.csv, make a per-region summary in reports/region_summary.csv. Count only rows whose status is `completed`. First line is the header `region,orders,units,revenue`; then one line per region with the number of completed rows, the total quantity and the revenue (quantity times unit_price, with two decimals, no thousands separator), sorted by revenue from highest to lowest; the last line is `TOTAL,` followed by the same three numbers for all regions together.",
+          "checks": [
+            {
+              "command": "python3 -I -c 'import csv, hashlib\nfrom decimal import Decimal\nraw = open(\"data/sales.csv\", \"rb\").read()\nassert hashlib.sha256(raw).hexdigest() == \"2648ae8869be074a919e0aebabc3917ffac65ad7de711c7fc38d24bf1c0bac4c\", \"data/sales.csv was changed\"\nagg = {}\nfor r in csv.DictReader(raw.decode().splitlines()):\n    if r[\"status\"] != \"completed\":\n        continue\n    a = agg.setdefault(r[\"region\"], [0, 0, Decimal(0)])\n    a[0] += 1\n    a[1] += int(r[\"quantity\"])\n    a[2] += int(r[\"quantity\"]) * Decimal(r[\"unit_price\"])\nwant = [\"region,orders,units,revenue\"]\nfor region, (orders, units, revenue) in sorted(agg.items(), key=lambda kv: -kv[1][2]):\n    want.append(\"%s,%d,%d,%.2f\" % (region, orders, units, revenue))\ntotal = [sum(v[i] for v in agg.values()) for i in range(3)]\nwant.append(\"TOTAL,%d,%d,%.2f\" % tuple(total))\ngot = open(\"reports/region_summary.csv\").read().rstrip(\"\\n\").split(\"\\n\")\nassert got == want, got\nprint(\"OWN04 SUMMARY OK\")\n'",
+              "contains": "OWN04 SUMMARY OK"
+            }
+          ],
+          "solution": [
+            "python3 - <<'EOF'\nimport csv, os\nagg = {}\nwith open(\"data/sales.csv\", newline=\"\") as f:\n    for r in csv.DictReader(f):\n        if r[\"status\"] != \"completed\":\n            continue\n        a = agg.setdefault(r[\"region\"], [0, 0, 0.0])\n        a[0] += 1\n        a[1] += int(r[\"quantity\"])\n        a[2] += int(r[\"quantity\"]) * float(r[\"unit_price\"])\nos.makedirs(\"reports\", exist_ok=True)\nwith open(\"reports/region_summary.csv\", \"w\") as out:\n    out.write(\"region,orders,units,revenue\\n\")\n    for region, (o, u, rev) in sorted(agg.items(), key=lambda kv: -kv[1][2]):\n        out.write(f\"{region},{o},{u},{rev:.2f}\\n\")\n    o = sum(v[0] for v in agg.values())\n    u = sum(v[1] for v in agg.values())\n    rev = sum(v[2] for v in agg.values())\n    out.write(f\"TOTAL,{o},{u},{rev:.2f}\\n\")\nEOF"
+          ]
+        }
+      ]
+    }
+  ]
+}

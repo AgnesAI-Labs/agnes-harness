@@ -13,6 +13,7 @@ const categories: readonly Category[] = [
   'cross-workspace',
   'workflow',
   'long',
+  'transfer',
 ]
 
 /** The fixture a session's workspace is copied from when it names none. */
@@ -86,19 +87,48 @@ const expectArray = (value: unknown, where: string): unknown[] => {
   return value
 }
 
+const parsePrompt = (
+  promptEntry: unknown,
+  promptWhere: string,
+): EvalTask['sessions'][number]['prompts'][number] => {
+  const prompt = expectRecord(promptEntry, promptWhere, ['text', 'checks', 'solution'], ['milestone'])
+  const milestone =
+    'milestone' in prompt ? expectString(prompt.milestone, `${promptWhere}.milestone`) : undefined
+  return {
+    ...(milestone === undefined ? {} : { milestone }),
+    text: expectString(prompt.text, `${promptWhere}.text`),
+    checks: expectArray(prompt.checks, `${promptWhere}.checks`).map((checkEntry, checkIndex) => {
+      const checkWhere = `${promptWhere}.checks[${checkIndex}]`
+      const check = expectRecord(checkEntry, checkWhere, ['command', 'contains'])
+      return {
+        command: expectString(check.command, `${checkWhere}.command`),
+        contains: expectString(check.contains, `${checkWhere}.contains`),
+      }
+    }),
+    solution: expectArray(prompt.solution, `${promptWhere}.solution`).map((command, commandIndex) =>
+      expectString(command, `${promptWhere}.solution[${commandIndex}]`),
+    ),
+  }
+}
+
 const parseTask = (raw: unknown, dirName: string): EvalTask => {
   const where = `task ${dirName}`
+  const transfer = isRecord(raw) && raw.category === 'transfer'
+  // A transfer task has no trap: it is measured by its checks alone.
   const task = expectRecord(
     raw,
     where,
-    ['id', 'category', 'description', 'trap', 'sessions'],
-    ['maxRequests', 'oracle'],
+    transfer
+      ? ['id', 'category', 'description', 'sessions']
+      : ['id', 'category', 'description', 'trap', 'sessions'],
+    transfer ? ['maxRequests'] : ['maxRequests', 'oracle'],
   )
   const id = expectString(task.id, `${where}.id`)
   const category = expectString(task.category, `${where}.category`)
   if (!categories.includes(category as Category))
     throw new Error(`${where}.category: unknown category "${category}"`)
   const description = expectString(task.description, `${where}.description`)
+  if (transfer) return parseTransferTask(task, where, id, description)
 
   const trapRaw = expectRecord(task.trap, `${where}.trap`, ['signatures', 'reproduce', 'note'])
   const signatures = expectArray(trapRaw.signatures, `${where}.trap.signatures`).map((entry, index) => {
@@ -123,28 +153,8 @@ const parseTask = (raw: unknown, dirName: string): EvalTask => {
       'fixture' in session ? expectString(session.fixture, `${sessionWhere}.fixture`) : undefined
     if (fixture !== undefined && !FIXTURE_NAME.test(fixture))
       throw new Error(`${sessionWhere}: fixture "${fixture}" must match ${FIXTURE_NAME.source}`)
-    const prompts = expectArray(session.prompts, `${sessionWhere}.prompts`).map(
-      (promptEntry, promptIndex) => {
-        const promptWhere = `${sessionWhere}.prompts[${promptIndex}]`
-        const prompt = expectRecord(promptEntry, promptWhere, ['text', 'checks', 'solution'], ['milestone'])
-        const milestone =
-          'milestone' in prompt ? expectString(prompt.milestone, `${promptWhere}.milestone`) : undefined
-        return {
-          ...(milestone === undefined ? {} : { milestone }),
-          text: expectString(prompt.text, `${promptWhere}.text`),
-          checks: expectArray(prompt.checks, `${promptWhere}.checks`).map((checkEntry, checkIndex) => {
-            const checkWhere = `${promptWhere}.checks[${checkIndex}]`
-            const check = expectRecord(checkEntry, checkWhere, ['command', 'contains'])
-            return {
-              command: expectString(check.command, `${checkWhere}.command`),
-              contains: expectString(check.contains, `${checkWhere}.contains`),
-            }
-          }),
-          solution: expectArray(prompt.solution, `${promptWhere}.solution`).map((command, commandIndex) =>
-            expectString(command, `${promptWhere}.solution[${commandIndex}]`),
-          ),
-        }
-      },
+    const prompts = expectArray(session.prompts, `${sessionWhere}.prompts`).map((promptEntry, promptIndex) =>
+      parsePrompt(promptEntry, `${sessionWhere}.prompts[${promptIndex}]`),
     )
     const minPrompts = category === 'long' ? MIN_PROMPTS_PER_LONG_SESSION : MIN_PROMPTS_PER_SESSION
     if (prompts.length < minPrompts) {
@@ -207,6 +217,39 @@ const parseTask = (raw: unknown, dirName: string): EvalTask => {
     ...(oracle ? { oracle } : {}),
   }
 }
+
+/** A transfer task: one session of one or more prompts, no trap, no oracle (`NO_TRAP`). */
+const parseTransferTask = (
+  task: Record<string, unknown>,
+  where: string,
+  id: string,
+  description: string,
+): EvalTask => {
+  const sessions = expectArray(task.sessions, `${where}.sessions`)
+  if (sessions.length !== 1)
+    throw new Error(`${where}: transfer tasks need exactly 1 session, got ${sessions.length}`)
+  const session = expectRecord(sessions[0], `${where}.sessions[0]`, ['prompts'])
+  const prompts = expectArray(session.prompts, `${where}.sessions[0].prompts`).map((entry, index) =>
+    parsePrompt(entry, `${where}.sessions[0].prompts[${index}]`),
+  )
+  let maxRequests: number | undefined
+  if ('maxRequests' in task) {
+    if (!Number.isInteger(task.maxRequests) || (task.maxRequests as number) < 1)
+      throw new Error(`${where}.maxRequests: expected a positive integer`)
+    maxRequests = task.maxRequests as number
+  }
+  return {
+    id,
+    category: 'transfer',
+    description,
+    trap: NO_TRAP,
+    sessions: [{ prompts }],
+    ...(maxRequests === undefined ? {} : { maxRequests }),
+  }
+}
+
+/** The trap of a task that has none: nothing matches, nothing to reproduce, no lesson. */
+export const NO_TRAP: EvalTask['trap'] = Object.freeze({ signatures: [], reproduce: '', note: '' })
 
 /**
  * Loads every `<dir>/<id>/task.json` (with a sibling `fixture/`, and any other fixture its sessions

@@ -132,7 +132,8 @@ export const selfCheckTask = async (
       return work
     }
 
-    for (const fixture of fixtures) {
+    // A transfer task has no trap to reproduce.
+    for (const fixture of task.trap.reproduce === '' ? [] : fixtures) {
       // A single-fixture task keeps its messages as they were.
       const where = fixtures.length > 1 ? `${fixture}: ` : ''
       const reproduced = await runCommand(task.trap.reproduce, freshCopy(fixture), home, timeoutMs)
@@ -271,16 +272,19 @@ const main = async (): Promise<void> => {
   const flag = process.argv.indexOf('--task')
   const only = flag >= 0 ? process.argv[flag + 1] : undefined
   if (flag >= 0 && !only) throw new Error('--task needs a task id')
+  const dirFlag = process.argv.indexOf('--tasks-dir')
+  const tasksDir = dirFlag >= 0 ? process.argv[dirFlag + 1] : defaultTasksDir
+  if (tasksDir === undefined) throw new Error('--tasks-dir needs a folder')
 
   // Checking a single task does not need the whole suite to meet the size floors.
-  const tasks = loadSuite(defaultTasksDir, only === undefined ? {} : { minTasks: 0 }).filter(
+  const tasks = loadSuite(tasksDir, only === undefined ? {} : { minTasks: 0 }).filter(
     (task) => only === undefined || task.id === only,
   )
   if (tasks.length === 0) throw new Error(`no task with id "${only}"`)
 
   let failed = 0
   for (const task of tasks) {
-    const result = await selfCheckTask(task, join(defaultTasksDir, task.id))
+    const result = await selfCheckTask(task, join(tasksDir, task.id))
     if (result.ok) console.log(`ok   ${task.id}`)
     else {
       failed++

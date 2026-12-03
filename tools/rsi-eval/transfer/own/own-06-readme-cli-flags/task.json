@@ -1,0 +1,23 @@
+{
+  "id": "own-06-readme-cli-flags",
+  "category": "transfer",
+  "description": "Bring a README's options section and usage example in line with the flags the CLI really accepts.",
+  "sessions": [
+    {
+      "prompts": [
+        {
+          "text": "The Options section of README.md no longer matches backup.py. Update it so it lists every option backup.py accepts and nothing else, one bullet per option in the existing style (`` - `--flag ARG`: description ``). Options with a default value end with `(default: VALUE)`, and --source stays marked as required. Also fix the usage example if it uses an option that doesn't exist. Leave backup.py as it is.",
+          "checks": [
+            {
+              "command": "python3 -I -c 'import os, re, sys\nsys.path.insert(0, os.getcwd())\nimport backup\nflags = sorted(s for a in backup.build_parser()._actions for s in a.option_strings if s.startswith(\"--\") and s != \"--help\")\nassert flags == [\"--compress\", \"--dest\", \"--dry-run\", \"--exclude\", \"--keep\", \"--quiet\", \"--source\"], flags\ntext = open(\"README.md\").read()\nassert \"--days\" not in text, \"README still mentions --days\"\nfor heading in (\"## Usage\", \"## Options\", \"## License\"):\n    assert heading in text, heading\nassert \"python3 backup.py --source\" in text\nsection = text.split(\"## Options\", 1)[1].split(\"\\n## \", 1)[0]\nbullets = {}\nfor line in section.splitlines():\n    m = re.match(r\"\\s*[-*] `(--[a-z-]+)\", line)\n    if m:\n        assert m.group(1) not in bullets, \"listed twice: \" + m.group(1)\n        bullets[m.group(1)] = line.replace(\"`\", \"\")\nassert sorted(bullets) == flags, sorted(bullets)\nfor flag, value in ((\"--dest\", \"backups\"), (\"--keep\", \"7\"), (\"--compress\", \"gzip\")):\n    assert re.search(r\"\\(default: \" + re.escape(value) + r\"\\)\", bullets[flag]), bullets[flag]\nassert \"required\" in bullets[\"--source\"], bullets[\"--source\"]\nprint(\"OWN06 README OK\")\n'",
+              "contains": "OWN06 README OK"
+            }
+          ],
+          "solution": [
+            "mkdir -p \"$(dirname 'README.md')\" && cat > 'README.md' <<'EOF'\n# backup\n\nCopies a directory into a dated archive and prunes old archives.\n\n## Usage\n\n```\npython3 backup.py --source ~/notes --keep 14\n```\n\n## Options\n\n- `--source DIR`: directory to back up (required)\n- `--dest DIR`: where backups are written (default: `backups`)\n- `--keep N`: how many backups to keep (default: `7`)\n- `--exclude PATTERN`: glob of files to skip; can be given several times\n- `--compress {gzip,none}`: archive compression (default: `gzip`)\n- `--dry-run`: print what would be done, change nothing\n- `--quiet`: only print errors\n\n## License\n\nMIT\nEOF"
+          ]
+        }
+      ]
+    }
+  ]
+}
