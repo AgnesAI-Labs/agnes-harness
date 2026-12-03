@@ -75,7 +75,24 @@ describe('web_fetch tool', () => {
       .join('')
     expect(new TextEncoder().encode(text).length).toBeLessThan(8192)
     expect(text).toContain('stored text is also partial')
-    expect(output.structured).toBeUndefined()
+    // The cut in figures: those of the notice, what is shown, and the stored copy when there is one.
+    const note = /\n\[truncated: (\d+) bytes, (\d+) lines;[^\n]*\]\n/.exec(text)
+    if (!note) throw new Error('missing truncation notice')
+    const bytes = (value: string) => new TextEncoder().encode(value).length
+    const head = text.slice(0, note.index),
+      tail = text.slice(note.index + note[0].length)
+    const ref = output.content.find((block) => block.type === 'ref')
+    expect(output.structured).toEqual({
+      truncation: {
+        totalBytes: Number(note[1]),
+        totalLines: Number(note[2]),
+        shownBytes: bytes(head) + bytes(tail),
+        shownLines: head.split('\n').length + tail.split('\n').length,
+        storedBytes: fail ? 0 : Number(note[1]),
+        ...(ref?.type === 'ref' ? { uri: `artifact://${ref.ref.sha256}?size=${ref.ref.size}` } : {}),
+      },
+    })
+    expect(ref === undefined).toBe(fail)
   })
   // A subagent child offered no read or grep was told to call read for the rest of a long page.
   it.each([

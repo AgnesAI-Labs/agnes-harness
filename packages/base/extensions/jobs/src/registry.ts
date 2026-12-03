@@ -46,8 +46,9 @@ interface Job {
   /** The child's newest message as last read; a child reports one message, never a stream. */
   childText?: string
 }
-const MAX_JOBS = 128,
-  MAX_OUTPUT = 4 * 1024 * 1024
+const MAX_JOBS = 128
+/** The most output one job captures; past it the command's output is not kept (`truncated`). */
+export const JOB_CAPTURE_LIMIT_BYTES = 4 * 1024 * 1024
 /**
  * A persistent shell with no command running, or a terminal nobody has written to, read or heard
  * from, is closed after these. Both otherwise keep a process alive for the whole daemon lifetime and
@@ -172,7 +173,7 @@ export class ShellJobs {
   }
   private append(job: Job, chunk: ProcessOutput) {
     job.activeAt = Date.now()
-    const available = Math.max(0, MAX_OUTPUT - job.capturedBytes)
+    const available = Math.max(0, JOB_CAPTURE_LIMIT_BYTES - job.capturedBytes)
     const bytes = Buffer.from(chunk.text)
     let end = Math.min(available, bytes.length)
     // Do not expose half of a UTF-8 character at the byte limit.
