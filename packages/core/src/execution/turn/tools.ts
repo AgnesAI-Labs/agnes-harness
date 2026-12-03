@@ -20,6 +20,7 @@ import { hardBlockedCall } from '../../command-table/floor.js'
 import { dispatchLoopEvent } from '../../loop/events.js'
 import { type ScopedSideCallPort, toolSideCallPort } from '../../loop/scoped-side-call.js'
 import { onToolSettled } from '../../refinement/triggers.js'
+import { persistedDefinitionMatches } from '../../registry/persisted-definition.js'
 import {
   hasAuthenticToolPolicyHash,
   hasCompleteToolPolicyEnvelope,
@@ -366,7 +367,7 @@ export async function approveAndExecute(
         { ignorable: true, sourceEventSeqs: [call.argsSeq] },
       ),
     }
-  if (def.definitionFingerprint !== call.definitionFingerprint)
+  if (!persistedDefinitionMatches(def, call.definitionFingerprint))
     return {
       result: errorResult('parked: tool definition changed after policy resolution'),
       park: s.ev(

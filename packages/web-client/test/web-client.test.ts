@@ -394,6 +394,53 @@ describe('ClientResourceService', () => {
     await expect(service.documents.load({ laneId: 'main', kind: 'html', artifact })).rejects.toMatchObject({
       code: 'HTML_PREVIEW_RESOURCE_UNAVAILABLE',
     })
+    const page =
+      '<img src="image.svg#small"><img src="image.svg#large"><link rel="stylesheet" href="empty.css">'
+    const sheet = { sha256: 'c'.repeat(64), size: 0, mime: 'text/css' }
+    const pageArtifact = { sha256: 'd'.repeat(64), size: page.length, mime: 'text/html' }
+    const reads: string[] = []
+    call.mockImplementation(async (_method: string, input: { artifact: typeof artifact }) => {
+      reads.push(input.artifact.sha256)
+      const body =
+        input.artifact.sha256 === pageArtifact.sha256
+          ? page
+          : input.artifact.sha256 === image.sha256
+            ? svg
+            : ''
+      return {
+        ok: true,
+        status: 200,
+        artifact: input.artifact,
+        contentLength: input.artifact.size,
+        base64: btoa(body),
+      }
+    })
+    deliverables.mockResolvedValue({
+      items: [
+        {
+          callSeq: 4,
+          resultSeq: 6,
+          structured: { deliverables: [{ ref: pageArtifact }, { ref: image }, { ref: sheet }] },
+        },
+      ],
+      nextAfterSeq: undefined,
+    })
+    readToolDetail.mockResolvedValue({
+      call: {
+        name: 'present',
+        toolUseId: 'p',
+        args: { files: [{ path: 'page.html' }, { path: 'image.svg' }, { path: 'empty.css' }] },
+      },
+      result: {
+        toolUseId: 'p',
+        structured: { deliverables: [{ ref: pageArtifact }, { ref: image }, { ref: sheet }] },
+      },
+    })
+    const preview = await service.documents.load({ laneId: 'main', kind: 'html', artifact: pageArtifact })
+    expect(preview.content).toContain(`data:image/svg+xml;base64,${btoa(svg)}#small`)
+    expect(preview.content).toContain(`data:image/svg+xml;base64,${btoa(svg)}#large`)
+    expect(preview.content).toContain('<style></style>')
+    expect(reads.filter((sha) => sha === image.sha256)).toHaveLength(1)
     await ctx.fiber.dispose()
   })
   it.each(['image/svg+xml', 'application/octet-stream'])(

@@ -7,6 +7,21 @@ import { SkillCandidates } from './skill-candidates.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 const pending = (result?: SkillImportResult) => result?.state === 'running'
+const MEASURE_UNITS = ['bytes', 'depth', 'entries', 'files', 'path'] as const
+type MeasureUnit = (typeof MEASURE_UNITS)[number]
+
+function measureUnit(
+  code: string | undefined,
+  diagnostic: SkillImportResult['diagnostic'],
+): MeasureUnit | undefined {
+  const named = diagnostic && 'unit' in diagnostic ? diagnostic.unit : undefined
+  if (typeof named === 'string' && (MEASURE_UNITS as readonly string[]).includes(named))
+    return named as MeasureUnit
+  if (diagnostic?.actual === undefined || diagnostic.limit === undefined) return undefined
+  if (code === 'SKILL_PATH_INVALID') return 'path'
+  if (code === 'SKILL_SIZE_LIMIT' || code === 'SKILL_FILE_REFUSED') return 'bytes'
+  return undefined
+}
 
 /** Prefer the file, field and measured limit over the generic refusal sentence. */
 export function skillImportReason(
@@ -14,14 +29,17 @@ export function skillImportReason(
   code: string | undefined,
   diagnostic?: SkillImportResult['diagnostic'],
 ): string {
-  if (diagnostic?.file && code === 'SKILL_FILE_REFUSED')
-    return diagnostic.actual !== undefined && diagnostic.limit !== undefined
-      ? t('skill.import.sizeLimit', {
+  const unit = measureUnit(code, diagnostic)
+  if (unit && diagnostic?.actual !== undefined && diagnostic.limit !== undefined)
+    return diagnostic.file
+      ? t(`skill.import.measure.${unit}`, {
           file: diagnostic.file,
           actual: diagnostic.actual,
           limit: diagnostic.limit,
         })
-      : t('skill.import.unsupportedFile', { file: diagnostic.file })
+      : t(`skill.import.measureTotal.${unit}`, { actual: diagnostic.actual, limit: diagnostic.limit })
+  if (diagnostic?.file && code === 'SKILL_FILE_REFUSED')
+    return t('skill.import.unsupportedFile', { file: diagnostic.file })
   if (
     code === 'SKILL_DESCRIPTION_TOO_LONG' &&
     diagnostic?.actual !== undefined &&
@@ -33,14 +51,6 @@ export function skillImportReason(
       actual: diagnostic.actual,
       limit: diagnostic.limit,
     })
-  if (code === 'SKILL_SIZE_LIMIT' && diagnostic?.actual !== undefined && diagnostic.limit !== undefined)
-    return diagnostic.file
-      ? t('skill.import.sizeLimit', {
-          file: diagnostic.file,
-          actual: diagnostic.actual,
-          limit: diagnostic.limit,
-        })
-      : t('skill.import.sizeLimitTotal', { actual: diagnostic.actual, limit: diagnostic.limit })
   if (code === 'SKILL_DOCUMENT_PROFILE_UNSUPPORTED' && diagnostic?.field)
     return t('skill.import.unsupportedField', {
       field: diagnostic.field,

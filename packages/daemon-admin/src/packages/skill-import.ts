@@ -44,24 +44,30 @@ type ImportRefusal = {
   skillFile?: unknown
   actual?: unknown
   limit?: unknown
+  unit?: unknown
 }
+const MEASURE_UNITS = ['bytes', 'depth', 'entries', 'files', 'path'] as const
 
 function counted(value: unknown, minimum: number): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum ? value : undefined
 }
 
-/** A package-relative name the window can show. Unsafe traversal and control characters stay hidden. */
+/** A package-relative name the window can show. Traversal and private filesystem paths stay hidden. */
 function shownSkillFile(value: unknown): string | undefined {
   if (
     typeof value !== 'string' ||
     !value ||
-    value.length > 512 ||
-    value.includes('..') ||
-    value.includes('\\')
+    value.includes('\\') ||
+    value.includes('\0') ||
+    value.startsWith('/')
   )
     return undefined
+  if (/^[A-Za-z]:/.test(value)) return undefined
   for (const char of value) if (char.charCodeAt(0) < 32) return undefined
-  return value
+  if (value.split('/').some((segment) => segment === '' || segment === '.' || segment === '..'))
+    return undefined
+  if (value.length <= 2048) return value
+  return `${value.slice(0, 96)}…${value.slice(-96)}`
 }
 
 /** Turn a named install refusal into the result the import window and API already render. */
@@ -71,7 +77,9 @@ function importFailure(error: unknown): SkillImportResult | undefined {
   const file = shownSkillFile(refusal.skillFile)
   const actual = counted(refusal.actual, 0)
   const limit = counted(refusal.limit, 1)
-  const sizes = actual !== undefined && limit !== undefined ? { actual, limit } : undefined
+  const unit = MEASURE_UNITS.find((candidate) => candidate === refusal.unit)
+  const sizes =
+    actual !== undefined && limit !== undefined ? { actual, limit, ...(unit ? { unit } : {}) } : undefined
   const named = new Set([
     'SKILL_FILE_REFUSED',
     'SKILL_NAME_INVALID',

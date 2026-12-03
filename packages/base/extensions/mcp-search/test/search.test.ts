@@ -298,6 +298,21 @@ describe('tool_search / tool_describe', () => {
         },
       ),
     ).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+    await expect(
+      toolSearchTool(index).execute(
+        { query: 'Lookup', source: 'Lookup' },
+        {
+          ...ctx,
+          tools: {
+            ...ctx.tools,
+            list: () => [],
+            admitMcpCatalog: async () => {
+              throw new Error('admission failed')
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow('admission failed')
   })
 
   it.each(['my skill', 'my skills', '请列出技能'])('finds catalogued ready Skills for %s', async (query) => {

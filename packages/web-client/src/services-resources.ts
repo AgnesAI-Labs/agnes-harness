@@ -282,8 +282,8 @@ export class ClientResourceService extends Service {
         },
         async (ref) => {
           const asset = await this.readArtifact(sessionId, input.laneId, ref, undefined, false)
-          if (!asset.base64) throw new Error('document resource length mismatch')
-          // Media keeps this transport string. CSS decodes it once per preview.
+          if (typeof asset.base64 !== 'string') throw new Error('document resource length mismatch')
+          // An empty authorized stylesheet is a real file. The preview reuses this transport string.
           return { base64: asset.base64 }
         },
       )

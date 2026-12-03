@@ -3304,7 +3304,8 @@
             "file": { "type": "string", "minLength": 1, "maxLength": 2048 },
             "field": { "type": "string", "minLength": 1, "maxLength": 128 },
             "actual": { "type": "integer", "minimum": 0 },
-            "limit": { "type": "integer", "minimum": 1 }
+            "limit": { "type": "integer", "minimum": 1 },
+            "unit": { "enum": ["bytes", "depth", "entries", "files", "path"] }
           }
         },
         "environment": {

@@ -182,10 +182,7 @@ export async function prepareHtmlPreview(
       if (files.has(path)) throw Error('ambiguous snapshot')
       files.set(path, snapshot)
     }
-    const cached = new Map<
-      string,
-      { base64: string; bytes?: ArrayBuffer; text?: string; dataUrl?: string; type: string; target: URL }
-    >()
+    const cached = new Map<string, { base64: string; bytes?: ArrayBuffer; text?: string; type: string }>()
     let size = artifact.size
     let expanded = html.length
     const bounded = (value: string) => {
@@ -200,20 +197,40 @@ export async function prepareHtmlPreview(
       const file = files.get(target.pathname)
       const type = mime[target.pathname.split('.').at(-1)?.toLowerCase() ?? '']
       if (!file || !type || file.ref?.sha256 === artifact.sha256) throw Error('missing snapshot')
-      let data = cached.get(target.pathname)
-      if (!data) {
+      let payload = cached.get(target.pathname)
+      if (!payload) {
         if (!Number.isSafeInteger(file.ref?.size) || file.ref.size < 0 || size + file.ref.size > LIMIT)
           throw Error('preview limit')
         const loaded = await read(file.ref)
         const byteLength = loaded.bytes?.byteLength ?? file.ref.size
         size += byteLength
         if (size > LIMIT) throw Error('preview limit')
-        const base64 = loaded.base64 ?? (loaded.bytes ? encodeBase64(loaded.bytes) : '')
-        if (!base64) throw Error('preview bytes')
-        data = { base64, ...(loaded.bytes ? { bytes: loaded.bytes } : {}), type, target }
-        cached.set(target.pathname, data)
+        const base64 = loaded.base64 ?? (loaded.bytes ? encodeBase64(loaded.bytes) : undefined)
+        if (base64 === undefined) throw Error('preview bytes')
+        payload = { base64, ...(loaded.bytes ? { bytes: loaded.bytes } : {}), type }
+        cached.set(target.pathname, payload)
       }
-      return data
+      const stored = payload
+      const view: {
+        base64: string
+        bytes?: ArrayBuffer
+        text?: string
+        type: string
+        target: URL
+      } = {
+        base64: stored.base64,
+        type: stored.type,
+        target,
+        ...(stored.bytes ? { bytes: stored.bytes } : {}),
+      }
+      Object.defineProperty(view, 'text', {
+        enumerable: true,
+        get: () => stored.text,
+        set: (value: string) => {
+          stored.text = value
+        },
+      })
+      return view
     }
     const textOf = (data: { base64: string; bytes?: ArrayBuffer; text?: string }) => {
       data.text ??= new TextDecoder().decode(
@@ -224,8 +241,7 @@ export async function prepareHtmlPreview(
     const dataUrl = async (url: string, relativeTo = base) => {
       if (!local(url)) return url
       const data = await resource(url, relativeTo)
-      data.dataUrl ??= `data:${data.type};base64,${data.base64}${data.target.hash}`
-      return bounded(data.dataUrl)
+      return bounded(`data:${data.type};base64,${data.base64}${data.target.hash}`)
     }
     const css = async (text: string, relativeTo = base) => {
       const edits: Edit[] = []
