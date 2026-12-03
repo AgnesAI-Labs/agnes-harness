@@ -48,13 +48,14 @@ it('builds local web assets with the shared platform vendor modules', async () =
     const coldJsBytes = [...cold].reduce((bytes, file) => bytes + (emitted.get(file)?.bytes ?? 0), 0)
     // Keep the plot engine and offline diagnostics renderer out of home; allow a small
     // margin above the measured delivery graph, rather than the old 9 MiB ceiling. Measured at
-    // 7151382 bytes once media generation (#707) added the image editor, media model settings and
-    // their protocol schema to the eager settings and conversation vendor graph (7060401 before).
-    expect(coldJsBytes).toBeLessThan(6.84 * 1024 * 1024)
+    // 7195930 bytes after Channel Hub added session.channels.*/channels.auth.* protocol schemas,
+    // conversation-header draft/channel state, and the local QR SVG encoder (7151382 before,
+    // with channel-dialog/wizard/auth-flow split out lazily).
+    expect(coldJsBytes).toBeLessThan(6.89 * 1024 * 1024)
     for (const file of cold)
       for (const input of Object.keys(emitted.get(file)?.inputs ?? {}))
         expect(input).not.toMatch(
-          /pages\/(agents|plugins|automation)-page|chart-plot|diagnostics-(bundle|viewer)|react-dom-server|node_modules\/recharts\//,
+          /pages\/(agents|plugins|automation)-page|pages\/channel-(dialog|wizard|auth-flow)\.tsx|chart-plot|diagnostics-(bundle|viewer)|react-dom-server|node_modules\/recharts\//,
         )
 
     // Retrying this optional asset must not retain a failed child-module fetch.

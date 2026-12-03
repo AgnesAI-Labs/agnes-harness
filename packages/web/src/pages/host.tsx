@@ -16,16 +16,32 @@ import {
   UiLocaleProvider,
   type UiLocaleSource,
 } from '@agnes/web-ui'
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useRef, useSyncExternalStore } from 'react'
 import { backendFrame } from '../backends/frame-context.js'
 import { isDraftRoute, skillsWorkspaceId } from '../backends/local-route.js'
 import { localLocationUrl } from '../backends/local-workbench-bus.js'
 import { registerDraftChannelBridge } from '../channels/draft-channel-state.js'
 import { pluginUiEntries } from '../declarative-ui/entries.js'
 import { PluginUiContent, returnPluginUiFocus } from '../declarative-ui/presentation.js'
-import { ChannelDialogHost } from './channel-dialog.js'
+import { channelDialogState } from './channel-dialog-state.js'
 import { isBuiltinHomeEntry } from './entries.js'
 import { useWorkLaunchQuiet, workLaunch } from './work-launch.js'
+
+const LazyChannelDialogHost = lazy(() =>
+  import('./channel-dialog.js').then((module) => ({ default: module.ChannelDialogHost })),
+)
+
+function ChannelDialogPortal({ data }: { data: HomePageData }) {
+  const request = useSyncExternalStore(channelDialogState.subscribe, channelDialogState.getSnapshot)
+  if (!request) return null
+  return (
+    <RegionErrorBoundary region="channel-dialog">
+      <Suspense fallback={null}>
+        <LazyChannelDialogHost data={data} />
+      </Suspense>
+    </RegionErrorBoundary>
+  )
+}
 
 /**
  * What the workbench hands a built-in home page as `context.data`. Plugin pages receive it too but
@@ -175,7 +191,7 @@ export function mountHomePages(
   const dialogRoot = createRegionRenderer(dialogContainer)
   dialogRoot.render(
     <UiLocaleProvider source={documentLocale.source}>
-      <ChannelDialogHost data={options.data} />
+      <ChannelDialogPortal data={options.data} />
     </UiLocaleProvider>,
   )
   const render = () =>
