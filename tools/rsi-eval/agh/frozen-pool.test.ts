@@ -11,8 +11,9 @@ import {
   poolSource,
   readFrozenPool,
   recallLayout,
+  seedFitting,
 } from './frozen.js'
-import { type AghHost, parseAghArgs, seedFitting } from './run-agh.js'
+import { type AghHost, parseAghArgs } from './run-agh.js'
 
 const transferTask = (id: string): EvalTask => ({
   id,

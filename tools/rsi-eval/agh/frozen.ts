@@ -6,13 +6,14 @@
 // The paragraphs are seeded as text: a managed paragraph is shown to the agent only while the host's
 // registry vouches for it, and the frozen run's registry has no record of another run's saves. Written as
 // hand-written memory, the same text is what the agent reads.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { AGH_DIR } from '../../../packages/protocol/src/constants.js'
 import { runId } from '../prime/run-prime.js'
 import { taskFixtures, workspaceName } from '../suite.js'
 import type { EvalTask, FrozenSeed, RunOutcome } from '../types.js'
+import type { AghHost } from './run-agh.js'
 
 const PACKAGES = join(import.meta.dirname, '..', '..', '..', 'packages')
 const MEMORY_INDEX = 'MEMORY.md'
@@ -294,4 +295,89 @@ export function recallLayout(paragraphs: readonly string[]): {
     ...topics.map((topic, i) => `- ${title(paragraphs[i] as string)} (${topic.name})`),
   ].join('\n')
   return { topics, index }
+}
+
+/**
+ * Writes as many of `paragraphs` (in order) to the workspace's `MEMORY.md` as the memory index takes: the
+ * provider refuses an index past its byte or line limit (`MEMORY_CONSOLIDATION_REQUIRED`), as it would a
+ * person's edit, so the last paragraphs are left out until the rest fits. Returns how many were written.
+ */
+export async function seedFitting(
+  host: AghHost,
+  workspace: string,
+  paragraphs: readonly string[],
+): Promise<number> {
+  for (let n = paragraphs.length; n > 0; n--) {
+    try {
+      await host.seedMemory?.(workspace, paragraphs.slice(0, n).join('\n\n'))
+      return n
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      const message = error instanceof Error ? error.message : String(error)
+      if (code !== 'MEMORY_CONSOLIDATION_REQUIRED' && !message.includes('MEMORY_CONSOLIDATION_REQUIRED'))
+        throw error
+    }
+  }
+  return 0
+}
+
+/**
+ * Seeds a frozen run's memory before its first session: the paragraphs (as note paragraphs, or as topics
+ * with an index for `recall`) and the user sections. Returns the seed record with what was written, what
+ * the memory index refused (`dropped`) and the note a session would be shown (`note`).
+ */
+export async function seedFrozenRun(
+  host: AghHost,
+  frozen: FrozenSource,
+  works: ReadonlyMap<string, string>,
+  delivery: FrozenDelivery,
+  seed: FrozenSeed | undefined,
+): Promise<FrozenSeed | undefined> {
+  const seeded: Record<string, number> = {}
+  const dropped: Record<string, number> = {}
+  for (const [fixture, { paragraphs }] of frozen.workspaces) {
+    const work = works.get(fixture) as string
+    let wanted = paragraphs.length
+    if (paragraphs.length === 0) seeded[fixture] = 0
+    else if (delivery === 'recall') {
+      if (!host.seedTopics)
+        throw new Error('this host cannot write memory topics, which recall delivery needs')
+      const layout = recallLayout(paragraphs)
+      await host.seedTopics(work, layout.topics)
+      wanted = 1
+      seeded[fixture] = await seedFitting(host, work, [layout.index])
+    } else seeded[fixture] = await seedFitting(host, work, paragraphs)
+    if (wanted > (seeded[fixture] ?? 0)) dropped[fixture] = wanted - (seeded[fixture] ?? 0)
+  }
+  if (frozen.userSections.length > 0) {
+    if (!host.seedUserMemory)
+      throw new Error('this host cannot seed user memory, which this frozen run needs')
+    await host.seedUserMemory(frozen.userSections.join('\n\n'))
+  }
+  if (!seed) return seed
+  // What the model will be shown of the seed: the memory note has byte limits of its own.
+  const note: NonNullable<FrozenSeed['note']> = {}
+  if (host.memoryNote) for (const [fixture, work] of works) note[fixture] = await host.memoryNote(work)
+  return {
+    ...seed,
+    ...(delivery === 'recall' ? { delivery } : { paragraphs: seeded }),
+    ...(Object.keys(dropped).length > 0 ? { dropped } : {}),
+    ...(host.memoryNote ? { note } : {}),
+  }
+}
+
+/** Reads the pool once and writes what it holds to `frozen-pool.json` in `out`, before anything is paid for. */
+export function loadFrozenPool(
+  dir: string,
+  tasks: readonly EvalTask[],
+  out: string,
+  memory: FrozenMemoryModule,
+): FrozenPool {
+  const pool = readFrozenPool(dir, tasks, memory)
+  mkdirSync(out, { recursive: true })
+  writeFileSync(join(out, 'frozen-pool.json'), `${JSON.stringify({ from: dir, ...pool }, null, 2)}\n`)
+  console.error(
+    `frozen pool: ${pool.runIds.length} on runs, ${pool.paragraphs.length} paragraphs (${pool.bytes.paragraphs} bytes), ${pool.userSections.length} user sections, ${pool.skillDirs.length} skills; ${pool.skipped.length} runs skipped`,
+  )
+  return pool
 }

@@ -125,10 +125,10 @@ import {
   type FrozenSource,
   frozenSeed,
   loadFrozenMemoryModule,
+  loadFrozenPool,
   poolSource,
-  readFrozenPool,
   readFrozenSource,
-  recallLayout,
+  seedFrozenRun,
 } from './frozen.js'
 import { checkReviewBaseUrl, installReviewGateway } from './review-gateway.js'
 
@@ -703,45 +703,8 @@ export async function runOne(
       // Before the first session is paid for: the oracle and frozen arms cannot run on a host that cannot seed memory.
       if ((setting === 'oracle' || setting === 'frozen') && !host.seedMemory)
         throw new Error(`this host cannot seed memory, which the ${setting} arm needs`)
-      if (frozen) {
-        const delivery = opts.frozenDelivery ?? 'note'
-        const seeded: Record<string, number> = {}
-        for (const [fixture, { paragraphs }] of frozen.workspaces) {
-          const work = works.get(fixture) as string
-          if (paragraphs.length === 0) seeded[fixture] = 0
-          else if (delivery === 'recall') {
-            if (!host.seedTopics)
-              throw new Error('this host cannot write memory topics, which recall delivery needs')
-            const layout = recallLayout(paragraphs)
-            await host.seedTopics(work, layout.topics)
-            seeded[fixture] = await seedFitting(host, work, [layout.index])
-          } else seeded[fixture] = await seedFitting(host, work, paragraphs)
-        }
-        if (seed) {
-          const dropped = Object.fromEntries(
-            [...frozen.workspaces].map(([fixture, w]) => [
-              fixture,
-              (delivery === 'recall' ? 1 : w.paragraphs.length) - (seeded[fixture] ?? 0),
-            ]),
-          )
-          seed = {
-            ...seed,
-            ...(delivery === 'recall' ? { delivery } : { paragraphs: seeded }),
-            ...(Object.values(dropped).some((n) => n > 0) ? { dropped } : {}),
-          }
-        }
-        if (frozen.userSections.length > 0) {
-          if (!host.seedUserMemory)
-            throw new Error('this host cannot seed user memory, which this frozen run needs')
-          await host.seedUserMemory(frozen.userSections.join('\n\n'))
-        }
-        // What the model will be shown of the seed: the memory note has byte limits of its own.
-        if (seed && host.memoryNote) {
-          const note: NonNullable<FrozenSeed['note']> = {}
-          for (const [fixture, work] of works) note[fixture] = await host.memoryNote(work)
-          seed = { ...seed, note }
-        }
-      }
+      // The lessons go into memory before the first session; the seed records what reached the note.
+      if (frozen) seed = await seedFrozenRun(host, frozen, works, opts.frozenDelivery ?? 'note', seed)
       const seedPoint = oracleSeedPoint(task)
       const endSave = endSaveFor(task.category)
       for (let i = 0; i < task.sessions.length; i++) {
@@ -861,30 +824,6 @@ export async function runOne(
       rmSync(work, { recursive: true, force: true })
     }
   }
-}
-
-/**
- * Writes as many of `paragraphs` (in order) to the workspace's `MEMORY.md` as the memory index takes: the
- * provider refuses an index past its byte or line limit (`MEMORY_CONSOLIDATION_REQUIRED`), as it would a
- * person's edit, so the last paragraphs are left out until the rest fits. Returns how many were written.
- */
-export async function seedFitting(
-  host: AghHost,
-  workspace: string,
-  paragraphs: readonly string[],
-): Promise<number> {
-  for (let n = paragraphs.length; n > 0; n--) {
-    try {
-      await host.seedMemory?.(workspace, paragraphs.slice(0, n).join('\n\n'))
-      return n
-    } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code
-      const message = error instanceof Error ? error.message : String(error)
-      if (code !== 'MEMORY_CONSOLIDATION_REQUIRED' && !message.includes('MEMORY_CONSOLIDATION_REQUIRED'))
-        throw error
-    }
-  }
-  return 0
 }
 
 /** Where the first session of a task of this category ends with the user's own save, if it does. */
@@ -1071,18 +1010,9 @@ async function main(argv: string[]): Promise<void> {
 
   // The pool is read once, from every on run of any task of the suite (the dev tasks, when --tasks names the
   // held-out ones), and its contents are written down before anything is paid for.
-  let frozenPool: FrozenPool | undefined
-  if (args.frozenPool) {
-    frozenPool = readFrozenPool(resolve(args.frozenPool), suite, await loadFrozenMemoryModule())
-    mkdirSync(out, { recursive: true })
-    writeFileSync(
-      join(out, 'frozen-pool.json'),
-      `${JSON.stringify({ from: resolve(args.frozenPool), ...frozenPool }, null, 2)}\n`,
-    )
-    console.error(
-      `frozen pool: ${frozenPool.runIds.length} on runs, ${frozenPool.paragraphs.length} paragraphs (${frozenPool.bytes.paragraphs} bytes), ${frozenPool.userSections.length} user sections, ${frozenPool.skillDirs.length} skills; ${frozenPool.skipped.length} runs skipped`,
-    )
-  }
+  const frozenPool = args.frozenPool
+    ? loadFrozenPool(resolve(args.frozenPool), suite, out, await loadFrozenMemoryModule())
+    : undefined
 
   mkdirSync(out, { recursive: true })
   // Review calls go to the gateway the key belongs to; nothing else this process sends is moved.
