@@ -405,6 +405,69 @@ it('keeps status available and admits a new prepare after settled commands fill 
     state: 'prepared',
     name: 'first',
   })
+  const oldest: SkillImportParams = {
+    profile: 'local-dev',
+    clientId: 'client',
+    commandId: 'oldest-command',
+    action: 'prepare',
+    source,
+    subdirectory: 'first',
+  }
+  const prepared = await s.service.call(oldest, s.authority)
+  await expect(s.service.call({ ...oldest, subdirectory: 'second' }, s.authority)).rejects.toMatchObject({
+    data: { reason: 'COMMAND_ID_CONFLICT' },
+  })
+  expect(prepared.state).toBe('prepared')
+})
+
+it('installs a nested directory whose name contains spaces and parentheses', async () => {
+  const s = fixture()
+  const directory = 'My Skill (1)'
+  const path = join(s.source, directory)
+  mkdirSync(join(path, 'notes'), { recursive: true })
+  writeFileSync(
+    join(path, 'SKILL.md'),
+    '---\nname: my-skill\ndescription: Portable directory\n---\nInstructions.\n',
+  )
+  writeFileSync(join(path, 'notes', 'Quick Start (1).md'), '# start\n')
+  const source = { type: 'path' as const, ref: `path:${s.source.replaceAll('\\', '/')}` }
+  const prepared = await s.request({ action: 'prepare', source, subdirectory: directory })
+  if (!prepared.proposalId || !prepared.revision || !prepared.digest)
+    throw new Error('missing prepared identity')
+  const proposalId = prepared.proposalId
+  expect(prepared).toMatchObject({
+    state: 'prepared',
+    files: expect.arrayContaining(['SKILL.md', 'notes/Quick Start (1).md']),
+  })
+  s.revision(prepared.revision)
+  await s.request({
+    action: 'commit',
+    proposalId,
+    expectedDigest: prepared.digest,
+  })
+  await expect.poll(async () => (await s.request({ action: 'status', proposalId })).state).toBe('installed')
+  expect(readFileSync(join(s.home, 'skills', directory, 'notes', 'Quick Start (1).md'), 'utf8')).toBe(
+    '# start\n',
+  )
+})
+
+it('keeps completed checks from blocking the next check and answers status', async () => {
+  const s = fixture()
+  const source = { type: 'path' as const, ref: 'path:missing-fixture' }
+  const ids: string[] = []
+  for (let index = 0; index < 17; index += 1) {
+    const check = await s.request({ action: 'check', source })
+    if (!check.proposalId) throw new Error('missing check id')
+    const proposalId = check.proposalId
+    ids.push(proposalId)
+    await expect.poll(async () => (await s.request({ action: 'status', proposalId })).state).toBe('failed')
+  }
+  const last = ids[16]
+  if (last === undefined) throw new Error('missing check id')
+  expect(await s.request({ action: 'status', proposalId: last })).toMatchObject({
+    state: 'failed',
+    message: 'SKILL_SOURCE_UNAVAILABLE',
+  })
 })
 
 it('binds retry identities and cancels prepared content without publication', async () => {

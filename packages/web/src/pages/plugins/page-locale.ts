@@ -2,6 +2,7 @@ import type { LocaleCatalog } from '@agnes/web-ui'
 import { communityReleaseCatalog } from './community-release-locale.js'
 import { externalCompatibilityCatalog } from './external-compatibility-locale.js'
 import { marketLocaleCatalog } from './market-locale.js'
+import { skillImportDiagnostics } from './skill-import-diagnostics.js'
 
 export const PLUGINS_PAGE_NAMESPACE = '@agnes/web/plugins-page'
 
@@ -9,6 +10,7 @@ export const pluginsPageCatalog: LocaleCatalog = {
   en: {
     ...externalCompatibilityCatalog.en,
     ...marketLocaleCatalog.en,
+    ...skillImportDiagnostics.en,
     'external.summary': 'Provides MCP connections and reusable Skills for Agnes.',
     'external.actions': 'Plugin actions',
     'external.enable': 'Enable {name}',
@@ -162,16 +164,6 @@ export const pluginsPageCatalog: LocaleCatalog = {
     'skill.import.reason.SKILL_CHECK_FAILED':
       'The Skill check could not be completed. Retry or inspect its source declarations.',
     'skill.import.reason.SKILL_FILE_REFUSED': 'The Skill contains unsupported files or invalid text content.',
-    'skill.import.unsupportedFile': 'This file format is unsupported: {file}.',
-    'skill.import.invalidDocument': 'The Skill document is invalid: {file}.',
-    'skill.import.descriptionLength':
-      'The {field} in {file} has {actual} characters. Shorten it to {limit} or fewer.',
-    'skill.import.sizeLimit': '{file} is {actual} bytes. The limit is {limit} bytes.',
-    'skill.import.sizeLimitTotal': 'The source is {actual} bytes. The limit is {limit} bytes.',
-    'skill.import.unsupportedField': '{file} declares an unsupported field: {field}.',
-    'skill.import.reason.SKILL_DOCUMENT_INVALID':
-      'The Skill document is invalid. name (up to 128 characters) and description (up to 2048 characters) are required.',
-    'skill.import.reason.SKILL_DESCRIPTION_TOO_LONG': 'Shorten the description in SKILL.md and try again.',
     'skill.import.reason.SKILL_FILE_CONFLICT': 'The Skill contains conflicting file names.',
     'skill.import.reason.SKILL_PATH_DENIED': 'The source overlaps a protected location.',
     'skill.import.reason.SKILL_TARGET_CONFLICT':
@@ -426,6 +418,7 @@ export const pluginsPageCatalog: LocaleCatalog = {
   'zh-CN': {
     ...externalCompatibilityCatalog['zh-CN'],
     ...marketLocaleCatalog['zh-CN'],
+    ...skillImportDiagnostics['zh-CN'],
     'external.summary': '为 Agnes 提供 MCP 连接及可复用技能。',
     'external.actions': '插件操作',
     'external.enable': '启用 {name}',
@@ -558,15 +551,6 @@ export const pluginsPageCatalog: LocaleCatalog = {
     'skill.import.reason.SKILL_SOURCE_UNAVAILABLE': '未能完成来源检查，请检查网络或代理连接后重试。',
     'skill.import.reason.SKILL_CHECK_FAILED': '技能检查未能完成，请重试或检查来源声明。',
     'skill.import.reason.SKILL_FILE_REFUSED': '技能包含不支持的文件或无效的文本内容。',
-    'skill.import.unsupportedFile': '不支持该文件格式：{file}。',
-    'skill.import.invalidDocument': '技能文档无效：{file}。',
-    'skill.import.descriptionLength': '{file} 中的 {field} 有 {actual} 个字符，请缩短到 {limit} 个以内。',
-    'skill.import.sizeLimit': '{file} 为 {actual} 字节，上限是 {limit} 字节。',
-    'skill.import.sizeLimitTotal': '来源为 {actual} 字节，上限是 {limit} 字节。',
-    'skill.import.unsupportedField': '{file} 声明了不支持的字段：{field}。',
-    'skill.import.reason.SKILL_DOCUMENT_INVALID':
-      '技能文档无效。必须填写 name（最多 128 个字符）和 description（最多 2048 个字符）。',
-    'skill.import.reason.SKILL_DESCRIPTION_TOO_LONG': '请缩短 SKILL.md 中的 description 后重试。',
     'skill.import.reason.SKILL_FILE_CONFLICT': '技能中存在文件名称冲突。',
     'skill.import.reason.SKILL_PATH_DENIED': '来源与受保护的位置重叠，无法读取。',
     'skill.import.reason.SKILL_TARGET_CONFLICT': '安装位置已存在内容不同的同名技能。',

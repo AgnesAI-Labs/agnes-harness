@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { createSkillInstaller, type SkillInstallInvocation } from '@agnes/host'
 import { assertSkillSourceLocation, fetchSource, selectSkillSource } from '@agnes/package-manager'
 import {
-  isSkillBundlePath,
   jcs,
   type ResourceControlMethodName,
   type ResourcePermission,
@@ -51,30 +50,40 @@ function counted(value: unknown, minimum: number): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum ? value : undefined
 }
 
+/** A package-relative name the window can show. Unsafe traversal and control characters stay hidden. */
+function shownSkillFile(value: unknown): string | undefined {
+  if (
+    typeof value !== 'string' ||
+    !value ||
+    value.length > 512 ||
+    value.includes('..') ||
+    value.includes('\\')
+  )
+    return undefined
+  for (const char of value) if (char.charCodeAt(0) < 32) return undefined
+  return value
+}
+
 /** Turn a named install refusal into the result the import window and API already render. */
 function importFailure(error: unknown): SkillImportResult | undefined {
   const refusal = error as ImportRefusal | null
   if (!refusal || typeof refusal.code !== 'string') return undefined
-  const file =
-    typeof refusal.skillFile === 'string' && isSkillBundlePath(refusal.skillFile)
-      ? refusal.skillFile
-      : undefined
+  const file = shownSkillFile(refusal.skillFile)
   const actual = counted(refusal.actual, 0)
   const limit = counted(refusal.limit, 1)
   const sizes = actual !== undefined && limit !== undefined ? { actual, limit } : undefined
-  if (refusal.code === 'SKILL_FILE_REFUSED' && file)
+  const named = new Set([
+    'SKILL_FILE_REFUSED',
+    'SKILL_NAME_INVALID',
+    'SKILL_PATH_INVALID',
+    'SKILL_SIZE_LIMIT',
+  ])
+  if (named.has(refusal.code) && (file || sizes || refusal.code === 'SKILL_NAME_INVALID'))
     return {
       state: 'failed',
       phase: 'validating',
       message: refusal.code,
-      diagnostic: { file, ...sizes },
-    }
-  if (refusal.code === 'SKILL_SIZE_LIMIT' && sizes)
-    return {
-      state: 'failed',
-      phase: 'validating',
-      message: refusal.code,
-      diagnostic: { ...(file ? { file } : {}), ...sizes },
+      ...(file || sizes ? { diagnostic: { ...(file ? { file } : {}), ...sizes } } : {}),
     }
   return undefined
 }
@@ -393,21 +402,11 @@ export function createSkillImportService(options: {
       }
       // A status read must stay available after the replay history fills.
       if (params.action === 'status') return execute(params, granted)
-      if (commands.size >= 64) {
-        for (const [id, command] of commands) {
-          if (!command.settled) continue
-          const proposalId = command.result?.proposalId
-          const plan = proposalId ? plans.get(proposalId) : undefined
-          if (
-            proposalId &&
-            (running.has(proposalId) || (plan && ['prepared', 'running'].includes(plan.result.state)))
-          )
-            continue
-          commands.delete(id)
-          if (commands.size < 64) break
-        }
-        if (commands.size >= 64) throw rpcError('SEMANTIC_REJECTED', { reason: 'SKILL_INSTALL_BUSY' })
-      }
+      // Settled identities stay until they expire. Only an in-flight command, or a hard ceiling, is busy.
+      let inFlight = 0
+      for (const command of commands.values()) if (!command.settled) inFlight += 1
+      if (inFlight >= 64 || commands.size >= 1024)
+        throw rpcError('SEMANTIC_REJECTED', { reason: 'SKILL_INSTALL_BUSY' })
       const task = execute(params, granted)
       const command: ImportCommand = { payload, task, expires: Date.now() + 10 * 60_000, settled: false }
       commands.set(key, command)

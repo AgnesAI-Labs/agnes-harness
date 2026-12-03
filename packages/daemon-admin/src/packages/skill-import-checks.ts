@@ -59,7 +59,11 @@ export function createSkillImportChecks(
     async handle(params: SkillImportParams, granted: PackageAdminAuthority, owner: string) {
       if (params.action === 'check') {
         if (!params.source || params.proposalId || params.expectedDigest) throw rpcError('INVALID_PARAMS')
-        if (jobs.size >= 16) throw rpcError('SEMANTIC_REJECTED', { reason: 'SKILL_INSTALL_BUSY' })
+        let running = 0
+        for (const job of jobs.values()) if (job.result.state === 'running') running += 1
+        // Completed checks stay until they expire so status and cancel can still find them.
+        if (running >= 16 || jobs.size >= 1024)
+          throw rpcError('SEMANTIC_REJECTED', { reason: 'SKILL_INSTALL_BUSY' })
         const id = `skill-check-${randomUUID()}`
         const job: Check = {
           owner,
