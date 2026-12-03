@@ -5,7 +5,6 @@ import { guardedCommandResult, guardedResult } from '../../tools-core/src/guards
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
 import { createPtyTools } from './pty-tools.js'
 import { type ShellJobs, standaloneShellJobs } from './registry.js'
-import { captured } from './shell.js'
 
 /** The longest one job_output call waits for its job; a wait still ends as soon as the job does. */
 export const JOB_OUTPUT_WAIT_MAX_MS = 300_000
@@ -82,7 +81,8 @@ export function createJobTools(jobs: ShellJobs) {
               {
                 stderr: job.stderr,
                 structured: { jobId: job.id, status: job.status, cursor: job.cursor, gap: job.gap },
-                ...captured(job),
+                capture: job.capture,
+                cursorSlice: job.cursorSlice,
               },
             )),
             details: { jobId: job.id, status: job.status, code: job.code, truncated: job.truncated },

@@ -68,7 +68,10 @@ describe('web_fetch tool', () => {
       truncation: { bytes: true, decoded: false },
     })
     const output = await webFetchTool.execute({ url: 'https://example.com' }, ctx)
-    expect(output.details).toMatchObject({ truncated: true, truncation: { bytes: true, output: true } })
+    expect(output.details).toMatchObject({
+      truncated: true,
+      truncation: { bytes: true, decoded: false, output: true },
+    })
     const text = output.content
       .filter((v) => v.type === 'text')
       .map((v) => v.text)

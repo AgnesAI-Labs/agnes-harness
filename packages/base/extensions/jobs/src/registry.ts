@@ -3,6 +3,7 @@ import { resolve as resolvePath } from 'node:path'
 import type { ProcessOutput, SandboxProcess, SessionChildJobs, ToolContext } from '@agnes/extension-api'
 import { SHELL_SENTINEL, SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
 import {
+  CHILD_OUTPUT_LIMIT,
   type ChildJobListing,
   collectBoundedJobs,
   type ExtendedChildJobsPort,
@@ -48,8 +49,6 @@ interface Job {
   childText?: string
 }
 const MAX_JOBS = 128
-/** The most output one job captures; past it the command's output is not kept (`truncated`). */
-export const JOB_CAPTURE_LIMIT_BYTES = 4 * 1024 * 1024
 /**
  * A persistent shell with no command running, or a terminal nobody has written to, read or heard
  * from, is closed after these. Both otherwise keep a process alive for the whole daemon lifetime and
@@ -63,7 +62,16 @@ const FOREGROUND_SETTLE_MS = 100
 /** How long a shell that said it is exiting is waited for: the Host lets go of held output after 1 s. */
 const EXITING_SETTLE_MS = 1_500
 const owner = (ctx: JobOwner) => `${ctx.session.key}\0${ctx.session.lane}`
-const copy = (job: Job) => job.capture.preview(job.view)
+const captureBounds = (job: Job): ShellJobView['capture'] =>
+  job.view.kind === 'child' && job.view.truncated
+    ? { kind: 'child-transcript', limitCodeUnits: CHILD_OUTPUT_LIMIT }
+    : job.capture.bounds()
+const copy = (job: Job) => {
+  const view = job.capture.preview(job.view)
+  const capture = captureBounds(job)
+  if (capture) view.capture = capture
+  return view
+}
 
 /** One owner-scoped registry for every executable kind. Handles live until session/provider shutdown. */
 export class ShellJobs {
@@ -599,17 +607,25 @@ export class ShellJobs {
   output(ctx: JobOwner, id: string, cursor?: string) {
     const job = this.get(ctx, id)
     job.activeAt = Date.now()
+    const page = this.cursors.read(
+      owner(ctx),
+      id,
+      job.position,
+      job.capture.tail(job.view, 'stdout'),
+      job.capture.tail(job.view, 'stderr'),
+      cursor,
+    )
+    const capture = captureBounds(job)
     return {
-      ...copy(job),
+      ...job.view,
       startedAt: job.startedAt,
-      ...this.cursors.read(
-        owner(ctx),
-        id,
-        job.position,
-        job.capture.tail(job.view, 'stdout'),
-        job.capture.tail(job.view, 'stderr'),
-        cursor,
-      ),
+      ...page,
+      capture,
+      // Stream reads page the rolling tail. A foreground shell preview also has the retained prefix.
+      cursorSlice:
+        cursor !== undefined || capture?.kind === 'prefix-tail'
+          ? { stdoutBytes: Buffer.byteLength(page.stdout), stderrBytes: Buffer.byteLength(page.stderr) }
+          : undefined,
     }
   }
   async wait(

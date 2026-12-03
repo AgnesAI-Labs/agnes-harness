@@ -51,13 +51,15 @@ export function prepareCommandArgs(argv: string[], cwd: string): ParsedArgs {
 }
 
 export function routesProtocolConsole(args: string[]): boolean {
-  const flags = args.slice(0, args.includes('--') ? args.indexOf('--') : args.length)
-  return (
-    flags.includes('--json') ||
-    flags.some(
-      (arg, index) =>
-        ['--mode=json', '--mode=stream-json'].includes(arg) ||
-        (flags[index - 1] === '--mode' && ['json', 'stream-json'].includes(arg)),
-    )
-  )
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--') break
+    if (arg === '--prompt') {
+      i++
+      continue
+    }
+    if (arg === '--json' || arg === '--mode=json' || arg === '--mode=stream-json') return true
+    if (arg === '--mode' && (args[i + 1] === 'json' || args[i + 1] === 'stream-json')) return true
+  }
+  return false
 }

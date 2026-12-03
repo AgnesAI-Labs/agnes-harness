@@ -1,4 +1,5 @@
 import type { ProcessOutput } from '@agnes/extension-api'
+import type { CaptureBounds } from '../../tools-core/src/guards/output.js'
 import type { ShellJobView } from './child-jobs.js'
 import type { OutputPosition } from './output-cursor.js'
 
@@ -10,7 +11,7 @@ class StreamWindow {
   private used = 0
   prefix?: string
 
-  constructor(private readonly budget: number) {}
+  constructor(readonly budget: number) {}
 
   private bytes() {
     const end = this.head + this.used
@@ -67,6 +68,16 @@ class StreamWindow {
 /** Retain the first diagnostic prefix and an independently pageable UTF-8 tail per stream. */
 export class OutputCapture {
   private windows = { stdout: new StreamWindow(3 * 1024 * 1024), stderr: new StreamWindow(1024 * 1024) }
+
+  bounds(): CaptureBounds | undefined {
+    const { stdout, stderr } = this.windows
+    if (stdout.prefix === undefined && stderr.prefix === undefined) return undefined
+    return {
+      kind: 'prefix-tail',
+      ...(stdout.prefix === undefined ? {} : { stdoutLimitBytes: stdout.budget }),
+      ...(stderr.prefix === undefined ? {} : { stderrLimitBytes: stderr.budget }),
+    }
+  }
 
   append(view: ShellJobView, position: OutputPosition, { stream, text }: ProcessOutput) {
     const lost = this.windows[stream].append(text)

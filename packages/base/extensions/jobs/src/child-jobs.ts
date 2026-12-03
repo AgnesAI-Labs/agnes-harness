@@ -1,4 +1,5 @@
 import type { ChildAgentListing, ChildAgentStatus, SessionChildJobs, ToolContext } from '@agnes/extension-api'
+import type { CaptureBounds } from '../../tools-core/src/guards/output.js'
 import type { OutputPosition } from './output-cursor.js'
 import type { PersistentShellName } from './persistent-shell.js'
 
@@ -14,6 +15,7 @@ export interface ShellJobView {
   stdout: string
   stderr: string
   truncated: boolean
+  capture?: CaptureBounds
   sandboxDenial?: string
   stoppedProcesses?: number
   /** A process the command detached (such as a daemon) still held its output and was left running. */

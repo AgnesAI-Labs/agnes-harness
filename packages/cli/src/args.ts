@@ -263,7 +263,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
       // A value that could be a flag is treated as a missing value rather than consumed, so a
       // forgotten value does not swallow the next flag. `--prompt` is the exception: its value is
       // task text, taken verbatim whatever it starts with.
-      if (v === undefined || (a !== '--prompt' && canBeFlag(v))) throw new UsageError(`${a} needs a value`)
+      if (v === undefined || (a !== '--prompt' && (canBeFlag(v) || (!attached && v === '--'))))
+        throw new UsageError(`${a} needs a value`)
       const allowed = Object.hasOwn(ENUMS, key) ? (ENUMS[key] as string[]) : null
       if (allowed && !allowed.includes(v)) throw new UsageError(`${a} must be one of ${allowed.join('|')}`)
       if (a === '--session') sessionSelector = v

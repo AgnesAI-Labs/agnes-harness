@@ -365,10 +365,8 @@ export class DecisionCommands {
     if (!validateAgainst<DecisionSpec>(SpecSchema, json.value).ok)
       return Promise.reject(new CoreError('E_ENVELOPE', 'Invalid decision spec'))
     const spec = json.value as DecisionSpec
-    if (spec.responseSchema) {
-      if (!inspectJsonData(spec.responseSchema, 32768).ok) fail('SCHEMA_SIZE')
-      compilePluginConfig(spec.responseSchema)
-    }
+    if (spec.responseSchema && !inspectJsonData(spec.responseSchema, 32768).ok) fail('SCHEMA_SIZE')
+    const validateResponse = spec.responseSchema ? compilePluginConfig(spec.responseSchema) : undefined
     if (automaticAnswer(this.s, spec, source.permission === true, source)) await this.s.beforeAttestation?.()
     return this.s.transact(async () => {
       this.live(source)
@@ -420,32 +418,19 @@ export class DecisionCommands {
       }
       // A gate the declaring role may answer under full access is never refused, even when unattended,
       // exactly as the main session answers it.
-      const automatic = automaticAnswer(this.s, spec, source.permission === true, source)
-      const refused = automatic
-        ? undefined
-        : this.s.unattendedRefuse?.() === true && source.permission === true
-          ? 'unattended-refused'
-          : requestRefusal(this.s, source, spec)
+      const candidate = automaticAnswer(this.s, spec, source.permission === true, source)
+      const schemaMismatch =
+        candidate && validateResponse && validateResponse(candidate.responseValue ?? null).length > 0
+      if (schemaMismatch && spec.purpose !== 'business.confirm') fail('RESPONSE_SCHEMA')
+      const automatic = schemaMismatch ? undefined : candidate
+      const refused = automatic ? undefined : requestRefusal(this.s, source, spec)
       // Persist request and refusal in one commit, following the existing decision transition contract.
       const initial = refused ? detached(value) : undefined
       if (refused) {
         value.revision = 2
         value.result = { reason: 'unavailable', code: refused, at: new Date(now).toISOString() }
       }
-      if (
-        automatic &&
-        spec.purpose !== 'business.confirm' &&
-        spec.responseSchema &&
-        compilePluginConfig(spec.responseSchema)(null).length
-      )
-        fail('RESPONSE_SCHEMA')
-      if (
-        automatic &&
-        !(
-          spec.responseSchema &&
-          compilePluginConfig(spec.responseSchema)(automatic.responseValue ?? null).length
-        )
-      ) {
+      if (automatic) {
         value.result = {
           reason: 'answered',
           code: automatic.reason,
@@ -467,7 +452,7 @@ export class DecisionCommands {
       if (!value.result)
         await this.recordAutomaticSkip(
           value,
-          automatic ? 'response-schema' : 'ambiguous-business-confirmation',
+          schemaMismatch ? 'response-schema' : 'ambiguous-business-confirmation',
           source,
         )
       this.requestEpochs.set(handle.id, this.epoch)

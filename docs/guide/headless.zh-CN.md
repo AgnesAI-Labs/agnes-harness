@@ -20,27 +20,29 @@ agh run --bundle ./bundle.json --input ./prompts --batch --json > batch.jsonl
 
 CLI 将临时 profile inputs 交给 Host composition 和常规验证，不保存 admin bundle selection。未知 ID、缺失依赖在会话开始前失败，不自动安装插件。不支持 bundle composition 的 Host 会拒绝 `--bundle`。
 
-可选参数为 `--profile`、`--preset`、`--permission LEVEL`（`read-only`、`workspace-write`、`full-access` 或 `default`，见[权限与预设](security.zh-CN.md#permissions-and-presets)）、`--loop ID@VERSION`、`--model primary=ROUTE/MODEL`、`--cwd`，均放在 `run` 后。输入为 UTF-8 文本，最大 4 MiB；bundle JSON 最大 1 MiB。`--batch` 按文件名顺序处理目录第一层普通文件，每个文件一个会话，不递归、不跟随符号链接。每条记录带输入路径，可按 input 和 runId 分组。完全访问权限请求会自动允许；其他权限级别在没有审批处理器时继续按无人值守策略拒绝。
+可选参数为 `--profile`、`--preset`、`--permission LEVEL`（`read-only`、`workspace-write`、`full-access` 或 `default`，见[权限与预设](security.zh-CN.md#permissions-and-presets)）、`--loop ID@VERSION`、`--model primary=ROUTE/MODEL`、`--cwd`，均放在 `run` 后。输入为 UTF-8 文本，最大 4 MiB；bundle JSON 最大 1 MiB。`--batch` 按文件名顺序处理目录第一层普通文件，每个文件一个会话，不递归、不跟随符号链接。每条记录带输入路径，可按 input 和 runId 分组。符合完全访问条件的权限请求会自动获准并记录。无界面客户端会拒绝送达它的权限请求。
 
-退出码：completed 为 0，错误或事件未完整排空为 1，用法/启动失败为 2，parked 为 3，blocked/budget 为 4，max steps 为 5，SIGINT/SIGTERM/SIGHUP 分别为 130/143/129。batch 在单项失败后继续，返回首个非零状态。信号取消当前 prompt 并停止后续输入，关闭宽限期为五秒。每次 `agh -p` 运行都会保存一个新会话；基准测试或批量循环之后用不到这些会话时，加上 `--ephemeral`，运行就不会留下会话。在 `--mode json` 和 `stream-json` 下，会话打开后的强制退出仍写出一行 `aborted` 结果行；启动期间或会话打开过程中收到信号则不写。
+退出码：completed 为 0，错误或事件未完整排空为 1，用法/启动失败为 2，parked 为 3，blocked/budget 为 4，max steps 为 5，SIGINT/SIGTERM/SIGHUP 分别为 130/143/129。batch 在单项失败后继续，返回首个非零状态。信号取消当前 prompt 并停止后续输入，关闭宽限期为五秒。每次 `agh -p` 运行都会保存一个新会话；基准测试或批量循环之后用不到这些会话时，加上 `--ephemeral`，运行就不会留下会话。在 `--mode json` 和 `stream-json` 下，会话打开后的强制退出仍写出一行 `aborted` 结果行；会话打开前若强制退出，则不写结果行。
 
 定时任务与 Webhook 会话沿用有效权限级别。完全访问的权限请求自动允许并记录证据，不转交人工审批；其他权限级别继续遵循无人值守的交接或拒绝设置。明确选择的计划／只读模式保持原有行为。
 
-每次执行 `agh -p` 都会新建独立会话。用 `agh -p --session ID "提示"` 或 `--resume ID` 复用指定会话，用 `--continue` 延续上一会话。本地所有者可以在恢复未加载的空闲会话时传入 `--permission read-only`，为当前一轮降权。daemon 记录实际权限，并在本轮结束时释放会话。带权限恢复返回的 SDK 句柄只能在当前连接提交一次提示，等待 60 秒未使用即过期。下一轮需要重新加载句柄。中断的任务先在原降权限制下取消，随后普通恢复沿用会话的初始权限。会话忙、权限升级或 daemon、沙箱不支持时，命令会在发送提示前报错退出。
+默认情况下，`agh -p` 新建独立会话。用 `agh -p --session ID "提示"` 或 `--resume ID` 复用指定会话，用 `--continue` 延续上一会话。本地所有者可以在恢复未加载的空闲会话时传入 `--permission read-only`，为当前一轮降权。daemon 记录实际权限，并在本轮结束时释放会话。带权限恢复返回的 SDK 句柄只能在当前连接提交一次提示，等待 60 秒未使用即过期。下一轮需要重新加载句柄。中断的任务先在原降权限制下取消，随后普通恢复沿用会话的初始权限。会话忙、权限升级或 daemon、沙箱不支持时，命令会在发送提示前报错退出。
 
 ## 无人值守的轮次
 
-打印模式到达墙钟超时时返回退出码 124。遇到需要人工审批的工具会返回 `UNATTENDED_APPROVAL_REFUSED`，模型可继续处理。父回合预约的子会话即使在父回合结束或崩溃恢复后启动，也继承该策略。SDK 的 `runHeadless` 默认保留转交审批，可用 `unattendedApproval: 'refuse'` 显式启用拒止。请求无人值守拒止或服务端硬超时时，SDK 会在每次提交前核对当前连接声明的能力。转发客户端可以按值复制提示选项和引用数组。旧守护进程缺少相应能力时，SDK 会在回合开始前报告兼容性错误。
+打印模式达到墙钟超时时返回退出码 124。每次 `agh -p` 都会显式请求 `unattendedApproval: 'refuse'`。Core 先应用符合条件的完全访问自动答复，再立即拒绝其余由 Core 发起的工具审批和领域决策（包括对外检查点），即使配置已启用 `limits."approval.park"` 也是如此。被拒绝的工具调用会向模型返回 `UNATTENDED_APPROVAL_REFUSED`，轮次可以继续。父轮次预约的子会话即使在父轮次结束或崩溃恢复后启动，也继承该策略。
+
+SDK 调用方可在 `runHeadless` 中显式请求相同策略。请求无人值守拒绝或服务端硬超时时，SDK 会在每次提交前核对当前连接声明的能力。转发客户端可以按值复制提示选项和引用数组。守护进程缺少相应能力时，SDK 会在轮次开始前报告兼容性错误。
 
 `agh run`、`runHeadless` 和 `agh -p`（任何 `--mode`）把提示作为无人值守提示发送（SDK 中为 `session.prompt(input, { unattended: true })`）：运行结束前没有人能回答问题。由该提示开启的轮次不向模型提供需要有人在场、会等待或面向在场用户的工具（`ToolMeta.requiresUser`）：`ask_user_question` 以及界面工具 `ui_render`、`ui_update`、`ui_close`、`ui_guide` 不出现在该轮的工具 schema 和发现结果中，对它们的调用按未知工具拒绝。
 
-SDK 调用方可以为无人值守轮次提供程序化权限处理器。运行时按配置的权限策略裁决工具请求。
+默认情况下，`runHeadless` 发送 `unattended: true`，并注册处理器拒绝送达它的权限请求。对于仍然无人回答的审批，Core 默认拒绝。启用 `limits."approval.park"` 会关闭这项兜底策略，未获答复的审批可以挂起，等待稍后处理（退出码 3）。插件自行发起的 `business.confirm` 在完全访问无法提供符合响应 schema 的签名时，也遵循这项兜底策略。启用挂起后，这类确认会保持待处理状态。
 
 目标或范围不明确、缺少必要的收件人信息、凭据或审批时，无人值守的上下文说明要求模型只做安全的只读检查。如果任务涉及未经明确授权的外部操作或不可逆操作，也同样处理。缺少必要的工具时，模型会停止执行。最终回复会逐项列出需要确认的具体选项、假定的范围和缺少的前提条件。
 
 对于目标明确、可独立完成且改动可撤销的任务，模型会按说明完成工作、验证结果，并在最终回复中说明已执行的操作和所作的假设。例如，如果你要求在指定目录下新建一份摘要，并允许模型自选尚未使用的文件名，它就可以自行命名并新建文件，避免覆盖已有文件。
 
-系统提示不变。该标记只属于这一条提示：同一会话的下一轮（例如在 TUI 或 Web 中 `agh --resume ID` 之后）恢复为有人值守，工具全部恢复，上下文说明会注明先前那条已不再适用。审批是另一回事：完全访问不会询问审批，完全访问也无法回答的对外检查点和业务确认除外。在这种轮次里无人回答的请求（任何权限级别）会作为该调用的结果拒绝给模型（`UNATTENDED_APPROVAL_REFUSED`），轮次继续；只有配置设置了 `limits."approval.park"` 时轮次才改为挂起（退出码 3）。有两类问题没有可拒绝的调用：结果未知的调用是否已生效不会被询问，模型会被告知结果未知，轮次继续（该调用不会被重新执行）；超出本轮额度预算的请求会被拒绝，轮次以 `budget` 结束（退出码 4）。插件的 `before_step` hook 要求挂起时轮次仍会挂起。同样的拒绝也作用于 `-p` 之外：输入设置了 `unattendedApproval: 'refuse'` 的定时或 webhook 运行，在调用结果未知后继续而不再挂起；从无人值守轮次启动的子会话（不是为某个角色打开的）对无人回答的审批同样拒绝，而不是挂起。不会静默等待。早于该标记的 daemon 会忽略它。
+值守状态只适用于当前提示。在 TUI 或 Web 中恢复交互轮次时，面向在场用户的工具会重新可用。Core 拒绝核实结果未知的调用时，模型会收到结果未知的说明，轮次继续执行，不会重放该调用。超出本轮额度预算的请求被拒绝后，轮次以 `budget` 结束（退出码 4）。插件也可以通过 `before_step` hook 挂起轮次。
 
 这类轮次委派出去的工作同样如此：从无人值守轮次开启的子智能体或子会话（无论通过子智能体工具、工作流还是角色委派）也是无人值守的，同样不能向人提问。从有人值守轮次开启的子会话仍保留全部工具，与以前一致。
 

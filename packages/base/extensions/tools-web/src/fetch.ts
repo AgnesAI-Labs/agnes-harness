@@ -57,7 +57,6 @@ export const webFetchTool = defineTool({
         content: [{ type: 'text', text: guarded.text }, ...(guarded.ref ? [refBlock(guarded.ref)] : [])],
         ...withTruncation(undefined, guarded),
         details,
-        ...(guarded.page ? { structured: guarded.page } : {}),
       }
     } catch (error) {
       if (ctx.signal.aborted) throw error

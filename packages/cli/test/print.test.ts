@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -5,6 +6,8 @@ import { PassThrough, Readable, Writable } from 'node:stream'
 import { createClient, memoryJournal } from '@agnes/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseArgs } from '../src/args.js'
+import { installSignalLadder } from '../src/boot/signals.js'
+import type { SignalName } from '../src/errors.js'
 import { cliResultLine, findParkedTicket, lastAssistantText } from '../src/modes/result-line.js'
 import { runPrint } from '../src/run-print.js'
 import type { Booted } from '../src/types.js'
@@ -349,6 +352,74 @@ describe('runPrint in text mode', () => {
     expect(methods.indexOf('_agnes/v1/session.attach')).toBeGreaterThan(methods.indexOf('session/new'))
     expect(methods.indexOf('_agnes/v1/session.attach')).toBeLessThan(methods.indexOf('session/prompt'))
   })
+
+  it.each(['attach', 'setModel'])(
+    'writes one aborted result when signalled twice during %s',
+    async (wait) => {
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const ep = scriptedEndpoint().on(`_agnes/v1/session.${wait}`, async () => {
+        entered.resolve()
+        await release.promise
+        return wait === 'attach'
+          ? { generation: 1, lastSeq: 0, resolvedProfileHash: 'h' }
+          : { effectiveFromSeq: 1 }
+      })
+      const o = io()
+      const b = await booted(ep)
+      const flags = wait === 'attach' ? [] : ['--model', 'primary=r/m']
+      let signal: SignalName | undefined
+      let cancel!: () => Promise<void>
+      let force: (code: number) => void = () => {}
+      const run = runPrint(b, parseArgs(['-p', 'q', '--mode=stream-json', ...flags]), {
+        ...o,
+        signal: () => signal,
+        registerCancel: (fn) => {
+          cancel = fn
+        },
+        registerForcedResult: (fn) => {
+          force = fn
+        },
+      })
+      const proc = new EventEmitter()
+      const off = installSignalLadder(
+        {
+          cancel: () => cancel(),
+          close: async () => {
+            await run
+          },
+        },
+        {
+          proc,
+          graceMs: 5000,
+          exit: (code) => force(code),
+          onSignal: (s) => {
+            signal = s
+          },
+        },
+      )
+      try {
+        await entered.promise
+        proc.emit('SIGTERM')
+        proc.emit('SIGTERM')
+        const forced = o.out()
+        expect(JSON.parse(forced)).toMatchObject({
+          sessionId: FAKE_SESSION_ID,
+          reason: 'aborted',
+          exitCode: 143,
+        })
+        release.resolve()
+        expect(await run).toBe(143)
+        expect(o.out()).toBe(forced)
+        expect(ep.calls.some((call) => call.method === 'session/prompt')).toBe(false)
+      } finally {
+        release.resolve()
+        off()
+        await run.catch(() => undefined)
+        await b.close()
+      }
+    },
+  )
 
   it('a parked turn exits 3, prints the ticket, and names the reason on stderr', async () => {
     const o = io()

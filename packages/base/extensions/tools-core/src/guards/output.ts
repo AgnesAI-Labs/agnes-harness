@@ -33,13 +33,23 @@ export function outputLimits(maxBytes: number): OutputLimits {
 /** The limits of a deployment that set nothing. */
 export const OUTPUT_LIMITS = outputLimits(DEFAULT_OUTPUT_MAX_BYTES)
 
+/** Producer limits on original output, before the tool adds headings or applies the display guard. */
+export type CaptureBounds =
+  | { kind: 'prefix-tail'; stdoutLimitBytes?: number; stderrLimitBytes?: number }
+  | { kind: 'child-transcript'; limitCodeUnits: number }
+
+type CursorSlice = { stdoutBytes: number; stderrBytes: number }
+type CaptureScope = {
+  capture?: CaptureBounds | undefined
+  cursorSlice?: CursorSlice | undefined
+}
+
 /**
  * What a cut left out, for machine readers: a tool result carries it as `structured.truncation`.
  * `totalBytes` and `totalLines` are the figures the truncation notice gives; `shownBytes` and
- * `shownLines` count the head and tail kept (a cut line counts as one); `storedBytes` is the stored
- * copy's size and `uri` its locator, both absent-or-zero when it could not be stored.
- * `captureLimitBytes` is set when the producer stopped capturing at that many bytes, so the stored
- * copy holds only what was captured, not everything the command printed.
+ * `shownLines` count the text on either side of the note (a cut line counts as one).
+ * `storedBytes` is the stored copy's size and `uri` its locator, absent-or-zero on storage failure.
+ * `captureLimitBytes` sums the byte limits of the process streams that overflowed.
  */
 export type OutputTruncation = {
   totalBytes: number
@@ -49,6 +59,8 @@ export type OutputTruncation = {
   storedBytes: number
   uri?: string
   captureLimitBytes?: number
+  capture?: CaptureBounds
+  cursorSlice?: CursorSlice
 }
 
 export type GuardedOutput = {
@@ -68,16 +80,11 @@ export type GuardedOutput = {
   truncation?: OutputTruncation
 }
 
-/**
- * Options for a guarded output. `captureLimitBytes` is set by a producer whose capture stopped at
- * that many bytes (a job's capture limit), so the notice does not call the stored copy the full output.
- */
-export type GuardOptions = {
+export type GuardOptions = CaptureScope & {
   mime?: string
   collapse?: boolean
   stderr?: string
   pagedSource?: boolean
-  captureLimitBytes?: number
 }
 
 // The message in a store-failure note comes from outside this package — an artifact backend can
@@ -268,15 +275,30 @@ function storedOutputHint(ctx: Pick<ToolContext, 'tools'>, what: 'it' | 'the res
   return 'No tool offered in this request can read it: work from what is shown here, and say what was left out if it matters'
 }
 
-// A producer that stopped capturing kept only the start of what the command printed; the stored copy
-// is that, never the full output.
-const storedWhat = (ref: ArtifactRef, captureLimitBytes: number | undefined, bounded = false) =>
-  captureLimitBytes === undefined
-    ? `${bounded ? 'bounded' : 'full'} output stored at ${spillLocator(ref)}`
-    : `output stored at ${spillLocator(ref)}, holding only the first ${captureLimitBytes} bytes the command printed (capture limit reached; the rest was not kept)`
+function captureDescription({ capture, cursorSlice }: CaptureScope): string {
+  const parts: string[] = []
+  if (capture?.kind === 'prefix-tail') {
+    const limits: string[] = []
+    if (capture.stdoutLimitBytes) limits.push(`stdout ${capture.stdoutLimitBytes} bytes`)
+    if (capture.stderrLimitBytes) limits.push(`stderr ${capture.stderrLimitBytes} bytes`)
+    parts.push(`prefix and rolling tail capture limits: ${limits.join(', ')}`)
+  }
+  if (capture?.kind === 'child-transcript')
+    parts.push(`child transcript tail limited to ${capture.limitCodeUnits} UTF-16 code units`)
+  if (cursorSlice)
+    parts.push(
+      `cursor slice contains ${cursorSlice.stdoutBytes} stdout bytes and ${cursorSlice.stderrBytes} stderr bytes`,
+    )
+  return parts.join('; ')
+}
 
-const collapseNotice = (ctx: Pick<ToolContext, 'tools'>, ref: ArtifactRef, captureLimitBytes?: number) =>
-  `[repeated output collapsed; ${storedWhat(ref, captureLimitBytes)}. ${storedOutputHint(ctx, 'it', false)}]\n`
+const storedWhat = (ref: ArtifactRef, scope: string, bounded = false) =>
+  scope
+    ? `retained output stored at ${spillLocator(ref)} (${scope})`
+    : `${bounded ? 'bounded' : 'full'} output stored at ${spillLocator(ref)}`
+
+const collapseNotice = (ctx: Pick<ToolContext, 'tools'>, ref: ArtifactRef, scope: string) =>
+  `[repeated output collapsed; ${storedWhat(ref, scope)}. ${storedOutputHint(ctx, 'it', false)}]\n`
 
 const lineCount = (text: string): number => (text === '' ? 0 : text.split('\n').length)
 
@@ -286,15 +308,12 @@ export async function guardOutput(
   opts: GuardOptions = {},
 ): Promise<GuardedOutput> {
   const original = text
+  const scope = captureDescription(opts)
   let collapseRef: ArtifactRef | undefined
   if (!opts.pagedSource && opts.collapse && ctx.collapseRepeatedOutput) {
     const collapsed = collapseRepeatedLines(text)
     const locatorSize = byteLength(
-      collapseNotice(
-        ctx,
-        { sha256: '0'.repeat(64), size: byteLength(text), mime: 'text/plain' },
-        opts.captureLimitBytes,
-      ),
+      collapseNotice(ctx, { sha256: '0'.repeat(64), size: byteLength(text), mime: 'text/plain' }, scope),
     )
     // A recovery locator can outweigh a short run. Never pay more context to announce a saving.
     if (byteLength(collapsed) + locatorSize < byteLength(text)) {
@@ -309,12 +328,11 @@ export async function guardOutput(
   const limits = outputLimits(ctx.outputMaxBytes)
   const lines = text.split('\n').length
   const bytes = byteLength(text)
-  const viewBytes =
-    bytes + (collapseRef ? byteLength(collapseNotice(ctx, collapseRef, opts.captureLimitBytes)) : 0)
+  const viewBytes = bytes + (collapseRef ? byteLength(collapseNotice(ctx, collapseRef, scope)) : 0)
   if (viewBytes <= limits.maxBytes && lines <= limits.maxLines) {
     if (!collapseRef) return { text, truncated: false }
     return {
-      text: collapseNotice(ctx, collapseRef, opts.captureLimitBytes) + text,
+      text: collapseNotice(ctx, collapseRef, scope) + text,
       ref: collapseRef,
       truncated: false,
       page: {
@@ -332,12 +350,12 @@ export async function guardOutput(
   try {
     if (opts.pagedSource) return { text: streamPreview(text, limits.maxBytes), truncated: true }
     ref = collapseRef ?? (await storeText(ctx, original, mime))
-    stored = `${storedWhat(ref, opts.captureLimitBytes, byteLength(original) > ARTIFACT_MAX)}. ${storedOutputHint(ctx, 'the rest', true)}`
+    stored = `${storedWhat(ref, scope, byteLength(original) > ARTIFACT_MAX)}. ${storedOutputHint(ctx, 'the rest', true)}`
   } catch (e) {
     // Truncate anyway. Handing back the untruncated text because the store is unavailable would
     // turn a storage failure into an unbounded context, which is the failure this guard exists to
     // prevent; the model is told the middle is gone for good.
-    stored = `full output could not be stored: ${describeFailure(e)}`
+    stored = `${scope ? `retained output (${scope})` : 'full output'} could not be stored: ${describeFailure(e)}`
   }
   const head = cutHead(text, limits.headBytes)
   // Start of the tail is clamped past the head, so the two never overlap. Without the clamp a text
@@ -355,19 +373,24 @@ export async function guardOutput(
   const note = `\n[truncated: ${bytes} bytes, ${lines} lines; over the ${reason(viewBytes, lines, limits)}; ${stored}]\n`
   // Decoding keeps the length in code units, a lone surrogate included, so these are offsets into `text`.
   const kept = { head: prefix.length, tail: tail.length }
+  const suffix = stderrHead + tail
   const truncation: OutputTruncation = {
     totalBytes: bytes,
     totalLines: lines,
-    shownBytes: byteLength(prefix) + byteLength(tail),
-    shownLines: lineCount(prefix) + lineCount(tail),
+    shownBytes: byteLength(prefix) + byteLength(suffix),
+    shownLines: lineCount(prefix) + lineCount(suffix),
     storedBytes: ref?.size ?? 0,
     ...(ref ? { uri: spillLocator(ref) } : {}),
-    ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
+    ...(opts.capture ? { capture: opts.capture } : {}),
+    ...(opts.capture?.kind === 'prefix-tail'
+      ? { captureLimitBytes: (opts.capture.stdoutLimitBytes ?? 0) + (opts.capture.stderrLimitBytes ?? 0) }
+      : {}),
+    ...(opts.cursorSlice ? { cursorSlice: opts.cursorSlice } : {}),
   }
   return ref === undefined
-    ? { text: prefix + note + stderrHead + tail, truncated: true, kept, truncation }
+    ? { text: prefix + note + suffix, truncated: true, kept, truncation }
     : {
-        text: prefix + note + stderrHead + tail,
+        text: prefix + note + suffix,
         ref,
         truncated: true,
         kept,
@@ -531,11 +554,10 @@ export async function guardedResult(
   return { content: g.ref ? [block, refBlock(g.ref)] : [block], ...withTruncation(structured, g) }
 }
 
-export type CommandGuardOptions = {
+export type CommandGuardOptions = CaptureScope & {
   stderr?: string
   fields?: Record<string, string | number | boolean | null>
   structured?: Record<string, unknown>
-  captureLimitBytes?: number
 }
 
 /** Command-only opt-in; file reads and search results remain literal. */
@@ -552,7 +574,8 @@ export async function guardedCommandResult(
   const g = await guardOutput(ctx, text, {
     collapse: true,
     ...(opts.stderr ? { stderr: opts.stderr } : {}),
-    ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
+    capture: opts.capture,
+    cursorSlice: opts.cursorSlice,
   })
   const block = { type: 'text' as const, text: g.text }
   const merged = {

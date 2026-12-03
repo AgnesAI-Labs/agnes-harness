@@ -16,16 +16,12 @@ import {
   signalNote,
   timeoutGuidance,
 } from '../../tools-core/src/shell-guidance.js'
-import { JOB_CAPTURE_LIMIT_BYTES, type ShellJobs } from './registry.js'
+import type { ShellJobs } from './registry.js'
 
 // The same advice the tools-core shell gives. The command's stdout and [stderr] are already above
 // it, so it points there: sending the model to job_output for a finished command only repeats them.
 const COMMAND_FAILED =
   'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
-
-/** A job that reached its capture limit kept only the start of its output; the guard says so. */
-export const captured = (job: { truncated: boolean }): { captureLimitBytes?: number } =>
-  job.truncated ? { captureLimitBytes: JOB_CAPTURE_LIMIT_BYTES } : {}
 
 export async function runShellJob(
   jobs: ShellJobs,
@@ -82,7 +78,11 @@ export async function runShellJob(
           code: capped ? 'SHELL_TURN_DEADLINE' : 'SHELL_TIMEOUT',
         }
         return {
-          ...(await guardedCommandResult(ctx, text, { stderr: job.stderr, fields: details, ...captured(job) })),
+          ...(await guardedCommandResult(ctx, text, {
+            stderr: job.stderr,
+            fields: details,
+            capture: job.capture,
+          })),
           isError: true,
         }
       }
@@ -96,7 +96,7 @@ export async function runShellJob(
         ...(await guardedCommandResult(
           ctx,
           `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started${args.background ? '' : capped ? ` (foreground wait ${deadlineYield(ctx, waitMs, ownWaitMs)}; the same process continues)` : boundedMs < ownWaitMs ? ` (foreground wait stopped at ${waitMs}ms, the most one call waits (requested ${ownWaitMs}ms); the same process continues)` : ` (foreground wait reached ${waitMs}ms; the same process continues)`}; ${hint}${capped ? `. ${DEADLINE_ADVICE}` : ''}`,
-          { stderr: job.stderr, fields: details, ...captured(job) },
+          { stderr: job.stderr, fields: details, capture: job.capture },
         )),
       }
     }
@@ -126,7 +126,7 @@ export async function runShellJob(
           .join(
             '',
           )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code}]${job.truncated ? ' [capture limit reached]' : ''}`,
-        { stderr: job.stderr, fields: details, ...captured(job) },
+        { stderr: job.stderr, fields: details, capture: job.capture },
       )),
       ...(code === 0 ? {} : { isError: true }),
     }

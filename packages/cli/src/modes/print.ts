@@ -275,8 +275,13 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
   const machine = p.mode === 'json' || p.mode === 'stream-json'
   // Switched off before the result line so a late row cannot land after it.
   let streaming = p.mode === 'stream-json'
-  // One result line per run: the normal writer and a forced exit both check and set it.
   let resultWritten = false
+  const claimResult = () => {
+    if (resultWritten) return false
+    resultWritten = true
+    streaming = false
+    return true
+  }
 
   // Before anything is sent: a schema that cannot be used is a usage error, not a failed run.
   const outputSchema = p.outputSchema === undefined ? undefined : loadOutputSchema(p.outputSchema, io.cwd)
@@ -310,7 +315,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
   const signalledBeforePrompt = (id = resumedSessionId(p) ?? p.key ?? ''): number | undefined => {
     const signal = io.signal?.()
     if (!signal) return undefined
-    if (machine)
+    if (machine && claimResult())
       stdout.write(
         cliResultLine({ sessionId: id, reason: 'aborted', exitCode: SIGNAL_EXIT_CODES[signal], lastSeq: 0 }),
       )
@@ -335,6 +340,13 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     await requireTurnCaps(booted.client, caps)
     Object.assign(caps, await timeLimitCap(booted.client, timeoutMs))
     const session = await openSession(booted, p, io.cwd, io.breadcrumb, append, io.locale)
+    let lastEventSeq = 0
+    if (machine)
+      io.registerForcedResult?.((code) => {
+        if (!claimResult()) return
+        const lastSeq = Math.max(session.lastServerSeq, lastEventSeq)
+        io.stdout.write(cliResultLine({ sessionId: session.id, reason: 'aborted', exitCode: code, lastSeq }))
+      })
     io.breadcrumb?.write(session.id, io.cwd)
     stdout.announceSession(session.id, io.stderr)
     // Before the model switch, attach and the one prompt: the agent never sees a tool the user took away.
@@ -346,16 +358,6 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
       signalArrived()
       await session.cancel()
     })
-    let lastEventSeq = 0
-    if (machine)
-      io.registerForcedResult?.((code) => {
-        if (resultWritten) return
-        resultWritten = true
-        // The result line is last: no event the collector receives after it is written.
-        streaming = false
-        const lastSeq = Math.max(session.lastServerSeq, lastEventSeq)
-        io.stdout.write(cliResultLine({ sessionId: session.id, reason: 'aborted', exitCode: code, lastSeq }))
-      })
     await session.attach({ filter: { acpUpdates: false } })
     // Everything at or below this is history: a fresh session has its session/start row, and a
     // resumed one replays its whole transcript through the same attach. Without the watermark the
@@ -561,8 +563,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     }
     if (machine) {
       // A forced exit that already wrote the aborted line leaves nothing more to write.
-      if (resultWritten) return exitCode
-      resultWritten = true
+      if (!claimResult()) return exitCode
       // The result line is last in both machine modes; stream-json has already written the events.
       stdout.write(
         cliResultLine({

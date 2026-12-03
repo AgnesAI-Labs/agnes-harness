@@ -129,6 +129,18 @@ describe('guardOutput', () => {
     ).toBeGreaterThan(0)
   })
 
+  it('counts the clipped stderr preview in the displayed bytes and lines', async () => {
+    const stderr = '错误\n'.repeat(maxBytes)
+    const result = await guardOutput(ctxOf(), `${'o'.repeat(maxBytes)}\n[stderr]\n${stderr}`, { stderr })
+    const displayed = result.text.split(/\n\[truncated: [^\n]*\]\n/)
+    expect(displayed).toHaveLength(2)
+    expect(displayed[1]).toMatch(/^\[stderr\]\n/)
+    expect(result.truncation).toMatchObject({
+      shownBytes: displayed.reduce((sum, part) => sum + byteLength(part), 0),
+      shownLines: displayed.reduce((sum, part) => sum + part.split('\n').length, 0),
+    })
+  })
+
   it('refuses cursor pages whose redaction index exceeds its span budget', async () => {
     const ctx = ctxOf()
     const colored = Buffer.from('public\n' + '\x1b[31mx\x1b[0m'.repeat(8400))

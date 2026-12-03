@@ -344,6 +344,11 @@ describe('parseArgs: subcommands', () => {
     expect(throws(['-p', '--token=a b']).message).toBe('unknown flag --token')
     expect(throws(['-p', '--prompt']).message).toBe('--prompt needs a value')
     expect(throws(['--profile', '--json']).message).toBe('--profile needs a value')
+    expect(throws(['--append-system-prompt', '--', '--help']).message).toBe(
+      '--append-system-prompt needs a value',
+    )
+    expect(parseArgs(['--append-system-prompt=--']).appendSystemPrompt).toBe('--')
+    expect(promptWords(parseArgs(['-p', '--prompt', '--', '--mode', 'json']))).toEqual(['--'])
   })
 })
 
@@ -632,6 +637,8 @@ it('selects an explicit agent without exposing bundle knowledge and refuses conf
 })
 
 it('routes startup diagnostics before attached and separated JSON mode options', () => {
+  expect(routesProtocolConsole(['-p', '--prompt', '--', '--mode', 'json'])).toBe(true)
+  expect(routesProtocolConsole(['-p', '--prompt', '--json'])).toBe(false)
   for (const mode of ['json', 'stream-json']) {
     expect(routesProtocolConsole(['-p', '--mode=' + mode])).toBe(true)
     expect(routesProtocolConsole(['-p', '--mode', mode])).toBe(true)
