@@ -576,6 +576,7 @@ export class WorkerPool {
         bootFailure.observe(message)
       })
       spawnedChild.once('error', (error) => {
+        if (spawnedChild.pid === undefined && slot.child === spawnedChild) delete slot.child
         if (!slot.link)
           failStarting(
             new Error(

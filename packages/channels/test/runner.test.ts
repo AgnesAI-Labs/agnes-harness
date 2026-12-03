@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { type EventEnvelope, type HarnessMeta, rpcError, sessionVersionNotice } from '@agnes/protocol'
 import { type Client, JsonRpcError } from '@agnes/sdk'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
-import type { MessageEvent, MessageRef } from '../src/adapter.js'
+import type { CardActionEvent, ChannelEvent, MessageEvent, MessageRef } from '../src/adapter.js'
 import { Approval } from '../src/runner/approval.js'
 import type { RunnerConfig } from '../src/runner/config.js'
 import { startHealthz } from '../src/runner/health.js'
@@ -1817,6 +1817,7 @@ describe('createRunner', () => {
       client.pushEvent('sess-inb', ledgerEvent(10, 'turn/end'))
       await new Promise((resolve) => setTimeout(resolve, 40))
       expect(adapter.sent).toHaveLength(0)
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
       await runner.stop()
     }
 
@@ -2293,6 +2294,7 @@ describe('createRunner', () => {
       client.pushEvent('sess-na-onsession', ledgerEvent(3, 'turn/end'))
       await new Promise((resolve) => setTimeout(resolve, 40))
       expect(adapter.sent).toHaveLength(0)
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
       await runner.stop()
     }
   })
@@ -2381,6 +2383,497 @@ describe('createRunner', () => {
       expect(connectSpy).not.toHaveBeenCalled()
       expect(runner.status().channel).toBe('stopped')
       await expect(runner.start()).rejects.toThrow(/cannot restart after stop/i)
+    }
+  })
+
+  it('gates in-flight Inbound steps via canRoute on multi-binding workspace revocation while sibling dm-0 drains', async () => {
+    const key0 = 'agnes:tenant:agent:fake:dm:dm-0'
+    const key1 = 'agnes:tenant:agent:fake:dm:dm-1'
+    function dmEvent(chatId: string, text: string, eventId: string): MessageEvent {
+      return {
+        kind: 'message',
+        eventId,
+        messageId: `msg-${eventId}`,
+        accountId: 'account',
+        at: '2026-09-11T00:00:00.000Z',
+        text,
+        attachments: [],
+        chat: { id: chatId, type: 'dm' },
+        sender: { userId: 'user-1', raw: { staffId: 'staff-1' } },
+        mentions: { bot: false, replyToBot: false, quoteBot: false },
+      }
+    }
+
+    // Part A: dm-0 is stalled in unlink(dm-0) while workspace wsA is revoked; in-flight M1 on dm-1 (NOT yet paused)
+    // must NOT call handleText (approval.decide), joinParticipant, runCommand (/cancel), or followUp.
+    {
+      let wsAAllowed = true
+      const client = createFakeClient({
+        apis: {
+          families: [
+            {
+              name: 'session',
+              guidance: '',
+              methods: ['_agnes/v1/session.attach', '_agnes/v1/participant.join'],
+            },
+          ],
+        },
+      })
+      const callSpy = vi.fn(async () => ({ seq: 1 }))
+      Object.assign(client, { call: callSpy as unknown as Client['call'] })
+      client.setTimeline('sess-0', {
+        sessionId: 'sess-0',
+        upto: 1,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [],
+      })
+      client.setTimeline('sess-1', {
+        sessionId: 'sess-1',
+        upto: 1,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [
+          {
+            kind: 'approval',
+            id: 'appr-1',
+            seq: 1,
+            state: 'pending',
+            summary: 'run tool',
+            options: ['allow_once', 'reject_once'],
+            decisionRef: { sessionId: 'sess-1', id: 'abcdef12', revision: 1 },
+          } as never,
+        ],
+      })
+      const adapter = new FakeChannel()
+      let holdDm0Claim = false
+      let markDm0InFlight!: () => void
+      let releaseDm0!: () => void
+      const dm0InFlight = new Promise<void>((resolve) => {
+        markDm0InFlight = resolve
+      })
+      let holdDm1Claim = false
+      let markDm1Claim!: () => void
+      let releaseDm1Claim!: () => void
+      const dm1ClaimEntered = new Promise<void>((resolve) => {
+        markDm1Claim = resolve
+      })
+      const origClaimOnce = client.claim.once.bind(client.claim)
+      client.claim.once = async (kind, value) => {
+        if (holdDm0Claim && value.includes('ev-dm0-hold')) {
+          holdDm0Claim = false
+          markDm0InFlight()
+          await new Promise<void>((resolve) => {
+            releaseDm0 = resolve
+          })
+        }
+        if (holdDm1Claim && value.includes('ev-dm1-claim')) {
+          holdDm1Claim = false
+          markDm1Claim()
+          await new Promise<void>((resolve) => {
+            releaseDm1Claim = resolve
+          })
+        }
+        return origClaimOnce(kind, value)
+      }
+
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) => {
+            if (!wsAAllowed) return undefined
+            if (route === key0) return { sessionId: 'sess-0', afterSeq: 0, mode: 'sync' }
+            if (route === key1) return { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' }
+            return undefined
+          },
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.activate(key0, { chatId: 'dm-0' })
+      await runner.activate(key1, { chatId: 'dm-1' })
+
+      // Stall dm-0 in-flight so unlink(dm-0) blocks draining dm-0 before unlink(dm-1) can pause dm-1.
+      holdDm0Claim = true
+      const dm0Work = runner.inbound.handle(dmEvent('dm-0', 'block dm0', 'ev-dm0-hold'))
+      await dm0InFlight
+
+      // Queue M1 on dm-1 (text approval) suspended at claim.once().
+      holdDm1Claim = true
+      const m1Claim = runner.inbound.handle(dmEvent('dm-1', '同意 abcdef12', 'ev-dm1-claim'))
+      await dm1ClaimEntered
+
+      // Workspace wsA is revoked synchronously, and sequential policy reconcile begins draining dm-0.
+      wsAAllowed = false
+      const unlinkingDm0 = runner.unlink(key0)
+      releaseDm1Claim()
+      await m1Claim
+      expect(client.calls.filter((call) => call.method === 'approval.decide')).toHaveLength(0)
+      expect(callSpy).not.toHaveBeenCalled()
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+
+      releaseDm0()
+      await Promise.all([dm0Work, unlinkingDm0])
+      await runner.stop()
+    }
+
+    // Part B: dm-1 suspended in joinParticipant() before /cancel command AND suspended in steer() before followUp() fallback.
+    {
+      let wsAAllowed = true
+      let holdJoin = false
+      let markJoin!: () => void
+      let releaseJoin!: () => void
+      const joinEntered = new Promise<void>((resolve) => {
+        markJoin = resolve
+      })
+      const client = createFakeClient({
+        apis: {
+          families: [
+            {
+              name: 'session',
+              guidance: '',
+              methods: ['_agnes/v1/session.attach', '_agnes/v1/participant.join'],
+            },
+          ],
+        },
+      })
+      const callSpy = vi.fn(async (method: string) => {
+        if (method === '_agnes/v1/participant.join' && holdJoin) {
+          holdJoin = false
+          markJoin()
+          await new Promise<void>((resolve) => {
+            releaseJoin = resolve
+          })
+        }
+        return { seq: 1 }
+      })
+      Object.assign(client, { call: callSpy as unknown as Client['call'] })
+      const adapter = new FakeChannel()
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) =>
+            wsAAllowed && route === key1 ? { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' } : undefined,
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.activate(key1, { chatId: 'dm-1' })
+
+      // 1) Revoke while /cancel is suspended inside joinParticipant() -> cancel() and adapter.send() must NOT run.
+      holdJoin = true
+      const cancelWork = runner.inbound.handle(dmEvent('dm-1', '/cancel', 'ev-dm1-cancel-join'))
+      await joinEntered
+      wsAAllowed = false
+      releaseJoin()
+      await cancelWork
+      expect(client.calls.filter((call) => call.method === 'cancel')).toHaveLength(0)
+      expect(adapter.sent).toHaveLength(0)
+
+      // 2) Revoke while busy session is suspended inside steer() before SESSION_BUSY -> followUp() fallback must NOT run.
+      wsAAllowed = true
+      const session = runner.cache.current(key1)!
+      let markSteer!: () => void
+      let releaseSteer!: () => void
+      const steerEntered = new Promise<void>((resolve) => {
+        markSteer = resolve
+      })
+      session.steer = vi.fn(async () => {
+        markSteer()
+        await new Promise<void>((resolve) => {
+          releaseSteer = resolve
+        })
+        throw new JsonRpcError(rpcError('SESSION_BUSY'))
+      })
+      client.pushEvent('sess-1', ledgerEvent(2, 'turn/start'))
+      await vi.waitFor(() => expect(runner.cache.busy(key1)).toBe(true))
+
+      const steerWork = runner.inbound.handle(dmEvent('dm-1', 'hello during busy', 'ev-dm1-steer'))
+      await steerEntered
+      wsAAllowed = false
+      releaseSteer()
+      await steerWork
+      expect(session.steer).toHaveBeenCalledTimes(1)
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+      await runner.stop()
+    }
+  })
+
+  it('re-checks bindings.resolve before admitting cardAction interactions, approvals, and slot actions across revoked, context-only, and rebound states', async () => {
+    const key = 'agnes:tenant:agent:fake:group:chat-1'
+    function cardEvent(value: string, eventId: string, cardBizId: string): CardActionEvent {
+      return {
+        kind: 'cardAction',
+        eventId,
+        accountId: 'account',
+        at: '2026-09-11T00:00:00.000Z',
+        chat: { id: 'chat-1', type: 'group' },
+        sender: { userId: 'user-1', raw: {} },
+        cardBizId,
+        value,
+      }
+    }
+
+    // Part A: receive() re-checks binding before handleInteraction / approval.handleAction / approval.handleSlotAction.
+    {
+      let resolved:
+        | { sessionId: string; afterSeq: number; mode?: 'sync' | 'notify-approve' | 'context-only' }
+        | undefined = { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' }
+      const client = createFakeClient()
+      const callSpy = vi.fn(async () => ({ seq: 1 }))
+      Object.assign(client, { call: callSpy as unknown as Client['call'] })
+      const surfaceAdmit = vi.fn(
+        async () => ({ seq: 1, revision: 1, commandId: 'c', digest: '0'.repeat(64) }) as never,
+      )
+      const approvalAdmit = vi.fn(
+        async () => ({ seq: 1, revision: 1, commandId: 'c', digest: '0'.repeat(64) }) as never,
+      )
+      const adapter = Object.assign(new FakeChannel(), {
+        onSurfaceAction: (event: ChannelEvent) =>
+          event.kind === 'cardAction' && event.value === 'surface:q:submit'
+            ? {
+                sessionId: 'sess-1',
+                surfaceId: 'q',
+                revision: 1,
+                actionId: 'submit',
+                input: { answers: { pick: 'A' } },
+                selection: {},
+              }
+            : null,
+      })
+      client.setSurfaces('sess-1', {
+        sessionId: 'sess-1',
+        lastSeq: 1,
+        actions: [],
+        surfaces: [
+          {
+            surface: choiceSurface('q'),
+            status: 'open',
+            owner: 'agnes/intelligent-ui',
+            lane: 'main',
+            taskId: 'task',
+            createdSeq: 1,
+            updatedSeq: 1,
+          },
+        ],
+      })
+      client.setTimeline('sess-1', {
+        sessionId: 'sess-1',
+        upto: 2,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [
+          {
+            kind: 'slot',
+            id: 'slot-node-1',
+            seq: 2,
+            fill: {
+              slot: 'tool.card.inline',
+              extId: 'ext',
+              requestSeq: 7,
+              payload: { title: 'Panel', body: 'Body', actions: [{ id: 'export', label: 'Export' }] },
+            },
+          } as never,
+        ],
+      })
+
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        interactions: { surface: surfaceAdmit, approval: approvalAdmit },
+        bindings: {
+          resolve: (route) => (route === key ? resolved : undefined),
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.activate(key, { chatId: 'chat-1', accountId: 'account', chatType: 'group' })
+      const surfaceRef = adapter.sent.find((s) => s.msg.blocks[0]?.kind === 'surface')!.ref
+      const slotRef = adapter.sent.find((s) => s.msg.blocks[0]?.kind === 'card')!.ref
+      const parkedKey = 'sess-1/appr-parked/1'
+
+      for (const [label, nextState] of [
+        ['revoked', undefined],
+        ['context-only', { sessionId: 'sess-1', afterSeq: 0, mode: 'context-only' as const }],
+        ['rebound', { sessionId: 'sess-2', afterSeq: 0, mode: 'notify-approve' as const }],
+      ] as const) {
+        resolved = { sessionId: 'sess-1', afterSeq: 0, mode: 'notify-approve' }
+        adapter.emit(cardEvent('surface:q:submit', `ev-surf-${label}`, surfaceRef.messageId))
+        adapter.emit(cardEvent(`appr:${parkedKey}:allow_once`, `ev-appr-${label}`, surfaceRef.messageId))
+        adapter.emit(cardEvent('slot:7:export', `ev-slot-${label}`, slotRef.messageId))
+        // Mutate binding synchronously right after emit() before receive()'s queued microtask executes.
+        resolved = nextState
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      }
+
+      expect(surfaceAdmit).not.toHaveBeenCalled()
+      expect(approvalAdmit).not.toHaveBeenCalled()
+      expect(client.calls.filter((call) => call.method === 'approval.decide')).toHaveLength(0)
+      expect(callSpy).not.toHaveBeenCalled()
+
+      // Part B: runner.handleInteraction() re-checks bindings.resolve AFTER outbound.flush() completes for non-managed keys,
+      // while watchManaged keys still admit interactions even when bindings.resolve returns undefined.
+      let holdFlush = false
+      let markFlush!: () => void
+      let releaseFlush!: () => void
+      const origProject = runner.cache.current(key)!.projectUI.bind(runner.cache.current(key)!)
+      runner.cache.current(key)!.projectUI = async (cursor, options) => {
+        if (holdFlush) {
+          holdFlush = false
+          markFlush()
+          await new Promise<void>((resolve) => {
+            releaseFlush = resolve
+          })
+        }
+        return origProject(cursor, options)
+      }
+
+      for (const [label, nextState] of [
+        ['revoked', undefined],
+        ['context-only', { sessionId: 'sess-1', afterSeq: 0, mode: 'context-only' as const }],
+        ['rebound', { sessionId: 'sess-2', afterSeq: 0, mode: 'sync' as const }],
+      ] as const) {
+        resolved = { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' }
+        const flushEntered = new Promise<void>((resolve) => {
+          markFlush = resolve
+        })
+        holdFlush = true
+        const handling = runner.handleInteraction(
+          cardEvent('surface:q:submit', `ev-hi-${label}`, surfaceRef.messageId),
+          [key],
+        )
+        await flushEntered
+        resolved = nextState
+        releaseFlush()
+        await handling
+      }
+      expect(surfaceAdmit).not.toHaveBeenCalled()
+
+      // Managed route (watchManaged) must still admit surface interactions even though bindings.resolve(managedKey) is undefined.
+      const managedKey = 'managed:pair-1'
+      client.setSurfaces('sess-managed', {
+        sessionId: 'sess-managed',
+        lastSeq: 1,
+        actions: [],
+        surfaces: [
+          {
+            surface: choiceSurface('q'),
+            status: 'open',
+            owner: 'agnes/intelligent-ui',
+            lane: 'main',
+            taskId: 'task',
+            createdSeq: 1,
+            updatedSeq: 1,
+          },
+        ],
+      })
+      const unwatch = await runner.watchManaged(
+        managedKey,
+        'sess-managed',
+        { chatId: 'chat-1', accountId: 'account', chatType: 'group' },
+        async () => {},
+      )
+      const managedRef = adapter.sent.at(-1)!.ref
+      adapter.onSurfaceAction = (event) =>
+        event.kind === 'cardAction' && event.value === 'surface:managed:submit'
+          ? {
+              sessionId: 'sess-managed',
+              surfaceId: 'q',
+              revision: 1,
+              actionId: 'submit',
+              input: { answers: { pick: 'A' } },
+              selection: {},
+            }
+          : null
+      await runner.handleInteraction(
+        cardEvent('surface:managed:submit', 'ev-hi-managed', managedRef.messageId),
+        [managedKey],
+      )
+      expect(surfaceAdmit).toHaveBeenCalledTimes(1)
+      unwatch()
+
+      // Part C: validateSlotAction re-checks bindings.resolve AFTER session.projectUI() completes.
+      adapter.onSurfaceAction = () => null
+      for (const [label, nextState] of [
+        ['revoked', undefined],
+        ['context-only', { sessionId: 'sess-1', afterSeq: 0, mode: 'context-only' as const }],
+        ['rebound', { sessionId: 'sess-2', afterSeq: 0, mode: 'sync' as const }],
+      ] as const) {
+        resolved = { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' }
+        const flushEntered = new Promise<void>((resolve) => {
+          markFlush = resolve
+        })
+        // First projectUI is inside handleInteraction's outbound.flush (skipped since interactions has no surface/approval match?
+        // Actually runner.handleInteraction runs outbound.flush FIRST, then validateSlotAction runs session.projectUI!).
+        // Suspend the SECOND projectUI call (inside validateSlotAction).
+        let seen = 0
+        runner.cache.current(key)!.projectUI = async (cursor, options) => {
+          seen++
+          if (seen === 2) {
+            markFlush()
+            await new Promise<void>((resolve) => {
+              releaseFlush = resolve
+            })
+          }
+          return origProject(cursor, options)
+        }
+        adapter.emit(cardEvent('slot:7:export', `ev-slot-mid-${label}`, slotRef.messageId))
+        await flushEntered
+        resolved = nextState
+        releaseFlush()
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      }
+      expect(callSpy).not.toHaveBeenCalled()
+
+      await runner.stop()
+    }
+
+    // Part D: Without `interactions` configured, receive() re-checks bindings.resolve before approval.handleAction (`client.approval.decide`).
+    {
+      let resolved:
+        | { sessionId: string; afterSeq: number; mode?: 'sync' | 'notify-approve' | 'context-only' }
+        | undefined = { sessionId: 'sess-1', afterSeq: 0, mode: 'notify-approve' }
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) => (route === key ? resolved : undefined),
+          observe() {},
+        },
+      })
+      await runner.start()
+      const parkedKey = 'sess-1/appr-direct/1'
+      for (const [label, nextState] of [
+        ['revoked', undefined],
+        ['context-only', { sessionId: 'sess-1', afterSeq: 0, mode: 'context-only' as const }],
+        ['rebound', { sessionId: 'sess-2', afterSeq: 0, mode: 'notify-approve' as const }],
+      ] as const) {
+        resolved = { sessionId: 'sess-1', afterSeq: 0, mode: 'notify-approve' }
+        adapter.emit(cardEvent(`appr:${parkedKey}:allow_once`, `ev-direct-appr-${label}`, 'card-1'))
+        resolved = nextState
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      }
+      expect(client.calls.filter((call) => call.method === 'approval.decide')).toHaveLength(0)
+      await runner.stop()
     }
   })
 })

@@ -2,15 +2,14 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { AGNES_ERRORS } from '@agnes/protocol'
 import { type Client, JsonRpcError } from '@agnes/sdk'
-import {
-  type Block,
-  type ChannelAdapter,
-  type ChannelCheckpointPort,
-  type ChannelEvent,
-  type ChannelMessage,
-  type ChatTarget,
-  type MessageRef,
-  sessionKeyFor,
+import type {
+  Block,
+  ChannelAdapter,
+  ChannelCheckpointPort,
+  ChannelEvent,
+  ChannelMessage,
+  ChatTarget,
+  MessageRef,
 } from '../adapter.js'
 import type { ReadChannelArtifact } from '../artifact-delivery.js'
 import { fromBot } from '../builtin-subscriptions.js'
@@ -24,17 +23,23 @@ import { noticeText } from './notices.js'
 import { Outbound } from './outbound.js'
 import { RefStore } from './ref-store.js'
 import {
+  bindingAllowsEvent,
+  bindingAllowsInbound,
+  bindingAllowsSession,
   cancelled,
   createSentEchoTracker,
+  createSlotActionValidator,
   isDaemonNotice,
-  matchingSlotSessionId,
   notifyEventSubscribers,
   remaining,
+  resolveActiveSessionId,
+  resolveInteractionRoutes,
   routeKeyForEvent,
   safeLog,
   sessionIdOf,
   settlePromises,
   settleTasks,
+  slotSessionKeyFor,
   trimTrackedEntries,
   uniqueNoticeTargetKeys,
 } from './runner-utils.js'
@@ -128,6 +133,9 @@ export type Runner = {
 
 export function createRunner(dependencies: RunnerDeps): Runner {
   const abort = new AbortController()
+  const resolveBinding = dependencies.bindings
+    ? (key: string) => dependencies.bindings!.resolve(key)
+    : undefined
   const sessionConfig = {
     cwd: dependencies.cfg.workspace,
     preset: 'channel',
@@ -138,14 +146,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   const cache = new SessionCache(dependencies.client, sessionConfig, {
     maxPendingKeys: maxTrackedSessions,
     onRemove: (key) => removeSession?.(key),
-    ...(dependencies.bindings
-      ? {
-          resolve: (key: string) => {
-            const resolved = dependencies.bindings?.resolve(key)
-            return resolved && (resolved.mode ?? 'sync') !== 'context-only' ? resolved.sessionId : undefined
-          },
-        }
-      : {}),
+    ...(resolveBinding ? { resolve: (key: string) => resolveActiveSessionId(resolveBinding, key) } : {}),
   })
   if (dependencies.refsPath !== undefined && dependencies.refsPath !== ':memory:') {
     mkdirSync(dirname(dependencies.refsPath), { recursive: true })
@@ -201,14 +202,12 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     assertSendable: () => transport.assertSendable(),
     onSent: (ref) => sentEchoes.remember(ref),
     ...(dependencies.now === undefined ? {} : { clock: dependencies.now }),
-    validateSlotAction: async (sessionKey, event, requestSeq, actionId) => {
-      if (event.kind !== 'cardAction') return false
-      const session = cache.current(sessionKey)
-      if (session === undefined) return false
-      const timeline = await session.projectUI(undefined, { surface: 'channel' })
-      if (cache.current(sessionKey) !== session) return false
-      return matchingSlotSessionId(timeline, refs, sessionKey, session.id, event, requestSeq, actionId)
-    },
+    validateSlotAction: createSlotActionValidator({
+      refs,
+      managed,
+      currentSession: (key) => cache.current(key),
+      resolve: resolveBinding,
+    }),
   })
   const degraded = new Map<string, Set<string>>()
   removeSession = (key) => {
@@ -260,6 +259,12 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     onSent: (ref) => sentEchoes.remember(ref),
     maxPendingLanes: maxTrackedSessions,
     log: dependencies.log,
+    ...(resolveBinding
+      ? {
+          canRoute: (key: string, session?: BoundSession) =>
+            bindingAllowsInbound(resolveBinding, key, session),
+        }
+      : {}),
     handleText: (key, session, event) => approval.handleText(key, session, event),
     onNewSession: async (key) => {
       if (abort.signal.aborted || transport.isAuthExpired()) return
@@ -282,10 +287,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     },
     onSession: (key, session, target, requesterUserId) => {
       if (abort.signal.aborted || transport.isAuthExpired() || !cache.owns(key, session)) return
-      if (dependencies.bindings) {
-        const resolved = dependencies.bindings.resolve(key)
-        if (!resolved || (resolved.mode ?? 'sync') !== 'sync' || resolved.sessionId !== session.id) return
-      }
+      if (!bindingAllowsInbound(resolveBinding, key, session)) return
       requesters.set(key, requesterUserId)
       targets.delete(key)
       targets.set(key, target)
@@ -359,12 +361,9 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         transport.assertSendable()
       }
       if (abort.signal.aborted || !cache.owns(key, session)) return
-      if (dependencies.bindings) {
-        const resolved = dependencies.bindings.resolve(key)
-        if (!resolved || (resolved.mode ?? 'sync') === 'context-only' || resolved.sessionId !== session.id) {
-          await cache.evict(key, session).catch(() => undefined)
-          return
-        }
+      if (!bindingAllowsSession(resolveBinding, key, session.id)) {
+        await cache.evict(key, session).catch(() => undefined)
+        return
       }
       const priorTarget = targets.get(key)
       try {
@@ -464,10 +463,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         adapter: dependencies.adapter,
         refs,
         admission: dependencies.interactions,
-        routes: keys.flatMap((key) => {
-          const session = managed.get(key) ?? cache.current(key)
-          return session ? [{ key, sessionId: session.id }] : []
-        }),
+        routes: resolveInteractionRoutes(keys, managed, (key) => cache.current(key), resolveBinding),
         allowFrom: dependencies.cfg.allowFrom,
         flush: (key) => outbound.flush(key),
       })
@@ -560,23 +556,27 @@ export function createRunner(dependencies: RunnerDeps): Runner {
           await unboundTask()
           return
         }
+        if (!bindingAllowsEvent(resolveBinding, routeKey, expectedSessionId, event.kind)) return
         if (await runner.handleInteraction(event, [routeKey])) return
+        if (!bindingAllowsEvent(resolveBinding, routeKey, expectedSessionId, event.kind)) return
         if (await approval.handleAction(event)) return
         if (event.kind === 'cardAction') {
-          const sessionKey = sessionKeyFor({
-            tenant: dependencies.cfg.tenant,
-            agent: dependencies.cfg.agent || 'default',
-            channel: dependencies.adapter.manifest.id,
-            chat: event.chat,
-          })
-          if (await approval.handleSlotAction(sessionKey, event)) return
-        }
-        if (bindingMode === 'notify-approve') return
-        if (dependencies.bindings) {
-          const current = dependencies.bindings.resolve(routeKey)
-          if (!current || (current.mode ?? 'sync') !== 'sync' || current.sessionId !== expectedSessionId)
+          if (!bindingAllowsEvent(resolveBinding, routeKey, expectedSessionId, event.kind)) return
+          if (
+            await approval.handleSlotAction(
+              slotSessionKeyFor(dependencies.adapter, dependencies.cfg, event),
+              event,
+            )
+          )
             return
         }
+        if (bindingMode === 'notify-approve') return
+        if (
+          resolveBinding &&
+          (expectedSessionId === undefined ||
+            !bindingAllowsInbound(resolveBinding, routeKey, { id: expectedSessionId }))
+        )
+          return
         await inbound.handle(event)
       })
       .catch(() => {

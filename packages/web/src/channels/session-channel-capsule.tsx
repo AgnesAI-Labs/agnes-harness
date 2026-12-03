@@ -42,13 +42,9 @@ function isDraftBindInFlightForSession(
   snapshot: DraftChannelSnapshot,
   sessionId: string | undefined,
 ): boolean {
-  return Boolean(
-    snapshot.bindInFlight &&
-      (!sessionId ||
-        !snapshot.pendingSessionId ||
-        snapshot.pendingSessionId === sessionId ||
-        snapshot.bindError?.sessionId === sessionId),
-  )
+  const inFlightSession =
+    snapshot.bindInFlightSessionId ?? snapshot.pendingSessionId ?? snapshot.bindError?.sessionId
+  return Boolean(snapshot.bindInFlight && (!sessionId || !inFlightSession || inFlightSession === sessionId))
 }
 
 function errorRefusalCode(error: unknown): string | undefined {
@@ -179,10 +175,16 @@ export function SessionChannelCapsule({
 
   const bindings = flattenBindings(instances)
   const hasBindError = Boolean(
-    draft.bindError && (!draft.bindError.sessionId || draft.bindError.sessionId === sessionId),
+    draft.bindError && (isDraft || !draft.bindError.sessionId || draft.bindError.sessionId === sessionId),
   )
   const hasPendingDraft = Boolean(draft.selection && (isDraft || draft.pendingSessionId === sessionId))
-  const effectiveBusy = busy || isDraftBindInFlightForSession(draft, sessionId)
+  const effectiveBusy =
+    busy ||
+    isDraftBindInFlightForSession(draft, sessionId) ||
+    Boolean(
+      sessionId &&
+        (draft.liveBindSessionId === sessionId || draftChannelState.isSessionBindInFlight(sessionId)),
+    )
   const liveLabel = !isDraft ? formatLiveCapsuleLabel(bindings, hasBindError, lang) : undefined
   const draftLabel =
     hasPendingDraft && draft.selection
@@ -201,6 +203,7 @@ export function SessionChannelCapsule({
     if (
       busyRef.current ||
       isDraftBindInFlightForSession(draftChannelState.getSnapshot(), sessionId) ||
+      draftChannelState.isSessionBindInFlight(sessionId) ||
       !sessionId ||
       !channelCall
     ) {
@@ -209,6 +212,7 @@ export function SessionChannelCapsule({
     busyRef.current = true
     setBusy(true)
     setError('')
+    const releaseLiveBind = draftChannelState.beginSessionBind(sessionId)
     const key = `${sessionId}:${input.instance.extension}:${input.instance.id}:${input.targetId}:${input.instance.version}:${input.mode}:${input.verbosity}`
     if (bindCommandId.current?.key !== key) {
       bindCommandId.current = { key, commandId: crypto.randomUUID() }
@@ -238,6 +242,7 @@ export function SessionChannelCapsule({
       }
       if (alive.current) setError(channelText('channel.popover.mutateError', undefined, lang))
     } finally {
+      releaseLiveBind()
       busyRef.current = false
       if (alive.current) setBusy(false)
     }
@@ -251,7 +256,15 @@ export function SessionChannelCapsule({
       capabilities?: Partial<SessionChannelCapabilities>
     },
   ) => {
-    if (busyRef.current || !sessionId || !channelCall) return
+    if (
+      busyRef.current ||
+      isDraftBindInFlightForSession(draftChannelState.getSnapshot(), sessionId) ||
+      draftChannelState.isSessionBindInFlight(sessionId) ||
+      !sessionId ||
+      !channelCall
+    ) {
+      return
+    }
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -278,7 +291,15 @@ export function SessionChannelCapsule({
   }
 
   const handleUnbind = async (binding: SessionChannelBinding) => {
-    if (busyRef.current || !sessionId || !channelCall) return
+    if (
+      busyRef.current ||
+      isDraftBindInFlightForSession(draftChannelState.getSnapshot(), sessionId) ||
+      draftChannelState.isSessionBindInFlight(sessionId) ||
+      !sessionId ||
+      !channelCall
+    ) {
+      return
+    }
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -420,10 +441,8 @@ export function DraftChannelBindBanner(props: {
     session ? session.subscribe : NO_SUBSCRIBE,
     session ? session.getSnapshot : NO_SESSION,
   )
-  const { selection, bindError, bindInFlight } = useSyncExternalStore(
-    draftChannelState.subscribe,
-    draftChannelState.getSnapshot,
-  )
+  const draft = useSyncExternalStore(draftChannelState.subscribe, draftChannelState.getSnapshot)
+  const { selection, bindError } = draft
   const [retrying, setRetrying] = useState(false)
   const retryingRef = useRef(false)
   const aliveRef = useRef(true)
@@ -443,9 +462,25 @@ export function DraftChannelBindBanner(props: {
 
   const target = selection?.targetLabel ?? selection?.targetId ?? ''
   const isCreateNow = bindError.mode === 'create-now'
-  const isRetrying = retrying || Boolean(bindInFlight)
+  const bannerSessionId = activeSessionId ?? bindError.sessionId
+  const liveBindBusy = Boolean(
+    bannerSessionId &&
+      (draft.liveBindSessionId === bannerSessionId ||
+        draftChannelState.isSessionBindInFlight(bannerSessionId)),
+  )
+  const isRetrying = retrying || isDraftBindInFlightForSession(draft, bannerSessionId) || liveBindBusy
+  const isBannerBusyNow = () => {
+    const latest = draftChannelState.getSnapshot()
+    const targetSession = activeSessionId ?? latest.bindError?.sessionId
+    return (
+      isRetrying ||
+      retryingRef.current ||
+      isDraftBindInFlightForSession(latest, targetSession) ||
+      Boolean(targetSession && draftChannelState.isSessionBindInFlight(targetSession))
+    )
+  }
   const handleRetry = () => {
-    if (isRetrying || retryingRef.current) return
+    if (isBannerBusyNow()) return
     if (isCreateNow) {
       if (!bindError.sessionId) return
       retryingRef.current = true
@@ -491,7 +526,9 @@ export function DraftChannelBindBanner(props: {
               size="small"
               data-testid="draft-channel-send-local"
               disabled={isRetrying}
-              onClick={sendDraftLocallyOnly}
+              onClick={() => {
+                if (!isBannerBusyNow()) sendDraftLocallyOnly()
+              }}
             >
               {channelText('channel.bindError.sendLocal', undefined, lang)}
             </Button>
@@ -501,7 +538,9 @@ export function DraftChannelBindBanner(props: {
             appearance="ghost"
             data-testid="draft-channel-cancel"
             disabled={isRetrying}
-            onClick={cancelDraftChannelBindError}
+            onClick={() => {
+              if (!isBannerBusyNow()) cancelDraftChannelBindError()
+            }}
           >
             {channelText(
               isCreateNow ? 'channel.bindError.createNow.dismiss' : 'channel.bindError.cancel',

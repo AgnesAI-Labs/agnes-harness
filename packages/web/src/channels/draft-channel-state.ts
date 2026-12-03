@@ -41,6 +41,8 @@ export type DraftChannelSnapshot = Readonly<{
   pendingSessionId?: string
   bindError?: DraftChannelBindError
   bindInFlight?: boolean
+  bindInFlightSessionId?: string
+  liveBindSessionId?: string
 }>
 
 export type DraftChannelBridge = Readonly<{
@@ -101,19 +103,10 @@ function errorRefusalCode(error: unknown): string | undefined {
   return typeof nested === 'string' ? nested : undefined
 }
 
-function setBindInFlight(inFlight: boolean): void {
-  const current = draftStore.getSnapshot()
-  if (Boolean(current.bindInFlight) === inFlight) return
-  if (inFlight) {
-    draftStore.set({ ...current, bindInFlight: true })
-  } else {
-    const { bindInFlight: _ignored, ...rest } = current
-    draftStore.set(rest)
-  }
-}
-
 const draftStore = createSimpleStore<DraftChannelSnapshot>({})
 let draftEpoch = 0
+let bindInFlightToken: object | undefined
+const activeLiveBinds: Array<{ sessionId: string }> = []
 let inflightBind:
   | {
       sessionId: string
@@ -122,6 +115,45 @@ let inflightBind:
     }
   | undefined
 
+function currentLiveBindSessionId(): string | undefined {
+  return activeLiveBinds.at(-1)?.sessionId
+}
+
+function withLiveBind(next: DraftChannelSnapshot): DraftChannelSnapshot {
+  const liveBindSessionId = currentLiveBindSessionId()
+  return liveBindSessionId !== undefined ? { ...next, liveBindSessionId } : next
+}
+
+function syncLiveBindSnapshot(): void {
+  const current = draftStore.getSnapshot()
+  const nextLive = currentLiveBindSessionId()
+  if (nextLive !== undefined) {
+    draftStore.set({ ...current, liveBindSessionId: nextLive })
+  } else if (current.liveBindSessionId !== undefined) {
+    const { liveBindSessionId: _ignored, ...rest } = current
+    draftStore.set(rest)
+  }
+}
+
+function beginBindInFlight(sessionId: string): object {
+  const token = {}
+  bindInFlightToken = token
+  const current = draftStore.getSnapshot()
+  if (!current.bindInFlight || current.bindInFlightSessionId !== sessionId) {
+    draftStore.set({ ...current, bindInFlight: true, bindInFlightSessionId: sessionId })
+  }
+  return token
+}
+
+function clearBindInFlight(token: object): void {
+  if (bindInFlightToken !== token) return
+  bindInFlightToken = undefined
+  const current = draftStore.getSnapshot()
+  if (!current.bindInFlight && current.bindInFlightSessionId === undefined) return
+  const { bindInFlight: _inFlight, bindInFlightSessionId: _sessionId, ...rest } = current
+  draftStore.set(rest)
+}
+
 /** Subscribable store for draft pre-assembly channel selection and fail-closed bind recovery. */
 export const draftChannelState = {
   subscribe: draftStore.subscribe,
@@ -129,23 +161,44 @@ export const draftChannelState = {
   epoch(): number {
     return draftEpoch
   },
+  beginSessionBind(sessionId: string): () => void {
+    const entry = { sessionId }
+    activeLiveBinds.push(entry)
+    syncLiveBindSnapshot()
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const idx = activeLiveBinds.indexOf(entry)
+      if (idx !== -1) {
+        activeLiveBinds.splice(idx, 1)
+        syncLiveBindSnapshot()
+      }
+    }
+  },
+  isSessionBindInFlight(sessionId?: string): boolean {
+    if (!sessionId) return activeLiveBinds.length > 0
+    return activeLiveBinds.some((entry) => entry.sessionId === sessionId)
+  },
   setWorkspace(workspace: string | undefined): void {
     const current = draftStore.getSnapshot()
     if (current.workspace === workspace) return
     draftEpoch++
-    draftStore.set(workspace === undefined ? {} : { workspace })
+    draftStore.set(withLiveBind(workspace === undefined ? {} : { workspace }))
   },
   resetForWorkspace(workspace: string | undefined): void {
     draftEpoch++
-    draftStore.set(workspace === undefined ? {} : { workspace })
+    draftStore.set(withLiveBind(workspace === undefined ? {} : { workspace }))
   },
   select(selection: DraftChannelSelection): void {
     draftEpoch++
     const current = draftStore.getSnapshot()
-    draftStore.set({
-      ...(current.workspace !== undefined ? { workspace: current.workspace } : {}),
-      selection: { ...selection },
-    })
+    draftStore.set(
+      withLiveBind({
+        ...(current.workspace !== undefined ? { workspace: current.workspace } : {}),
+        selection: { ...selection },
+      }),
+    )
   },
   updateSelection(
     patch: Partial<Pick<DraftChannelSelection, 'mode' | 'verbosity' | 'expectedVersion' | 'commandId'>>,
@@ -159,7 +212,7 @@ export const draftChannelState = {
     const commandIdChanged = patch.commandId !== undefined && patch.commandId !== current.selection.commandId
     if (!(modeChanged || verbosityChanged || versionChanged || commandIdChanged)) return
     if (
-      current.bindInFlight &&
+      (current.bindInFlight || current.bindError) &&
       !modeChanged &&
       !verbosityChanged &&
       versionChanged &&
@@ -214,12 +267,22 @@ export const draftChannelState = {
   clear(): void {
     draftEpoch++
     const current = draftStore.getSnapshot()
-    if (!current.selection && !current.bindError && !current.pendingSessionId) return
-    draftStore.set(current.workspace !== undefined ? { workspace: current.workspace } : {})
+    if (
+      !current.selection &&
+      !current.bindError &&
+      !current.pendingSessionId &&
+      !current.bindInFlight &&
+      current.bindInFlightSessionId === undefined
+    ) {
+      return
+    }
+    draftStore.set(withLiveBind(current.workspace !== undefined ? { workspace: current.workspace } : {}))
   },
   reset(): void {
     draftEpoch++
     inflightBind = undefined
+    bindInFlightToken = undefined
+    activeLiveBinds.length = 0
     draftStore.set({})
   },
 }
@@ -250,8 +313,10 @@ export function registerDraftChannelBridge(partial: DraftChannelBridge): () => v
 }
 
 export function retryDraftChannelBindAndSend(): void {
-  const { bindError, bindInFlight } = draftChannelState.getSnapshot()
+  const { bindError, bindInFlight, pendingSessionId } = draftChannelState.getSnapshot()
   if (bindInFlight) return
+  const targetSessionId = bindError?.sessionId ?? pendingSessionId
+  if (targetSessionId && draftChannelState.isSessionBindInFlight(targetSessionId)) return
   if (bindError?.mode === 'create-now' && bindError.sessionId) {
     void bindPendingDraftChannel({
       sessionId: bindError.sessionId,
@@ -289,7 +354,13 @@ async function refreshDraftBindVersion(
     return { alreadyBound: false, expectedVersion: currentVersion, commandId: currentCommandId }
   }
   if (
-    matched.bindings.some((binding) => binding.targetId === selection.targetId && binding.state === 'active')
+    matched.bindings.some(
+      (binding) =>
+        binding.targetId === selection.targetId &&
+        binding.state === 'active' &&
+        (binding.mode ?? 'sync') === selection.mode &&
+        (selection.mode !== 'sync' || (binding.verbosity ?? 'concise') === selection.verbosity),
+    )
   ) {
     return { alreadyBound: true, expectedVersion: matched.version, commandId: currentCommandId }
   }
@@ -315,7 +386,9 @@ function shouldClearConfirmedDraft(
   if (draftChannelState.epoch() === startEpoch) return true
   const current = draftChannelState.getSnapshot()
   return Boolean(
-    (current.pendingSessionId === sessionId || current.bindError?.sessionId === sessionId) &&
+    (current.bindInFlightSessionId === sessionId ||
+      current.pendingSessionId === sessionId ||
+      current.bindError?.sessionId === sessionId) &&
       current.selection?.extension === selection.extension &&
       current.selection?.instanceId === selection.instanceId &&
       current.selection?.targetId === selection.targetId,
@@ -350,6 +423,9 @@ export async function bindPendingDraftChannel(input: {
   ) {
     return false
   }
+  if (draftChannelState.isSessionBindInFlight(input.sessionId)) {
+    throw new Error('Channel binding already in progress')
+  }
   const mode: DraftChannelBindMode = input.mode ?? bindError?.mode ?? 'submit'
   const caller = input.channelCall ?? getDraftChannelBridge().channelCall
   let expectedVersion = selection.expectedVersion ?? 0
@@ -375,7 +451,7 @@ export async function bindPendingDraftChannel(input: {
     epoch: startEpoch,
     promise: undefined as unknown as Promise<boolean>,
   }
-  setBindInFlight(true)
+  const inFlightToken = beginBindInFlight(input.sessionId)
   const promise = (async (): Promise<boolean> => {
     try {
       if (bindError) {
@@ -430,15 +506,13 @@ export async function bindPendingDraftChannel(input: {
       settled = true
       if (inflightBind === entry) {
         inflightBind = undefined
-        setBindInFlight(false)
       }
+      clearBindInFlight(inFlightToken)
     }
   })()
   entry.promise = promise
   if (!settled) {
     inflightBind = entry
-  } else if (!inflightBind) {
-    setBindInFlight(false)
   }
   return promise
 }

@@ -2,6 +2,7 @@ import type { DaemonNotice, UINode, UITimeline } from '@agnes/protocol'
 import { type ChannelAdapter, type ChannelEvent, sessionKeyFor } from '../adapter.js'
 import { ChannelError } from '../errors.js'
 import type { RefStore } from './ref-store.js'
+import type { BoundSession } from './session-cache.js'
 
 export function cancelled(): ChannelError {
   return new ChannelError('E_CONNECT_FAILED', 'channel runner startup was cancelled')
@@ -187,6 +188,19 @@ export function routeKeyForEvent(
   )
 }
 
+export function slotSessionKeyFor(
+  adapter: ChannelAdapter,
+  cfg: { tenant: string; agent: string },
+  event: ChannelEvent,
+): string {
+  return sessionKeyFor({
+    tenant: cfg.tenant,
+    agent: cfg.agent || 'default',
+    channel: adapter.manifest.id,
+    chat: event.chat,
+  })
+}
+
 export function notifyEventSubscribers(
   subscribers: ReadonlyArray<(event: ChannelEvent) => void>,
   event: ChannelEvent,
@@ -218,5 +232,97 @@ export function trimTrackedEntries<T>(
     const oldest = degraded.keys().next().value as string | undefined
     if (oldest === undefined) break
     degraded.delete(oldest)
+  }
+}
+
+export type ResolvedBindingLike = {
+  sessionId: string
+  mode?: 'sync' | 'notify-approve' | 'context-only'
+}
+
+export function resolveActiveSessionId(
+  resolve: ((key: string) => ResolvedBindingLike | undefined) | undefined,
+  key: string,
+): string | undefined {
+  const resolved = resolve?.(key)
+  return resolved && (resolved.mode ?? 'sync') !== 'context-only' ? resolved.sessionId : undefined
+}
+
+export function bindingAllowsSession(
+  resolve: ((key: string) => ResolvedBindingLike | undefined) | undefined,
+  key: string,
+  sessionId: string,
+): boolean {
+  if (!resolve) return true
+  const resolved = resolve(key)
+  return Boolean(resolved && (resolved.mode ?? 'sync') !== 'context-only' && resolved.sessionId === sessionId)
+}
+
+export function bindingAllowsInbound(
+  resolve: ((key: string) => ResolvedBindingLike | undefined) | undefined,
+  key: string,
+  session?: { id: string },
+): boolean {
+  if (!resolve) return true
+  const resolved = resolve(key)
+  return Boolean(
+    resolved && (resolved.mode ?? 'sync') === 'sync' && (!session || resolved.sessionId === session.id),
+  )
+}
+
+export function bindingAllowsEvent(
+  resolve: ((key: string) => ResolvedBindingLike | undefined) | undefined,
+  key: string,
+  expectedSessionId: string | undefined,
+  eventKind: ChannelEvent['kind'],
+): boolean {
+  if (!resolve) return true
+  const current = resolve(key)
+  const mode = current?.mode ?? 'sync'
+  return Boolean(
+    current &&
+      mode !== 'context-only' &&
+      current.sessionId === expectedSessionId &&
+      (mode !== 'notify-approve' || eventKind === 'cardAction'),
+  )
+}
+
+export function resolveInteractionRoutes(
+  keys: readonly string[],
+  managed: ReadonlyMap<string, { id: string }>,
+  currentSession: (key: string) => { id: string } | undefined,
+  resolve: ((key: string) => ResolvedBindingLike | undefined) | undefined,
+): Array<{ key: string; sessionId: string }> {
+  return keys.flatMap((key) => {
+    const managedSession = managed.get(key)
+    if (managedSession) return [{ key, sessionId: managedSession.id }]
+    const session = currentSession(key)
+    if (!session || !bindingAllowsSession(resolve, key, session.id)) return []
+    return [{ key, sessionId: session.id }]
+  })
+}
+
+export function createSlotActionValidator(deps: {
+  refs: RefStore
+  managed: ReadonlyMap<string, unknown>
+  currentSession: (key: string) => { id: string; projectUI: BoundSession['projectUI'] } | undefined
+  resolve: ((key: string) => ResolvedBindingLike | undefined) | undefined
+}) {
+  return async (
+    sessionKey: string,
+    event: ChannelEvent,
+    requestSeq: number,
+    actionId: string,
+  ): Promise<string | false> => {
+    if (event.kind !== 'cardAction') return false
+    const session = deps.currentSession(sessionKey)
+    if (session === undefined) return false
+    if (!deps.managed.has(sessionKey) && !bindingAllowsSession(deps.resolve, sessionKey, session.id))
+      return false
+    const timeline = await session.projectUI(undefined, { surface: 'channel' })
+    if (deps.currentSession(sessionKey) !== session) return false
+    if (!deps.managed.has(sessionKey) && !bindingAllowsSession(deps.resolve, sessionKey, session.id))
+      return false
+    return matchingSlotSessionId(timeline, deps.refs, sessionKey, session.id, event, requestSeq, actionId)
   }
 }

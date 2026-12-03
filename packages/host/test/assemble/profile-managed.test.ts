@@ -2695,25 +2695,23 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
   })
   let waveCount = 1
   const waveDetached: string[] = []
-  const makeWaveHandle = (n: number) => ({
-    owner: `plugin/wave-${n}`,
-    get: async () => ({
-      status: () => ({
-        instances: [
-          {
-            id: `inst-w${n}`,
-            version: 1,
-            bindings: [{ sessionId: 'sess-waves', targetId: 'a'.repeat(32), workspace: '/work' }],
-          },
-        ],
+  const makeWaveHandle = (n: number) => {
+    let waveBindings = [{ sessionId: 'sess-waves', targetId: 'a'.repeat(32), workspace: '/work' }]
+    return {
+      owner: `plugin/wave-${n}`,
+      get: async () => ({
+        status: () => ({
+          instances: [{ id: `inst-w${n}`, version: 1, bindings: waveBindings }],
+        }),
+        binding: async () => {
+          waveDetached.push(`plugin/wave-${n}`)
+          waveBindings = []
+          waveCount = Math.max(waveCount, n + 1)
+          return { version: 2, bindings: [] }
+        },
       }),
-      binding: async () => {
-        waveDetached.push(`plugin/wave-${n}`)
-        waveCount = Math.max(waveCount, n + 1)
-        return { version: 2, bindings: [] }
-      },
-    }),
-  })
+    }
+  }
   const waveHandles = [makeWaveHandle(1), makeWaveHandle(2), makeWaveHandle(3)]
   await expect(
     createSessionChannels({
@@ -2787,6 +2785,189 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
   // Once the runtime genuinely drops the deleted instance, retry succeeds cleanly.
   vcRuntimeSettledAbsent = true
   await expect(vcChannels.detachSessionChannels('sess-vc-fail', '/work')).resolves.toBeUndefined()
+
+  // 3i. Provisional-to-real targetId upgrade mid-detach causes unbindLiveChannelTarget to see the old
+  //     targetId absent, so detachLiveChannelResource must re-read status(), loop to unbind the upgraded
+  //     targetId, and fail closed if bindings for the session still remain after bounded passes.
+  const provisionalTargetId = '1'.repeat(32)
+  const realTargetId = '2'.repeat(32)
+  let upgradeVersion = 1
+  let upgradeBindings = [{ sessionId: 'sess-upgrade', targetId: provisionalTargetId, workspace: '/work' }]
+  const upgradeUnbindCalls: Array<{ targetId?: string; expectedVersion: number }> = []
+  const upgradeHandle = {
+    owner: 'plugin/upgrade-live',
+    get: async () => ({
+      status: () => ({
+        instances: [{ id: 'inst-upgrade', version: upgradeVersion, bindings: upgradeBindings }],
+      }),
+      binding: async (_action: string, input: { targetId?: string; expectedVersion: number }) => {
+        upgradeUnbindCalls.push({
+          ...(input.targetId !== undefined ? { targetId: input.targetId } : {}),
+          expectedVersion: input.expectedVersion,
+        })
+        if (input.targetId === provisionalTargetId) {
+          // Simulate in-place targetId upgrade (provisional -> real) racing with unbind
+          upgradeVersion = 2
+          upgradeBindings = [{ sessionId: 'sess-upgrade', targetId: realTargetId, workspace: '/work' }]
+          throw new Error('Channel binding changed; refresh before retrying')
+        }
+        upgradeVersion += 1
+        upgradeBindings = upgradeBindings.filter((b) => b.targetId !== input.targetId)
+        return { version: upgradeVersion, bindings: [] }
+      },
+    }),
+  }
+  await createSessionChannels({
+    proc: {
+      profileManaged: {
+        settle: async () => {},
+        activeResource: (ext: string) => (ext === 'plugin/upgrade-live' ? upgradeHandle : undefined),
+        activeResources: () => [upgradeHandle],
+      },
+      channelDirectory: new Map([['plugin/upgrade-live', () => ({ manifest: { id: 'up' } })]]),
+      adapters: { storage: { metadata } },
+    } as never,
+    kernel: { get: () => undefined } as never,
+    seams: {} as never,
+    log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+    profile: 'local-dev',
+  }).detachSessionChannels('sess-upgrade', '/work')
+  expect(upgradeUnbindCalls).toEqual([
+    { targetId: provisionalTargetId, expectedVersion: 1 },
+    { targetId: realTargetId, expectedVersion: 2 },
+  ])
+  expect(upgradeBindings).toEqual([])
+
+  // If bindings keep upgrading/remaining past bounded passes, detach fails closed so retry is retained.
+  let stuckSeq = 1
+  const stuckHandle = {
+    owner: 'plugin/upgrade-stuck',
+    get: async () => ({
+      status: () => ({
+        instances: [
+          {
+            id: 'inst-stuck',
+            version: stuckSeq,
+            bindings: [
+              {
+                sessionId: 'sess-upgrade-stuck',
+                targetId: String(stuckSeq).repeat(32).slice(0, 32),
+                workspace: '/work',
+              },
+            ],
+          },
+        ],
+      }),
+      binding: async () => {
+        stuckSeq += 1
+        throw new Error('Channel binding changed; refresh before retrying')
+      },
+    }),
+  }
+  await expect(
+    createSessionChannels({
+      proc: {
+        profileManaged: {
+          settle: async () => {},
+          activeResource: (ext: string) => (ext === 'plugin/upgrade-stuck' ? stuckHandle : undefined),
+          activeResources: () => [stuckHandle],
+        },
+        channelDirectory: new Map([['plugin/upgrade-stuck', () => ({ manifest: { id: 'stuck' } })]]),
+        adapters: { storage: { metadata } },
+      } as never,
+      kernel: { get: () => undefined } as never,
+      seams: {} as never,
+      log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+      profile: 'local-dev',
+    }).detachSessionChannels('sess-upgrade-stuck', '/work'),
+  ).rejects.toThrow('Channel bindings remained after detach')
+
+  // 3j. While a live runtime reports status().reconfiguring === true (either initially or starting
+  //     mid-detach), detachLiveChannelResource still unbinds visible instances AND fails closed
+  //     with 'Channel runtime is reconfiguring' so PendingChannelDetaches retries until settled.
+  let isReconfiguring = true
+  let visibleBindings = [{ sessionId: 'sess-reconf', targetId: '3'.repeat(32), workspace: '/work' }]
+  let restartedBindings = [{ sessionId: 'sess-reconf', targetId: '4'.repeat(32), workspace: '/work' }]
+  const reconfHandle = {
+    owner: 'plugin/reconf',
+    get: async () => ({
+      status: () => ({
+        ...(isReconfiguring ? { reconfiguring: true } : {}),
+        instances: [
+          { id: 'inst-visible', version: 1, bindings: visibleBindings },
+          ...(isReconfiguring ? [] : [{ id: 'inst-restarting', version: 1, bindings: restartedBindings }]),
+        ],
+      }),
+      binding: async (_action: string, input: { instanceId: string; targetId?: string }) => {
+        if (input.instanceId === 'inst-visible')
+          visibleBindings = visibleBindings.filter((b) => b.targetId !== input.targetId)
+        if (input.instanceId === 'inst-restarting')
+          restartedBindings = restartedBindings.filter((b) => b.targetId !== input.targetId)
+        return { version: 2, bindings: [] }
+      },
+    }),
+  }
+  const reconfChannels = createSessionChannels({
+    proc: {
+      profileManaged: {
+        settle: async () => {},
+        activeResource: (ext: string) => (ext === 'plugin/reconf' ? reconfHandle : undefined),
+        activeResources: () => [reconfHandle],
+      },
+      channelDirectory: new Map([['plugin/reconf', () => ({ manifest: { id: 'reconf' } })]]),
+      adapters: { storage: { metadata } },
+    } as never,
+    kernel: { get: () => undefined } as never,
+    seams: {} as never,
+    log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+    profile: 'local-dev',
+  })
+  await expect(reconfChannels.detachSessionChannels('sess-reconf', '/work')).rejects.toThrow(
+    'Channel runtime is reconfiguring',
+  )
+  // Visible instance was still unbound during the reconfiguring pass.
+  expect(visibleBindings).toEqual([])
+  expect(restartedBindings).toHaveLength(1)
+  // Once reconfigure finishes, retry unbinds the restarted instance and resolves cleanly.
+  isReconfiguring = false
+  await expect(reconfChannels.detachSessionChannels('sess-reconf', '/work')).resolves.toBeUndefined()
+  expect(restartedBindings).toEqual([])
+
+  // Reconfigure starting mid-detach (observed on post-unbind re-check) also fails closed.
+  let midReconf = false
+  let midBindings = [{ sessionId: 'sess-reconf-mid', targetId: '5'.repeat(32), workspace: '/work' }]
+  const midReconfHandle = {
+    owner: 'plugin/reconf-mid',
+    get: async () => ({
+      status: () => ({
+        ...(midReconf ? { reconfiguring: true } : {}),
+        instances: [{ id: 'inst-mid', version: 1, bindings: midBindings }],
+      }),
+      binding: async (_action: string, input: { targetId?: string }) => {
+        midReconf = true
+        midBindings = midBindings.filter((b) => b.targetId !== input.targetId)
+        return { version: 2, bindings: [] }
+      },
+    }),
+  }
+  await expect(
+    createSessionChannels({
+      proc: {
+        profileManaged: {
+          settle: async () => {},
+          activeResource: (ext: string) => (ext === 'plugin/reconf-mid' ? midReconfHandle : undefined),
+          activeResources: () => [midReconfHandle],
+        },
+        channelDirectory: new Map([['plugin/reconf-mid', () => ({ manifest: { id: 'mid' } })]]),
+        adapters: { storage: { metadata } },
+      } as never,
+      kernel: { get: () => undefined } as never,
+      seams: {} as never,
+      log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+      profile: 'local-dev',
+    }).detachSessionChannels('sess-reconf-mid', '/work'),
+  ).rejects.toThrow('Channel runtime is reconfiguring')
+  expect(midBindings).toEqual([])
 
   // 4. Non-startChannelBridge mock ChannelRuntime throwing plain { data: { code: 'CHANNEL_UNAVAILABLE' } }
   //    from item.post() MUST NOT be promoted into preSendUnavailable by createProcessSessionChannelHub!

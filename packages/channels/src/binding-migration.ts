@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { ChannelInstance, OwnedStore } from '@agnes/extension-api'
+import type { JsonValue } from '@agnes/protocol'
 import { checkpointStorageKey } from './checkpoint.js'
 
 export function instanceStorageKey(owner: string, instanceId: string): string {
@@ -28,6 +29,32 @@ export const bindingCredentialKey = (instanceKey: string): string => `bindings:c
 export const legacyBindingKey = (instanceKey: string, legacyInstanceFp: string): string =>
   `bindings:${instanceKey}:${legacyInstanceFp}`
 
+function stampLegacyBindingsWorkspace(raw: JsonValue, legacyWorkspace: string | undefined): JsonValue {
+  if (
+    !legacyWorkspace ||
+    !raw ||
+    typeof raw !== 'object' ||
+    Array.isArray(raw) ||
+    !Array.isArray((raw as { bindings?: unknown }).bindings)
+  )
+    return raw
+  const record = raw as { bindings: unknown[] }
+  let changed = false
+  const bindings = record.bindings.map((entry) => {
+    if (
+      entry &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      (entry as { workspace?: unknown }).workspace === undefined
+    ) {
+      changed = true
+      return { ...(entry as Record<string, JsonValue>), workspace: legacyWorkspace }
+    }
+    return entry as JsonValue
+  })
+  return changed ? ({ ...record, bindings } as JsonValue) : raw
+}
+
 /**
  * Resolves the stable binding key `bindings:${instanceKey}` paired with its credential fingerprint
  * marker `bindings:cred:${instanceKey}`.
@@ -40,7 +67,7 @@ export function loadStableBindings(
   instanceKey: string,
   credentialFp: string,
   legacyInstanceFp: string,
-  opts?: { readOnly?: boolean },
+  opts?: { readOnly?: boolean; legacyWorkspace?: string },
 ): { key: string; migrated: boolean; invalidated?: boolean } {
   const stableKey = stableBindingKey(instanceKey)
   const credKey = bindingCredentialKey(instanceKey)
@@ -76,7 +103,7 @@ export function loadStableBindings(
     }
     const legacy = store.get(legacyKey)
     if (legacy !== undefined && (storedCred === undefined || storedCred === credentialFp)) {
-      store.set(stableKey, legacy)
+      store.set(stableKey, stampLegacyBindingsWorkspace(legacy, opts?.legacyWorkspace))
       store.set(credKey, credentialFp)
       store.delete(legacyKey)
       migrated = true

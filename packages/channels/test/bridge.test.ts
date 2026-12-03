@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChannelInstance, ChannelProvider, ProfileManagedInit } from '@agnes/extension-api'
@@ -941,7 +941,10 @@ it('reads legacy binding keys in read-only snapshots and migrates them to stable
   const runtime = await startChannelBridge(f.provider, f.init, f.options)
   cleanups.push(f.stop)
   expect(f.init.store.get(legacyKey)).toBeUndefined()
-  expect(f.init.store.get(`bindings:${key}`)).toEqual(legacyState)
+  expect(f.init.store.get(`bindings:${key}`)).toEqual({
+    ...legacyState,
+    bindings: [{ ...legacyState.bindings[0]!, workspace: await realpath(f.root) }],
+  })
   expect(typeof f.init.store.get(`bindings:cred:${key}`)).toBe('string')
   expect(await runtime.session!({ id: 'web-session', workspace: f.root })).toMatchObject({
     instances: [{ id: 'first', bindings: [{ targetId, state: 'active' }] }],
@@ -1511,6 +1514,7 @@ it('fails closed in channelBindingSnapshot on missing or mismatched bindings:cre
   const orphanKey = createHash('sha256').update(`${f.options.owner}\0removed`).digest('hex').slice(0, 32)
   const route = `fake:${activeKey}:@example/agent#main:dm:owner-chat`
   const targetId = createHash('sha256').update(`account\0${route}`).digest('hex').slice(0, 32)
+  const realRoot = await realpath(f.root)
   const savedState = {
     version: 2,
     targets: [
@@ -1523,7 +1527,7 @@ it('fails closed in channelBindingSnapshot on missing or mismatched bindings:cre
         label: 'Owner',
       },
     ],
-    bindings: [{ sessionId: 'web-session', targetId, afterSeq: 0, state: 'active' }],
+    bindings: [{ sessionId: 'web-session', targetId, afterSeq: 0, state: 'active', workspace: realRoot }],
   }
   f.init.store.set(`bindings:${activeKey}`, savedState)
 
@@ -4728,6 +4732,352 @@ it('redacts targets on disallowed/dedicated/unresolvable unbind, unlinks revoked
       expect(bindings.view('s-caps').bindings[0]?.capabilities.postMessage).toBe(false)
     }
 
+    await f.stop()
+  }
+})
+
+it('avoids v1->v2 reconfigure split-brain, marks allowed context-only bindings fresh on reconfigure, stamps legacy workspaces on v1->v2 migration with fail-closed workspaceAllowed, and exposes status().reconfiguring during applyReconfigure', async () => {
+  // Part A (Scope A #1): Failed v1->v2 hot policy reconfigure MUST NOT revert existing.instance to prevInstance (no split-brain), and retry/rollback both reconcile cleanly via policyDirty.
+  {
+    const f = await fixture()
+    const wsA = await mkdtemp(join(tmpdir(), 'agnes-chan-sb-a-'))
+    const wsB = await mkdtemp(join(tmpdir(), 'agnes-chan-sb-b-'))
+    const wsC = await mkdtemp(join(tmpdir(), 'agnes-chan-sb-c-'))
+    cleanups.push(
+      () => rm(wsA, { recursive: true, force: true }),
+      () => rm(wsB, { recursive: true, force: true }),
+      () => rm(wsC, { recursive: true, force: true }),
+    )
+    const v2All: ChannelInstance = {
+      id: 'sb-inst',
+      mode: 'shared',
+      unboundPolicy: 'silent',
+      workspace: wsA,
+      allowedWorkspaces: [wsA, wsB, wsC],
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    const v1Fixed: ChannelInstance = {
+      id: 'sb-inst',
+      workspace: wsA,
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    const v2Open: ChannelInstance = {
+      id: 'sb-inst',
+      mode: 'shared',
+      unboundPolicy: 'silent',
+      workspace: wsA,
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [v2All] } })
+    const runtime = await startChannelBridge(f.provider, f.init, f.options)
+    cleanups.push(f.stop)
+    const adapter = f.adapters[0]!
+    const client = f.clients[0]!
+    for (const sid of ['sess-sb-a', 'sess-sb-b', 'sess-sb-c']) {
+      client.setTimeline(sid, {
+        sessionId: sid,
+        upto: 0,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [],
+      })
+    }
+    adapter.emit(dm('seed-a', { eventId: 'sb-a', chat: { id: 'dm-sb-a', type: 'dm' } }))
+    adapter.emit(dm('seed-b', { eventId: 'sb-b', chat: { id: 'dm-sb-b', type: 'dm' } }))
+    adapter.emit(dm('seed-c', { eventId: 'sb-c', chat: { id: 'dm-sb-c', type: 'dm' } }))
+    const initial = (await runtime.session!({ id: 'sess-sb-a', workspace: wsA })) as {
+      instances: { version: number; targets: { id: string }[] }[]
+    }
+    const [tA, tB, tC] = initial.instances[0]!.targets.map((t) => t.id)
+    const bA = (await runtime.binding!(
+      'bind',
+      { instanceId: 'sb-inst', targetId: tA!, expectedVersion: initial.instances[0]!.version },
+      { id: 'sess-sb-a', workspace: wsA },
+    )) as { version: number }
+    const bB = (await runtime.binding!(
+      'bind',
+      { instanceId: 'sb-inst', targetId: tB!, expectedVersion: bA.version },
+      { id: 'sess-sb-b', workspace: wsB },
+    )) as { version: number }
+    await runtime.binding!(
+      'bind',
+      { instanceId: 'sb-inst', targetId: tC!, expectedVersion: bB.version },
+      { id: 'sess-sb-c', workspace: wsC },
+    )
+
+    // Switch to legacy v1 fixed workspace [wsA]: sess-sb-b and sess-sb-c are now unlinked/waiting.
+    await runtime.reconfigure!({ instances: [v1Fixed] })
+    expect(runtime.sessionAttachments!('sess-sb-b')).toEqual([])
+    expect(runtime.sessionAttachments!('sess-sb-c')).toEqual([])
+
+    // Upgrade v1 -> v2 (all workspaces allowed), failing attach ONCE for sess-sb-c AFTER sess-sb-b activates!
+    let failC = true
+    const origAttach = client.session.attach.bind(client.session)
+    client.session.attach = async (id, opts) => {
+      if (id === 'sess-sb-c' && failC) {
+        failC = false
+        throw new Error('transient attach failure for C')
+      }
+      return origAttach(id, opts)
+    }
+    await expect(runtime.reconfigure!({ instances: [v2Open] })).rejects.toThrow(
+      'transient attach failure for C',
+    )
+
+    // No split-brain: existing.instance stayed v2Open, so already-activated sess-sb-b MUST stay visible & active
+    // rather than reverting effectiveAllowedWorkspaces to [wsA] while sess-sb-b keeps streaming!
+    expect(runtime.sessionAttachments!('sess-sb-b')).toHaveLength(1)
+    expect(await runtime.session!({ id: 'sess-sb-b', workspace: wsB })).toMatchObject({
+      instances: [{ id: 'sb-inst', bindings: [{ targetId: tB, state: 'active' }] }],
+    })
+
+    // Retrying the exact same v2Open config reconciles cleanly because policyDirty === true.
+    await runtime.reconfigure!({ instances: [v2Open] })
+    expect(runtime.sessionAttachments!('sess-sb-b')).toHaveLength(1)
+    expect(runtime.sessionAttachments!('sess-sb-c')).toHaveLength(1)
+
+    // Rollback to v1Fixed after another failed v2Open also reconciles cleanly.
+    await runtime.reconfigure!({ instances: [v1Fixed] })
+    failC = true
+    await expect(runtime.reconfigure!({ instances: [v2Open] })).rejects.toThrow(
+      'transient attach failure for C',
+    )
+    await runtime.reconfigure!({ instances: [v1Fixed] })
+    expect(runtime.sessionAttachments!('sess-sb-b')).toEqual([])
+    expect(runtime.sessionAttachments!('sess-sb-c')).toEqual([])
+    await f.stop()
+  }
+
+  // Part B (Scope A #3): context-only binding blocked at startup then allowed via hot reconfigure() becomes fresh & active.
+  {
+    const f = await fixture()
+    const wsA = await mkdtemp(join(tmpdir(), 'agnes-chan-ctx-a-'))
+    const wsB = await mkdtemp(join(tmpdir(), 'agnes-chan-ctx-b-'))
+    cleanups.push(
+      () => rm(wsA, { recursive: true, force: true }),
+      () => rm(wsB, { recursive: true, force: true }),
+    )
+    const inst: ChannelInstance = {
+      id: 'ctx-inst',
+      mode: 'shared',
+      allowedWorkspaces: [wsA, wsB],
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime1 = await startChannelBridge(f.provider, f.init, f.options)
+    cleanups.push(f.stop)
+    f.clients[0]!.setTimeline('sess-ctx', {
+      sessionId: 'sess-ctx',
+      upto: 0,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+    f.adapters[0]!.emit(dm('seed-ctx', { eventId: 'ctx-seed', chat: { id: 'dm-ctx', type: 'dm' } }))
+    const view1 = (await runtime1.session!({ id: 'sess-ctx', workspace: wsA })) as {
+      instances: { version: number; targets: { id: string }[] }[]
+    }
+    const targetId = view1.instances[0]!.targets[0]!.id
+    await runtime1.binding!(
+      'bind',
+      {
+        instanceId: 'ctx-inst',
+        targetId,
+        mode: 'context-only',
+        capabilities: { readHistory: true },
+        expectedVersion: view1.instances[0]!.version,
+      },
+      { id: 'sess-ctx', workspace: wsA },
+    )
+    await f.stop()
+
+    // Restart with allowedWorkspaces: [wsB] so context-only binding is blocked at startup (not marked fresh).
+    Object.assign(f.init, { config: { instances: [{ ...inst, allowedWorkspaces: [wsB] }] } })
+    const runtime2 = await startChannelBridge(f.provider, f.init, f.options)
+    const attachSpy = vi.spyOn(f.clients[1]!.session, 'attach')
+    expect(runtime2.sessionAttachments!('sess-ctx')).toEqual([])
+    expect(await runtime2.session!({ id: 'sess-ctx', workspace: wsA })).toMatchObject({
+      instances: [{ id: 'ctx-inst', bindings: [{ targetId, mode: 'context-only', state: 'waiting' }] }],
+    })
+
+    // Hot reconfigure to allow wsA -> context-only binding MUST become fresh & active without attaching a streaming runner lane!
+    await runtime2.reconfigure!({ instances: [{ ...inst, allowedWorkspaces: [wsA, wsB] }] })
+    expect(attachSpy).not.toHaveBeenCalled()
+    expect(runtime2.sessionAttachments!('sess-ctx')).toMatchObject([
+      { instanceId: 'ctx-inst', targetId, mode: 'context-only', capabilities: { readHistory: true } },
+    ])
+    expect(await runtime2.session!({ id: 'sess-ctx', workspace: wsA })).toMatchObject({
+      instances: [{ id: 'ctx-inst', bindings: [{ targetId, mode: 'context-only', state: 'active' }] }],
+    })
+    expect(runtime2.status()).toMatchObject({
+      instances: [{ id: 'ctx-inst', bindings: [{ targetId, mode: 'context-only', state: 'active' }] }],
+    })
+    await f.stop()
+  }
+
+  // Part C (Scope A #5): v1->v2 migration stamps canonical workspace onto migrated bindings, changing workspace wsA -> wsB revokes wsA bindings, and workspaceAllowed fails closed on missing workspace.
+  {
+    const f = await fixture()
+    const wsA = await mkdtemp(join(tmpdir(), 'agnes-chan-mig-a-'))
+    const wsB = await mkdtemp(join(tmpdir(), 'agnes-chan-mig-b-'))
+    cleanups.push(
+      () => rm(wsA, { recursive: true, force: true }),
+      () => rm(wsB, { recursive: true, force: true }),
+    )
+    const v1WsA: ChannelInstance = {
+      id: 'first',
+      workspace: wsA,
+      agent: '@example/agent#main',
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    const key = createHash('sha256').update(`${f.options.owner}\0${v1WsA.id}`).digest('hex').slice(0, 32)
+    const legacyFp = createHash('sha256').update(JSON.stringify(v1WsA)).digest('hex')
+    const legacyKey = `bindings:${key}:${legacyFp}`
+    const route = `agnes:${key}:default:fake:dm:dm-mig`
+    const targetId = createHash('sha256').update(`account\0${route}`).digest('hex').slice(0, 32)
+    f.init.store.set(legacyKey, {
+      version: 2,
+      targets: [
+        { id: targetId, key: route, accountId: 'account', chatType: 'dm', chatId: 'dm-mig', label: 'Mig' },
+      ],
+      bindings: [{ sessionId: 'sess-mig', targetId, afterSeq: 0, state: 'active' }],
+    })
+
+    // Boot with v1WsA: migrates legacy key AND stamps canonical realpath(wsA) onto the migrated binding.
+    Object.assign(f.init, { config: { instances: [v1WsA] } })
+    const runtime = await startChannelBridge(f.provider, f.init, f.options)
+    cleanups.push(f.stop)
+    const realWsA = await realpath(wsA)
+    expect(f.init.store.get(`bindings:${key}`)).toMatchObject({
+      bindings: [{ sessionId: 'sess-mig', targetId, workspace: realWsA }],
+    })
+    expect(await runtime.session!({ id: 'sess-mig', workspace: wsA })).toMatchObject({
+      instances: [{ id: 'first', bindings: [{ targetId, state: 'active' }] }],
+    })
+    expect(runtime.sessionAttachments!('sess-mig')).toHaveLength(1)
+
+    // Hot reconfigure changing workspace from wsA -> wsB MUST revoke the migrated wsA binding!
+    const v1WsB: ChannelInstance = { ...v1WsA, workspace: wsB }
+    await runtime.reconfigure!({ instances: [v1WsB] })
+    expect(runtime.sessionAttachments!('sess-mig')).toEqual([])
+    expect(await runtime.session!({ id: 'sess-mig', workspace: wsA })).toMatchObject({
+      instances: [{ id: 'first', targets: [], bindings: [{ targetId, state: 'waiting' }] }],
+    })
+    f.adapters[0]!.emit(
+      dm('should be blocked', { eventId: 'mig-blocked', chat: { id: 'dm-mig', type: 'dm' } }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(f.clients[0]!.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+
+    // Restart with wsB MUST keep the wsA binding revoked (never re-stamping wsB).
+    await f.stop()
+    Object.assign(f.init, { config: { instances: [v1WsB] } })
+    const restarted = await startChannelBridge(f.provider, f.init, f.options)
+    expect(restarted.sessionAttachments!('sess-mig')).toEqual([])
+    expect(await restarted.session!({ id: 'sess-mig', workspace: wsA })).toMatchObject({
+      instances: [{ id: 'first', targets: [], bindings: [{ targetId, state: 'waiting' }] }],
+    })
+    await f.stop()
+
+    // Direct fail-closed check: a stable binding missing `workspace` MUST be rejected when workspace policy is restricted.
+    const f2 = await fixture()
+    const key2 = createHash('sha256').update(`${f2.options.owner}\0first`).digest('hex').slice(0, 32)
+    const scopeFp2 = createHash('sha256').update(JSON.stringify({})).digest('hex')
+    const route2 = `agnes:${key2}:default:fake:dm:dm-unstamped`
+    const targetId2 = createHash('sha256').update(`account\0${route2}`).digest('hex').slice(0, 32)
+    f2.init.store.set(`bindings:${key2}`, {
+      version: 1,
+      targets: [
+        {
+          id: targetId2,
+          key: route2,
+          accountId: 'account',
+          chatType: 'dm',
+          chatId: 'dm-unstamped',
+          label: 'U',
+        },
+      ],
+      bindings: [{ sessionId: 'sess-unstamped', targetId: targetId2, afterSeq: 0, state: 'active' }],
+    })
+    f2.init.store.set(`bindings:cred:${key2}`, scopeFp2)
+    Object.assign(f2.init, { config: { instances: [v1WsB] } })
+    const runtimeUnstamped = await startChannelBridge(f2.provider, f2.init, f2.options)
+    cleanups.push(f2.stop)
+    expect(runtimeUnstamped.sessionAttachments!('sess-unstamped')).toEqual([])
+    expect(await runtimeUnstamped.session!({ id: 'sess-unstamped', workspace: wsB })).toMatchObject({
+      instances: [{ id: 'first', bindings: [{ targetId: targetId2, state: 'waiting' }] }],
+    })
+    await f2.stop()
+  }
+
+  // Part D (Cross-Package Prerequisite #6): runtime.status().reconfiguring is true while applyReconfigure awaits startInstanceRow, and absent once settled.
+  {
+    const f = await fixture()
+    let holdSecondStart = false
+    let markStartEntered!: () => void
+    let releaseStart!: () => void
+    const startEntered = new Promise<void>((resolve) => {
+      markStartEntered = resolve
+    })
+    const provider: ChannelProvider = {
+      ...f.provider,
+      async create() {
+        if (holdSecondStart) {
+          holdSecondStart = false
+          markStartEntered()
+          await new Promise<void>((resolve) => {
+            releaseStart = resolve
+          })
+        }
+        const a = new FakeChannel()
+        f.adapters.push(a)
+        return a
+      },
+    }
+    const first: ChannelInstance = {
+      id: 'first',
+      mode: 'shared',
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    const second: ChannelInstance = {
+      id: 'second',
+      mode: 'shared',
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [first] } })
+    const runtime = await startChannelBridge(provider, f.init, f.options)
+    cleanups.push(f.stop)
+
+    const beforeStatus = runtime.status() as Record<string, unknown>
+    expect(beforeStatus.reconfiguring).toBeUndefined()
+    expect('reconfiguring' in beforeStatus).toBe(false)
+
+    holdSecondStart = true
+    const reconfiguring = runtime.reconfigure!({ instances: [first, second] })
+    await startEntered
+    expect((runtime.status() as Record<string, unknown>).reconfiguring).toBe(true)
+
+    releaseStart()
+    await reconfiguring
+    const afterStatus = runtime.status() as Record<string, unknown>
+    expect(afterStatus.reconfiguring).toBeUndefined()
+    expect('reconfiguring' in afterStatus).toBe(false)
     await f.stop()
   }
 })

@@ -19,6 +19,7 @@ import {
   draftChannelState,
   registerDraftChannelBridge,
   resetDraftChannelRuntime,
+  retryDraftChannelBindAndSend,
 } from '../src/channels/draft-channel-state.js'
 import { DraftChannelBindBanner } from '../src/channels/session-channel-capsule.js'
 import { ComposerDrafts } from '../src/composer-drafts.js'
@@ -991,19 +992,40 @@ it('rotates commandId on expectedVersion/mode/verbosity mutations and determinis
     commandId: 'cmd-old-1',
   })
   draftChannelState.attachPendingSession('sess-rot')
+
+  // Path A1: mutating expectedVersion without explicit commandId clears selection.commandId when no bindError is active,
+  // while once bindError IS active, version-only background updates are suppressed (explicit { expectedVersion, commandId } still applies).
+  const epochBeforeVersion = draftChannelState.epoch()
+  draftChannelState.updateSelection({ expectedVersion: 4 })
+  expect(draftChannelState.epoch()).toBe(epochBeforeVersion)
+  expect(draftChannelState.getSnapshot().selection?.expectedVersion).toBe(4)
+  expect(draftChannelState.getSnapshot().selection?.commandId).toBeUndefined()
+
+  draftChannelState.updateSelection({ commandId: 'cmd-old-1' })
   draftChannelState.setBindError({
     message: 'Unconfirmed',
     sessionId: 'sess-rot',
     commandId: 'cmd-old-1',
     mode: 'submit',
   })
+  draftChannelState.updateSelection({ expectedVersion: 9 })
+  expect(draftChannelState.getSnapshot().selection?.expectedVersion).toBe(4)
+  expect(draftChannelState.getSnapshot().selection?.commandId).toBe('cmd-old-1')
+  expect(draftChannelState.getSnapshot().bindError?.commandId).toBe('cmd-old-1')
 
-  // Path A1: mutating expectedVersion without explicit commandId clears selection.commandId & bindError.commandId.
-  const epochBeforeVersion = draftChannelState.epoch()
-  draftChannelState.updateSelection({ expectedVersion: 4 })
-  expect(draftChannelState.epoch()).toBe(epochBeforeVersion)
-  expect(draftChannelState.getSnapshot().selection?.commandId).toBeUndefined()
-  expect(draftChannelState.getSnapshot().bindError?.commandId).toBeUndefined()
+  // Explicit { expectedVersion, commandId } (as used by refreshDraftBindVersion) still updates cleanly during bindError.
+  draftChannelState.updateSelection({ expectedVersion: 4, commandId: 'cmd-old-1' })
+  draftChannelState.updateSelection({ expectedVersion: 6, commandId: 'cmd-refreshed-6' })
+  expect(draftChannelState.getSnapshot().selection?.expectedVersion).toBe(6)
+  expect(draftChannelState.getSnapshot().selection?.commandId).toBe('cmd-refreshed-6')
+  expect(draftChannelState.getSnapshot().bindError?.commandId).toBe('cmd-refreshed-6')
+  // Restore version 4 without commandId so the ID_CONFLICT check below exercises fresh minting on deterministic refusal.
+  draftChannelState.setBindError({
+    message: 'Unconfirmed',
+    sessionId: 'sess-rot',
+    mode: 'submit',
+  })
+  draftChannelState.updateSelection({ expectedVersion: 4, commandId: 'cmd-before-conflict' })
 
   // Path A2: deterministic ID_CONFLICT refusal clears selection.commandId and omits bindError.commandId so retry mints a fresh commandId even if version is unchanged.
   let refuseCode: string | undefined = 'ID_CONFLICT'
@@ -1050,8 +1072,7 @@ it('rotates commandId on expectedVersion/mode/verbosity mutations and determinis
   const firstAttemptCmd = (
     rotCall.mock.calls.find(([m]) => m === 'channels.sessionBind')?.[1] as { commandId?: string } | undefined
   )?.commandId
-  expect(firstAttemptCmd).toBeTruthy()
-  expect(firstAttemptCmd).not.toBe('cmd-old-1')
+  expect(firstAttemptCmd).toBe('cmd-before-conflict')
   expect(draftChannelState.getSnapshot().selection?.commandId).toBeUndefined()
   expect(draftChannelState.getSnapshot().bindError?.commandId).toBeUndefined()
 
@@ -1586,4 +1607,338 @@ it('preserves bindInFlight across edits, clears same-target draft on confirmed b
   expect(retryBindCalls).toHaveLength(2)
   expect(retryBindCalls[1]?.[1]).toMatchObject({ expectedVersion: 9 })
   expect((retryBindCalls[1]?.[1] as { commandId?: string } | undefined)?.commandId).not.toBe(mintedCmd)
+
+  // 3. Round 5 #1: attempt-1 bind without pre-attached pendingSessionId records bindInFlightSessionId
+  // and still clears confirmed draft even when mode was edited mid-bind.
+  resetDraftChannelRuntime()
+  draftChannelState.setWorkspace('/work/r5')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r5',
+    targetId,
+    targetLabel: 'R5 Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 2,
+  })
+  let resolveAttempt1!: () => void
+  const attempt1Call = vi.fn(async (method: string) => {
+    if (method === 'channels.sessionBind') {
+      await new Promise<void>((resolve) => {
+        resolveAttempt1 = resolve
+      })
+      return { version: 3, bindings: [] }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const attempt1Promise = bindPendingDraftChannel({
+    sessionId: 'sess-r5-attempt1',
+    createdInThisSubmit: true,
+    channelCall: attempt1Call as unknown as ChannelCaller,
+  })
+  await vi.waitFor(() => expect(resolveAttempt1).toBeTypeOf('function'))
+  expect(draftChannelState.getSnapshot().pendingSessionId).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindInFlight).toBe(true)
+  expect(draftChannelState.getSnapshot().bindInFlightSessionId).toBe('sess-r5-attempt1')
+
+  // Editing mode bumps draftEpoch while keeping bindInFlightSessionId intact.
+  draftChannelState.updateSelection({ mode: 'context-only' })
+  expect(draftChannelState.getSnapshot().bindInFlightSessionId).toBe('sess-r5-attempt1')
+  resolveAttempt1()
+  await expect(attempt1Promise).resolves.toBe(true)
+  expect(draftChannelState.getSnapshot().selection).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindInFlight).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindInFlightSessionId).toBeUndefined()
+
+  // 4. Round 5 #2: per-session live attach lock blocks concurrent bindPendingDraftChannel & retryDraftChannelBindAndSend
+  // and disables DraftChannelBindBanner actions for that session only.
+  resetDraftChannelRuntime()
+  const liveSubmitSpy = vi.fn()
+  const liveChannelSpy = vi.fn(async () => ({ version: 4, bindings: [] }))
+  registerDraftChannelBridge({
+    channelCall: liveChannelSpy as unknown as ChannelCaller,
+    submitComposer: liveSubmitSpy,
+  })
+  draftChannelState.setWorkspace('/work/r5')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r5',
+    targetId,
+    targetLabel: 'R5 Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 2,
+  })
+  draftChannelState.setBindError({
+    message: 'Transient failure',
+    sessionId: 'sess-r5-live',
+    commandId: 'cmd-r5-live',
+    mode: 'submit',
+  })
+  const liveSessionSvc = new SessionService(new Context())
+  liveSessionSvc.setSession('sess-r5-live')
+  await act(async () => root.render(createElement(DraftChannelBindBanner, { session: liveSessionSvc })))
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.disabled).toBe(false)
+
+  let releaseLive!: () => void
+  await act(async () => {
+    releaseLive = draftChannelState.beginSessionBind('sess-r5-live')
+  })
+  expect(draftChannelState.getSnapshot().liveBindSessionId).toBe('sess-r5-live')
+  expect(draftChannelState.isSessionBindInFlight('sess-r5-live')).toBe(true)
+  expect(draftChannelState.isSessionBindInFlight('sess-r5-other')).toBe(false)
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.disabled).toBe(true)
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-send-local"]')?.disabled).toBe(
+    true,
+  )
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-cancel"]')?.disabled).toBe(true)
+
+  retryDraftChannelBindAndSend()
+  expect(liveSubmitSpy).not.toHaveBeenCalled()
+  await expect(
+    bindPendingDraftChannel({
+      sessionId: 'sess-r5-live',
+      createdInThisSubmit: false,
+      channelCall: liveChannelSpy as unknown as ChannelCaller,
+    }),
+  ).rejects.toThrow()
+  expect(liveChannelSpy).not.toHaveBeenCalled()
+  // Live attach lock for sess-r5-live does NOT block an unrelated session.
+  await expect(
+    bindPendingDraftChannel({
+      sessionId: 'sess-r5-other',
+      createdInThisSubmit: true,
+      channelCall: liveChannelSpy as unknown as ChannelCaller,
+    }),
+  ).resolves.toBe(true)
+  expect(liveChannelSpy).toHaveBeenCalledTimes(1)
+  // Clearing draft state while live attach is still held preserves liveBindSessionId until released.
+  expect(draftChannelState.getSnapshot().liveBindSessionId).toBe('sess-r5-live')
+  await act(async () => {
+    releaseLive()
+    releaseLive()
+  })
+  expect(draftChannelState.getSnapshot().liveBindSessionId).toBeUndefined()
+  expect(draftChannelState.isSessionBindInFlight('sess-r5-live')).toBe(false)
+
+  // 5. Round 5 #4: refreshDraftBindVersion verifies mode and verbosity before returning alreadyBound: true.
+  resetDraftChannelRuntime()
+  const makeModeList = (version: number, mode: string, verbosity: string) => ({
+    channels: [
+      {
+        extension: 'plugin/feishu',
+        providerId: 'feishu',
+        instances: [
+          {
+            id: 'bot-r5',
+            label: 'R5 Bot',
+            version,
+            connection: { channel: 'connected', daemon: 'connected' },
+            targets: [{ id: targetId, label: 'R5 Chat', confirmed: true, unavailable: false }],
+            bindings: [{ targetId, label: 'R5 Chat', mode, verbosity, state: 'active' }],
+          },
+        ],
+      },
+    ],
+  })
+
+  // 5a: User switched from sync/verbose to context-only before Retry -> must NOT short-circuit alreadyBound.
+  draftChannelState.setWorkspace('/work/r5')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r5',
+    targetId,
+    targetLabel: 'R5 Chat',
+    mode: 'sync',
+    verbosity: 'verbose',
+    expectedVersion: 4,
+    commandId: 'cmd-r5-mode',
+  })
+  draftChannelState.attachPendingSession('sess-r5-mode')
+  draftChannelState.setBindError({
+    message: 'Unconfirmed timeout',
+    sessionId: 'sess-r5-mode',
+    commandId: 'cmd-r5-mode',
+    mode: 'submit',
+  })
+  draftChannelState.updateSelection({ mode: 'context-only' })
+  const modeMismatchCall = vi.fn(async (method: string, _params?: unknown) => {
+    if (method === 'channels.sessionList') return makeModeList(5, 'sync', 'verbose')
+    if (method === 'channels.sessionBind') return { version: 6, bindings: [] }
+    throw new Error(`unexpected ${method}`)
+  })
+  await expect(
+    bindPendingDraftChannel({
+      sessionId: 'sess-r5-mode',
+      createdInThisSubmit: false,
+      channelCall: modeMismatchCall as unknown as ChannelCaller,
+    }),
+  ).resolves.toBe(true)
+  const modeBindCalls = modeMismatchCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')
+  expect(modeBindCalls).toHaveLength(1)
+  expect(modeBindCalls[0]?.[1]).toMatchObject({
+    sessionId: 'sess-r5-mode',
+    mode: 'context-only',
+    expectedVersion: 5,
+  })
+  expect((modeBindCalls[0]?.[1] as { commandId?: string } | undefined)?.commandId).not.toBe('cmd-r5-mode')
+
+  // 5b: User switched sync/concise -> sync/verbose before Retry -> verbosity mismatch also dispatches sessionBind.
+  resetDraftChannelRuntime()
+  draftChannelState.setWorkspace('/work/r5')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r5',
+    targetId,
+    targetLabel: 'R5 Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 4,
+    commandId: 'cmd-r5-verb',
+  })
+  draftChannelState.attachPendingSession('sess-r5-verb')
+  draftChannelState.setBindError({
+    message: 'Unconfirmed timeout',
+    sessionId: 'sess-r5-verb',
+    commandId: 'cmd-r5-verb',
+    mode: 'submit',
+  })
+  draftChannelState.updateSelection({ verbosity: 'verbose' })
+  const verbMismatchCall = vi.fn(async (method: string, _params?: unknown) => {
+    if (method === 'channels.sessionList') return makeModeList(5, 'sync', 'concise')
+    if (method === 'channels.sessionBind') return { version: 6, bindings: [] }
+    throw new Error(`unexpected ${method}`)
+  })
+  await expect(
+    bindPendingDraftChannel({
+      sessionId: 'sess-r5-verb',
+      createdInThisSubmit: false,
+      channelCall: verbMismatchCall as unknown as ChannelCaller,
+    }),
+  ).resolves.toBe(true)
+  const verbBindCalls = verbMismatchCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')
+  expect(verbBindCalls).toHaveLength(1)
+  expect(verbBindCalls[0]?.[1]).toMatchObject({
+    sessionId: 'sess-r5-verb',
+    mode: 'sync',
+    verbosity: 'verbose',
+    expectedVersion: 5,
+  })
+
+  // 5c: Non-sync mode (context-only) ignores verbosity difference and short-circuits as alreadyBound.
+  resetDraftChannelRuntime()
+  draftChannelState.setWorkspace('/work/r5')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r5',
+    targetId,
+    targetLabel: 'R5 Chat',
+    mode: 'context-only',
+    verbosity: 'verbose',
+    expectedVersion: 4,
+    commandId: 'cmd-r5-ctx',
+  })
+  draftChannelState.attachPendingSession('sess-r5-ctx')
+  draftChannelState.setBindError({
+    message: 'Unconfirmed timeout',
+    sessionId: 'sess-r5-ctx',
+    commandId: 'cmd-r5-ctx',
+    mode: 'submit',
+  })
+  const ctxMatchCall = vi.fn(async (method: string) => {
+    if (method === 'channels.sessionList') return makeModeList(5, 'context-only', 'concise')
+    throw new Error(`unexpected ${method}`)
+  })
+  await expect(
+    bindPendingDraftChannel({
+      sessionId: 'sess-r5-ctx',
+      createdInThisSubmit: false,
+      channelCall: ctxMatchCall as unknown as ChannelCaller,
+    }),
+  ).resolves.toBe(true)
+  expect(ctxMatchCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(0)
+
+  // 6. Round 5 #6: synchronous throw from channelCall clears bindInFlight & bindInFlightSessionId
+  // even when an older stale inflightBind from a prior epoch is still unsettled.
+  resetDraftChannelRuntime()
+  draftChannelState.setWorkspace('/work/r5')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r5',
+    targetId,
+    targetLabel: 'Stale Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 1,
+  })
+  let resolveStaleEpoch!: () => void
+  const staleEpochCall = vi.fn(async () => {
+    await new Promise<void>((resolve) => {
+      resolveStaleEpoch = resolve
+    })
+    return { version: 2, bindings: [] }
+  })
+  const staleEpochPromise = bindPendingDraftChannel({
+    sessionId: 'sess-r5-stale-epoch',
+    createdInThisSubmit: true,
+    channelCall: staleEpochCall as unknown as ChannelCaller,
+  })
+  await vi.waitFor(() => expect(resolveStaleEpoch).toBeTypeOf('function'))
+  expect(draftChannelState.getSnapshot().bindInFlight).toBe(true)
+
+  // Start a new draft epoch while staleEpochPromise is still unsettled, then throw synchronously in channelCall.
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r5',
+    targetId: 'e'.repeat(32),
+    targetLabel: 'Sync Throw Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 2,
+  })
+  const syncThrowCall = (() => {
+    throw new Error('synchronous transport failure')
+  }) as unknown as ChannelCaller
+  await expect(
+    bindPendingDraftChannel({
+      sessionId: 'sess-r5-sync-throw',
+      createdInThisSubmit: true,
+      channelCall: syncThrowCall,
+    }),
+  ).rejects.toThrow('synchronous transport failure')
+  expect(draftChannelState.getSnapshot().bindInFlight).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindInFlightSessionId).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindError?.sessionId).toBe('sess-r5-sync-throw')
+
+  // Settling the older stale epoch later must not disturb a newer in-flight bind.
+  let resolveNewerEpoch!: () => void
+  const newerEpochCall = vi.fn(async () => {
+    await new Promise<void>((resolve) => {
+      resolveNewerEpoch = resolve
+    })
+    return { version: 3, bindings: [] }
+  })
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r5',
+    targetId: 'f'.repeat(32),
+    targetLabel: 'Newer Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 3,
+  })
+  const newerPromise = bindPendingDraftChannel({
+    sessionId: 'sess-r5-newer',
+    createdInThisSubmit: true,
+    channelCall: newerEpochCall as unknown as ChannelCaller,
+  })
+  await vi.waitFor(() => expect(resolveNewerEpoch).toBeTypeOf('function'))
+  resolveStaleEpoch()
+  await expect(staleEpochPromise).resolves.toBe(true)
+  expect(draftChannelState.getSnapshot().bindInFlight).toBe(true)
+  expect(draftChannelState.getSnapshot().bindInFlightSessionId).toBe('sess-r5-newer')
+  resolveNewerEpoch()
+  await expect(newerPromise).resolves.toBe(true)
+  expect(draftChannelState.getSnapshot().bindInFlight).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindInFlightSessionId).toBeUndefined()
 })

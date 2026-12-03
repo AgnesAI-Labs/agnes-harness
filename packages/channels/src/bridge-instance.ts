@@ -99,8 +99,7 @@ export function workspaceAllowed(
   if (row.instance.mode === 'dedicated') return false
   const allowed = effectiveAllowedWorkspaces(row)
   if (!allowed) return true
-  const candidate = sessionWorkspace ?? row.workspace
-  return candidate !== undefined && allowed.includes(candidate)
+  return sessionWorkspace !== undefined && allowed.includes(sessionWorkspace)
 }
 
 export function validateChannelConfiguration(
@@ -347,7 +346,7 @@ export async function startInstanceRow(input: {
     assertRowCurrent,
     (id) => targets?.paired(instance.id, id) ?? false,
     (chat) => subscriptions?.claimsChat(chat) ?? false,
-    (bindingWorkspace) => (row ? workspaceAllowed(row, bindingWorkspace) : true),
+    (bindingWorkspace) => (row ? workspaceAllowed(row, bindingWorkspace) : false),
   )
   let stage = 'workspace'
   let workspace: string | undefined = instance.workspace

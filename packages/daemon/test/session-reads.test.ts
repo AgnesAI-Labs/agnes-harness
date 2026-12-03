@@ -822,6 +822,122 @@ describe('session channels resilient unbind and offline archive detach', () => {
         poolSide.destroy()
         workerSide.destroy()
       }
+
+      // 8. Async spawn() 'error' (e.g. ENOENT/EACCES/EAGAIN with pid === undefined) clears slot.child so
+      //    hasLiveHostProcess('@shared') returns false (allowing offline SQLite scrub and clean closeAll),
+      //    while a live child that HAS a pid keeps hasLiveHostProcess('@shared') true until 'exit'.
+      const pending8 = new PendingChannelDetaches(tables.table('pending_channel_detaches_r8'))
+      const scrubbed8: string[] = []
+      const pool8 = new WorkerPool({
+        workerEntry: '/unused/worker.js',
+        execPath: join(tmpdir(), `agh-missing-node-binary-${process.pid}-${Date.now()}`),
+        config: {
+          profileName: 'p',
+          dataDir: '/unused',
+          socketPath: '/unused/client.sock',
+          workersSocketPath: '/unused/worker.sock',
+          limits: DEFAULT_LIMITS,
+        },
+        profile: { name: 'p', hash: 'h-enoent' } as never,
+        profileFile: '/unused/profile.json',
+        clock: () => 0,
+        onEvent: () => undefined,
+        onRequest: async () => undefined,
+        notices: { emit() {} },
+      })
+      await expect(pool8.acquireSharedWorker()).rejects.toThrow(/failed to spawn/)
+      expect(pool8.hasHostActivity('@shared')).toBe(false)
+      expect(pool8.hasLiveHostProcess('@shared')).toBe(false)
+      await detachArchivedSessionChannels(pool8, 's-after-enoent', '/work/enoent', undefined, {
+        detachPersistedChannels: (id) => {
+          scrubbed8.push(id)
+        },
+        pendingDetaches: pending8,
+        isArchived: () => true,
+      })
+      expect(scrubbed8).toEqual(['s-after-enoent'])
+      await expect(pool8.closeAll(200)).resolves.toBeUndefined()
+
+      // Async spawn() 'error' where exitCode & signalCode stay null and pid is undefined (never spawned):
+      // must clear slot.child so hasLiveHostProcess('@shared') flips false, offline scrub runs, and closeAll succeeds.
+      const pending8b = new PendingChannelDetaches(tables.table('pending_channel_detaches_r8b'))
+      const scrubbed8b: string[] = []
+      const erroredUnspawned = Object.assign(new EventEmitter(), {
+        pid: undefined as number | undefined,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        stdio: [null, null, null, null],
+        kill: vi.fn(() => false),
+      }) as unknown as ChildProcess & EventEmitter
+      const pool8b = new WorkerPool({
+        workerEntry: '/unused/worker.js',
+        config: {
+          profileName: 'p',
+          dataDir: '/unused',
+          socketPath: '/unused/client.sock',
+          workersSocketPath: '/unused/worker.sock',
+          limits: DEFAULT_LIMITS,
+        },
+        profile: { name: 'p', hash: 'h-spawn-err-null' } as never,
+        profileFile: '/unused/profile.json',
+        clock: () => 0,
+        onEvent: () => undefined,
+        onRequest: async () => undefined,
+        notices: { emit() {} },
+        spawn: (() => {
+          queueMicrotask(() =>
+            erroredUnspawned.emit('error', Object.assign(new Error('spawn EAGAIN'), { code: 'EAGAIN' })),
+          )
+          return erroredUnspawned
+        }) as never,
+      })
+      await expect(pool8b.acquireSharedWorker()).rejects.toThrow(/spawn EAGAIN/)
+      expect(pool8b.hasHostActivity('@shared')).toBe(false)
+      expect(pool8b.hasLiveHostProcess('@shared')).toBe(false)
+      await detachArchivedSessionChannels(pool8b, 's-after-eagain', '/work/eagain', undefined, {
+        detachPersistedChannels: (id) => {
+          scrubbed8b.push(id)
+        },
+        pendingDetaches: pending8b,
+        isArchived: () => true,
+      })
+      expect(scrubbed8b).toEqual(['s-after-eagain'])
+      await expect(pool8b.closeAll(200)).resolves.toBeUndefined()
+
+      // Negative case: an error on a child that DID spawn an OS process (defined pid) must NOT drop slot.child.
+      const spawnedWithPid = Object.assign(new EventEmitter(), {
+        pid: 424242,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        stdio: [null, null, null, null],
+        kill: vi.fn(() => true),
+      }) as unknown as ChildProcess &
+        EventEmitter & { pid: number; exitCode: number | null; signalCode: NodeJS.Signals | null }
+      const pool8Pid = new WorkerPool({
+        workerEntry: '/unused/worker.js',
+        config: {
+          profileName: 'p',
+          dataDir: '/unused',
+          socketPath: '/unused/client.sock',
+          workersSocketPath: '/unused/worker.sock',
+          limits: DEFAULT_LIMITS,
+        },
+        profile: { name: 'p', hash: 'h-pid-err' } as never,
+        profileFile: '/unused/profile.json',
+        clock: () => 0,
+        onEvent: () => undefined,
+        onRequest: async () => undefined,
+        notices: { emit() {} },
+        spawn: (() => {
+          queueMicrotask(() => spawnedWithPid.emit('error', new Error('EPIPE ipc error')))
+          return spawnedWithPid
+        }) as never,
+      })
+      await expect(pool8Pid.acquireSharedWorker()).rejects.toThrow(/EPIPE ipc error/)
+      expect(pool8Pid.hasLiveHostProcess('@shared')).toBe(true)
+      spawnedWithPid.exitCode = 1
+      spawnedWithPid.emit('exit', 1, null)
+      expect(pool8Pid.hasLiveHostProcess('@shared')).toBe(false)
     } finally {
       await tables.close()
     }
@@ -918,6 +1034,9 @@ describe('session channels resilient unbind and offline archive detach', () => {
     let emitStatus: ((update: { status: 'auth-expired'; reason?: string }) => void) | undefined
     let injectedPreSend: ((message: string) => Error) | undefined
     let bridgeRuntimeRef: Awaited<ReturnType<typeof startChannelBridge>> | undefined
+    let holdRestartConnect = false
+    let notifyRestartPaused: (() => void) | undefined
+    let releaseRestartConnect: (() => void) | undefined
     const statefulGetterError = new Error('stateful adapter failure')
     Object.defineProperty(statefulGetterError, 'data', {
       enumerable: true,
@@ -1013,6 +1132,12 @@ describe('session channels resilient unbind and offline archive detach', () => {
               const origConnect = adapter.connect.bind(adapter)
               adapter.connect = async (opts) => {
                 emitStatus = opts.onStateChange as typeof emitStatus
+                if (holdRestartConnect) {
+                  notifyRestartPaused?.()
+                  await new Promise<void>((resolve) => {
+                    releaseRestartConnect = resolve
+                  })
+                }
                 return origConnect(opts)
               }
               const origSend = adapter.send.bind(adapter)
@@ -1158,6 +1283,35 @@ describe('session channels resilient unbind and offline archive detach', () => {
       )
       expect(directToolRes.isError).toBe(true)
       expect(directToolRes.structured).toMatchObject({ code: 'CHANNEL_UNAVAILABLE' })
+
+      // Real startChannelBridge in-place reconfigure(): while bot-bridge-1 is mid-restart (removed from
+      // live rows during applyReconfigure), status().reconfiguring === true forces detachSessionChannels
+      // to fail closed; once reconfigure settles, retry unbinds the restarted instance cleanly.
+      holdRestartConnect = true
+      const restartPaused = new Promise<void>((resolve) => {
+        notifyRestartPaused = resolve
+      })
+      const reconfPromise = bridgeRuntimeRef!.reconfigure!({
+        instances: [
+          { id: 'bot-bridge-1', mode: 'shared', credentialRefs: {}, allowFrom: [], requireMention: true },
+        ],
+      })
+      await restartPaused
+      expect(bridgeRuntimeRef!.status()).toMatchObject({ reconfiguring: true, instances: [] })
+      await expect(host.detachSessionChannels!('sess-bridge-presend', dataDir)).rejects.toThrow(
+        'Channel runtime is reconfiguring',
+      )
+      holdRestartConnect = false
+      releaseRestartConnect!()
+      await reconfPromise
+      expect(bridgeRuntimeRef!.status().reconfiguring).toBeUndefined()
+      expect(
+        (bridgeRuntimeRef!.status().instances as Array<{ bindings: unknown[] }>)[0]?.bindings,
+      ).toHaveLength(1)
+      await expect(host.detachSessionChannels!('sess-bridge-presend', dataDir)).resolves.toBeUndefined()
+      expect((bridgeRuntimeRef!.status().instances as Array<{ bindings: unknown[] }>)[0]?.bindings).toEqual(
+        [],
+      )
     } finally {
       await host.close()
       rmSync(root, { recursive: true, force: true })

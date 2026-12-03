@@ -329,14 +329,17 @@ export class ChannelBindings {
         if (
           !target ||
           !this.bindingWorkspaceAllowed(binding.workspace) ||
-          effectiveMode(binding) === 'context-only' ||
           !target.chatType ||
           !(target.provisionalAccount
             ? this.fresh.has(target.id)
-            : Boolean(target.accountId) && chatTargetId(target.accountId!, target.key) === target.id) ||
-          this.runner?.cache.current(target.key)
+            : Boolean(target.accountId) && chatTargetId(target.accountId!, target.key) === target.id)
         )
           continue
+        if (effectiveMode(binding) === 'context-only') {
+          this.fresh.add(target.id)
+          continue
+        }
+        if (this.runner?.cache.current(target.key)) continue
         const wasFresh = this.fresh.has(target.id)
         this.fresh.add(target.id)
         try {
@@ -406,14 +409,7 @@ export class ChannelBindings {
           verbosity: effectiveVerbosity(b),
           capabilities: effectiveCapabilities(b),
           ...(b.workspace !== undefined ? { workspace: b.workspace } : {}),
-          state:
-            b.state === 'pending'
-              ? 'pending'
-              : !this.bindingWorkspaceAllowed(b.workspace)
-                ? 'waiting'
-                : this.fresh.has(b.targetId)
-                  ? 'active'
-                  : 'waiting',
+          state: this.bindingState(b),
         })),
     }
   }
@@ -484,14 +480,7 @@ export class ChannelBindings {
         verbosity: effectiveVerbosity(binding),
         capabilities: effectiveCapabilities(binding),
         ...(binding.workspace !== undefined ? { workspace: binding.workspace } : {}),
-        state:
-          binding.state === 'pending'
-            ? 'pending'
-            : !this.bindingWorkspaceAllowed(binding.workspace)
-              ? 'waiting'
-              : this.fresh.has(binding.targetId)
-                ? 'active'
-                : 'waiting',
+        state: this.bindingState(binding),
       })),
     }
   }
@@ -788,6 +777,12 @@ export class ChannelBindings {
     const key = target.key
     await this.runner?.activate(key, () => this.liveChatTarget(key, target))
     this.runner?.updateTarget(key, this.liveChatTarget(key, target))
+  }
+  private bindingState(binding: Binding): 'active' | 'pending' | 'waiting' {
+    if (binding.state === 'pending') return 'pending'
+    return this.bindingWorkspaceAllowed(binding.workspace) && this.fresh.has(binding.targetId)
+      ? 'active'
+      : 'waiting'
   }
   private save() {
     this.assertCurrent()

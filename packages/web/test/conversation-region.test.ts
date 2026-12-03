@@ -8,6 +8,7 @@ import {
   draftChannelState,
   registerDraftChannelBridge,
   resetDraftChannelRuntime,
+  retryDraftChannelBindAndSend,
 } from '../src/channels/draft-channel-state.js'
 import { CHANNELS_CHANGED } from '../src/pages/channel-model.js'
 import { CONVERSATION_SLOT } from '../src/region-slots.js'
@@ -995,6 +996,38 @@ describe('rendered conversation region', () => {
       await foreignPromise
     })
 
+    // Round 5 #1: foreign in-flight bind with NO pendingSessionId (attempt-1 createdInThisSubmit OR bindError.sessionId)
+    // must STILL NOT lock session-inflight-ui!
+    await act(async () => {
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-feishu-inflight',
+        targetId,
+        targetLabel: 'Deploy Room',
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: 12,
+      })
+    })
+    let foreignNoPendingPromise!: Promise<boolean>
+    await act(async () => {
+      foreignNoPendingPromise = bindPendingDraftChannel({
+        sessionId: 'session-other-no-pending',
+        createdInThisSubmit: true,
+        channelCall: channelCall as unknown as ChannelCaller,
+      })
+    })
+    expect(draftChannelState.getSnapshot().pendingSessionId).toBeUndefined()
+    expect(draftChannelState.getSnapshot().bindInFlightSessionId).toBe('session-other-no-pending')
+    expect(capsule.getAttribute('aria-busy')).toBeNull()
+    expect(
+      document.querySelector<HTMLButtonElement>(`[data-testid="channel-live-target-${targetId}"]`)?.disabled,
+    ).toBe(false)
+    await act(async () => {
+      resolveInFlightBind?.()
+      await foreignNoPendingPromise
+    })
+
     // Draft mode: handleCreateNow synchronously guards against bindInFlight and DraftSelectionCard disables Create Now.
     await act(async () => {
       runtime?.session.setSession(undefined)
@@ -1021,6 +1054,54 @@ describe('rendered conversation region', () => {
     }, committed)
     expect(createNowBtn.disabled).toBe(false)
 
+    // Round 5 #3: when isDraft is true and draft.bindError carries a sessionId, capsule reflects error state
+    // and suppresses background expectedVersion sync from channels.overview.
+    serverVersion = 25
+    await act(async () => {
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-feishu-inflight',
+        targetId,
+        targetLabel: 'Deploy Room',
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: 12,
+        commandId: 'cmd-draft-pinned',
+      })
+      draftChannelState.setBindError({
+        message: 'Previous draft submit failed',
+        sessionId: 'sess-prev-draft',
+        commandId: 'cmd-draft-pinned',
+        mode: 'submit',
+      })
+    })
+    expect(draftCapsule.getAttribute('data-channel-state')).toBe('error')
+    const draftRefreshBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-popover-refresh"]',
+    )!
+    await act(async () => draftRefreshBtn.click())
+    await vi.waitFor(() =>
+      expect(channelCall.mock.calls.filter(([m]) => m === 'channels.overview').length).toBeGreaterThanOrEqual(
+        2,
+      ),
+    )
+    expect(draftChannelState.getSnapshot().selection?.expectedVersion).toBe(12)
+    expect(draftChannelState.getSnapshot().selection?.commandId).toBe('cmd-draft-pinned')
+    expect(draftChannelState.getSnapshot().bindError?.commandId).toBe('cmd-draft-pinned')
+
+    // Clear bindError before exercising Create Now bindInFlight race.
+    await act(async () => {
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-feishu-inflight',
+        targetId,
+        targetLabel: 'Deploy Room',
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: 25,
+      })
+    })
+
     let draftBindPromise!: Promise<boolean>
     await act(async () => {
       draftBindPromise = bindPendingDraftChannel({
@@ -1037,6 +1118,239 @@ describe('rendered conversation region', () => {
     await act(async () => {
       resolveInFlightBind?.()
       await draftBindPromise
+    })
+  })
+
+  it('enforces symmetric live attach lock with DraftChannelBindBanner and synchronously guards handleUpdateBinding & handleUnbind during draft bindInFlight', async () => {
+    document.documentElement.lang = 'en'
+    const targetId = '9'.repeat(32)
+    const activeTargetId = '8'.repeat(32)
+    let version = 4
+    let showActiveBinding = false
+    let resolveBind: (() => void) | undefined
+    let rejectBind: ((err: Error) => void) | undefined
+    const submitComposer = vi.fn()
+    const provider = {
+      extension: 'plugin/feishu',
+      packageId: '@test/feishu',
+      rowId: 'feishu',
+      bindingAvailable: true,
+      configSchema: {},
+      manifest: {
+        id: 'feishu',
+        displayName: 'Feishu',
+        credentials: { required: [], optional: [] },
+      },
+    }
+    const channelCall = vi.fn(async (method: string) => {
+      if (method === 'channels.availability') {
+        return {
+          providers: [provider],
+          installedChannels: [{ packageId: '@test/feishu', state: 'active', displayName: 'Feishu' }],
+        }
+      }
+      if (method === 'channels.sessionList') {
+        return {
+          channels: [
+            {
+              extension: 'plugin/feishu',
+              providerId: 'feishu',
+              instances: [
+                {
+                  id: 'bot-sym',
+                  label: 'Sym Bot',
+                  version,
+                  connection: { channel: 'connected', daemon: 'connected' },
+                  targets: [
+                    { id: targetId, label: 'Sym Chat', confirmed: true, unavailable: false },
+                    { id: activeTargetId, label: 'Bound Chat', confirmed: true, unavailable: false },
+                  ],
+                  bindings: showActiveBinding
+                    ? [
+                        {
+                          targetId: activeTargetId,
+                          label: 'Bound Chat',
+                          mode: 'sync',
+                          verbosity: 'concise',
+                          state: 'active',
+                        },
+                      ]
+                    : [],
+                },
+              ],
+            },
+          ],
+        }
+      }
+      if (method === 'channels.sessionBind') {
+        await new Promise<void>((resolve, reject) => {
+          resolveBind = resolve
+          rejectBind = reject
+        })
+        return { version: ++version, bindings: [] }
+      }
+      if (method === 'channels.sessionUpdate') return { version: ++version, bindings: [] }
+      if (method === 'channels.sessionUnbind') return { version: ++version, bindings: [] }
+      if (method === 'channels.overview') return { channels: [], sessions: [] }
+      throw new Error(`unexpected ${method}`)
+    })
+
+    draftChannelState.setWorkspace('/work/sym')
+    draftChannelState.select({
+      extension: 'plugin/feishu',
+      instanceId: 'bot-sym',
+      targetId,
+      targetLabel: 'Sym Chat',
+      mode: 'sync',
+      verbosity: 'concise',
+      expectedVersion: 4,
+    })
+    draftChannelState.setBindError({
+      message: 'Initial bind failed',
+      sessionId: 'session-sym-lock',
+      commandId: 'cmd-sym-1',
+      mode: 'submit',
+    })
+    registerDraftChannelBridge({
+      channelCall: channelCall as unknown as ChannelCaller,
+      submitComposer,
+    })
+    runtime = await mountRenderedIndex()
+    runtime.session.setSession('session-sym-lock')
+
+    // Banner is rendered for session-sym-lock and initially enabled.
+    await vi.waitFor(
+      () => expect(document.querySelector('[data-testid="draft-channel-bind-error"]')).not.toBeNull(),
+      committed,
+    )
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.disabled).toBe(
+      false,
+    )
+
+    const capsule = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>('[data-testid="session-channel-capsule"]')
+      expect(node).toBeTruthy()
+      return node!
+    }, committed)
+    await act(async () => capsule.click())
+
+    const liveTarget = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>(
+        `[data-testid="channel-live-target-${targetId}"]`,
+      )
+      expect(node).toBeTruthy()
+      return node!
+    }, committed)
+    await act(async () => liveTarget.click())
+
+    // Round 5 #2: clicking live Attach acquires per-session live bind lock -> disables DraftChannelBindBanner actions
+    // and prevents concurrent retryDraftChannelBindAndSend / bindPendingDraftChannel for session-sym-lock.
+    const attachBtn = document.querySelector<HTMLButtonElement>('[data-testid="channel-live-attach"]')!
+    await act(async () => attachBtn.click())
+    await vi.waitFor(() => expect(rejectBind).toBeTypeOf('function'), committed)
+    expect(draftChannelState.getSnapshot().liveBindSessionId).toBe('session-sym-lock')
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.disabled).toBe(
+      true,
+    )
+    expect(
+      document.querySelector<HTMLButtonElement>('[data-testid="draft-channel-send-local"]')?.disabled,
+    ).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="draft-channel-cancel"]')?.disabled).toBe(
+      true,
+    )
+
+    retryDraftChannelBindAndSend()
+    expect(submitComposer).not.toHaveBeenCalled()
+    await expect(
+      bindPendingDraftChannel({
+        sessionId: 'session-sym-lock',
+        createdInThisSubmit: false,
+        channelCall: channelCall as unknown as ChannelCaller,
+      }),
+    ).rejects.toThrow()
+    expect(channelCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(1)
+
+    // Rejecting live attach releases the lock in finally and re-enables the banner buttons.
+    await act(async () => rejectBind?.(new Error('Attach failed')))
+    await vi.waitFor(
+      () =>
+        expect(
+          document.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.disabled,
+        ).toBe(false),
+      committed,
+    )
+    expect(draftChannelState.getSnapshot().liveBindSessionId).toBeUndefined()
+
+    // Round 5 #5: handleUpdateBinding and handleUnbind synchronously guard against draft bindInFlight for this session.
+    showActiveBinding = true
+    await act(async () => {
+      draftChannelState.clear()
+      window.dispatchEvent(new Event(CHANNELS_CHANGED))
+    })
+    const notifyRadio = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLInputElement>('[data-testid="channel-mode-notify-approve"]')
+      expect(node).toBeTruthy()
+      return node!
+    }, committed)
+    const unbindBtn = document.querySelector<HTMLButtonElement>('[data-testid="channel-binding-unbind"]')!
+    expect(notifyRadio.disabled).toBe(false)
+    expect(unbindBtn.disabled).toBe(false)
+
+    // Start draft bind for session-sym-lock and click mode update in the SAME synchronous tick before re-render.
+    await act(async () => {
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-sym',
+        targetId,
+        targetLabel: 'Sym Chat',
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: version,
+      })
+      draftChannelState.attachPendingSession('session-sym-lock')
+    })
+    let bindForUpdateGuard!: Promise<boolean>
+    await act(async () => {
+      bindForUpdateGuard = bindPendingDraftChannel({
+        sessionId: 'session-sym-lock',
+        createdInThisSubmit: false,
+        channelCall: channelCall as unknown as ChannelCaller,
+      })
+      notifyRadio.click()
+    })
+    expect(channelCall.mock.calls.filter(([m]) => m === 'channels.sessionUpdate')).toHaveLength(0)
+    await act(async () => {
+      resolveBind?.()
+      await bindForUpdateGuard
+    })
+
+    // Start another draft bind for session-sym-lock and click Unbind in the SAME synchronous tick before re-render.
+    await act(async () => {
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-sym',
+        targetId,
+        targetLabel: 'Sym Chat',
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: version,
+      })
+      draftChannelState.attachPendingSession('session-sym-lock')
+    })
+    await vi.waitFor(() => expect(unbindBtn.disabled).toBe(false), committed)
+    let bindForUnbindGuard!: Promise<boolean>
+    await act(async () => {
+      bindForUnbindGuard = bindPendingDraftChannel({
+        sessionId: 'session-sym-lock',
+        createdInThisSubmit: false,
+        channelCall: channelCall as unknown as ChannelCaller,
+      })
+      unbindBtn.click()
+    })
+    expect(channelCall.mock.calls.filter(([m]) => m === 'channels.sessionUnbind')).toHaveLength(0)
+    await act(async () => {
+      resolveBind?.()
+      await bindForUnbindGuard
     })
   })
 })

@@ -116,7 +116,7 @@ export interface ChannelConfiguration {
   instances: ChannelInstance[]
 }
 export interface ChannelRuntime {
-  status(): JsonValue
+  status(): Record<string, JsonValue> & { reconfiguring?: boolean }
   session?(session: { id: string; workspace: string }): Promise<JsonValue>
   binding?(
     action: 'bind' | 'unbind' | 'update',

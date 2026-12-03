@@ -53,6 +53,7 @@ export type InboundDeps = {
   ) => Promise<boolean>
   onNewSession?: (oldKey: string) => Promise<void>
   onHistoryRefused?: (key: string) => void
+  canRoute?: (key: string, session?: BoundSession) => boolean
   assertSendable?: () => void
   onSent?: (ref: MessageRef) => void
   signal?: AbortSignal
@@ -135,7 +136,7 @@ export class Inbound {
   }
 
   private async process(event: ChannelEvent, intent: InboundIntent): Promise<void> {
-    if (this.paused.has(intent.sessionKey)) return
+    if (this.paused.has(intent.sessionKey) || !this.canRoute(intent.sessionKey)) return
     if (
       this.isStopped() ||
       !this.canSendAdapter() ||
@@ -155,13 +156,31 @@ export class Inbound {
     } catch {
       this.safeWarn('channel event claim unavailable; treating event as already processed')
     }
-    if (!fresh || !this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
+    if (
+      !fresh ||
+      !this.canSendAdapter() ||
+      this.paused.has(intent.sessionKey) ||
+      !this.canRoute(intent.sessionKey)
+    )
+      return
 
     if (this.refused.has(intent.sessionKey)) {
       if (this.dependencies.onNewSession === undefined) return
-      if (this.isStopped() || !this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
+      if (
+        this.isStopped() ||
+        !this.canSendAdapter() ||
+        this.paused.has(intent.sessionKey) ||
+        !this.canRoute(intent.sessionKey)
+      )
+        return
       await this.dependencies.onNewSession(intent.sessionKey)
-      if (this.isStopped() || !this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
+      if (
+        this.isStopped() ||
+        !this.canSendAdapter() ||
+        this.paused.has(intent.sessionKey) ||
+        !this.canRoute(intent.sessionKey)
+      )
+        return
       this.refused.delete(intent.sessionKey)
       const ref = await this.dependencies.adapter.send(chatTarget(event), {
         blocks: [{ kind: 'text', markdown: '已开始新会话' }],
@@ -185,7 +204,12 @@ export class Inbound {
     }
 
     const { session, created } = await this.dependencies.cache.get(intent.sessionKey)
-    if (!this.canSendAdapter() || this.paused.has(intent.sessionKey) || this.refused.has(intent.sessionKey))
+    if (
+      !this.canSendAdapter() ||
+      this.paused.has(intent.sessionKey) ||
+      this.refused.has(intent.sessionKey) ||
+      !this.canRoute(intent.sessionKey, session)
+    )
       return
     if (
       possibleApproval &&
@@ -194,7 +218,13 @@ export class Inbound {
     ) {
       return
     }
-    if (!this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
+    if (
+      !this.canSendAdapter() ||
+      this.paused.has(intent.sessionKey) ||
+      this.refused.has(intent.sessionKey) ||
+      !this.canRoute(intent.sessionKey, session)
+    )
+      return
     if (attention !== 'respond') return
     if (created) this.dependencies.onCreated?.(intent.sessionKey, session)
     const credential = whitelistCredential(
@@ -224,7 +254,14 @@ export class Inbound {
         this.safeWarn('channel participant join failed', { sessionKey: intent.sessionKey })
       }
     }
-    if (!this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
+    if (
+      !this.canSendAdapter() ||
+      this.paused.has(intent.sessionKey) ||
+      this.refused.has(intent.sessionKey) ||
+      this.dependencies.cache.current(intent.sessionKey) !== session ||
+      !this.canRoute(intent.sessionKey, session)
+    )
+      return
 
     if (intent.kind === 'command' && intent.command !== undefined) {
       const command = parseCommand(`/${intent.command.name} ${intent.command.args.join(' ')}`)
@@ -235,7 +272,12 @@ export class Inbound {
             await this.dependencies.onNewSession?.(intent.sessionKey)
           },
         })
-        if (!this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
+        if (
+          !this.canSendAdapter() ||
+          this.paused.has(intent.sessionKey) ||
+          !this.canRoute(intent.sessionKey, command.name === 'new' ? undefined : session)
+        )
+          return
         const ref = await this.dependencies.adapter.send(
           {
             chatId: event.chat.id,
@@ -288,7 +330,8 @@ export class Inbound {
     if (
       !this.canSendAdapter() ||
       this.paused.has(intent.sessionKey) ||
-      this.dependencies.cache.current(intent.sessionKey) !== session
+      this.dependencies.cache.current(intent.sessionKey) !== session ||
+      !this.canRoute(intent.sessionKey, session)
     )
       return
     if (this.refused.has(intent.sessionKey)) return
@@ -306,7 +349,8 @@ export class Inbound {
       this.refused.has(intent.sessionKey) ||
       !this.canSendAdapter() ||
       this.paused.has(intent.sessionKey) ||
-      this.dependencies.cache.current(intent.sessionKey) !== session
+      this.dependencies.cache.current(intent.sessionKey) !== session ||
+      !this.canRoute(intent.sessionKey, session)
     )
       return
     await session.followUp(intent.content, options)
@@ -322,11 +366,23 @@ export class Inbound {
 
   private acknowledge(event: Extract<ChannelEvent, { kind: 'message' }>, sessionKey: string): void {
     const reaction = this.dependencies.adapter.react
-    if (reaction === undefined || this.isStopped() || !this.canSendAdapter() || this.paused.has(sessionKey))
+    if (
+      reaction === undefined ||
+      this.isStopped() ||
+      !this.canSendAdapter() ||
+      this.paused.has(sessionKey) ||
+      !this.canRoute(sessionKey)
+    )
       return
     void settleReaction(
       Promise.resolve().then(() => {
-        if (this.isStopped() || !this.canSendAdapter() || this.paused.has(sessionKey)) return
+        if (
+          this.isStopped() ||
+          !this.canSendAdapter() ||
+          this.paused.has(sessionKey) ||
+          !this.canRoute(sessionKey)
+        )
+          return
         return reaction.call(
           this.dependencies.adapter,
           { chatId: event.chat.id, messageId: event.messageId },
@@ -336,6 +392,14 @@ export class Inbound {
       this.dependencies.ackTimeoutMs ?? 1_000,
       this.dependencies.signal,
     ).catch(() => this.safeWarn('channel acknowledgement reaction failed', { eventId: event.eventId }))
+  }
+
+  private canRoute(key: string, session?: BoundSession): boolean {
+    try {
+      return this.dependencies.canRoute?.(key, session) ?? true
+    } catch {
+      return false
+    }
   }
 
   private canSendAdapter(): boolean {
