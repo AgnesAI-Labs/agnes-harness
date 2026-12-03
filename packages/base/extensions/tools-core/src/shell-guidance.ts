@@ -33,6 +33,36 @@ export async function shellSetupFailure(ctx: ToolContext, error: unknown): Promi
   return { ...(await toolFailure(ctx, code, message)), details: diagnostic, structured: diagnostic }
 }
 
+/** The POSIX sandboxes' own denial wording: Seatbelt (EPERM), Landlock (EACCES) and a read-only bind (EROFS). */
+const SANDBOX_DENIAL = /operation not permitted|permission denied|read-only file system/i
+
+/**
+ * A command that ran under AGH's file sandbox, exited non-zero and printed a permission error may
+ * have been stopped by the sandbox rather than by the files' own permissions. The output alone
+ * cannot tell which, so the note says "may". Windows reports through its own setup failures.
+ */
+export function sandboxDenialNote(
+  ctx: ToolContext,
+  exitCode: number,
+  stdout: string,
+  stderr: string,
+): string | undefined {
+  const enforcement = ctx.sandbox.enforcement()
+  if (exitCode <= 0 || enforcement.level === 'none' || !enforcement.scope.includes('file')) return undefined
+  if (enforcement.boundary) return undefined
+  if (!SANDBOX_DENIAL.test(`${stdout}\n${stderr}`)) return undefined
+  return "[the command reported a permission error while running inside AGH's sandbox, which may have blocked a path outside the folders this session may read or write. Prefer a path inside the workspace; if the command needs that path, ask the user to allow access to it instead of retrying it unchanged.]"
+}
+
+/** The notes a finished command's output earns, in the order they are shown. */
+export function commandNotes(ctx: ToolContext, exitCode: number, stdout: string, stderr: string): string[] {
+  return [
+    packageListsNote(stdout, stderr),
+    commandNetworkNote(ctx, stdout, stderr),
+    sandboxDenialNote(ctx, exitCode, stdout, stderr),
+  ].filter((note): note is string => note !== undefined)
+}
+
 export function commandNetworkNote(ctx: ToolContext, stdout: string, stderr: string): string | undefined {
   if (ctx.sandbox.enforcement().boundary?.contract !== 'windows-write-restricted-v1') return undefined
   const output = `${stdout}\n${stderr}`

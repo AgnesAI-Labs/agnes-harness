@@ -2,14 +2,13 @@ import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { failureCode, toolFailure } from '../../tools-core/src/guards/feedback.js'
 import { guardedCommandResult } from '../../tools-core/src/guards/output.js'
 import {
-  commandNetworkNote,
+  commandNotes,
   DEADLINE_ADVICE,
   deadlineStop,
   deadlineWait,
   deadlineYield,
   FOREGROUND_WAIT_MAX_MS,
   jobToolsHint,
-  packageListsNote,
   shellGuidance,
   shellSetupFailure,
   signalNote,
@@ -100,8 +99,7 @@ export async function runShellJob(
       job.status === 'running'
         ? `\n[processes this command started in the background (with & or nohup) keep running as background job ${id}; ${hint}]`
         : ''
-    const packageLists = packageListsNote(job.stdout, job.stderr)
-    const networkNote = commandNetworkNote(ctx, job.stdout, job.stderr)
+    const outputNotes = commandNotes(ctx, job.signal ? -1 : (code ?? -1), job.stdout, job.stderr)
     return {
       structured: { jobId: id, status: job.status },
       ...(await guardedCommandResult(
@@ -110,7 +108,7 @@ export async function runShellJob(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${packageLists ? `\n${packageLists}` : ''}${networkNote ? `\n${networkNote}` : ''}${ended}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code}]${job.truncated ? ' [capture limit reached]' : ''}`,
+          )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code}]${job.truncated ? ' [capture limit reached]' : ''}`,
       )),
       ...(code === 0 ? {} : { isError: true }),
       details: {

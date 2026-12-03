@@ -5,11 +5,10 @@ import { runShellJob } from '../../../jobs/src/shell.js'
 import { failureCode, toolFailure } from '../guards/feedback.js'
 import { guardedCommandResult } from '../guards/output.js'
 import {
-  commandNetworkNote,
+  commandNotes,
   DEADLINE_ADVICE,
   deadlineStop,
   deadlineWait,
-  packageListsNote,
   shellGuidance,
   shellSetupFailure,
   timeoutGuidance,
@@ -126,10 +125,7 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
       const parts: string[] = shellGuidance(ctx, args.command, r.stoppedProcesses)
       if (r.stdout) parts.push(r.stdout.replace(/\n$/, ''))
       if (r.stderr) parts.push(`[stderr]\n${r.stderr.replace(/\n$/, '')}`)
-      const packageLists = packageListsNote(r.stdout, r.stderr)
-      if (packageLists) parts.push(packageLists)
-      const networkNote = commandNetworkNote(ctx, r.stdout, r.stderr)
-      if (networkNote) parts.push(networkNote)
+      parts.push(...commandNotes(ctx, r.code, r.stdout, r.stderr))
       // An executor that reports nothing (a third-party seam) still has the kernel's cut-off behind it,
       // so only then is a killed-looking result that took the whole limit read as the timeout it was.
       const timedOut = r.timedOut ?? (r.code < 0 && Date.now() - startedAt >= timeoutMs)

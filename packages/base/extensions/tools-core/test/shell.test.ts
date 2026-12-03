@@ -1049,3 +1049,54 @@ it('reports measured descendant cleanup and PowerShell wrapper guidance, without
     if (i === 2) expect(timeout).toContain('timed out 2 times')
   }
 })
+
+describe('shell when a sandboxed command reports a permission error', () => {
+  const NOTE = 'may have blocked a path outside the folders this session may read or write'
+  const sandboxed = (base: ReturnType<typeof fakeToolContext>, level: 'full' | 'none' = 'full') => ({
+    ...base,
+    sandbox: {
+      ...base.sandbox,
+      enforcement: () => ({ level, scope: level === 'none' ? [] : ['file' as const] }),
+    },
+  })
+  const viaJob = (stdout: string, stderr: string, code: number, level?: 'full' | 'none') => {
+    const jobs = new ShellJobs()
+    const view = { id: 'job-1', status: code === 0 ? 'completed' : 'failed', stdout, stderr, code }
+    vi.spyOn(jobs, 'start').mockResolvedValue({ ...view, status: 'running', code: null } as never)
+    vi.spyOn(jobs, 'wait').mockResolvedValue(view as never)
+    return createShellTool(jobs).execute({ command: 'touch ~/x' }, sandboxed(fakeToolContext(), level))
+  }
+  const viaExec = (stdout: string, stderr: string, code: number, level?: 'full' | 'none') =>
+    shellTool.execute(
+      { command: 'touch ~/x' },
+      sandboxed(fakeToolContext({ exec: () => ({ code, stdout, stderr }) }), level),
+    )
+
+  it.each([
+    ['a session job', viaJob],
+    ['the foreground executor', viaExec],
+  ] as const)('through %s, says the sandbox may have blocked it', async (_path, run) => {
+    for (const line of [
+      'touch: /etc/agh-test: Operation not permitted',
+      'bash: /etc/hosts: Permission denied',
+      "touch: cannot touch '/usr/x': Read-only file system",
+    ]) {
+      const text = textOf(await run('', `${line}\n`, 1))
+      expect(text).toContain(NOTE)
+      expect(text.indexOf(NOTE)).toBeGreaterThan(text.indexOf(line))
+      expect(text).toMatch(/\[exit 1\]$/)
+    }
+  })
+
+  it.each([
+    ['a session job', viaJob],
+    ['the foreground executor', viaExec],
+  ] as const)(
+    'through %s, adds nothing unsandboxed, on success, or without the error',
+    async (_path, run) => {
+      expect(textOf(await run('', 'touch: x: Operation not permitted\n', 1, 'none'))).not.toContain(NOTE)
+      expect(textOf(await run('Permission denied is a phrase\n', '', 0))).not.toContain(NOTE)
+      expect(textOf(await run('', 'make: *** [all] Error 2\n', 2))).not.toContain(NOTE)
+    },
+  )
+})
