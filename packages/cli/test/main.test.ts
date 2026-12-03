@@ -1,6 +1,7 @@
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
@@ -10,6 +11,7 @@ import {
   type ComputerUseDriverPlatform,
   defaultProcessIdentity,
   evaluateFixedComputerUsePlatformAdmission,
+  initializeHomeLocked,
 } from '@agnes/host'
 import { appendRowAsOlderBuild, createTestHost } from '@agnes/host/testkit'
 import { ResourceOperationFailure } from '@agnes/resource-control-cli'
@@ -650,14 +652,14 @@ describe('main', () => {
   // same way every other process does. Proven with a live owner record planted in one home only: the
   // status comes back running exactly when that home is the one addressed.
   describe('daemon status addresses the home the environment names', () => {
-    async function plantLiveOwner(home: string): Promise<void> {
+    async function plantLiveOwner(home: string, pid = process.pid): Promise<void> {
       const scope = await resolveDaemonScope({ home, env: { HOME: home }, allowMissingProfile: true })
-      const identity = await defaultProcessIdentity(process.pid)
+      const identity = await defaultProcessIdentity(pid)
       if (identity.state !== 'alive')
         throw new Error(`cannot identify this process: ${JSON.stringify(identity)}`)
       const bytes = Buffer.from(
         JSON.stringify({
-          pid: process.pid,
+          pid,
           processStartId: identity.startId,
           generation: randomUUID(),
           startedAt: new Date().toISOString(),
@@ -671,6 +673,14 @@ describe('main', () => {
         mkdirSync(dirname(scope.ownerPath), { recursive: true })
         writeFileSync(scope.ownerPath, bytes)
       }
+    }
+
+    function createLegacyDefaultHome(osHome: string): { legacyHome: string; markerFile: string } {
+      const legacyHome = join(osHome, '.agh')
+      mkdirSync(legacyHome, { recursive: true })
+      const markerFile = join(legacyHome, 'legacy-state.txt')
+      writeFileSync(markerFile, 'legacy layout')
+      return { legacyHome, markerFile }
     }
 
     it.each([['only AGH_HOME', (planted: string, _other: string) => ({ AGH_HOME: planted })]])(
@@ -694,6 +704,106 @@ describe('main', () => {
       expect(await main(['daemon', 'status'], h.io, h.boot), h.err()).toBe(1)
       expect(JSON.parse(h.out())).toEqual({ running: false })
     })
+
+    it('uses explicit --home for startup preflight, diagnostics and daemon status without touching a legacy default home', async () => {
+      const dir = scratch()
+      const osHome = join(dir, 'os-home')
+      const { legacyHome, markerFile } = createLegacyDefaultHome(osHome)
+      const targetHome = join(dir, 'target-home')
+      await initializeHomeLocked(targetHome, 'local-dev')
+      await plantLiveOwner(targetHome)
+      const h = harness(dir, {}, { HOME: osHome, AGH_HOME: 'relative/ignored' })
+      expect(await main(['daemon', 'status', '--home', 'target-home'], h.io), h.err()).toBe(0)
+      expect(JSON.parse(h.out())).toMatchObject({ running: true, owner: { pid: process.pid } })
+      expect(existsSync(join(targetHome, 'diagnostics', 'errors.jsonl'))).toBe(true)
+      expect(readdirSync(legacyHome)).toEqual(['legacy-state.txt'])
+      expect(readFileSync(markerFile, 'utf8')).toBe('legacy layout')
+    })
+
+    // guards-allow-platform: POSIX SIGTERM stops the sacrificial owner child directly.
+    it.skipIf(process.platform === 'win32')(
+      'stops a live daemon via --home when default ~/.agh uses an unsupported legacy layout',
+      async () => {
+        const dir = scratch()
+        const osHome = join(dir, 'os-home')
+        const { legacyHome, markerFile } = createLegacyDefaultHome(osHome)
+        const targetHome = join(dir, 'desktop-home')
+        await initializeHomeLocked(targetHome, 'local-dev')
+        const child = spawn(
+          process.execPath,
+          [
+            '-e',
+            "process.on('SIGTERM', () => process.exit(0)); process.send('ready'); setInterval(() => {}, 1000)",
+          ],
+          { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] },
+        )
+        try {
+          await new Promise<void>((resolveReady, rejectReady) => {
+            const onReady = () => {
+              child.off('error', onError)
+              child.off('exit', onExit)
+              resolveReady()
+            }
+            const onError = (error: Error) => {
+              child.off('message', onReady)
+              child.off('exit', onExit)
+              rejectReady(error)
+            }
+            const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+              child.off('message', onReady)
+              child.off('error', onError)
+              rejectReady(new Error(`child exited before ready (${code}/${signal})`))
+            }
+            child.once('message', onReady)
+            child.once('error', onError)
+            child.once('exit', onExit)
+          })
+          if (child.pid === undefined) throw new Error('child pid unavailable')
+          await plantLiveOwner(targetHome, child.pid)
+          const h = harness(dir, {}, { HOME: osHome })
+          expect(await main(['daemon', 'stop', '--home', targetHome], h.io), h.err()).toBe(0)
+          expect(h.out()).toBe('stopped\n')
+          expect(existsSync(join(targetHome, 'diagnostics', 'errors.jsonl'))).toBe(true)
+          expect(readdirSync(legacyHome)).toEqual(['legacy-state.txt'])
+          expect(readFileSync(markerFile, 'utf8')).toBe('legacy layout')
+        } finally {
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+        }
+      },
+    )
+
+    it('rejects an unsupported legacy --home with E_HOME_VERSION and leaves it unmodified', async () => {
+      const dir = scratch()
+      const osHome = join(dir, 'os-home')
+      const legacyTarget = join(dir, 'legacy-target')
+      mkdirSync(legacyTarget, { recursive: true })
+      writeFileSync(join(legacyTarget, 'old.txt'), 'keep me')
+      const h = harness(dir, {}, { HOME: osHome })
+      expect(await main(['daemon', 'stop', '--home', legacyTarget], h.io)).toBe(1)
+      expect(h.err()).toContain('E_HOME_VERSION')
+      expect(h.err()).toContain(legacyTarget)
+      expect(readdirSync(legacyTarget)).toEqual(['old.txt'])
+      expect(existsSync(join(osHome, '.agh'))).toBe(false)
+    })
+
+    it.each([
+      ['missing --home value', ['daemon', 'stop', '--home'], {}, '--home needs a value'],
+      ['empty --home value', ['daemon', 'stop', '--home', ''], {}, '--home needs a value'],
+      ['whitespace --home value', ['daemon', 'stop', '--home', '   '], {}, '--home needs a value'],
+      ['invalid --profile', ['daemon', 'stop', '--profile', '../bad'], {}, 'invalid profile name'],
+      ['invalid AGNES_PROFILE', ['daemon', 'stop'], { AGNES_PROFILE: '../bad' }, 'invalid profile name'],
+    ])(
+      'returns usage error for %s without touching a legacy default home',
+      async (_label, argv, extraEnv, expectedError) => {
+        const dir = scratch()
+        const osHome = join(dir, 'os-home')
+        const { legacyHome } = createLegacyDefaultHome(osHome)
+        const h = harness(dir, {}, { HOME: osHome, ...extraEnv })
+        expect(await main(argv, h.io)).toBe(2)
+        expect(h.err()).toContain(expectedError)
+        expect(readdirSync(legacyHome)).toEqual(['legacy-state.txt'])
+      },
+    )
   })
 
   it('reports the version off the manifest rather than a literal', () => {

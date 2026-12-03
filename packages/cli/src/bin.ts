@@ -11,7 +11,7 @@ import type { LocalBootDeps } from './boot/local.js'
 import { installSignalLadder } from './boot/signals.js'
 import { dispatchProfileCli, isProfileCommand, prepareCommandArgs, resolveMode } from './command-entry.js'
 import { commandHelp } from './command-help.js'
-import type { BranchContext } from './commands/bin-branches.js'
+import type { BranchContext, DaemonCommandArgs } from './commands/bin-branches.js'
 import type { ExportIntoRequest } from './commands/export-into.js'
 import { BootError, ExitCode, SIGNAL_EXIT_CODES, type SignalName, UsageError } from './errors.js'
 import { mistypedCommand } from './suggest.js'
@@ -175,10 +175,18 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
   }
 
   if (io.desktop?.shutdown.aborted) return ExitCode.OK
+  let daemonArgs: DaemonCommandArgs | undefined
+  if (p.command === 'daemon') {
+    try {
+      daemonArgs = (await branches()).parseDaemonCommandArgs(p.rest, io)
+    } catch (error) {
+      return (await import('./command-failure.js')).reportCommandFailure(error, p.command, io, p.json)
+    }
+  }
   const { makeEphemeralHome, resolveHome } = await import('./boot/inputs.js')
   let ladderInstalled = false
   const eph = p.ephemeral ? ephemeralHome(io, () => ladderInstalled, makeEphemeralHome) : undefined
-  const home = eph?.home ?? resolveHome(io.env)
+  const home = eph?.home ?? daemonArgs?.args.home ?? resolveHome(io.env)
   if (eph) io = { ...io, env: { ...io.env, AGH_HOME: home, AGH_TELEMETRY_DISABLED: '1' } }
   const { recoveryCommand } = await import('./commands/app.js')
   const recovery = await recoveryCommand(p, io, home)
@@ -189,7 +197,7 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
     const { initializeHomeLocked } = await import('@agnes/host')
     const { startupFailure } = await import('./commands/first-run-locales.js')
     try {
-      let profile = p.profile ?? 'local-dev'
+      let profile = daemonArgs?.args.profile ?? p.profile ?? 'local-dev'
       if (p.command === 'serve' || p.command === 'web' || p.command === 'start') {
         const { parseWebCommand } = await import('../launch/web-command.js')
         const web = parseWebCommand(p.rest, io.env)
@@ -289,7 +297,7 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
       }
       return ExitCode.OK
     }
-    if (p.command === 'daemon') return await (await branches()).runDaemonBranch(p, branchContext)
+    if (p.command === 'daemon') return await (await branches()).runDaemonBranch(p, branchContext, daemonArgs)
     if (p.command === 'consent') {
       const { consentCommand } = await import('./commands/consent.js')
       io.stdout.write(`${consentCommand(p, deps)}\n`)
