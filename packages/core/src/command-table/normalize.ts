@@ -24,20 +24,33 @@ const unpadded = (digits: string) => digits.replace(/^0+(?=\d)/, '')
 function normalizeNonWorkspaceReference(scheme: string, remainder: string): string {
   if (scheme === 'session-file' || scheme === 'session-image') {
     if (remainder === 'list') return `${scheme}://list`
-    const reference = /^(\d+)\/(\d+)$/.exec(remainder)
-    if (!reference) throw new NotCanonical('not a session attachment reference')
-    const [seq = '', index = ''] = reference.slice(1)
-    return `${scheme}://${unpadded(seq)}/${unpadded(index)}`
+    const ids = scheme === 'session-image' ? remainder.split(',', 101) : [remainder]
+    if (ids.length > 100) throw new NotCanonical('too many session image references')
+    const canonical = ids.map((id) => {
+      const reference = /^(\d+)\/(\d+)$/.exec(id)
+      if (
+        !reference ||
+        reference.slice(1).some((part) => !Number.isSafeInteger(Number(part)) || Number(part) < 1)
+      )
+        throw new NotCanonical('not a session attachment reference')
+      return `${unpadded(reference[1]!)}/${unpadded(reference[2]!)}`
+    })
+    if (new Set(canonical).size !== ids.length) throw new NotCanonical('duplicate session image reference')
+    return `${scheme}://${canonical.join(',')}`
   }
   if (scheme === 'artifact') {
     // The output guard writes `artifact://<sha256>?size=<bytes>`; the digest alone is the other
     // spelling a model tries, and the tool refuses it with a message of its own. Size travels with
     // the digest, so a reference with one is a different identity from the digest alone.
-    const artifact = /^([0-9a-f]{64})(?:\?size=(\d{1,16}))?$/i.exec(remainder)
+    const artifact = /^([0-9a-f]{64})(?:\?size=(\d{1,16})(?:&cursor=(\d{1,16}))?)?$/i.exec(remainder)
     if (!artifact) throw new NotCanonical('not an artifact reference')
-    const [digest = '', size] = artifact.slice(1)
-    const sha = digest.toLowerCase()
-    return size === undefined ? `artifact://${sha}` : `artifact://${sha}?size=${unpadded(size)}`
+    const [digest = '', size, cursor] = artifact.slice(1)
+    const base = `artifact://${digest.toLowerCase()}`
+    if (size === undefined) return base
+    if (!Number.isSafeInteger(Number(size)) || (cursor !== undefined && Number(cursor) > Number(size)))
+      throw new NotCanonical('invalid artifact size or cursor')
+    const locator = `${base}?size=${unpadded(size)}`
+    return cursor === undefined ? locator : `${locator}&cursor=${unpadded(cursor)}`
   }
   throw new NotCanonical('unrecognized non-workspace scheme')
 }

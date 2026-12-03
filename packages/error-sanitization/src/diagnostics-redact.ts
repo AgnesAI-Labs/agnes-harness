@@ -274,9 +274,9 @@ function redactValue(value: unknown, seen: WeakSet<object>, depth: number): unkn
           outputKey = `${redactedKey} (${nextSuffix++})`
       }
       // An exact cloud Key field can carry a credential that a tool parsed as a JSON scalar.
-      if (CLOUD_KEY_FIELD.test(key))
+      if (reference || CLOUD_KEY_FIELD.test(key))
         out[outputKey] = typeof item === 'string' && BARE_REF.test(item) ? item : REDACTED
-      else if (SECRET_KEY.test(key) || (depth > 0 && (reference || JSON_TEXT_SECRET_KEY.test(key))))
+      else if (SECRET_KEY.test(key) || (depth > 0 && JSON_TEXT_SECRET_KEY.test(key)))
         out[outputKey] = redactSecretField(item)
       else if (/^(?:gitUrl|remoteUrl)$/i.test(key) && typeof item === 'string')
         out[outputKey] = redactTextValue(sanitizeGitUrl(item), depth)

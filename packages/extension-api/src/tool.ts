@@ -367,7 +367,13 @@ export interface ToolContext {
     read(path: string, opts?: { offset?: number; limit?: number }): Promise<Bytes>
     write(path: string, data: Bytes | string): Promise<void>
     readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
-    writeVersioned?(path: string, data: Uint8Array, expected: string | null): Promise<string>
+    /** Conditional create binds the resolved path to the original spelling for the final no-follow check. */
+    writeVersioned?(
+      path: string,
+      data: Uint8Array,
+      expected: string | null,
+      lexicalPath?: string,
+    ): Promise<string>
     /** Exclusive, no-follow creation. Refuse an existing entry or changed parent. No overwrite fallback. */
     create?(path: string, data: Bytes): Promise<{ size: number; sha256: string }>
     list(path: string): Promise<FsEntry[]>

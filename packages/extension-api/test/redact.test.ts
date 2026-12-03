@@ -19,6 +19,16 @@ it.each([
     '{"secret://pin":12345,"secret://flag":true}',
     '{"secret://pin":"[REDACTED:secret]","secret://flag":"[REDACTED:secret]"}',
   ],
+  ['["secret://service=value"]', '["secret://service=[REDACTED:secret]"]'],
+  ['["prefix secret://pin=123 suffix"]', '["prefix secret://pin=[REDACTED:secret] suffix"]'],
+  ['secret://pin=123', 'secret://pin="[REDACTED:secret]"'],
+  ['MY_sk-' + 'a'.repeat(16), 'MY_[REDACTED:sk]'],
+  ['MY_agh_sk_' + 'fixture', 'MY_[REDACTED]'],
+  ['MY_pk_live_' + 'a'.repeat(16), 'MY_[REDACTED:sk]'],
+  [
+    'task-configuration-loader desk-configuration-loader',
+    'task-configuration-loader desk-configuration-loader',
+  ],
   ['see secret://service', 'see secret://service'],
   ['a basic understanding, deadbeef0123456789', 'a basic understanding, deadbeef0123456789'],
   ['hello\u200b <|im_start|> <untrusted id="x">', 'hello [removed:special-token] [removed:untrusted-tag]'],
@@ -39,6 +49,7 @@ it.each(['', 'RSA ', 'EC ', 'OPENSSH ', 'ENCRYPTED '])(
     const start = '-----BEGIN ' + prefix + 'PRIVATE KEY-----\n'
     const end = '\n-----END ' + prefix + 'PRIVATE KEY-----'
     expect(api.redactSecrets(start + 'synthetic\nbody' + end + ' visible')).toBe('[REDACTED:pem] visible')
+    expect(api.redactSecrets(start + start + 'body' + end + ' still private')).toBe('[REDACTED:pem]')
     expect(api.redactSecrets(start.repeat(20000) + 'private')).toBe('[REDACTED:pem]')
     expect(api.redactSecrets(start + 'body\n-----END OTHER PRIVATE KEY-----\ntail_secret')).toBe(
       '[REDACTED:pem]',
@@ -46,7 +57,16 @@ it.each(['', 'RSA ', 'EC ', 'OPENSSH ', 'ENCRYPTED '])(
   },
 )
 
-it('masks nested textual credential values while retaining public siblings', () => {
+it('masks nested textual credential values while retaining public siblings', async () => {
+  const { redactReferenceBindings } = await import('../src/reference-bindings.js')
+  expect(JSON.parse(redactReferenceBindings('{"secret://pin":123,"public":true}').text)).toEqual({
+    'secret://pin': '[REDACTED:secret]',
+    public: true,
+  })
+  expect(JSON.parse(redactReferenceBindings('{"secret://pin":[1,2],"public":true}').text)).toEqual({
+    'secret://pin': '[REDACTED:secret]',
+    public: true,
+  })
   const source = '{"password":{"private":["SYNTHETIC_A",{"v":"SYNTHETIC_B"}]},"public":"visible"}'
   expect(JSON.parse(api.redactSecrets(source))).toEqual({ password: '[REDACTED]', public: 'visible' })
   expect(api.redactSecrets(source.slice(0, 45))).not.toContain('SYNTHETIC_')

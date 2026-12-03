@@ -471,7 +471,8 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
       fs: {
         ...(authorizeWrite
           ? {
-              authorizeWrite: (path: string) => withAccess(() => authorizeWrite.call(writeAuthority, path)),
+              authorizeWrite: (path: string, createTarget?: string | null) =>
+                withAccess(() => authorizeWrite.call(writeAuthority, path, createTarget)),
             }
           : {}),
         ...(writeAuthority.authorizeRemove
@@ -518,8 +519,12 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
           : {}),
         ...(runtime.fs.writeVersioned
           ? {
-              writeVersioned: (path: string, data: Uint8Array, expected: string | null) =>
-                withAccess(() => runtime.fs.writeVersioned!(path, data, expected)),
+              writeVersioned: (
+                path: string,
+                data: Uint8Array,
+                expected: string | null,
+                lexicalPath?: string,
+              ) => withAccess(() => runtime.fs.writeVersioned!(path, data, expected, lexicalPath)),
             }
           : {}),
         ...(runtime.fs.create

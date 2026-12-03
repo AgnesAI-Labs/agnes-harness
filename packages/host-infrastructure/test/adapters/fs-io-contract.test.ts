@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { TOOLS_CORE } from '@agnes/base'
 import { fakeToolContext } from '@agnes/base/testkit'
+import { WorkspaceOpenRefusal } from '@agnes/core'
 import { testFsPolicy } from '@agnes/core/testkit'
 import { afterEach, describe, expect, it } from 'vitest'
 import { memoryFsIo } from '../../../host/testkit/fs-io-memory.js'
@@ -183,6 +184,17 @@ describe.each(FIXTURES)('FsIo contract through the fence: %s', { timeout: 30_000
     expect(dec(await fs.read('real-parent/new'))).toBe('admitted parent')
     fixtureRoot.link('dangling', join(fixtureRoot.root, 'missing'))
     await expect(fs.writeVersioned!('dangling', Buffer.from('unwanted'), null)).rejects.toThrow()
+    const missing = join(fixtureRoot.root, 'missing')
+    await expect(fs.authorizeWrite!('dangling', missing)).rejects.toMatchObject({ code: 'E_FS_DENIED' })
+    await expect(fs.writeVersioned!(missing, enc('refused'), null, 'dangling')).rejects.toBeInstanceOf(
+      WorkspaceOpenRefusal,
+    )
+    const other = join(fixtureRoot.root, 'other-parent', 'absent')
+    await expect(
+      fs.writeVersioned!(other, enc('refused'), null, 'parent-alias/absent'),
+    ).rejects.toMatchObject({ code: 'E_FS_DENIED' })
+    expect(await fixtureRoot.io.lstat(other)).toBeUndefined()
+    expect(await fixtureRoot.io.lstat(join(fixtureRoot.root, 'real-parent', 'absent'))).toBeUndefined()
     const write = TOOLS_CORE.find((tool) => tool.name === 'write')!
     const writeCtx = fakeToolContext({ cwd: fixtureRoot.root, sessionKey: 'dangling-create' })
     Object.assign(writeCtx.fs, {

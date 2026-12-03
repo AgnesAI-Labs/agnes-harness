@@ -1,5 +1,5 @@
 import type { ArtifactRef } from '@agnes/extension-api'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import {
   byteLength,
@@ -127,6 +127,58 @@ describe('guardOutput', () => {
     expect(
       (maskedPage.details as { pageEvidence?: unknown[] } | undefined)?.pageEvidence?.length,
     ).toBeGreaterThan(0)
+  })
+
+  it('budgets masked cursor pages in source coordinates and reuses the artifact scan', async () => {
+    const ctx = ctxOf({ outputMaxBytes: 64 })
+    const publicText = '中🙂remainder/'.repeat(30)
+    const source =
+      'x'.repeat(48) + ' ark-' + 'synthetic'.repeat(4) + ' ' + 'password=x '.repeat(4) + publicText
+    const ref = await ctx.artifacts.put(new TextEncoder().encode(source))
+    const uri = spillLocator(ref)
+    const page = (offset: number) => readTool.execute({ path: uri + '&cursor=' + offset }, ctx)
+    // A truncated UTF-8 prefix consumes three source bytes but renders as a single replacement.
+    // A stray byte also renders as a replacement, expanding the displayed page.
+    const malformed = Buffer.concat([
+      Buffer.alloc(60, 97),
+      Buffer.from([0xf0, 0x90, 0x80, 0xff, 0x80]),
+      Buffer.from(' ark-' + 'synthetic'.repeat(9) + ' 中🙂end'),
+    ])
+    const malformedUri = spillLocator(await ctx.artifacts.put(malformed))
+    let malformedText = ''
+    let badOffset = 0
+    do {
+      const result = await readTool.execute({ path: malformedUri + '&cursor=' + badOffset }, ctx)
+      const block = result.content[0] as { text: string }
+      expect(result.isError).not.toBe(true)
+      expect(byteLength(block.text)).toBeLessThanOrEqual(ctx.outputMaxBytes)
+      malformedText += block.text
+      const end = (result.structured as { next_cursor: number | null }).next_cursor ?? malformed.length
+      expect(end).toBeGreaterThan(badOffset)
+      badOffset = end
+    } while (badOffset < malformed.length)
+    expect(malformedText).toBe('a'.repeat(60) + '��� [REDACTED][REDACTED] 中🙂end')
+    const first = await page(0)
+    expect(first.content[0]).toMatchObject({ text: 'x'.repeat(48) + ' [REDACTED]' })
+    expect(first.details).toMatchObject({ pageEvidence: [{ kind: 'vendor', count: 1 }] })
+    let cursor = (first.structured as { next_cursor: number }).next_cursor
+    let rendered = ''
+    const decode = vi.spyOn(TextDecoder.prototype, 'decode')
+    try {
+      while (cursor < ref.size) {
+        const next = await page(cursor)
+        const text = (next.content[0] as { text: string }).text
+        expect(byteLength(text)).toBeLessThanOrEqual(ctx.outputMaxBytes)
+        rendered += text
+        const end = (next.structured as { next_cursor: number | null }).next_cursor ?? ref.size
+        expect(end).toBeGreaterThan(cursor)
+        cursor = end
+      }
+      expect(decode.mock.calls.every(([input]) => (input?.byteLength ?? 0) < ref.size)).toBe(true)
+    } finally {
+      decode.mockRestore()
+    }
+    expect(rendered).toContain('password=[REDACTED] '.repeat(4) + publicText)
   })
 
   it('spills over the line limit even when the text is small, and says so', async () => {

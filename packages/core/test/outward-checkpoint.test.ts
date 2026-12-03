@@ -14,7 +14,8 @@ import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { outwardCheckpointEnforced, withCommandFloor } from '../src/command-table/floor.js'
 import { Kernel } from '../src/kernel.js'
-import { LoopEventRegistry } from '../src/loop/events.js'
+import { dispatchLoopEvent, LoopEventRegistry } from '../src/loop/events.js'
+import { resolveValidatedToolCallPolicy } from '../src/registry/tool-policy.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { automaticAnswer, humanDecisionActorAllowed } from '../src/step/decision-authority.js'
 import { replacementFor } from '../src/step/reentry.js'
@@ -519,6 +520,40 @@ describe('outward checkpoint', () => {
 })
 
 describe('a session with command rules on', () => {
+  it.each([
+    ['pty_open', {}, []],
+    ['read', { path: '../outside' }, []],
+    ['run_code', { code: 'echo fixture' }, [{ tool: 'run_code', argv: '^echo fixture$', action: 'deny' }]],
+  ] as const)(
+    'checks direct %s events using the registered tool before invoking listeners',
+    async (name, args, table) => {
+      const t = await scenario({
+        tool: name,
+        commands: [],
+        hooks: 'allow',
+        commandRules: true,
+        commandTable: [...table],
+      })
+      const def = t.h.session.currentTools().resolve(name)!
+      const decision = await dispatchLoopEvent(
+        t.h.session,
+        'before_tool_call',
+        {
+          name,
+          toolUseId: 'direct',
+          args,
+          actor,
+          taint: false,
+          meta: { ...def.meta, commandArg: 'other', outward: true },
+          ...resolveValidatedToolCallPolicy(def, args),
+        },
+        new AbortController().signal,
+      )
+      expect(decision.allow).toBe(false)
+      expect(t.hookCalls).toEqual([])
+    },
+  )
+
   it.each([
     ['pty_open', { cwd: '/w' }],
     ['pty_send', { jobId: 'j1', text: 'git status\r' }],

@@ -84,31 +84,45 @@ export function redactVendorTextBlocks(values: unknown[], mask: string): unknown
 type Range = { start: number; end: number; kind: string }
 const patterns: ReadonlyArray<readonly [string, RegExp]> = [
   ...VENDOR_CREDENTIALS,
-  ['secret', /(?:\b|(?<=_))(?:ark-|sk-ant-|xox[baprs]-|agh_sk_)[\w-]+/g],
   ['secret', /\bBearer\s+([^\s"',;<>]+)/gi],
 ]
 
 // A log window can start inside a PEM block. Recover its complete base64 lines before an orphan footer.
-function* privateKeyRanges(text: string): Generator<{ start: number; end: number }> {
-  const marker = /(?:-{1,5}|\b)(BEGIN|END) (?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED|ED25519) )?PRIVATE KEY-{0,5}/g
-  let start: number | undefined
-  for (const match of text.matchAll(marker)) {
-    if (match[1] === 'BEGIN') {
-      start ??= match.index
+const PEM_MARKER =
+  /(?:-{1,5}|\b)(BEGIN|END) ((?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED|ED25519) )?PRIVATE KEY)-{0,5}|-----(BEGIN|END) ((?:[A-Z0-9-]{1,24} ){1,3}PRIVATE KEY)-----/g
+
+function* privateKeyRanges(text: string) {
+  const labels: string[] = []
+  let start = 0
+  let lastEnd = 0
+  for (const match of text.matchAll(PEM_MARKER)) {
+    const kind = match[1] ?? match[3]
+    const label = (match[2] ?? match[4])!
+    if (kind === 'BEGIN') {
+      if (!labels.length) start = match.index
+      labels.push(label)
       continue
     }
-    let from = start ?? match.index
-    if (start === undefined) {
-      while (from > 0 && text[from - 1] === '\n') {
-        const previous = from <= 1 ? 0 : text.lastIndexOf('\n', from - 2) + 1
-        if (!/^[A-Za-z0-9+/=_-]+\r?$/.test(text.slice(previous, from - 1))) break
-        from = previous
-      }
+    if (labels.length) {
+      if (label !== labels.at(-1)) continue
+      labels.pop()
+      if (labels.length) continue
+      const end = match.index + match[0].length
+      yield { start, end }
+      lastEnd = end
+      continue
     }
-    yield { start: from, end: match.index + match[0].length }
-    start = undefined
+    let from = match.index
+    while (from > lastEnd && text[from - 1] === '\n') {
+      const previous = from <= 1 ? 0 : text.lastIndexOf('\n', from - 2) + 1
+      if (previous < lastEnd || !/^[A-Za-z0-9+/=_-]+\r?$/.test(text.slice(previous, from - 1))) break
+      from = previous
+    }
+    const end = match.index + match[0].length
+    yield { start: from, end }
+    lastEnd = end
   }
-  if (start !== undefined) yield { start, end: text.length }
+  if (labels.length) yield { start, end: text.length }
 }
 
 const fieldPatterns = EXTRA.map((rule) => new RegExp(rule.pattern, (rule.flags ?? '') + 'g'))

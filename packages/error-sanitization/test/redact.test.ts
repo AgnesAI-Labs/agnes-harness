@@ -154,6 +154,8 @@ describe('redact', () => {
 it('removes synthetic Ark credentials split by display controls', () => {
   const body = 'synthetic_observer_fixture'
   expect(redactText('ark-\u200b' + body, DEFAULT_RULES).text).not.toContain(body)
+  for (const label of ['task-configuration-loader', 'desk-configuration-loader'])
+    expect(redactText(label, DEFAULT_RULES).text).toBe(label)
   expect(redactText('benchmark-run dark-mode bookmark-icon', DEFAULT_RULES).text).toBe(
     'benchmark-run dark-mode bookmark-icon',
   )
@@ -174,6 +176,12 @@ it('masks escaped quoted reference bindings and Markdown or sentence path delimi
     ...DEFAULT_RULES,
     paths: { workspaceRoot: '/work/project', extraRoots: [String.raw`C:\data\project`] },
   }
+  const nested = 'log "secret://ref": {"v":["first",{"q":"}"}],"other":"last"}; public'
+  expect(redactText(nested, rules).text).toBe('log "secret://ref": "[REDACTED:secret]"; public')
+  const begin = '-----BEGIN ' + 'RSA PRIVATE KEY-----\n'
+  const end = '\n-----END ' + 'RSA PRIVATE KEY-----'
+  for (const input of [begin + begin + 'body' + end, begin + 'body\n-----END EC PRIVATE KEY-----'])
+    expect(redactText(input + '\nstill private', rules).text).toBe('[REDACTED:secret]')
   const text =
     String.raw`"secret://binding": "first\" last" C:\data\project.` + ' `/work/project` /work/project.sibling'
   const result = redactText(text, rules).text

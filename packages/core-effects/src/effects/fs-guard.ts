@@ -11,6 +11,10 @@ export const FS_DENIED = 'E_FS_DENIED'
 
 /** Minted only by the host adapter around the native open, before truncate or write. */
 export class WorkspaceOpenRefusal extends Error {
+  static denied(cause: Error) {
+    return new WorkspaceOpenRefusal(FS_DENIED, cause, cause.message)
+  }
+
   static from(error: unknown): WorkspaceOpenRefusal | undefined {
     if (!(error instanceof Error) || error instanceof TypeError) return
     const { code, errno } = error as Error & { code?: unknown; errno?: unknown }
@@ -26,8 +30,9 @@ export class WorkspaceOpenRefusal extends Error {
   private constructor(
     readonly code: string,
     cause: unknown,
+    message?: string,
   ) {
-    super(`Workspace file could not be opened for writing (${code})`, { cause })
+    super(message ?? `Workspace file could not be opened for writing (${code})`, { cause })
   }
 }
 

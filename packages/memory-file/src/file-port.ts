@@ -211,12 +211,20 @@ export function createFilePort<TTurn extends TurnReadState>(deps: FilePortDeps<T
       const { shown } = get(leaf)
       return { bytes: Buffer.from(shown.content).subarray(0, limit), version: shown.hash }
     },
-    async writeVersioned(path, data, expected) {
+    async writeVersioned(path, data, expected, lexicalPath) {
       const leaf = target(path)
       if (leaf === undefined) {
         if (!fallback.writeVersioned)
           throw Object.assign(new Error('Verified workspace write unavailable'), { code: 'FS_STALE_VERSION' })
-        return fallback.writeVersioned(path, data, expected)
+        return fallback.writeVersioned(path, data, expected, lexicalPath)
+      }
+      if (expected === null && lexicalPath !== undefined) {
+        try {
+          if (target(lexicalPath) !== leaf) throw fault('MEMORY_SCOPE_DENIED')
+          safe(paths.root, resolve(workspaceRoot, lexicalPath))
+        } catch (error) {
+          markPreEffectRefusal(error, source)
+        }
       }
       const observed = resolvedFor(capture(source.turn)).files.find((entry) => entry.path === leaf)
       if (

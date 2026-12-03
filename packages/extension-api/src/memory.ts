@@ -53,7 +53,13 @@ export type MemoryFilePort = Readonly<{
   list(path: string): Promise<FsEntry[]>
   stat(path: string): Promise<FsStat>
   readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
-  writeVersioned?(path: string, data: Uint8Array, expected: string | null): Promise<string>
+  /** Forward lexicalPath when delegating a bound workspace create. Managed files use the resolved path. */
+  writeVersioned?(
+    path: string,
+    data: Uint8Array,
+    expected: string | null,
+    lexicalPath?: string,
+  ): Promise<string>
   revision?(path: string): Promise<string | undefined>
   /**
    * Optional since 5.2.0. Replace the one exact occurrence of `oldText` in the stored file with

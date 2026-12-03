@@ -275,7 +275,8 @@ function invocationView(source: WorkspaceInvocationSource, scope: InvocationScop
       : {}),
     ...(source.fs.authorizeWrite
       ? {
-          authorizeWrite: (path: string) => scope.track(() => source.fs.authorizeWrite!(path)),
+          authorizeWrite: (path: string, createTarget?: string | null) =>
+            scope.track(() => source.fs.authorizeWrite!(path, createTarget)),
         }
       : {}),
     ...(source.fs.authorizeRemove
@@ -309,8 +310,8 @@ function invocationView(source: WorkspaceInvocationSource, scope: InvocationScop
       : {}),
     ...(source.fs.writeVersioned
       ? {
-          writeVersioned: (path: string, data: Uint8Array, expected: string | null) =>
-            scope.track(() => source.fs.writeVersioned!(path, data, expected)),
+          writeVersioned: (path: string, data: Uint8Array, expected: string | null, lexicalPath?: string) =>
+            scope.track(() => source.fs.writeVersioned!(path, data, expected, lexicalPath)),
         }
       : {}),
     ...(source.fs.create

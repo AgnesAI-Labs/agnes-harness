@@ -22,8 +22,8 @@ import type {
 import { unavailableDecisions, unavailableProjections } from '@agnes/extension-api'
 import type { Actor } from '@agnes/protocol'
 import type { CheckpointWorkspaceContext, WorkspaceHookSandbox } from '../workspace/runtime.js'
+import { checkpointedFiles } from './checkpointed-files.js'
 import { ToolEffectScope } from './effect-scope.js'
-import { assertNotDenied, FS_DENIED, isDenial, WorkspaceOpenRefusal } from './fs-guard.js'
 import type { RejectedBeforeEffectError } from './tool-dispatch.js'
 import type { SeamRuntime } from './wrap.js'
 
@@ -199,7 +199,7 @@ export type ChildrenFactory = {
 export type FsOps = {
   withReviewedResources?<T>(resources: ReadonlyMap<string, string>, run: () => Promise<T>): Promise<T>
   /** Host-owned admission for bounded native writes; never grants an arbitrary filesystem path. */
-  authorizeWrite?(path: string): Promise<void>
+  authorizeWrite?(path: string, createTarget?: string | null): Promise<void>
   authorizeRemove?(path: string, opts?: { recursive?: boolean }): Promise<void>
   rm?(path: string, opts?: { recursive?: boolean }): Promise<void>
   resolveResource?(path: string): Promise<string | undefined>
@@ -213,7 +213,12 @@ export type FsOps = {
   read(path: string, opts?: { offset?: number; limit?: number }): Promise<Uint8Array>
   write(path: string, data: Uint8Array | string): Promise<void>
   readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
-  writeVersioned?(path: string, data: Uint8Array, expected: string | null): Promise<string>
+  writeVersioned?(
+    path: string,
+    data: Uint8Array,
+    expected: string | null,
+    lexicalPath?: string,
+  ): Promise<string>
   create?(path: string, data: Uint8Array): Promise<{ size: number; sha256: string }>
   list(path: string): Promise<FsEntry[]>
   stat(path: string): Promise<FsStat>
@@ -221,6 +226,7 @@ export type FsOps = {
 
 export type ToolContextDeps = {
   boundResources?: ReadonlyMap<string, string>
+  lexicalPaths?: ReadonlyMap<string, string>
   decisions?: import('@agnes/extension-api').DecisionPort
   sessionKey: string
   lane: string
@@ -303,70 +309,15 @@ export function buildToolContext(
     turnTimeLimit?: { timeLimitMs: number; deadlineAt: number }
   },
 ): ToolContext {
-  const stepId = `${d.turn}/${d.step}`
   const publicFetch = d.publicFetch
   // Every call gets one: a memory write and a Host-owned port can both prove a refusal before effect.
   const effects = new ToolEffectScope()
-  // The checkpoint taken before each write of this call, so a receipt can name what restores it.
-  const checkpoints = new Map<string, string>()
+  const { checkpoints, checkpointWrite, workspaceFiles, writeVersioned } = checkpointedFiles(
+    d,
+    effects,
+    call.signal,
+  )
   const memory = d.memory
-  // Ask the Host about the path before snapshotting it. A missing file may be created,
-  // while an unavailable checkpoint stops the write so its old bytes remain recoverable.
-  const checkpointWrite = async (path: string, attestPolicy: boolean) => {
-    try {
-      await assertNotDenied(d.fsOps, path)
-      await d.fsOps.preflight?.(path, 'write')
-      await d.fsOps.authorizeWrite?.(path)
-    } catch (error) {
-      if (attestPolicy && isDenial(error))
-        effects.reject({
-          code: FS_DENIED,
-          message:
-            (error instanceof Error && error.message) || 'E_FS_DENIED: filesystem write denied by policy',
-          path,
-        })
-      throw error
-    }
-    effects.beginEffect()
-    const snap = await d.runtime.checkpointSnapshot([path], stepId, d.workspace?.checkpoint, d.sessionKey)
-    if (!snap.ok) throw new CoreError('E_SEAM_MISSING', `checkpoint unavailable: ${snap.reason}`, { path })
-    checkpoints.set(path, snap.id)
-  }
-  const workspaceFiles: FsOps = {
-    ...(d.fsOps.resolveResource ? { resolveResource: d.fsOps.resolveResource } : {}),
-    read: (path, opts) => d.fsOps.read(path, opts),
-    ...(d.fsOps.readVersioned
-      ? { readVersioned: (path: string, limit?: number) => d.fsOps.readVersioned!(path, limit) }
-      : {}),
-    ...(d.fsOps.writeVersioned
-      ? {
-          async writeVersioned(path: string, data: Uint8Array, expected: string | null) {
-            await checkpointWrite(path, !memory || memory.trustedProvider === true)
-            call.signal.throwIfAborted()
-            try {
-              return await d.fsOps.writeVersioned!(path, data, expected)
-            } catch (error) {
-              if (error instanceof WorkspaceOpenRefusal && (!memory || memory.trustedProvider === true))
-                effects.reject({ code: error.code, message: error.message, path })
-              throw error
-            }
-          },
-        }
-      : {}),
-    // A custom provider can perform its own mutation before delegating to the workspace.
-    write: async (path, data) => {
-      await checkpointWrite(path, !memory || memory.trustedProvider === true)
-      try {
-        return await d.fsOps.write(path, data)
-      } catch (error) {
-        if (error instanceof WorkspaceOpenRefusal && (!memory || memory.trustedProvider === true))
-          effects.reject({ code: error.code, message: error.message, path })
-        throw error
-      }
-    },
-    list: (path) => d.fsOps.list(path),
-    stat: (path) => d.fsOps.stat(path),
-  }
   let approvalRequested = false
   const memorySource = Object.freeze({ sessionKey: d.sessionKey, turn: d.turn, toolUseId: call.toolUseId })
   const files: MemoryFilePort = memory
@@ -792,8 +743,8 @@ export function buildToolContext(
         : {}),
       ...(files.writeVersioned
         ? {
-            writeVersioned: (path: string, data: Uint8Array, expected: string | null) =>
-              write(() => files.writeVersioned!(expected === null ? path : resource(path), data, expected)),
+            writeVersioned: (path: string, data: Uint8Array, expected: string | null, lexicalPath?: string) =>
+              write(() => writeVersioned(files, path, data, expected, lexicalPath)),
           }
         : {}),
       ...(d.fsOps.create

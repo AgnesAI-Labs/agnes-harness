@@ -24,12 +24,12 @@ const BARE_HEX = /\b[A-Fa-f0-9]{32,128}\b/g
 // under any length threshold, and a password inside a URL cannot be told from a path by entropy -
 // `postgres://user:pw@host` is a realistic thing to quote in a connector error.
 export const VENDOR_CREDENTIALS: ReadonlyArray<readonly [string, RegExp]> = [
-  ['aws', /\b(?:AKIA|ASIA)[0-9A-Z]{12,}|AKIA[0-9A-Z]{16}/g],
-  ['github', /\b(?:github_pat_[A-Za-z0-9_]{10,}|gh[pousr]_[A-Za-z0-9]{10,})|gh[pousr]_[A-Za-z0-9]{36,}/g],
-  ['sk', /(?:\b|(?<=_))(?:sk|rk|pk)[-_][A-Za-z0-9][A-Za-z0-9_-]{2,}|sk-[A-Za-z0-9_-]{16,}/g],
+  ['aws', /(?:\b|(?<=_))(?:AKIA|ASIA)[0-9A-Z]{12,}/g],
+  ['github', /(?:\b|(?<=_))(?:github_pat_[A-Za-z0-9_]{10,}|gh[pousr]_[A-Za-z0-9]{10,})/g],
+  ['sk', /(?:\b|(?<=_))(?:(?:sk|rk|pk)[-_][A-Za-z0-9][A-Za-z0-9_-]{2,}|sk-[A-Za-z0-9_-]{16,})/g],
   [
     'secret',
-    /\bxox[baprse]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{20,}|\b(?:hf|npm)_[A-Za-z0-9]{20,}|\bglpat-[A-Za-z0-9_-]{16,}/g,
+    /(?:\b|(?<=_))(?:(?:ark-|sk-ant-|xox[baprs]-|agh_sk_)[\w-]+|xoxe-[\w-]{10,}|AIza[\w-]{20,}|(?:hf|npm)_[A-Za-z0-9]{20,}|glpat-[\w-]{16,})/g,
   ],
 ]
 const CREDENTIAL =

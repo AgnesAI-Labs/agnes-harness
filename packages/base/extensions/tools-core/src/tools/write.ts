@@ -124,9 +124,10 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
               details: { code: 'FS_STALE_VERSION', path: args.path },
             }
           writtenVersion = await ctx.fs.writeVersioned(
-            existed ? target : args.path,
+            target,
             after,
             currentVersion ?? null,
+            !existed && resource !== undefined ? args.path : undefined,
           )
         } catch (e) {
           const code = (e as { code?: string } | null)?.code

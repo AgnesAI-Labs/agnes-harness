@@ -1,4 +1,4 @@
-import { referenceBindingEdits } from './reference-bindings.js'
+import { containerValueEnd, referenceBindingEdits } from './reference-bindings.js'
 import { sanitizationSteps } from './sanitize.js'
 
 // The narrow credential shapes, after `@agnes/error-sanitization`'s secret rules (copied: Core does
@@ -14,12 +14,14 @@ import { sanitizationSteps } from './sanitize.js'
 // A `secret://` reference names a secret and stays; the value bound to it is masked. These run
 // first, as in the original (which binds with `=`; `:` is accepted too).
 const TOKENS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/AKIA[0-9A-Z]{16,}/g, '[REDACTED:aws]'],
-  [/gh[pousr]_[A-Za-z0-9]{36,}/g, '[REDACTED:github]'],
-  [/\b(?:sk|rk)_(?:live|test|proj)_[A-Za-z0-9]{16,}/g, '[REDACTED:sk]'],
-  [/sk-[A-Za-z0-9_-]{16,}/g, '[REDACTED:sk]'],
+  [/(?:\b|(?<=_))(?:AKIA|ASIA)[0-9A-Z]{12,}/g, '[REDACTED:aws]'],
+  [/(?:\b|(?<=_))(?:github_pat_[A-Za-z0-9_]{10,}|gh[pousr]_[A-Za-z0-9]{36,})/g, '[REDACTED:github]'],
+  [/(?:\b|(?<=_))(?:sk|rk|pk)_(?:live|test|proj)_[A-Za-z0-9]{16,}/g, '[REDACTED:sk]'],
+  [/(?:\b|(?<=_))sk-[A-Za-z0-9_-]{16,}/g, '[REDACTED:sk]'],
 ]
-const VENDOR_EXTRA = /(?:\b|(?<=_))(?:ark-|xox[baprs]-|sk-ant-)[\w-]+/g
+const SK_FAMILY = /(?:\b|(?<=_))(?:(?:sk|rk|pk)[-_][A-Za-z0-9][A-Za-z0-9_-]{2,}|sk-[A-Za-z0-9_-]{16,})/g
+const VENDOR_EXTRA =
+  /(?:\b|(?<=_))(?:(?:ark-|sk-ant-|xox[baprs]-|agh_sk_)[\w-]+|xoxe-[\w-]{10,}|AIza[\w-]{20,}|(?:hf|npm)_[A-Za-z0-9]{20,}|glpat-[\w-]{16,})/g
 const URL_CREDENTIALS = /(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^/\s@"'<>]+@/gi
 const URL_WITH_QUERY = /\b(?:https?|wss?|ssh|git):\/\/[^\s"'<>]+/gi
 // biome-ignore lint/suspicious/noControlCharactersInRegex: Remove ANSI escape sequences before matching credentials.
@@ -70,21 +72,24 @@ const PEM_MARKER =
   /(?:-{1,5}|\b)(BEGIN|END) ((?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED|ED25519) )?PRIVATE KEY)-{0,5}|-----(BEGIN|END) ((?:[A-Z0-9-]{1,24} ){1,3}PRIVATE KEY)-----/g
 
 function* privateKeyEdits(text: string): Generator<RedactionEdit> {
-  let open: { from: number; label: string } | undefined
+  const labels: string[] = []
+  let start = 0
   let lastEnd = 0
   for (const match of text.matchAll(PEM_MARKER)) {
     const kind = match[1] ?? match[3]
     const label = (match[2] ?? match[4])!
     if (kind === 'BEGIN') {
-      open ??= { from: match.index, label }
+      if (!labels.length) start = match.index
+      labels.push(label)
       continue
     }
-    if (open !== undefined) {
-      if (label !== open.label) continue
+    if (labels.length) {
+      if (label !== labels.at(-1)) continue
+      labels.pop()
+      if (labels.length) continue
       const end = match.index + match[0].length
-      yield { from: open.from, to: end, replacement: '[REDACTED:pem]', kind: 'pem' }
+      yield { from: start, to: end, replacement: '[REDACTED:pem]', kind: 'pem' }
       lastEnd = end
-      open = undefined
       continue
     }
     let from = match.index
@@ -97,8 +102,7 @@ function* privateKeyEdits(text: string): Generator<RedactionEdit> {
     yield { from, to: end, replacement: '[REDACTED:pem]', kind: 'pem' }
     lastEnd = end
   }
-  if (open !== undefined)
-    yield { from: open.from, to: text.length, replacement: '[REDACTED:pem]', kind: 'pem' }
+  if (labels.length) yield { from: start, to: text.length, replacement: '[REDACTED:pem]', kind: 'pem' }
 }
 
 function* urlCredentialEdits(text: string): Generator<RedactionEdit> {
@@ -220,32 +224,8 @@ function* containers(text: string): Generator<RedactionEdit> {
       )
     )
       continue
-    const closers = [text[from] === '{' ? '}' : ']']
     const escaping = match[2] ?? ''
-    const quotePeriod = 2 * (escaping.length + 1)
-    let quote = '',
-      slashes = 0
-    let to = from + 1
-    for (; to < text.length && closers.length; to++) {
-      const c = text[to]!
-      if (c === '\\') {
-        slashes++
-        continue
-      }
-      const delimiter = slashes % quotePeriod === escaping.length
-      slashes = 0
-      if (quote) {
-        if (c === quote && delimiter) quote = ''
-      } else if ((c === '"' || c === "'") && delimiter) quote = c
-      else if (c === '{' || c === '[') closers.push(c === '{' ? '}' : ']')
-      else if (c === '}' || c === ']') {
-        if (closers.pop() !== c) {
-          to = text.length
-          break
-        }
-      }
-    }
-    while (to < text.length && !/[\s,;}\]"']/.test(text[to]!)) to++
+    const to = containerValueEnd(text, from, escaping)
     pattern.lastIndex = to
     const wrapper = escaping + '"'
     yield { from, to, replacement: wrapper + MASK + wrapper, kind: 'container' }
@@ -361,6 +341,8 @@ export function* redactionEditSteps(original: string): Generator<void, Redaction
   const masks = yield* merge([
     privateKeyEdits(text),
     ...TOKENS.map(([p, mark]) => matches(text, p, mark, mark.slice(10, -1))),
+    // Keep typed markers for exact known tokens, and cover the full vendor token on a longer match.
+    matches(text, SK_FAMILY, MASK, 'sk'),
     matches(text, VENDOR_EXTRA, MASK, 'vendor'),
     urlCredentialEdits(text),
     urlQueryEdits(text),

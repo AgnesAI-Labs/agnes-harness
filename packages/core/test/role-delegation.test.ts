@@ -22,6 +22,8 @@ import {
 } from '../src/child/roles.js'
 import { toolMemoryPort } from '../src/execution/turn/memory-approval.js'
 import { Kernel } from '../src/kernel.js'
+import { dispatchLoopEvent } from '../src/loop/events.js'
+import { resolveValidatedToolCallPolicy } from '../src/registry/tool-policy.js'
 import { activeSessionRules, prepareSessionRules } from '../src/step/session-rules.js'
 import { defaultLoops } from '../testkit/loops.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
@@ -331,6 +333,7 @@ it.each([
     const snapshot: RoleDelegation = {
       ...legacy,
       permission: 'workspace-write',
+      tools: ['write'],
       commandTable: [{ tool: 'write', argv: '^/w/.*$', action: 'allow' }],
       ...(parentTainted === undefined ? {} : { parentTainted }),
       ...(ceiling
@@ -347,12 +350,17 @@ it.each([
         : {}),
     }
     const second = make(storage)
-    for (const kernel of [first, second])
+    for (const kernel of [first, second]) {
+      kernel.tools.add(
+        { ...(writeTool() as ToolDef), name: 'write' },
+        { source: 'fixture', trust: 'trusted' },
+      )
       kernel.toolPolicies.register('@fixture/ancestor', {
         id: 'ancestor-deny',
         version: '1',
         decide: () => ({ effect: 'deny', reason: 'Ancestor policy' }),
       })
+    }
     try {
       const live = await first.session('child', { ...options, roleDelegation: snapshot })
       const input = {
@@ -384,6 +392,22 @@ it.each([
       await first.close()
       const restored = await second.session('child', options)
       expect((await restored.toolPolicy().decide(input, new AbortController().signal)).effect).toBe(expected)
+      const def = restored.currentTools().resolve('write')!
+      const direct = await dispatchLoopEvent(
+        restored,
+        'before_tool_call',
+        {
+          name: 'write',
+          toolUseId: 'direct',
+          args: input.call.args,
+          actor,
+          taint: tainted,
+          meta: def.meta,
+          ...resolveValidatedToolCallPolicy(def, input.call.args),
+        },
+        new AbortController().signal,
+      )
+      expect(direct.allow).toBe(expected !== 'deny')
     } finally {
       await first.close()
       await second.close()

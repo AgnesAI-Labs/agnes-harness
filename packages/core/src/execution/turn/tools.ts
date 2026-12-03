@@ -1215,7 +1215,7 @@ export async function approveAndExecute(
             runtime: s.d.runtime,
             preset: s.preset,
             children: s.d.children,
-            boundResources: review.boundResources,
+            ...review.fileBindings,
             fsOps,
             ...(memory && workspace ? { memory } : {}),
             ...(workspace ? { workspace } : {}),

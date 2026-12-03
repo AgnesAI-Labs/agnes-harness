@@ -227,6 +227,8 @@ describe('non-workspace URI identity', () => {
     for (const path of [
       'session-file://6/1',
       'session-image://list',
+      'session-image://6/2,4/1',
+      `artifact://${'a'.repeat(64)}?size=123&cursor=0`,
       `artifact://${'a'.repeat(64)}`,
       // The locator the output guard writes for text it cut out of a result.
       `artifact://${'a'.repeat(64)}?size=123`,
@@ -243,6 +245,12 @@ describe('non-workspace URI identity', () => {
   it.each([
     'session-file://../../x',
     'session-file://6/1/2',
+    'session-file://6/1,6/2',
+    'session-image://6/1,',
+    'session-image://6/1,06/01',
+    'session-image://6/1,0/2',
+    'session-image://6/9007199254740992',
+    `artifact://${'b'.repeat(64)}?size=12&cursor=13`,
     'session-file://LIST',
     'artifact://short',
     `artifact://${'a'.repeat(64)}?size=abc`,
@@ -273,6 +281,10 @@ describe('non-workspace URI identity', () => {
       normalizeArgv('read', { path }, root, undefined, undefined, declared)
     expect(id('SESSION-FILE://06/01')).toBe('session-file://6/1')
     expect(id('session-file://6/1')).toBe(id('session-file://06/01'))
+    expect(id('session-image://06/02,004/01')).toBe('session-image://6/2,4/1')
+    expect(id(`artifact://${'B'.repeat(64)}?size=0012&cursor=003`)).toBe(
+      `artifact://${'b'.repeat(64)}?size=12&cursor=3`,
+    )
     expect(id('session-image://list')).toBe('session-image://list')
     expect(id(`artifact://${'B'.repeat(64)}`)).toBe(`artifact://${'b'.repeat(64)}`)
     expect(id(`artifact://${'B'.repeat(64)}?size=0012`)).toBe(`artifact://${'b'.repeat(64)}?size=12`)

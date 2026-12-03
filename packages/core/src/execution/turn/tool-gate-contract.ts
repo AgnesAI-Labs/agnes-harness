@@ -79,6 +79,7 @@ export function toolReview(
     .slice(0, 32)
     .map(([key]) => key)
   const boundResources = new Map<string, string>()
+  const lexicalPaths = new Map<string, string>()
   const paths: Record<string, string> = Object.create(null)
   const revision =
     s.hooks.hasToolCall?.() === false && s.loopEvents.has?.('before_tool_call') === false
@@ -97,8 +98,11 @@ export function toolReview(
           (key === 'cwd' ? s.d.cwd : undefined)
         if (typeof raw !== 'string') continue
         boundResources.set(raw, identity)
-        if (spec?.relativeTo === 'cwd' && !/^[a-z][a-z0-9+.-]*:\/\//i.test(raw))
-          boundResources.set(normalizeWorkspacePath(raw, s.d.cwd).abs, identity)
+        if (spec?.relativeTo === 'cwd' && !/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+          const named = normalizeWorkspacePath(raw, s.d.cwd).abs
+          lexicalPaths.set(raw, named)
+          boundResources.set(named, identity)
+        }
       }
     return refusal
   }
@@ -106,6 +110,7 @@ export function toolReview(
   const reviewingResources = () => revision !== undefined && Object.keys(paths).length > 0
   return {
     boundResources,
+    fileBindings: { boundResources, lexicalPaths },
     reviewingResources,
     preflight,
     approvalBinding: () => (reviewingResources() ? { reviewedResourceHash: resourceHash() } : {}),

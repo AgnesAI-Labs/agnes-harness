@@ -4,6 +4,8 @@ import { failureCode, fsFailure, toolFailure } from '../guards/feedback.js'
 import { observe, UNKNOWN_VERSION, versionOf } from '../guards/observed.js'
 import { byteLength, describeFailure, parseSpillLocator, splitByBytes } from '../guards/output.js'
 import { normalizeWorkspacePath } from '../paths.js'
+import { artifactCursorPage } from './artifact-cursor-page.js'
+import { utf8Boundary } from './artifact-utf8.js'
 import { localImageMime, readLocalImage } from './local-image.js'
 import { continuationRows, type PageEvidence, sourcePageEvidence } from './read-page-evidence.js'
 import { saveAttachment } from './save-attachment.js'
@@ -340,20 +342,9 @@ export const readTool = defineTool({
           return toolFailure(ctx, 'FS_ARTIFACT_READ', 'Invalid artifact cursor or size.')
         try {
           const bytes = await ctx.artifacts.get(ref)
-          if (isBinary(bytes) || bytes.length !== ref.size || ((bytes[offset] ?? 0) & 0xc0) === 0x80)
+          if (isBinary(bytes) || bytes.length !== ref.size || utf8Boundary(bytes, offset) !== offset)
             return toolFailure(ctx, 'FS_ARTIFACT_READ', 'Invalid text artifact or UTF-8 cursor.')
-          let end = Math.min(bytes.length, offset + Math.max(4, ctx.outputMaxBytes))
-          while (end > offset && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--
-          const cursorDec = new TextDecoder('utf-8', { ignoreBOM: true })
-          const rawSlice = cursorDec.decode(bytes.subarray(offset, end))
-          let text = rawSlice
-          let pageEvidence: ReturnType<typeof sourcePageEvidence> = []
-          if (offset > 0) {
-            const prefix = cursorDec.decode(bytes.subarray(0, offset))
-            const full = prefix + rawSlice + cursorDec.decode(bytes.subarray(end))
-            text = continuationRows(full, 2, evidence)(rawSlice, prefix.length)
-            pageEvidence = sourcePageEvidence(evidence, 1, 1)
-          }
+          const { text, end, pageEvidence } = artifactCursorPage(ref, bytes, offset, ctx.outputMaxBytes)
           return {
             content: [{ type: 'text', text }],
             ...(pageEvidence.length ? { details: { pageEvidence } } : {}),

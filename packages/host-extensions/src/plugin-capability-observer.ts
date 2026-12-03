@@ -133,9 +133,14 @@ export function observePluginCapabilities(
               : {}),
             ...(context.fs.writeVersioned
               ? {
-                  writeVersioned: (path: string, data: Uint8Array, expected: string | null) => {
+                  writeVersioned: (
+                    path: string,
+                    data: Uint8Array,
+                    expected: string | null,
+                    lexicalPath?: string,
+                  ) => {
                     fs('write', path)
-                    return context.fs.writeVersioned!(path, data, expected)
+                    return context.fs.writeVersioned!(path, data, expected, lexicalPath)
                   },
                 }
               : {}),

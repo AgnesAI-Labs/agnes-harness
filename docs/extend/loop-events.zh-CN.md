@@ -30,6 +30,8 @@ export const plugin = {
 
 参见[工具运行时与策略](tool-runtime.zh-CN.md)。
 
+循环直接派发 `before_tool_call` 时，Core 从注册表读取工具定义，校验参数，并在调用监听器前检查会话策略和角色继承的权限上限。策略拒绝时返回 `allow: false`。
+
 ## 人工控制
 
 `LoopFactory` 可声明 `controls: { steer: true, interrupt: true, pause: true }`。未声明的控制由 Core 拒绝，返回 `E_UNSUPPORTED` 和 `detail.reason = "LOOP_CONTROL_UNSUPPORTED"`。包括 generation 发布期间，Core 始终依据会话绑定的 factory。取消仍属于 driver 生命周期。

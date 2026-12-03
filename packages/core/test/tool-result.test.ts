@@ -246,6 +246,38 @@ it.each(['restricted', 'session-file://999/1'])(
   },
 )
 
+it('dispatches read for artifact cursors and ordered session images', async () => {
+  const executed: unknown[] = []
+  const reader = readTool(async (args) => {
+    executed.push(args)
+    return { content: [{ type: 'text', text: 'read' }] }
+  }) as ToolDef
+  const registry = new ToolRegistry()
+  registry.add(
+    {
+      ...reader,
+      meta: {
+        ...reader.meta,
+        paths: [{ arg: 'path', access: 'read', nonWorkspaceSchemes: ['artifact', 'session-image'] }],
+      },
+    },
+    { source: 'fixture', trust: 'builtin' },
+  )
+  const scripts = [toolTurn('read', { path: `artifact://${ref.sha256}?size=3&cursor=1` })]
+  const { session, log } = await openSession({ registry, provider: fakeProvider(scripts) })
+  try {
+    const image = { type: 'image', mimeType: 'image/png', data: 'YQ==' }
+    const row = await log.append([session.ev('user/message', { content: [image, image] })])
+    const path = `session-image://${row.firstSeq}/2,${row.firstSeq}/1`
+    scripts.push(toolTurn('read', { path }), textTurn('done'))
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read' }] })
+    await session.run({ until: 'turn-end', signal: session.ac.signal })
+    expect(executed).toEqual([{ path: `artifact://${ref.sha256}?size=3&cursor=1` }, { path }])
+  } finally {
+    await session.close()
+  }
+})
+
 it('binds approval, target recheck and safe dispatch recovery to the same provider identity', async () => {
   let destination = '/w/original'
   const { session, log } = await openSession({

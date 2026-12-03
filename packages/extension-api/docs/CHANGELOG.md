@@ -24,6 +24,13 @@ API additions require a minor version; removals or semantic changes require a ma
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.27.0
+
+Conditional creates can pass the original lexical path as the optional fourth argument to
+`ToolContext.fs.writeVersioned`. The first argument identifies the resolved destination.
+Memory file providers that delegate creates should forward both arguments to the workspace
+port so it can verify the binding at the write. Existing three-argument calls remain supported.
+
 ## 5.26.0
 
 - A registered `tool_result` handler can return a structured `reminder` with a reason code,

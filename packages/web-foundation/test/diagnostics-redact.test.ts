@@ -36,6 +36,13 @@ describe('redactDiagnostic (structured)', () => {
   it('keeps a bare secret:// reference key untouched', () => {
     const input = { credentialRef: 'secret://p/x', AGH_CLOUD_KEY: 'secret://generic/cloud-key' }
     expect(redactDiagnostic(input)).toEqual(input)
+    const reference = input.AGH_CLOUD_KEY
+    for (const value of [23, false, ['one', 'two']]) {
+      expect(redactDiagnostic({ [reference]: value })).toEqual({ [reference]: REDACTED })
+      expect(JSON.parse(redactDiagnosticText(JSON.stringify({ [reference]: value })))).toEqual({
+        [reference]: REDACTED,
+      })
+    }
   })
 
   it('does not let a secret:// prefix launder trailing prose containing a real secret', () => {
@@ -105,6 +112,14 @@ describe('redactDiagnostic (structured)', () => {
     expect(redactDiagnostic({ [field]: reference })).toEqual({ [field]: reference })
   })
 
+  it('masks vendor prefixes split between diagnostic text blocks', () => {
+    for (const prefix of ['ark-', 'agh_sk_', 'sk-ant-', 'xoxb-', 'pk_live_']) {
+      const blocks = [prefix.slice(0, 2), prefix.slice(2) + 'syntheticFixture123456']
+      const safe = redactDiagnostic(blocks.map((text) => ({ type: 'text', text })))
+      expect(safe.map((b) => b.text).join('')).toBe(REDACTED)
+    }
+  })
+
   it('redacts a ticket from a structured endpoint after stripping its query and fragment', () => {
     const endpoint = `https://h.example${REMOTE_ACCESS}${FAKE_CLOUD_TICKET}/_agnes/plugin-stream/open`
     expect(redactDiagnostic({ endpoint: `${endpoint}?view=debug#frag` })).toEqual({
@@ -129,7 +144,7 @@ describe('redactDiagnostic (structured)', () => {
     expect(result).toMatchObject({
       [maskedEndpoint]: 23,
       [`${maskedEndpoint} (2)`]: 24,
-      [reference]: 26,
+      [reference]: REDACTED,
       [ordinaryUrl]: 27,
     })
     expect(

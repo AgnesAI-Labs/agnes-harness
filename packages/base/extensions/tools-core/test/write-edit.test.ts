@@ -1335,4 +1335,9 @@ it('reads and writes the provider-reviewed identity when the session cwd differs
   expect(write.isError).not.toBe(true)
   expect(dec.decode(base.mem.files.get('/work/proj/note.txt'))).toBe('reviewed')
   expect(base.mem.files.has('/work/proj/nested/note.txt')).toBe(false)
+  base.mem.files.delete('/work/proj/note.txt')
+  const fresh = { ...ctx, session: { ...ctx.session, key: 'relative-create' } }
+  expect((await writeTool.execute({ path: 'note.txt', content: 'created' }, fresh)).isError).not.toBe(true)
+  expect(dec.decode(base.mem.files.get('/work/proj/note.txt'))).toBe('created')
+  expect(base.mem.files.has('/work/proj/nested/note.txt')).toBe(false)
 })
