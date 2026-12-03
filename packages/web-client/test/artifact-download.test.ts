@@ -1,7 +1,6 @@
 import { ARTIFACT_READ_RPC_MAX_BYTES } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { downloadArtifact } from '../src/artifact-download.js'
-import { DownloadSha256 } from '../src/artifact-sha256.js'
 import type { HostAgnesClient } from '../src/services.js'
 
 afterEach(() => vi.restoreAllMocks())
@@ -75,21 +74,6 @@ it('downloads bounded authorized ranges, checks identity/digest, and releases th
   expect(create).toHaveBeenCalledTimes(1)
 })
 
-it('matches SHA-256 across the padding boundaries a bounded range can end on', async () => {
-  const vectors: Array<[string, Uint8Array]> = [
-    ['e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', new Uint8Array()],
-    ['ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', new TextEncoder().encode('abc')],
-  ]
-  for (const [hex, bytes] of vectors) expect(new DownloadSha256().update(bytes).digest()).toBe(hex)
-  for (const size of [55, 56, 63, 64, 65]) {
-    const bytes = new Uint8Array(size)
-    for (let i = 0; i < size; i++) bytes[i] = (i * 37 + 19) & 255
-    const digest = await crypto.subtle.digest('SHA-256', bytes)
-    const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
-    expect(new DownloadSha256().update(bytes).digest()).toBe(hex)
-  }
-})
-
 it('streams each bounded range into a typed document and rejects a tampered or cancelled body', async () => {
   const window = ARTIFACT_READ_RPC_MAX_BYTES
   const bytes = new Uint8Array(window + 56)
@@ -137,6 +121,15 @@ it('streams each bounded range into a typed document and rejects a tampered or c
   expect(hashed).not.toHaveBeenCalled()
   expect(create).toHaveBeenCalledTimes(2)
 
+  await withoutNativeBase64(async () => {
+    call.mockClear()
+    await downloadArtifact(client, 'session', 'main', { sha256, size: bytes.length, mime: 'application/pdf' })
+    const published = create.mock.calls.at(-1)?.[0] as Blob
+    expect(published.type).toBe('application/pdf')
+    expect(new Uint8Array(await published.arrayBuffer())).toEqual(bytes)
+  })
+  expect(create).toHaveBeenCalledTimes(3)
+
   const artifact = { sha256, size: bytes.length, mime: 'application/pdf' }
   call.mockImplementation(async (_method: string, args: { range?: string }) => {
     const part = slice(args)
@@ -154,7 +147,7 @@ it('streams each bounded range into a typed document and rejects a tampered or c
   await expect(downloadArtifact(client, 'session', 'main', artifact)).rejects.toThrow(
     'deliverable digest mismatch',
   )
-  expect(create).toHaveBeenCalledTimes(2)
+  expect(create).toHaveBeenCalledTimes(3)
 
   const cancelled = new AbortController()
   let reads = 0
@@ -176,5 +169,226 @@ it('streams each bounded range into a typed document and rejects a tampered or c
       name: 'AbortError',
     },
   )
-  expect(create).toHaveBeenCalledTimes(2)
+  expect(create).toHaveBeenCalledTimes(3)
 })
+
+it('decodes with the native base64 path and the bounded fallback', async () => {
+  const bytes = new Uint8Array([120, 121])
+  const sha256 = await sha256Hex(bytes)
+  const base64 = encodeBytes(bytes)
+  const expectRoundTrip = async () => {
+    const artifact = { sha256, size: bytes.length, mime: 'text/plain' }
+    const call = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      artifact,
+      contentLength: bytes.length,
+      base64,
+    }))
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:decoded')
+    const loaded = await downloadArtifact(
+      { call } as unknown as Pick<HostAgnesClient, 'call'>,
+      's',
+      'main',
+      artifact,
+    )
+    const published = create.mock.calls[0]?.[0]
+    expect(published).toBeInstanceOf(Blob)
+    expect(new Uint8Array(await (published as Blob).arrayBuffer())).toEqual(bytes)
+    loaded.release()
+    create.mockRestore()
+  }
+  await expectRoundTrip()
+  await withoutNativeBase64(expectRoundTrip)
+
+  const artifact = { sha256, size: 1, mime: 'text/plain' }
+  const rejectDownload = async (
+    payload: { base64: string; contentLength: number; size?: number },
+    assert: (error: unknown) => boolean,
+  ) => {
+    const body = { ...artifact, size: payload.size ?? artifact.size }
+    const call = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      artifact: body,
+      contentLength: payload.contentLength,
+      base64: payload.base64,
+    }))
+    const create = vi.spyOn(URL, 'createObjectURL')
+    await expect(
+      downloadArtifact({ call } as unknown as Pick<HostAgnesClient, 'call'>, 's', 'main', body),
+    ).rejects.toSatisfy(assert)
+    expect(create).not.toHaveBeenCalled()
+    create.mockRestore()
+  }
+  const lengthMismatch = (error: unknown) => {
+    expect(error).toMatchObject({ message: 'deliverable length mismatch' })
+    return true
+  }
+  const malformed = (error: unknown) => {
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).not.toBe('deliverable length mismatch')
+    return true
+  }
+  const fallbackMalformed = (error: unknown) => {
+    malformed(error)
+    expect(error).toMatchObject({ name: 'InvalidCharacterError' })
+    return true
+  }
+  if (typeof (Uint8Array as { fromBase64?: unknown }).fromBase64 === 'function')
+    await rejectDownload({ base64: '*', contentLength: 1 }, malformed)
+  await withoutNativeBase64(() => rejectDownload({ base64: '*', contentLength: 1 }, fallbackMalformed))
+  await rejectDownload({ base64: 'eA==', contentLength: 2, size: 2 }, lengthMismatch)
+  await withoutNativeBase64(() =>
+    rejectDownload({ base64: 'eA==', contentLength: 2, size: 2 }, lengthMismatch),
+  )
+  await rejectDownload({ base64: 'eA==eA==', contentLength: 1 }, lengthMismatch)
+  await withoutNativeBase64(() => rejectDownload({ base64: 'eA==eA==', contentLength: 1 }, lengthMismatch))
+})
+
+it('stops a blocked download and keeps the first stream or artifact failure', async () => {
+  const length = ARTIFACT_READ_RPC_MAX_BYTES
+  const bytes = new Uint8Array(length)
+  bytes[0] = 9
+  const artifact = { sha256: 'cd'.repeat(32), size: length + 1, mime: 'application/pdf' }
+  const payload = {
+    ok: true as const,
+    status: 206 as const,
+    artifact,
+    contentLength: length,
+    contentRange: `bytes 0-${length - 1}/${artifact.size}`,
+    base64: encodeBytes(bytes),
+  }
+  const sample = new TransformStream<Uint8Array, Uint8Array>()
+  const sampleWriter = sample.writable.getWriter()
+  const writerProto = Object.getPrototypeOf(sampleWriter) as {
+    write: (chunk: Uint8Array) => Promise<void>
+  }
+  sampleWriter.releaseLock()
+  const originalWrite = writerProto.write
+  let pendingWrites = 0
+  writerProto.write = function (this: unknown, chunk: Uint8Array) {
+    pendingWrites += 1
+    return originalWrite.call(this, chunk).then(
+      (value) => {
+        pendingWrites -= 1
+        return value
+      },
+      (error: unknown) => {
+        pendingWrites -= 1
+        throw error
+      },
+    )
+  }
+  const realBlob = Response.prototype.blob
+  let releaseGate = () => {}
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:blocked')
+  try {
+    let calls = 0
+    let active = 0
+    const call = vi.fn(async () => {
+      active += 1
+      calls += 1
+      try {
+        return payload
+      } finally {
+        active -= 1
+      }
+    })
+    const client = { call } as unknown as Pick<HostAgnesClient, 'call'>
+    let opened = false
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = () => {
+        opened = true
+        resolve()
+      }
+    })
+    Response.prototype.blob = async function (this: Response) {
+      await gate
+      return realBlob.call(this)
+    }
+    const controller = new AbortController()
+    const pending = downloadArtifact(client, 'session', 'main', artifact, controller.signal)
+    const settled = pending.then(
+      () => 'published' as const,
+      (error: unknown) => error,
+    )
+    await vi.waitFor(() => expect(pendingWrites).toBe(1))
+    controller.abort()
+    await vi.waitFor(() => expect(pendingWrites).toBe(0))
+    const before = await Promise.race([
+      settled,
+      new Promise((resolve) => setTimeout(() => resolve('pending'), 300)),
+    ])
+    expect(opened).toBe(false)
+    expect(before).toMatchObject({ name: 'AbortError' })
+    expect(calls).toBe(1)
+    expect(active).toBe(0)
+    expect(create).not.toHaveBeenCalled()
+    releaseGate()
+    expect(await settled).toMatchObject({ name: 'AbortError' })
+
+    Response.prototype.blob = () => Promise.reject(new Error('fixture Blob reader failed before reading'))
+    let readerActive = 0
+    const stalled = vi.fn((_method: string, _args: unknown, options?: { signal?: AbortSignal }) => {
+      readerActive += 1
+      return new Promise((_resolve, reject) => {
+        const onAbort = () => {
+          readerActive -= 1
+          reject(options?.signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError'))
+        }
+        if (options?.signal?.aborted) onAbort()
+        else options?.signal?.addEventListener('abort', onAbort, { once: true })
+      })
+    })
+    await expect(
+      downloadArtifact(
+        { call: stalled } as unknown as Pick<HostAgnesClient, 'call'>,
+        'session',
+        'main',
+        artifact,
+      ),
+    ).rejects.toThrow('fixture Blob reader failed before reading')
+    expect(readerActive).toBe(0)
+    expect(stalled).toHaveBeenCalledTimes(1)
+    expect(create).not.toHaveBeenCalled()
+
+    Response.prototype.blob = realBlob
+    const reclaimed = vi.fn(async () => ({ ok: false, status: 500, code: 'artifact_reclaimed' }))
+    await expect(
+      downloadArtifact(
+        { call: reclaimed } as unknown as Pick<HostAgnesClient, 'call'>,
+        'session',
+        'main',
+        artifact,
+      ),
+    ).rejects.toMatchObject({ code: 'artifact_reclaimed' })
+    expect(create).not.toHaveBeenCalled()
+  } finally {
+    writerProto.write = originalWrite
+    releaseGate()
+    Response.prototype.blob = realBlob
+  }
+})
+
+function encodeBytes(data: Uint8Array): string {
+  let binary = ''
+  for (let i = 0; i < data.length; i += 0x8000)
+    binary += String.fromCharCode(...data.subarray(i, Math.min(data.length, i + 0x8000)))
+  return btoa(binary)
+}
+
+async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function withoutNativeBase64(run: () => Promise<void>): Promise<void> {
+  const descriptor = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64')
+  Object.defineProperty(Uint8Array, 'fromBase64', { configurable: true, writable: true, value: undefined })
+  try {
+    await run()
+  } finally {
+    if (descriptor) Object.defineProperty(Uint8Array, 'fromBase64', descriptor)
+  }
+}

@@ -1,9 +1,16 @@
-import { ARTIFACT_READ_RPC_MAX_BYTES, type ArtifactReadResult, type ArtifactRef } from '@agnes/protocol'
-import { DownloadSha256 } from './artifact-sha256.js'
+import {
+  ARTIFACT_READ_RPC_MAX_BYTES,
+  type ArtifactReadResult,
+  type ArtifactRef,
+  IncrementalSha256,
+} from '@agnes/protocol'
 import type { HostAgnesClient } from './services.js'
 
 type ArtifactClient = Pick<HostAgnesClient, 'call'>
 type DownloadRef = Pick<ArtifactRef, 'sha256' | 'size' | 'mime'>
+type Base64Bytes = Uint8ArrayConstructor & {
+  fromBase64?(input: string): Uint8Array
+}
 
 function snapshotArtifactRef(laneId: string, reference: DownloadRef): DownloadRef {
   const artifact = { sha256: reference.sha256, size: reference.size, mime: reference.mime }
@@ -20,13 +27,33 @@ function snapshotArtifactRef(laneId: string, reference: DownloadRef): DownloadRe
   return artifact
 }
 
+/** `fromBase64` returns an exact ArrayBuffer on the measured engines. Copy only a shared or wider view. */
+function exactBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+  )
+    return bytes as Uint8Array<ArrayBuffer>
+  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength))
+  copy.set(bytes)
+  return copy
+}
+
+function decodeBase64(base64: string): Uint8Array<ArrayBuffer> {
+  const fromBase64 = (Uint8Array as Base64Bytes).fromBase64
+  if (typeof fromBase64 === 'function') return exactBytes(fromBase64.call(Uint8Array, base64))
+  const decoded = globalThis.atob(base64)
+  const bytes = new Uint8Array(new ArrayBuffer(decoded.length))
+  for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i)
+  return bytes
+}
+
 function decodeChunk(base64: string, length: number): Uint8Array<ArrayBuffer> {
   if (typeof base64 !== 'string' || base64.length > Math.ceil(length / 3) * 4)
     throw new Error('deliverable length mismatch')
-  const decoded = globalThis.atob(base64)
-  if (decoded.length !== length) throw new Error('deliverable length mismatch')
-  const bytes = new Uint8Array(new ArrayBuffer(decoded.length))
-  for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i)
+  const bytes = decodeBase64(base64)
+  if (bytes.length !== length) throw new Error('deliverable length mismatch')
   return bytes
 }
 
@@ -134,7 +161,11 @@ async function blobFromChunks(
   return new Blob([chunk], { type: mime })
 }
 
-/** Each bounded range is hashed and pulled into the Blob, then dropped. */
+function abortReason(signal: AbortSignal | undefined): unknown {
+  return signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+}
+
+/** Each bounded range is hashed into one whole-file digest and pulled into the Blob, then dropped. */
 async function blobFromRanges(
   client: ArtifactClient,
   sessionId: string,
@@ -149,27 +180,107 @@ async function blobFromRanges(
     { highWaterMark: 0 },
   )
   const writer = stream.writable.getWriter()
+  const transfer = new AbortController()
+  let cause: unknown
+  let stopping: Promise<void> | undefined
+  // writer.abort waits for an outstanding write, and that write waits for a sink that is not
+  // reading, so abort never settles. Cancel the readable while it is still unlocked instead.
+  const stop = (error: unknown) => {
+    if (cause === undefined) cause = error
+    if (!transfer.signal.aborted) transfer.abort(cause)
+    stopping ??= (async () => {
+      if (!stream.readable.locked) await stream.readable.cancel(cause).catch(() => undefined)
+      else if ((writer.desiredSize ?? 0) >= 0) await writer.abort(cause).catch(() => undefined)
+    })()
+    return stopping
+  }
+  const onCallerAbort = () => void stop(abortReason(signal))
+  signal?.addEventListener('abort', onCallerAbort, { once: true })
+  if (signal?.aborted) onCallerAbort()
+
   const ready = new Response(stream.readable, { headers: { 'content-type': mime } }).blob()
-  void ready.catch(() => undefined)
-  const hash = new DownloadSha256()
+  const consumed = ready.then(
+    (blob) => blob,
+    (error: unknown) => {
+      void stop(error)
+      throw error
+    },
+  )
+  void consumed.catch(() => undefined)
+  const hash = new IncrementalSha256()
+  const writeChunk = async (chunk: Uint8Array<ArrayBuffer>) => {
+    if (transfer.signal.aborted) throw cause
+    let onAbort: (() => void) | undefined
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(cause)
+      if (transfer.signal.aborted) onAbort()
+      else transfer.signal.addEventListener('abort', onAbort, { once: true })
+    })
+    const written = writer.write(chunk)
+    void written.catch(() => undefined)
+    try {
+      await Promise.race([written, aborted])
+    } finally {
+      if (onAbort) transfer.signal.removeEventListener('abort', onAbort)
+    }
+    if (transfer.signal.aborted) throw cause
+  }
+  const produced = (async () => {
+    try {
+      await consumeArtifactChunks(
+        client,
+        sessionId,
+        laneId,
+        artifact,
+        async (chunk) => {
+          hash.update(chunk)
+          await writeChunk(chunk)
+        },
+        transfer.signal,
+      )
+      if (transfer.signal.aborted) throw cause
+      if (hash.digest() !== artifact.sha256) throw new Error('deliverable digest mismatch')
+      await writer.close()
+    } catch (error) {
+      await stop(error)
+      throw cause
+    }
+  })()
+  void produced.catch(() => undefined)
+
   try {
-    await consumeArtifactChunks(
-      client,
-      sessionId,
-      laneId,
-      artifact,
-      async (chunk) => {
-        hash.update(chunk)
-        await writer.write(chunk)
-      },
-      signal,
-    )
-    if (hash.digest() !== artifact.sha256) throw new Error('deliverable digest mismatch')
-    await writer.close()
-    const streamed = await ready
+    const streamed = await new Promise<Blob>((resolve, reject) => {
+      const onAbort = () => {
+        transfer.signal.removeEventListener('abort', onAbort)
+        reject(cause)
+      }
+      if (transfer.signal.aborted) onAbort()
+      else transfer.signal.addEventListener('abort', onAbort)
+      consumed.then(
+        (blob) => {
+          transfer.signal.removeEventListener('abort', onAbort)
+          if (cause === undefined) resolve(blob)
+          else reject(cause)
+        },
+        (error: unknown) => {
+          transfer.signal.removeEventListener('abort', onAbort)
+          reject(cause ?? error)
+        },
+      )
+    })
+    await produced
+    if (cause !== undefined) throw cause
     return streamed.type === mime ? streamed : new Blob([streamed], { type: mime })
   } catch (error) {
-    await writer.abort(error).catch(() => undefined)
-    throw error
+    await stop(error)
+    await produced.catch(() => undefined)
+    throw cause ?? error
+  } finally {
+    signal?.removeEventListener('abort', onCallerAbort)
+    try {
+      writer.releaseLock()
+    } catch {
+      // Cancelling the readable releases the writer lock on its own.
+    }
   }
 }
