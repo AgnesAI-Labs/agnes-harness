@@ -41,6 +41,10 @@ export const workerSpawnOptions = (
   stdio: ['ignore', 'inherit', 'pipe', 'pipe', 'ipc'] as ['ignore', 'inherit', 'pipe', 'pipe', 'ipc'],
 })
 
+/** True while `child` is still running (neither exited with a code nor terminated by a signal). */
+export const isWorkerChildAlive = (child: ChildProcess | undefined): boolean =>
+  child !== undefined && child.exitCode === null && child.signalCode === null
+
 /** The owning process, rather than its IPC link, determines whether plugin execution has ended. */
 export function waitForWorkerExit(child: ChildProcess | undefined, timeoutMs?: number): Promise<boolean> {
   if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)

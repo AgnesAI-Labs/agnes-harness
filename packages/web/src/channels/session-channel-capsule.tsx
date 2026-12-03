@@ -9,6 +9,7 @@ import {
   bindPendingDraftChannel,
   cancelDraftChannelBindError,
   channelBindingsStore,
+  type DraftChannelSnapshot,
   draftChannelBridge,
   draftChannelState,
   retryDraftChannelBindAndSend,
@@ -36,6 +37,19 @@ const DETERMINISTIC_BIND_REFUSALS = new Set([
   'CAPABILITY_DENIED',
   'INVALID_REQUEST',
 ])
+
+function isDraftBindInFlightForSession(
+  snapshot: DraftChannelSnapshot,
+  sessionId: string | undefined,
+): boolean {
+  return Boolean(
+    snapshot.bindInFlight &&
+      (!sessionId ||
+        !snapshot.pendingSessionId ||
+        snapshot.pendingSessionId === sessionId ||
+        snapshot.bindError?.sessionId === sessionId),
+  )
+}
 
 function errorRefusalCode(error: unknown): string | undefined {
   if (!error || typeof error !== 'object') return undefined
@@ -168,6 +182,7 @@ export function SessionChannelCapsule({
     draft.bindError && (!draft.bindError.sessionId || draft.bindError.sessionId === sessionId),
   )
   const hasPendingDraft = Boolean(draft.selection && (isDraft || draft.pendingSessionId === sessionId))
+  const effectiveBusy = busy || isDraftBindInFlightForSession(draft, sessionId)
   const liveLabel = !isDraft ? formatLiveCapsuleLabel(bindings, hasBindError, lang) : undefined
   const draftLabel =
     hasPendingDraft && draft.selection
@@ -183,7 +198,14 @@ export function SessionChannelCapsule({
     mode: AttachmentMode
     verbosity: AttachmentVerbosity
   }) => {
-    if (busyRef.current || !sessionId || !channelCall) return
+    if (
+      busyRef.current ||
+      isDraftBindInFlightForSession(draftChannelState.getSnapshot(), sessionId) ||
+      !sessionId ||
+      !channelCall
+    ) {
+      return
+    }
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -280,7 +302,15 @@ export function SessionChannelCapsule({
   }
 
   const handleCreateNow = async () => {
-    if (busyRef.current || !prepareSession || !draft.selection || !channelCall) return
+    if (
+      busyRef.current ||
+      isDraftBindInFlightForSession(draftChannelState.getSnapshot(), sessionId) ||
+      !prepareSession ||
+      !draft.selection ||
+      !channelCall
+    ) {
+      return
+    }
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -317,7 +347,7 @@ export function SessionChannelCapsule({
           draftSelection={hasPendingDraft ? draft.selection : undefined}
           hasBindError={hasBindError}
           loading={loading}
-          busy={busy}
+          busy={effectiveBusy}
           error={error}
           zh={zh}
           onRefresh={() => void refresh()}
@@ -338,6 +368,7 @@ export function SessionChannelCapsule({
         className="channel-capsule-btn"
         data-testid="session-channel-capsule"
         data-channel-state={pillState}
+        aria-busy={effectiveBusy || undefined}
         aria-expanded={open}
         aria-label={
           summaryLabel

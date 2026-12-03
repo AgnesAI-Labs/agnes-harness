@@ -496,6 +496,240 @@ describe('Inbound', () => {
     expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(1)
   })
 
+  it('aborts steer -> followUp fallback when paused, auth-expired, or cache ownership is lost during steer, and gates process() awaits on canSendAdapter()', async () => {
+    const key = 'agnes:tenant:agent:fake:group:chat-1'
+    const busyError = () =>
+      new JsonRpcError({
+        code: -32002,
+        message: 'SESSION_BUSY',
+        data: { code: 'SESSION_BUSY' },
+      })
+
+    // Part A1: paused during steer -> no followUp fallback.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      const session = (await cache.get(key)).session
+      cache.markTurn(key, true)
+      let rejectSteer!: (error: Error) => void
+      session.steer = vi.fn(
+        () =>
+          new Promise<number>((_resolve, reject) => {
+            rejectSteer = reject
+          }),
+      )
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        log: { info() {}, warn() {}, error() {} },
+      })
+      const handling = inbound.handle(message('steer-pause'))
+      await vi.waitFor(() => expect(session.steer).toHaveBeenCalledOnce())
+      const pausing = inbound.pause(key)
+      rejectSteer(busyError())
+      await Promise.all([handling, pausing])
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+    }
+
+    // Part A2: auth-expired (!canSendAdapter()) during steer -> no followUp fallback.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      const session = (await cache.get(key)).session
+      cache.markTurn(key, true)
+      let sendable = true
+      let rejectSteer!: (error: Error) => void
+      session.steer = vi.fn(
+        () =>
+          new Promise<number>((_resolve, reject) => {
+            rejectSteer = reject
+          }),
+      )
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        assertSendable: () => {
+          if (!sendable) throw new Error('auth expired')
+        },
+        log: { info() {}, warn() {}, error() {} },
+      })
+      const handling = inbound.handle(message('steer-auth'))
+      await vi.waitFor(() => expect(session.steer).toHaveBeenCalledOnce())
+      sendable = false
+      rejectSteer(busyError())
+      await handling
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+    }
+
+    // Part A3: cache ownership lost during steer -> no followUp fallback.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      const session = (await cache.get(key)).session
+      cache.markTurn(key, true)
+      let rejectSteer!: (error: Error) => void
+      session.steer = vi.fn(
+        () =>
+          new Promise<number>((_resolve, reject) => {
+            rejectSteer = reject
+          }),
+      )
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        log: { info() {}, warn() {}, error() {} },
+      })
+      const handling = inbound.handle(message('steer-evict'))
+      await vi.waitFor(() => expect(session.steer).toHaveBeenCalledOnce())
+      await cache.evict(key)
+      rejectSteer(busyError())
+      await handling
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+    }
+
+    // Part B: !canSendAdapter() after claim.once(), cache.get(), handleText(), and joinParticipant() stops process() immediately.
+    // B1: after claim.once()
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      let sendable = true
+      let releaseClaim!: (v: boolean) => void
+      let markClaim!: () => void
+      const claimEntered = new Promise<void>((resolve) => {
+        markClaim = resolve
+      })
+      client.claim.once = async () => {
+        markClaim()
+        return await new Promise<boolean>((resolve) => {
+          releaseClaim = resolve
+        })
+      }
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        assertSendable: () => {
+          if (!sendable) throw new Error('auth expired')
+        },
+        log: { info() {}, warn() {}, error() {} },
+      })
+      const handling = inbound.handle(message('claim-auth'))
+      await claimEntered
+      sendable = false
+      releaseClaim(true)
+      await handling
+      expect(client.calls.some((call) => call.method === 'session.attach')).toBe(false)
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+    }
+
+    // B2: after cache.get() (must not invoke handleText)
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      let sendable = true
+      let releaseAttach!: () => void
+      let markAttach!: () => void
+      const attachEntered = new Promise<void>((resolve) => {
+        markAttach = resolve
+      })
+      const origAttach = client.session.attach.bind(client.session)
+      client.session.attach = async (id, opts) => {
+        markAttach()
+        await new Promise<void>((resolve) => {
+          releaseAttach = resolve
+        })
+        return origAttach(id, opts)
+      }
+      const handleText = vi.fn(async () => true)
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        handleText,
+        assertSendable: () => {
+          if (!sendable) throw new Error('auth expired')
+        },
+        log: { info() {}, warn() {}, error() {} },
+      })
+      const handling = inbound.handle(
+        message('cache-auth', '同意 abcdef12', {
+          mentions: { bot: false, replyToBot: false, quoteBot: false },
+        }),
+      )
+      await attachEntered
+      sendable = false
+      releaseAttach()
+      await handling
+      expect(handleText).not.toHaveBeenCalled()
+    }
+
+    // B3: after handleText() (must not invoke onSession or joinParticipant)
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      let sendable = true
+      const onSession = vi.fn()
+      const joinParticipant = vi.fn(async () => {})
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        onSession,
+        joinParticipant,
+        handleText: async () => {
+          sendable = false
+          return false
+        },
+        assertSendable: () => {
+          if (!sendable) throw new Error('auth expired')
+        },
+        log: { info() {}, warn() {}, error() {} },
+      })
+      await inbound.handle(message('handletext-auth', '同意 abcdef12'))
+      expect(onSession).not.toHaveBeenCalled()
+      expect(joinParticipant).not.toHaveBeenCalled()
+    }
+
+    // B4: after joinParticipant() (must not execute /cancel command)
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      let sendable = true
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        joinParticipant: async () => {
+          sendable = false
+        },
+        assertSendable: () => {
+          if (!sendable) throw new Error('auth expired')
+        },
+        log: { info() {}, warn() {}, error() {} },
+      })
+      await inbound.handle(message('join-auth', '@bot /cancel'))
+      expect(client.calls.filter((call) => call.method === 'cancel')).toHaveLength(0)
+      expect(adapter.sent).toHaveLength(0)
+    }
+  })
+
   it('drops observe and duplicate events before opening a session', async () => {
     const { client, inbound } = setup()
     client.claimResults.set('channel-event:fake:account:event-1', false)

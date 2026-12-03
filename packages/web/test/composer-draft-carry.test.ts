@@ -1118,7 +1118,8 @@ it('rotates commandId on expectedVersion/mode/verbosity mutations and determinis
   await vi.waitFor(() => expect(resolveEditList).toBeTypeOf('function'))
   expect(draftChannelState.getSnapshot().bindInFlight).toBe(true)
   draftChannelState.updateSelection({ mode: 'context-only' })
-  expect(draftChannelState.getSnapshot().bindInFlight).toBeUndefined()
+  // Round 4 Scope C: updateSelection must NOT strip bindInFlight while the bind is still executing.
+  expect(draftChannelState.getSnapshot().bindInFlight).toBe(true)
   resolveEditList({
     channels: [
       {
@@ -1350,4 +1351,239 @@ it('rotates commandId on expectedVersion/mode/verbosity mutations and determinis
   resolvers3[0]!({ id: 'draft-1-stale' } as Session)
   await expect(draft1Promise).rejects.toThrow('app.session.selectionChanged')
   expect(binding3.session).toBe(sessionDraft2)
+})
+
+it('preserves bindInFlight across edits, clears same-target draft on confirmed bind/alreadyBound without clearing different drafts, and ignores version-only updates during bindInFlight', async () => {
+  const targetId = 'd'.repeat(32)
+  const makeListResponse = (version: number, alreadyBound: boolean) => ({
+    channels: [
+      {
+        extension: 'plugin/feishu',
+        providerId: 'feishu',
+        instances: [
+          {
+            id: 'bot-r4',
+            label: 'R4 Bot',
+            version,
+            connection: { channel: 'connected', daemon: 'connected' },
+            targets: [{ id: targetId, label: 'R4 Chat', confirmed: true, unavailable: false }],
+            bindings: alreadyBound
+              ? [{ targetId, label: 'R4 Chat', mode: 'sync', verbosity: 'concise', state: 'active' }]
+              : [],
+          },
+        ],
+      },
+    ],
+  })
+
+  // 1a. Editing mode while channels.sessionBind is in flight keeps bindInFlight true until settled,
+  // and server-confirmed sessionBind clears the same session/target draft (no zombie bindError or stale pendingSessionId).
+  draftChannelState.setWorkspace('/work/r4')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r4',
+    targetId,
+    targetLabel: 'R4 Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 4,
+    commandId: 'cmd-r4-1',
+  })
+  draftChannelState.attachPendingSession('sess-r4-confirm')
+  draftChannelState.setBindError({
+    message: 'Transient failure',
+    sessionId: 'sess-r4-confirm',
+    commandId: 'cmd-r4-1',
+    mode: 'submit',
+  })
+
+  let resolveConfirmBind!: () => void
+  const confirmCall = vi.fn(async (method: string) => {
+    if (method === 'channels.sessionList') return makeListResponse(4, false)
+    if (method === 'channels.sessionBind') {
+      await new Promise<void>((resolve) => {
+        resolveConfirmBind = resolve
+      })
+      return { version: 5, bindings: [] }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+
+  const confirmPromise = bindPendingDraftChannel({
+    sessionId: 'sess-r4-confirm',
+    createdInThisSubmit: false,
+    channelCall: confirmCall as unknown as ChannelCaller,
+  })
+  await vi.waitFor(() => expect(resolveConfirmBind).toBeTypeOf('function'))
+  expect(draftChannelState.getSnapshot().bindInFlight).toBe(true)
+
+  const epochBeforeBindEdit = draftChannelState.epoch()
+  draftChannelState.updateSelection({ mode: 'context-only' })
+  expect(draftChannelState.epoch()).toBeGreaterThan(epochBeforeBindEdit)
+  expect(draftChannelState.getSnapshot().bindInFlight).toBe(true)
+
+  resolveConfirmBind()
+  await expect(confirmPromise).resolves.toBe(true)
+  expect(draftChannelState.getSnapshot().selection).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
+  expect(draftChannelState.getSnapshot().pendingSessionId).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindInFlight).toBeUndefined()
+
+  // 1b. Editing mode while channels.sessionList is in flight and returns alreadyBound clears same-session/target draft cleanly.
+  resetDraftChannelRuntime()
+  draftChannelState.setWorkspace('/work/r4')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r4',
+    targetId,
+    targetLabel: 'R4 Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 4,
+    commandId: 'cmd-r4-2',
+  })
+  draftChannelState.attachPendingSession('sess-r4-already')
+  draftChannelState.setBindError({
+    message: 'Unconfirmed bind',
+    sessionId: 'sess-r4-already',
+    commandId: 'cmd-r4-2',
+    mode: 'submit',
+  })
+
+  let resolveAlreadyList!: (value: unknown) => void
+  const alreadyCall = vi.fn(async (method: string) => {
+    if (method === 'channels.sessionList') {
+      return new Promise((resolve) => {
+        resolveAlreadyList = resolve
+      })
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+
+  const alreadyPromise = bindPendingDraftChannel({
+    sessionId: 'sess-r4-already',
+    createdInThisSubmit: false,
+    channelCall: alreadyCall as unknown as ChannelCaller,
+  })
+  await vi.waitFor(() => expect(resolveAlreadyList).toBeTypeOf('function'))
+  draftChannelState.updateSelection({ mode: 'notify-approve' })
+  expect(draftChannelState.getSnapshot().bindInFlight).toBe(true)
+
+  resolveAlreadyList(makeListResponse(5, true))
+  await expect(alreadyPromise).resolves.toBe(true)
+  expect(alreadyCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(0)
+  expect(draftChannelState.getSnapshot().selection).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
+  expect(draftChannelState.getSnapshot().pendingSessionId).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindInFlight).toBeUndefined()
+
+  // 1c. Safety invariant: settling a confirmed bind for sess-r4-old MUST NOT clear a brand-new draft even with the same target.
+  resetDraftChannelRuntime()
+  draftChannelState.setWorkspace('/work/r4')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r4',
+    targetId,
+    targetLabel: 'R4 Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 4,
+  })
+  draftChannelState.attachPendingSession('sess-r4-old')
+  let resolveOldBind!: () => void
+  const oldCall = vi.fn(async (method: string) => {
+    if (method === 'channels.sessionBind') {
+      await new Promise<void>((resolve) => {
+        resolveOldBind = resolve
+      })
+      return { version: 5, bindings: [] }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const oldPromise = bindPendingDraftChannel({
+    sessionId: 'sess-r4-old',
+    createdInThisSubmit: true,
+    channelCall: oldCall as unknown as ChannelCaller,
+  })
+  await vi.waitFor(() => expect(resolveOldBind).toBeTypeOf('function'))
+  // User starts a new draft for another session (same targetId, different pendingSessionId).
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r4',
+    targetId,
+    targetLabel: 'R4 Chat Fresh',
+    mode: 'notify-approve',
+    verbosity: 'concise',
+    expectedVersion: 5,
+  })
+  draftChannelState.attachPendingSession('sess-r4-new')
+  resolveOldBind()
+  await expect(oldPromise).resolves.toBe(true)
+  expect(draftChannelState.getSnapshot().selection?.targetLabel).toBe('R4 Chat Fresh')
+  expect(draftChannelState.getSnapshot().pendingSessionId).toBe('sess-r4-new')
+
+  // 2. Defense-in-depth: version-only background updateSelection({ expectedVersion }) is ignored while bindInFlight is true,
+  // preserving expectedVersion/commandId pairing across failure so subsequent Retry mints a fresh commandId for the new version.
+  resetDraftChannelRuntime()
+  draftChannelState.setWorkspace('/work/r4')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r4',
+    targetId,
+    targetLabel: 'R4 Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 3,
+  })
+  draftChannelState.attachPendingSession('sess-r4-ver')
+
+  let rejectInitialBind!: (err: Error) => void
+  let failOnce = true
+  const verCall = vi.fn(async (method: string, _params?: unknown) => {
+    if (method === 'channels.sessionBind') {
+      if (failOnce) {
+        failOnce = false
+        return new Promise((_, reject) => {
+          rejectInitialBind = reject
+        })
+      }
+      return { version: 10, bindings: [] }
+    }
+    if (method === 'channels.sessionList') return makeListResponse(9, false)
+    throw new Error(`unexpected ${method}`)
+  })
+
+  const initialPromise = bindPendingDraftChannel({
+    sessionId: 'sess-r4-ver',
+    createdInThisSubmit: true,
+    channelCall: verCall as unknown as ChannelCaller,
+  })
+  await vi.waitFor(() => expect(rejectInitialBind).toBeTypeOf('function'))
+  const mintedCmd = draftChannelState.getSnapshot().selection?.commandId
+  expect(mintedCmd).toBeTruthy()
+  expect(draftChannelState.getSnapshot().bindInFlight).toBe(true)
+  expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
+
+  // Background expectedVersion sync arrives while initial bind is in flight -> MUST be ignored!
+  draftChannelState.updateSelection({ expectedVersion: 9 })
+  expect(draftChannelState.getSnapshot().selection?.expectedVersion).toBe(3)
+  expect(draftChannelState.getSnapshot().selection?.commandId).toBe(mintedCmd)
+
+  rejectInitialBind(new Error('Transient timeout'))
+  await expect(initialPromise).rejects.toThrow('Transient timeout')
+  expect(draftChannelState.getSnapshot().selection?.expectedVersion).toBe(3)
+  expect(draftChannelState.getSnapshot().bindError?.commandId).toBe(mintedCmd)
+
+  // Retry refreshes version (3 -> 9) and mints a FRESH commandId rather than reusing mintedCmd with version 9.
+  await expect(
+    bindPendingDraftChannel({
+      sessionId: 'sess-r4-ver',
+      createdInThisSubmit: false,
+      channelCall: verCall as unknown as ChannelCaller,
+    }),
+  ).resolves.toBe(true)
+  const retryBindCalls = verCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')
+  expect(retryBindCalls).toHaveLength(2)
+  expect(retryBindCalls[1]?.[1]).toMatchObject({ expectedVersion: 9 })
+  expect((retryBindCalls[1]?.[1] as { commandId?: string } | undefined)?.commandId).not.toBe(mintedCmd)
 })

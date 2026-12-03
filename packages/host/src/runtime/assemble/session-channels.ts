@@ -20,10 +20,11 @@ import {
   validateMethod,
 } from '@agnes/protocol'
 import { Actor as ActorSchema } from '@agnes/protocol/gen/authz'
-import { detachPersistedSessionChannels, unbindLiveChannelTarget } from './channel-state.js'
+import { detachLiveChannelResource, detachPersistedSessionChannels } from './channel-state.js'
 import type { ProcessServices } from './process-services.js'
 
 const MAX_IDEMPOTENCY_ENTRIES = 1024
+const MAX_FOLLOWUP_LIVE_PASSES = 2
 const LEGACY_CHANNEL_CAPABILITIES = new Map(
   channelServiceCapabilities().map((capability) => [capability.name, Object.freeze(capability)]),
 )
@@ -215,70 +216,41 @@ async function detachAllSessionChannels(
   const recordError = (error: unknown) => {
     if (firstError === undefined) firstError = error
   }
+  const inspectedLiveOwners = new Set<string>()
   for (const [extension, read] of proc.channelDirectory) {
     try {
       read()
-    } catch {
-      continue
-    }
-    const active = proc.profileManaged.activeResource<ChannelRuntime>(extension, 'channel')
-    if (!active) continue
-    try {
-      const runtime = await active.get()
-      if (!runtime.binding) continue
-      const status = runtime.status() as {
-        instances?: Array<{
-          id?: unknown
-          version?: unknown
-          bindings?: Array<{ sessionId?: unknown; targetId?: unknown; workspace?: unknown }>
-        }>
-      }
-      for (const instance of status?.instances ?? []) {
-        if (
-          typeof instance?.id !== 'string' ||
-          typeof instance.version !== 'number' ||
-          !Array.isArray(instance.bindings)
-        )
-          continue
-        const matching = instance.bindings.filter(
-          (binding) => binding?.sessionId === sessionId && typeof binding.targetId === 'string',
-        )
-        let expectedVersion = instance.version
-        for (const binding of matching) {
-          try {
-            expectedVersion = await unbindLiveChannelTarget(
-              runtime,
-              instance.id,
-              String(binding.targetId),
-              expectedVersion,
-              {
-                id: sessionId,
-                workspace: typeof binding.workspace === 'string' ? binding.workspace : fallbackWorkspace,
-              },
-            )
-          } catch (error) {
-            recordError(error)
-            log.warn('Failed to detach channel binding on session archive', {
-              sessionId,
-              extension,
-              instanceId: instance.id,
-              error: String(error),
-            })
-          }
-        }
-      }
     } catch (error) {
       recordError(error)
-      log.warn('Failed to inspect channel bindings on session archive', {
+      log.warn('Failed to read channel directory entry on session archive', {
         sessionId,
         extension,
         error: String(error),
       })
+      continue
+    }
+    const active = proc.profileManaged.activeResource<ChannelRuntime>(extension, 'channel')
+    if (!active) continue
+    inspectedLiveOwners.add(active.owner ?? extension)
+    await detachLiveChannelResource(extension, active, sessionId, fallbackWorkspace, log, recordError)
+  }
+  for (let pass = 0; pass < MAX_FOLLOWUP_LIVE_PASSES; pass++) {
+    const uninspected = (proc.profileManaged.activeResources?.<ChannelRuntime>('channel') ?? []).filter(
+      (active) => !inspectedLiveOwners.has(active.owner),
+    )
+    if (uninspected.length === 0) break
+    for (const active of uninspected) {
+      inspectedLiveOwners.add(active.owner)
+      await detachLiveChannelResource(active.owner, active, sessionId, fallbackWorkspace, log, recordError)
     }
   }
   const liveOwners = new Set<string>()
-  for (const active of proc.profileManaged.activeResources?.<ChannelRuntime>('channel') ?? [])
+  for (const active of proc.profileManaged.activeResources?.<ChannelRuntime>('channel') ?? []) {
     liveOwners.add(active.owner)
+    if (!inspectedLiveOwners.has(active.owner)) {
+      recordError(new Error('Uninspected live channel resource remained during detach'))
+    }
+  }
   try {
     detachPersistedSessionChannels(proc.adapters.storage.metadata, profile, sessionId, {
       excludeOwners: liveOwners,

@@ -323,14 +323,14 @@ export function SessionChannelPopoverContent({
   }, [instances, selectedKey])
 
   useEffect(() => {
-    if (!draftSelection || hasBindError) return
+    if (!draftSelection || hasBindError || busy) return
     const matched = instances.find(
       (item) => item.extension === draftSelection.extension && item.id === draftSelection.instanceId,
     )
     if (matched && matched.version !== draftSelection.expectedVersion) {
       onUpdateDraft({ expectedVersion: matched.version })
     }
-  }, [instances, draftSelection, hasBindError, onUpdateDraft])
+  }, [instances, draftSelection, hasBindError, busy, onUpdateDraft])
 
   const selectedInstance =
     instances.find((item) => instanceKey(item.extension, item.id) === selectedKey) ?? instances[0]

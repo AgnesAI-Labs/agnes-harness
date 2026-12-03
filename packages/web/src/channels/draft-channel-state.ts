@@ -158,6 +158,15 @@ export const draftChannelState = {
       patch.expectedVersion !== undefined && patch.expectedVersion !== current.selection.expectedVersion
     const commandIdChanged = patch.commandId !== undefined && patch.commandId !== current.selection.commandId
     if (!(modeChanged || verbosityChanged || versionChanged || commandIdChanged)) return
+    if (
+      current.bindInFlight &&
+      !modeChanged &&
+      !verbosityChanged &&
+      versionChanged &&
+      patch.commandId === undefined
+    ) {
+      return
+    }
     const nextSelection: DraftChannelSelection = { ...current.selection }
     if (patch.mode !== undefined) nextSelection.mode = patch.mode
     if (patch.verbosity !== undefined) nextSelection.verbosity = patch.verbosity
@@ -178,9 +187,8 @@ export const draftChannelState = {
     }
     const userEdited = modeChanged || verbosityChanged
     if (userEdited) draftEpoch++
-    const base = userEdited ? (({ bindInFlight: _ignored, ...rest }) => rest)(current) : current
     draftStore.set({
-      ...base,
+      ...current,
       selection: nextSelection,
       ...(nextBindError ? { bindError: nextBindError } : {}),
     })
@@ -299,6 +307,21 @@ async function refreshDraftBindVersion(
   return { alreadyBound: false, expectedVersion: currentVersion, commandId: currentCommandId }
 }
 
+function shouldClearConfirmedDraft(
+  startEpoch: number,
+  sessionId: string,
+  selection: DraftChannelSelection,
+): boolean {
+  if (draftChannelState.epoch() === startEpoch) return true
+  const current = draftChannelState.getSnapshot()
+  return Boolean(
+    (current.pendingSessionId === sessionId || current.bindError?.sessionId === sessionId) &&
+      current.selection?.extension === selection.extension &&
+      current.selection?.instanceId === selection.instanceId &&
+      current.selection?.targetId === selection.targetId,
+  )
+}
+
 /**
  * Fail-closed atomic bind executed after `session.new` and before the first user prompt is sent.
  * Preserves the draft selection and records a stable `commandId` + `sessionId` on failure so Retry
@@ -365,7 +388,9 @@ export async function bindPendingDraftChannel(input: {
           startEpoch,
         )
         if (refreshed.alreadyBound) {
-          if (draftChannelState.epoch() === startEpoch) draftChannelState.clear()
+          if (shouldClearConfirmedDraft(startEpoch, input.sessionId, selection)) {
+            draftChannelState.clear()
+          }
           channelsChanged()
           return true
         }
@@ -385,7 +410,9 @@ export async function bindPendingDraftChannel(input: {
         expectedVersion,
         commandId,
       })
-      if (draftChannelState.epoch() === startEpoch) draftChannelState.clear()
+      if (shouldClearConfirmedDraft(startEpoch, input.sessionId, selection)) {
+        draftChannelState.clear()
+      }
       channelsChanged()
       return true
     } catch (error) {

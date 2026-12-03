@@ -303,26 +303,50 @@ export class ChannelBindings {
   async reconcileWorkspacePolicy(): Promise<void> {
     await this.serial(async () => {
       this.assertCurrent()
-      for (const binding of this.state.bindings) {
-        if (binding.state !== 'active' || this.paired(binding.targetId)) continue
-        const target = this.state.targets.find((item) => item.id === binding.targetId)
-        if (!target) continue
-        if (!this.bindingWorkspaceAllowed(binding.workspace)) {
-          await this.runner?.unlink(target.key)
-          continue
-        }
-        if (
-          effectiveMode(binding) !== 'context-only' &&
-          target.chatType &&
-          (target.provisionalAccount
-            ? this.fresh.has(target.id)
-            : Boolean(target.accountId) && chatTargetId(target.accountId!, target.key) === target.id) &&
-          !this.runner?.cache.current(target.key)
-        ) {
-          this.fresh.add(target.id)
-          await this.activateTarget(target)
+      let firstError: unknown
+      let hasError = false
+      const recordError = (error: unknown) => {
+        if (!hasError) {
+          firstError = error
+          hasError = true
         }
       }
+      for (const binding of [...this.state.bindings]) {
+        if (binding.state !== 'active' || this.paired(binding.targetId)) continue
+        const target = this.state.targets.find((item) => item.id === binding.targetId)
+        if (!target || this.bindingWorkspaceAllowed(binding.workspace)) continue
+        try {
+          await this.runner?.unlink(target.key)
+        } catch (error) {
+          recordError(error)
+        }
+      }
+      this.assertCurrent()
+      for (const binding of [...this.state.bindings]) {
+        this.assertCurrent()
+        if (binding.state !== 'active' || this.paired(binding.targetId)) continue
+        const target = this.state.targets.find((item) => item.id === binding.targetId)
+        if (
+          !target ||
+          !this.bindingWorkspaceAllowed(binding.workspace) ||
+          effectiveMode(binding) === 'context-only' ||
+          !target.chatType ||
+          !(target.provisionalAccount
+            ? this.fresh.has(target.id)
+            : Boolean(target.accountId) && chatTargetId(target.accountId!, target.key) === target.id) ||
+          this.runner?.cache.current(target.key)
+        )
+          continue
+        const wasFresh = this.fresh.has(target.id)
+        this.fresh.add(target.id)
+        try {
+          await this.activateTarget(target)
+        } catch (error) {
+          if (!wasFresh) this.fresh.delete(target.id)
+          recordError(error)
+        }
+      }
+      if (hasError) throw firstError
     })
   }
 
@@ -512,6 +536,8 @@ export class ChannelBindings {
   ) {
     return this.serial(async () => {
       this.assertCurrent()
+      if (action !== 'unbind' && !this.bindingWorkspaceAllowed(workspace))
+        throw new Error('Channel workspace differs from session')
       if (input.mode !== undefined && !VALID_MODES.has(input.mode))
         throw new Error('Invalid channel binding mode')
       if (input.verbosity !== undefined && !VALID_VERBOSITIES.has(input.verbosity))
@@ -573,6 +599,8 @@ export class ChannelBindings {
           old.afterSeq = await this.runner.baseline(sessionId)
           this.assertCurrent()
         }
+        if (!this.bindingWorkspaceAllowed(workspace))
+          throw new Error('Channel workspace differs from session')
         old.mode = nextMode
         old.verbosity = nextVerbosity
         old.capabilities = nextCaps
@@ -608,6 +636,13 @@ export class ChannelBindings {
       this.assertCurrent()
       pending.afterSeq = await this.runner.baseline(sessionId)
       this.assertCurrent()
+      if (!this.bindingWorkspaceAllowed(workspace)) {
+        if (!old) {
+          this.state.bindings = this.state.bindings.filter((b) => b !== pending)
+          this.save()
+        }
+        throw new Error('Channel workspace differs from session')
+      }
       pending.mode = input.mode ?? old?.mode ?? 'sync'
       pending.verbosity = input.verbosity ?? old?.verbosity ?? 'concise'
       pending.capabilities = {

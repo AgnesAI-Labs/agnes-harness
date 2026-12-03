@@ -148,12 +148,68 @@ export async function unbindLiveChannelTarget(
     } catch (error) {
       if (attempt >= 3 || !isVersionConflict(error)) throw error
       const fresh = await refreshInstanceVersion(runtime, instanceId, session.id, targetId, session.workspace)
-      if (!fresh) return expectedVersion
+      if (!fresh) throw error
       if (!fresh.present) return fresh.version
       expectedVersion = fresh.version
     }
   }
   return expectedVersion
+}
+
+export async function detachLiveChannelResource(
+  extension: string,
+  active: { get(): Promise<ChannelRuntime> },
+  sessionId: string,
+  fallbackWorkspace: string,
+  log: Logger,
+  recordError: (error: unknown) => void,
+): Promise<void> {
+  try {
+    const runtime = await active.get()
+    if (!runtime.binding) return
+    const status = runtime.status() as { instances?: ChannelStatusInstance[] }
+    for (const instance of status?.instances ?? []) {
+      if (
+        typeof instance?.id !== 'string' ||
+        typeof instance.version !== 'number' ||
+        !Array.isArray(instance.bindings)
+      )
+        continue
+      const matching = instance.bindings.filter(
+        (binding) => binding?.sessionId === sessionId && typeof binding.targetId === 'string',
+      )
+      let expectedVersion = instance.version
+      for (const binding of matching) {
+        try {
+          expectedVersion = await unbindLiveChannelTarget(
+            runtime,
+            instance.id,
+            String(binding.targetId),
+            expectedVersion,
+            {
+              id: sessionId,
+              workspace: typeof binding.workspace === 'string' ? binding.workspace : fallbackWorkspace,
+            },
+          )
+        } catch (error) {
+          recordError(error)
+          log.warn('Failed to detach channel binding on session archive', {
+            sessionId,
+            extension,
+            instanceId: instance.id,
+            error: String(error),
+          })
+        }
+      }
+    }
+  } catch (error) {
+    recordError(error)
+    log.warn('Failed to inspect channel bindings on session archive', {
+      sessionId,
+      extension,
+      error: String(error),
+    })
+  }
 }
 
 /** Host-owned index: package removal must not erase credentials or unrelated plugin stores. */

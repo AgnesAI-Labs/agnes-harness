@@ -4266,3 +4266,468 @@ it('fences attachment reads across auth-expired reconfigure teardown and supervi
     await f.stop()
   }
 })
+
+it('redacts targets on disallowed/dedicated/unresolvable unbind, unlinks revoked workspaces before activating allowed ones with reconfigure retry, and enforces workspace policy inside bindings.change() serial and after baseline()', async () => {
+  // Part A (Finding #4): runtime.binding('unbind', ...) strips targets: [] for disallowed, dedicated, and deleted-workspace rows while preserving targets for allowed rows.
+  {
+    const f = await fixture()
+    const wsOther = await mkdtemp(join(tmpdir(), 'agnes-chan-unbind-other-'))
+    const wsTemp = await mkdtemp(join(tmpdir(), 'agnes-chan-unbind-gone-'))
+    cleanups.push(
+      () => rm(wsOther, { recursive: true, force: true }),
+      () => rm(wsTemp, { recursive: true, force: true }),
+    )
+    const inst: ChannelInstance = {
+      id: 'unbind-redact',
+      mode: 'shared',
+      allowedWorkspaces: [f.root, wsTemp],
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime = await startChannelBridge(f.provider, f.init, f.options)
+    cleanups.push(f.stop)
+    const adapter = f.adapters[0]!
+    const client = f.clients[0]!
+    for (const sid of ['sess-allowed', 'sess-disallowed', 'sess-dedicated', 'sess-gone']) {
+      client.setTimeline(sid, {
+        sessionId: sid,
+        upto: 0,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [],
+      })
+    }
+    adapter.emit(dm('s1', { eventId: 'ub-1', chat: { id: 'dm-ub-1', type: 'dm' } }))
+    adapter.emit(dm('s2', { eventId: 'ub-2', chat: { id: 'dm-ub-2', type: 'dm' } }))
+    adapter.emit(dm('s3', { eventId: 'ub-3', chat: { id: 'dm-ub-3', type: 'dm' } }))
+    adapter.emit(dm('s4', { eventId: 'ub-4', chat: { id: 'dm-ub-4', type: 'dm' } }))
+
+    const initial = (await runtime.session!({ id: 'sess-allowed', workspace: f.root })) as {
+      instances: { version: number; targets: { id: string }[] }[]
+    }
+    const [t1, t2, t3, t4] = initial.instances[0]!.targets.map((t) => t.id)
+    let version = initial.instances[0]!.version
+
+    // 1) Allowed workspace unbind preserves non-empty targets.
+    const b1 = (await runtime.binding!(
+      'bind',
+      { instanceId: 'unbind-redact', targetId: t1!, expectedVersion: version },
+      { id: 'sess-allowed', workspace: f.root },
+    )) as { version: number }
+    version = b1.version
+    const ubAllowed = (await runtime.binding!(
+      'unbind',
+      { instanceId: 'unbind-redact', targetId: t1!, expectedVersion: version },
+      { id: 'sess-allowed', workspace: f.root },
+    )) as { version: number; targets: unknown[]; bindings: unknown[] }
+    expect(ubAllowed.bindings).toEqual([])
+    expect(ubAllowed.targets.length).toBeGreaterThan(0)
+    version = ubAllowed.version
+
+    // 2) Deleted / unresolvable session.workspace unbind redacts targets: [].
+    const b4 = (await runtime.binding!(
+      'bind',
+      { instanceId: 'unbind-redact', targetId: t4!, expectedVersion: version },
+      { id: 'sess-gone', workspace: wsTemp },
+    )) as { version: number }
+    version = b4.version
+    await rm(wsTemp, { recursive: true, force: true })
+    const ubGone = (await runtime.binding!(
+      'unbind',
+      { instanceId: 'unbind-redact', targetId: t4!, expectedVersion: version },
+      { id: 'sess-gone', workspace: wsTemp },
+    )) as { version: number; targets: unknown[]; bindings: unknown[] }
+    expect(ubGone.bindings).toEqual([])
+    expect(ubGone.targets).toEqual([])
+    version = ubGone.version
+
+    // 3) Disallowed workspace unbind redacts targets: [].
+    const b2 = (await runtime.binding!(
+      'bind',
+      { instanceId: 'unbind-redact', targetId: t2!, expectedVersion: version },
+      { id: 'sess-disallowed', workspace: f.root },
+    )) as { version: number }
+    version = b2.version
+    const b3 = (await runtime.binding!(
+      'bind',
+      { instanceId: 'unbind-redact', targetId: t3!, expectedVersion: version },
+      { id: 'sess-dedicated', workspace: f.root },
+    )) as { version: number }
+    version = b3.version
+
+    await runtime.reconfigure!({ instances: [{ ...inst, allowedWorkspaces: [wsOther] }] })
+    const ubDisallowed = (await runtime.binding!(
+      'unbind',
+      { instanceId: 'unbind-redact', targetId: t2!, expectedVersion: version },
+      { id: 'sess-disallowed', workspace: f.root },
+    )) as { version: number; targets: unknown[]; bindings: unknown[] }
+    expect(ubDisallowed.bindings).toEqual([])
+    expect(ubDisallowed.targets).toEqual([])
+    version = ubDisallowed.version
+
+    // 4) Dedicated mode unbind redacts targets: [].
+    await runtime.reconfigure!({ instances: [{ ...inst, mode: 'dedicated', allowedWorkspaces: [f.root] }] })
+    const ubDedicated = (await runtime.binding!(
+      'unbind',
+      { instanceId: 'unbind-redact', targetId: t3!, expectedVersion: version },
+      { id: 'sess-dedicated', workspace: f.root },
+    )) as { version: number; targets: unknown[]; bindings: unknown[] }
+    expect(ubDedicated.bindings).toEqual([])
+    expect(ubDedicated.targets).toEqual([])
+    await f.stop()
+  }
+
+  // Part B (Finding #5): reconcileWorkspacePolicy unlinks ALL revoked workspaces even if an earlier allowed binding fails activation, rolls back !wasFresh, and bridge retry of reconfigure() does not skip via isDeepStrictEqual.
+  {
+    const f = await fixture()
+    const wsA = await mkdtemp(join(tmpdir(), 'agnes-chan-rec-a-'))
+    const wsB = await mkdtemp(join(tmpdir(), 'agnes-chan-rec-b-'))
+    cleanups.push(
+      () => rm(wsA, { recursive: true, force: true }),
+      () => rm(wsB, { recursive: true, force: true }),
+    )
+    const inst: ChannelInstance = {
+      id: 'rec-inst',
+      mode: 'shared',
+      allowedWorkspaces: [wsA, wsB],
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime = await startChannelBridge(f.provider, f.init, f.options)
+    cleanups.push(f.stop)
+    const adapter = f.adapters[0]!
+    const client = f.clients[0]!
+    client.setTimeline('sess-rec-a', {
+      sessionId: 'sess-rec-a',
+      upto: 0,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+    client.setTimeline('sess-rec-b', {
+      sessionId: 'sess-rec-b',
+      upto: 0,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+    adapter.emit(dm('seed-a', { eventId: 'rec-a', chat: { id: 'dm-rec-a', type: 'dm' } }))
+    adapter.emit(dm('seed-b', { eventId: 'rec-b', chat: { id: 'dm-rec-b', type: 'dm' } }))
+    const view = (await runtime.session!({ id: 'sess-rec-a', workspace: wsA })) as {
+      instances: { version: number; targets: { id: string; label: string }[] }[]
+    }
+    const targetA = view.instances[0]!.targets[0]!.id
+    const targetB = view.instances[0]!.targets[1]!.id
+    // Bind sess-rec-a FIRST so it appears BEFORE sess-rec-b in bindings array.
+    const ba = (await runtime.binding!(
+      'bind',
+      { instanceId: 'rec-inst', targetId: targetA, expectedVersion: view.instances[0]!.version },
+      { id: 'sess-rec-a', workspace: wsA },
+    )) as { version: number }
+    await runtime.binding!(
+      'bind',
+      { instanceId: 'rec-inst', targetId: targetB, expectedVersion: ba.version },
+      { id: 'sess-rec-b', workspace: wsB },
+    )
+
+    // Narrow to [wsB] so sess-rec-a is unlinked while sess-rec-b stays live.
+    await runtime.reconfigure!({ instances: [{ ...inst, allowedWorkspaces: [wsB] }] })
+
+    // Now swap allowedWorkspaces to [wsA] (allowing sess-rec-a AND revoking sess-rec-b), while failing sess-rec-a attach once!
+    let failAttachA = true
+    const origAttach = client.session.attach.bind(client.session)
+    client.session.attach = async (id, opts) => {
+      if (id === 'sess-rec-a' && failAttachA) {
+        failAttachA = false
+        throw new Error('transient attach failure for A')
+      }
+      return origAttach(id, opts)
+    }
+
+    const nextConfig = { instances: [{ ...inst, allowedWorkspaces: [wsA] }] }
+    await expect(runtime.reconfigure!(nextConfig)).rejects.toThrow('transient attach failure for A')
+
+    // Revoked sess-rec-b MUST have been unlinked even though earlier sess-rec-a failed activation!
+    adapter.sent.length = 0
+    client.setTimeline('sess-rec-b', {
+      sessionId: 'sess-rec-b',
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [{ kind: 'assistant', id: 'b-post', seq: 1, text: 'revoked workspace must not send' }],
+    })
+    client.pushEvent('sess-rec-b', {
+      seq: 1,
+      ts: '2026-12-03T00:00:00Z',
+      id: 'ev-b-1',
+      type: 'turn/end',
+      data: {},
+      actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+      origin: 'principal',
+      trust: 'trusted',
+      _meta: { promptTurnId: 't1', eventSequence: 1, generation: 1, lane: 'main', phase: 'event' },
+    } as never)
+    adapter.emit(dm('for-revoked-b', { eventId: 'msg-rev-b', chat: { id: 'dm-rec-b', type: 'dm' } }))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(adapter.sent).toHaveLength(0)
+    expect(client.calls.filter((c) => c.method === 'followUp')).toHaveLength(0)
+    expect(runtime.sessionAttachments!('sess-rec-b')).toEqual([])
+
+    // Retrying the EXACT SAME reconfigure(nextConfig) MUST NOT skip existing via isDeepStrictEqual and MUST activate sess-rec-a!
+    client.setTimeline('sess-rec-a', {
+      sessionId: 'sess-rec-a',
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [{ kind: 'assistant', id: 'a-post', seq: 1, text: 'hello after retry' }],
+    })
+    await runtime.reconfigure!(nextConfig)
+    expect(adapter.sent).toHaveLength(1)
+    adapter.emit(dm('for-restored-a', { eventId: 'msg-restored-a', chat: { id: 'dm-rec-a', type: 'dm' } }))
+    await vi.waitFor(() => expect(client.calls.filter((c) => c.method === 'followUp')).toHaveLength(1))
+    await f.stop()
+  }
+
+  // Part B2: reconcileWorkspacePolicy rolls back fresh.add(target.id) when !wasFresh and activateTarget() throws.
+  {
+    const route = 'agnes:k:default:fake:dm:dm-fresh'
+    const id = chatTargetId('acc-1', route)
+    const store = new Map<string, import('@agnes/protocol').JsonValue>([
+      [
+        'k',
+        {
+          version: 1,
+          targets: [{ id, key: route, accountId: 'acc-1', chatType: 'dm', chatId: 'dm-fresh', label: 'DM' }],
+          bindings: [
+            { sessionId: 's-fresh', targetId: id, afterSeq: 0, state: 'active', workspace: '/ws/a' },
+          ],
+        },
+      ],
+    ])
+    const bindings = new ChannelBindings(
+      {
+        get: (k) => store.get(k),
+        set: (k, v) => {
+          store.set(k, v)
+        },
+        delete: (k) => store.delete(k),
+        scan: () => ({ rows: [] }),
+        transaction: (fn) => fn(),
+      },
+      'k',
+      () => {},
+      () => false,
+      () => false,
+      (ws) => ws === '/ws/a',
+    )
+    bindings.runner = {
+      cache: { current: () => undefined },
+      activate: async () => {
+        throw new Error('activate failed')
+      },
+      updateTarget: () => {},
+      unlink: async () => {},
+    } as never
+    expect(bindings.view('s-fresh').targets[0]?.confirmed).toBe(false)
+    await expect(bindings.reconcileWorkspacePolicy()).rejects.toThrow('activate failed')
+    expect(bindings.view('s-fresh').targets[0]?.confirmed).toBe(false)
+  }
+
+  // Part C (Finding #6): TOCTOU in bindings.change('bind' | 'update') checks bindingWorkspaceAllowed inside serial() (including capabilities-only fast-path) AND after baseline().
+  {
+    const f = await fixture()
+    const wsOther = await mkdtemp(join(tmpdir(), 'agnes-chan-toctou-'))
+    cleanups.push(() => rm(wsOther, { recursive: true, force: true }))
+    const inst: ChannelInstance = {
+      id: 'toctou-inst',
+      mode: 'shared',
+      allowedWorkspaces: [f.root],
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime = await startChannelBridge(f.provider, f.init, f.options)
+    cleanups.push(f.stop)
+    const adapter = f.adapters[0]!
+    const client = f.clients[0]!
+    client.setTimeline('sess-t1', {
+      sessionId: 'sess-t1',
+      upto: 0,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+    client.setTimeline('sess-t2', {
+      sessionId: 'sess-t2',
+      upto: 0,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+    adapter.emit(dm('t1', { eventId: 'toc-1', chat: { id: 'dm-toc-1', type: 'dm' } }))
+    adapter.emit(dm('t2', { eventId: 'toc-2', chat: { id: 'dm-toc-2', type: 'dm' } }))
+    const view = (await runtime.session!({ id: 'sess-t1', workspace: f.root })) as {
+      instances: { version: number; targets: { id: string }[] }[]
+    }
+    const [target1, target2] = view.instances[0]!.targets.map((t) => t.id)
+
+    // 1) bind suspended in runner.baseline() while reconfigure narrows allowedWorkspaces -> MUST reject and NOT become active.
+    let gateBaseline = true
+    let markBaseline!: () => void
+    let releaseBaseline!: () => void
+    const baselineEntered = new Promise<void>((resolve) => {
+      markBaseline = resolve
+    })
+    const origAttach = client.session.attach.bind(client.session)
+    client.session.attach = async (id, opts) => {
+      if (gateBaseline) {
+        gateBaseline = false
+        markBaseline()
+        await new Promise<void>((resolve) => {
+          releaseBaseline = resolve
+        })
+      }
+      return origAttach(id, opts)
+    }
+
+    const bindRace = runtime.binding!(
+      'bind',
+      { instanceId: 'toctou-inst', targetId: target1!, expectedVersion: view.instances[0]!.version },
+      { id: 'sess-t1', workspace: f.root },
+    )
+    await baselineEntered
+    const narrow1 = runtime.reconfigure!({ instances: [{ ...inst, allowedWorkspaces: [wsOther] }] })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    releaseBaseline()
+    await expect(bindRace).rejects.toThrow('Channel workspace differs from session')
+    await narrow1
+    expect(runtime.sessionAttachments!('sess-t1')).toEqual([])
+
+    // Re-allow f.root and bind sess-t2 cleanly in context-only mode.
+    await runtime.reconfigure!({ instances: [{ ...inst, allowedWorkspaces: [f.root] }] })
+    const view2 = (await runtime.session!({ id: 'sess-t2', workspace: f.root })) as {
+      instances: { version: number }[]
+    }
+    const bound2 = (await runtime.binding!(
+      'bind',
+      {
+        instanceId: 'toctou-inst',
+        targetId: target2!,
+        mode: 'context-only',
+        expectedVersion: view2.instances[0]!.version,
+      },
+      { id: 'sess-t2', workspace: f.root },
+    )) as { version: number }
+
+    // 2) Escalating update (context-only -> sync) suspended in runner.baseline() while reconfigure narrows allowedWorkspaces -> MUST reject and NOT become active.
+    let markUpdateBaseline!: () => void
+    let releaseUpdateBaseline!: () => void
+    const updateBaselineEntered = new Promise<void>((resolve) => {
+      markUpdateBaseline = resolve
+    })
+    let gateUpdate = true
+    client.session.attach = async (id, opts) => {
+      if (gateUpdate) {
+        gateUpdate = false
+        markUpdateBaseline()
+        await new Promise<void>((resolve) => {
+          releaseUpdateBaseline = resolve
+        })
+      }
+      return origAttach(id, opts)
+    }
+    const updateRace = runtime.binding!(
+      'update',
+      {
+        instanceId: 'toctou-inst',
+        targetId: target2!,
+        mode: 'sync',
+        expectedVersion: bound2.version,
+      },
+      { id: 'sess-t2', workspace: f.root },
+    )
+    await updateBaselineEntered
+    const narrow2 = runtime.reconfigure!({ instances: [{ ...inst, allowedWorkspaces: [wsOther] }] })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    releaseUpdateBaseline()
+    await expect(updateRace).rejects.toThrow('Channel workspace differs from session')
+    await narrow2
+    expect(runtime.sessionAttachments!('sess-t2')).toEqual([])
+
+    // 3) Capabilities-only update fast-path fails inside serial() when workspace policy flips before serial() executes.
+    {
+      const route = 'agnes:k2:default:fake:dm:dm-caps'
+      const id = chatTargetId('acc-1', route)
+      const store = new Map<string, import('@agnes/protocol').JsonValue>([
+        [
+          'k2',
+          {
+            version: 1,
+            targets: [{ id, key: route, accountId: 'acc-1', chatType: 'dm', chatId: 'dm-caps', label: 'DM' }],
+            bindings: [
+              {
+                sessionId: 's-caps',
+                targetId: id,
+                afterSeq: 0,
+                state: 'active',
+                mode: 'sync',
+                verbosity: 'concise',
+                capabilities: { readHistory: false, postMessage: false },
+                workspace: '/ws/a',
+              },
+            ],
+          },
+        ],
+      ])
+      let allowed = true
+      const bindings = new ChannelBindings(
+        {
+          get: (k) => store.get(k),
+          set: (k, v) => {
+            store.set(k, v)
+          },
+          delete: (k) => store.delete(k),
+          scan: () => ({ rows: [] }),
+          transaction: (fn) => fn(),
+        },
+        'k2',
+        () => {},
+        () => false,
+        () => false,
+        (ws) => allowed && ws === '/ws/a',
+      )
+      bindings.runner = { unlink: async () => {}, baseline: async () => 0, activate: async () => {} } as never
+      let releaseBlocker!: () => void
+      const blockerGate = new Promise<void>((resolve) => {
+        releaseBlocker = resolve
+      })
+      const blocker = bindings.serial(() => blockerGate)
+      // Queue capabilities-only update while workspace is still allowed, then revoke before serial() runs it.
+      const capsUpdate = bindings.change(
+        'update',
+        { targetId: id, capabilities: { postMessage: true }, expectedVersion: 1 },
+        's-caps',
+        '/ws/a',
+      )
+      allowed = false
+      releaseBlocker()
+      await blocker
+      await expect(capsUpdate).rejects.toThrow('Channel workspace differs from session')
+      expect(bindings.view('s-caps').bindings[0]?.capabilities.postMessage).toBe(false)
+    }
+
+    await f.stop()
+  }
+})

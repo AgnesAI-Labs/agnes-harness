@@ -1,5 +1,5 @@
 import type { DaemonNotice, UINode, UITimeline } from '@agnes/protocol'
-import type { ChannelEvent } from '../adapter.js'
+import { type ChannelAdapter, type ChannelEvent, sessionKeyFor } from '../adapter.js'
 import { ChannelError } from '../errors.js'
 import type { RefStore } from './ref-store.js'
 
@@ -172,5 +172,51 @@ export function createSentEchoTracker() {
         seen.has(keyOf(event.chat.id, event.messageId))
       )
     },
+  }
+}
+
+export function routeKeyForEvent(
+  adapter: ChannelAdapter,
+  cfg: { tenant: string; agent: string },
+  event: ChannelEvent,
+): string {
+  const agent = cfg.agent || 'default'
+  return (
+    adapter.toSession(event, { tenant: cfg.tenant, agent })?.sessionKey ??
+    sessionKeyFor({ tenant: cfg.tenant, agent, channel: adapter.manifest.id, chat: event.chat })
+  )
+}
+
+export function notifyEventSubscribers(
+  subscribers: ReadonlyArray<(event: ChannelEvent) => void>,
+  event: ChannelEvent,
+  safeWarn: (message: string, meta?: Record<string, unknown>) => void,
+): void {
+  for (const subscriber of subscribers) {
+    try {
+      subscriber(event)
+    } catch {
+      safeWarn('channel event subscriber failed', { eventId: event.eventId })
+    }
+  }
+}
+
+export function trimTrackedEntries<T>(
+  targets: Map<string, T>,
+  degraded: Map<string, Set<string>>,
+  maxTrackedSessions: number,
+  onEvictTarget: (key: string) => void,
+): void {
+  while (targets.size > maxTrackedSessions) {
+    const oldest = targets.keys().next().value as string | undefined
+    if (oldest === undefined) break
+    targets.delete(oldest)
+    degraded.delete(oldest)
+    onEvictTarget(oldest)
+  }
+  while (degraded.size > maxTrackedSessions) {
+    const oldest = degraded.keys().next().value as string | undefined
+    if (oldest === undefined) break
+    degraded.delete(oldest)
   }
 }

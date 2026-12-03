@@ -1,6 +1,9 @@
+import type { ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { duplexPair } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { startChannelBridge } from '@agnes/channels/bridge'
 import { createFakeClient, FAKE_MANIFEST, FakeChannel } from '@agnes/channels/testkit'
@@ -15,12 +18,15 @@ import { buildRuntimeTarget, createPluginRow } from '@agnes/plugin-runtime/host'
 import { attachmentLink, type EventEnvelope, rpcError, sessionArtifactRoots } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
+import { DEFAULT_LIMITS } from '../src/supervisor/config.js'
+import { encodeFrame } from '../src/supervisor/framing.js'
 import {
   detachArchivedSessionChannels,
   PendingChannelDetaches,
   registerSessionMethods,
 } from '../src/supervisor/session-methods.js'
 import { artifactHistoryReader, registerWorkerSessionReads } from '../src/supervisor/session-reads.js'
+import { WorkerPool } from '../src/supervisor/worker-pool.js'
 
 const stored = { sessionId: 's-1', readOnly: true, lastSeq: 3, source: 'stored' }
 const hosted = { sessionId: 's-1', readOnly: true, lastSeq: 3, source: 'worker' }
@@ -651,6 +657,171 @@ describe('session channels resilient unbind and offline archive detach', () => {
       })
       expect(scrubbed5).toEqual([])
       expect(pending5.list()).toEqual([{ sessionId: 's-booting', workspace: '/work/b5' }])
+      pending5.remove('s-booting')
+
+      // 6. Stale in-flight detachArchivedSessionChannels() does NOT delete a newer pendingDetaches
+      //    entry added while channels.detachSession was in flight (seq fence), while still removing
+      //    an unchanged entry (including seq=0 reloaded from SQLite).
+      const pending6 = new PendingChannelDetaches(tables.table('pending_channel_detaches_r6'))
+      let resolveDetach6a!: () => void
+      const pool6a = {
+        businessWorker: () => ({
+          link: {
+            alive: true,
+            command: vi.fn(
+              () =>
+                new Promise<Record<string, never>>((resolve) => {
+                  resolveDetach6a = () => resolve({})
+                }),
+            ),
+          },
+        }),
+      }
+      // 6a. No entry existed before in-flight detach; a newer re-archive enqueues while RPC is in flight.
+      const stalePromise6a = detachArchivedSessionChannels(
+        pool6a as never,
+        's-stale-new',
+        '/work/v1',
+        undefined,
+        { pendingDetaches: pending6, isArchived: () => true },
+      )
+      await Promise.resolve()
+      pending6.add('s-stale-new', '/work/v2')
+      resolveDetach6a()
+      await stalePromise6a
+      expect(pending6.list()).toEqual([{ sessionId: 's-stale-new', workspace: '/work/v2' }])
+
+      // 6b. An entry already existed before in-flight detach, then a newer re-archive bumps its seq.
+      pending6.add('s-stale-bump', '/work/old')
+      let resolveDetach6b!: () => void
+      const pool6b = {
+        businessWorker: () => ({
+          link: {
+            alive: true,
+            command: vi.fn(
+              () =>
+                new Promise<Record<string, never>>((resolve) => {
+                  resolveDetach6b = () => resolve({})
+                }),
+            ),
+          },
+        }),
+      }
+      const stalePromise6b = detachArchivedSessionChannels(
+        pool6b as never,
+        's-stale-bump',
+        '/work/old',
+        undefined,
+        { pendingDetaches: pending6, isArchived: () => true },
+      )
+      await Promise.resolve()
+      pending6.add('s-stale-bump', '/work/new')
+      resolveDetach6b()
+      await stalePromise6b
+      expect(pending6.list()).toEqual([
+        { sessionId: 's-stale-bump', workspace: '/work/new' },
+        { sessionId: 's-stale-new', workspace: '/work/v2' },
+      ])
+
+      // 6c. Unchanged entry reloaded from SQLite (seq=0) IS cleanly removed when detach succeeds.
+      const reloaded6 = new PendingChannelDetaches(tables.table('pending_channel_detaches_r6'))
+      await detachArchivedSessionChannels(
+        {
+          businessWorker: () => ({
+            link: { alive: true, command: vi.fn(async () => ({})) },
+          }),
+        } as never,
+        's-stale-bump',
+        '/work/new',
+        undefined,
+        { pendingDetaches: reloaded6, isArchived: () => true },
+      )
+      expect(reloaded6.list()).toEqual([{ sessionId: 's-stale-new', workspace: '/work/v2' }])
+      reloaded6.remove('s-stale-new')
+
+      // 7. Real WorkerPool with retiring/exiting @shared child whose IPC link already closed:
+      //    hasHostActivity('@shared') is false, hasLiveHostProcess('@shared') is true -> supervisor
+      //    skips offline SQLite scrub until the child process actually exits!
+      const pending7 = new PendingChannelDetaches(tables.table('pending_channel_detaches_r7'))
+      const scrubbed7: string[] = []
+      const fakeChild = Object.assign(new EventEmitter(), {
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        stdio: [null, null, null, null],
+        kill: vi.fn(() => true),
+      }) as unknown as ChildProcess &
+        EventEmitter & { exitCode: number | null; signalCode: NodeJS.Signals | null }
+      const [poolSide, workerSide] = duplexPair()
+      const pool7 = new WorkerPool({
+        workerEntry: '/unused/worker.js',
+        config: {
+          profileName: 'p',
+          dataDir: '/unused',
+          socketPath: '/unused/client.sock',
+          workersSocketPath: '/unused/worker.sock',
+          limits: DEFAULT_LIMITS,
+        },
+        profile: { name: 'p', hash: 'h-retiring' } as never,
+        profileFile: '/unused/profile.json',
+        clock: () => 0,
+        onEvent: () => undefined,
+        onRequest: async () => undefined,
+        notices: { emit() {} },
+        spawn: ((_cmd: string, _args: readonly string[], opts: { env?: NodeJS.ProcessEnv }) => {
+          const token = opts.env?.AGNES_WORKER_TOKEN ?? ''
+          queueMicrotask(() => {
+            pool7.adopt(poolSide)
+            workerSide.write(
+              encodeFrame({
+                kind: 'hello',
+                token,
+                workerKey: '@shared',
+                workerKind: 'session',
+                workerGeneration: 1,
+                profileHash: 'h-retiring',
+              }),
+            )
+          })
+          return fakeChild
+        }) as never,
+      })
+      try {
+        await pool7.acquireSharedWorker()
+        expect(pool7.businessWorker()?.link.alive).toBe(true)
+        // Close the IPC link while the child process is still shutting down (exitCode === null)
+        expect(pool7.retireSharedWorkerNow()).toBe(true)
+        await vi.waitFor(() => expect(pool7.businessWorker()).toBeUndefined())
+        expect(pool7.hasHostActivity('@shared')).toBe(false)
+        expect(pool7.hasLiveHostProcess('@shared')).toBe(true)
+
+        await detachArchivedSessionChannels(pool7, 's-retiring', '/work/ret', undefined, {
+          detachPersistedChannels: (id) => {
+            scrubbed7.push(id)
+          },
+          pendingDetaches: pending7,
+          isArchived: () => true,
+        })
+        expect(scrubbed7).toEqual([])
+        expect(pending7.list()).toEqual([{ sessionId: 's-retiring', workspace: '/work/ret' }])
+
+        // Once the child process exits, hasLiveHostProcess('@shared') flips false and offline scrub runs.
+        fakeChild.exitCode = 0
+        fakeChild.emit('exit', 0, null)
+        expect(pool7.hasLiveHostProcess('@shared')).toBe(false)
+
+        await detachArchivedSessionChannels(pool7, 's-exited', '/work/ex', undefined, {
+          detachPersistedChannels: (id) => {
+            scrubbed7.push(id)
+          },
+          pendingDetaches: pending7,
+          isArchived: () => true,
+        })
+        expect(scrubbed7).toEqual(['s-exited'])
+      } finally {
+        fakeChild.exitCode = 0
+        poolSide.destroy()
+        workerSide.destroy()
+      }
     } finally {
       await tables.close()
     }

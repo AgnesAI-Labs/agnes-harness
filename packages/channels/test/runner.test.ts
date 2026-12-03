@@ -1975,4 +1975,412 @@ describe('createRunner', () => {
       expect(adapter.sent).toHaveLength(0)
     }
   })
+
+  it('rolls back activate() on failed outbound.flush() or mid-flush auth-expired without leaking lanes or resuming inbound', async () => {
+    const key = 'agnes:tenant:agent:fake:group:chat-1'
+
+    // Part A: outbound.flush() throws -> detaches outbound lane, evicts cache session, keeps inbound paused, retry succeeds.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      let failProject = true
+      const origAttach = client.session.attach.bind(client.session)
+      client.session.attach = async (id, opts) => {
+        const session = await origAttach(id, opts)
+        const origProjectUI = session.projectUI.bind(session)
+        session.projectUI = async (cursor, options) => {
+          if (failProject) {
+            failProject = false
+            throw new Error('flush boom')
+          }
+          return origProjectUI(cursor, options)
+        }
+        return session
+      }
+      client.setTimeline('sess-act', {
+        sessionId: 'sess-act',
+        upto: 1,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [{ kind: 'assistant', id: 'a-1', seq: 1, text: 'hello after retry' }],
+      })
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) =>
+            route === key ? { sessionId: 'sess-act', afterSeq: 0, mode: 'sync' } : undefined,
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.inbound.pause(key)
+
+      await expect(runner.activate(key, { chatId: 'chat-1' })).rejects.toThrow('flush boom')
+      expect(runner.cache.current(key)).toBeUndefined()
+      expect(adapter.sent).toHaveLength(0)
+
+      // No leaked outbound lane: pushing a turn/end must produce zero sends.
+      client.pushEvent('sess-act', ledgerEvent(2, 'turn/end'))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(adapter.sent).toHaveLength(0)
+
+      // Inbound was NOT resumed by the failed activate().
+      await runner.inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-paused-after-fail',
+        messageId: 'msg-paused-after-fail',
+      })
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+
+      // Retry succeeds cleanly and resumes inbound.
+      await runner.activate(key, { chatId: 'chat-1' })
+      expect(adapter.sent).toHaveLength(1)
+      expect(runner.cache.current(key)?.id).toBe('sess-act')
+      await runner.inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-resumed-after-retry',
+        messageId: 'msg-resumed-after-retry',
+      })
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(1)
+      await runner.stop()
+    }
+
+    // Part B: auth-expired fires during outbound.flush() -> activate() MUST reject (not resolve silently) and evict session.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      let onState: import('../src/adapter.js').ConnectOptions['onStateChange']
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = async (options) => {
+        onState = options.onStateChange
+        await origConnect(options)
+      }
+      let markProjectEntered!: () => void
+      let releaseProject!: () => void
+      const projectEntered = new Promise<void>((resolve) => {
+        markProjectEntered = resolve
+      })
+      const origAttach = client.session.attach.bind(client.session)
+      client.session.attach = async (id, opts) => {
+        const session = await origAttach(id, opts)
+        const origProjectUI = session.projectUI.bind(session)
+        session.projectUI = async (cursor, options) => {
+          markProjectEntered()
+          await new Promise<void>((resolve) => {
+            releaseProject = resolve
+          })
+          return origProjectUI(cursor, options)
+        }
+        return session
+      }
+      client.setTimeline('sess-auth-flush', {
+        sessionId: 'sess-auth-flush',
+        upto: 1,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [{ kind: 'assistant', id: 'a-auth', seq: 1, text: 'must not send' }],
+      })
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) =>
+            route === key ? { sessionId: 'sess-auth-flush', afterSeq: 0, mode: 'sync' } : undefined,
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.inbound.pause(key)
+
+      const activating = runner.activate(key, { chatId: 'chat-1' })
+      await projectEntered
+      onState?.({ status: 'auth-expired', code: 'flush-revoked' })
+      releaseProject()
+
+      await expect(activating).rejects.toThrow(/auth/i)
+      expect(runner.cache.current(key)).toBeUndefined()
+      expect(adapter.sent).toHaveLength(0)
+      await runner.stop()
+    }
+  })
+
+  it('prevents stale receive() races across notify-approve and session rebinds, short-circuits non-cardAction interactions, and keeps notify-approve inbound paused', async () => {
+    const key = 'agnes:tenant:agent:fake:group:chat-1'
+
+    // Part A: handleInteraction short-circuits non-cardAction events before awaiting outbound.flush().
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      let projectCalls = 0
+      let holdSecondProject = false
+      let releaseSecondProject!: () => void
+      const origAttach = client.session.attach.bind(client.session)
+      client.session.attach = async (id, opts) => {
+        const session = await origAttach(id, opts)
+        const origProjectUI = session.projectUI.bind(session)
+        session.projectUI = async (cursor, options) => {
+          projectCalls++
+          if (holdSecondProject) {
+            await new Promise<void>((resolve) => {
+              releaseSecondProject = resolve
+            })
+          }
+          return origProjectUI(cursor, options)
+        }
+        return session
+      }
+      client.setTimeline('sess-hi', {
+        sessionId: 'sess-hi',
+        upto: 0,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [],
+      })
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        interactions: {
+          surface: async () => ({ seq: 1, revision: 1, commandId: 'c', digest: '0'.repeat(64) }) as never,
+          approval: async () => ({ seq: 1, revision: 1, commandId: 'c', digest: '0'.repeat(64) }) as never,
+        },
+        bindings: {
+          resolve: (route) =>
+            route === key ? { sessionId: 'sess-hi', afterSeq: 0, mode: 'sync' } : undefined,
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.activate(key, { chatId: 'chat-1' })
+      const callsAfterActivate = projectCalls
+      holdSecondProject = true
+      const handled = await runner.handleInteraction(inboundMessage, [key])
+      expect(handled).toBe(false)
+      expect(projectCalls).toBe(callsAfterActivate)
+      holdSecondProject = false
+      releaseSecondProject?.()
+      await runner.stop()
+    }
+
+    // Part B: receive() re-checks mode === 'sync' and expectedSessionId right before inbound.handle().
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      let resolved:
+        | { sessionId: string; afterSeq: number; mode?: 'sync' | 'notify-approve' | 'context-only' }
+        | undefined = { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' }
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) => (route === key ? resolved : undefined),
+          observe() {},
+        },
+      })
+      await runner.start()
+
+      // Switch sync -> notify-approve right after emit() before async dispatch reaches inbound.handle().
+      adapter.emit({
+        ...inboundMessage,
+        eventId: 'ev-race-na',
+        messageId: 'msg-race-na',
+        text: '@bot stale before notify-approve',
+      })
+      resolved = { sessionId: 'sess-1', afterSeq: 0, mode: 'notify-approve' }
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+
+      // Rebind sess-1 -> sess-2 right after emit() before async dispatch reaches inbound.handle().
+      resolved = { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' }
+      adapter.emit({
+        ...inboundMessage,
+        eventId: 'ev-race-rebind',
+        messageId: 'msg-race-rebind',
+        text: '@bot stale before rebind',
+      })
+      resolved = { sessionId: 'sess-2', afterSeq: 0, mode: 'sync' }
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+
+      await runner.stop()
+    }
+
+    // Part C: activate() does NOT resume paused inbound in notify-approve mode, and onSession rejects notify-approve.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      let mode: 'sync' | 'notify-approve' = 'sync'
+      client.setTimeline('sess-na', {
+        sessionId: 'sess-na',
+        upto: 1,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [],
+      })
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) => (route === key ? { sessionId: 'sess-na', afterSeq: 0, mode } : undefined),
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.unlink(key)
+      mode = 'notify-approve'
+      await runner.activate(key, { chatId: 'chat-1' })
+
+      // Inbound must remain paused after notify-approve activate().
+      await runner.inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-na-still-paused',
+        messageId: 'msg-na-still-paused',
+      })
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+      await runner.stop()
+    }
+
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      client.setTimeline('sess-na-onsession', {
+        sessionId: 'sess-na-onsession',
+        upto: 2,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [{ kind: 'assistant', id: 'na-a-1', seq: 2, text: 'assistant text' }],
+      })
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) =>
+            route === key
+              ? { sessionId: 'sess-na-onsession', afterSeq: 0, mode: 'notify-approve' }
+              : undefined,
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-na-onsession',
+        messageId: 'msg-na-onsession',
+      })
+      client.pushEvent('sess-na-onsession', ledgerEvent(3, 'turn/end'))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(adapter.sent).toHaveLength(0)
+      await runner.stop()
+    }
+  })
+
+  it('cancels startRunner() without running restore() or overwriting phase = running when runner.stop() runs concurrently before abort.abort()', async () => {
+    const healthzConfig: RunnerConfig = { ...config, healthz: { enabled: true, port: 0 } }
+
+    // Part A: runner.stop() called while adapter.connect() resolves before shutdown reaches abort.abort().
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      let markConnectEntered!: () => void
+      let releaseConnect!: () => void
+      const connectEntered = new Promise<void>((resolve) => {
+        markConnectEntered = resolve
+      })
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = async (options) => {
+        await origConnect(options)
+        markConnectEntered()
+        await new Promise<void>((resolve) => {
+          releaseConnect = resolve
+        })
+      }
+      const restore = vi.fn(async () => {})
+      const runner = createRunner({
+        adapter,
+        cfg: healthzConfig,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: () => undefined,
+          observe() {},
+          restore,
+        },
+      })
+
+      const starting = runner.start()
+      await connectEntered
+      // stop() synchronously calls phase = 'stopping' & transport.markStopped(), while healthz.close() delays abort.abort().
+      const stopping = runner.stop({ drainMs: 500 })
+      releaseConnect()
+
+      await expect(starting).rejects.toThrow(/cancelled/i)
+      await stopping
+      expect(restore).not.toHaveBeenCalled()
+      expect(runner.status().channel).toBe('stopped')
+      await expect(runner.start()).rejects.toThrow(/cannot restart after stop/i)
+    }
+
+    // Part B: runner.stop() called while client.initialize() resolves before abort.abort().
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const connectSpy = vi.spyOn(adapter, 'connect')
+      let markInitEntered!: () => void
+      let releaseInit!: () => void
+      const initEntered = new Promise<void>((resolve) => {
+        markInitEntered = resolve
+      })
+      const origInit = client.initialize.bind(client)
+      client.initialize = async () => {
+        const result = await origInit()
+        markInitEntered()
+        await new Promise<void>((resolve) => {
+          releaseInit = resolve
+        })
+        return result
+      }
+      const runner = createRunner({
+        adapter,
+        cfg: healthzConfig,
+        secrets: {},
+        client,
+        log: logger(),
+      })
+
+      const starting = runner.start()
+      await initEntered
+      const stopping = runner.stop({ drainMs: 500 })
+      releaseInit()
+
+      await expect(starting).rejects.toThrow(/cancelled/i)
+      await stopping
+      expect(connectSpy).not.toHaveBeenCalled()
+      expect(runner.status().channel).toBe('stopped')
+      await expect(runner.start()).rejects.toThrow(/cannot restart after stop/i)
+    }
+  })
 })

@@ -43,6 +43,16 @@ export class PendingChannelDetaches {
     return this.seq.get(sessionId) ?? 0
   }
 
+  snapshotSeq(sessionId: string): number | undefined {
+    return this.has(sessionId) ? this.seqOf(sessionId) : undefined
+  }
+
+  removeIfSeq(sessionId: string, seenSeq: number | undefined): void {
+    if (seenSeq !== undefined && this.has(sessionId) && this.seqOf(sessionId) === seenSeq) {
+      this.remove(sessionId)
+    }
+  }
+
   add(sessionId: string, workspace?: string): void {
     this.seq.set(sessionId, this.nextSeq++)
     if (this.table) {
@@ -135,7 +145,7 @@ export class PendingChannelDetaches {
             attemptedSeq.set(entry.sessionId, seenSeq)
             if (!this.has(entry.sessionId)) continue
             if (options?.isArchived && !options.isArchived(entry.sessionId)) {
-              if (this.seqOf(entry.sessionId) === seenSeq) this.remove(entry.sessionId)
+              this.removeIfSeq(entry.sessionId, seenSeq)
               continue
             }
             try {
@@ -144,9 +154,7 @@ export class PendingChannelDetaches {
                 { sessionId: entry.sessionId, ...(entry.workspace ? { workspace: entry.workspace } : {}) },
                 { timeoutMs: 10_000 },
               )
-              if (this.has(entry.sessionId) && this.seqOf(entry.sessionId) === seenSeq) {
-                this.remove(entry.sessionId)
-              }
+              this.removeIfSeq(entry.sessionId, seenSeq)
             } catch (error) {
               audit?.({
                 kind: 'worker.log',
@@ -168,7 +176,8 @@ export class PendingChannelDetaches {
 
 /** Best-effort detach of active channel bindings when a session is archived, with offline durable fallback. */
 export async function detachArchivedSessionChannels(
-  pool: Pick<WorkerPool, 'businessWorker'> & Partial<Pick<WorkerPool, 'hasHostActivity'>>,
+  pool: Pick<WorkerPool, 'businessWorker'> &
+    Partial<Pick<WorkerPool, 'hasHostActivity' | 'hasLiveHostProcess'>>,
   sessionId: string,
   workspace?: string,
   audit?: ArchiveAudit,
@@ -181,13 +190,14 @@ export async function detachArchivedSessionChannels(
   if (offline?.isArchived && !offline.isArchived(sessionId)) return
   const worker = pool.businessWorker()
   if (worker?.link.alive) {
+    const seenSeq = offline?.pendingDetaches?.snapshotSeq(sessionId)
     try {
       await worker.link.command(
         'channels.detachSession',
         { sessionId, ...(workspace ? { workspace } : {}) },
         { timeoutMs: 10_000 },
       )
-      offline?.pendingDetaches?.remove(sessionId)
+      offline?.pendingDetaches?.removeIfSeq(sessionId, seenSeq)
       return
     } catch (error) {
       audit?.({
@@ -199,7 +209,11 @@ export async function detachArchivedSessionChannels(
     }
   }
   if (offline?.isArchived && !offline.isArchived(sessionId)) return
-  if (!pool.hasHostActivity?.('@shared') && !pool.businessWorker()?.link.alive) {
+  if (
+    !pool.hasLiveHostProcess?.('@shared') &&
+    !pool.hasHostActivity?.('@shared') &&
+    !pool.businessWorker()?.link.alive
+  ) {
     try {
       offline?.detachPersistedChannels?.(sessionId)
     } catch (error) {

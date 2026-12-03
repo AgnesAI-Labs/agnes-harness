@@ -2575,6 +2575,219 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
     bindings: [],
   })
 
+  // 3e. Channel becoming active mid-detach (not active in initial channelDirectory loop) is caught
+  //     by follow-up live pass instead of being missed by BOTH live detach and SQLite scrub.
+  makeNs('host:channels', 'profile:local-dev').set('@acme/late-live', ['plugin/late-live'])
+  const lateStore = makeNs('plugin/late-live', 'profile:local-dev:managed:channel')
+  lateStore.set('bindings:late1', {
+    version: 2,
+    targets: [{ id: 'e'.repeat(32), chatId: 'c-late', label: 'Late Room' }],
+    bindings: [{ sessionId: 'sess-late-race', targetId: 'e'.repeat(32), state: 'active' }],
+  })
+  let lateActive = false
+  let lateBindings = [{ sessionId: 'sess-late-race', targetId: 'e'.repeat(32), workspace: '/work' }]
+  const lateHandle = {
+    owner: 'plugin/late-live',
+    get: async () => ({
+      status: () => ({ instances: [{ id: 'inst-late', version: 2, bindings: lateBindings }] }),
+      binding: async (_action: string, input: { targetId?: string }) => {
+        lateBindings = lateBindings.filter((b) => b.targetId !== input.targetId)
+        return { version: 3, bindings: [] }
+      },
+    }),
+  }
+  let firstBindings = [{ sessionId: 'sess-late-race', targetId: 'a'.repeat(32), workspace: '/work' }]
+  const firstHandle = {
+    owner: 'plugin/first-live',
+    get: async () => ({
+      status: () => ({ instances: [{ id: 'inst-first', version: 1, bindings: firstBindings }] }),
+      binding: async (_action: string, input: { targetId?: string }) => {
+        // Simulate plugin/late-live becoming active while plugin/first-live is detaching!
+        lateActive = true
+        firstBindings = firstBindings.filter((b) => b.targetId !== input.targetId)
+        return { version: 2, bindings: [] }
+      },
+    }),
+  }
+  await createSessionChannels({
+    proc: {
+      profileManaged: {
+        settle: async () => {},
+        activeResource: (ext: string) => {
+          if (ext === 'plugin/first-live') return firstHandle
+          if (ext === 'plugin/late-live' && lateActive) return lateHandle
+          return undefined
+        },
+        activeResources: () => (lateActive ? [firstHandle, lateHandle] : [firstHandle]),
+      },
+      channelDirectory: new Map([['plugin/first-live', () => ({ manifest: { id: 'first' } })]]),
+      adapters: { storage: { metadata } },
+    } as never,
+    kernel: { get: () => undefined } as never,
+    seams: {} as never,
+    log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+    profile: 'local-dev',
+  }).detachSessionChannels('sess-late-race', '/work')
+  expect(firstBindings).toEqual([])
+  expect(lateBindings).toEqual([])
+  // Live owner's SQLite row was NOT scrubbed behind its live cache
+  expect((lateStore.get('bindings:late1') as { version: number }).version).toBe(2)
+
+  // 3f. channelDirectory read() throwing records the error (never silently swallowed) AND follow-up
+  //     live pass still detaches the live resource while SQLite scrubs offline siblings.
+  makeNs('host:channels', 'profile:local-dev').set('@acme/dir-off', ['plugin/dir-off'])
+  const dirOffStore = makeNs('plugin/dir-off', 'profile:local-dev:managed:channel')
+  dirOffStore.set('bindings:do1', {
+    version: 1,
+    targets: [{ id: 'f'.repeat(32), chatId: 'c-do', label: 'Dir Off Room' }],
+    bindings: [{ sessionId: 'sess-dir-err', targetId: 'f'.repeat(32), state: 'active' }],
+  })
+  const dirErr = new Error('directory descriptor read failed')
+  let dirLiveBindings = [{ sessionId: 'sess-dir-err', targetId: 'a'.repeat(32), workspace: '/work' }]
+  const dirLiveHandle = {
+    owner: 'plugin/dir-throw',
+    get: async () => ({
+      status: () => ({ instances: [{ id: 'inst-dir', version: 1, bindings: dirLiveBindings }] }),
+      binding: async (_action: string, input: { targetId?: string }) => {
+        dirLiveBindings = dirLiveBindings.filter((b) => b.targetId !== input.targetId)
+        return { version: 2, bindings: [] }
+      },
+    }),
+  }
+  await expect(
+    createSessionChannels({
+      proc: {
+        profileManaged: {
+          settle: async () => {},
+          activeResource: (ext: string) => (ext === 'plugin/dir-throw' ? dirLiveHandle : undefined),
+          activeResources: () => [dirLiveHandle],
+        },
+        channelDirectory: new Map([
+          [
+            'plugin/dir-throw',
+            () => {
+              throw dirErr
+            },
+          ],
+        ]),
+        adapters: { storage: { metadata } },
+      } as never,
+      kernel: { get: () => undefined } as never,
+      seams: {} as never,
+      log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+      profile: 'local-dev',
+    }).detachSessionChannels('sess-dir-err', '/work'),
+  ).rejects.toBe(dirErr)
+  expect(dirLiveBindings).toEqual([])
+  expect(dirOffStore.get('bindings:do1') as { version: number; bindings: unknown[] }).toMatchObject({
+    version: 2,
+    bindings: [],
+  })
+
+  // 3g. If new active live channels keep arriving beyond bounded follow-up passes, detach fails closed
+  //     with 'Uninspected live channel resource remained during detach' while keeping them excluded from SQLite scrub.
+  makeNs('host:channels', 'profile:local-dev').set('@acme/wave3', ['plugin/wave-3'])
+  const wave3Store = makeNs('plugin/wave-3', 'profile:local-dev:managed:channel')
+  wave3Store.set('bindings:w3', {
+    version: 7,
+    targets: [{ id: 'a'.repeat(32), chatId: 'c-w3', label: 'Wave 3' }],
+    bindings: [{ sessionId: 'sess-waves', targetId: 'a'.repeat(32), state: 'active' }],
+  })
+  let waveCount = 1
+  const waveDetached: string[] = []
+  const makeWaveHandle = (n: number) => ({
+    owner: `plugin/wave-${n}`,
+    get: async () => ({
+      status: () => ({
+        instances: [
+          {
+            id: `inst-w${n}`,
+            version: 1,
+            bindings: [{ sessionId: 'sess-waves', targetId: 'a'.repeat(32), workspace: '/work' }],
+          },
+        ],
+      }),
+      binding: async () => {
+        waveDetached.push(`plugin/wave-${n}`)
+        waveCount = Math.max(waveCount, n + 1)
+        return { version: 2, bindings: [] }
+      },
+    }),
+  })
+  const waveHandles = [makeWaveHandle(1), makeWaveHandle(2), makeWaveHandle(3)]
+  await expect(
+    createSessionChannels({
+      proc: {
+        profileManaged: {
+          settle: async () => {},
+          activeResource: () => undefined,
+          activeResources: () => waveHandles.slice(0, waveCount),
+        },
+        channelDirectory: new Map(),
+        adapters: { storage: { metadata } },
+      } as never,
+      kernel: { get: () => undefined } as never,
+      seams: {} as never,
+      log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+      profile: 'local-dev',
+    }).detachSessionChannels('sess-waves', '/work'),
+  ).rejects.toThrow('Uninspected live channel resource remained during detach')
+  expect(waveDetached).toEqual(['plugin/wave-1', 'plugin/wave-2'])
+  // wave-3 remained live so its SQLite row was NOT scrubbed behind its back
+  expect((wave3Store.get('bindings:w3') as { version: number; bindings: unknown[] }).version).toBe(7)
+  expect((wave3Store.get('bindings:w3') as { bindings: unknown[] }).bindings).toHaveLength(1)
+
+  // 3h. unbindLiveChannelTarget fails closed when version-conflict refresh returns undefined
+  //     (instead of silently swallowing the failure), and succeeds on a later retry if the instance is gone.
+  const vcErr = new Error('Channel binding changed; refresh before retrying')
+  let vcStatusCalls = 0
+  let vcRuntimeSettledAbsent = false
+  const vcHandle = {
+    owner: 'plugin/vc-undef',
+    get: async () => ({
+      status: () => {
+        vcStatusCalls++
+        if (vcRuntimeSettledAbsent) return { instances: [] }
+        return vcStatusCalls === 1
+          ? {
+              instances: [
+                {
+                  id: 'inst-vc',
+                  version: 1,
+                  bindings: [{ sessionId: 'sess-vc-fail', targetId: 'a'.repeat(32), workspace: '/work' }],
+                },
+              ],
+            }
+          : { instances: [] }
+      },
+      session: async () => {
+        throw new Error('session view temporarily unavailable')
+      },
+      binding: async () => {
+        throw vcErr
+      },
+    }),
+  }
+  const vcChannels = createSessionChannels({
+    proc: {
+      profileManaged: {
+        settle: async () => {},
+        activeResource: (ext: string) => (ext === 'plugin/vc-undef' ? vcHandle : undefined),
+        activeResources: () => [vcHandle],
+      },
+      channelDirectory: new Map([['plugin/vc-undef', () => ({ manifest: { id: 'vc' } })]]),
+      adapters: { storage: { metadata } },
+    } as never,
+    kernel: { get: () => undefined } as never,
+    seams: {} as never,
+    log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+    profile: 'local-dev',
+  })
+  await expect(vcChannels.detachSessionChannels('sess-vc-fail', '/work')).rejects.toBe(vcErr)
+  // Once the runtime genuinely drops the deleted instance, retry succeeds cleanly.
+  vcRuntimeSettledAbsent = true
+  await expect(vcChannels.detachSessionChannels('sess-vc-fail', '/work')).resolves.toBeUndefined()
+
   // 4. Non-startChannelBridge mock ChannelRuntime throwing plain { data: { code: 'CHANNEL_UNAVAILABLE' } }
   //    from item.post() MUST NOT be promoted into preSendUnavailable by createProcessSessionChannelHub!
   const plainUnmarkedError = Object.assign(new Error('Channel instance is unavailable'), {

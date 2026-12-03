@@ -148,7 +148,11 @@ export async function startChannelBridge(
       const existing = currentById.get(instance.id)
       const needsRestart =
         existing?.failed !== undefined || existing?.active?.status().channel === 'auth-expired'
-      if (!existing || (!needsRestart && isDeepStrictEqual(existing.instance, instance))) continue
+      if (
+        !existing ||
+        (!needsRestart && !existing.policyDirty && isDeepStrictEqual(existing.instance, instance))
+      )
+        continue
       if (!needsRestart && sameNonPolicyFields(existing.instance, instance) && existing.cfg) {
         let nextWorkspace: string | undefined
         let nextAllowedWorkspaces: string[] | undefined
@@ -166,6 +170,8 @@ export async function startChannelBridge(
         assertCurrent()
         if (stopped) throw new Error('Channel resource is stopping')
         if (resolvedPaths) {
+          const prevInstance = existing.instance
+          const nextInstance = structuredClone(instance)
           if (nextWorkspace !== undefined) existing.workspace = nextWorkspace
           else delete existing.workspace
           if (nextAllowedWorkspaces !== undefined) existing.allowedWorkspaces = nextAllowedWorkspaces
@@ -176,8 +182,15 @@ export async function startChannelBridge(
           existing.cfg.workspace = nextWorkspace ?? ''
           if (instance.agent && instance.agent !== 'default') existing.cfg.launchAgent = instance.agent
           else delete existing.cfg.launchAgent
-          existing.instance = structuredClone(instance)
-          await existing.bindings.reconcileWorkspacePolicy()
+          existing.instance = nextInstance
+          existing.policyDirty = true
+          try {
+            await existing.bindings.reconcileWorkspacePolicy()
+          } catch (error) {
+            existing.instance = prevInstance
+            throw error
+          }
+          existing.policyDirty = false
           continue
         }
       }
@@ -329,7 +342,19 @@ export async function startChannelBridge(
         if (action === 'unbind') {
           const row = liveRows().find((row) => row.id === input.instanceId)
           if (!row) throw new Error('Channel workspace differs from session')
-          return await row.bindings.change(action, input, session.id)
+          let workspace: string | undefined
+          if (session.workspace) {
+            try {
+              workspace = await realpath(session.workspace)
+            } catch {
+              workspace = undefined
+            }
+          }
+          assertCurrent()
+          const view = await row.bindings.change(action, input, session.id)
+          return workspace === undefined || !workspaceAllowed(row, workspace)
+            ? { ...view, targets: [] }
+            : view
         }
         const workspace = await realpath(session.workspace)
         const row = liveRows().find((row) => row.id === input.instanceId && workspaceAllowed(row, workspace))

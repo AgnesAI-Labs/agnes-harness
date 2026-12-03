@@ -57,6 +57,7 @@ export type RunningInstanceRow = {
   instance: ChannelInstance
   workspace?: string
   allowedWorkspaces?: string[]
+  policyDirty?: boolean
   cfg?: RunnerConfig
   bindings: ChannelBindings
   rowAbort: AbortController

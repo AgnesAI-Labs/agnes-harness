@@ -155,7 +155,7 @@ export class Inbound {
     } catch {
       this.safeWarn('channel event claim unavailable; treating event as already processed')
     }
-    if (!fresh || this.paused.has(intent.sessionKey)) return
+    if (!fresh || !this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
 
     if (this.refused.has(intent.sessionKey)) {
       if (this.dependencies.onNewSession === undefined) return
@@ -185,7 +185,8 @@ export class Inbound {
     }
 
     const { session, created } = await this.dependencies.cache.get(intent.sessionKey)
-    if (this.paused.has(intent.sessionKey) || this.refused.has(intent.sessionKey)) return
+    if (!this.canSendAdapter() || this.paused.has(intent.sessionKey) || this.refused.has(intent.sessionKey))
+      return
     if (
       possibleApproval &&
       event.kind === 'message' &&
@@ -193,7 +194,7 @@ export class Inbound {
     ) {
       return
     }
-    if (this.paused.has(intent.sessionKey)) return
+    if (!this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
     if (attention !== 'respond') return
     if (created) this.dependencies.onCreated?.(intent.sessionKey, session)
     const credential = whitelistCredential(
@@ -223,7 +224,7 @@ export class Inbound {
         this.safeWarn('channel participant join failed', { sessionKey: intent.sessionKey })
       }
     }
-    if (this.paused.has(intent.sessionKey)) return
+    if (!this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
 
     if (intent.kind === 'command' && intent.command !== undefined) {
       const command = parseCommand(`/${intent.command.name} ${intent.command.args.join(' ')}`)
@@ -301,7 +302,13 @@ export class Inbound {
         if (!(error instanceof JsonRpcError) || error.code !== AGNES_ERRORS.SESSION_BUSY) throw error
       }
     }
-    if (this.refused.has(intent.sessionKey)) return
+    if (
+      this.refused.has(intent.sessionKey) ||
+      !this.canSendAdapter() ||
+      this.paused.has(intent.sessionKey) ||
+      this.dependencies.cache.current(intent.sessionKey) !== session
+    )
+      return
     await session.followUp(intent.content, options)
   }
 

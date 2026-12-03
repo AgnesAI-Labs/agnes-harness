@@ -3,6 +3,7 @@
 import { act, createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  bindPendingDraftChannel,
   type ChannelCaller,
   draftChannelState,
   registerDraftChannelBridge,
@@ -788,5 +789,254 @@ describe('rendered conversation region', () => {
     expect(draftChannelState.getSnapshot().selection?.commandId).toBeUndefined()
     expect(draftChannelState.getSnapshot().bindError?.commandId).toBeUndefined()
     expect(draftChannelState.epoch()).toBeGreaterThan(epochBeforeEdit)
+  })
+
+  it('disables popover controls, guards live Attach & Create Now, and skips background expectedVersion sync while bindPendingDraftChannel is in flight', async () => {
+    document.documentElement.lang = 'en'
+    const targetId = 'f'.repeat(32)
+    let serverVersion = 3
+    let sessionListCalls = 0
+    let rejectInFlightBind: ((err: Error) => void) | undefined
+    let resolveInFlightBind: (() => void) | undefined
+    const prepareComposerSession = vi.fn(async () => ({ id: 'should-not-create' }))
+    const provider = {
+      extension: 'plugin/feishu',
+      packageId: '@test/feishu',
+      rowId: 'feishu',
+      bindingAvailable: true,
+      configSchema: {},
+      manifest: {
+        id: 'feishu',
+        displayName: 'Feishu',
+        credentials: { required: [], optional: [] },
+      },
+    }
+    const channelCall = vi.fn(async (method: string) => {
+      if (method === 'channels.availability') {
+        return {
+          providers: [provider],
+          installedChannels: [{ packageId: '@test/feishu', state: 'active', displayName: 'Feishu' }],
+        }
+      }
+      if (method === 'channels.overview') {
+        return {
+          sessions: [],
+          channels: [
+            {
+              provider,
+              instances: [
+                {
+                  id: 'bot-feishu-inflight',
+                  label: 'Sync Bot',
+                  mode: 'shared',
+                  version: serverVersion,
+                  connection: { channel: 'connected', daemon: 'connected' },
+                  credentialRefs: {},
+                  allowFrom: [],
+                  requireMention: true,
+                  bindings: [],
+                  unavailable: false,
+                  targets: [{ id: targetId, label: 'Deploy Room', confirmed: true, unavailable: false }],
+                },
+              ],
+            },
+          ],
+        }
+      }
+      if (method === 'channels.sessionList') {
+        sessionListCalls++
+        return {
+          channels: [
+            {
+              extension: 'plugin/feishu',
+              providerId: 'feishu',
+              instances: [
+                {
+                  id: 'bot-feishu-inflight',
+                  label: 'Sync Bot',
+                  version: serverVersion,
+                  connection: { channel: 'connected', daemon: 'connected' },
+                  targets: [{ id: targetId, label: 'Deploy Room', confirmed: true, unavailable: false }],
+                  bindings: [],
+                },
+              ],
+            },
+          ],
+        }
+      }
+      if (method === 'channels.sessionBind') {
+        await new Promise<void>((resolve, reject) => {
+          resolveInFlightBind = resolve
+          rejectInFlightBind = reject
+        })
+        return { version: ++serverVersion, bindings: [] }
+      }
+      throw new Error(`unexpected ${method}`)
+    })
+
+    draftChannelState.setWorkspace('/work/project')
+    draftChannelState.select({
+      extension: 'plugin/feishu',
+      instanceId: 'bot-feishu-inflight',
+      targetId,
+      targetLabel: 'Deploy Room',
+      mode: 'sync',
+      verbosity: 'concise',
+      expectedVersion: 3,
+    })
+    draftChannelState.attachPendingSession('session-inflight-ui')
+    registerDraftChannelBridge({
+      channelCall: channelCall as unknown as ChannelCaller,
+      prepareComposerSession,
+    })
+    runtime = await mountRenderedIndex()
+    runtime.session.setSession('session-inflight-ui')
+
+    const capsule = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>('[data-testid="session-channel-capsule"]')
+      expect(node?.textContent).toContain('Deploy Room')
+      return node!
+    }, committed)
+    await act(async () => capsule.click())
+
+    const liveTarget = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>(
+        `[data-testid="channel-live-target-${targetId}"]`,
+      )
+      expect(node).toBeTruthy()
+      return node!
+    }, committed)
+    await act(async () => liveTarget.click())
+    const attachBtn = document.querySelector<HTMLButtonElement>('[data-testid="channel-live-attach"]')!
+    expect(attachBtn.disabled).toBe(false)
+
+    // Start initial bindPendingDraftChannel (hasBindError === false) and synchronously click Attach BEFORE React re-renders:
+    // handleAttach must guard against draftChannelState.getSnapshot().bindInFlight and NOT issue a concurrent sessionBind.
+    let inflightPromise!: Promise<boolean>
+    await act(async () => {
+      inflightPromise = bindPendingDraftChannel({
+        sessionId: 'session-inflight-ui',
+        createdInThisSubmit: false,
+        channelCall: channelCall as unknown as ChannelCaller,
+      })
+      attachBtn.click()
+    })
+    expect(channelCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(1)
+    const initialCommandId = draftChannelState.getSnapshot().selection?.commandId
+    expect(initialCommandId).toBeTruthy()
+
+    // While bindInFlight is true, capsule reflects busy and disables DraftSelectionCard & live Attach controls.
+    expect(capsule.getAttribute('aria-busy')).toBe('true')
+    expect(
+      document.querySelector<HTMLInputElement>('[data-testid="channel-mode-notify-approve"]')?.disabled,
+    ).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="channel-draft-clear"]')?.disabled).toBe(
+      true,
+    )
+    expect(
+      document.querySelector<HTMLButtonElement>(`[data-testid="channel-live-target-${targetId}"]`)?.disabled,
+    ).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="channel-live-attach"]')?.disabled).toBe(
+      true,
+    )
+    expect(
+      document.querySelector<HTMLButtonElement>('[data-testid="channel-popover-refresh"]')?.disabled,
+    ).toBe(true)
+
+    // Round 4 Finding 2: background channels.sessionList refresh during initial bindInFlight (hasBindError === false)
+    // MUST NOT mutate selection.expectedVersion or clear selection.commandId.
+    serverVersion = 11
+    const listCallsBefore = sessionListCalls
+    await act(async () => {
+      window.dispatchEvent(new Event(CHANNELS_CHANGED))
+    })
+    await vi.waitFor(() => expect(sessionListCalls).toBeGreaterThan(listCallsBefore), committed)
+    expect(draftChannelState.getSnapshot().selection?.expectedVersion).toBe(3)
+    expect(draftChannelState.getSnapshot().selection?.commandId).toBe(initialCommandId)
+
+    // When initial bind rejects with a transient error, expectedVersion stays 3 (still paired with bindError.commandId).
+    await act(async () => {
+      rejectInFlightBind?.(new Error('Transient network error'))
+      await inflightPromise.catch(() => undefined)
+    })
+    expect(draftChannelState.getSnapshot().bindInFlight).toBeUndefined()
+    expect(draftChannelState.getSnapshot().selection?.expectedVersion).toBe(3)
+    expect(draftChannelState.getSnapshot().bindError?.commandId).toBe(initialCommandId)
+    expect(capsule.getAttribute('aria-busy')).toBeNull()
+
+    // Foreign session scoping: an in-flight bind owned by another session does NOT lock this live session capsule.
+    await act(async () => {
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-feishu-inflight',
+        targetId,
+        targetLabel: 'Deploy Room',
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: 11,
+      })
+      draftChannelState.attachPendingSession('session-other-owner')
+    })
+    let foreignPromise!: Promise<boolean>
+    await act(async () => {
+      foreignPromise = bindPendingDraftChannel({
+        sessionId: 'session-other-owner',
+        createdInThisSubmit: false,
+        channelCall: channelCall as unknown as ChannelCaller,
+      })
+    })
+    expect(draftChannelState.getSnapshot().bindInFlight).toBe(true)
+    expect(capsule.getAttribute('aria-busy')).toBeNull()
+    expect(
+      document.querySelector<HTMLButtonElement>(`[data-testid="channel-live-target-${targetId}"]`)?.disabled,
+    ).toBe(false)
+    await act(async () => {
+      resolveInFlightBind?.()
+      await foreignPromise
+    })
+
+    // Draft mode: handleCreateNow synchronously guards against bindInFlight and DraftSelectionCard disables Create Now.
+    await act(async () => {
+      runtime?.session.setSession(undefined)
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-feishu-inflight',
+        targetId,
+        targetLabel: 'Deploy Room',
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: 12,
+      })
+    })
+    const draftCapsule = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>('[data-testid="session-channel-capsule"]')
+      expect(node?.textContent).toContain('Deploy Room')
+      return node!
+    }, committed)
+    await act(async () => draftCapsule.click())
+    const createNowBtn = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>('[data-testid="channel-draft-create-now"]')
+      expect(node).toBeTruthy()
+      return node!
+    }, committed)
+    expect(createNowBtn.disabled).toBe(false)
+
+    let draftBindPromise!: Promise<boolean>
+    await act(async () => {
+      draftBindPromise = bindPendingDraftChannel({
+        sessionId: 'sess-draft-race',
+        createdInThisSubmit: true,
+        channelCall: channelCall as unknown as ChannelCaller,
+      })
+      createNowBtn.click()
+    })
+    expect(prepareComposerSession).not.toHaveBeenCalled()
+    expect(
+      document.querySelector<HTMLButtonElement>('[data-testid="channel-draft-create-now"]')?.disabled,
+    ).toBe(true)
+    await act(async () => {
+      resolveInFlightBind?.()
+      await draftBindPromise
+    })
   })
 })

@@ -114,6 +114,7 @@ export function createTransportController(hooks: { onAuthExpired: (reasonCode?: 
 
   return {
     isAuthExpired: () => authExpired,
+    isStopped: () => stopped,
     assertSendable,
     status: () => ({
       channel,
@@ -202,7 +203,7 @@ export async function connectAdapterWithRetry(input: {
   const delays = backoffDelays(backoff)
   transport.beginRetryLoop()
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    if (signal.aborted) throw cancelled()
+    if (signal.aborted || transport.isStopped()) throw cancelled()
     const handle = transport.beginAttempt(signal, checkpoint)
     try {
       await adapter.connect({
@@ -217,7 +218,7 @@ export async function connectAdapterWithRetry(input: {
         await adapter.disconnect().catch(() => undefined)
         return
       }
-      if (signal.aborted) {
+      if (signal.aborted || transport.isStopped()) {
         handle.invalidateAttempt()
         await adapter.disconnect().catch(() => undefined)
         throw cancelled()
@@ -226,6 +227,11 @@ export async function connectAdapterWithRetry(input: {
       if (transport.isAuthExpired()) {
         await adapter.disconnect().catch(() => undefined)
         return
+      }
+      if (signal.aborted || transport.isStopped()) {
+        handle.invalidateAttempt()
+        await adapter.disconnect().catch(() => undefined)
+        throw cancelled()
       }
       handle.finishAttempt()
       return
@@ -236,7 +242,7 @@ export async function connectAdapterWithRetry(input: {
       }
       handle.invalidateAttempt()
       await adapter.disconnect().catch(() => undefined)
-      if (signal.aborted) throw cancelled()
+      if (signal.aborted || transport.isStopped()) throw cancelled()
       input.safeWarn('channel connection attempt failed', { attempt })
       if (attempt === maxAttempts) {
         throw new ChannelError('E_CONNECT_FAILED', `channel connection failed after ${attempt} attempts`)
