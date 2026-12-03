@@ -46,19 +46,34 @@ function hashTone(seed: string): IconTileTone {
   return TONE_CYCLE[hash % TONE_CYCLE.length] ?? 'slate'
 }
 
-function glyphForProvides(provides?: readonly string[]): PluginGlyph | undefined {
+const UI_EXAMPLE_GLYPHS: readonly (readonly [RegExp, PluginGlyph])[] = [
+  [/workbench|panel/i, { icon: 'panel-right', tone: 'indigo' }],
+  [/service|bridge/i, { icon: 'plug', tone: 'emerald' }],
+  [/composer|input|control/i, { icon: 'sliders-horizontal', tone: 'violet' }],
+  [/model|primary|fallback|slot/i, { icon: 'sparkles', tone: 'amber' }],
+  [/tool|terminal|result/i, { icon: 'terminal', tone: 'slate' }],
+  [/theme|skin|appearance|dark/i, { icon: 'moon', tone: 'indigo' }],
+  [/multi|layout|nav/i, { icon: 'panel-left', tone: 'azure' }],
+]
+
+function glyphForProvides(id: string, provides?: readonly string[]): PluginGlyph | undefined {
   if (!provides?.length) return undefined
   if (provides.includes('bundle')) return { icon: 'bot', tone: 'indigo' }
   if (provides.includes('skills')) return { icon: 'sparkles', tone: 'amber' }
   if (provides.includes('mcp')) return { icon: 'plug', tone: 'emerald' }
-  if (provides.includes('ui')) return { icon: 'panel-left', tone: 'azure' }
+  if (provides.includes('ui')) {
+    for (const [pattern, glyph] of UI_EXAMPLE_GLYPHS) {
+      if (pattern.test(id)) return glyph
+    }
+    return { icon: 'panel-left', tone: hashTone(id) }
+  }
   if (provides.includes('tool')) return { icon: 'code', tone: 'violet' }
   return undefined
 }
 
 /** Known package IDs and declared capabilities carry purposeful glyphs; arbitrary IDs keep puzzle. */
 export const pluginIconName = (id: string, provides?: readonly string[]): IconName =>
-  PLUGIN_GLYPHS.get(id)?.icon ?? glyphForProvides(provides)?.icon ?? 'puzzle'
+  PLUGIN_GLYPHS.get(id)?.icon ?? glyphForProvides(id, provides)?.icon ?? 'puzzle'
 
 /** Category-tinted squircle palette tone for installed rows and marketplace cards. */
 export const pluginIconTone = (item: {
@@ -67,7 +82,7 @@ export const pluginIconTone = (item: {
 }): IconTileTone => {
   const known = PLUGIN_GLYPHS.get(item.id)
   if (known) return known.tone
-  const byProvides = glyphForProvides(item.provides)
+  const byProvides = glyphForProvides(item.id, item.provides)
   if (byProvides) return byProvides.tone
   for (const [pattern, tone] of KEYWORD_TONES) {
     if (pattern.test(item.id)) return tone

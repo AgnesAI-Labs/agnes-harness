@@ -47,6 +47,14 @@
         opacity: 0;
       }
     }
+    @media (max-width: 840px) {
+      .settings-shell .settings-rail {
+        background: var(--agnes-bg-app-sidebar);
+      }
+      .settings-shell .settings-rail::before {
+        display: none;
+      }
+    }
     @media (max-width: 767px) {
       #config[open] {
         transition: opacity var(--motion-layer-exit) var(--ease-fluid-in);
@@ -425,7 +433,9 @@
     padding-block-start: var(--s16);
   }
   /* ── Dialog chrome ────────────────────────────────────────────────────────
-   Authentic macOS Sequoia frosted translucent rail, 30px nav rows & soft translucent active pill. */
+   Authentic macOS Sequoia frosted translucent rail, 30px nav rows & soft translucent active pill.
+   The blur lives on ::before (scoped to the 13rem left track of #config) so .settings-rail does
+   not establish a containing block that would trap the absolutely-positioned #config-close button. */
   .settings-shell .settings-rail,
   .runtime-settings > .settings-rail {
     gap: var(--s12);
@@ -433,9 +443,25 @@
     border-inline-end: 1px solid var(--agnes-line-subtle);
   }
   .settings-shell .settings-rail {
+    background: transparent;
+  }
+  .settings-shell .settings-rail::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 0;
+    width: 13rem;
+    pointer-events: none;
+    border-start-start-radius: inherit;
+    border-end-start-radius: inherit;
     background: color-mix(in srgb, var(--agnes-bg-app-sidebar) 90%, transparent);
     -webkit-backdrop-filter: blur(28px) saturate(160%);
     backdrop-filter: blur(28px) saturate(160%);
+  }
+  .settings-shell .settings-rail-heading > :not(#config-close),
+  .settings-shell .settings-nav-group {
+    position: relative;
+    z-index: 1;
   }
   .settings-shell .settings-rail-heading {
     padding-inline: var(--s8) 0;
@@ -492,6 +518,7 @@
     box-shadow: var(--focus-line);
   }
   .settings-shell #config-close {
+    z-index: 4;
     width: var(--control-height-sm);
     min-width: var(--control-height-sm);
     height: var(--control-height-sm);
@@ -529,6 +556,14 @@
     background: var(--agnes-bg-page);
   }
 
+  @media (max-width: 840px) {
+    .settings-shell .settings-rail {
+      background: var(--agnes-bg-app-sidebar);
+    }
+    .settings-shell .settings-rail::before {
+      display: none;
+    }
+  }
   @media (max-width: 767px) {
     .settings-shell .settings-nav-item {
       height: auto;
