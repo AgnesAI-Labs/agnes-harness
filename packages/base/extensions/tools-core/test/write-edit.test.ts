@@ -1325,3 +1325,14 @@ it.each(['C:\\work\\proj', '\\\\server\\share\\proj'])(
     expect(fileChangeReceipt({ ...input, path: '..\\escape.txt' }, ctx)).toBeUndefined()
   },
 )
+
+it('reads and writes the provider-reviewed identity when the session cwd differs from its root', async () => {
+  const base = ctxOf({ cwd: '/work/proj/nested', files: { '/work/proj/note.txt': 'original' } })
+  const ctx = { ...base, fs: { ...base.fs, resolveResource: async () => '/work/proj/note.txt' } }
+  const read = await readTool.execute({ path: 'note.txt' }, ctx)
+  expect(textOf(read)).toContain('original')
+  const write = await writeTool.execute({ path: 'note.txt', content: 'reviewed' }, ctx)
+  expect(write.isError).not.toBe(true)
+  expect(dec.decode(base.mem.files.get('/work/proj/note.txt'))).toBe('reviewed')
+  expect(base.mem.files.has('/work/proj/nested/note.txt')).toBe(false)
+})

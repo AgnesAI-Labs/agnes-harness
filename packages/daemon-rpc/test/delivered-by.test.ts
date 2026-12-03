@@ -216,7 +216,10 @@ describe('what the bundled application delivers', () => {
     expect(item?.system).toBeUndefined()
     // Only the marker tells them apart: trust, kind, content and actor are those of the owner's own input.
     const { marker: _marker, ...rest } = admittedAs(item)
-    expect(rest).toEqual(admittedAs(unmarked))
+    expect(rest.actor).toMatchObject({ attrs: { inputAuthor: 'application' } })
+    const direct = admittedAs(unmarked)
+    expect(direct.actor).not.toMatchObject({ attrs: { inputAuthor: 'application' } })
+    expect({ ...rest, actor: direct.actor }).toEqual(direct)
     // The model reads the same message either way.
     expect(dispatchMessage(provider, 0)).toBeDefined()
     expect(dispatchMessage(provider, 0)).toEqual(dispatchMessage(provider, 1))

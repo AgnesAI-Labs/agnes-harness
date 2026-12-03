@@ -734,3 +734,35 @@ describe('SessionLogImpl renews its lease during turns and on writes', () => {
     expect(log.fault).toEqual({ reason: 'renew', code: 'E_WRITER_LEASE' })
   })
 })
+
+it('drops an optional reminder cancelled in the writer queue while preserving the other rows and positions', async () => {
+  const { log } = await openLog()
+  let release!: () => void
+  let entered!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const acquired = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const first = log.append([note()], {
+    beforeCommit: async () => {
+      entered()
+      await waiting
+    },
+  })
+  await acquired
+  const controller = new AbortController()
+  const next = log.append([{ ...note(), type: 'x/core/tool-reminder', data: { toolUseId: 't' } }, note()], {
+    reminderSignal: controller.signal,
+  })
+  controller.abort()
+  release()
+  await Promise.all([first, next])
+  expect((await log.scan({ fromSeq: 1, limit: 3 })).map((r) => [r.seq, r.type])).toEqual([
+    [1, 'x/core/note'],
+    [2, 'x/core/cancelled-reminder'],
+    [3, 'x/core/note'],
+  ])
+  await log.close()
+})

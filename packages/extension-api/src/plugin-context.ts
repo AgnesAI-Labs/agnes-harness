@@ -16,7 +16,7 @@ import type { ToolRegistrationPort } from './tool.js'
 export type PluginProjectionDef<S extends JsonValue = JsonValue> = ProjectionDef<S> &
   Partial<Omit<ProjectionCapability, 'name'>>
 
-/** Requests a bounded override; only Host-granted fail-open events accept it. */
+/** Requests a bounded override; Host grants cap tool_call at 3,500 ms and tool_result and turn_stopping at 15,000 ms. */
 export type HookRegisterOptions = Readonly<{ timeoutMs?: number }>
 
 export interface PluginHooksPort {

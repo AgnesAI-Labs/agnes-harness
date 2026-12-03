@@ -188,6 +188,11 @@ export function createFilePort<TTurn extends TurnReadState>(deps: FilePortDeps<T
     )
 
   return Object.freeze<MemoryFilePort>({
+    async resolveResource(path, access) {
+      const actual = access === 'remove' && isMemoryName(path) ? join(paths.root, path) : path
+      const leaf = target(actual)
+      return leaf === undefined ? fallback.resolveResource?.(path) : join(paths.root, leaf)
+    },
     async read(path, options) {
       const leaf = target(path)
       if (leaf === undefined) return fallback.read(path, options)

@@ -171,8 +171,8 @@ export async function decideToolPolicy(
           let text = '',
             completed = false
           let costRecorded = false
-          let credits = projected.credits
-          let creditSource = projected.creditSource
+          let credits: number | undefined = projected.credits
+          let creditSource: typeof projected.creditSource | 'unknown' = projected.creditSource
           let tokens: TokenCounts = {
             input: estimateTokens(request.prompt),
             output: 512,
@@ -180,7 +180,6 @@ export async function decideToolPolicy(
             cacheWrite: 0,
           }
           reviewSignal.throwIfAborted()
-          onUsage?.({ model: target.model, cost: credits, costSource: creditSource })
           try {
             for await (const event of s.d.provider.infer(wire, {
               signal: reviewSignal,
@@ -194,6 +193,11 @@ export async function decideToolPolicy(
                 throw new Error('Review failed')
               if (event.type === 'usage') {
                 tokens = event.tokens
+                if (event.creditSource === 'unknown') {
+                  credits = undefined
+                  creditSource = 'unknown'
+                  throw new Error('Review cost unavailable')
+                }
                 if (event.credits !== undefined) {
                   if (!Number.isFinite(event.credits) || event.credits < 0)
                     throw new Error('Invalid review cost')
@@ -207,11 +211,13 @@ export async function decideToolPolicy(
             if (!completed) throw new Error('Review incomplete')
           } finally {
             // Failed/aborted requests still consume the reservation estimate unless usage replaces it.
+            if (credits !== undefined && creditSource !== 'unknown')
+              onUsage?.({ model: target.model, cost: credits, costSource: creditSource })
             const spend = {
               effectId: `review-${sha256Hex(input.call.id)}`,
               purpose: 'approval-guardian' as const,
               tokens,
-              credits,
+              ...(credits === undefined ? {} : { credits }),
               creditSource,
               model: target.model,
             }

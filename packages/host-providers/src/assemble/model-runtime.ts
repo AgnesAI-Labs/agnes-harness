@@ -40,6 +40,10 @@ export function modelRuntime(initial: ModelSnapshot, onDisposeError: (error: unk
   const provider: Provider = {
     models: () => current().provider.models(),
     describeRoute: (route, model) => current().provider.describeRoute?.(route, model),
+    get bindPricing() {
+      const provider = current().provider
+      return provider.bindPricing?.bind(provider)
+    },
     get audio() {
       return current().provider.audio
     },

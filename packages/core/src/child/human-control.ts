@@ -49,6 +49,7 @@ export async function applyHumanChildControl(
   actor: Actor,
   admissionId: string,
   text?: string,
+  origin: 'principal' | 'system' = 'principal',
 ): Promise<number> {
   if (action === 'pause' || action === 'resume' || action === 'close' || action === 'retain')
     return applyHumanLifecycle(owner.parent, owner.child.key, owner.child, action, actor, admissionId)
@@ -93,6 +94,7 @@ export async function applyHumanChildControl(
   const seq = await child.enqueue(child.op() ? 'next-step' : 'next-turn', {
     content: [{ type: 'text', text }],
     kind: 'steer',
+    origin: actor.attrs?.inputAuthor === 'application' ? 'system' : origin,
     actor,
     // Internal message/control IDs need the same stable digest shape as RPC admissions.
     admissionId: /^[0-9a-f]{64}$/.test(admissionId) ? admissionId : sha256Hex(admissionId),

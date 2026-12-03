@@ -116,8 +116,13 @@ export const localOpenAIAdapter = defineModelAdapter({
             thinkingReplay: 'drop',
             contract_id: null,
             ...defaults,
+            ...(defaults.cost === undefined ? { pricingUnknown: true } : {}),
           }
-          if (!validateModelRecord(model).ok) throw new Error('invalid discovered model defaults')
+          if (
+            !validateModelRecord(model).ok ||
+            !Object.values(model.cost).every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0)
+          )
+            throw new Error('invalid discovered model defaults')
           // Discovery ids and configured destination cannot be overwritten by defaults.
           return {
             ...model,

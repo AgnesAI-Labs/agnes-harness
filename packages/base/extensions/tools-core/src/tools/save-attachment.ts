@@ -59,10 +59,13 @@ export async function saveAttachment(path: string, saveTo: string, ctx: ToolCont
       )
     if (original.bytes.length > SAVE_ATTACHMENT_MAX_BYTES)
       return fail('The original exceeds 100 MiB. Download it through bounded client windows instead.')
-    return await withFileLock(target.abs, async () => {
+    const destination = (await ctx.fs.resolveResource?.(saveTo)) ?? target.abs
+    if (destination !== target.abs)
+      return fail('save_to requires a direct destination without a symbolic link or alias.')
+    return await withFileLock(destination, async () => {
       ctx.signal.throwIfAborted()
       const expected = createHash('sha256').update(original.bytes).digest('hex')
-      const written = await ctx.fs.create!(target.abs, original.bytes)
+      const written = await ctx.fs.create!(destination, original.bytes)
       if (written.size !== original.bytes.length || written.sha256 !== expected)
         return fail(
           `The copy at ${JSON.stringify(saveTo)} failed integrity verification; remove the incomplete file before retrying.`,

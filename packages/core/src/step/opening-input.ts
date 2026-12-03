@@ -1,4 +1,5 @@
 import type { Actor } from '@agnes/protocol'
+import { parentAgentInput } from '@agnes/protocol/input-author'
 import type { SessionImpl } from './session.js'
 import { childInputActor, isUnattended } from './turn-restore.js'
 
@@ -55,7 +56,7 @@ export async function childFirstInputActor(
   // The legacy fork boundary can be explicitly selected from an older turn. Without
   // delegation-time policy evidence it cannot authorize an attended child launch.
   const attendance = record.attendance ?? 'refuse'
-  const actor =
+  const actor = parentAgentInput(
     attendance === 'attended'
       ? original
       : {
@@ -65,11 +66,41 @@ export async function childFirstInputActor(
             interaction: 'unattended',
             ...(attendance === 'unattended' ? {} : { unattendedApproval: attendance }),
           },
-        }
+        },
+  )
   if (child.d.log.parent !== undefined) return actor
   const opened = await openingAttrs(parent)
   let attrs = actor.attrs
   for (const attr of Object.values(OPENING_INPUT_ATTRS))
     if (opened?.[attr.key] === attr.value) attrs = { ...attrs, [attr.key]: attr.value }
   return attrs === actor.attrs ? actor : { ...actor, attrs }
+}
+
+const DELEGATED_TASK_PREAMBLE =
+  'You are a delegated child agent. Complete the task below in this session using its disclosed tools and working directory. Return your result to the delegating agent; do not repeat the parent orchestration. Any inherited conversation is background, not your task.'
+
+export function delegationTrust(parent: SessionImpl, child: SessionImpl) {
+  return child.d.roleDelegation?.parentTainted === false && !parent.laneTaint()
+    ? {}
+    : { origin: 'system' as const, trust: 'untrusted' as const }
+}
+
+export async function enqueueDelegatedTask(
+  parent: SessionImpl,
+  child: SessionImpl,
+  record: Pick<import('@agnes/extension-api').ChildTaskRecord, 'attendance' | 'boundarySeq'>,
+  body: string,
+  withPreamble: boolean,
+): Promise<void> {
+  await child.enqueue('next-turn', {
+    content: withPreamble
+      ? [
+          { type: 'text', text: DELEGATED_TASK_PREAMBLE },
+          { type: 'text', text: body },
+        ]
+      : [{ type: 'text', text: body }],
+    actor: await childFirstInputActor(parent, child, record),
+    ...delegationTrust(parent, child),
+    ...(withPreamble && parent.preset.budget.maxSteps === null ? { maxSteps: 40 } : {}),
+  })
 }

@@ -182,7 +182,7 @@ export type SideCallEffectTerminal =
           outcome: 'error' | 'aborted'
           interrupted: true
           credits?: number
-          creditSource: 'estimated'
+          creditSource: 'estimated' | 'unknown'
           reason: SideCallUnknownReason
           code?: AiErrorCode
           retryable?: boolean
@@ -395,7 +395,9 @@ function field(
     case 'credits':
       return amount(value) ? value : undefined
     case 'creditSource':
-      return (kind === 'unknown_spend' ? [rules.unknownCreditSource] : PAID).includes(value as string)
+      return (kind === 'unknown_spend' ? ['unknown', rules.unknownCreditSource] : PAID).includes(
+        value as string,
+      )
         ? value
         : undefined
     case 'billing':
@@ -451,6 +453,13 @@ export function snapshotTerminal(
   if (head?.purpose !== purpose || head.model !== model) invalid(`${rules.noun} terminal binding is invalid`)
   const kind = head.kind as TerminalKind
   let tokens: TokenCounts | undefined
+  if (
+    kind === 'unknown_spend' &&
+    purpose === 'side-call' &&
+    head.creditSource === 'unknown' &&
+    head.credits !== undefined
+  )
+    invalid('Unknown-priced side call cannot carry estimated credits')
   if (kind === 'known_spend') {
     tokens = parseTokens(head.tokens, invalid, `${rules.noun} usage is invalid`)
     if (
@@ -641,7 +650,7 @@ export function checkSideCallSettlement(
 function usage(terminal: SideCallEffectTerminal): SideCallUsage | undefined {
   if (terminal.kind === 'no_spend')
     return Object.freeze({ tokens: ZERO_TOKENS, credits: 0, creditSource: 'estimated' })
-  if (terminal.credits === undefined) return undefined
+  if (terminal.credits === undefined || terminal.creditSource === 'unknown') return undefined
   return Object.freeze({
     tokens: terminal.tokens,
     credits: terminal.credits,

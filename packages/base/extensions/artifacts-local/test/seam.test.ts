@@ -393,6 +393,34 @@ it('caches model-specific renditions and thumbnails under independent receipt ro
   const scope = { sessionKey: 's', lane: 'main' },
     signal = new AbortController().signal
   const policy = { maxWidth: 32, maxHeight: 32, maxBytes: 4096, jpegQuality: 85 }
+  const { imageVersions } = await import('../src/image-versions.js')
+  const { createAttachmentStore } = await import('../src/attachments.js')
+  const derived = createAttachmentStore(init.adapters.storage.namespace('small-derived'), seam)
+  const delayed = { get: seam.get.bind(seam) }
+  const cache = imageVersions(derived, delayed, init.adapters.storage.namespace('small-cache'), 1)
+  const old = await cache(scope, original, policy, signal)
+  const get = delayed.get,
+    wait = new AbortController()
+  let release!: () => void
+  const gate = new Promise<void>((r) => {
+    release = r
+  })
+  delayed.get = async (r) => {
+    await gate
+    return get(r)
+  }
+  const cancelled = cache(scope, original, policy, wait.signal),
+    retained = cache(scope, original, policy, signal)
+  wait.abort()
+  await expect(cancelled).rejects.toMatchObject({ code: 'ATTACHMENT_CANCELLED' })
+  release()
+  expect(await retained).toEqual(old)
+  const replacement = await cache(scope, original, { ...policy, maxWidth: 16 }, signal)
+  expect(await derived.authorize(scope, old, signal)).toBe(false)
+  expect(await derived.pendingRoots()).toEqual({ complete: true, roots: [replacement.artifact] })
+  const uploaded = await store.store({ ...scope, sessionKey: 'other' }, source, 'image/png', signal)
+  expect(uploaded.artifact).toEqual(original)
+  await store.discard({ ...scope, sessionKey: 'other' }, uploaded.id)
   const first = await store.imageVersion!(scope, original, policy, signal)
   expect(await store.imageVersion!(scope, original, policy, signal)).toEqual(first)
   expect(
@@ -401,6 +429,140 @@ it('caches model-specific renditions and thumbnails under independent receipt ro
       USER_MESSAGE_IMAGE_LIMITS,
     ),
   ).toMatchObject({ width: 32, height: 16 })
+  for (const orientation of [1, 5, 6, 7, 8]) {
+    const data = await sharp({ create: { width: 240, height: 120, channels: 3, background: 'green' } })
+      .jpeg()
+      .withMetadata({ orientation })
+      .toBuffer()
+    const ref = await seam.put(data, { mime: 'image/jpeg' })
+    const delivery = await store.imageVersion!(
+      scope,
+      ref,
+      { ...policy, maxWidth: 512, maxHeight: 512, maxBytes: 4 * 1024 * 1024 },
+      signal,
+    )
+    const meta = await sharp(await seam.get(delivery.artifact)).metadata()
+    expect(meta.width).toBe(orientation === 1 ? 240 : 120)
+    expect(meta.height).toBe(orientation === 1 ? 120 : 240)
+    expect(meta.exif).toBeUndefined()
+    expect(meta.orientation).toBeUndefined()
+    expect(Buffer.from(await seam.get(ref))).toEqual(data)
+  }
+  const odd = await sharp({ create: { width: 29, height: 15, channels: 3, background: 'blue' } })
+    .jpeg()
+    .toBuffer()
+  const rot = await sharp(odd).withMetadata({ orientation: 6 }).jpeg().toBuffer()
+  for (const [source, w, h] of [
+    [odd, 27, 14],
+    [rot, 14, 27],
+  ] as const) {
+    const ref = await seam.put(source, { mime: 'image/jpeg' })
+    const spec = { ...policy, maxWidth: w, maxHeight: h, minDimension: 14 }
+    const copies = await Promise.all([
+      store.imageVersion!(scope, ref, spec, signal),
+      store.imageVersion!(scope, ref, spec, signal),
+    ])
+    expect(copies[0]).toEqual(copies[1])
+    expect(copies[0]).toMatchObject({ width: w, height: h })
+    await expect(store.imageVersion!(scope, ref, { ...spec, minDimension: 15 }, signal)).rejects.toThrow()
+  }
+  const panorama = await sharp({ create: { width: 1000, height: 2, channels: 3, background: 'blue' } })
+    .jpeg()
+    .toBuffer()
+  for (const [source, width, height] of [
+    [panorama, 100, 1],
+    [await sharp(panorama).withMetadata({ orientation: 6 }).jpeg().toBuffer(), 1, 100],
+  ] as const) {
+    const ref = await seam.put(source, { mime: 'image/jpeg' })
+    const copy = await store.imageVersion!(
+      scope,
+      ref,
+      { ...policy, maxWidth: 100, maxHeight: 100, minDimension: 1 },
+      signal,
+    )
+    expect(await sharp(await seam.get(copy.artifact)).metadata()).toMatchObject({ width, height })
+  }
+  const colors = Buffer.from(Array.from({ length: 16 * 16 }, (_, i) => [15, 40, 90, i % 2 ? 128 : 0]).flat())
+  const pixels = await sharp(colors, { raw: { width: 16, height: 16, channels: 4 } })
+    .png()
+    .toBuffer()
+  const originalPixels = await seam.put(pixels, { mime: 'image/png' })
+  for (const quality of [75, 85, 75]) {
+    const copy = await store.imageVersion!(scope, originalPixels, { ...policy, jpegQuality: quality }, signal)
+    const data = await sharp(await seam.get(copy.artifact))
+      .raw()
+      .toBuffer()
+    expect([...data.subarray(0, 8)]).toEqual([0, 0, 0, 0, 15, 40, 90, 128])
+  }
+  expect(Buffer.from(await seam.get(originalPixels))).toEqual(pixels)
+  const resizedAlpha = await store.imageVersion!(
+    scope,
+    originalPixels,
+    { ...policy, maxWidth: 8, maxHeight: 8 },
+    signal,
+  )
+  const expectedRgba = await sharp(pixels)
+    .rotate()
+    .toColourspace('srgb')
+    .resize({ width: 8, fit: 'inside' })
+    .raw()
+    .toBuffer()
+  const actualRgba = await sharp(await seam.get(resizedAlpha.artifact))
+    .raw()
+    .toBuffer()
+  expect(actualRgba).toEqual(expectedRgba)
+
+  const trailer = Buffer.from('synthetic-private-trailer')
+  const jpeg = Buffer.concat([
+    await sharp({ create: { width: 32, height: 24, channels: 3, background: 'green' } })
+      .jpeg()
+      .toBuffer(),
+    trailer,
+  ])
+  const jpegRef = await seam.put(jpeg, { mime: 'image/jpeg' })
+  const sanitized = await store.imageVersion!(scope, jpegRef, policy, signal)
+  expect(Buffer.from(await seam.get(sanitized.artifact)).includes(trailer)).toBe(false)
+  expect(Buffer.from(await seam.get(jpegRef))).toEqual(jpeg)
+  const rgba = await sharp({
+    create: { width: 32, height: 32, channels: 4, background: { r: 1, g: 2, b: 3, alpha: 0.5 } },
+  })
+    .png()
+    .withExif({ IFD0: { Artist: 'synthetic' } })
+    .toBuffer()
+  const ref = await seam.put(rgba, { mime: 'image/png' })
+  const copy = await store.imageVersion!(scope, ref, policy, signal)
+  const { data, info } = await sharp(await seam.get(copy.artifact))
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  expect(info.channels).toBe(4)
+  expect(data[3]).toBe(128)
+  const { randomBytes } = await import('node:crypto')
+  const landscape = await sharp({ create: { width: 3000, height: 2000, channels: 3, background: '#0088aa' } })
+    .png()
+    .toBuffer()
+  const landscapeRef = await seam.put(landscape, { mime: 'image/png' })
+  const small = await store.imageVersion!(
+    scope,
+    landscapeRef,
+    { ...policy, maxWidth: 90, maxHeight: 90 },
+    signal,
+  )
+  expect(small).toMatchObject({ width: 90, height: 60 })
+  expect((await sharp(await seam.get(small.artifact)).metadata()).width).toBe(90)
+  const noisy = await sharp(randomBytes(1400 * 1400 * 3), { raw: { width: 1400, height: 1400, channels: 3 } })
+    .png()
+    .toBuffer()
+  const maxBytes = 4 * 1024 * 1024
+  expect(noisy.length).toBeGreaterThan(maxBytes)
+  const noisyRef = await seam.put(noisy, { mime: 'image/png' })
+  const reduced = await store.imageVersion!(
+    scope,
+    noisyRef,
+    { ...policy, maxWidth: 1456, maxHeight: 1456, maxBytes, minDimension: 14 },
+    signal,
+  )
+  expect(reduced.artifact.size).toBeLessThanOrEqual(maxBytes)
+  expect(Math.min(reduced.width, reduced.height)).toBeGreaterThanOrEqual(14)
   const other = await store.imageVersion!(scope, original, { ...policy, maxWidth: 16, maxHeight: 16 }, signal)
   expect(other.artifact.sha256).not.toBe(first.artifact.sha256)
   expect([...(await seam.get(original))]).toEqual([...source])

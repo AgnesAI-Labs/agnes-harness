@@ -14,6 +14,7 @@ it('pins preparation, catalogue, counting and inference together while a new ima
     let disposed = false
     const provider: Provider = {
       models: vi.fn(() => []),
+      bindPricing: () => (id === 'old' ? 11 : 37),
       count: vi.fn(async () => ({ source: 'unsupported' as const })),
       async *infer() {
         if (disposed) throw new Error('provider disposed during request')
@@ -46,6 +47,7 @@ it('pins preparation, catalogue, counting and inference together while a new ima
     runtime.provider.models()
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('old')
     await barrier
+    expect(runtime.provider.bindPricing?.(request, {} as never)).toBe(11)
     await runtime.provider.count?.(request, options)
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('old')
     return collect(runtime.provider.infer(request, options))
@@ -53,6 +55,7 @@ it('pins preparation, catalogue, counting and inference together while a new ima
   runtime.publish(fresh)
   await runtime.run(async () => {
     runtime.provider.models()
+    expect(runtime.provider.bindPricing?.(request, {} as never)).toBe(37)
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('fresh')
     expect(await collect(runtime.provider.infer(request, options))).toEqual([
       { type: 'text_delta', delta: 'fresh' },

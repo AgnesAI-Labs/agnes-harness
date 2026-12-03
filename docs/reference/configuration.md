@@ -22,6 +22,7 @@ Units on this page and in settings: "bytes" are UTF-8 bytes; "characters" are UT
 | `AGNES_HOME` | Retired and refused; unset it and use `AGH_HOME` with a new, empty private directory |
 | `AGNES_PROFILE` / `--profile` | Profile selection, usually `local-dev` |
 | `AGH_HOME/profiles/NAME/profile.yaml` | User profile layer |
+| `AGH_HOME/profiles/NAME/configuration.json.models-{0,1}` | Host-managed model input overrides and media declarations bound to the matching configuration revision. Back up the profile directory together. |
 | `AGH_HOME/profiles/NAME/configuration.json` | Accounts, default model, auxiliary slot defaults, and references managed by the Host configuration service; not a manual configuration template |
 | `PROJECT/.agh/profile.local.yaml` | Workspace local layer; in this version it accepts only `extensionIsolation`, and any other key is refused with `E_DEP_MISSING` |
 | `PROJECT/.agh/skills` / `PROJECT/.agh/hooks.json` | Workspace Skill and command-hook resources |

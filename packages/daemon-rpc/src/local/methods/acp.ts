@@ -35,6 +35,7 @@ import {
 } from '@agnes/protocol'
 import { type AuthConfig, authGate, type NonceConsume } from '../auth.js'
 import { type CommandQueue, runQueued } from '../command-queue.js'
+import { authenticatedInputActor } from '../delivered-by.js'
 import { createFollowUpRunner } from '../follow-up-runner.js'
 import { toSessionUpdates } from '../project.js'
 import type { PrompterRouter } from '../prompter.js'
@@ -65,6 +66,11 @@ export type LocalContext = {
   workspaces: WorkspaceCatalog
   /** Actor resolver for a session that has no worker yet. Remote supervisors must inject this. */
   resolveNewSessionActor: Host['resolveActor']
+  resolveActor?: (
+    credential: unknown,
+    surface: 'session' | 'approval',
+    key?: string,
+  ) => ReturnType<Host['resolveActor']>
   /** True only when registry.open forwards the same authenticated credential to session creation. */
   sessionCredentialAuthority?: boolean
   /** Server-authenticated, insert-only session ownership. Never populated from request data. */
@@ -730,7 +736,7 @@ export function registerAcp(
             abort.signal,
           )
           const commandId = permissionReceipt ?? randomUUID()
-          const actor = connActor(c.conn)
+          const actor = await authenticatedInputActor(c.conn, entry.key, cx.resolveActor)
           await entry.session.enqueue('next-turn', {
             content,
             actor: unattended

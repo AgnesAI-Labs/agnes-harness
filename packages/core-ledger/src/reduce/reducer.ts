@@ -25,6 +25,8 @@ type Tables =
   | 'lastTurn'
   | 'lastStep'
   | 'pendingEffects'
+  | 'securityRevision'
+  | 'pendingReminder'
   | 'taint'
   | 'refinementRuns'
   | 'refinementEntryMeta'
@@ -195,6 +197,8 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
         reset('pendingEffects')
         reset('resumedRequests')
         reset('taint')
+        reset('securityRevision')
+        reset('pendingReminder')
         // A child never takes over the parent's runs, planned or pending, nor the receipts of its saves.
         reset('refinementRuns')
         reset('refinementSaves')
@@ -402,6 +406,25 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
     case 'subagent/cost':
       break
   }
+  if (e.origin === 'system' && e.trust === 'trusted') {
+    if (e.type === 'x/core/tool-reminder') table('pendingReminder').set(lane, e.seq)
+    if (
+      e.type === 'x/core/reminder-delivered' &&
+      (s.pendingReminder.get(lane) ?? Infinity) <= (typeof d?.through === 'number' ? d.through : e.seq)
+    )
+      table('pendingReminder').delete(lane)
+  }
+  if (
+    e.type === 'turn/start' ||
+    (s.openTurn.has(lane) &&
+      ((e.type === 'tool/result' && e.trust === 'untrusted') ||
+        (e.type === 'user/message' &&
+          ['prompt', 'steer', 'follow_up'].includes(String(d?.kind ?? 'prompt'))) ||
+        (e.origin === 'system' &&
+          e.trust === 'trusted' &&
+          ['x/core/tool-reminder', 'x/core/reminder-delivered'].includes(e.type))))
+  )
+    table('securityRevision').set(lane, e.seq)
   const anchor = contextAnchorOf(e)
   if (anchor) s.lastLedgerTokens = anchor
   // Taint is a property of the turn in progress, so a row arriving outside one taints nothing, and

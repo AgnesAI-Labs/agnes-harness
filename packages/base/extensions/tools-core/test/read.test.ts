@@ -15,6 +15,48 @@ const textOf = (r: { content: { type: string }[] }): string =>
   (r.content[0] as { type: 'text'; text: string }).text
 
 describe('read', () => {
+  it('protects continuation pages that start inside multiline credentials and preserves public lines', async () => {
+    const data = [
+      '-----BEGIN ' + 'PRIVATE KEY-----',
+      'SYNTHETIC_PAGE_BODY',
+      '-----END ' + 'PRIVATE KEY-----',
+      'public note',
+    ].join('\n')
+    const ctx = ctxOf({ files: { 'page.txt': data } })
+    const page = textOf(await readTool.execute({ path: 'page.txt', offset: 2 }, ctx))
+    expect(page).not.toContain('SYNTHETIC_PAGE_BODY')
+    expect(page).toContain('4\tpublic note')
+  })
+
+  it('preserves public rows across pages and reports source evidence for each kind of read', async () => {
+    const text = [
+      'first',
+      '{"key":"workspace"}',
+      '-----BEGIN ' + 'PRIVATE KEY-----',
+      'MIIEabcdefghijk12345678',
+      '-----END ' + 'PRIVATE KEY-----',
+      '[REDACTED:pem]',
+    ].join('\n')
+    const bytes = new TextEncoder().encode(text)
+    const base = ctxOf({ files: { 'sample.txt': text } })
+    const ctx = {
+      ...base,
+      session: {
+        ...base.session,
+        readAttachment: async () => ({ name: 'a', mimeType: 'text/plain', bytes }),
+      },
+    }
+    const artifact = spillLocator(await ctx.artifacts.put(bytes, { mime: 'text/plain' }))
+    for (const path of ['sample.txt', 'session-file://2/1', artifact]) {
+      for (const offset of [1, 2])
+        expect(textOf(await readTool.execute({ path, offset }, ctx))).toContain('2\t{"key":"workspace"}')
+      const page = await readTool.execute({ path, offset: 4, limit: 1 }, ctx)
+      expect(textOf(page)).not.toContain('MIIE')
+      expect(page.details).toMatchObject({ pageEvidence: [{ kind: 'pem', material: true, count: 1 }] })
+      expect((await readTool.execute({ path, offset: 6 }, ctx)).details).toBeUndefined()
+    }
+  })
+
   it.each([
     ['UTF-8', 'text/plain', new TextEncoder().encode('第一行\n第二行\n第三行'), false],
     [
@@ -523,6 +565,7 @@ it('copies authorized originals with the writing policy and verifies the actual 
     },
     fs: {
       ...base.fs,
+      resolveResource: async (raw: string) => base.cwd + '/' + raw,
       create: async (path: string, content: Uint8Array) => {
         if (files.has(path)) throw Object.assign(new Error('exists'), { code: 'EEXIST' })
         files.set(path, content.slice())

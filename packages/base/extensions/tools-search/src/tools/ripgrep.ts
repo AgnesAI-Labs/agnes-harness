@@ -17,6 +17,7 @@ import {
   globToRegExp,
   SEARCH_META,
   searchPathError,
+  searchRoot,
   toolError,
 } from './walk.js'
 
@@ -188,7 +189,7 @@ export const ripgrepFindTool = defineTool({
   parameters: FindParams,
   meta: SEARCH_META,
   async execute(args, ctx) {
-    const root = normalizeWorkspacePath(args.path ?? ctx.cwd, ctx.cwd).abs
+    const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'find', root)
     if (denied) return denied
     try {
@@ -240,7 +241,7 @@ export const ripgrepGrepTool = defineTool({
   meta: SEARCH_META,
   async execute(args, ctx) {
     if (args.path?.startsWith('artifact://')) return artifactGrep.execute(args, ctx)
-    const root = normalizeWorkspacePath(args.path ?? ctx.cwd, ctx.cwd).abs
+    const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'grep', root)
     if (denied) return denied
     const deadline = Date.now() + SEARCH_MS

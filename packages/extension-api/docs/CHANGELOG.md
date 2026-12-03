@@ -7,6 +7,14 @@ API additions require a minor version; removals or semantic changes require a ma
 - Persistence providers can record an unbounded child's admission reservation in
   `ChildTaskRecord.unboundedFloorMicro`. This optional field keeps the original
   grant available when another caller uses a different fan-out limit.
+- Tool providers can resolve a path and its default against their working directory
+  with `relativeTo: 'cwd'`. The built-in reader supplies source-derived lexical facts for
+  credentials masked on continuation pages. Core identifies its original
+  results with `builtinReadPage` on the result hook.
+- Projection readers can request a fresh current-lane replay with
+  `readOwn(name, { currentLaneOnly: true })`. Concurrent reads each observe the
+  ledger through the sequence they captured.
+
 - Managed input admission accepts a channel receipt (`ownerMessage`) or a turn end
   (`recoveryContinuation`). Callers with an unverified continuation receive
   `recoveryUnknown` with reason `recoveryUnverified`. `inputResult` reports
@@ -15,6 +23,14 @@ API additions require a minor version; removals or semantic changes require a ma
   with reason `legacySourceUnknown` have been removed. Supply a recorded receipt
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
+
+## 5.26.0
+
+- A registered `tool_result` handler can return a structured `reminder` with a reason code,
+  rule identifiers and an optional redaction flag. Core delivers fixed platform text after
+  the batch settles. A Host-granted `tool_call` timeout can now reach 3,500 ms.
+
+Core supplies declared workspace paths to tool-call hooks. The public `redactionEdits` helper returns ordered source-coordinate replacements.
 
 ## 5.25.0
 

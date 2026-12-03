@@ -39,10 +39,10 @@ const catalogue = (): ModelRecord => ({
 })
 
 const vision = (): ModelRecord => ({ ...catalogue(), input: ['text', 'image'] })
-/** 1×1 PNG：发送入口现在会真正解码校验，占位串不再能通过。 */
+/** 16×16 PNG，满足发送时的最小尺寸。 */
 const png = {
   type: 'image' as const,
-  data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
   mimeType: 'image/png',
 }
 
@@ -735,12 +735,11 @@ describe('independent-review V1–V7', () => {
     const result = await parent.run({ until: 'turn-end', signal: new AbortController().signal })
     expect(result.reason).toBe('completed')
     expect(countCalls).toBe(1)
-    expect(fallbackCalls).toBe(1)
+    expect(fallbackCalls).toBe(0)
     expect(provider.calls).toBe(1)
-    // reserveTreeBudget adds the output clamp after the count. The token value remains safe for
-    // admission, but its old boundHash cannot be relabelled as a count of the reminted request.
+    // The provider counted the exact request carrying the output clamp.
     expect(parent.latest('budget.state')).toMatchObject({
-      lastPreflight: { tokens: 17, source: 'estimate' },
+      lastPreflight: { tokens: 17, source: 'count', boundHash: provider.requests[0]!.derivedHash },
     })
     await k.close()
   })

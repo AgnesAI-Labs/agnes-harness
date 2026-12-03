@@ -8,7 +8,12 @@ import type {
   SessionDefaults,
 } from '@agnes/protocol'
 import { ConfigurationError } from './configuration-error.js'
-import { applyModelConfiguration, type CatalogueFacts, normalizeConfigModel } from './configuration-models.js'
+import {
+  applyModelConfiguration,
+  type CatalogueFacts,
+  normalizeConfigModel,
+  revalidateDefaults,
+} from './configuration-models.js'
 import { isPayloadOnlyEntry } from './configuration-payload-only.js'
 
 type CompatibleEntry = Readonly<{
@@ -22,6 +27,7 @@ type KnownLimits = Readonly<{ contextWindow: number; maxTokens: number; thinking
 type KnownModels = (id: string) => KnownLimits | undefined
 type Listing =
   | Readonly<{
+      excludedModelIds?: readonly string[]
       ids: readonly string[]
       contextWindows?: Readonly<Record<string, number>>
       maxTokens?: Readonly<Record<string, number>>
@@ -107,7 +113,8 @@ function compatibleModels(
     )
       throw new ConfigurationError('CONFIG_INVALID_INPUT')
     if (!chatModelAllowed(model.id)) throw new ConfigurationError('CONFIG_CHAT_MODEL_REQUIRED')
-    return { ...declared(model.id, knownModel), ...model }
+    const legacy = model.input && Object.keys(model).every((k) => ['id', 'name', 'input'].includes(k))
+    return { ...declared(model.id, knownModel), ...model, ...(legacy ? { inputUserOverride: true } : {}) }
   })
   if (new Set(models.map((model) => model.id)).size !== models.length)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -124,7 +131,7 @@ async function testCompatibleAccount(
     entry: CompatibleEntry
     baseUrl: string
     apiKey: string | undefined
-    row: Readonly<{ models: ConfigModel[]; credentialRef: string }> | undefined
+    row: Readonly<{ models: ConfigModel[]; credentialRef: string; baseUrl: string }> | undefined
   },
   deps: {
     chatModelAllowed: (id: string) => boolean
@@ -136,7 +143,7 @@ async function testCompatibleAccount(
 ): Promise<ConfigTestResult> {
   const { entry, row } = args
   requireAddress(entry, args.baseUrl)
-  const stored = row && args.apiKey === undefined ? await deps.readCredential(row.credentialRef) : null
+  const stored = row ? await deps.readCredential(row.credentialRef) : null
   const saved =
     stored?.kind === 'api-key' && stored.provider === entry.id && stored.value !== KEYLESS_CREDENTIAL
       ? stored.value
@@ -153,16 +160,46 @@ async function testCompatibleAccount(
       // What the endpoint reports wins, then what the catalogues know about the same id.
       const contextWindow = contexts.get(id) ?? catalog.get(id)?.contextWindow
       const maxTokens = outputs.get(id) ?? catalog.get(id)?.maxTokens
-      const input = row?.models.find((m) => m.id === id)?.input ?? inputs.get(id) ?? catalog.get(id)?.input
-      return {
-        ...(structuredClone(row?.models.find((m) => m.id === id)) ?? declared(id, deps.knownModel)),
-        ...(contextWindow === undefined ? {} : { contextWindow }),
-        ...(maxTokens === undefined ? {} : { maxTokens }),
-        ...(input === undefined ? {} : { input: [...input] }),
-      }
+      const savedModel =
+        row?.baseUrl === args.baseUrl && (args.apiKey === undefined || args.apiKey === saved)
+          ? row.models.find((m) => m.id === id)
+          : undefined
+      const input = savedModel?.inputUserOverride
+        ? savedModel.input
+        : (inputs.get(id) ?? catalog.get(id)?.input)
+      const { input: _oldInput, ...base } = savedModel ?? declared(id, deps.knownModel)
+      return revalidateDefaults(
+        {
+          ...structuredClone(base),
+          ...(contextWindow === undefined ? {} : { contextWindow }),
+          ...(maxTokens === undefined ? {} : { maxTokens }),
+          ...(input === undefined ? {} : { input: [...input] }),
+        },
+        base.defaultSettings,
+      )
     }),
     verified: true,
+    ...(listing.excludedModelIds?.length ? { excludedModelIds: [...listing.excludedModelIds] } : {}),
   }
+}
+
+/** A returning draft may contain an older echo. Verify those input declarations on save;
+ * a hand-declared id absent from the listing still belongs to the account. */
+export async function reconcileDeclaredInputs(
+  models: ConfigModel[],
+  reset: ReadonlySet<string>,
+  refresh: () => Promise<ConfigTestResult>,
+): Promise<ConfigModel[]> {
+  const fresh = await refresh()
+  const offered = new Map(fresh.models.map((model) => [model.id, model]))
+  return models
+    .filter((m) => !fresh.excludedModelIds?.includes(m.id))
+    .map((model) => {
+      if (model.inputUserOverride || (!model.input && !reset.has(model.id))) return model
+      const { input: _echo, inputUserOverride: _flag, ...rest } = model
+      const input = fresh.verified ? offered.get(model.id)?.input : ['text' as const]
+      return { ...rest, ...(input ? { input: [...input] } : {}) }
+    })
 }
 
 /**
@@ -188,6 +225,7 @@ function compatibleModelRecord(
     baseUrl: account.baseUrl,
     reasoning: false,
     input: ['text'],
+    ...(model.cost ? {} : { pricingUnknown: true as const }),
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: model.contextWindow ?? known?.contextWindow ?? CONTEXT_WINDOW,
     maxTokens: model.maxTokens ?? known?.maxTokens ?? MAX_TOKENS,
@@ -253,7 +291,11 @@ export function chatModelPolicy(chatModelAllowed: (id: string) => boolean, known
       if (slots.fast) requireModel(slots.fast.model)
       if (slots.verifier) requireModel(slots.verifier.model)
     },
-    defaults(defaults: SessionDefaults | undefined): SessionDefaults | undefined {
+    defaults(defaults: SessionDefaults | undefined, installed = false): SessionDefaults | undefined {
+      if (installed && defaults?.model && !chatModelAllowed(defaults.model)) {
+        const { model: _removed, ...remaining } = defaults
+        return remaining
+      }
       if (defaults?.model) requireModel(defaults.model)
       return defaults
     },

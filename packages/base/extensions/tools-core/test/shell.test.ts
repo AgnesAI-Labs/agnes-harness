@@ -445,6 +445,12 @@ describe('shell', () => {
     // Not resolved or rewritten here: whatever confines the command must see the directory that was
     // actually asked for.
     expect(ctx.calls.execOpts[0]?.cwd).toBe('../elsewhere')
+    const reviewed = resolve('/work/elsewhere')
+    await shellTool.execute(
+      { command: 'ls', cwd: '../elsewhere' },
+      { ...ctx, fs: { ...ctx.fs, resolveResource: async () => reviewed } },
+    )
+    expect(ctx.calls.execOpts[1]?.cwd).toBe(reviewed)
   })
 
   it('says the output was cut short when the sandbox cut it short', async () => {

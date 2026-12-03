@@ -121,7 +121,7 @@ export class HookEngine {
     context: DispatchContext,
     options: {
       snapshot?: HookSnapshot
-      accept?: (value: HookReturnMap[E], source: string) => void
+      accept?: (value: HookReturnMap[E], source: string, pluginRowId?: string) => void
       terminal?: (value: HookReturnMap[E]) => boolean
     } = {},
   ): Promise<DispatchOutcome<HookReturnMap[E]>> {
@@ -141,6 +141,7 @@ export class HookEngine {
         let sideCall: import('../loop/scoped-side-call.js').ScopedSideCallPort | undefined
         return {
           source: registration.meta.source,
+          ...(registration.meta.pluginRowId ? { pluginRowId: registration.meta.pluginRowId } : {}),
           ...(registration.meta.hookTimeoutMs === undefined
             ? {}
             : { timeoutMs: registration.meta.hookTimeoutMs }),

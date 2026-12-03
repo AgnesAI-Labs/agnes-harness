@@ -1,4 +1,5 @@
 import type { EventInput } from '@agnes/core-common/types'
+import type { ToolResult } from '@agnes/extension-api'
 import type { DispatchPhase } from '@agnes/protocol'
 import type { SessionImpl } from '../../step/session.js'
 
@@ -21,4 +22,13 @@ export function toolResultRecords(
   // The fact precedes the result, including results arriving after turn/end.
   rows.push(session.ev('tool/result', result, extra))
   return rows
+}
+
+export function resultMetadata(result: ToolResult) {
+  const refs = result.content.flatMap((b) => (b.type === 'text' ? [] : [b.ref]))
+  return {
+    ...(result.structured === undefined ? {} : { structured: result.structured }),
+    ...(refs.length ? { artifactRefs: refs.slice(0, 64) } : {}),
+    ...(refs.length > 64 ? { artifactRefsTruncated: true as const } : {}),
+  }
 }

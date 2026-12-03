@@ -1,18 +1,25 @@
 import { estimateRequestTokens } from '@agnes/extension-api/host'
+import { resolveImageDeliveryLimits } from '@agnes/protocol-validation'
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
-import { attachmentOmittedThrough, attachmentSurface } from '../../request/attachment-surface.js'
+import { attachmentSurface } from '../../request/attachment-surface.js'
+import { renderImage } from '../../request/image-rendition.js'
 import { finishAborted } from '../../step/control.js'
+import { resolvedModelRecord } from '../../step/model-tools.js'
 import { checkTurnAdmission, closeStoppedAdmission, TurnAdmissionStopped } from '../../step/time-limit.js'
-import { estimateTokens } from '../model-tokens.js'
+import {
+  estimateTokens,
+  fallbackImageInputTokens,
+  wireImageCount,
+  wireInputUpperBound,
+} from '../model-tokens.js'
 import { recordRequestComposition } from '../request-composition.js'
+import { requestEvidenceRevision } from './tool-gate-contract.js'
 
-export { estimateTokens } from '../model-tokens.js'
+export { estimateTokens, wireInputUpperBound } from '../model-tokens.js'
 
-import { conservativeSerializedTokens } from '@agnes/core-child-control/child/credits'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type Event, type EventInput, type Seq } from '@agnes/core-common/types'
-import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
@@ -43,6 +50,7 @@ import {
   type RequestMediaScanTruncation,
   restoreRequestMediaFromLedger,
 } from '../../orchestrator/request-media-surface.js'
+import { toolMediaLimits } from '../../request/attachment-image-policy.js'
 import { prepareAuxiliaryVisionDerivedText } from '../../request/auxiliary-vision-derived-text.js'
 import type { Contribution, Merged } from '../../request/contribute.js'
 import { mergeContributions } from '../../request/contribute.js'
@@ -59,6 +67,7 @@ import {
   SKILL_LOADED_PREFIX,
   TURN_TIME_PREFIX,
 } from '../../request/derive.js'
+import { durableContextSections } from '../../request/durable-context.js'
 import {
   type ExperienceStamp,
   experienceStamp,
@@ -68,7 +77,8 @@ import {
 } from '../../request/experience.js'
 import { experienceCommitCheck } from '../../request/experience-dispatch.js'
 import { experienceForRequest } from '../../request/experience-room.js'
-import { inlineImageMediaSurface } from '../../request/inline-images.js'
+import { inlineImageMediaSurface, toolImageBudget } from '../../request/inline-images.js'
+import { originalToolNode } from '../../request/legacy-image-surface.js'
 import { promptLanguage, withNoteLanguage } from '../../request/note-language.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import {
@@ -177,69 +187,6 @@ function auxiliaryAxSomText(events: readonly Event[], media: LedgerPreparedReque
   return text
 }
 
-/**
- * Conservative upper bound on the input tokens of the wire body that will be sent: one per serialized
- * UTF-16 unit, so a reservation made from it is never short. Not an estimate (that is
- * `estimateTokens`). Null when a field has no supported bound.
- */
-export function wireInputUpperBound(wire: WireBody): number | null {
-  for (const message of wire.messages) {
-    for (const block of message.content) {
-      if (block.type !== 'text' && block.type !== 'thinking') return null
-    }
-  }
-  try {
-    const tokens = conservativeSerializedTokens({
-      system: wire.system,
-      messages: wire.messages,
-      tools: wire.tools,
-    })
-    return Number.isSafeInteger(tokens) ? tokens : null
-  } catch {
-    return null
-  }
-}
-
-function wireImageCount(wire: WireBody): number {
-  let count = 0
-  for (const message of wire.messages)
-    for (const block of message.content) if (block.type === 'image') count++
-  return count
-}
-
-async function fallbackImageInputTokens(
-  s: SessionImpl,
-  wire: WireBody,
-  media: RequestHeaderData['media'],
-  imageCount: number,
-  estimate: number,
-): Promise<number | null> {
-  const fallback = s.d.imageInputTokenFallback
-  if (!fallback) return null
-  try {
-    const bound = await withTimeout(
-      Promise.resolve(fallback({ wire, ...(media ? { media } : {}), imageCount, signal: s.ac.signal })),
-      5000,
-      'imageInputTokenFallback',
-      s.ac.signal,
-    )
-    return bound &&
-      bound.imageCount === imageCount &&
-      Number.isSafeInteger(bound.imageCount) &&
-      Number.isSafeInteger(bound.tokens) &&
-      bound.tokens > 0
-      ? bound.tokens
-      : null
-  } catch (error) {
-    await s.diag('budget-recount', {
-      failed: true,
-      estimate,
-      message: `image token fallback failed: ${error instanceof Error ? error.message : String(error)}`,
-    })
-    return null
-  }
-}
-
 async function releaseTreeReservationOnError<T>(s: SessionImpl, operation: () => T | Promise<T>): Promise<T> {
   try {
     return await operation()
@@ -282,7 +229,11 @@ const turnLanguages = new WeakMap<TurnMemory, string | null>()
  * "The user writes in English" rather than leaving the model to work out who "the user" is. Read
  * from the ledger row like the preload, so a recovered turn names the same language.
  */
-async function turnLanguage(s: SessionImpl, t: TurnMemory, triggerSeq: number): Promise<string | undefined> {
+export async function turnLanguage(
+  s: SessionImpl,
+  t: TurnMemory,
+  triggerSeq: number,
+): Promise<string | undefined> {
   let language = turnLanguages.get(t)
   if (language === undefined) {
     language = promptLanguage(await currentPromptText(s, triggerSeq)) ?? null
@@ -314,6 +265,7 @@ export async function assembleRequestPrefix(
   s: SessionImpl,
   ctx: OpContext,
   triggerSeq: number,
+  durableSections?: Merged['sections'],
 ): Promise<{
   merged: Merged
   disclosed: DeriveInput['disclosed']
@@ -347,6 +299,10 @@ export async function assembleRequestPrefix(
     })
   }
   const language = await turnLanguage(s, t, triggerSeq)
+  contribs.push({
+    op: 'core:durable-context',
+    promptSections: durableSections ?? (await durableContextSections(s, language, ctx.disclosed)),
+  })
   const receipts = await childReceiptNarrative(s, language)
   if (receipts)
     contribs.push({
@@ -545,6 +501,34 @@ const PRIMARY: import('@agnes/extension-api').LoopRequestOptions = Object.freeze
 
 export type PreparedInferenceRequest = DeriveOutput & { stamp: ExperienceStamp | undefined }
 
+function inferenceContext(
+  s: SessionImpl,
+  op: OpStateObj,
+  snapshot: TurnMemory['snapshot'],
+  requestedTools: import('@agnes/extension-api').LoopRequestOptions['tools'],
+  computerUseAllowed: boolean,
+  model: OpContext['model'],
+): OpContext {
+  const coreTools = toolNamesForModel(
+    (requestedTools ? [...requestedTools] : discloseTools(s)).filter(
+      (name) => !toolArgumentsDisabled(s, name),
+    ),
+    snapshot,
+    computerUseAllowed,
+  )
+  if (coreTools.some((name) => !snapshot.byName.has(name)))
+    throw new CoreError('E_ENVELOPE', 'Request names a tool outside the frozen turn catalog')
+  return {
+    session: s,
+    preset: s.preset,
+    state: op,
+    snapshot: toolsForModel(snapshot, computerUseAllowed),
+    signal: s.ac.signal,
+    disclosed: coreTools,
+    model: { ...model },
+  }
+}
+
 export async function prepareInferenceRequest(
   s: SessionImpl,
   options: import('@agnes/extension-api').LoopRequestOptions = PRIMARY,
@@ -566,24 +550,15 @@ export async function prepareInferenceRequest(
   // so withhold the tool unless this exact primary model advertises native image input. Unknown,
   // duplicate, or malformed catalogue entries resolve to text-only and therefore fail closed.
   const { inlineImageModel, modelInput, computerUseAllowed } = requestModelInput(s.d.provider, target)
+  if (t.hardBudgetCap !== undefined && inlineImageModel?.pricingUnknown) {
+    await s.endTurn('budget', {
+      error: { code: 'E_BUDGET', message: 'A hard budget requires known pricing for the selected model.' },
+    })
+    return { phase: 'terminal', reason: 'budget' }
+  }
   // Freeze the selected model's contract before asynchronous contribution hooks can run.
   const contract = Object.freeze({ ...(s.d.contractForModel?.(target) ?? s.d.contract) })
-  const coreTools = toolNamesForModel(
-    (options.tools ? [...options.tools] : discloseTools(s)).filter((name) => !toolArgumentsDisabled(s, name)),
-    t.snapshot,
-    computerUseAllowed,
-  )
-  if (coreTools.some((name) => !t.snapshot.byName.has(name)))
-    throw new CoreError('E_ENVELOPE', 'Request names a tool outside the frozen turn catalog')
-  const ctx: OpContext = {
-    session: s,
-    preset: s.preset,
-    state: op,
-    snapshot: toolsForModel(t.snapshot, computerUseAllowed),
-    signal: s.ac.signal,
-    disclosed: coreTools,
-    model: { ...model },
-  }
+  const ctx = inferenceContext(s, op, t.snapshot, options.tools, computerUseAllowed, model)
   // Before the request this turn is about to send is assembled — the model and the disclosed tool
   // list it reads off `ctx` are already resolved, so an Operation here sees exactly what is about to
   // go out rather than having to recompute either one itself.
@@ -592,11 +567,18 @@ export async function prepareInferenceRequest(
     await assembleRequestPrefix(s, ctx, op.meta.triggerSeq)
   // A loop's own message list is not the ledger surface, so a row written for it would never be read.
   if (!options.messages) await appendHookData(s, untrustedContext)
-  const { surface, imageIndices } = await attachmentSurface(s, loopRequestHistory(s, merged, options))
+  const { surface, imageIndices, requiredImageSeqs, omittedThrough } = await attachmentSurface(
+    s,
+    loopRequestHistory(s, merged, options),
+    { model: inlineImageModel, history: options.messages === undefined ? 'ledger' : 'explicit' },
+  )
   let requestMedia: LedgerPreparedRequestMedia | undefined
   let auxiliaryVision: ReturnType<typeof prepareAuxiliaryVisionDerivedText> | undefined
   const mediaRuntime = s.d.requestMedia
   if (mediaRuntime) {
+    const mediaLimits = toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits)
+    const render = (bytes: Uint8Array, mimeType: string, signal: AbortSignal) =>
+      renderImage(s, { bytes, mimeType }, resolveImageDeliveryLimits(inlineImageModel, 'tool'), signal)
     const preflightBinding = {
       sessionKey: s.key,
       lane: s.lane,
@@ -612,39 +594,32 @@ export async function prepareInferenceRequest(
     let mediaLedger: Event[]
     try {
       durablePreflight = await loadAuxiliaryVisionPreflight(s, preflightBinding)
-      const persistedMedia = attempt > 0 ? t.lastHeader?.media : undefined
-      if (durablePreflight) {
-        mediaLedger = await mediaLedgerForHeader(s, durablePreflight.header)
-        requestMedia = await restoreRequestMediaFromLedger({
-          header: durablePreflight.header,
-          ledgerEvents: mediaLedger,
-          readArtifact: mediaRuntime.readArtifact,
-          surfaceLimits: mediaRuntime.surfaceLimits,
-          mediaLimits: mediaRuntime.mediaLimits,
-          sessionKey: s.key,
-          lane: s.lane,
-          signal: s.ac.signal,
-        })
-        verifyAuxiliaryVisionPreflightMedia(durablePreflight, requestMedia, preflightBinding)
-      } else if (persistedMedia) {
+      const persistedMedia = durablePreflight?.header ?? (attempt > 0 ? t.lastHeader?.media : undefined)
+      if (persistedMedia) {
         mediaLedger = await mediaLedgerForHeader(s, persistedMedia)
         requestMedia = await restoreRequestMediaFromLedger({
           header: persistedMedia,
           ledgerEvents: mediaLedger,
           readArtifact: mediaRuntime.readArtifact,
+          render,
           surfaceLimits: mediaRuntime.surfaceLimits,
-          mediaLimits: mediaRuntime.mediaLimits,
+          mediaLimits,
           sessionKey: s.key,
           lane: s.lane,
           signal: s.ac.signal,
         })
+        if (durablePreflight)
+          verifyAuxiliaryVisionPreflightMedia(durablePreflight, requestMedia, preflightBinding)
       } else {
-        mediaLedger = surface.filter((node) => node.kind === 'tool_result').map((node) => node.event)
+        mediaLedger = surface
+          .filter((node) => node.kind === 'tool_result')
+          .map((node) => originalToolNode(node).event)
         let truncation: RequestMediaScanTruncation | undefined
         try {
           requestMedia = await prepareRequestMediaFromSurface({
             sessionKey: s.key,
-            surface: inlineImageMediaSurface(surface),
+            surface: inlineImageMediaSurface(surface, requiredImageSeqs),
+            ...toolImageBudget(surface, requiredImageSeqs, inlineImageModel),
             lookupToolCalls: async (seqs) => {
               const rows = await Promise.all(
                 seqs.map((seq) =>
@@ -657,8 +632,9 @@ export async function prepareInferenceRequest(
               truncation = info
             },
             readArtifact: mediaRuntime.readArtifact,
+            render,
             surfaceLimits: mediaRuntime.surfaceLimits,
-            mediaLimits: mediaRuntime.mediaLimits,
+            mediaLimits,
             lane: s.lane,
             signal: s.ac.signal,
             mainModelInput: modelInput,
@@ -717,7 +693,10 @@ export async function prepareInferenceRequest(
     kind: 'turn',
     inlineImages: {
       model: inlineImageModel,
+      persistOmissions: options.messages === undefined,
+      fitOptionalToolImages: attempt === 0,
       selectedImageIndices: imageIndices,
+      ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
       canRead: Boolean(s.d.requestMedia && disclosed.some((tool) => tool.name === 'read')),
     },
     merged,
@@ -749,7 +728,11 @@ export async function prepareInferenceRequest(
     ...(tailNote ? { tailNote } : {}),
   })
   out = withExperienceRows(s, out)
-  if (attachmentOmittedThrough(s)) out.header.attachmentImagesOmittedThrough = attachmentOmittedThrough(s)
+  if (omittedThrough)
+    out.header.attachmentImagesOmittedThrough = Math.max(
+      out.header.attachmentImagesOmittedThrough ?? 0,
+      omittedThrough,
+    )
   if (slot === 'primary' && s.preset.model.maxTokens !== undefined) {
     const { request, derivedHash } = remintRequestWithMaxTokens(
       out.request,
@@ -782,6 +765,20 @@ export async function admitInferenceRequest(
   let out: DeriveOutput = initial
   const slot = out.request.model.slot
   const target = { route: out.request.model.route, model: out.request.model.model }
+  const hard = s.turn?.hardBudgetCap !== undefined
+  const treeApplies = await treeBudgetApplies(s)
+  const quote = treeApplies ? resolvedModelRecord(s.d.provider, target) : undefined
+  if (hard && (!quote || quote.pricingUnknown)) {
+    await s.endTurn('budget')
+    return { phase: 'terminal', reason: 'budget' }
+  }
+  if (quote) {
+    const limit = Math.min(out.request.maxTokens ?? Infinity, quote.maxTokens)
+    if (out.request.maxTokens !== limit) {
+      const { request, derivedHash } = remintRequestWithMaxTokens(out.request, out.media, limit)
+      out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
+    }
+  }
   let wire = toProviderRequest(out.request, {
     sessionKey: s.key,
     derivedHash: out.header.derived_hash,
@@ -818,7 +815,8 @@ export async function admitInferenceRequest(
   let earlyCount: ProviderCountAttempt | undefined
   const imageCount = wireImageCount(wire)
   let imageInputTokens: number | undefined
-  if (imageCount > 0) {
+  const paid = hard && quote && Object.values(quote.cost).some((rate) => rate > 0)
+  if (imageCount > 0 || paid) {
     earlyCount = await attemptProviderCount(s, wire, estimate)
     if (s.ac.signal.aborted) {
       return finishAborted(s)
@@ -840,8 +838,14 @@ export async function admitInferenceRequest(
       return { phase: 'terminal', reason: 'budget' }
     }
   }
-  if (await treeBudgetApplies(s)) {
-    const inputTokens = imageInputTokens ?? wireInputUpperBound(wire)
+  if (treeApplies) {
+    const inputTokens = paid
+      ? earlyCount?.kind === 'counted' && earlyCount.count.tokens > 0
+        ? earlyCount.count.tokens
+        : null
+      : hard && quote && !quote.pricingUnknown
+        ? 0
+        : (imageInputTokens ?? wireInputUpperBound(wire))
     if (inputTokens === null) {
       await s.endTurn('budget')
       return { phase: 'terminal', reason: 'budget' }
@@ -850,10 +854,15 @@ export async function admitInferenceRequest(
       tokensEstimate: inputTokens,
       model: target.model,
     })
-    const tree = await reserveTreeBudget(s, projected.credits, target, inputTokens)
+    const factor = hard && quote ? s.d.provider.bindPricing?.(wire, quote) : undefined
+    const tree = await reserveTreeBudget(s, projected.credits, target, inputTokens, {
+      ...(quote ? { quotedCost: quote.cost } : {}),
+      ...(factor === undefined ? {} : { creditsPerUsd: factor }),
+      ...(out.request.maxTokens === undefined ? {} : { maxOutputTokens: out.request.maxTokens }),
+    })
     if (tree !== 'ok') return { phase: 'terminal', reason: tree.reason }
     const bound = treePermitOf(s)
-    if (bound?.maxTokens !== undefined) {
+    if (bound?.maxTokens !== undefined && bound.maxTokens !== out.request.maxTokens) {
       const previousDerivedHash = wire.derivedHash
       const { request, derivedHash } = await releaseTreeReservationOnError(s, () =>
         remintRequestWithMaxTokens(out.request, out.media, bound.maxTokens as number),
@@ -871,12 +880,16 @@ export async function admitInferenceRequest(
         }),
       )
       if (imageCount > 0 && previousDerivedHash !== derivedHash) {
-        earlyCount = { kind: 'unavailable', reason: 'failed' }
-        imageInputTokens = await releaseTreeReservationOnError(
-          s,
-          async () =>
-            (await fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate)) ?? undefined,
-        )
+        earlyCount = await releaseTreeReservationOnError(s, () => attemptProviderCount(s, wire, estimate))
+        imageInputTokens =
+          earlyCount.kind === 'counted' && earlyCount.count.tokens > 0
+            ? earlyCount.count.tokens
+            : await releaseTreeReservationOnError(
+                s,
+                async () =>
+                  (await fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate)) ??
+                  undefined,
+              )
         if (s.ac.signal.aborted) {
           await releaseTreeReservation(s)
           return finishAborted(s)
@@ -980,6 +993,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   // names a model the turn did not go to or a tool the model was never offered.
   const slot = 'primary'
   const target = resolveModel(s, slot)
+  const revision = requestEvidenceRevision(s)
   const closing = closingRequest(s)
   const preparedOutput = await prepareClosingRequest(s, closing, prepareInferenceRequest)
   if ('phase' in preparedOutput) return preparedOutput
@@ -1054,6 +1068,8 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
       {
         ...freshness,
         commitCheck() {
+          if (requestEvidenceRevision(s) !== revision)
+            throw new CoreError('E_REQUEST_FROZEN', 'Model context changed')
           freshness.commitCheck()
           checkTurnAdmission(s, op.meta.turn)
         },

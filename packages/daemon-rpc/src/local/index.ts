@@ -438,6 +438,7 @@ export function createLocalEndpoint(
     activationBarrier: host.activationBarrier,
     workspaces,
     resolveNewSessionActor: host.resolveActor.bind(host),
+    resolveActor: opts.resolveActor ?? host.resolveActor.bind(host),
     sessionCredentialAuthority: true,
     sessionOwnership,
     hasSessionFact: (sessionId: string) =>
@@ -517,7 +518,6 @@ export function createLocalEndpoint(
       // Host owns the fitted principals seam. An explicit resolver remains available to transport
       // tests and enterprise adapters, but the ordinary local CLI must not lose approval support
       // merely because it did not duplicate Host's identity wiring in its boot layer.
-      resolveActor: opts.resolveActor ?? host.resolveActor.bind(host),
       ...(opts.verifyApprovalSource ? { verifyApprovalSource: opts.verifyApprovalSource } : {}),
       tickets,
       lister,

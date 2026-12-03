@@ -373,7 +373,9 @@ it.each(['flat', 'absolute'])(
     const approve = vi.fn(async (_proposal: MemoryProposal) => ({ status: 'approved' as const }))
     const p = port(2, approve)
     expect((await p.recall!({ query: 'quartz' })).hits.length).toBeGreaterThan(0)
-    await p.remove!(spelling === 'flat' ? 'prefs.md' : path)
+    const reviewed = await p.resolveResource!(spelling === 'flat' ? 'prefs.md' : path, 'remove')
+    expect(reviewed).toBe(path)
+    await p.remove!(reviewed!)
     const before = hash('quartz preference')
     expect(approve).toHaveBeenCalledWith(
       expect.objectContaining({

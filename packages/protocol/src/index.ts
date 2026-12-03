@@ -728,6 +728,7 @@ export {
   AttachmentError,
   type AttachmentErrorCode,
   decodeAttachmentData,
+  decodeOriginalImage,
   decodeSafeImageBytes,
   decodeSafeImages,
   describeValidationErrors,

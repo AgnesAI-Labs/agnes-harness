@@ -90,6 +90,8 @@ export type LedgerState = {
   lastStep: ReadonlyMap<string, number>
   pendingEffects: ReadonlyMap<string, Omit<EffectNode, 'children'>>
   resumedRequests: ReadonlySet<string>
+  pendingReminder: ReadonlyMap<string, number>
+  securityRevision: ReadonlyMap<string, number>
   taint: ReadonlyMap<string, boolean>
   toolCalls: ChunkedMap<string, { seq: Seq; name: string; turn: number; step: number; lane: string }>
   budgetEffects: ChunkedMap<string, true>
@@ -140,6 +142,8 @@ export function initialState(): LedgerState {
     lastStep: new Map(),
     pendingEffects: new Map(),
     resumedRequests: new Set(),
+    securityRevision: new Map(),
+    pendingReminder: new Map(),
     taint: new Map(),
     toolCalls: ChunkedMap.empty(),
     budgetEffects: ChunkedMap.empty(),

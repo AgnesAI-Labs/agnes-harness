@@ -14,6 +14,7 @@ import type { Billing, ModelRecord, TokenCounts } from '@agnes/protocol'
  * value goes into an event whose schema forbids a negative, and a catalogue is configuration.
  */
 export function estimateCredits(model: ModelRecord, t: TokenCounts, creditsPerUsd: number): number {
+  if (model.pricingUnknown) return Number.NaN
   if (Object.values(model.cost).some((rate) => !Number.isFinite(rate) || rate < 0)) return Number.NaN
   const usd =
     (t.input * model.cost.input +
@@ -31,6 +32,7 @@ export function estimateCredits(model: ModelRecord, t: TokenCounts, creditsPerUs
  * instead of clamped: a negative or overflowing result is not a price and must not look like one.
  */
 export function estimateBilling(model: ModelRecord, t: TokenCounts): Billing | undefined {
+  if (model.pricingUnknown) return undefined
   const tokens = [t.input, t.output, t.cacheRead, t.cacheWrite]
   const rates = [model.cost.input, model.cost.output, model.cost.cacheRead, model.cost.cacheWrite]
   if (

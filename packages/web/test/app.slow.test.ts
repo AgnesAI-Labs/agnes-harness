@@ -16,6 +16,7 @@ import type {
 } from '@agnes/protocol'
 import {
   attachmentLink,
+  DEFAULT_VOICE_SETTINGS,
   FILE_UPLOAD_PATH,
   MAX_FRAME_BYTES,
   REMOTE_FRONTEND_INFO,
@@ -3914,12 +3915,9 @@ describe('image composer submissions', () => {
     const active = session('old', async () => idleTimeline('old', { route: 'local', id: 'model-a' }))
     await start(active, false, ['text'])
     const sha256 = createHash('sha256').update(imagePngBytes).digest('hex')
-    const attachment = {
-      type: 'resource_link',
-      name: 'one.png',
-      mimeType: 'image/png',
-      uri: `agnes-upload://${'a'.repeat(64)}/${sha256}/${imagePngBytes.length}/00000000-0000-0000-0000-000000000001`,
-    }
+    const attachment = attachmentLink({ sha256, size: imagePngBytes.length, mime: 'image/png' }, 'one.png', {
+      receiptId,
+    })
     vi.stubGlobal(
       'fetch',
       vi.fn<typeof fetch>(async (input, init) => {
@@ -3933,7 +3931,12 @@ describe('image composer submissions', () => {
           expect(query.get('sha256')).toBe(sha256)
           value = { offset: imagePngBytes.length }
         } else {
-          const control = JSON.parse(String(init.body)) as { operation: string; sha256?: string }
+          const control = JSON.parse(String(init.body)) as {
+            operation: string
+            purpose?: string
+            sha256?: string
+          }
+          if (control.operation === 'start') expect(control.purpose).toBe('file')
           if (control.operation === 'finish') {
             expect(control.sha256).toBe(sha256)
             value = { attachment }
@@ -3947,12 +3950,10 @@ describe('image composer submissions', () => {
     await vi.waitFor(() =>
       expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(false),
     )
-    // Local preview remains available; the text-only model still receives the file reference below.
     await vi.waitFor(() =>
-      expect(document.querySelector('.composer-image-preview img')?.getAttribute('src')).toBe(
-        'blob:old-image',
-      ),
+      expect(document.querySelector('.composer-file-preview')?.textContent).toContain('one.png'),
     )
+    expect(document.querySelector('.composer-image-preview img')).toBeNull()
     expect(document.getElementById('composer-attach')?.getAttribute('aria-disabled')).toBe('false')
     submit('')
     await vi.waitFor(() =>
@@ -3985,6 +3986,7 @@ describe('image composer submissions', () => {
     const active = session('old', async () => busyTimeline('old', { route: 'local', id: 'model-a' }))
     await start(active, true)
     await attachPng()
+    await vi.waitFor(() => expect(document.querySelector('.composer-image-preview img')).not.toBeNull())
     const longText = 'x'.repeat(MAX_FRAME_BYTES)
     submit(longText)
 
@@ -4908,6 +4910,8 @@ it('renders Computer Use in the application and retires its late operation reply
   })
   const listSkins = vi.fn(async () => ({ revision: 'fixture', skins: [] }))
   const call = vi.fn(async (method: string) => {
+    if (method === '_agnes/v1/voice.settings.get')
+      return { revision: '0'.repeat(64), settings: structuredClone(DEFAULT_VOICE_SETTINGS) }
     if (method.endsWith('operation.start')) return pending
     if (method.endsWith('operation.status')) return { status: 'not-found' }
     if (method.endsWith('permissions.status')) return { status: 'granted' }

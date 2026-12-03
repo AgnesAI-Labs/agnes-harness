@@ -49,6 +49,11 @@ import {
 import { reportAccountSaved } from './settings/feedback.js'
 import { setMediaSettingsBinding } from './settings/media-models.js'
 import { createSideRegionsMount } from './settings/model-extras.js'
+import {
+  installedKeyRejected,
+  sameCatalogueConnection,
+  savedAccountProvider,
+} from './settings/model-input-changes.js'
 import { isSideProvider } from './settings/side-models/model.js'
 
 export type SettingsControllerOptions = {
@@ -149,20 +154,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     chatAccounts()?.find((row) => row.accountId === editingId)
   const defaultLabel = (base: string): string =>
     defaultAccountLabel(base, configuration?.accounts?.map((row) => row.label) ?? [])
-  const savedProvider = () => {
-    const row = selectedAccount()
-    return configuration?.accounts !== undefined
-      ? row
-        ? {
-            id: row.providerId,
-            model: row.model,
-            baseUrl: row.baseUrl,
-            credentialConfigured: row.credentialConfigured,
-            authType: row.authType,
-          }
-        : undefined
-      : configuration?.provider
-  }
+  const savedProvider = () => savedAccountProvider(configuration, selectedAccount())
   let providers: ConfigProvider[] = []
   const modelInputs = accountModelInputs(optionalElement('config-model-inputs', 'div'), () => {
     revision += 1
@@ -194,17 +186,15 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   // A saved account has already been connected, so its models count as known even before a re-listing.
   const catalogueKnown = (): boolean =>
     isCompatible() && (compatible.hasListed() || !!selectedAccount()?.models.length)
-  const canUseSavedModels = (): boolean => {
-    const account = selectedAccount()
-    return (
-      !!account &&
-      !!tested?.models.length &&
-      account.providerId === providerId() &&
-      account.authType === ui.authMethod.value &&
-      account.baseUrl.replace(/\/$/, '') === ui.baseUrl.value.trim().replace(/\/$/, '') &&
-      !ui.apiKey.value
+  const canUseSavedModels = () =>
+    !!tested?.models.length &&
+    sameCatalogueConnection(
+      selectedAccount(),
+      providerId(),
+      ui.authMethod.value,
+      ui.baseUrl.value,
+      ui.apiKey.value,
     )
-  }
   const isOAuth = () => ui.authMethod.value === 'oauth'
   const hasUnverifiedSavedChanges = (): boolean => {
     const account = selectedAccount()
@@ -405,7 +395,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     renderKeyHint()
   }
 
-  const resetTest = (clearError = true): void => {
+  const resetTest = (clearError = true, sameConnection = true): void => {
     revision += 1
     testGeneration += 1
     testPending = false
@@ -414,7 +404,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     const saved = selectedAccount()
     tested = isCompatible()
       ? compatible.tested()
-      : saved?.models.length
+      : sameConnection && saved?.models.length
         ? { models: saved.models, verified: false }
         : undefined
     ui.models.value = ''
@@ -432,7 +422,9 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
   /** A changed key is tested once typing settles, at once after a paste; an emptied field tests nothing. */
   const connectionChanged = (delay: number): void => {
-    resetTest()
+    modelInputs.reset()
+    compatible.changeConnection()
+    resetTest(true, false)
     renderKeyHint()
     // A compatible endpoint may need no key: its address alone is worth listing.
     const ready = ui.apiKey.value.trim() || (isCompatible() && ui.baseUrl.value.trim())
@@ -567,6 +559,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         ...(isOAuth() && ui.models.value ? { model: ui.models.value } : {}),
       })
       if (!ownsTest()) return
+      if (result.catalogueEffect) await options.onSaved(await options.client.config.get())
       if (isOAuth()) tested = result
       if (isCompatible()) {
         compatible.listed(result)
@@ -591,6 +584,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       renderModels(result.models)
     } catch (error) {
       if (!ownsTest()) return
+      if (installedKeyRejected(error, request.apiKey, !!selectedAccount()))
+        await options.onSaved(await options.client.config.get())
       tested = isCompatible()
         ? compatible.tested()
         : isOAuth() && tested
@@ -655,11 +650,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
           ...(accountName && editingId ? { label: accountName.value.trim() } : {}),
           model: modelId,
           networkTimeouts,
-          ...(isCompatible()
-            ? { models: modelInputs.models(compatible.models(modelDrafts)) }
-            : modelInputs.declarations(tested?.models ?? []).length
-              ? { models: modelInputs.declarations(tested?.models ?? []) }
-              : {}),
+          ...modelInputs.changes(isCompatible() ? compatible.models(modelDrafts) : undefined, tested),
           ...(defaultSettings === undefined ? {} : { defaultSettings }),
           ...(configuration ? { expectedRevision: configuration.revision } : {}),
         }))

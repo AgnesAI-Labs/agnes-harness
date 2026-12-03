@@ -1,8 +1,12 @@
 import { constants, deflateSync, inflateSync } from 'node:zlib'
 import {
+  decodeOriginalImage,
   decodeSafeImage,
+  decodeSafeImageBytes,
   decodeSafeImages,
   modelImageInputError,
+  pixelOnlyPng,
+  resolveImageDeliveryLimits,
   SafeImageError,
   type SafeImageLimits,
   USER_MESSAGE_IMAGE_LIMITS,
@@ -115,6 +119,27 @@ function jpeg(width: number, height: number): number[] {
 }
 
 describe('safe image decoder', () => {
+  it('encodes visible palette colors without changing the original and honors cancellation', async () => {
+    const source = Buffer.from([
+      ...PNG_MAGIC,
+      ...chunk('IHDR', [...u32(2), ...u32(1), 1, 3, 0, 0, 0]),
+      ...chunk('PLTE', [90, 50, 10, 40, 80, 120]),
+      ...chunk('tRNS', [0, 128]),
+      ...chunk('IDAT', [...deflateSync(Uint8Array.of(0, 0x40))]),
+      ...chunk('IEND', []),
+    ])
+    const original = Buffer.from(source)
+    const image = decodeSafeImageBytes({ bytes: source, mimeType: 'image/png' }, limits)
+    const copy = Buffer.from(await pixelOnlyPng(image, new AbortController().signal))
+    const idat = copy.indexOf('IDAT')
+    expect([...inflateSync(copy.subarray(idat + 4, idat + 4 + copy.readUInt32BE(idat - 4)))]).toEqual([
+      0, 0, 0, 0, 0, 40, 80, 120, 128,
+    ])
+    expect(source).toEqual(original)
+    const reason = new Error('cancelled')
+    await expect(pixelOnlyPng(image, AbortSignal.abort(reason))).rejects.toBe(reason)
+  })
+
   it('is available through the package root and accepts complete PNG and JPEG data', () => {
     expect(decodeSafeImage({ data: base64(png(1456, 800)), mimeType: 'image/png' }, limits)).toMatchObject({
       mime: 'image/png',
@@ -271,7 +296,47 @@ describe('safe image decoder', () => {
     ).toThrow(/scanline bound/)
   })
 
-  it('rejects invalid PNG scanline filters and zlib checksums', () => {
+  it('rejects invalid PNG scanline filters and zlib checksums', async () => {
+    const original = (bytes: number[]) =>
+      decodeOriginalImage(
+        { bytes: Uint8Array.from(bytes), mimeType: 'image/png' },
+        { ...limits, maxBytesPerImage: 1_000_000 },
+        new AbortController().signal,
+      )
+    await expect(original(png(8, 8))).resolves.toMatchObject({ width: 8, height: 8 })
+    await expect(original(png(65535, 1))).resolves.toMatchObject({ width: 65535 })
+    await expect(original(png(65536, 1))).rejects.toMatchObject({ code: 'PIXEL_LIMIT' })
+    const compressedRows = deflateSync(Buffer.from([0, 0]))
+    const pieces = Array.from(compressedRows, (value) => chunk('IDAT', [value]))
+    const one = pngParts(1, 1)
+    const abort = new AbortController()
+    const metadata = chunk('tEXt', Array(300_000).fill(65))
+    const task = decodeOriginalImage(
+      {
+        bytes: Uint8Array.from([...PNG_MAGIC, ...one.header, ...metadata, ...one.data, ...one.end]),
+        mimeType: 'image/png',
+      },
+      { ...limits, maxBytesPerImage: 1_000_000 },
+      abort.signal,
+    )
+    abort.abort(new Error('upload cancelled'))
+    await expect(task).rejects.toThrow('upload cancelled')
+    await expect(
+      original([...PNG_MAGIC, ...one.header, ...pieces.flat(), ...one.end]),
+    ).resolves.toMatchObject({ width: 1 })
+    await expect(
+      original([
+        ...PNG_MAGIC,
+        ...one.header,
+        ...Array.from({ length: 4096 }, () => chunk('IDAT', [])).flat(),
+        ...one.data,
+        ...one.end,
+      ]),
+    ).rejects.toMatchObject({ code: 'FORMAT_INVALID' })
+    await expect(original(png(1, 65536))).rejects.toMatchObject({ code: 'PIXEL_LIMIT' })
+    await expect(original(png(1, 1, deflateSync(Uint8Array.of(5, 0))))).rejects.toMatchObject({
+      code: 'FORMAT_INVALID',
+    })
     expect(() =>
       decodeSafeImage(
         { data: base64(png(1, 1, deflateSync(Uint8Array.of(5, 0)))), mimeType: 'image/png' },
@@ -280,6 +345,7 @@ describe('safe image decoder', () => {
     ).toThrow(/filter/)
     const compressed = deflateSync(Uint8Array.of(0, 0))
     compressed[compressed.length - 1] = (compressed[compressed.length - 1] as number) ^ 1
+    await expect(original(png(1, 1, compressed))).rejects.toMatchObject({ code: 'FORMAT_INVALID' })
     expect(() =>
       decodeSafeImage({ data: base64(png(1, 1, compressed)), mimeType: 'image/png' }, limits),
     ).toThrow(/checksum/)
@@ -466,12 +532,38 @@ describe('safe image decoder', () => {
 })
 
 describe('model image limits', () => {
+  it.each(['user', 'tool'] as const)(
+    'enforces Ark delivery dimensions and byte caps for %s without changing preview',
+    (source) => {
+      const model = { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', input: ['text', 'image'] }
+      const policy = resolveImageDeliveryLimits(model, source)
+      expect(policy).toMatchObject({ minDimension: 14, maxBytes: 4 * 1024 * 1024 })
+      expect(resolveImageDeliveryLimits(undefined, 'tool').minDimension).toBe(8)
+      for (const edge of [1, 7, 8, 13, 14]) {
+        const data = { data: base64(png(edge, edge)), mimeType: 'image/png' }
+        const role = source === 'tool' ? 'tool_result' : 'user'
+        const message = { role, content: [{ type: 'image', ...data }] }
+        expect(modelImageInputError(model, [message]) === undefined).toBe(edge >= 14)
+        expect(modelImageInputError({ input: ['image'] }, [message]) === undefined).toBe(
+          edge >= (source === 'tool' ? 8 : 2),
+        )
+        expect(decodeSafeImage(data, limits).width).toBe(edge)
+        const deliver = () => decodeSafeImage(data, { ...limits, minDimensionPerImage: policy.minDimension })
+        if (edge < 14) expect(deliver).toThrow(/delivery minimum/)
+        else expect(deliver().width).toBe(edge)
+      }
+    },
+  )
   it('combines provider counts and dimensions with product caps, including unknown capabilities', () => {
+    for (const maxBytes of [1, 2, 3, 4])
+      expect(
+        userImagePolicy({ input: ['image'], inputLimits: { images: { resize: { maxBytes } } } }).supported,
+      ).toBe(maxBytes === 4)
     expect(userImagePolicy(undefined).supported).toBe(false)
     expect(userImagePolicy({ input: ['text'] }).supported).toBe(false)
     expect(userImagePolicy({ input: ['image'] })).toMatchObject({
       supported: true,
-      maxCount: Infinity,
+      maxCount: 8,
       maxWidth: 1456,
       maxHeight: 1456,
     })
@@ -485,11 +577,12 @@ describe('model image limits', () => {
     ).toMatchObject({ maxCount: 2, maxWidth: 100, maxHeight: 1456 })
   })
   it.each([
-    [1, 1, true],
-    [2, 1, false],
-    [1, 2, false],
+    [2, 2, true],
+    [3, 2, false],
+    [2, 3, false],
+    [1, 1, false],
   ])('checks decoded dimensions %s by %s against model limits', (width, height, accepted) => {
-    const model = { input: ['image'], inputLimits: { images: { resize: { maxWidth: 1, maxHeight: 1 } } } }
+    const model = { input: ['image'], inputLimits: { images: { resize: { maxWidth: 2, maxHeight: 2 } } } }
     const error = modelImageInputError(model, [
       { content: [{ type: 'image', data: base64(png(width, height)), mimeType: 'image/png' }] },
     ])

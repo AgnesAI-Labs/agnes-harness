@@ -788,7 +788,7 @@ describe('loop plugins', () => {
       {
         type: 'image' as const,
         mimeType: 'image/png',
-        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
       },
     ]
     await session.enqueue('next-turn', { content, actor })
@@ -939,6 +939,7 @@ it('overlaps independent safe tools in a custom batch and preserves requested re
   const batchLoop: LoopFactory = {
     ...echo,
     id: 'test.parallel',
+    controls: { steer: true },
     create(ctx) {
       return {
         cancel() {},
@@ -946,6 +947,12 @@ it('overlaps independent safe tools in a custom batch and preserves requested re
         checkpoint: () => codec.encode('ready'),
         async step(signal) {
           if (!(await ctx.input.accept())) return { outcome: 'idle', phase: 'idle' }
+          const beforeSteer = await ctx.prepareRequest()
+          await ctx.input.claim('next-step')
+          await expect(ctx.model.complete(beforeSteer, signal)).rejects.toMatchObject({
+            code: 'E_REQUEST_FROZEN',
+          })
+          const stale = await ctx.prepareRequest()
           const results = await ctx.tools.batch(
             [
               { name: 'left', args: {} },
@@ -953,6 +960,19 @@ it('overlaps independent safe tools in a custom batch and preserves requested re
             ],
             signal,
           )
+          await expect(ctx.model.complete(stale, signal)).rejects.toMatchObject({ code: 'E_REQUEST_FROZEN' })
+          const publicResult = await ctx.events.dispatch!(
+            'after_tool_result',
+            {
+              name: 'left',
+              toolUseId: 'test',
+              args: {},
+              result: results[0]!,
+              enforcement: { level: 'none', scope: [] },
+            },
+            signal,
+          )
+          expect(Object.keys(publicResult)).not.toContain('reminders')
           await ctx.events.emit('results', { results: results.map((result) => result.content) })
           await ctx.events.finish('completed')
           return { outcome: 'turn-ended', phase: 'done', reason: 'completed' }
@@ -973,10 +993,22 @@ it('overlaps independent safe tools in a custom batch and preserves requested re
 
   try {
     const session = await k.session('parallel', { ...options, loop: batchLoop })
+    session.hooks.toolResult = async () => ({
+      reminders: [{ source: 'plugin/test', reasonCode: 'rule', ruleIds: ['r'] }],
+    })
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'parallel' }], actor })
+    await session.enqueue('next-step', {
+      kind: 'steer',
+      content: [{ type: 'text', text: 'only the two public files' }],
+      actor,
+    })
     expect(await session.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject({
       reason: 'completed',
     })
+    const [delivered] = await session.scan({ type: 'x/core/reminder-delivered', limit: 1 })
+    expect(delivered?.seq).toBeGreaterThan(
+      Math.max(...(await session.scan({ type: 'tool/result', limit: 4 })).map((e) => e.seq)),
+    )
     expect((await session.scan({ type: 'x/test/parallel/results', limit: 1 }))[0]?.data).toEqual({
       results: [[{ type: 'text', text: 'left' }], [{ type: 'text', text: 'right' }]],
     })

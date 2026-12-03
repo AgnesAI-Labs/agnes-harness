@@ -267,6 +267,12 @@ function immutableJson<T>(value: T, ancestors = new WeakSet<object>()): T {
 function invocationView(source: WorkspaceInvocationSource, scope: InvocationScope): WorkspaceInvocationView {
   const ask = source.approval.ask
   const fs: RevocableFsOps = Object.freeze({
+    ...(source.fs.withReviewedResources
+      ? {
+          withReviewedResources: <T>(resources: ReadonlyMap<string, string>, run: () => Promise<T>) =>
+            scope.track(() => source.fs.withReviewedResources!(resources, run)),
+        }
+      : {}),
     ...(source.fs.authorizeWrite
       ? {
           authorizeWrite: (path: string) => scope.track(() => source.fs.authorizeWrite!(path)),
@@ -280,6 +286,9 @@ function invocationView(source: WorkspaceInvocationSource, scope: InvocationScop
       : {}),
     ...(source.fs.rm
       ? { rm: (path: string, opts?: { recursive?: boolean }) => scope.track(() => source.fs.rm!(path, opts)) }
+      : {}),
+    ...(source.fs.resolveResource
+      ? { resolveResource: (path: string) => scope.track(() => source.fs.resolveResource!(path)) }
       : {}),
     ...(source.fs.preflight
       ? {

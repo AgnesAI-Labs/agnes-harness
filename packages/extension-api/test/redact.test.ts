@@ -3,7 +3,11 @@ import * as api from '../src/index.js'
 
 it.each([
   ['AKIA1234567890ABCDEF', '[REDACTED:aws]'],
+  ['AKIAIOSFODNN7EXAMPLEKEY', '[REDACTED:aws]'],
   ['ghp_' + 'a'.repeat(36), '[REDACTED:github]'],
+  ['sk_live_51TestSecretValue999', '[REDACTED:sk]'],
+  ['STRIPE_LIVE_SECRET=sk_live_51TestSecretValue999', 'STRIPE_LIVE_SECRET=[REDACTED:sk]'],
+  ['password=sk_live_' + 'A'.repeat(20) + '_canarySuffix', 'password=[REDACTED]'],
   ['sk-' + 'a'.repeat(16), '[REDACTED:sk]'],
   ['Authorization: Bearer abcdefghijklmnop', 'Authorization: [REDACTED] [REDACTED]'],
   ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: [REDACTED] [REDACTED]'],
@@ -24,4 +28,34 @@ it('masks unterminated long secrets without losing ordinary evidence', () => {
   expect(api.redactSecrets(repeatedPrefix)).toBe(repeatedPrefix)
   expect(api.redactSecrets(repeatedPrefix + '.payload.signature')).toBe('[REDACTED:jwt]')
   expect(api.redactSecrets('commit ' + 'a'.repeat(40))).toBe('commit ' + 'a'.repeat(40))
+})
+it.each(['', 'RSA ', 'EC ', 'OPENSSH ', 'ENCRYPTED '])(
+  'masks complete and truncated %sprivate keys',
+  (prefix) => {
+    const start = '-----BEGIN ' + prefix + 'PRIVATE KEY-----\n'
+    const end = '\n-----END ' + prefix + 'PRIVATE KEY-----'
+    expect(api.redactSecrets(start + 'synthetic\nbody' + end + ' visible')).toBe('[REDACTED:pem] visible')
+    expect(api.redactSecrets(start.repeat(20000) + 'private')).toBe('[REDACTED:pem]')
+  },
+)
+
+it('masks nested textual credential values while retaining public siblings', () => {
+  const source = '{"password":{"private":["SYNTHETIC_A",{"v":"SYNTHETIC_B"}]},"public":"visible"}'
+  expect(JSON.parse(api.redactSecrets(source))).toEqual({ password: '[REDACTED]', public: 'visible' })
+  expect(api.redactSecrets(source.slice(0, 45))).not.toContain('SYNTHETIC_')
+  expect(
+    JSON.parse(api.redactSecrets(JSON.stringify({ clientSecret: ['SYNTHETIC_C'], public: 'visible' }))),
+  ).toEqual({ clientSecret: '[REDACTED]', public: 'visible' })
+  const embedded = JSON.stringify(
+    JSON.stringify({ password: ['} quoted', 'SYNTHETIC_C'], public: 'visible' }),
+  )
+  expect(JSON.parse(JSON.parse(api.redactSecrets(embedded)))).toEqual({
+    password: '[REDACTED]',
+    public: 'visible',
+  })
+})
+
+it('preserves a complete typed marker across final masking and covers an assigned suffix', () => {
+  expect(api.redactSecrets('token=[REDACTED:aws]')).toBe('token=[REDACTED:aws]')
+  expect(api.redactSecrets('token=[REDACTED:aws]_privateSuffix')).not.toContain('privateSuffix')
 })

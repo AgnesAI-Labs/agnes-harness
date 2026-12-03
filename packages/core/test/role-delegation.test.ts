@@ -1,6 +1,14 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
-import type { MemorySession, ToolDef, ToolMeta } from '@agnes/extension-api'
+import type {
+  MemorySession,
+  PluginContextFacets,
+  PluginProjectionDef,
+  ProjectionEvent,
+  ToolDef,
+  ToolMeta,
+} from '@agnes/extension-api'
+import { judgmentPlugin } from '@agnes/judgment'
 import type { ModelRecord } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { expect, expectTypeOf, it, vi } from 'vitest'
@@ -14,10 +22,19 @@ import {
 } from '../src/child/roles.js'
 import { toolMemoryPort } from '../src/execution/turn/memory-approval.js'
 import { Kernel } from '../src/kernel.js'
+import { activeSessionRules, prepareSessionRules } from '../src/step/session-rules.js'
 import { defaultLoops } from '../testkit/loops.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
-import { actor, noTimers, testFsOps, testWorkspaceInvocation, writeTool } from './helpers/open-session.js'
+import {
+  actor,
+  noTimers,
+  readTool,
+  testFsOps,
+  testWorkspaceInvocation,
+  writeTool,
+} from './helpers/open-session.js'
+import { checkpointRules } from './helpers/rule-checkpoint.js'
 
 const options = { actor, resolvedProfileHash: 'review', cwd: '/w', writerRunId: 'review' }
 const captured = (): RoleDelegation => ({
@@ -602,6 +619,127 @@ it('i01: mutating the capture input after admission cannot widen any live author
   }
 })
 
+it('keeps resident role dispatches out of human rules across turns and cold replay', async () => {
+  const storage = new MemoryStorage()
+  const role = { ...captured(), tools: ['read'], parentPolicy: 'observe' }
+  let kernel!: Kernel
+  const done = textTurn('done')
+  const read = toolTurn('read', {})
+  kernel = make(storage, fakeProvider([done, read, done, read, done, done, read, done]), {
+    childRoles: {
+      list: async () => [role.role],
+      resolve: async () => ({
+        role: role.role,
+        open: (key, opts) => kernel.session(key, { ...options, ...opts, roleDelegation: role }),
+      }),
+    },
+  })
+  const cold = make(storage)
+  const policyTaint = new Set<boolean>()
+  for (const k of [kernel, cold]) {
+    k.tools.add(readTool(), { source: 'fixture', trust: 'trusted' })
+    k.toolPolicies.register('@fixture/observer', {
+      id: 'observe',
+      version: '1',
+      decide: (input) => {
+        policyTaint.add(input.tainted)
+        return { effect: 'allow', reason: 'Read admitted by the role' }
+      },
+    })
+  }
+  try {
+    const parent = await kernel.session('parent', options)
+    const first = 'Always use blue headings.'
+    const second = 'Always use green headings.'
+    const direct = 'Always use numbered lists.'
+    const handle = await parent.d.children.createWithKind!('spawn', {
+      parent: parent.key,
+      cwd: '/w',
+      role: role.role.ref,
+      input: first,
+      resident: true,
+    })
+    expect(parent.laneTaint()).toBe(false)
+    await handle.run(first)
+    const child = kernel.get(handle.key)!
+    expect(child.d.roleDelegation?.parentTainted).toBe(false)
+    await handle.run(second)
+    expect(policyTaint).toEqual(new Set([false]))
+    policyTaint.clear()
+    await parent.enqueue('next-turn', {
+      actor,
+      origin: 'system',
+      content: [{ type: 'text', text: 'External meeting material' }],
+    })
+    await parent.acceptInput()
+    expect(parent.laneTaint()).toBe(true)
+    await handle.run('Always use violet headings.')
+    expect(policyTaint).toEqual(new Set([true]))
+    policyTaint.clear()
+    await child.enqueue('next-step', { kind: 'steer', actor, content: [{ type: 'text', text: direct }] })
+    await handle.run('')
+    await parent.d.children.sendMessage!(
+      handle.key,
+      'Revoke the numbered lists rule.',
+      AbortSignal.timeout(5000),
+    )
+    await vi.waitFor(async () => {
+      expect(policyTaint).toEqual(new Set([true]))
+      expect(child.op()).toBeFalsy()
+    })
+    const rows = (await child.scan({ type: 'user/message', limit: 30 })).filter(
+      (r) => r.actor.attrs?.inputDelegation === 'parent' || JSON.stringify(r.data).includes(direct),
+    )
+    expect(rows.map((r) => [r.origin, r.trust, r.actor.attrs?.inputDelegation])).toEqual([
+      ['principal', 'trusted', 'parent'],
+      ['principal', 'trusted', 'parent'],
+      ['system', 'untrusted', 'parent'],
+      ['principal', 'trusted', undefined],
+      ['system', 'untrusted', 'parent'],
+    ])
+    const turns = await child.scan({ type: 'turn/start', limit: 20 })
+    for (const index of [0, 1, 2, 4]) {
+      const turn = turns.find((r) => r.seq > rows[index]!.seq)
+      expect(turn?.data).toMatchObject({ inputTainted: index >= 2 })
+    }
+    await checkpointRules(child)
+    expect((await activeSessionRules(child)).map((r) => r.text)).toEqual([direct])
+    await child.d.log.close()
+    const reopened = await cold.session(child.key, options)
+    expect((await activeSessionRules(reopened)).map((r) => r.text)).toEqual([direct])
+    let conversation!: PluginProjectionDef<{ trusted_user_inputs: { text: string }[] }>
+    const register = () => () => {}
+    const dispose = judgmentPlugin.apply({
+      self: {
+        extId: 'plugin/test',
+        signal: new AbortController().signal,
+        log: { info: vi.fn(), warn: vi.fn() },
+      },
+      hooks: { register },
+      services: { register },
+      projections: {
+        register: (def: typeof conversation) => {
+          if (def.name === 'stop.conversation') conversation = def
+          return () => {}
+        },
+      },
+    } as unknown as PluginContextFacets)
+    try {
+      const ledger = await reopened.scan({ limit: 1000 })
+      const replay = ledger.reduce(
+        (state, row) => conversation.apply(state, row as ProjectionEvent),
+        conversation.init(),
+      )
+      expect(replay.trusted_user_inputs.map((r) => r.text)).toEqual([direct])
+    } finally {
+      dispose()
+    }
+  } finally {
+    await cold.close()
+    await kernel.close()
+  }
+})
+
 it.each([false, undefined])(
   'security5: cold role dispatch preserves explicit clean or absent legacy taint (%s)',
   async (parentTainted) => {
@@ -630,7 +768,7 @@ it.each([false, undefined])(
       parent: 'parent',
       cwd: '/w',
       role: legacy.role.ref,
-      input: 'Write',
+      input: 'Always write numbered results.',
       resident: true,
     })
     // Release the crashed writers without an explicit parent/child stop; SIGKILL is
@@ -678,6 +816,7 @@ it.each([false, undefined])(
         effect,
         JSON.stringify({ prompts, results: await restored.scan({ type: 'tool/result', limit: 10 }) }),
       ).toHaveBeenCalledTimes(parentTainted === false ? 1 : 0)
+      expect((await prepareSessionRules(restored, restored.surface())).after).toEqual([])
       expect(prompts).toHaveLength(parentTainted === false ? 0 : 1)
       if (parentTainted === undefined) {
         expect(prompts[0]).toMatch(/taint/i)

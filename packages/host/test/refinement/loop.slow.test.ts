@@ -525,7 +525,7 @@ describe('the refinement loop in an assembled host', () => {
           const costs = (await scan(session, 'cost/ledger')).filter((row) => row.lane === 'refinement')
           expect(costs).toHaveLength(1)
           expect(costs[0]?.data).not.toHaveProperty('credits')
-          expect(costs[0]?.data).toMatchObject({ purpose: 'side-call', creditSource: 'estimated' })
+          expect(costs[0]?.data).toMatchObject({ purpose: 'side-call', creditSource: 'unknown' })
           expect(await scan(session, ['harness/refine', 'harness/entry'])).toEqual([])
           expect(entries(session)).toEqual([])
           await turn(session, 'Anything else?')

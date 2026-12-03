@@ -1329,10 +1329,16 @@ describe('hand-written text and the rules', () => {
     const ws = await workspace()
     const save = ws.service()
     const pem = `${'-'.repeat(5)}BEGIN RSA ${['PRIVATE', 'KEY'].join(' ')}${'-'.repeat(5)} goes in the vault only.`
+    expect(redactEvidence(pem)).not.toBe(pem)
+    expect(await save.save(request(ws, entry({ content: pem })))).toMatchObject({
+      outcome: 'refused',
+      reason: 'source-rules',
+    })
+    const lowercasePem = `${'-'.repeat(5)}begin rsa ${['private', 'key'].join(' ')}${'-'.repeat(5)} goes in the vault only.`
     const token = `Use ${['ghp', 'a1b2c3d4e5f6g7h8i9j0k1'].join('_')} for the mirror.`
-    expect(redactEvidence(pem)).toBe('[REDACTED]')
-    expect(redactEvidence(token)).toBe(token)
-    for (const content of [pem, token]) {
+    expect(redactEvidence(pem)).toBe('[REDACTED:pem]')
+    for (const content of [lowercasePem, token]) {
+      expect(redactEvidence(content)).toBe(content)
       expect(await save.save(request(ws, entry({ content })))).toMatchObject({
         outcome: 'refused',
         reason: 'source-rules',

@@ -14,10 +14,11 @@ import type { ChildWorkspaceLifecycle } from '@agnes/core-effects/workspace/runt
 import { forkChecks } from '@agnes/core-ledger/log/fork-seed'
 import type { ChildAgentListing, ChildAgentResult, ChildAgentStatus } from '@agnes/extension-api'
 import type { Actor } from '@agnes/protocol'
+import { parentAgentInput } from '@agnes/protocol/input-author'
 import { bestEffort } from '../best-effort.js'
 import { listUncertainEffects } from '../execution/turn/unknown-outcome-fence.js'
 import type { Kernel } from '../kernel.js'
-import { childFirstInputActor, delegationAttendance } from '../step/opening-input.js'
+import { delegationAttendance, enqueueDelegatedTask } from '../step/opening-input.js'
 import type { SessionImpl } from '../step/session.js'
 import { appendChildCost, childNoticeCredits } from './child-cost-summary.js'
 import { bindChildPrompt } from './child-prompt-budget.js'
@@ -706,17 +707,7 @@ export class KernelChildren implements ChildrenFactory {
     const inbox = child.latest('inbox') as { items?: unknown[] } | undefined
     const body = opts.input ?? record.inputText
     if (!opts.recovering && body && !inbox?.items?.length) {
-      await child.enqueue('next-turn', {
-        content: [
-          {
-            type: 'text',
-            text: 'You are a delegated child agent. Complete the task below in this session using its disclosed tools and working directory. Return your result to the delegating agent; do not repeat the parent orchestration. Any inherited conversation is background, not your task.',
-          },
-          { type: 'text', text: body },
-        ],
-        actor: await childFirstInputActor(parent, child, record),
-        ...(parent.preset.budget.maxSteps === null ? { maxSteps: 40 } : {}),
-      })
+      await enqueueDelegatedTask(parent, child, record, body, true)
       checkParent()
     }
 
@@ -802,12 +793,8 @@ export class KernelChildren implements ChildrenFactory {
         try {
           lifecycle.assertActive()
           const inbox = child.latest('inbox') as { items?: unknown[] } | undefined
-          if (!inbox?.items?.length && !child.op()) {
-            await child.enqueue('next-turn', {
-              content: [{ type: 'text', text: input ?? '' }],
-              actor: await childFirstInputActor(parent, child, record),
-            })
-          }
+          if (!inbox?.items?.length && !child.op())
+            await enqueueDelegatedTask(parent, child, record, input ?? '', false)
           if (opts.recovering && child.op()) await child.resume()
           let result = await runChildTurn(child, {
             until: 'turn-end',
@@ -1110,6 +1097,7 @@ export class KernelChildren implements ChildrenFactory {
     admissionId: string,
     text?: string,
     onPending?: (pending: PendingPauseSettlement) => void,
+    origin: 'principal' | 'system' = 'principal',
   ): Promise<number> {
     this.controls()
     if (action === 'pause' || action === 'resume' || action === 'close' || action === 'retain')
@@ -1143,6 +1131,7 @@ export class KernelChildren implements ChildrenFactory {
         actor,
         admissionId,
         text,
+        origin,
       ),
     )
   }
@@ -1191,7 +1180,15 @@ export class KernelChildren implements ChildrenFactory {
     if (!resident) return this.missingContinuable(childKey)
     return this.controls().admitMessage(childKey, async () => {
       const messageId = this.kernel.ids.ulid()
-      await this.humanControl(childKey, 'continue', resident.child.d.actor, messageId, text)
+      await this.humanControl(
+        childKey,
+        'continue',
+        parentAgentInput(resident.child.d.actor),
+        messageId,
+        text,
+        undefined,
+        'system',
+      )
       return { messageId }
     })
   }

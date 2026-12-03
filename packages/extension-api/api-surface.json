@@ -1,5 +1,5 @@
 {
-  "apiVersion": "5.25.0",
+  "apiVersion": "5.26.0",
   "runtimeExports": [
     "API_VERSION",
     "APPROVAL_DEFAULTS",
@@ -63,6 +63,7 @@
     "definePersistenceProvider",
     "estimateTokens",
     "extEventType",
+    "isCredentialFieldName",
     "isExtensionError",
     "isJsonPayload",
     "isOutwardCheckpoint",
@@ -82,6 +83,9 @@
     "providerRestartRequired",
     "redactPluginConfig",
     "redactSecrets",
+    "redactionEditSteps",
+    "redactionEdits",
+    "redactionFeatures",
     "referenceResolverKind",
     "resolveToolCallPolicy",
     "sandboxCapabilityNames",

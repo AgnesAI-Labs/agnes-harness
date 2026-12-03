@@ -24,6 +24,7 @@
 | `AGNES_HOME` | 已移除，设置后会拒绝启动；取消该变量并用 `AGH_HOME` 指向新的空私有目录 |
 | `AGNES_PROFILE` / `--profile` | Profile 选择，通常为 `local-dev` |
 | `AGH_HOME/profiles/NAME/profile.yaml` | 用户 profile 层 |
+| `AGH_HOME/profiles/NAME/configuration.json.models-{0,1}` | Host 管理的模型输入覆盖和媒体声明，按配置版本匹配。备份时请保留整个配置目录。 |
 | `AGH_HOME/profiles/NAME/configuration.json` | Host 配置服务管理的账号、默认模型、辅助模型档位默认值与引用，不能当成手工配置模板 |
 | `PROJECT/.agh/profile.local.yaml` | 工作区本地层；本版本只接受 `extensionIsolation`，其他任何键以 `E_DEP_MISSING` 拒绝 |
 | `PROJECT/.agh/skills` / `PROJECT/.agh/hooks.json` | 工作区 Skill 与命令 hook 资源 |

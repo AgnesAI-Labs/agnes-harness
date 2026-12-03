@@ -709,6 +709,7 @@
         "height": { "type": "integer", "minimum": 1 },
         "selected": { "type": "boolean" },
         "reason": { "enum": ["latest-three", "deduplicated", "compacted", "unsupported", "too-small"] },
+        "deliverySha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "elementMapDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
       }
     },
@@ -2268,7 +2269,7 @@
         "billing": { "$ref": "#/$defs/Billing" },
         "response": { "$ref": "#/$defs/ResponseMeta" },
         "creditSource": {
-          "enum": ["gateway", "estimated"]
+          "enum": ["gateway", "estimated", "unknown"]
         },
         "tokens": {
           "type": "object",

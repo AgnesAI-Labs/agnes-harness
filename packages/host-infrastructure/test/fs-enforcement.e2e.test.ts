@@ -468,3 +468,22 @@ it.each(['ENOSPC', 'EDQUOT'])('preserves a %s failure after truncate', async (co
   await expect(fs.write(target, new Uint8Array([1]))).rejects.toBe(failure)
   expect(statSync(target).size).toBe(0)
 })
+
+it.skipIf(process.platform === 'win32')(
+  'refuses a reviewed path that now resolves to a different permitted destination at write time',
+  async () => {
+    const root = realpathSync.native(scratch())
+    const fs = createFs(() => ({ policy: testFsPolicy(root), caseSensitive: true }))
+    const reviewed = join(root, 'new')
+    const original = join(root, 'allowed.txt')
+    writeFileSync(original, 'ordinary')
+    const target = await fs.canonicalize(reviewed)
+    await expect(
+      fs.withReviewedResources!(new Map([[reviewed, target]]), async () => {
+        symlinkSync(original, reviewed)
+        await fs.write(reviewed, new Uint8Array([65]))
+      }),
+    ).rejects.toThrow(/reviewed destination changed/)
+    expect(readFileSync(original, 'utf8')).toBe('ordinary')
+  },
+)

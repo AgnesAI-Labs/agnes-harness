@@ -22,6 +22,7 @@ import { turnMaxSteps, wrapUpEnabled } from '../../step/step-cap.js'
 import { isDeadlineExceeded, requestTimeout, turnTimeLimit } from '../../step/time-limit.js'
 import { type CoreVerifyInput, turnVerifyInput } from '../../step/verify-input.js'
 import { discloseTools, estimateTokens, resolveModel } from './inference.js'
+import { settleToolGate } from './tool-gate-contract.js'
 import { closingRequest } from './wrap-up.js'
 
 // A provider is free to publish nothing for a route, same as resolveModel's own fallback; this is
@@ -560,6 +561,7 @@ async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
 export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
   const op = s.op() as OpStateObj
   const ph = op.phase as CheckpointPhase
+  if (await settleToolGate(s, op.meta.triggerSeq)) return { phase: 'terminal', reason: 'blocked' }
   const max = turnMaxSteps(s)
   if (max !== null && op.step > max && wrapUpEnabled(s)) {
     await s.endTurn('max_steps')

@@ -4,7 +4,8 @@
 // describing the fold the product must still produce. (Changed once for that reason: the program
 // counter left the ledger rows and the fold; once more when background refinement runs began to
 // be folded from their Core rows; once more for refinement entries' metadata rows; once more for
-// the removal those rows can record; and once more for the receipts of saves into the workspace.)
+// the removal those rows can record; once more for the receipts of saves into the workspace; and
+// once more for per-lane security revision and tool-reminder horizons.)
 
 import { CoreError, type Event, type Seq } from '@agnes/core-common/types'
 import { isRegisterTombstone, registerKey } from '@agnes/core-ledger/log/storage'
@@ -61,6 +62,8 @@ export type LedgerState = {
   lastStep: Map<string, number>
   pendingEffects: Map<string, Omit<EffectNode, 'children'>>
   resumedRequests: Set<string>
+  pendingReminder: Map<string, number>
+  securityRevision: Map<string, number>
   taint: Map<string, boolean>
   toolCalls: Map<string, { seq: Seq; name: string; turn: number; step: number; lane: string }>
   budgetEffects: Set<string>
@@ -101,6 +104,8 @@ function cloneMaps(s: LedgerState): LedgerState {
     pendingEffects: new Map(s.pendingEffects),
     resumedRequests: new Set(s.resumedRequests),
     budgetEffects: new Set(s.budgetEffects),
+    pendingReminder: new Map(s.pendingReminder),
+    securityRevision: new Map(s.securityRevision),
     taint: new Map(s.taint),
     toolCalls: new Map(s.toolCalls),
     refinementRuns: new Map(s.refinementRuns),
@@ -208,6 +213,8 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
         s.pendingEffects.clear()
         s.resumedRequests.clear()
         s.taint.clear()
+        s.securityRevision.clear()
+        s.pendingReminder.clear()
         s.toolCalls.clear()
         s.refinementRuns.clear()
         s.refinementSaves.clear()
@@ -387,6 +394,25 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
     case 'subagent/cost':
       break
   }
+  if (e.origin === 'system' && e.trust === 'trusted') {
+    if (e.type === 'x/core/tool-reminder') s.pendingReminder.set(lane, e.seq)
+    if (
+      e.type === 'x/core/reminder-delivered' &&
+      (s.pendingReminder.get(lane) ?? Infinity) <= (typeof d?.through === 'number' ? d.through : e.seq)
+    )
+      s.pendingReminder.delete(lane)
+  }
+  if (
+    e.type === 'turn/start' ||
+    (s.openTurn.has(lane) &&
+      ((e.type === 'tool/result' && e.trust === 'untrusted') ||
+        (e.type === 'user/message' &&
+          ['prompt', 'steer', 'follow_up'].includes(String(d?.kind ?? 'prompt'))) ||
+        (e.origin === 'system' &&
+          e.trust === 'trusted' &&
+          ['x/core/tool-reminder', 'x/core/reminder-delivered'].includes(e.type))))
+  )
+    s.securityRevision.set(lane, e.seq)
   // Taint is a property of the turn in progress, so a row arriving outside one taints nothing, and
   // turn/start above clears it for the turn it opens.
   if (
@@ -427,6 +453,8 @@ export function initialState(): LedgerState {
     lastStep: new Map(),
     pendingEffects: new Map(),
     resumedRequests: new Set(),
+    securityRevision: new Map(),
+    pendingReminder: new Map(),
     taint: new Map(),
     toolCalls: new Map(),
     budgetEffects: new Set(),

@@ -822,6 +822,25 @@ describe('a descendant of a session opened with memory writes off', () => {
       input: 'branch',
     })
     if (!fork) throw new Error('fork unavailable')
+    const branch = k.sessions.get(fork.key)!
+    await branch.acceptInput()
+    const branchMessages = await branch.scan({ type: 'user/message', limit: 20 })
+    expect(
+      branchMessages.find((r) => JSON.stringify(r.data).includes('delegated child agent')),
+    ).toMatchObject({ origin: 'system', trust: 'untrusted' })
+    await branch.enqueue('next-step', {
+      actor,
+      kind: 'steer',
+      content: [{ type: 'text', text: 'human update' }],
+    })
+    const inbox = branch.latest('inbox') as { items: { itemId: string }[] }
+    await branch.controls.claim(inbox.items[0]!.itemId)
+    expect((await branch.scan({ type: 'user/message', order: 'desc', limit: 1 }))[0]).toMatchObject({
+      origin: 'principal',
+      trust: 'trusted',
+      data: { kind: 'steer' },
+    })
+
     const tool: { name: string; meta: ToolMeta } = shellTool()
     for (const key of [parent.key, child.key, grandchild.key, fork.key]) {
       const session = k.sessions.get(key)

@@ -2,8 +2,8 @@ import { parsePrefixScope } from '@agnes/core-common/command-table/prefix'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { argvHash } from '@agnes/core-effects/effects/runtime'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
-import type { DecisionHandle } from '@agnes/extension-api'
-import type { Actor, ApprovalGrant, ApprovalVerdict } from '@agnes/protocol'
+import type { DecisionHandle, ToolPolicy, ToolPolicySelection } from '@agnes/extension-api'
+import type { Actor, ApprovalGrant, ApprovalVerdict, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { TOOL_DECISION_OWNER } from '../execution/turn/tool-decision.js'
 import type { SessionImpl } from './session.js'
 
@@ -62,6 +62,23 @@ export function permanentGrantMatches(grant: ApprovalGrant, binding: ApprovalGra
     grant.policyVersion === binding.policyVersion &&
     grant.definitionFingerprint === binding.definitionFingerprint &&
     grant.policyBinding === binding.policyBinding
+  )
+}
+
+export function sessionPolicyBinding(
+  policy: ResolvedToolCallPolicy,
+  settings: ToolPolicySelection | undefined,
+  selected: ToolPolicy,
+  extra?: Record<string, unknown>,
+): string {
+  return sha256Hex(
+    canonicalJson({
+      policy,
+      settings: settings ?? null,
+      id: selected.id,
+      version: selected.version,
+      ...extra,
+    }),
   )
 }
 

@@ -46,6 +46,8 @@ export type MemoryRecallResult = Readonly<{
 }>
 
 export type MemoryFilePort = Readonly<{
+  /** Canonical provider target used by path admission and reviewed file operations. */
+  resolveResource?(path: string, access?: 'read' | 'write' | 'remove'): Promise<string | undefined>
   read(path: string, options?: { offset?: number; limit?: number }): Promise<Uint8Array>
   write(path: string, content: Uint8Array | string): Promise<void>
   list(path: string): Promise<FsEntry[]>

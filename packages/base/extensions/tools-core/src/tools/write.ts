@@ -37,7 +37,9 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
     execute: async (args, ctx): Promise<ToolResult> => {
       // Keyed on the resolved path rather than on the argument: `a.ts` and `/work/proj/a.ts` are one
       // file, and two spellings taking two locks is the same as taking no lock at all.
-      const abs = normalizeWorkspacePath(args.path, ctx.cwd).abs
+      const resource = await ctx.fs.resolveResource?.(args.path)
+      const abs = resource ?? normalizeWorkspacePath(args.path, ctx.cwd).abs
+      const target = resource ?? args.path
       const wrote: { text?: string } = {}
       const result = await withFileLock<ToolResult>(abs, async () => {
         let old = ''
@@ -46,9 +48,9 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
         let writtenVersion: string
         let existed = true
         try {
-          const read = await ctx.fs.readVersioned?.(args.path)
+          const read = await ctx.fs.readVersioned?.(target)
           currentVersion = read?.version
-          oldBytes = read?.bytes ?? (await ctx.fs.read(args.path))
+          oldBytes = read?.bytes ?? (await ctx.fs.read(target))
           old = dec.decode(oldBytes)
         } catch (e) {
           if (e instanceof TypeError) throw e
@@ -75,8 +77,8 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
         if (seen !== undefined) {
           const now = existed
             ? seen.startsWith('sha256:')
-              ? await versionOf(ctx, args.path, oldBytes, MAX_READ_BYTES)
-              : (currentVersion ?? (await versionOf(ctx, args.path, oldBytes, MAX_READ_BYTES)))
+              ? await versionOf(ctx, target, oldBytes, MAX_READ_BYTES)
+              : (currentVersion ?? (await versionOf(ctx, target, oldBytes, MAX_READ_BYTES)))
             : ABSENT
           if (seen === UNKNOWN_VERSION || now === undefined || now !== seen)
             return {
@@ -90,7 +92,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
               details: { code: 'FS_STALE_VERSION', path: args.path },
             }
         }
-        const content = writeContent(args.path, args.content, old)
+        const content = writeContent(target, args.content, old)
         const after = enc.encode(content)
         const t = looksTruncated(old, content, { allowShrink: args.allowShrink === true })
         if (t.truncated)
@@ -121,7 +123,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
               ],
               details: { code: 'FS_STALE_VERSION', path: args.path },
             }
-          writtenVersion = await ctx.fs.writeVersioned(args.path, after, currentVersion ?? null)
+          writtenVersion = await ctx.fs.writeVersioned(target, after, currentVersion ?? null)
         } catch (e) {
           const code = (e as { code?: string } | null)?.code
           const uncertain = ['ESTALE', 'EEXIST', 'ENOENT', 'FS_WRITE_OUTCOME_UNKNOWN'].includes(code ?? '')
@@ -168,7 +170,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
             await record(
               {
                 operation: 'write',
-                path: args.path,
+                path: target,
                 before: oldBytes,
                 after,
                 existed,
@@ -180,11 +182,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
             ctx.log.warn('File review receipt unavailable', { operation: 'write' })
           }
         // What was just written is what this session now knows of the file.
-        observe(
-          ctx.session.key,
-          abs,
-          (await versionOf(ctx, args.path, after, MAX_READ_BYTES)) ?? writtenVersion,
-        )
+        observe(ctx.session.key, abs, (await versionOf(ctx, target, after, MAX_READ_BYTES)) ?? writtenVersion)
         wrote.text = content
         return {
           content: [

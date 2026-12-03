@@ -1,5 +1,5 @@
-import { redactReferenceBindings } from './reference-bindings.js'
-import { sanitize } from './sanitize.js'
+import { referenceBindingEdits } from './reference-bindings.js'
+import { sanitizationSteps } from './sanitize.js'
 
 // The narrow credential shapes, after `@agnes/error-sanitization`'s secret rules (copied: Core does
 // not depend on that package). Long base64 or hex runs are deliberately not masked, so commit SHAs,
@@ -14,10 +14,17 @@ import { sanitize } from './sanitize.js'
 // A `secret://` reference names a secret and stays; the value bound to it is masked. These run
 // first, as in the original (which binds with `=`; `:` is accepted too).
 const TOKENS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/AKIA[0-9A-Z]{16}/g, '[REDACTED:aws]'],
+  [/AKIA[0-9A-Z]{16,}/g, '[REDACTED:aws]'],
   [/gh[pousr]_[A-Za-z0-9]{36,}/g, '[REDACTED:github]'],
+  [/\b(?:sk|rk)_(?:live|test|proj)_[A-Za-z0-9]{16,}/g, '[REDACTED:sk]'],
   [/sk-[A-Za-z0-9_-]{16,}/g, '[REDACTED:sk]'],
 ]
+const VENDOR_EXTRA = /(?:\b|(?<=_))(?:ark-|xox[baprs]-|sk-ant-)[\w-]+/g
+const URL_CREDENTIALS = /(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^/\s@"'<>]+@/gi
+const URL_WITH_QUERY = /\b(?:https?|wss?|ssh|git):\/\/[^\s"'<>]+/gi
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Remove ANSI escape sequences before matching credentials.
+const ANSI_ESCAPE = /\x1b\[[0-?]*[ -/]*[@-~]/g
+const PREPROCESS_STEPS = [[ANSI_ESCAPE, ''], ...sanitizationSteps] as const
 const BEARER = /\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi
 /** `Basic` only after an authorization name: the word alone is ordinary prose. */
 const BASIC = /(\bauthorization["']?\s*[:=]\s*["']?basic\s+)[A-Za-z0-9+/=._~-]{4,}/gi
@@ -45,74 +52,356 @@ const MASK = '[REDACTED]'
 /** A bare JSON value: masked as a quoted string, so a JSON document stays JSON. */
 const JSON_LITERAL = /^(?:-?\d[\d.eE+-]*|true|false|null)$/
 
-// A log window can start inside a PEM block. Recover its complete base64 lines before an orphan footer.
-function* privateKeyRanges(text: string): Generator<{ start: number; end: number }> {
-  const marker = /(?:-{1,5}|\b)(BEGIN|END) (?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED|ED25519) )?PRIVATE KEY-{0,5}/g
+export interface RedactionEdit {
+  from: number
+  to: number
+  replacement: string
+  kind: string
+  /** Strongest embedded token shape in an overlapping assignment. */
+  evidenceKind?: string
+  evidenceFrom?: number
+  evidenceTo?: number
+  credentialField?: boolean
+}
+
+// A log window can start inside a PEM block. Recover complete base64 lines before an orphan footer
+// while also matching standard 5-dash multi-word PEM headers in linear time.
+const PEM_MARKER =
+  /(?:-{1,5}|\b)(BEGIN|END) (?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED|ED25519) )?PRIVATE KEY-{0,5}|-----(BEGIN|END) (?:[A-Z0-9-]{1,24} ){1,3}PRIVATE KEY-----/g
+
+function* privateKeyEdits(text: string): Generator<RedactionEdit> {
   let start: number | undefined
-  for (const match of text.matchAll(marker)) {
-    if (match[1] === 'BEGIN') {
+  let lastEnd = 0
+  for (const match of text.matchAll(PEM_MARKER)) {
+    const kind = match[1] ?? match[2]
+    if (kind === 'BEGIN') {
       start ??= match.index
       continue
     }
     let from = start ?? match.index
     if (start === undefined) {
-      while (from > 0 && text[from - 1] === '\n') {
+      while (from > lastEnd && text[from - 1] === '\n') {
         const previous = from <= 1 ? 0 : text.lastIndexOf('\n', from - 2) + 1
-        if (!/^[A-Za-z0-9+/=_-]+\r?$/.test(text.slice(previous, from - 1))) break
+        if (previous < lastEnd || !/^[A-Za-z0-9+/=_-]+\r?$/.test(text.slice(previous, from - 1))) break
         from = previous
       }
     }
-    yield { start: from, end: match.index + match[0].length }
+    const end = match.index + match[0].length
+    yield { from, to: end, replacement: '[REDACTED:pem]', kind: 'pem' }
+    lastEnd = end
     start = undefined
   }
-  if (start !== undefined) yield { start, end: text.length }
+  if (start !== undefined) yield { from: start, to: text.length, replacement: '[REDACTED:pem]', kind: 'pem' }
 }
 
-function redactPrivateKeys(text: string): string {
-  let at = 0
-  const parts: string[] = []
-  for (const range of privateKeyRanges(text)) {
-    parts.push(text.slice(at, range.start), MASK)
-    at = range.end
+function* urlCredentialEdits(text: string): Generator<RedactionEdit> {
+  for (const m of text.matchAll(URL_CREDENTIALS)) {
+    yield {
+      from: m.index! + m[1]!.length,
+      to: m.index! + m[0].length - 1,
+      replacement: MASK,
+      kind: 'secret',
+    }
   }
-  return parts.join('') + text.slice(at)
 }
+
+function* urlQueryEdits(text: string): Generator<RedactionEdit> {
+  for (const m of text.matchAll(URL_WITH_QUERY)) {
+    const q = m[0].search(/[?#]/)
+    if (q < 0) continue
+    yield {
+      from: m.index! + q,
+      to: m.index! + m[0].length,
+      replacement: '?[REDACTED]',
+      kind: 'container',
+    }
+  }
+}
+
+// Scan runs once: repeated "eyJ" prefixes without a dot must not restart a suffix search.
+function* jwtEdits(text: string): Generator<RedactionEdit> {
+  let first: RegExpMatchArray | undefined
+  let second: RegExpMatchArray | undefined
+  for (const third of text.matchAll(/[A-Za-z0-9_-]+/g)) {
+    if (
+      first &&
+      second &&
+      first.index! + first[0].length + 1 === second.index &&
+      second.index! + second[0].length + 1 === third.index &&
+      text[second.index! - 1] === '.' &&
+      text[third.index! - 1] === '.'
+    ) {
+      const offset = first[0].indexOf('eyJ')
+      if (offset >= 0 && offset + 3 < first[0].length)
+        yield {
+          from: first.index! + offset,
+          to: third.index! + third[0].length,
+          replacement: '[REDACTED:jwt]',
+          kind: 'jwt',
+        }
+    }
+    first = second
+    second = third
+  }
+}
+
+function* matches(
+  text: string,
+  pattern: RegExp,
+  replacement: string,
+  kind: string,
+  assigned = false,
+): Generator<RedactionEdit> {
+  for (const m of text.matchAll(pattern)) {
+    const prefix = m[1] ?? ''
+    let from = m.index! + prefix.length
+    let to = m.index! + m[0].length
+    let mark = replacement
+    if (assigned) {
+      const value = m[2]!
+      const quote = value.startsWith('\\"') ? '\\"' : /^["']/.test(value) ? value[0]! : ''
+      from += quote.length
+      to = from + value.length - quote.length
+      if (quote && value.endsWith(quote) && value.length > quote.length) to -= quote.length
+      else if (quote) mark += quote
+      else if (JSON_LITERAL.test(value)) mark = '"' + mark + '"'
+    }
+    yield {
+      from,
+      to,
+      replacement: mark,
+      kind,
+      ...(kind === 'assigned'
+        ? {
+            credentialField:
+              /(?:^|[_-])(?:api[_-]?key|token|secret|password|passwd|private[_-]key)(?=[_-]|\b)/i.test(
+                prefix,
+              ),
+          }
+        : {}),
+    }
+  }
+}
+
+const CONTAINER =
+  /\b(secret:\/\/[^"'\s\\]{1,512}|[A-Za-z0-9_-]{1,512})(?:(\\*)["'])?\s*(?::=|=>|[:=])\s*([[{])/gi
+
+/** Identifies sensitive field names in both structured arguments and serialized containers. */
+export function isCredentialFieldName(key: string): boolean {
+  return (
+    /^secret:\/\//i.test(key) ||
+    /(?:^|[_-])(?:password|passwd|token|secret|api[_-]?key|authorization|key)$/i.test(
+      key.replace(/([a-z0-9])([A-Z])/g, '$1_$2'),
+    )
+  )
+}
+
+/** Consume the complete assigned JSON structure, including escaped quotes and truncated containers. */
+function* containers(text: string): Generator<RedactionEdit> {
+  if (!text.includes('[') && !text.includes('{')) return
+  const pattern = new RegExp(CONTAINER)
+  for (;;) {
+    const match = pattern.exec(text)
+    if (!match) return
+    if (!isCredentialFieldName(match[1]!)) continue
+    const from = pattern.lastIndex - 1
+    // Canonical redaction markers can pass through another boundary. A suffix on a marker is
+    // still part of the assigned credential and is masked with it.
+    if (
+      /^\[REDACTED(?::(?:aws|sk|github|jwt|pem|secret)|_SECRET)?\](?=$|[\s,;}\]])/.test(
+        text.slice(from, from + 40),
+      )
+    )
+      continue
+    const closers = [text[from] === '{' ? '}' : ']']
+    const escaping = match[2] ?? ''
+    const quotePeriod = 2 * (escaping.length + 1)
+    let quote = '',
+      slashes = 0
+    let to = from + 1
+    for (; to < text.length && closers.length; to++) {
+      const c = text[to]!
+      if (c === '\\') {
+        slashes++
+        continue
+      }
+      const delimiter = slashes % quotePeriod === escaping.length
+      slashes = 0
+      if (quote) {
+        if (c === quote && delimiter) quote = ''
+      } else if ((c === '"' || c === "'") && delimiter) quote = c
+      else if (c === '{' || c === '[') closers.push(c === '{' ? '}' : ']')
+      else if (c === '}' || c === ']') {
+        if (closers.pop() !== c) {
+          to = text.length
+          break
+        }
+      }
+    }
+    while (to < text.length && !/[\s,;}\]"']/.test(text[to]!)) to++
+    pattern.lastIndex = to
+    const wrapper = escaping + '"'
+    yield { from, to, replacement: wrapper + MASK + wrapper, kind: 'container' }
+  }
+}
+
+const evidenceRank = (kind: string) =>
+  ['aws', 'sk', 'github', 'jwt', 'pem', 'vendor'].includes(kind)
+    ? 2
+    : ['secret', 'basic', 'bearer'].includes(kind)
+      ? 1
+      : 0
+
+// A fixed number of ordered streams makes union linear in input and output size.
+function* merge(streams: Iterable<RedactionEdit>[]): Generator<void, RedactionEdit[]> {
+  let visits = 0
+  const iterators = streams.map((s) => s[Symbol.iterator]())
+  const heads = iterators.map((it) => it.next())
+  const result: RedactionEdit[] = []
+  let current: RedactionEdit | undefined
+  for (;;) {
+    if (++visits % 512 === 0) yield
+    let index = -1
+    for (let i = 0; i < heads.length; i++) {
+      const h = heads[i]!
+      if (!h.done && (index < 0 || h.value.from < heads[index]!.value.from)) index = i
+    }
+    if (index < 0) break
+    const next: RedactionEdit = heads[index]!.value
+    heads[index] = iterators[index]!.next()
+    if (!current || next.from >= current.to) {
+      current = { ...next }
+      result.push(current)
+    } else {
+      const currentKind = current.evidenceKind ?? current.kind
+      const nextKind = next.evidenceKind ?? next.kind
+      const evidenceKind = evidenceRank(nextKind) > evidenceRank(currentKind) ? nextKind : currentKind
+      const winner = evidenceKind === currentKind ? current : next
+      current.evidenceFrom = winner.evidenceFrom ?? winner.from
+      current.evidenceTo = winner.evidenceTo ?? winner.to
+      current.evidenceKind = evidenceKind
+      if (next.credentialField) current.credentialField = true
+      if (
+        next.to > current.to ||
+        (next.from === current.from && next.to === current.to && current.kind === 'syntax')
+      ) {
+        current.to = Math.max(current.to, next.to)
+        current.replacement = next.replacement
+        current.kind = next.kind
+      }
+    }
+  }
+  return result
+}
+
+/** Ordered, disjoint UTF-16 source ranges and their safe replacement text. */
+export function* redactionEditSteps(original: string): Generator<void, RedactionEdit[]> {
+  let text = original
+  type Run = { at: number; end: number; from: number; to: number }
+  const layers: Run[][] = []
+  const streams: Iterable<RedactionEdit>[] = []
+  function pointMapper() {
+    const cursors = layers.map(() => [0, 0])
+    const point = (pos: number, right: boolean) => {
+      for (let n = layers.length - 1; n >= 0; n--) {
+        const runs = layers[n]!
+        const cursor = cursors[n]!
+        const edge = Number(right)
+        let i = cursor[edge]!
+        while (i < runs.length && (right ? runs[i]!.end < pos : runs[i]!.end <= pos)) i++
+        cursor[edge] = i
+        const run = runs[i]
+        if (run && pos > run.at && pos < run.end) pos = right ? run.to : run.from
+        else if (run && pos === run.end && right) pos = run.to
+        else if (i) pos += runs[i - 1]!.to - runs[i - 1]!.end
+      }
+      return pos
+    }
+    return point
+  }
+  function sourceMap() {
+    const point = pointMapper()
+    const evidence = pointMapper()
+    return (e: RedactionEdit) => ({
+      ...e,
+      from: point(e.from, false),
+      to: point(e.to, true),
+      ...(e.evidenceFrom === undefined || e.evidenceTo === undefined
+        ? {}
+        : { evidenceFrom: evidence(e.evidenceFrom, false), evidenceTo: evidence(e.evidenceTo, true) }),
+    })
+  }
+  for (const [pattern, replacement] of PREPROCESS_STEPS) {
+    const map = sourceMap()
+    const runs: Run[] = []
+    const edits: RedactionEdit[] = []
+    let offset = 0
+    for (const m of text.matchAll(pattern)) {
+      if (runs.length % 512 === 0) yield
+      const from = m.index!,
+        to = from + m[0].length
+      edits.push(map({ from, to, replacement, kind: 'syntax' }))
+      const at = from + offset
+      runs.push({ at, end: at + replacement.length, from, to })
+      offset += replacement.length - (to - from)
+    }
+    if (!runs.length) continue
+    streams.push(edits)
+    layers.push(runs)
+    text = text.replace(pattern, replacement)
+  }
+  yield
+  const masks = yield* merge([
+    privateKeyEdits(text),
+    ...TOKENS.map(([p, mark]) => matches(text, p, mark, mark.slice(10, -1))),
+    matches(text, VENDOR_EXTRA, MASK, 'vendor'),
+    urlCredentialEdits(text),
+    urlQueryEdits(text),
+    jwtEdits(text),
+    containers(text),
+    referenceBindingEdits(text),
+    matches(text, BASIC, MASK, 'basic'),
+    matches(text, BEARER, MASK, 'bearer'),
+    matches(text, ASSIGNED, MASK, 'assigned', true),
+  ])
+  return streams.length ? yield* merge([masks.map(sourceMap()), ...streams]) : masks
+}
+
+export function redactionEdits(text: string): RedactionEdit[] {
+  const steps = redactionEditSteps(text)
+  for (;;) {
+    const next = steps.next()
+    if (next.done) return next.value
+  }
+}
+
 /** Masks credentials and neutralises request framing in untrusted text. */
 export function redactSecrets(text: string): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: Remove ANSI escape sequences before matching credentials.
-  let out = redactPrivateKeys(sanitize(text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')))
-    .replace(/(?:ark-|xox[baprs]-|sk-ant-)[\w-]+/g, MASK)
+  let pos = 0
+  const out: string[] = []
+  for (const edit of redactionEdits(text)) {
+    out.push(text.slice(pos, edit.from), edit.replacement)
+    pos = edit.to
+  }
+  return out.join('') + text.slice(pos)
+}
 
-    .replace(/(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^/\s@"'<>]+@/gi, '$1[REDACTED]@')
-    .replace(/\b(?:https?|wss?|ssh|git):\/\/[^\s"'<>]+/gi, (url) => url.replace(/[?#].*$/, '?[REDACTED]'))
-  out = redactReferenceBindings(out).text
-  out = out.replace(/[A-Za-z0-9_.-]+/g, (run) => {
-    if (!run.includes('eyJ')) return run
-    const segments = run.split('.')
-    const kept: string[] = []
-    for (let i = 0; i < segments.length; i++) {
-      const part = segments[i]!
-      const at = part.indexOf('eyJ')
-      if (at >= 0 && at + 3 < part.length && segments[i + 1] && segments[i + 2]) {
-        kept.push(part.slice(0, at) + '[REDACTED:jwt]')
-        i += 2
-      } else kept.push(part)
-    }
-    return kept.join('.')
-  })
-  for (const [pattern, mark] of TOKENS) out = out.replace(pattern, mark)
-  return out
-    .replace(BASIC, '$1[REDACTED]')
-    .replace(BEARER, '$1[REDACTED]')
-    .replace(ASSIGNED, (_whole, before: string, value: string) => {
-      // The value's own quotes are kept, so a JSON document stays JSON.
-      const quote = value.startsWith('\\"')
-        ? '\\"'
-        : value[0] === '"' || value[0] === "'"
-          ? value[0]
-          : JSON_LITERAL.test(value)
-            ? '"'
-            : ''
-      return `${before}${quote}${MASK}${quote}`
-    })
+/** Non-secret lexical facts for a masked source span, including one that continues onto another page. */
+export function redactionFeatures(text: string, edit: RedactionEdit) {
+  const kind = edit.evidenceKind ?? edit.kind
+  const value = text.slice(edit.evidenceFrom ?? edit.from, edit.evidenceTo ?? edit.to)
+  const token = value.replace(/^(?:Basic|Bearer)\s+/i, '')
+  return {
+    kind,
+    field: edit.credentialField === true,
+    length: Math.min(token.length, 20),
+    spaced: /\s/.test(token),
+    example:
+      kind === 'sk'
+        ? /^sk-(?:test-placeholder|example|your-api-key)(?:[-_]|$)/i.test(value)
+        : /^(?:[<[]{1,2}|(?:your|example|dummy|test|placeholder|changeme)(?:[-_]|$))/i.test(token),
+    material:
+      kind === 'pem' &&
+      /^(?:[ \t]*\d+\t)?(?:[A-Za-z0-9+/]{16,}={0,2}(?:\.{3})?|MII[A-Za-z0-9+/]+\.{3})[ \t\r]*$/m.test(value),
+  }
 }

@@ -45,6 +45,8 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.keyOptional': 'Optional: leave empty if the endpoint needs no key',
     'accounts.compatible.urlHint': 'The endpoint address, usually ending in /v1',
     'accounts.input.types': 'Input types',
+    'accounts.input.pending': 'Catalogue input types will apply when you save.',
+    'accounts.input.inherit': 'Use catalogue input types',
     'accounts.input.text': 'Text',
     'accounts.input.image': 'Image',
     'accounts.input.hint':
@@ -281,6 +283,8 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.keyOptional': '可留空：接口不需要 Key 时不填',
     'accounts.compatible.urlHint': '接口地址，通常以 /v1 结尾',
     'accounts.input.types': '输入类型',
+    'accounts.input.pending': '保存后将使用目录中的输入类型。',
+    'accounts.input.inherit': '使用目录输入类型',
     'accounts.input.text': '文本',
     'accounts.input.image': '图片',
     'accounts.input.hint': '默认使用模型提供的输入类型；接口实际能力不同时可修改，至少保留一种。',

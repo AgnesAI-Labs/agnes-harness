@@ -1,7 +1,7 @@
 import type { ResponseMeta, ToolCall } from '@agnes/protocol'
 import type { Api, AssistantMessage, AssistantMessageEvent, Model } from '@earendil-works/pi-ai'
 import type { WireEvent } from '../../adapter.js'
-import { classifyPiError } from './errors.js'
+import { type BadRequestBody, classifyPiError } from './errors.js'
 
 export function wireTokens(u: AssistantMessage['usage']) {
   const { input, output, cacheRead, cacheWrite, reasoning } = u
@@ -40,6 +40,7 @@ export function translateEvent(
   model: Model<Api>,
   nextOrdinal: () => number,
   wire: ResponseMeta = {},
+  badRequest?: BadRequestBody,
 ): WireEvent[] {
   switch (ev.type) {
     case 'start':
@@ -121,7 +122,7 @@ export function translateEvent(
       // The window comes from the model this request actually went to. Passing nothing here left one
       // arm of the classification with a single supplier - a test - and unreachable for a user: an
       // overflow the provider did not spell out is only visible against the declared window.
-      const c = classifyPiError(ev.error, model.contextWindow, wire.status)
+      const c = classifyPiError(ev.error, model.contextWindow, wire.status, badRequest)
       const measured = measuredWireTokens(ev.error.usage)
       return [
         ...(measured ? [translateUsage(ev.error, wire)] : []),

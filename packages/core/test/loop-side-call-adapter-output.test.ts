@@ -272,3 +272,20 @@ it('records the measured usage of two failed provider attempts in one durable pr
     await session.close()
   }
 })
+
+it('retains observed usage at an unknown rate without publishing a zero estimate', async () => {
+  const tokens = { ...ZERO, input: 123, output: 4 }
+  const script: SideScript = async function* (req) {
+    yield sentFor(req)
+    yield { type: 'text_delta', delta: ANSWER }
+    yield { type: 'usage', tokens, creditSource: 'unknown' }
+    yield { type: 'done', reason: 'stop' }
+  }
+  await withSession({ script }, async (t) => {
+    await t.port.invoke(await t.port.prepare(options()), signal())
+    const rows = sideCosts(await t.rows()).map(data)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ tokens, creditSource: 'unknown' })
+    expect(rows[0]).not.toHaveProperty('credits')
+  })
+})

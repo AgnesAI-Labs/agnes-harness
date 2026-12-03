@@ -1,14 +1,15 @@
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import { describe, expect, it, vi } from 'vitest'
+import { observeBadRequest } from '../src/adapters/pi/bad-request-response.js'
 import { classifyPiError, quotaNote } from '../src/adapters/pi/errors.js'
-import { PiAdapter } from '../src/adapters/pi/index.js'
+import { PiAdapter, toPiModel } from '../src/adapters/pi/index.js'
 import { networkEvent, networkFailure, watchResponse } from '../src/adapters/pi/network.js'
 import { AGNES_AI_BASE_URL, buffersToolCalls } from '../src/adapters/pi/providers/agnes-ai.js'
 import { translateEvent } from '../src/adapters/pi/translate.js'
 import { AMBIENT_CREDENTIAL_APIS } from '../src/adapters/pi/wire.js'
 import type { WireEvent } from '../src/index.js'
 import { memoryRetryLedger } from '../src/retry.js'
-import { fakeModel, fakeRequest } from '../testkit/index.js'
+import { contextWindowErrors, fakeModel, fakeRequest } from '../testkit/index.js'
 
 type StreamImpl = NonNullable<ConstructorParameters<typeof PiAdapter>[0]['streamImpl']>
 
@@ -37,6 +38,279 @@ const msg = (
 })
 
 describe('classifyPiError', () => {
+  it('retains only the content refusal marker from an explicit 400 rejection', () => {
+    expect(
+      classifyPiError(
+        msg('400 {"error":{"code":"content_policy_violation","message":"private prompt"}}'),
+        undefined,
+        400,
+      ),
+    ).toEqual({
+      code: 'FORMAT',
+      message: 'status=400 content_refusal',
+      retryable: false,
+    })
+    expect(
+      classifyPiError(msg('400 Invalid request: unknown parameter content_filter'), undefined, 400).message,
+    ).toBe('status=400')
+    expect(
+      classifyPiError(msg('400 Request was rejected by the content filter'), undefined, 400).message,
+    ).toBe('status=400 content_refusal')
+    for (const error of [
+      { code: 'content_filter' },
+      { code: 'BadRequest', innererror: { code: 'ResponsibleAIPolicyViolation' } },
+      { type: 'invalid_request_error', code: 'content_filter' },
+    ])
+      for (const status of [undefined, 400, '400'])
+        expect(classifyPiError(msg(JSON.stringify({ error: { ...error, status } })), undefined, 400)).toEqual(
+          {
+            code: 'FORMAT',
+            message: 'status=400 content_refusal',
+            retryable: false,
+          },
+        )
+    const detail = 'Request was rejected due to content filter configuration being invalid'
+    const leaf = { code: 'content_filter' }
+    const wrapped = { status: 400, code: 'BadRequest', innererror: leaf }
+    const deep = Array.from({ length: 12 }).reduce<object>((cause) => ({ cause }), leaf)
+    for (const body of [
+      JSON.stringify({ error: { status: 400, cause: deep } }),
+      ...[undefined, null, []].map((error) =>
+        JSON.stringify({ type: 'error', error, code: 'context_length_exceeded' }),
+      ),
+      JSON.stringify({ type: 'error', code: 'InvalidArgument', error: { code: 'context_length_exceeded' } }),
+      JSON.stringify({ type: 'error', error: { type: 'error', code: 'context_length_exceeded' } }),
+      ...[401, 403, 422, 429, '429', 503, '503'].flatMap((status) =>
+        [leaf, wrapped].map((error) => JSON.stringify({ error: { ...error, status } })),
+      ),
+      JSON.stringify({ error: { ...wrapped, innererror: { ...leaf, status: 503 } } }),
+      JSON.stringify({ error: { ...wrapped, details: [{ code: 'InvalidArgument', status: 503 }] } }),
+      JSON.stringify({ error: { ...wrapped, details: [{ code: 'AuthenticationError', status: 429 }] } }),
+      JSON.stringify({ error: { ...wrapped, details: [{ message: 'incomplete' }, { status: 503 }] } }),
+      JSON.stringify({ error: { ...leaf, message: '503' + 'x'.repeat(32_768) } }),
+      ...['InvalidArgument', 'authentication_error', 'UnknownProviderError'].map((code) =>
+        JSON.stringify({
+          error: {
+            code: 'BadRequest',
+            status: 400,
+            innererror: { code: 'ResponsibleAIPolicyViolation' },
+            details: [{ code }],
+          },
+        }),
+      ),
+      JSON.stringify({
+        error: { code: 'content_filter', metadata: { nested: { code: 'InvalidArgument' } } },
+      }),
+      JSON.stringify({ error: { code: 'content_filter', errors: [{ error: { code: 'InvalidArgument' } }] } }),
+      JSON.stringify({
+        error: {
+          code: 'content_filter',
+          status: 400,
+          details: Array.from({ length: 65 }, () => ({ code: 'content_filter' })),
+        },
+      }),
+      ...['InvalidArgument', 'invalid_parameter', 'authentication_error', 'model_not_found'].map((code) =>
+        JSON.stringify({ error: { status: 400, code, innererror: { code: 'content_filter' } } }),
+      ),
+      JSON.stringify({
+        error: { code: 'BadRequest', param: 'content_filter', innererror: { code: 'content_filter' } },
+      }),
+      JSON.stringify({ error: { code: 'invalid_parameter', message: detail } }),
+      JSON.stringify({ code: 'invalid_parameter', message: 'Request was rejected by the content filter' }),
+    ]) {
+      expect(classifyPiError(msg(`400 ${body}`), undefined, 400)).toEqual({
+        code: 'FORMAT',
+        message: 'status=400',
+        retryable: false,
+      })
+    }
+    // Change the diagnostic alone while keeping the provider's explicit overflow code.
+    for (const diagnostic of [
+      'HTTP 401',
+      'status_code=403',
+      'Status code: 401',
+      'Rejected. 403: insufficient privileges',
+      'Invalid credentials',
+      'Bad access token',
+      'Authentication token was revoked',
+      'Credentials are not configured',
+      'No credentials were supplied',
+      'No API key.',
+      'Authorization required',
+      'Access denied',
+      'Request is forbidden',
+      'You are unauthorized',
+      'Forbidden access',
+      'Unauthorized operation',
+    ]) {
+      const error = { code: 'context_length_exceeded', message: diagnostic }
+      expect(classifyPiError(msg(JSON.stringify({ error })), 8192, 400), diagnostic).toEqual({
+        code: 'FORMAT',
+        message: 'status=400',
+        retryable: false,
+      })
+    }
+    for (const code of ['context_length_exceeded', 'model_context_window_exceeded', 'request_too_large']) {
+      for (const [message, expected] of [
+        ['A different service rejected the operation.', 'FORMAT'],
+        ['Bearer token expired', 'FORMAT'],
+        ['The service could not renew your credentials or session tokens.', 'FORMAT'],
+        ['API context is missing.', 'FORMAT'],
+        ['The response mentioned max_completion_tokens.', 'FORMAT'],
+        ['A max_tokens value was supplied.', 'FORMAT'],
+        ['Request body was truncated before the closing brace.', 'FORMAT'],
+        ['The prompt was truncated (the response body was truncated).', 'FORMAT'],
+        ['The prompt was truncated when the response body was truncated.', 'FORMAT'],
+        ['The prompt’s token budget limit is 8192 and the usage limit was exceeded.', 'FORMAT'],
+        ['Model capacity was reported.', 'FORMAT'],
+        ['The input mentions model capacity.', 'FORMAT'],
+        ['The account exceeds the limit of 100.', 'FORMAT'],
+        ['This exceeds model capacity.', 'FORMAT'],
+        ['Input was accepted. The account exceeded its monthly limit.', 'FORMAT'],
+        ['The request size exceeds the limit of 100.', 'OVERFLOW'],
+        ['The conversation exceeds the available size limit.', 'OVERFLOW'],
+        ['The input is too large.', 'OVERFLOW'],
+        ['The conversation was too long.', 'OVERFLOW'],
+        ['The account is too large.', 'FORMAT'],
+        ['The record is unchanged, 413 bytes remain.', 'FORMAT'],
+        ['The request exceeded the character limit.', 'OVERFLOW'],
+        ['Number of messages exceeds the available capacity.', 'OVERFLOW'],
+        ['The input exceeds its token budget limit.', 'OVERFLOW'],
+        ['You exceeded your monthly token budget limit.', 'FORMAT'],
+        ['The input was accepted. Truncation is disabled.', 'FORMAT'],
+        ['Input was accepted, but truncation is disabled.', 'FORMAT'],
+        ['Prompt is too long. No record of any authentication failure.', 'OVERFLOW'],
+        ['Prompt is too long. It was not due to an invalid token.', 'OVERFLOW'],
+        ['Prompt is too long. Never encountered an authentication error.', 'OVERFLOW'],
+        ['Prompt is too long. 并非任何账单异常。', 'OVERFLOW'],
+        ['The input exceeds the available capacity.', 'OVERFLOW'],
+        ['The prompt was truncated.', 'OVERFLOW'],
+        ['The model truncated the input.', 'OVERFLOW'],
+        ['提示词已被截断。', 'OVERFLOW'],
+        ['Prompt is too long. No invalid JSON parse error occurred.', 'OVERFLOW'],
+        ['输入长度超过上下文窗口。没有欠费。', 'OVERFLOW'],
+        ['输出超过账户上限。', 'FORMAT'],
+        ['响应序列化时发生截断。', 'FORMAT'],
+        ['Input truncation is disabled.', 'OVERFLOW'],
+        ['请缩短输入或启用自动截断。', 'OVERFLOW'],
+        ['Lower your max_output_tokens.', 'OVERFLOW'],
+        ['Decrease our max_completion_tokens to 2048.', 'OVERFLOW'],
+        ['Prompt is too long. This was not a JSON parse error.', 'OVERFLOW'],
+        ['Prompt is too long. The request ended without a billing failure.', 'OVERFLOW'],
+        ['Prompt is too long. No model capacity is temporarily unavailable.', 'OVERFLOW'],
+        ['Reduce max_tokens to fit the model.', 'OVERFLOW'],
+        ['The max_output_tokens parameter must be at most 8192.', 'OVERFLOW'],
+        ['The prompt length is 49500.', 'OVERFLOW'],
+        ['   ', 'OVERFLOW'],
+        ['Requested output: 512 tokens.', 'OVERFLOW'],
+        ['Input length: 2048.', 'OVERFLOW'],
+        ['403-token reduction required.', 'OVERFLOW'],
+        ['Prompt is too long. This was not an invalid token.', 'OVERFLOW'],
+        ['Prompt is too long. Retrying without an invalid token is allowed.', 'OVERFLOW'],
+        ['Prompt is too long. No authentication failure was reported.', 'OVERFLOW'],
+        ['Prompt is too long. This is not an authentication failure.', 'OVERFLOW'],
+        ['Prompt is too long. The max_tokens parameter must be at most 8000.', 'OVERFLOW'],
+      ]) {
+        const error = { code, message }
+        expect(classifyPiError(msg(JSON.stringify({ error })), 8192, 400).code, `${code}: ${message}`).toBe(
+          expected,
+        )
+      }
+    }
+    for (const message of [null, 403, ['ignored'], { diagnostic: 'unreadable' }]) {
+      const error = { code: 'context_length_exceeded', message }
+      expect(classifyPiError(msg(JSON.stringify({ error })), 8192, 400).code).toBe('FORMAT')
+    }
+    for (const fault of [
+      'Forbidden API key',
+      'API key is not available',
+      'Bearer token expired',
+      'The field "top_k" must be a non-negative integer',
+      'response_format must be one of the supported values',
+      'Parameter options cannot be null',
+      'Expected an array for field tools',
+      'The temperature argument is not a number',
+      'max_tokens should be >= 1',
+      'Validation error: Details: Expected a number for parameter temperature',
+      'Request_error: error: max_tokens must be a positive integer',
+      'No billing issue occurred, but the gateway is temporarily unavailable',
+      'Unexpected token while reading JSON',
+      'Unexpected end of JSON',
+      'Unterminated string in JSON at position 17',
+      'Failed to parse JSON',
+      'JSON decoding error',
+      'JSON deserialisation error',
+      'The parallel requests limit was reached',
+      'Your account exceeded its token usage limit',
+      'The number of parallel requests exceeds capacity',
+      'The billing limit has been exceeded',
+      '没有任何欠费，但账户被冻结。',
+      'No evidence of an invalid token was found, but the API key was revoked.',
+      'No billing error occurred, but Unauthorized.',
+      'Quota exceeded for this account',
+      'The request timed out at the gateway',
+      'The service is overloaded',
+      'Rate limit exceeded, retry in one minute',
+      "Model 'gpt-4.1' not found",
+    ]) {
+      const error = { code: 'context_length_exceeded', message: `Prompt is too long. ${fault}.` }
+      expect(classifyPiError(msg(JSON.stringify({ error })), 8192, 400).code, fault).toBe('FORMAT')
+    }
+    const numericLimit = {
+      code: 'context_length_exceeded',
+      message: 'Maximum context length: 403,200 tokens.',
+    }
+    expect(classifyPiError(msg(JSON.stringify({ error: numericLimit })), 8192, 400).code).toBe('OVERFLOW')
+    for (const [label, error, overflow, envelope] of contextWindowErrors)
+      expect(classifyPiError(msg(JSON.stringify({ error, ...envelope })), 8192, 400), label).toEqual({
+        code: overflow ? 'OVERFLOW' : 'FORMAT',
+        message: 'status=400',
+        retryable: false,
+      })
+    expect(classifyPiError(msg(detail), undefined, 400).message).not.toContain('content_refusal')
+    for (const [status, code] of [
+      [429, 'RATE_LIMIT'],
+      [503, 'TRANSPORT'],
+    ] as const)
+      expect(
+        classifyPiError(
+          msg(JSON.stringify({ error: { message: 'temporarily unavailable' } })),
+          undefined,
+          status,
+        ),
+      ).toMatchObject({ code, retryable: true })
+    expect(classifyPiError(msg('400 malformed request'), undefined, 400).message).toBe('status=400')
+  })
+
+  it('accepts only complete 400 diagnostics from the matching SDK route', () => {
+    const refusal = '{"error":{"code":"content_filter"}}'
+    const blocked = '{"error":{"code":"content_filter","status":429}}'
+    for (const [api, provider, prefix] of [
+      ['azure-openai-responses', 'gw', 'Azure OpenAI API error'],
+      ['openai-responses', 'openai', 'OpenAI API error'],
+      ['openai-responses', 'gw', 'gw API error'],
+      ['mistral-conversations', 'mistral', 'Mistral API error'],
+    ] as const) {
+      const classify = (text: string) => classifyPiError({ ...msg(text), api, provider }, undefined, 400)
+      for (const body of [refusal, '400 ' + refusal])
+        expect(classify(prefix + ' (400): ' + body)).toMatchObject({
+          message: 'status=400 content_refusal',
+          retryable: false,
+        })
+      for (const diagnostic of [
+        prefix + ' (400): ' + blocked,
+        prefix + ' (503): ' + refusal,
+        prefix + ' (400): 429 ' + refusal,
+        'unexpected SDK error (400): ' + refusal,
+        prefix + ' (400): {"status":503',
+        prefix + ' (400): ' + refusal + '... [truncated 12 chars]',
+        'invalid 503 document',
+        'Azure OpenAI API error: prompt is too long',
+      ])
+        expect(classify(diagnostic)).toEqual({ code: 'FORMAT', message: 'status=400', retryable: false })
+    }
+  })
+
   it('reads an account out of quota from its words, whatever status the gateway chose', () => {
     // llm.sg and other New API gateways answer an empty account with 403 and a Chinese message.
     const gateway = classifyPiError(
@@ -119,6 +393,7 @@ describe('classifyPiError', () => {
 
   it.each([
     ['401 Unauthorized: invalid api key sk-abc', 'AUTH', false, undefined],
+    ['No API key found for this provider', 'AUTH', false, undefined],
     ['429 Too Many Requests, retry-after: 7', 'RATE_LIMIT', true, 7000],
     ['rate limit exceeded', 'RATE_LIMIT', true, 1000],
     ['402 insufficient credit', 'QUOTA', false, undefined],
@@ -136,6 +411,51 @@ describe('classifyPiError', () => {
     // The provider's own words are never forwarded; a key quoted back in an error message would
     // otherwise land in an event that is stored and displayed.
     expect(c.message).not.toContain('sk-abc')
+  })
+
+  it('requires a complete bounded HTTP body and leaves the SDK response readable', async () => {
+    const body = JSON.stringify({ error: { code: 'content_filter' } })
+    const model = toPiModel(route, route.models[0]!, {})
+    const observe = (res: Response, signal = new AbortController().signal) =>
+      observeBadRequest(res, model, signal)
+    const response = (content: BodyInit, headers: Record<string, string> = {}) =>
+      new Response(content, { status: 400, headers: { 'content-type': 'application/json', ...headers } })
+    const bytes = new TextEncoder().encode(body)
+    for (const size of [32_768, 32_769]) {
+      const padded = body.padEnd(size)
+      const res = response(padded)
+      expect(await observe(res)).toBe(size === 32_768 ? 'refusal' : 'conflict')
+      expect(await res.text()).toBe(padded)
+    }
+    const used = response(body)
+    await used.text()
+    for (const res of [
+      used,
+      response('{'),
+      response(new Uint8Array([...bytes, 0xff])),
+      response(body, { 'content-length': String(bytes.length + 1) }),
+      response('content_filter'),
+      response(
+        new ReadableStream({
+          start(c) {
+            c.error(new Error('private'))
+          },
+        }),
+      ),
+    ])
+      expect(await observe(res)).toBe('conflict')
+    const abort = new AbortController()
+    const stalled = response(
+      new ReadableStream({
+        start(c) {
+          c.enqueue(bytes)
+        },
+      }),
+    )
+    const pending = observe(stalled, abort.signal)
+    abort.abort()
+    expect(await pending).toBe('conflict')
+    await stalled.body?.cancel()
   })
 
   it('retains only allowlisted network facts from nested causes and body failures', async () => {

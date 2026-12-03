@@ -1,4 +1,5 @@
 import type { ConfigModel, ModelRecord, ModelSettings } from '@agnes/protocol'
+import { minimumContextBudget } from '@agnes/protocol'
 import { ConfigurationError } from './configuration-error.js'
 
 const levels = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -38,6 +39,7 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
           'mediaCapabilities',
           'mediaWire',
           'input',
+          'inputUserOverride',
         ].includes(key),
     )
   )
@@ -46,7 +48,7 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
   if (
     typeof value.name !== 'string' ||
     value.name.length === 0 ||
-    value.name.length > 256 ||
+    [...value.name].length > 256 ||
     /\p{Cc}/u.test(value.name)
   )
     return undefined
@@ -67,6 +69,11 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
       value.input.some((one) => one !== 'text' && one !== 'image'))
   )
     return undefined
+  if (
+    'inputUserOverride' in value &&
+    (typeof value.inputUserOverride !== 'boolean' || (value.inputUserOverride && !value.input))
+  )
+    return undefined
   if ('reasoning' in value && typeof value.reasoning !== 'boolean') return undefined
   if (
     'contextWindow' in value &&
@@ -82,7 +89,8 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
       !['input', 'output', 'cacheRead', 'cacheWrite'].every(
         (key) =>
           typeof (value.cost as Record<string, unknown>)[key] === 'number' &&
-          Number.isFinite((value.cost as Record<string, unknown>)[key] as number),
+          Number.isFinite((value.cost as Record<string, unknown>)[key] as number) &&
+          (value.cost as Record<string, number>)[key]! >= 0,
       ))
   )
     return undefined
@@ -110,6 +118,24 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
   return model
 }
 
+export function checkedConfigModel(model: ConfigModel) {
+  const checked = normalizeConfigModel(model)
+  if (!checked) throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  return checked
+}
+
+/** Keep each durable preference only while the current model still supports it. */
+export function revalidateDefaults(
+  model: ConfigModel,
+  previous: ConfigModel['defaultSettings'],
+): ConfigModel {
+  const { defaultSettings: _old, ...base } = model
+  const settings = Object.fromEntries(
+    Object.entries(previous ?? {}).filter(([key, value]) => supportsModelSettings(base, { [key]: value })),
+  )
+  return Object.keys(settings).length ? { ...base, defaultSettings: settings } : base
+}
+
 export function supportsModelSettings(
   model: Pick<ConfigModel, 'reasoning' | 'thinkingLevelMap' | 'thinkingEfforts' | 'contextWindow'>,
   settings: ModelSettings,
@@ -121,7 +147,8 @@ export function supportsModelSettings(
       (reasoning === true && (!map || Object.hasOwn(map, settings.thinking)))) &&
     (settings.contextWindow === undefined ||
       model.contextWindow === undefined ||
-      settings.contextWindow <= model.contextWindow)
+      (settings.contextWindow >= minimumContextBudget(model.contextWindow) &&
+        settings.contextWindow <= model.contextWindow))
   )
 }
 
@@ -133,13 +160,30 @@ export function configModel(record: ModelRecord, saved?: ConfigModel): ConfigMod
     name: effective.name,
     reasoning: effective.reasoning,
     input: [...effective.input],
+    ...(saved?.inputUserOverride ? { inputUserOverride: true } : {}),
     ...(effective.thinkingLevelMap ? { thinkingLevelMap: effective.thinkingLevelMap } : {}),
     contextWindow: effective.contextWindow,
+    maxTokens: effective.maxTokens,
     ...(saved?.thinkingEfforts === undefined ? {} : { thinkingEfforts: saved.thinkingEfforts }),
     ...(saved?.defaultSettings === undefined ? {} : { defaultSettings: saved.defaultSettings }),
     ...(saved?.mediaCapabilities === undefined ? {} : { mediaCapabilities: [...saved.mediaCapabilities] }),
     ...(saved?.mediaWire === undefined ? {} : { mediaWire: saved.mediaWire }),
   }
+}
+
+/** Preserve retired rows for Settings while excluding their accounts from default routing. */
+export async function staticAccountModels(
+  catalogue: Promise<{ records: ModelRecord[] }>,
+  account: { accountId: string; model: string; models: ConfigModel[] },
+  unavailable: Set<string>,
+): Promise<ConfigModel[]> {
+  const { records } = await catalogue.catch(() => ({ records: [] }))
+  const byId = new Map(records.map((record) => [record.id, record]))
+  if (!byId.has(account.model)) unavailable.add(account.accountId)
+  return account.models.map((saved) => {
+    const record = byId.get(saved.id)
+    return record ? configModel(record, saved) : structuredClone(saved)
+  })
 }
 
 /** Project an installed catalogue while retaining each model's saved configuration. */
@@ -171,13 +215,40 @@ export function applyModelConfiguration(record: ModelRecord, saved?: ConfigModel
   }
 }
 
+export function resetInputOverrides(models: unknown) {
+  return new Set<string>(
+    Array.isArray(models) ? models.filter((m) => m?.inputUserOverride === false).map((m) => m.id) : [],
+  )
+}
+
+/** Only explicit choices survive a fresh endpoint listing. */
+export function explicitModelInputs(
+  models: ConfigModel[],
+  reset: ReadonlySet<string>,
+  legacyCatalogue = false,
+) {
+  return models.map((model) => {
+    if (!reset.has(model.id) && model.inputUserOverride) return model
+    if (
+      legacyCatalogue &&
+      !reset.has(model.id) &&
+      model.maxTokens === undefined &&
+      model.input?.length === 1 &&
+      model.input[0] === 'text'
+    )
+      return { ...model, inputUserOverride: true }
+    const { input: _echo, inputUserOverride: _flag, ...rest } = model
+    return rest
+  })
+}
+
 /** Catalogue accounts may customize input types and media generation declarations, never introduce models. */
 export function applyInputOverrides(models: ConfigModel[], value: unknown): ConfigModel[] {
   if (value === undefined) return models
   if (!Array.isArray(value) || value.length === 0 || value.length > 4096)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
   const declarations = value.map(normalizeConfigModel)
-  const allowedKeys = new Set(['id', 'name', 'input', 'mediaCapabilities', 'mediaWire'])
+  const allowedKeys = new Set(['id', 'name', 'input', 'inputUserOverride', 'mediaCapabilities', 'mediaWire'])
   if (
     declarations.some(
       (m) =>
@@ -194,7 +265,9 @@ export function applyInputOverrides(models: ConfigModel[], value: unknown): Conf
     if (!found) return m
     const next: ConfigModel = {
       ...m,
-      ...(found.input !== undefined ? { input: [...found.input] } : {}),
+      ...(found.input !== undefined && found.inputUserOverride !== false
+        ? { input: [...found.input], inputUserOverride: true }
+        : {}),
     }
     if (found.mediaCapabilities !== undefined) {
       if (found.mediaCapabilities.length > 0) next.mediaCapabilities = [...found.mediaCapabilities]

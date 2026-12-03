@@ -24,6 +24,7 @@ const valid: { [E in HookEvent]: HookReturnMap[E] } = {
   request_error: undefined,
   tool_call: { allow: false, reason: 'refused' },
   tool_result: {
+    reminder: { reasonCode: 'rule', ruleIds: ['r0'] },
     result: {
       content: [
         { type: 'text', text: 'done' },
@@ -73,7 +74,7 @@ describe('author hook return boundary', () => {
     expect(input.result.terminate).toBe(true)
   })
 
-  it.each(['enforcement', 'authz', 'toolUseId', 'transformedBy', 'structured', 'code'])(
+  it.each(['enforcement', 'authz', 'toolUseId', 'transformedBy', 'code'])(
     'refuses author-controlled ledger %s',
     (key) => {
       expect(() => authorHookReturn('tool_result', { result: { content: [], [key]: {} } })).toThrow(

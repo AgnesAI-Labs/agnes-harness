@@ -1,3 +1,4 @@
+import { piHttpError, windowErrorRoutes } from '@agnes/ai/testkit'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { CoreError } from '@agnes/core-common/types'
@@ -27,6 +28,7 @@ import {
 } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, immediateTimers, openSession, readTool, shellTool } from './helpers/open-session.js'
+import { mediaPng } from './helpers/request-media-png.js'
 
 async function primed(
   scripts: Script[],
@@ -64,8 +66,7 @@ it('reuses context hooks within a turn and moves changed context to a tail note'
   )
   expect(calls).toBe(1)
   expect(provider.requests).toHaveLength(3)
-  const first = provider.requests[0]
-  const second = provider.requests[1]
+  const [first, second] = provider.requests
   if (!first || !second) throw new Error('missing request')
   expect(second.system).toBe(first.system)
   expect(first.messages.at(-1)?.content).toEqual([{ type: 'text', text: '[hook context]\nfirst' }])
@@ -125,13 +126,12 @@ it('recomputes the context hook when the primary model changes mid-turn', async 
   expect(calls).toBe(2)
 })
 
-const mediaJpeg = Uint8Array.from([
-  0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0xff,
-  0xd9,
-])
-const mediaDigest = sha256Hex(mediaJpeg)
+const mediaDigest = sha256Hex(mediaPng)
 const mediaRuntime = {
-  readArtifact: async ({ sha256 }: { sha256: string }) => (sha256 === mediaDigest ? mediaJpeg : undefined),
+  readArtifact: async ({ sha256 }: { sha256: string }) => {
+    if (sha256 !== mediaDigest) return undefined
+    return mediaPng
+  },
   surfaceLimits: {
     maxLedgerEvents: 32,
     maxSurfaceNodes: 32,
@@ -152,7 +152,7 @@ const mediaRuntime = {
   },
 }
 
-function mediaRegistry(toolName = 'computer_use', bytes = mediaJpeg, mime = 'image/jpeg'): ToolRegistry {
+function mediaRegistry(toolName = 'computer_use', bytes = mediaPng, mime = 'image/png'): ToolRegistry {
   const registry = new ToolRegistry()
   registry.add(
     {
@@ -324,7 +324,7 @@ describe('Inference segment', () => {
         readArtifact: async ({ sha256 }: { sha256: string }) => {
           reads += 1
           if (sha256 !== mediaDigest) return undefined
-          return reads === 1 ? mediaJpeg : REQUEST_MEDIA_ARTIFACT_RECLAIMED
+          return reads === 1 ? mediaPng : REQUEST_MEDIA_ARTIFACT_RECLAIMED
         },
       },
       imageInputTokenFallback: ({ imageCount }) => ({ tokens: 128, imageCount }),
@@ -362,7 +362,7 @@ describe('Inference segment', () => {
         surfaceLimits: { ...mediaRuntime.surfaceLimits, maxSurfaceNodes: 2 },
         readArtifact: async ({ sha256 }: { sha256: string }) => {
           reads += 1
-          return reads === 1 && sha256 === mediaDigest ? mediaJpeg : undefined
+          return reads === 1 && sha256 === mediaDigest ? mediaPng : undefined
         },
       },
       imageInputTokenFallback: ({ imageCount }) => ({ tokens: 128, imageCount }),
@@ -1497,6 +1497,21 @@ describe('Inference segment', () => {
       expect(session.pendingEffects()).toEqual([])
     },
   )
+
+  describe.each(windowErrorRoutes)('%s', (api, cases) => {
+    it.each(cases.map(([label, error, overflow, envelope]) => ({ label, error, overflow, envelope })))(
+      'handles $label from the SDK during normal inference',
+      async ({ error, overflow, envelope }) => {
+        const event = await piHttpError(api, error, 400, envelope)
+        expect(event).toMatchObject({ code: overflow ? 'OVERFLOW' : 'FORMAT', retryable: false })
+        const { session } = await primed([[sent(), event]])
+        session.compaction = { shouldCompact: () => false, onOverflow: () => 'compaction' }
+        expect(await session.runInference()).toEqual({ phase: overflow ? 'compaction' : 'failure_drain' })
+        if (overflow) expect(session.op()?.phase).toMatchObject({ kind: 'compaction', reason: 'overflow' })
+        await session.close()
+      },
+    )
+  })
 
   it('an overflow becomes a compaction only when the port asks for one', async () => {
     const over: Script = [

@@ -23,14 +23,16 @@ import {
   remintRequestWithMaxTokens,
 } from '../src/request/derive.js'
 import { createEnvelopeCache } from '../src/request/envelope-cache.js'
+import { sanitizeToolRows } from '../src/request/legacy-image-surface.js'
 import { mintFrom } from '../src/request/mint.js'
 import { toProviderRequest } from '../src/request/to-provider.js'
 import { applyBeforeRequestPatches } from '../src/request/transforms.js'
 import { defaultLoops } from '../testkit/loops.js'
 import { fakeProvider, sent, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
-import { noTimers, testFsOps } from './helpers/open-session.js'
+import { noTimers, openSession, testFsOps } from './helpers/open-session.js'
 import { toolCallLookup } from './helpers/request-media-lookup.js'
+import { mediaPng as png } from './helpers/request-media-png.js'
 
 const actor = { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} }
 const limits = {
@@ -51,11 +53,7 @@ const surfaceLimits = {
   maxCandidateBytes: 2048,
   maxCandidatePixels: 2048,
 }
-const jpeg = Uint8Array.from([
-  0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0xff,
-  0xd9,
-])
-const sha256 = sha256Hex(jpeg)
+const sha256 = sha256Hex(png)
 const tool = {
   name: 'computer_use',
   description: 'computer use',
@@ -193,7 +191,7 @@ async function media(source = fixture(), mainModelInput: readonly ('text' | 'ima
     signal: new AbortController().signal,
     surface: source.surface,
     lookupToolCalls: toolCallLookup(source.ledger),
-    readArtifact: () => jpeg,
+    readArtifact: () => png,
     surfaceLimits,
     mediaLimits: limits,
     mainModelInput,
@@ -208,7 +206,7 @@ async function auxiliaryMedia(source = fixture()) {
     signal: new AbortController().signal,
     surface: source.surface,
     lookupToolCalls: toolCallLookup(source.ledger),
-    readArtifact: () => jpeg,
+    readArtifact: () => png,
     surfaceLimits,
     mediaLimits: limits,
     mainModelInput: ['text'],
@@ -221,6 +219,7 @@ function derive(
   selectedSurface = fixture().surface,
   mediaSessionKey = 'session-a',
   auxiliaryVision?: ReturnType<typeof prepareAuxiliaryVisionDerivedText>,
+  userModel?: ModelRecord,
 ) {
   return deriveRequest({
     kind: 'turn',
@@ -233,12 +232,79 @@ function derive(
     envelopeNonceFor: () => undefined,
     envelopeCache: createEnvelopeCache(),
     media: prepared,
+    ...(userModel
+      ? {
+          inlineImages: {
+            model: userModel,
+            canRead: true,
+            requiredImageSeqs: new Set([3]),
+            fitOptionalToolImages: true,
+          },
+        }
+      : {}),
     mediaSessionKey,
     ...(auxiliaryVision ? { auxiliaryVision } : {}),
   })
 }
 
 describe('request media derive and provider wire', () => {
+  it('keeps required user pixels when the wire budget has no space for an optional screenshot', async () => {
+    const source = fixture()
+    const image = {
+      type: 'image',
+      mimeType: 'image/png',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
+    }
+    const user = { ...source.ledger[1]!, type: 'user/message', seq: 3, data: { content: [image] } }
+    const surface = computeSurface([...source.ledger, user], {})
+    const prepared = await media(source)
+    const both = derive(prepared, surface, 'session-a', undefined, imageModel)
+    const bytes = Buffer.byteLength(JSON.stringify(both.request)) + 8
+    const onlyUser = derive(prepared, surface, 'session-a', undefined, {
+      ...imageModel,
+      inputLimits: { maxRequestBytes: bytes },
+    })
+    expect(onlyUser.header.media?.route).toBe('text-only')
+    const wire = toProviderRequest(onlyUser.request, {
+      sessionKey: 'session-a',
+      derivedHash: onlyUser.header.derived_hash,
+    })
+    expect(wire.messages.flatMap((m) => m.content.filter((b) => b.type === 'image'))).toEqual([image])
+  })
+  it('shares count and wire capacity between legacy screenshots, verified tool refs and a required photo', async () => {
+    const source = fixture(),
+      prepared = await media(source)
+    const img = { type: 'image', mimeType: 'image/png', data: Buffer.from(png).toString('base64') }
+    const row = source.ledger[1]!
+    const legacy = (seq: number) => ({ ...row, seq, data: { ...(row.data as object), content: [img] } })
+    const user = { ...row, type: 'user/message', seq: 5, data: { content: [img] } }
+    const { session } = await openSession({ key: 'session-a', provider: fakeProvider([]) })
+    // A newer immutable reference claims the only slot before an older raw result is decoded.
+    const irrelevant = {
+      ...row,
+      seq: 1,
+      data: { ...(row.data as object), content: [{ ...img, data: 'invalid' }] },
+    }
+    const order = computeSurface([irrelevant, row], {})
+    const preselected = await sanitizeToolRows(session, order, imageModel, 1, () => order)
+    expect(JSON.stringify(preselected[0]?.event.data)).toContain('tool image omitted')
+    const run = async (rows: typeof source.ledger, cap = 1, maxRequestBytes = 100_000) => {
+      const out = derive(
+        prepared,
+        await sanitizeToolRows(session, computeSurface(rows, {}), imageModel, cap),
+        'session-a',
+        undefined,
+        { ...imageModel, inputLimits: { images: { maxPerRequest: cap }, maxRequestBytes } },
+      )
+      return toProviderRequest(out.request, { sessionKey: 'session-a', derivedHash: out.header.derived_hash })
+        .messages.filter((m) => m.content.some((b) => b.type === 'image'))
+        .map((m) => m.role)
+    }
+    expect(await run([...source.ledger, legacy(3), legacy(4)])).toEqual(['tool_result'])
+    expect(await run([...source.ledger, legacy(3), legacy(4)], 2)).toEqual(['tool_result', 'tool_result'])
+    expect(await run([...source.ledger, legacy(3), legacy(4), user])).toEqual(['user'])
+    expect(await run([...source.ledger, legacy(3), legacy(4)], 2, 1)).toEqual([])
+  })
   it.each(['computer_use', 'document_read'])(
     'persists authenticated %s media and emits adjacent label/image blocks',
     async (sourceTool) => {
@@ -494,7 +560,7 @@ describe('request media derive and provider wire', () => {
     })
     expect(wire.messages[0]?.content.map((block) => block.type)).toEqual(['text'])
     expect(JSON.stringify(wire)).toContain('vision_unavailable')
-    expect(JSON.stringify(wire)).not.toContain(Buffer.from(jpeg).toString('base64'))
+    expect(JSON.stringify(wire)).not.toContain(Buffer.from(png).toString('base64'))
 
     const admissionClosed = await terminalOutcome(prepared, [], false)
     const closedProjection = prepareAuxiliaryVisionDerivedText({

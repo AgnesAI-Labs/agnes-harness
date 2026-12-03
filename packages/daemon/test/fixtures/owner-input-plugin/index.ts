@@ -22,6 +22,7 @@ import { initializeHome } from '@agnes/host'
 import type { DecisionHandle, PackageOperationReceipt, SessionViewResult } from '@agnes/protocol'
 import { createClient, memoryJournal } from '@agnes/sdk'
 import type { OwnerInputTrace } from '../../../src/supervisor/managed-input-trace.js'
+import { SOURCE_WORKER_STARTUP_MS } from '../../source-transpile-cache.js'
 import { startLoopProvider } from '../loop-provider.js'
 import { bounded, STEP_MS, spawnDaemon, stopDaemon, writeProfile } from '../managed-probe.js'
 
@@ -128,7 +129,7 @@ export const main = {
  */
 function companionSource(exchange: string) {
   return `
-import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const exchange = ${JSON.stringify(exchange)}
 const pending = new Set()
@@ -144,6 +145,8 @@ async function answer(init, file) {
     reply(id, { ok: true, value: (await init[area][method](...args)) ?? null })
   } catch (error) {
     reply(id, { ok: false, error: { message: String(error?.message), code: error?.code, data: error?.data } })
+  } finally {
+    rmSync(join(exchange, file), { force: true })
   }
 }
 async function onEvent(event) {
@@ -180,6 +183,7 @@ export const main = {
           return { state: 'settled' }
         })
         init.ready()
+        writeFileSync(join(exchange, 'ready'), String(process.pid))
         return {}
       },
     })
@@ -270,8 +274,9 @@ function writePlugins(root: string, workspace: string) {
 export async function until<T>(
   read: () => Promise<T | undefined> | T | undefined,
   label: string,
+  ms = STEP_MS,
 ): Promise<T> {
-  const deadline = Date.now() + STEP_MS
+  const deadline = Date.now() + ms
   for (;;) {
     const value = await read()
     if (value !== undefined) return value
@@ -352,9 +357,15 @@ export async function openHarness(name: string) {
     for (const client of clients) await client?.close().catch(() => undefined)
   }
   const boot = async () => {
+    const ready = join(companionDir, 'ready')
+    const restarting = existsSync(ready)
+    rmSync(ready, { force: true })
     daemon = spawnDaemon(daemonEntry, [root, root, faults], root)
     await bounded(daemon.ready, 'source daemon boot')
     await connect()
+    // A listening daemon may still be starting its companion after a cold restart.
+    if (restarting)
+      await until(() => existsSync(ready) || undefined, 'companion service ready', SOURCE_WORKER_STARTUP_MS)
   }
   const lost = async () => {
     const exited = daemon?.exited
