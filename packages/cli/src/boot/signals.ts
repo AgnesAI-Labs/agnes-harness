@@ -32,7 +32,8 @@ export type SignalOptions = {
  * the same ladder is installed around a single `-p` run, and leaving the handlers behind after that
  * run would keep the process listening on signals nothing is left to answer.
  */
-export function installSignalLadder(ctl: SignalCtl, o: SignalOptions): () => void {
+export function installSignalLadder(ctl: SignalCtl, o: SignalOptions) {
+  let grace: NodeJS.Timeout | undefined
   const proc = o.proc ?? process
   let armed = false
   const handlers = new Map<string, () => void>()
@@ -57,9 +58,11 @@ export function installSignalLadder(ctl: SignalCtl, o: SignalOptions): () => voi
       const leave = (c: number): void => {
         if (left) return
         left = true
+        clearTimeout(grace)
+        grace = undefined
         o.exit(c)
       }
-      const timer = setTimeout(() => {
+      grace = setTimeout(() => {
         o.log?.(`shutdown exceeded ${o.graceMs} ms`)
         leave(code)
       }, o.graceMs)
@@ -70,7 +73,6 @@ export function installSignalLadder(ctl: SignalCtl, o: SignalOptions): () => voi
           await ctl.cancel().catch(() => undefined)
           await ctl.close().catch(() => undefined)
         } finally {
-          clearTimeout(timer)
           leave(code)
         }
       })()
@@ -78,7 +80,8 @@ export function installSignalLadder(ctl: SignalCtl, o: SignalOptions): () => voi
     handlers.set(sig, h)
     proc.on(sig, h)
   }
-  return () => {
+  const off = () => {
     for (const [sig, h] of handlers) proc.off(sig, h)
   }
+  return Object.assign(off, { outputProgress: () => grace?.refresh() })
 }

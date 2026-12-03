@@ -4,6 +4,7 @@ export const PACKAGE_NAME = '@agnes/host' as const
 export {
   projectDeliverableSources,
   projectFactChain,
+  projectTreeSpend,
   REQUEST_MEDIA_ARTIFACT_RECLAIMED,
   SCAN_PAGE_MAX,
   type ScanRead,
@@ -41,6 +42,7 @@ export {
   initializeHome,
   initializeHomeLocked,
   initializeLlmsgHomeLocked,
+  prepareWindowsPrivateDatabase,
 } from '@agnes/host-common/home-initialize'
 export {
   HOME_LAYOUT_VERSION,

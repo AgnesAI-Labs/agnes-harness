@@ -105,6 +105,7 @@ import {
   ScheduleTarget,
   ScheduleView,
 } from '../src/schedules.js'
+import { ScopedPromptRequest } from '../src/scoped-prompt.js'
 import { SessionIntegrityParams, SessionIntegrityStatus } from '../src/session-integrity.js'
 import { SessionRuntimeDescriptor, SessionRuntimeParams } from '../src/session-runtime.js'
 import { SessionToolsParams, SessionToolsResult } from '../src/session-tools.js'
@@ -352,6 +353,35 @@ ajv.addSchema(BridgeDoc)
 ajv.addSchema(WorkerDoc)
 
 ajv.addSchema(acpSchemaDoc, 'acp')
+const SCOPED_PROMPT_ID = 'https://agnes.dev/scoped-prompt'
+ajv.addSchema({
+  $id: SCOPED_PROMPT_ID,
+  $defs: {
+    ...(acpSchemaDoc.$defs as Record<string, unknown>),
+    ScopedPromptRequest: {
+      allOf: [
+        { $ref: '#/$defs/PromptRequest' },
+        {
+          type: 'object',
+          required: ['_meta'],
+          properties: {
+            _meta: {
+              type: 'object',
+              required: ['ai.agnes.harness'],
+              properties: {
+                'ai.agnes.harness': {
+                  type: 'object',
+                  required: ['permissionReceipt'],
+                  properties: { permissionReceipt: { type: 'string', minLength: 36, maxLength: 36 } },
+                },
+              },
+            },
+          },
+        },
+      ],
+    },
+  },
+})
 
 const SESSION_ID = 'https://agnes.ai/schema/session-v1.json'
 const AGNES_ID = 'https://agnes.ai/schema/agnes-v1.json'
@@ -767,6 +797,18 @@ const AGNES_DEFS: Record<string, TSchema> = {
   DiagnosticRecord: AgnesGen.DiagnosticRecord,
   DiagnosticsCollectParams: AgnesGen.DiagnosticsCollectParams,
   DiagnosticsCollectResult: AgnesGen.DiagnosticsCollectResult,
+  ShareCreateParams: AgnesGen.ShareCreateParams,
+  ShareSnapshot: AgnesGen.ShareSnapshot,
+  ShareCreateResult: AgnesGen.ShareCreateResult,
+  ShareOpenParams: AgnesGen.ShareOpenParams,
+  ShareRevokeParams: AgnesGen.ShareRevokeParams,
+  ShareAuditEntry: AgnesGen.ShareAuditEntry,
+  ShareAuditResult: AgnesGen.ShareAuditResult,
+  TreeUsageTokens: AgnesGen.TreeUsageTokens,
+  TreeUsageChild: AgnesGen.TreeUsageChild,
+  PermissionAdmission: AgnesGen.PermissionAdmission,
+  ResumePermissionParams: AgnesGen.ResumePermissionParams,
+  TreeUsageResult: AgnesGen.TreeUsageResult,
   DiagnosticsEventsParams: AgnesGen.DiagnosticsEventsParams,
   DiagnosticsEventsResult: AgnesGen.DiagnosticsEventsResult,
   SessionMeta: AgnesGen.SessionMeta,
@@ -5157,6 +5199,84 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     },
     invalid: [{ collectedAt: 'x', agh: {}, runtime: {}, logs: [] }],
   },
+  ShareCreateParams: { note: 'required properties are enforced', valid: { sessionId: 's' }, invalid: [{}] },
+  ShareSnapshot: {
+    note: 'required properties are enforced',
+    valid: {
+      shareId: 'synthetic1',
+      contentSha256: '0000000000000000000000000000000000000000000000000000000000000000',
+      expiresAt: 1,
+      events: [],
+    },
+    invalid: [{}],
+  },
+  ShareCreateResult: {
+    note: 'required properties are enforced',
+    valid: {
+      token: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      snapshot: {
+        shareId: 'synthetic1',
+        contentSha256: '0000000000000000000000000000000000000000000000000000000000000000',
+        expiresAt: 1,
+        events: [],
+      },
+    },
+    invalid: [{}],
+  },
+  ShareOpenParams: {
+    note: 'required properties are enforced',
+    valid: { shareId: 'synthetic1', token: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+    invalid: [{}],
+  },
+  ShareRevokeParams: {
+    note: 'required properties are enforced',
+    valid: { sessionId: 's', shareId: 'synthetic1' },
+    invalid: [{}],
+  },
+  ShareAuditEntry: {
+    note: 'required properties are enforced',
+    valid: { shareId: 'synthetic1', at: 1, action: 'create' },
+    invalid: [{}],
+  },
+  ShareAuditResult: { note: 'required properties are enforced', valid: { entries: [] }, invalid: [{}] },
+  TreeUsageTokens: {
+    note: 'required properties are enforced',
+    valid: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+    invalid: [{}],
+  },
+  TreeUsageChild: {
+    note: 'required properties are enforced',
+    valid: {
+      childKey: 'c',
+      originSessionKey: 'c',
+      settlementRevision: 1,
+      forkBoundarySeq: 0,
+      tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      billingComplete: false,
+      treeTokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      treeBillingComplete: false,
+    },
+    invalid: [{}],
+  },
+  PermissionAdmission: {
+    note: 'an admission binds one prompt',
+    valid: { receipt: '0'.repeat(36) },
+    invalid: [{}],
+  },
+  ResumePermissionParams: {
+    note: 'permission is required',
+    valid: { sessionId: 's', permission: 'read-only' },
+    invalid: [{}],
+  },
+  TreeUsageResult: {
+    note: 'required properties are enforced',
+    valid: {
+      treeTotals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      treeBillingComplete: false,
+      byChild: {},
+    },
+    invalid: [{}],
+  },
   DiagnosticsEventsParams: {
     note: 'one bounded ledger page',
     valid: { sessionId: 's', afterSeq: 0, limit: 500, maxBytes: 1048576 },
@@ -9447,6 +9567,7 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
   'https://agnes.ai/schema/channel.json': ChannelDefs,
   'https://agnes.ai/schema/bridge.json': BridgeDefs,
   [ACP_ID]: ACP_DEFS,
+  [SCOPED_PROMPT_ID]: { ScopedPromptRequest, PromptResponse: AcpGen.PromptResponse },
 }
 
 // Registration has to *be* the comparison, not a precondition for one. These calls used to be five
@@ -9778,6 +9899,41 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     fileId: 'https://agnes.ai/schema/agnes-v1.json',
     params: 'ManagedInputDecideParams',
     result: 'ManagedInputDecideResult',
+  },
+  '_agnes/v1/session.share.create': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'ShareCreateParams',
+    result: 'ShareCreateResult',
+  },
+  '_agnes/v1/session.share.open': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'ShareOpenParams',
+    result: 'ShareSnapshot',
+  },
+  '_agnes/v1/session.share.revoke': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'ShareRevokeParams',
+    result: 'Empty',
+  },
+  '_agnes/v1/session.share.audit': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'SessionIdParams',
+    result: 'ShareAuditResult',
+  },
+  '_agnes/v1/session.resumePermission': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'ResumePermissionParams',
+    result: 'PermissionAdmission',
+  },
+  '_agnes/v1/session.promptWithPermission': {
+    fileId: SCOPED_PROMPT_ID,
+    params: 'ScopedPromptRequest',
+    result: 'PromptResponse',
+  },
+  '_agnes/v1/session.treeUsage': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'SessionIdParams',
+    result: 'TreeUsageResult',
   },
   '_agnes/v1/session.factChain': {
     fileId: 'https://agnes.ai/schema/agnes-v1.json',
@@ -10986,6 +11142,24 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
     invalid: [{ sessionId: 'owned', target: { kind: 'input', key: 'k1', decision: 'deliver', version: 0 } }],
     note: 'a decision names the version it was shown',
   },
+  '_agnes/v1/session.share.create': AGNES_SAMPLES.ShareCreateParams!,
+  '_agnes/v1/session.share.open': AGNES_SAMPLES.ShareOpenParams!,
+  '_agnes/v1/session.share.revoke': AGNES_SAMPLES.ShareRevokeParams!,
+  '_agnes/v1/session.share.audit': AGNES_SAMPLES.SessionIdParams!,
+  '_agnes/v1/session.resumePermission': AGNES_SAMPLES.ResumePermissionParams!,
+  '_agnes/v1/session.promptWithPermission': {
+    note: 'The scoped prompt requires its admission receipt alongside the ACP prompt.',
+    valid: {
+      sessionId: 's',
+      prompt: [{ type: 'text', text: 'run' }],
+      _meta: { 'ai.agnes.harness': { permissionReceipt: '00000000-0000-4000-8000-000000000001' } },
+    },
+    invalid: [
+      ACP_SAMPLES.PromptRequest!.valid,
+      { sessionId: 's', prompt: [], _meta: { 'ai.agnes.harness': { permissionReceipt: 'short' } } },
+    ],
+  },
+  '_agnes/v1/session.treeUsage': AGNES_SAMPLES.SessionIdParams!,
   '_agnes/v1/session.factChain': {
     valid: { sessionId: 'owned', laneId: 'main', anchor: { kind: 'tool', toolUseId: 'tool-1' } },
     invalid: [
@@ -12031,6 +12205,13 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.control': AGNES_SAMPLES.SessionSteerResult as Sample,
   '_agnes/v1/session.controls': AGNES_SAMPLES.SessionControlStateResult as Sample,
   '_agnes/v1/session.fileUpload': AGNES_SAMPLES.FileUploadResultSchema as Sample,
+  '_agnes/v1/session.share.create': AGNES_SAMPLES.ShareCreateResult!,
+  '_agnes/v1/session.share.open': AGNES_SAMPLES.ShareSnapshot!,
+  '_agnes/v1/session.share.revoke': AGNES_SAMPLES.Empty!,
+  '_agnes/v1/session.share.audit': AGNES_SAMPLES.ShareAuditResult!,
+  '_agnes/v1/session.resumePermission': AGNES_SAMPLES.PermissionAdmission!,
+  '_agnes/v1/session.promptWithPermission': ACP_SAMPLES.PromptResponse as Sample,
+  '_agnes/v1/session.treeUsage': AGNES_SAMPLES.TreeUsageResult!,
   '_agnes/v1/session.factChain': AGNES_SAMPLES.FactChainResult!,
   '_agnes/v1/managedInput.list': AGNES_SAMPLES.ManagedInputListResult!,
   '_agnes/v1/managedInput.get': AGNES_SAMPLES.ManagedInputGetResult!,

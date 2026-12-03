@@ -23,7 +23,7 @@ import { unavailableDecisions, unavailableProjections } from '@agnes/extension-a
 import type { Actor } from '@agnes/protocol'
 import type { CheckpointWorkspaceContext, WorkspaceHookSandbox } from '../workspace/runtime.js'
 import { ToolEffectScope } from './effect-scope.js'
-import { assertNotDenied, FS_DENIED, isDenial } from './fs-guard.js'
+import { assertNotDenied, FS_DENIED, isDenial, WorkspaceOpenRefusal } from './fs-guard.js'
 import type { RejectedBeforeEffectError } from './tool-dispatch.js'
 import type { SeamRuntime } from './wrap.js'
 
@@ -210,6 +210,8 @@ export type FsOps = {
   isConfigPath?(path: string): Promise<boolean>
   read(path: string, opts?: { offset?: number; limit?: number }): Promise<Uint8Array>
   write(path: string, data: Uint8Array | string): Promise<void>
+  readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+  writeVersioned?(path: string, data: Uint8Array, expected: string | null): Promise<string>
   create?(path: string, data: Uint8Array): Promise<{ size: number; sha256: string }>
   list(path: string): Promise<FsEntry[]>
   stat(path: string): Promise<FsStat>
@@ -329,10 +331,34 @@ export function buildToolContext(
   }
   const workspaceFiles: FsOps = {
     read: (path, opts) => d.fsOps.read(path, opts),
+    ...(d.fsOps.readVersioned
+      ? { readVersioned: (path: string, limit?: number) => d.fsOps.readVersioned!(path, limit) }
+      : {}),
+    ...(d.fsOps.writeVersioned
+      ? {
+          async writeVersioned(path: string, data: Uint8Array, expected: string | null) {
+            await checkpointWrite(path, !memory || memory.trustedProvider === true)
+            call.signal.throwIfAborted()
+            try {
+              return await d.fsOps.writeVersioned!(path, data, expected)
+            } catch (error) {
+              if (error instanceof WorkspaceOpenRefusal && (!memory || memory.trustedProvider === true))
+                effects.reject({ code: error.code, message: error.message, path })
+              throw error
+            }
+          },
+        }
+      : {}),
     // A custom provider can perform its own mutation before delegating to the workspace.
     write: async (path, data) => {
       await checkpointWrite(path, !memory || memory.trustedProvider === true)
-      return d.fsOps.write(path, data)
+      try {
+        return await d.fsOps.write(path, data)
+      } catch (error) {
+        if (error instanceof WorkspaceOpenRefusal && (!memory || memory.trustedProvider === true))
+          effects.reject({ code: error.code, message: error.message, path })
+        throw error
+      }
     },
     list: (path) => d.fsOps.list(path),
     stat: (path) => d.fsOps.stat(path),
@@ -739,7 +765,7 @@ export function buildToolContext(
   }
   const proof = memory?.refusedBeforeEffect
   const refuseMemory = proof ? (error: unknown) => proof(error, memorySource) : undefined
-  const write = (run: () => Promise<void>) =>
+  const write = <T>(run: () => Promise<T>) =>
     effects.write(
       () =>
         memory?.readOnly
@@ -756,6 +782,15 @@ export function buildToolContext(
     fs: {
       read: (path, options) => files.read(path, options),
       write: (path, content) => write(() => files.write(path, content)),
+      ...(files.readVersioned
+        ? { readVersioned: (path: string, limit?: number) => files.readVersioned!(path, limit) }
+        : {}),
+      ...(files.writeVersioned
+        ? {
+            writeVersioned: (path: string, data: Uint8Array, expected: string | null) =>
+              write(() => files.writeVersioned!(path, data, expected)),
+          }
+        : {}),
       ...(d.fsOps.create
         ? {
             create: (path: string, data: Uint8Array) =>

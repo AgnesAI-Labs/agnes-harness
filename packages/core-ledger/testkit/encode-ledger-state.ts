@@ -12,6 +12,7 @@ export type EncodedLedgerState = Omit<
   | 'pendingEffects'
   | 'resumedRequests'
   | 'taint'
+  | 'budgetEffects'
   | 'toolCalls'
   | 'refinementRuns'
   | 'refinementEntryMeta'
@@ -33,6 +34,7 @@ export type EncodedLedgerState = Omit<
   pendingEffects: Array<
     [string, LedgerState['pendingEffects'] extends ReadonlyMap<string, infer V> ? V : never]
   >
+  budgetEffects: string[]
   resumedRequests: string[]
   taint: Array<[string, boolean]>
   toolCalls: Array<[string, LedgerState['toolCalls'] extends ReadonlyMap<string, infer V> ? V : never]>
@@ -68,6 +70,7 @@ export function encodeLedgerState(state: LedgerState): EncodedLedgerState {
     completedTurns: [...state.completedTurns],
     lastStep: [...state.lastStep],
     pendingEffects: [...state.pendingEffects],
+    budgetEffects: [...state.budgetEffects.keys()],
     resumedRequests: [...state.resumedRequests],
     taint: [...state.taint],
     toolCalls: [...state.toolCalls],

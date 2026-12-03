@@ -53,3 +53,10 @@ export function stampMeta(event: EventEnvelope, st: MetaState): { meta: HarnessM
   }
   return { meta, next }
 }
+
+export function terminalErrorMeta(event: EventEnvelope) {
+  const error = (event.data as { error?: { code?: unknown; message?: unknown } } | null)?.error
+  return event.type === 'turn/end' && typeof error?.code === 'string' && typeof error.message === 'string'
+    ? { 'ai.agnes.harness.turnError': { code: error.code, message: error.message } }
+    : {}
+}

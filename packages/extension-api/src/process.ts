@@ -6,6 +6,7 @@ export type ProcessExit = Readonly<{
   code: number | null
   signal?: string
   error?: Error
+  sandboxDenial?: string
   stoppedProcesses?: number
 }>
 /** Open is invocation-authorized; the returned process is owned by the session, not the call. */

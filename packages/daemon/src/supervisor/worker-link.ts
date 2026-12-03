@@ -7,6 +7,7 @@ import type {
   McpStatus,
   RuntimeTargetArtifact,
 } from '@agnes/protocol'
+import { rpcError } from '@agnes/protocol'
 import type {
   RequestFrame,
   SessionMethod,
@@ -29,6 +30,7 @@ export type SessionOpenParams = Readonly<{
   binding: WorkspaceBindingFrame
   preset?: string
   permission?: string
+  resumePermission?: string
   agent?: string
   agentDigest?: string
   bundles?: readonly string[]
@@ -38,6 +40,22 @@ export type SessionOpenParams = Readonly<{
   parent?: { key: string; boundarySeq: number }
   outwardCommandRules?: true
 }>
+
+/** Select only wire fields from the pool acquisition, which also carries process-local controls. */
+export const sessionOpenFrame = (opts: SessionOpenParams): SessionOpenParams => ({
+  binding: opts.binding,
+  ...(opts.preset ? { preset: opts.preset } : {}),
+  ...(opts.permission ? { permission: opts.permission } : {}),
+  ...(opts.resumePermission ? { resumePermission: opts.resumePermission } : {}),
+  ...(opts.agent !== undefined ? { agent: opts.agent } : {}),
+  ...(opts.agentDigest !== undefined ? { agentDigest: opts.agentDigest } : {}),
+  ...(opts.bundles !== undefined ? { bundles: opts.bundles } : {}),
+  ...(opts.systemPromptAppend !== undefined ? { systemPromptAppend: opts.systemPromptAppend } : {}),
+  ...(opts.loop ? { loop: opts.loop } : {}),
+  ...(opts.resume ? { resume: true } : {}),
+  ...(opts.parent ? { parent: opts.parent } : {}),
+  ...(opts.outwardCommandRules ? { outwardCommandRules: true as const } : {}),
+})
 
 export type WorkerCommandOptions = {
   historySignal?: AbortSignal
@@ -50,6 +68,8 @@ export class WorkerSessionChannel {
   readonly hello: Promise<SessionOpenResult>
   /** Whether the worker was asked to open the session with outward command rules on. */
   readonly outwardCommandRules: boolean
+  readonly permissionScoped: boolean
+  private closing: Promise<void> | undefined
   private closed = false
 
   constructor(
@@ -59,12 +79,21 @@ export class WorkerSessionChannel {
     private readonly onClosed?: () => void,
     onHistoryProgress?: WorkerCommandOptions['onHistoryProgress'],
     historySignal?: AbortSignal,
+    private readonly fenceProcess?: () => Promise<void>,
   ) {
     this.outwardCommandRules = open.outwardCommandRules === true
+    this.permissionScoped = !!open.resumePermission
     this.hello = worker.openSession(sessionKey, open, {
+      ...(this.permissionScoped ? { timeoutMs: 60_000 } : {}),
       ...(onHistoryProgress ? { onHistoryProgress } : {}),
       ...(historySignal ? { historySignal } : {}),
     })
+  }
+
+  assertReusable(options: Pick<SessionOpenParams, 'resumePermission' | 'outwardCommandRules'>) {
+    if (this.permissionScoped || options.resumePermission) throw rpcError('CAPABILITY_DENIED')
+    if (options.outwardCommandRules && !this.outwardCommandRules)
+      throw rpcError('CAPABILITY_DENIED', { reason: 'OUTWARD_COMMAND_RULES_OFF', sessionId: this.sessionKey })
   }
 
   get alive(): boolean {
@@ -89,14 +118,26 @@ export class WorkerSessionChannel {
     return this.worker.tailSession(this.sessionKey, fromSeq)
   }
 
-  async closeSession(reason = 'session closed'): Promise<void> {
-    if (this.closed) return
+  closeSession(reason = 'session closed'): Promise<void> {
+    if (this.closing) return this.closing
     this.closed = true
-    try {
-      await this.worker.closeSession(this.sessionKey, reason)
-    } finally {
-      this.onClosed?.()
-    }
+    this.closing = this.worker
+      .closeSession(this.sessionKey, reason, this.permissionScoped ? { timeoutMs: 5000 } : {})
+      .catch(async (error) => {
+        if (!this.permissionScoped || !this.fenceProcess) throw error
+        await this.fenceProcess()
+      })
+      .then(
+        () => {
+          this.onClosed?.()
+        },
+        (error: unknown) => {
+          if (this.permissionScoped) this.closing = undefined
+          else this.onClosed?.()
+          throw error
+        },
+      )
+    return this.closing
   }
 
   onExit(handler: () => void): void {
@@ -540,8 +581,17 @@ export class WorkerLink {
     onClosed?: () => void,
     onHistoryProgress?: WorkerCommandOptions['onHistoryProgress'],
     historySignal?: AbortSignal,
+    fenceProcess?: () => Promise<void>,
   ): WorkerSessionChannel {
-    return new WorkerSessionChannel(sessionKey, this, open, onClosed, onHistoryProgress, historySignal)
+    return new WorkerSessionChannel(
+      sessionKey,
+      this,
+      open,
+      onClosed,
+      onHistoryProgress,
+      historySignal,
+      fenceProcess,
+    )
   }
 
   private sendCommand(

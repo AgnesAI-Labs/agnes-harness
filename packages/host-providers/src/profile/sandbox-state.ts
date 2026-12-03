@@ -63,6 +63,55 @@ export class SessionSandboxStore {
   release(key: string): void {
     removeFileDurablySync(this.file(key))
   }
+  /** The Host first verifies the original recipe, then fits the new policy inside that filesystem ceiling.
+   * Provider identity and actual enforcement must still match the durable execution evidence. */
+  verifyTemporary(key: string, execution: SandboxExecutionRecord): void {
+    let record: { execution?: Partial<SandboxExecutionRecord> } | null
+    try {
+      record = JSON.parse(readFileSync(this.file(key), 'utf8'))
+    } catch {
+      throw refusal()
+    }
+    if (
+      typeof record?.execution?.policyDigest !== 'string' ||
+      typeof record.execution.staticConfigHash !== 'string'
+    )
+      throw refusal()
+    const expected = {
+      version: 1,
+      sessionKey: key,
+      execution: {
+        ...execution,
+        policyDigest: record?.execution?.policyDigest,
+        staticConfigHash: record?.execution?.staticConfigHash,
+      },
+    }
+    if (isDeepStrictEqual(record, expected)) return
+    const prior = record.execution
+    if (
+      prior.backend === 'none' &&
+      !prior.enforcement?.boundary &&
+      execution.backend === 'l1' &&
+      execution.probeState === 'ready' &&
+      execution.enforcement.level === 'full' &&
+      execution.enforcement.scope.includes('file') &&
+      (execution.implementation === 'implemented' ||
+        (execution.provider !== 'local' && execution.implementation === 'unknown')) &&
+      prior.enforcement?.scope.every((scope) => execution.enforcement.scope.includes(scope)) &&
+      isDeepStrictEqual(record, {
+        ...expected,
+        execution: {
+          ...expected.execution,
+          backend: prior.backend,
+          implementation: prior.implementation,
+          probeState: prior.probeState,
+          enforcement: prior.enforcement,
+        },
+      })
+    )
+      return
+    throw refusal()
+  }
   verify(key: string, execution: SandboxExecutionRecord, hasHistory: boolean): void {
     const file = this.file(key)
     const expected = { version: 1, sessionKey: key, execution }

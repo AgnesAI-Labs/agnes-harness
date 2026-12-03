@@ -246,9 +246,11 @@ export function scriptedEndpoint(
   return new FakeEndpoint()
     .on('initialize', () => ({
       protocolVersion: 1,
-      agentCapabilities: opts.harnessCapabilities
-        ? { _meta: { 'ai.agnes.harness': opts.harnessCapabilities } }
-        : {},
+      agentCapabilities: {
+        _meta: {
+          'ai.agnes.harness': { unattendedRefusal: true, hardTimeLimit: true, ...opts.harnessCapabilities },
+        },
+      },
       _meta: { agnes: { agnesVersion: '0.0.0-fake' } },
     }))
     .on('_agnes/v1/apis.list', () => ({

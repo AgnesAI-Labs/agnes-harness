@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { resolveAddDirs } from '../src/add-dir.js'
 import { parseArgs } from '../src/args.js'
 import { UsageError } from '../src/errors.js'
-import { runPrint } from '../src/modes/print.js'
+import { runPrint } from '../src/run-print.js'
 import type { Booted } from '../src/types.js'
 import { FAKE_SESSION_ID, scriptedEndpoint } from './fake-endpoint.js'
 
@@ -94,7 +94,12 @@ describe('--add-dir against a daemon (print mode)', () => {
   async function run(advertises: boolean, dirs: string[]) {
     const endpoint = scriptedEndpoint().on('initialize', () => ({
       protocolVersion: 1,
-      agentCapabilities: advertises ? { sessionCapabilities: { additionalDirectories: {} } } : {},
+      agentCapabilities: advertises
+        ? {
+            sessionCapabilities: { additionalDirectories: {} },
+            _meta: { 'ai.agnes.harness': { unattendedRefusal: true } },
+          }
+        : {},
       _meta: { agnes: { agnesVersion: '0.0.0-fake' } },
     }))
     endpoint.on('session/new', () => ({ sessionId: FAKE_SESSION_ID }))

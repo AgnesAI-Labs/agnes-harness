@@ -92,6 +92,8 @@ export type LedgerState = {
   resumedRequests: ReadonlySet<string>
   taint: ReadonlyMap<string, boolean>
   toolCalls: ChunkedMap<string, { seq: Seq; name: string; turn: number; step: number; lane: string }>
+  budgetEffects: ChunkedMap<string, true>
+  exactCreditsUsed?: string
   creditsUsed: number
   /** Background refinement runs by run id, folded from Core's `x/core/refinement-run` rows. */
   refinementRuns: ReadonlyMap<string, RefinementRunRecord>
@@ -140,6 +142,7 @@ export function initialState(): LedgerState {
     resumedRequests: new Set(),
     taint: new Map(),
     toolCalls: ChunkedMap.empty(),
+    budgetEffects: ChunkedMap.empty(),
     creditsUsed: 0,
     refinementRuns: new Map(),
     refinementEntryMeta: new Map(),

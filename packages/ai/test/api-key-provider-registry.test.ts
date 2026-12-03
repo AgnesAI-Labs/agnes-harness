@@ -172,7 +172,7 @@ describe('API-key provider registry', () => {
           expect(events.at(-1)).toMatchObject({ type: 'done', reason: 'stop' })
         }
         expect(auth).toEqual(['Bearer synthetic-live-auth', 'Bearer synthetic-live-auth'])
-        expect(bodies[0]?.max_tokens).toBe(32768)
+        expect(bodies[0]?.max_tokens).toBe(model === 'deepseek-flash' ? 16384 : 256000)
         if (model === 'deepseek-flash') expect(bodies[0]?.thinking).toEqual({ type: 'disabled' })
         expect(bodies[1]?.max_tokens).toBe(32768)
         expect(resolveCalls).toBe(mode === 'oauth' ? 2 : 0)

@@ -1,6 +1,7 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
-import { failureCode, toolFailure } from '../../tools-core/src/guards/feedback.js'
-import { guardedCommandResult } from '../../tools-core/src/guards/output.js'
+import { failureCode, shellFailure } from '../../tools-core/src/guards/feedback.js'
+import { noteShellActivity } from '../../tools-core/src/guards/observed.js'
+import { guardedCommandResult, shellFields } from '../../tools-core/src/guards/output.js'
 import {
   commandNetworkNote,
   DEADLINE_ADVICE,
@@ -57,33 +58,38 @@ export async function runShellJob(
       ? { waitMs: ownWaitMs, capped: false }
       : deadlineWait(ctx, boundedMs, { continues })
     const job = args.background ? started : await jobs.wait(ctx, id, waitMs, { foreground: true })
+    noteShellActivity(ctx.session.key)
     const hint = jobToolsHint(ctx, id)
     if (job.status === 'running' && job.foregroundCode === undefined) {
       if (!args.background && args.timeoutToBackground === false) {
-        await jobs.kill(ctx, id)
+        const killed = await jobs.kill(ctx, id)
         jobs.acknowledge(ctx, id)
         const text = capped
           ? `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}\n${notes.join('\n')}\n[${deadlineStop(ctx, waitMs)}; job ${id} and its process group were killed. ${DEADLINE_ADVICE}]`
           : `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
+        const details = {
+          ...shellFields(ctx, job, killed?.code ?? null, true),
+          jobId: id,
+          code: capped ? 'SHELL_TURN_DEADLINE' : 'SHELL_TIMEOUT',
+        }
         return {
-          ...(ctx.collapseRepeatedOutput
-            ? await guardedCommandResult(ctx, text)
-            : { content: [{ type: 'text' as const, text }] }),
+          ...(await guardedCommandResult(ctx, text, job.stderr, details)),
           isError: true,
-          details: { code: capped ? 'SHELL_TURN_DEADLINE' : 'SHELL_TIMEOUT' },
         }
       }
+      const details = {
+        ...shellFields(ctx, job, null, false),
+        jobId: id,
+        status: 'running',
+        ...(started.sessionId ? { sessionId: started.sessionId } : {}),
+      }
       return {
-        structured: { jobId: id, status: 'running' },
         ...(await guardedCommandResult(
           ctx,
           `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started${args.background ? '' : capped ? ` (foreground wait ${deadlineYield(ctx, waitMs, ownWaitMs)}; the same process continues)` : boundedMs < ownWaitMs ? ` (foreground wait stopped at ${waitMs}ms, the most one call waits (requested ${ownWaitMs}ms); the same process continues)` : ` (foreground wait reached ${waitMs}ms; the same process continues)`}; ${hint}${capped ? `. ${DEADLINE_ADVICE}` : ''}`,
+          job.stderr,
+          details,
         )),
-        details: {
-          jobId: id,
-          status: 'running',
-          ...(started.sessionId ? { sessionId: started.sessionId } : {}),
-        },
       }
     }
     // The command has ended. Its code is the job's, or its own while what it backgrounded still runs.
@@ -97,8 +103,14 @@ export async function runShellJob(
         : ''
     const packageLists = packageListsNote(job.stdout, job.stderr)
     const networkNote = commandNetworkNote(ctx, job.stdout, job.stderr)
+    const details = {
+      ...shellFields(ctx, job, code, false),
+      jobId: id,
+      status: job.status,
+      code,
+      ...(job.sessionId ? { sessionId: job.sessionId } : {}),
+    }
     return {
-      structured: { jobId: id, status: job.status },
       ...(await guardedCommandResult(
         ctx,
         `${shellGuidance(ctx, args.command, job.stoppedProcesses)
@@ -106,27 +118,23 @@ export async function runShellJob(
           .join(
             '',
           )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${packageLists ? `\n${packageLists}` : ''}${networkNote ? `\n${networkNote}` : ''}${ended}${kept}${code === 0 ? '' : '\nCommand failed; inspect job_output and current state, correct the command/arguments before retrying.'}\n[exit ${code}]${job.truncated ? ' [capture limit reached]' : ''}`,
+        job.stderr,
+        details,
       )),
       ...(code === 0 ? {} : { isError: true }),
-      details: {
-        jobId: id,
-        status: job.status,
-        code,
-        ...(job.sessionId ? { sessionId: job.sessionId } : {}),
-      },
     }
   } catch (e) {
     if (id && ctx.signal.aborted) await jobs.kill(ctx, id)
     // Once the job has an id the command is running or has run, so whatever failed after that was
     // reading its result. Saying it could not start would invite running it a second time.
     else if (id)
-      return toolFailure(
+      return shellFailure(
         ctx,
         'SHELL_JOB_UNREAD',
         `command started as job ${id}, but its result could not be read; it may still be running or may have finished. Check job_output for ${id} or job_list before running it again.`,
       )
     if (!id && (e as { code?: string }).code === 'SANDBOX_UNAVAILABLE')
-      return toolFailure(
+      return shellFailure(
         ctx,
         'SHELL_JOB_BACKEND_UNAVAILABLE',
         'command backend unavailable; run a foreground command or ask the user to configure the jobs backend.',
@@ -159,6 +167,6 @@ export async function runShellJob(
                     'SHELL_JOB_FAILED',
                     'command could not be started or continued; inspect job_list/job_output and current state, then choose an accessible cwd and supported interpreter',
                   ]
-    return toolFailure(ctx, failureCode(e, reason[0]), reason[1])
+    return shellFailure(ctx, failureCode(e, reason[0]), reason[1])
   }
 }

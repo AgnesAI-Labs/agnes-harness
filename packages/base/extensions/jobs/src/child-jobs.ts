@@ -14,6 +14,7 @@ export interface ShellJobView {
   stdout: string
   stderr: string
   truncated: boolean
+  sandboxDenial?: string
   stoppedProcesses?: number
   /** The signal that ended the job's own shell when it did not exit by itself. */
   signal?: string
@@ -35,12 +36,13 @@ export function collectBoundedJobs<J extends { view: ShellJobView }>(
   stores: readonly (Map<string, J> | undefined)[],
   selectedJobId: string | undefined,
   limit: number,
+  snapshot: (job: J) => ShellJobView,
 ): ShellJobView[] {
   const rows: ShellJobView[] = []
   for (const store of stores) {
     for (const job of store?.values() ?? []) {
       if (rows.length >= limit) break
-      rows.push({ ...job.view })
+      rows.push(snapshot(job))
     }
     if (rows.length >= limit) break
   }
@@ -52,7 +54,7 @@ export function collectBoundedJobs<J extends { view: ShellJobView }>(
     }
     if (selected && limit > 0) {
       if (rows.length >= limit) rows[limit - 1] = { ...selected.view }
-      else rows.push({ ...selected.view })
+      else rows.push(snapshot(selected))
     }
   }
   return rows

@@ -7,15 +7,17 @@ import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { MemorySession, ToolDef, ToolMeta } from '@agnes/extension-api'
 import type { ModelRecord } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { appendChildCost } from '../src/child/child-cost-summary.js'
 import { KernelChildren } from '../src/child/factory.js'
 import { toolMemoryPort } from '../src/execution/turn/memory-approval.js'
 import { Kernel } from '../src/kernel.js'
 import { mintFrom } from '../src/request/mint.js'
 import { toProviderRequest } from '../src/request/to-provider.js'
 import { noopHooks } from '../src/step/session.js'
+import { requestTimeout } from '../src/step/time-limit.js'
 import { defaultLoops } from '../testkit/loops.js'
-import { fakeProvider, sent, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { fakeProvider, sent, sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, noTimers, shellTool, testFsOps, testWorkspaceInvocation } from './helpers/open-session.js'
 
@@ -348,6 +350,123 @@ describe('reservation crash windows', () => {
 })
 
 describe('recovery descriptor and close reasons', () => {
+  it('cancels a live child and its durable admission when the parent deadline expires', async () => {
+    const storage = new MemoryStorage()
+    let started!: () => void
+    const entered = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const provider = fakeProvider([])
+    provider.models = () => [model()]
+    provider.infer = async function* (req, { signal }) {
+      yield sentFor(req)
+      started()
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+    }
+    const k = kernel({ storage, provider })
+    try {
+      const parent = await k.session('parent', sessionOpts)
+      await parent.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'go' }],
+        hardTimeLimit: true,
+        timeLimitMs: 1000,
+      })
+      await parent.acceptInput()
+      const child = await parent.d.children.create({ parent: parent.key, cwd: '/w', input: 'work' })
+      const running = child.run('work')
+      await entered
+      const list = storage.listByParent.bind(storage)
+      storage.listByParent = async (key) => {
+        if (key === child.key) await new Promise((r) => setTimeout(r, 60))
+        return list(key)
+      }
+      const stopped = expect(running).rejects.toThrow('child turn ended aborted')
+      await requestTimeout(parent)
+      await stopped
+      const childRows = await storage.scan(child.key, { limit: 1000 })
+      const { CORE_CHECKS } = await import('../../core-ledger/src/invariants/core-checks.js')
+      const { initialState } = await import('../../core-ledger/src/reduce/state.js')
+      const violations = CORE_CHECKS.find((c) => c.id === 'aborted-after-cancel')!.check(
+        childRows,
+        initialState(),
+      )
+      expect(violations).toEqual([])
+      expect((await storage.lookupByKey(child.key))?.state).toBe('cancelled')
+      expect(parent.op()?.control).toMatchObject({
+        status: 'cancel_requested',
+        by: { id: 'core:turn-deadline' },
+      })
+    } finally {
+      await k.close()
+    }
+  })
+
+  it('refuses unattended approval on a legacy reservation without policy evidence', async () => {
+    const k = kernel()
+    try {
+      const parent = await k.session('parent', sessionOpts)
+      const { childFirstInputActor } = await import('../src/step/opening-input.js')
+      expect(
+        (await childFirstInputActor(parent, parent, { boundarySeq: parent.lastSeq })).attrs,
+      ).toMatchObject({
+        interaction: 'unattended',
+        unattendedApproval: 'refuse',
+      })
+    } finally {
+      await k.close()
+    }
+  })
+  it.each([false, true])(
+    'keeps unattended refusal on a deferred reservation after the parent turn ends (cold factory %s)',
+    async (cold) => {
+      const storage = new MemoryStorage()
+      const provider = fakeProvider([textTurn('done')])
+      Object.assign(provider, { models: () => [model()] })
+      const k = kernel({ storage, provider })
+      try {
+        const parent = await k.session('parent', sessionOpts)
+        await parent.enqueue('next-turn', {
+          actor: { ...actor, attrs: { interaction: 'unattended', unattendedApproval: 'refuse' } },
+          content: [{ type: 'text', text: 'delegate' }],
+        })
+        await parent.acceptInput()
+        const options = { parent: parent.key, cwd: '/w', input: 'deferred', start: false }
+        const ensure = storage.ensureRootScope.bind(storage)
+        let release!: () => void
+        let enter!: () => void
+        const waiting = new Promise<void>((resolve) => {
+          enter = resolve
+        })
+        storage.ensureRootScope = async (...args) => {
+          enter()
+          await new Promise<void>((resolve) => {
+            release = resolve
+          })
+          return ensure(...args)
+        }
+        const creating = parent.d.children.create(options)
+        await waiting
+        await parent.endTurn('completed')
+        storage.ensureRootScope = ensure
+        release()
+        const deferred = await creating
+        const handle = cold ? await new KernelChildren(k, () => parent).create(options) : deferred
+        expect(handle.key).toBe(deferred.key)
+        await handle.run('deferred')
+        const rows = await storage.scan(deferred.key, { type: 'user/message', limit: 100 })
+        expect(rows.find((row) => JSON.stringify(row.data).includes('deferred'))?.actor?.attrs).toMatchObject(
+          {
+            interaction: 'unattended',
+            unattendedApproval: 'refuse',
+          },
+        )
+      } finally {
+        await k.close()
+      }
+    },
+  )
+
   it('keeps the original cwd on the durable record and does not cancel spawn on dispose', async () => {
     const storage = new MemoryStorage()
     const k = kernel({ storage })
@@ -627,7 +746,7 @@ describe('a child of an unattended turn', () => {
     ['an attended', false],
   ])('opened from %s turn, offers ask tools only when the parent turn could', async (_label, unattended) => {
     const storage = new MemoryStorage()
-    const provider = fakeProvider([textTurn('child done')])
+    const provider = fakeProvider([...(unattended ? [toolTurn('shell', {})] : []), textTurn('child done')])
     Object.assign(provider, { models: () => [model()] })
     const k = kernel({ storage, provider })
     const shell: ToolDef = shellTool()
@@ -639,17 +758,40 @@ describe('a child of an unattended turn', () => {
     const parent = await k.session('parent', sessionOpts)
     await parent.enqueue('next-turn', {
       content: [{ type: 'text', text: 'delegate' }],
-      actor: unattended ? { ...actor, attrs: { interaction: 'unattended' } } : actor,
+      actor: unattended
+        ? { ...actor, attrs: { interaction: 'unattended', unattendedApproval: 'refuse' } }
+        : actor,
     })
     await parent.acceptInput()
+    parent.turn = null
+    await parent.rehydrateTurn(parent.op()!)
     const child = await parent.d.children.create({ parent: parent.key, cwd: '/w', input: 'work' })
-    await child.run('work')
+    const session = k.sessions.get(child.key)
+    if (!session) throw new Error('child session not open')
+    await session.acceptInput()
+    const op = session.op()
+    if (!op) throw new Error('no accepted child turn')
+    session.turn = null
+    await session.rehydrateTurn(op)
+    expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      'completed',
+    )
+    if (unattended) {
+      expect(await storage.scan(child.key, { type: 'x/core/unattended-refused', limit: 2 })).toHaveLength(1)
+      expect((await storage.scan(child.key, { type: 'tool/result', limit: 2 }))[0]?.data).toMatchObject({
+        isError: true,
+        code: 'UNATTENDED_APPROVAL_REFUSED',
+      })
+    }
     const names = provider.requests[0]?.tools.map((tool) => tool.name)
     expect(names).toContain('shell')
     expect(names?.includes('ask_user')).toBe(!unattended)
     // The declaration sits on the child's own trigger row, so the child's recovery (and any child
     // it opens in turn) reads it without the parent.
-    const [trigger] = await storage.scan(child.key, { type: 'user/message', limit: 1 })
+    const trigger = (await storage.scan(child.key, { type: 'user/message', limit: 100 })).find((row) =>
+      (row.data as { content?: { text?: string }[] }).content?.some((block) => block.text === 'work'),
+    )
+    expect(trigger?.actor?.attrs?.unattendedApproval).toBe(unattended ? 'refuse' : undefined)
     expect(trigger?.actor?.attrs?.interaction).toBe(unattended ? 'unattended' : undefined)
     expect(JSON.stringify(provider.requests[0]?.messages).includes('This run is unattended')).toBe(unattended)
     await k.close()
@@ -707,7 +849,20 @@ describe('subagent cost isolation', () => {
     expect(parent.state.lastLedgerTokens).toBeNull()
     expect(parent.state.creditsUsed).toBe(0)
     const rows = await parent.scan({ type: 'subagent/cost', limit: 5 })
+    const [detail] = await parent.scan({ type: 'x/core/subagent-cost-detail', limit: 5 })
+    expect(detail).toMatchObject({
+      ignorable: true,
+      data: {
+        childKey: child.key,
+        originSessionKey: child.key,
+        settlementRevision: (rows[0]?.data as { settlementRevision: number } | undefined)?.settlementRevision,
+        tokens: { input: 10, output: 5 },
+        treeTokens: { input: 10, output: 5 },
+      },
+    })
     expect(rows[0]?.data).toMatchObject({
+      settlementRevision: (await requireChildControl(parent.d.log.storage).lookupByKey(child.key))
+        ?.stateRevision,
       childKey: child.key,
       originSessionKey: child.key,
       complete: true,
@@ -715,4 +870,157 @@ describe('subagent cost isolation', () => {
     })
     await k.close()
   })
+})
+
+it.each([undefined, 0])(
+  'settles a failed accounting scan and repairs revision once with credits %s',
+  async (credits) => {
+    const k = kernel()
+    try {
+      const parent = await k.session('parent', sessionOpts)
+      const child = await k.session('child', sessionOpts)
+      await child.append([
+        child.ev('cost/ledger', {
+          purpose: 'inference',
+          effectId: 'measured',
+          model: 'm',
+          tokens: { input: 2, output: 1, cacheRead: 0, cacheWrite: 0 },
+          creditSource: 'estimated',
+          ...(credits === undefined ? {} : { credits }),
+        }),
+      ])
+      vi.spyOn(child, 'scan').mockRejectedValueOnce(new Error('accounting read interrupted'))
+      await appendChildCost(parent, child, child.key, 3, true)
+      expect((await parent.scan({ type: 'subagent/cost', toSeq: parent.lastSeq }))[0]?.data).toMatchObject({
+        complete: false,
+        creditSource: 'unknown',
+      })
+      await appendChildCost(parent, child, child.key, 3, true)
+      await appendChildCost(parent, child, child.key, 3, true)
+      const rows = await parent.scan({ type: 'subagent/cost', toSeq: parent.lastSeq })
+      expect(rows).toHaveLength(2)
+      const data = rows.at(-1)?.data
+      expect(data).toMatchObject({
+        complete: credits !== undefined,
+        creditSource: credits === undefined ? 'unknown' : 'estimated',
+      })
+      if (credits === undefined) expect(data).not.toHaveProperty('credits')
+      else expect(data).toHaveProperty('credits', 0)
+      expect(await parent.scan({ type: 'x/core/subagent-cost-detail', toSeq: parent.lastSeq })).toHaveLength(
+        1,
+      )
+    } finally {
+      await k.close()
+    }
+  },
+)
+
+it('cancellation while final cost is committing', async () => {
+  const storage = new MemoryStorage()
+  const k = kernel({ storage })
+  let release!: () => void
+  const gate = new Promise<void>((r) => {
+    release = r
+  })
+  try {
+    const parent = await k.session('parent', sessionOpts)
+    const handle = await parent.d.children.create({ parent: parent.key, cwd: '/w', input: 'cost' })
+    let started!: () => void
+    const startedAt = new Promise<void>((r) => {
+      started = r
+    })
+    const commit = storage.commit.bind(storage)
+    vi.spyOn(storage, 'commit').mockImplementation(async (key, tx) => {
+      if (key === handle.key && tx.events.some((row) => row.type === 'cost/ledger')) {
+        started()
+        await gate
+      }
+      return commit(key, tx)
+    })
+    const result = handle.run('cost').catch(() => undefined)
+    await startedAt
+    const cancelled = handle.cancel!()
+    await vi.waitFor(async () =>
+      expect((await requireChildControl(storage).lookupByKey(handle.key))?.state).toBe('cancelling'),
+    )
+    expect(await parent.scan({ type: 'subagent/cost', limit: 2 })).toEqual([])
+    release()
+    await cancelled
+    await result
+    const costs = await storage.scan(handle.key, { type: 'cost/ledger', limit: 20 })
+    const details = await parent.scan({ type: 'x/core/subagent-cost-detail', limit: 20 })
+    expect(costs.at(-1)?.data).toMatchObject({ tokens: { input: 10 } })
+    expect(details.at(-1)?.data).toMatchObject({ treeTokens: { input: 10 } })
+  } finally {
+    release()
+    await k.close()
+  }
+})
+it('recovers a terminal child after two failed child scans', async () => {
+  const storage = new MemoryStorage()
+  const k = kernel({ storage })
+  try {
+    const parent = await k.session('parent', sessionOpts)
+    const handle = await parent.d.children.create({ parent: parent.key, cwd: '/w', input: 'cost' })
+    const scan = storage.scan.bind(storage)
+    let failures = 0
+    vi.spyOn(storage, 'scan').mockImplementation(async (key, q) => {
+      if (
+        key === handle.key &&
+        Array.isArray(q.type) &&
+        q.type.includes('x/core/subagent-cost-detail') &&
+        failures < 2
+      ) {
+        failures++
+        throw new Error('accounting store briefly unavailable')
+      }
+      return scan(key, q)
+    })
+    await handle.run('cost')
+    await new KernelChildren(k, () => parent).recover()
+    const rows = await parent.scan({ type: 'subagent/cost', limit: 20 })
+    const details = await parent.scan({ type: 'x/core/subagent-cost-detail', limit: 20 })
+    expect(rows[0]?.data).toMatchObject({ creditSource: 'unknown', complete: false })
+    expect(details).toHaveLength(1)
+    expect(details[0]?.data).toMatchObject({ treeTokens: { input: 10 } })
+    await new KernelChildren(k, () => parent).recover()
+    expect(await parent.scan({ type: 'x/core/subagent-cost-detail', limit: 20 })).toEqual(details)
+  } finally {
+    await k.close()
+  }
+})
+
+it('repairs a terminal child whose first parent settlement never committed', async () => {
+  const storage = new MemoryStorage(),
+    k = kernel({ storage })
+  try {
+    const parent = await k.session('parent', sessionOpts)
+    const handle = await parent.d.children.create({ parent: parent.key, cwd: '/w', input: 'cost' })
+    const append = parent.d.log.append.bind(parent.d.log)
+    const interrupt = vi.spyOn(parent.d.log, 'append').mockImplementation((events, ...args) => {
+      if (events.some((row) => row.type === 'subagent/cost'))
+        return Promise.reject(new Error('settlement write interrupted'))
+      return append(events, ...args)
+    })
+    await expect(handle.run('cost')).rejects.toThrow()
+    expect(await parent.scan({ type: 'subagent/cost', limit: 10 })).toHaveLength(0)
+    // Simulate loss of the original writer while parent settlement persistence is unavailable.
+    await k.close().catch(() => undefined)
+    interrupt.mockRestore()
+    const next = kernel({ storage })
+    const reopened = await next.session('parent', sessionOpts)
+    try {
+      // Merely reopening a parent must repair the snapshot before a read-only usage RPC.
+      const [record] = await reopened.scan({ type: 'subagent/cost', limit: 10 })
+      expect(record?.data).toMatchObject({
+        childKey: handle.key,
+        settlementRevision: (await requireChildControl(storage).lookupByKey(handle.key))?.stateRevision,
+      })
+    } finally {
+      await next.close()
+    }
+  } finally {
+    vi.restoreAllMocks()
+    await k.close().catch(() => undefined)
+  }
 })

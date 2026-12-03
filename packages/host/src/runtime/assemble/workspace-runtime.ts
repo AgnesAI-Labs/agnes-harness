@@ -186,6 +186,7 @@ export function createWorkspaceRuntimeFactory(
         proc,
         providerId: sandboxProviderIdFrom(ctx.profile),
         ownerKey: binding.sessionKey,
+        ...(origin?.permission ? { permission: origin.permission } : {}),
         workspaceId: binding.workspaceId,
         implementation,
         requestedLevel: sandboxConfig.level,

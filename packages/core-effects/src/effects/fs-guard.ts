@@ -9,6 +9,28 @@ import type { FsOps } from './tool-context.js'
  */
 export const FS_DENIED = 'E_FS_DENIED'
 
+/** Minted only by the host adapter around the native open, before truncate or write. */
+export class WorkspaceOpenRefusal extends Error {
+  static from(error: unknown): WorkspaceOpenRefusal | undefined {
+    if (!(error instanceof Error) || error instanceof TypeError) return
+    const { code, errno } = error as Error & { code?: unknown; errno?: unknown }
+    const name = code ?? errno
+    if (
+      typeof name === 'string' &&
+      ['EACCES', 'EPERM', 'EROFS', 'EISDIR', 'ENOTDIR', 'EBUSY', 'ENOSPC', 'EDQUOT', 'ENOENT'].includes(name)
+    )
+      return new WorkspaceOpenRefusal(name, error)
+    return undefined
+  }
+
+  private constructor(
+    readonly code: string,
+    cause: unknown,
+  ) {
+    super(`Workspace file could not be opened for writing (${code})`, { cause })
+  }
+}
+
 /**
  * The sandbox's file policy, as plain data. `path` on every rule is an absolute path produced by
  * the host's canonicalizer - symlinks already resolved, case already the volume's own - and the
@@ -219,8 +241,8 @@ export function enforcementProbes(policy: FsPolicy): string[] {
 /** Whether an error is a file system saying "policy", rather than a file system saying "missing". */
 export function isDenial(err: unknown): boolean {
   if (typeof err !== 'object' || err === null) return false
-  const e = err as { code?: unknown; message?: unknown }
-  if (e.code === FS_DENIED) return true
+  const e = err as { code?: unknown; errno?: unknown; message?: unknown }
+  if (e.code !== undefined || e.errno !== undefined) return e.code === FS_DENIED || e.errno === FS_DENIED
   return typeof e.message === 'string' && e.message.includes(FS_DENIED)
 }
 

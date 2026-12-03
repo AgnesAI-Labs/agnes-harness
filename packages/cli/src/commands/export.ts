@@ -1,9 +1,12 @@
-import { open } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
+import { open, rename, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { exportClaudeCode, exportShareGpt } from '@agnes/bridges/convert'
 import { DEFAULT_RULES, redact } from '@agnes/error-sanitization'
 import { createPlatform } from '@agnes/host'
+import { redactContentValue } from '@agnes/observability'
 import type { EventEnvelope, UITimeline } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk'
 import { ExitCode, UsageError } from '../errors.js'
@@ -15,6 +18,7 @@ import { bundleOriginals, writeNativeBundle } from './native-bundle.js'
 
 export type LedgerExport = {
   events: EventEnvelope[]
+  workspaceRoots?: string[]
   timeline: UITimeline
   lastSeq: number
 }
@@ -47,29 +51,54 @@ export function sanitizeExportValue(value: unknown): unknown {
   return Object.fromEntries(Object.entries(record).map(([key, child]) => [key, sanitizeExportValue(child)]))
 }
 
-function privacyRules(deps: ExportDeps) {
+function privacyRules(deps: ExportDeps, workspaceRoots?: string[]) {
   const home = deps.home ?? homedir()
   return {
     ...DEFAULT_RULES,
     paths: {
       home,
       workspaceRoot: deps.cwd,
+      ...(workspaceRoots ? { extraRoots: workspaceRoots } : {}),
       username: deps.username ?? basename(home),
     },
   }
 }
 
-async function writePrivateFile(path: string, bytes: Uint8Array): Promise<void> {
+export async function writePrivateFile(path: string, bytes: Uint8Array): Promise<void> {
   if (createPlatform().os === 'win32') return writeWindowsPrivateExport(path, bytes)
-  const file = await open(path, 'w', 0o600)
+  const dir = dirname(path)
+  const temporary = join(dir, `.${basename(path)}.tmp-${randomUUID()}`)
+  const file = await open(
+    temporary,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    0o600,
+  )
+  let renamed = false
   try {
-    // `mode` only applies when the file is created. Tighten an existing destination before any raw
-    // bytes are written so a former 0644 export cannot expose the replacement through that window.
-    await file.chmod(0o600)
-    await file.writeFile(bytes)
+    try {
+      await file.writeFile(bytes)
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    await rename(temporary, path)
+    renamed = true
+    const directory = await open(dir, constants.O_RDONLY)
+    try {
+      await directory.sync()
+    } finally {
+      await directory.close()
+    }
   } finally {
-    await file.close()
+    if (!renamed) await unlink(temporary)
   }
+}
+
+function nextWithDeadline<T>(read: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('export ledger idle timeout')), ms)
+    read.then(resolve, reject).finally(() => clearTimeout(timer))
+  })
 }
 
 /**
@@ -85,7 +114,7 @@ async function writePrivateFile(path: string, bytes: Uint8Array): Promise<void> 
  * would silently return a suffix. The CLI always boots a fresh client; other callers get a loud
  * refusal instead of a plausible but incomplete export.
  */
-export async function readLedger(client: Client, id: string): Promise<LedgerExport> {
+export async function readLedger(client: Client, id: string, idleMs = 15_000): Promise<LedgerExport> {
   // A durable sdk journal normally resumes at its saved position. Export is different: it needs the
   // whole retained ledger, so keep only the generation and explicitly rewind the exclusive cursor.
   const stored = await client.journal.cursor(id)
@@ -93,7 +122,13 @@ export async function readLedger(client: Client, id: string): Promise<LedgerExpo
   // Do not create an SDK handle during load, which replays ACP rather than the export event stream.
   if (client.sessions.has(id))
     throw new UsageError(`cannot export ${id} with a client that already opened that session`)
-  await client.restoreSession(id, '')
+  const admission = (await client.restoreSession(id, '', { exportWorkspacePaths: true })) as
+    | { _meta?: Record<string, { workspaceRoots?: unknown }> }
+    | undefined
+  const roots = admission?._meta?.['ai.agnes.harness']?.workspaceRoots
+  const workspaceRoots = Array.isArray(roots)
+    ? roots.filter((path): path is string => typeof path === 'string')
+    : undefined
   const integrity = await client.session.integrity(id, true)
   if (integrity.state !== 'verified')
     throw new Error(`history integrity failed at seq ${integrity.failureSeq ?? 'unknown'}`)
@@ -110,9 +145,9 @@ export async function readLedger(client: Client, id: string): Promise<LedgerExpo
   if (!session) throw new Error('sdk did not publish the session handle before attach')
   const iterator = session.events()[Symbol.asyncIterator]()
   // Also tracks events()'s own ensureAttached attempt. If the explicit attach fails, sdk may retry
-  // that ensure; awaiting this promise during cleanup prevents such a retry from attaching after
-  // readLedger has already returned an error.
+  // that ensure. Cleanup also detaches a subscription that finishes opening after this reader ends.
   const first = iterator.next()
+  void first.catch(() => undefined)
   let streamError: Error | undefined
   const offNotice = client.on('notice', (payload) => {
     const notice = payload as { kind?: unknown; sessionId?: unknown; seq?: unknown } | null
@@ -125,8 +160,12 @@ export async function readLedger(client: Client, id: string): Promise<LedgerExpo
   try {
     await attaching
     const lastSeq = session.lastServerSeq
+    if (lastSeq > 250_000) throw new Error('export exceeds 250000 events')
+    let bytes = 0
     const events: EventEnvelope[] = []
-    let next = await (lastSeq > 0 ? first : Promise.resolve({ done: true as const, value: undefined }))
+    let next = await (lastSeq > 0
+      ? nextWithDeadline(first, idleMs)
+      : Promise.resolve({ done: true as const, value: undefined }))
     while (events.at(-1)?.seq !== lastSeq && lastSeq > 0) {
       if (next.done) {
         if (streamError) throw streamError
@@ -134,19 +173,24 @@ export async function readLedger(client: Client, id: string): Promise<LedgerExpo
       }
       const { _meta: _ignored, ...envelope } = next.value
       if (envelope.seq !== events.length + 1) throw new Error('export ledger sequence is not contiguous')
+      bytes += Buffer.byteLength(JSON.stringify(envelope)) + 1
+      if (bytes > 50 * 1024 * 1024) throw new Error('export exceeds 50 MiB')
       events.push(envelope)
       if (envelope.seq >= lastSeq) break
-      next = await iterator.next()
+      next = await nextWithDeadline(iterator.next(), idleMs)
     }
     // Zero is a real snapshot boundary. Omitting it asks for "latest", which can include a row that
     // arrived after an empty attach and make the timeline disagree with the exported ledger.
     const timeline = await session.projectUI(lastSeq)
-    return { events, timeline, lastSeq }
+    return { events, timeline, lastSeq, ...(workspaceRoots ? { workspaceRoots } : {}) }
   } finally {
     offNotice()
     await iterator.return?.()
-    await first.catch(() => undefined)
-    if (session.attached) await session.detach().catch(() => undefined)
+    const detach = async () => {
+      if (session.attached) await session.detach().catch(() => undefined)
+    }
+    if (session.attached) await detach()
+    else void first.then(detach, detach)
   }
 }
 
@@ -179,14 +223,15 @@ export async function exportSession(p: ParsedArgs, deps: ExportDeps, client: Cli
 
   const ledger = await readLedger(client, id)
   if (p.raw) deps.io.stderr.write('warning: --raw exports without redaction (secrets, paths, PII)\n')
-  const rules = privacyRules(deps)
+  const rules = privacyRules(deps, ledger.workspaceRoots)
   const events = p.raw
     ? ledger.events
     : redactExportEvents(sanitizeExportValue(ledger.events) as EventEnvelope[], rules)
   const timeline = p.raw
     ? ledger.timeline
-    : (redact(sanitizeExportValue(ledger.timeline), rules) as UITimeline)
+    : (redactContentValue(sanitizeExportValue(ledger.timeline), rules) as UITimeline)
   const sessionId = p.raw ? id : redact(id, rules)
+  const finalText = p.raw ? {} : { redactText: (text: string) => redactContentValue(text, rules) }
   const bytes =
     format === 'html'
       ? new TextEncoder().encode(
@@ -194,12 +239,13 @@ export async function exportSession(p: ParsedArgs, deps: ExportDeps, client: Cli
             sessionId,
             exportedAt: (deps.now?.() ?? new Date()).toISOString(),
             redacted: !p.raw,
+            ...finalText,
           }),
         )
       : format === 'sharegpt'
-        ? exportShareGpt(events, { tools: 'role', id: sessionId })
+        ? exportShareGpt(events, { tools: 'role', id: sessionId, ...finalText })
         : format === 'claude-code'
-          ? exportClaudeCode(events, { cwd: p.raw ? deps.cwd : redact(deps.cwd, rules) })
+          ? exportClaudeCode(events, { ...finalText, cwd: p.raw ? deps.cwd : redact(deps.cwd, rules) })
           : formatAgnes(events)
 
   const originals = p.raw && format === 'agnes' ? bundleOriginals(ledger.events) : []

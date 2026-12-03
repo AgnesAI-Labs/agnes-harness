@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { CoreError } from '@agnes/core'
+import { assertCaptureComplete, guardedTransaction, retireConnection } from './sqlite-guard.js'
 
 /**
  * The version of everything persisted under one data directory. It is stamped in `sessions.db`
@@ -43,13 +44,16 @@ export function checkDataDirBeforeOpen(paths: DataDirPaths): void {
     if (packageTables) throw orphanTables(paths, 0)
     return
   }
+  assertCaptureComplete(paths.file)
   const probe = new DatabaseSync(paths.file, { readOnly: true })
   try {
     probe.exec('PRAGMA busy_timeout = 5000')
     assertDataDirVersion(probe, paths)
-  } finally {
-    probe.close()
+  } catch (error) {
+    retireConnection(probe, paths.file, error)
+    throw error
   }
+  probe.close()
 }
 
 /** Read-only. Throws E_DATA_DIR_STALE / E_DATA_DIR_NEWER; never writes. */
@@ -124,17 +128,21 @@ function hasPackageTables(tablesDir: string): boolean {
  * checked again once the lock is held: a second process may have finished creating the directory
  * while this one waited.
  */
-export function prepareDataDir(db: DatabaseSync, paths: DataDirPaths, ddl: readonly string[]): void {
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const state = assertDataDirVersion(db, paths)
-    for (const statement of ddl) db.exec(statement)
-    if (state === 'fresh') db.exec(`PRAGMA user_version = ${DATA_DIR_VERSION}`)
-    db.exec('COMMIT')
-  } catch (error) {
-    db.exec('ROLLBACK')
-    throw error
-  }
+export function prepareDataDir(
+  db: DatabaseSync,
+  paths: DataDirPaths,
+  ddl: readonly string[],
+  retire: (error: unknown) => void,
+): void {
+  guardedTransaction(
+    db,
+    () => {
+      const state = assertDataDirVersion(db, paths)
+      for (const statement of ddl) db.exec(statement)
+      if (state === 'fresh') db.exec(`PRAGMA user_version = ${DATA_DIR_VERSION}`)
+    },
+    retire,
+  )
 }
 
 const SQLITE_BUSY = 5

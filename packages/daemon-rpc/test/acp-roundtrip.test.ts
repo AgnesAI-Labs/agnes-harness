@@ -8,6 +8,7 @@ import { notify } from '@agnes/daemon-foundation/rpc'
 import { describe, expect, it, vi } from 'vitest'
 import { createLocalEndpoint } from '../src/local/index.js'
 import { Feed } from '../src/local/methods/acp.js'
+import { SessionRegistry } from '../src/local/sessions.js'
 import { openTestHost, say, slowProvider } from './host.js'
 
 const caps = (permission: boolean) => ({
@@ -59,6 +60,106 @@ type N = {
   method?: string
   params?: { _meta?: Record<string, { phase: string; eventSequence: number; promptTurnId: string }> }
 }
+
+it('runs exactly one locally owned cold turn at the lower permission and releases the original workspace', async () => {
+  const h = await openTestHost({
+    presets: {
+      'permission-read-only': {
+        name: 'permission-read-only',
+        providers: { 'tool-policy': { provider: 'read-only' } },
+      },
+      'permission-workspace-write': {
+        name: 'permission-workspace-write',
+        providers: { 'tool-policy': { provider: 'default' } },
+      },
+    },
+  })
+  let admissionTime = Date.now()
+  const ep = h.endpoint(),
+    second = h.endpoint({ clock: () => admissionTime }),
+    rival = h.endpoint()
+  const rpc = (endpoint: LocalEndpoint, method: string, params: object) =>
+    endpoint.handle({ jsonrpc: '2.0', id: 20, method, params })
+  try {
+    for (const endpoint of [ep, second, rival]) await endpoint.handle(init)
+    const created = (await rpc(ep, 'session/new', {
+      cwd: h.dataDir,
+      mcpServers: [],
+      _meta: { 'ai.agnes.harness': { permission: 'workspace-write' } },
+    })) as { result: { sessionId: string } }
+    const { sessionId } = created.result
+    const admission = (endpoint: LocalEndpoint, permission: string) =>
+      rpc(endpoint, '_agnes/v1/session.resumePermission', { sessionId, cwd: h.dataDir, permission })
+    expect(await admission(second, 'read-only')).toMatchObject({ error: { code: -32006 } })
+    await ep.close()
+    expect(await admission(second, 'full-access')).toMatchObject({ error: { code: -32006 } })
+    const binding = (await admission(second, 'read-only')) as { result: { receipt: string } }
+    expect(binding.result.receipt).toHaveLength(36)
+    const job = {
+      sessionKey: sessionId,
+      payload: { prompt: 'test' },
+      schedule: { kind: 'at', at: Date.now() + 60000 },
+      idempotencyKey: 'scoped-job',
+    }
+    for (const endpoint of [second, rival]) {
+      expect(await rpc(endpoint, '_agnes/v1/jobs.enqueue', job)).toMatchObject({ error: { code: -32006 } })
+      expect(
+        await rpc(endpoint, '_agnes/v1/submit', {
+          clientId: 'test',
+          commandId: 'scoped-job',
+          kind: 'jobs.enqueue',
+          payload: job,
+        }),
+      ).toMatchObject({ error: { code: -32006 } })
+    }
+    expect(h.host.kernel.get(sessionId)?.permissionContext.policy).toBe('read-only')
+    const message = {
+      sessionId,
+      prompt: [{ type: 'text', text: 'hello' }],
+      _meta: { 'ai.agnes.harness': { permissionReceipt: binding.result.receipt } },
+    }
+    expect(await rpc(rival, '_agnes/v1/session.promptWithPermission', message)).toMatchObject({
+      error: { code: -32006 },
+    })
+    expect(
+      await rpc(second, '_agnes/v1/session.promptWithPermission', { ...message, _meta: {} }),
+    ).toMatchObject({ error: { code: -32602 } })
+    const close = SessionRegistry.prototype.close
+    const teardown = vi.spyOn(SessionRegistry.prototype, 'close').mockImplementationOnce(async function (
+      this: SessionRegistry,
+      key: string,
+    ) {
+      await close.call(this, key)
+      throw new Error('cleanup reported after release')
+    })
+    expect(await rpc(second, 'session/prompt', message)).toMatchObject({ error: { code: -32006 } })
+    expect(await rpc(second, '_agnes/v1/session.promptWithPermission', message)).toMatchObject({
+      result: { stopReason: 'end_turn' },
+    })
+    teardown.mockRestore()
+    expect(h.host.kernel.get(sessionId)).toBeUndefined()
+    expect(await rpc(second, '_agnes/v1/session.promptWithPermission', message)).toMatchObject({
+      error: { code: -32006 },
+    })
+    const expiring = (await admission(second, 'read-only')) as { result: { receipt: string } }
+    admissionTime += 60_000
+    expect(
+      await rpc(second, '_agnes/v1/session.promptWithPermission', {
+        ...message,
+        _meta: { 'ai.agnes.harness': { permissionReceipt: expiring.result.receipt } },
+      }),
+    ).toMatchObject({ error: { code: -32006 } })
+    expect(await rpc(rival, 'session/load', { sessionId, cwd: h.dataDir, mcpServers: [] })).toMatchObject({
+      result: {},
+    })
+    expect(h.host.kernel.get(sessionId)?.permissionContext.policy).toBe('workspace-write')
+  } finally {
+    await ep.close()
+    await second.close()
+    await rival.close()
+    await h.close()
+  }
+})
 
 describe('local endpoint: ACP round trip', () => {
   it.each(['AUTH', 'TOOL_ARGS_INVALID'] as const)(
@@ -249,7 +350,13 @@ describe('local endpoint: ACP round trip', () => {
       const h = await openTestHost({ script: [say('ok')] })
       const ep = h.endpoint({ clock: () => Date.now(), pollMs: 5 })
       expect(await ep.handle(init)).toMatchObject({
-        result: { agentCapabilities: { _meta: { 'ai.agnes.harness': { turnMaxSteps: true } } } },
+        result: {
+          agentCapabilities: {
+            _meta: {
+              'ai.agnes.harness': { turnMaxSteps: true, hardTimeLimit: true, unattendedRefusal: true },
+            },
+          },
+        },
       })
       await addWorkspace(ep, h.dataDir)
       const created = (await ep.handle({
@@ -266,12 +373,16 @@ describe('local endpoint: ACP round trip', () => {
           params: {
             sessionId: created.result.sessionId,
             prompt: [{ type: 'text', text: 'hi' }],
-            _meta: { 'ai.agnes.harness': { maxSteps } },
+            _meta: { 'ai.agnes.harness': { maxSteps, wrapUpOnMaxSteps: false } },
           },
         })
       expect(await prompt(cap, 3)).toMatchObject({ error: { data: { reason: 'invalid turn step cap' } } })
       // Nothing was queued by the refusal: a valid cap on the same session still runs the turn.
       expect(await prompt(5, 4)).toMatchObject({ result: { stopReason: 'end_turn' } })
+      const session = h.host.kernel.get(created.result.sessionId)
+      expect(await session?.scan({ type: 'x/core/turn-step-cap', limit: 1 })).toMatchObject([
+        { data: { maxSteps: 5, wrapUpOnMaxSteps: false } },
+      ])
       await ep.close()
       await h.close()
     },
@@ -304,13 +415,20 @@ describe('local endpoint: ACP round trip', () => {
       error: { data: { reason: 'invalid unattended flag' } },
     })
     expect(await prompt({ unattended: true }, 4)).toMatchObject({ result: { stopReason: 'end_turn' } })
+    expect(await prompt({ unattended: true, unattendedApproval: 'refuse' }, 6)).toMatchObject({
+      result: { stopReason: 'end_turn' },
+    })
     expect(await prompt(undefined, 5)).toMatchObject({ result: { stopReason: 'end_turn' } })
     const messages = await h.host.kernel
       .get(sessionId)!
       .scan({ type: 'user/message', order: 'asc', limit: 10 })
     // Only the prompts themselves; runtime-context notes are system rows of their own.
     const prompts = messages.filter((row) => row.origin === 'principal')
-    expect(prompts.map((row) => row.actor.attrs)).toEqual([{ interaction: 'unattended' }, {}])
+    expect(prompts.map((row) => row.actor.attrs)).toEqual([
+      { interaction: 'unattended' },
+      { interaction: 'unattended', unattendedApproval: 'refuse' },
+      {},
+    ])
     // The unattended turn told the model so; the attended turn after it cleared the note.
     const notes = messages.filter((row) => row.origin === 'system').map((row) => JSON.stringify(row.data))
     expect(notes[0]).toContain('This run is unattended')
@@ -763,6 +881,16 @@ describe('local endpoint: ACP round trip', () => {
               })
               await expect(prompt()).resolves.toMatchObject({
                 error: { data: { code: 'E_LEDGER_INTEGRITY' } },
+              })
+              await expect(
+                ep.handle({
+                  jsonrpc: '2.0',
+                  id: 8,
+                  method: '_agnes/v1/session.integrity',
+                  params: { sessionId: session.key, verify: false },
+                }),
+              ).resolves.toMatchObject({
+                result: { state: 'failed' },
               })
               await expect(load()).resolves.toMatchObject({ error: { data: { code: 'E_SESSION_CORRUPT' } } })
               expect(infer).toHaveBeenCalledTimes(1)

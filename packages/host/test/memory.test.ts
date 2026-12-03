@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -627,6 +627,51 @@ it.each(['@agnes/base', '@agnes/code'])(
       expect((await sessionMemory.readFile('MEMORY.md')).content).toBe(body)
     } finally {
       await sessionMemory?.close?.()
+      await host.close()
+    }
+  },
+)
+
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'records a fenced workspace write refused before opening the readonly file',
+  async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'agh-readonly-write-')))
+    homes.push(home)
+    const workspace = join(home, 'workspace')
+    await mkdir(workspace)
+    const file = join(workspace, 'state.txt')
+    await writeFile(file, 'keep these bytes')
+    await chmod(file, 0o444)
+    const { host } = await createTestHost({
+      dataDir: home,
+      workspaceRoot: workspace,
+      disableSessionTitle: true,
+      allowed: ['standard'],
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+      packages: { '@agnes/base': { plugins } },
+      script: [
+        () => call('read', { path: 'state.txt' }),
+        () => call('write', { path: 'state.txt', content: 'replace the contents' }),
+        () => done,
+      ],
+    })
+    try {
+      const session = await host.createSession({ cwd: workspace, preset: 'standard' })
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text: 'Update state.txt' }],
+      })
+      expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      const results = await session.scan({ type: 'tool/result', limit: 3 })
+      expect(results[1]?.data).toMatchObject({
+        isError: true,
+        structured: { code: 'FS_OS_WRITE_FAILED', errno: 'EACCES', path: 'state.txt' },
+      })
+      expect(await readFile(file, 'utf8')).toBe('keep these bytes')
+    } finally {
+      await chmod(file, 0o644)
       await host.close()
     }
   },

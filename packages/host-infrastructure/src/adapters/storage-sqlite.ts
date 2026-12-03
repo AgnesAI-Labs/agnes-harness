@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
 import {
   type ChildControlStore,
   type CommitTx,
@@ -29,6 +29,8 @@ import { DDL } from './ddl.js'
 import { preparedStatement } from './prepared-statements.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
 import { syncCheckpointsToMedium } from './sqlite-durability.js'
+import { guardedTransaction, ownerConnections, recoverableLedger } from './sqlite-guard.js'
+import { preserveLedgerText } from './sqlite-utf16-bindings.js'
 import {
   assertDataDirVersion,
   checkDataDirBeforeOpen,
@@ -301,23 +303,22 @@ export function createSqliteStorage(opts: {
     file: opts.file,
     tablesDir: opts.tablesDir ?? join(dirname(opts.file), 'tables'),
   })
-  const db = new DatabaseSync(opts.file)
-  try {
-    return openSqliteStorage(db, opts)
-  } catch (error) {
-    // A refused or failed open must not keep the file open.
-    db.close()
-    throw error
-  }
+  const owned = ownerConnections()
+  return recoverableLedger(opts.file, (db, retire) => openSqliteStorage(db, opts, owned, retire), owned.close)
 }
 
-function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqliteStorage>[0]): SqliteStorage {
+function openSqliteStorage(
+  db: DatabaseSync,
+  opts: Parameters<typeof createSqliteStorage>[0],
+  owned: ReturnType<typeof ownerConnections>,
+  retire: (error: unknown) => void,
+): SqliteStorage {
   const tablesDir = opts.tablesDir ?? join(dirname(opts.file), 'tables')
-  const owned = new Map<string, DatabaseSync>()
   let closed = false
   const clock = opts.clock ?? (() => Date.now())
   // Another process (the artifact GC, a second daemon) may hold the write lock briefly: wait for it
   // instead of failing the commit. The wait is synchronous and blocks this thread for up to 5 s.
+  const checkSessionKey = preserveLedgerText(db)
   db.exec('PRAGMA busy_timeout = 5000')
   // Recheck after opening and again under the initialization lock before creating tables.
   assertDataDirVersion(db, { file: opts.file, tablesDir })
@@ -325,7 +326,7 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
   db.exec('PRAGMA synchronous = NORMAL')
   syncCheckpointsToMedium(db)
   db.exec('PRAGMA foreign_keys = ON')
-  prepareDataDir(db, { file: opts.file, tablesDir }, DDL)
+  prepareDataDir(db, { file: opts.file, tablesDir }, DDL, retire)
   const q = {
     lease: db.prepare('SELECT run_id, until, ttl_ms FROM writer_claims WHERE session_key = ?'),
     upsertLease: db.prepare(
@@ -372,17 +373,7 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     deleteSession: db.prepare('DELETE FROM sessions WHERE session_key = ?'),
     deleteVerifiedHead: db.prepare('DELETE FROM ledger_verified_head_v1 WHERE session_key = ?'),
   }
-  const tx = <T>(fn: () => T): T => {
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      const r = fn()
-      db.exec('COMMIT')
-      return r
-    } catch (e) {
-      db.exec('ROLLBACK')
-      throw e
-    }
-  }
+  const tx = <T>(fn: () => T): T => guardedTransaction(db, fn, retire)
 
   function assertLease(key: SessionKey, runId: string): void {
     const l = q.lease.get(key) as { run_id: string; until: number } | undefined
@@ -404,6 +395,7 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     q.upsertLease.run(key, runId, clock() + (claim as LeaseClaim).ttlMs, (claim as LeaseClaim).ttlMs)
   }
   function parentOf(key: SessionKey): { key: SessionKey; boundarySeq: number } | undefined {
+    checkSessionKey?.(key)
     const s = q.session.get(key) as { parent_key: string | null; boundary_seq: number | null } | undefined
     return s?.parent_key ? { key: s.parent_key, boundarySeq: s.boundary_seq as number } : undefined
   }
@@ -515,6 +507,7 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     },
     async open(key, claim): Promise<OpenResult> {
       return tx(() => {
+        checkSessionKey?.(key)
         const l = q.lease.get(key) as { run_id: string; until: number } | undefined
         if (l && l.run_id !== claim.writerRunId && l.until >= clock())
           throw new CoreError('E_WRITER_LEASE', 'session held by another writer', { holder: l.run_id })
@@ -665,6 +658,8 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     },
     async createChild(parentKey, boundarySeq, childKey) {
       tx(() => {
+        checkSessionKey?.(parentKey)
+        checkSessionKey?.(childKey)
         if (!q.session.get(parentKey) || boundarySeq > lastSeq(parentKey))
           throw new CoreError('E_STORAGE_FAULT', 'boundary beyond parent', { boundarySeq })
         const existing = q.session.get(childKey) as
@@ -689,8 +684,6 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     async close() {
       if (closed) return
       closed = true
-      for (const d of owned.values()) d.close()
-      owned.clear()
       db.close()
     },
     coreTableNames: () =>
@@ -732,41 +725,25 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
       },
     },
     tables(owner: string): TableStore {
-      let odb = owned.get(owner)
-      if (!odb) {
-        mkdirSync(tablesDir, { recursive: true })
-        odb = new DatabaseSync(join(tablesDir, `${ownerFile(owner)}.db`))
-        try {
-          // Jobs/schedules are shared by daemon and worker, just like the ledger.
-          // Bound lock acquisition before installing the authorizer that refuses PRAGMA.
-          odb.exec('PRAGMA busy_timeout = 5000')
-          odb.exec('PRAGMA journal_mode = WAL')
-          syncCheckpointsToMedium(odb)
-          for (const row of odb.prepare('SELECT name FROM sqlite_master WHERE type = ?').all('table') as {
-            name: string
-          }[]) {
-            assertSessionTreeTableName(row.name)
-          }
-          // After the journal pragma, not before: the authorizer refuses PRAGMA to everyone.
-          confineToOwnFile(odb)
-        } catch (error) {
-          // A refused owner file is not kept open behind the error.
-          odb.close()
-          throw error
+      const file = join(tablesDir, `${ownerFile(owner)}.db`)
+      mkdirSync(tablesDir, { recursive: true })
+      const db = owned.open(file, (odb) => {
+        // Jobs/schedules are shared by daemon and worker, just like the ledger.
+        // Bound lock acquisition before installing the authorizer that refuses PRAGMA.
+        odb.exec('PRAGMA busy_timeout = 5000')
+        odb.exec('PRAGMA journal_mode = WAL')
+        syncCheckpointsToMedium(odb)
+        for (const row of odb.prepare('SELECT name FROM sqlite_master WHERE type = ?').all('table') as {
+          name: string
+        }[]) {
+          assertSessionTreeTableName(row.name)
         }
-        owned.set(owner, odb)
-      }
-      const conn = odb
+        // After the journal pragma, not before: the authorizer refuses PRAGMA to everyone.
+        confineToOwnFile(odb)
+      })
+      const use = <T>(fn: (db: DatabaseSync) => T) => owned.use(file, db, fn)
       const otx = <T>(fn: () => T): T => {
-        conn.exec('BEGIN IMMEDIATE')
-        try {
-          const r = fn()
-          conn.exec('COMMIT')
-          return r
-        } catch (e) {
-          conn.exec('ROLLBACK')
-          throw e
-        }
+        return use(() => guardedTransaction(db, fn, (error) => owned.retire(file, db, error)))
       }
       return {
         table(name: string): TableHandle {
@@ -775,24 +752,33 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
           return {
             name,
             schema: () =>
-              conn
-                .prepare('SELECT type, name, tbl_name AS "table", sql FROM sqlite_master ORDER BY type, name')
-                .all() as unknown as PersistenceSqliteSchemaObject[],
+              use(
+                (db) =>
+                  db
+                    .prepare(
+                      'SELECT type, name, tbl_name AS "table", sql FROM sqlite_master ORDER BY type, name',
+                    )
+                    .all() as unknown as PersistenceSqliteSchemaObject[],
+              ),
             exec: (sql) => {
               assertOwnedSql(sql)
-              conn.exec(sql)
+              use((db) => db.exec(sql))
             },
             run: (sql, params = []) => {
               assertOwnedSql(sql)
-              return { changes: Number(preparedStatement(conn, sql).run(...toSqlParams(params)).changes) }
+              return {
+                changes: use((db) => Number(preparedStatement(db, sql).run(...toSqlParams(params)).changes)),
+              }
             },
             all: <T>(sql: string, params: readonly unknown[] = []) => {
               assertOwnedSql(sql)
-              return preparedStatement(conn, sql).all(...toSqlParams(params)) as unknown as T[]
+              return use((db) => preparedStatement(db, sql).all(...toSqlParams(params))) as unknown as T[]
             },
             get: <T>(sql: string, params: readonly unknown[] = []) => {
               assertOwnedSql(sql)
-              return preparedStatement(conn, sql).get(...toSqlParams(params)) as unknown as T | undefined
+              return use((db) => preparedStatement(db, sql).get(...toSqlParams(params))) as unknown as
+                | T
+                | undefined
             },
             transaction: otx,
           }

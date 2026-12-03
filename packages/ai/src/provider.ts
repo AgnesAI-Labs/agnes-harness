@@ -11,6 +11,7 @@ import { AiSetupError } from './errors.js'
 import { checkedResponse, guardSequence } from './guard.js'
 import { canonicalJson, sha256Hex } from './hash.js'
 import { InferenceTiming } from './inference-timing.js'
+import { observeBounded } from './passive-observer.js'
 import { buildRegistry, type Registry } from './registry.js'
 import { resolveSelection, SlotUnresolved } from './route.js'
 import { buildStamp, renderPrefixedPrompt, type SentReport } from './stamp.js'
@@ -135,13 +136,20 @@ export async function* runInference(
     }
     const traceStore = deps.trace
     if (traceStore)
-      trace = await timing.capture(() =>
-        traceStore.begin(wireReq, {
-          id: hit.adapter.id,
-          version: hit.adapter.version ?? null,
-          api: hit.decl.api,
-          endpoint,
-        }),
+      trace = await observeBounded(
+        opts.signal,
+        () =>
+          timing.capture(() =>
+            traceStore.begin(wireReq, {
+              id: hit.adapter.id,
+              version: hit.adapter.version ?? null,
+              api: hit.decl.api,
+              endpoint,
+            }),
+          ),
+        (late) => {
+          void Promise.resolve(late.finish()).catch(() => {})
+        },
       )
   } catch {
     /* Passive local capture cannot interrupt a request. */
@@ -180,7 +188,10 @@ export async function* runInference(
     reportAttempt: async (event: import('@agnes/extension-api').ModelAdapterAttemptObservation) => {
       try {
         const attempt = trace?.attempt?.bind(trace)
-        if (attempt) await timing.capture(() => attempt(event))
+        if (attempt)
+          await observeBounded(event.status === 'cancelled' ? undefined : opts.signal, () =>
+            timing.capture(() => attempt(event)),
+          )
       } catch {
         /* Passive attempt observation. */
       }
@@ -188,13 +199,15 @@ export async function* runInference(
     reportRequest: async (body: unknown, attemptId?: string) => {
       try {
         const handle = trace
-        if (handle) await timing.capture(() => handle.wire(body, attemptId))
+        if (handle)
+          await observeBounded(opts.signal, () => timing.capture(() => handle.wire(body, attemptId)))
       } catch {
         /* A failed capture never changes transport. */
       }
     },
     signal: opts.signal,
     toolNames: opts.toolNames,
+    ...(opts.inputTokens === undefined ? {} : { inputTokens: opts.inputTokens }),
     ...(opts.retry === false ? { retry: false as const } : {}),
     sessionKey: req.sessionKey,
     timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT,
@@ -223,6 +236,12 @@ export async function* runInference(
   let outcome: Extract<InferenceEvent, { type: 'done' | 'error' }> | undefined
   try {
     for await (const ev of hit.adapter.stream(resolved.route, wireReq, streamOpts)) {
+      if (!sentEmitted && ev.type === 'error' && 'dispatched' in ev && ev.dispatched === false) {
+        const { dispatched: _, ...refusal } = ev
+        outcome = refusal
+        terminal = true
+        break
+      }
       if (!sentEmitted) yield emitSent()
       if (terminal) break
       recordEvent(ev)
@@ -319,7 +338,7 @@ export async function* runInference(
       if (ev.type === 'media') timing.output()
       yield ev
     }
-    if (!sentEmitted) yield emitSent()
+    if (!sentEmitted && !terminal) yield emitSent()
     if (!terminal) {
       for (const e of flush()) {
         timing.output()
@@ -359,7 +378,11 @@ export async function* runInference(
   } finally {
     try {
       const handle = trace
-      if (handle) await timing.capture(() => handle.finish())
+      if (handle) {
+        await observeBounded(opts.signal.aborted ? undefined : opts.signal, () =>
+          timing.capture(() => handle.finish()),
+        )
+      }
     } catch {
       /* Local storage failure is isolated from inference. */
     }

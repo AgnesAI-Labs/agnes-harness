@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Disposer } from '@agnes/daemon-foundation/local/tail'
 import type { PreviewSnapshotEntry, PreviewUpdate, Registry } from '@agnes/daemon-foundation/registry'
+import { canAccessPermissionTurn, checkPermissionTurn } from '@agnes/daemon-foundation/registry'
 import type { SessionWorkspacePort } from '@agnes/daemon-foundation/storage/lister'
 import type { SessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
 import {
@@ -38,6 +39,7 @@ type RemoteOpen = Readonly<{
   binding: WorkspaceBindingEnvelope
   preset?: string
   permission?: string
+  resumePermission?: string
   agent?: string
   agentDigest?: string
   bundles?: readonly string[]
@@ -366,6 +368,7 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
     binding?: WorkspaceBindingEnvelope
     preset?: string
     permission?: string
+    resumePermission?: string
     agent?: string
     agentDigest?: string
     bundles?: readonly string[]
@@ -378,6 +381,7 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
     forkAt?: number
     resume?: boolean
   }): Promise<RemoteEntry> {
+    if (o.key) checkPermissionTurn(o.key, this)
     if (o.agent === undefined) o = { ...o, permission: o.permission ?? 'default' }
     if (this.closingAll) throw new Error('worker registry is shutting down')
     if (o.key && this.generationMigrations.has(o.key))
@@ -388,6 +392,7 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
     const epoch = this.sessionEpochs.get(key) ?? 0
     const rules = this.commandRules(key)
     const existing = this.entries.get(key)
+    if (o.resumePermission && (existing || this.opening.has(key))) throw rpcError('CAPABILITY_DENIED')
     if (existing) {
       this.assertCommandRules(existing, rules)
       if (
@@ -521,12 +526,13 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
     this.rejectArtifactProjectionWaiters(key)
     this.artifactProjectedThrough.delete(key)
     const link = await this.pool.acquire(key, {
-      resume: o.resume ?? false,
+      resume: o.resumePermission !== undefined || (o.resume ?? false),
       ...(o.historySignal ? { historySignal: o.historySignal } : {}),
       ...(o.onHistoryProgress ? { onHistoryProgress: o.onHistoryProgress } : {}),
       cwd: o.cwd,
       binding: o.binding,
       ...(o.preset ? { preset: o.preset } : {}),
+      ...(o.resumePermission ? { resumePermission: o.resumePermission } : {}),
       ...(o.permission ? { permission: o.permission } : {}),
       ...(o.agent !== undefined ? { agent: o.agent } : {}),
       ...(o.agentDigest !== undefined ? { agentDigest: o.agentDigest } : {}),
@@ -576,7 +582,7 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
       listeners,
       tail: () => undefined,
       ac: new AbortController(),
-      recover: true,
+      recover: !o.resumePermission,
       reopen: withoutOpeningObservers(o),
       outwardCommandRules: rules,
     }
@@ -820,7 +826,20 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
     this.pool.retire([key], retirement.reason)
   }
 
+  /** Read-only facts for indexing incoming worker frames and for pool eviction. */
+  liveFacts(key: string) {
+    const entry = this.entries.get(key)
+    return (
+      entry && {
+        generation: entry.generation,
+        cwd: entry.session.cwd,
+        busy: !!entry.inflight || !!entry.reopen.resumePermission,
+      }
+    )
+  }
+
   get(key: string): RemoteEntry | undefined {
+    if (!canAccessPermissionTurn(key, this)) return undefined
     if (this.generationMigrations.has(key)) return undefined
     return this.entries.get(key)
   }
@@ -834,6 +853,7 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
   }
 
   require(key: string): RemoteEntry {
+    checkPermissionTurn(key, this)
     if (this.generationMigrations.has(key))
       throw new Error('E_GENERATION_SESSION_OPEN: session migration is in progress')
     const e = this.entries.get(key)

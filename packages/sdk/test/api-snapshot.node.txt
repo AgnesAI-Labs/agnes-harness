@@ -47,6 +47,7 @@ mintPortalIdentity
 notifyListeners
 parseMessage
 portalIdentityAuth
+promptWithPolicy
 randomId
 readManagedServiceInitialization
 runHeadless

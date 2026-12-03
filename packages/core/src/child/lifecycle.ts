@@ -48,10 +48,8 @@ function attach(child: SessionImpl, value: Epoch, owner: Epoch): void {
   const stop = () => {
     const reason = owner.controller.signal.reason
     revokeChildLifecycle(child, reason)
-    child.ac.abort(reason)
-    if (reason === 'closed') return
-    // Revocation is synchronous; its canonical stopped state follows through the child writer gate.
-    void child.decisions.stop().catch((error: unknown) => {
+    if (reason === 'closed' && !child.op()) return
+    void child.abort().catch((error: unknown) => {
       child.d.logger.warn('descendant decision withdrawal failed', {
         sessionKey: child.key,
         error: String(error),
@@ -77,9 +75,11 @@ export function persistChildLifecycleStop(
   options?: { preserveRetained?: boolean },
 ): Promise<void> {
   const value = epoch(session)
-  value.stopping ??= stopChildAdmissions(session, options).then(() => {
-    value.stopped = true
-  })
+  value.stopping ??= Promise.resolve()
+    .then(() => stopChildAdmissions(session, options))
+    .then(() => {
+      value.stopped = true
+    })
   return value.stopping
 }
 

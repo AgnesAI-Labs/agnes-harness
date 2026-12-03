@@ -14,6 +14,7 @@ async function setup(
   policy: 'notify' | 'refuse' = 'notify',
   taintOnly = false,
   legacyReview = false,
+  principal = false,
 ) {
   let now = 1_757_203_200_000,
     asks = 0,
@@ -50,8 +51,11 @@ async function setup(
   )
   const h = await openSession({ storage, clock, registry, seams, provider })
   await h.session.enqueue('next-turn', {
-    actor: { ...actor, attrs: { unattendedApproval: policy } },
-    origin: 'system',
+    actor: {
+      ...actor,
+      attrs: { unattendedApproval: policy, ...(principal ? { interaction: 'unattended' } : {}) },
+    },
+    origin: principal ? 'principal' : 'system',
     content: [{ type: 'text', text: 'go' }],
   })
   if (legacyReview) {
@@ -212,20 +216,36 @@ describe('single-tool parked continuation', () => {
       await reopened.session.close()
     }
   })
-  it('refuses an unattended approval without parking or inventing a human answer', async () => {
-    const h = await setup(undefined, 'refuse')
-    try {
-      expect(h.executions()).toBe(0)
-      expect((await h.session.decisions.list())[0]?.result).toMatchObject({
-        reason: 'unavailable',
-        code: 'unattended-refused',
-      })
-      expect(JSON.stringify(h.provider.requests[1]?.messages)).toContain('unattended-refused')
-      expect(await h.log.scan({ type: 'x/core/unattended-refused', limit: 10 })).toHaveLength(1)
-    } finally {
-      await h.session.close()
-    }
-  })
+  it.each([false, true])(
+    'refuses an unattended approval without parking (principal=%s)',
+    async (principal) => {
+      const h = await setup(
+        [...Array.from({ length: 3 }, () => toolTurn('shell', { command: 'echo ok' })), textTurn('finished')],
+        'refuse',
+        false,
+        false,
+        principal,
+      )
+      try {
+        expect(h.executions()).toBe(0)
+        expect(h.asks()).toBe(0)
+        expect((await h.session.decisions.list())[0]?.result).toMatchObject({
+          reason: 'unavailable',
+          code: 'unattended-refused',
+        })
+        expect(JSON.stringify(h.provider.requests[1]?.messages)).toContain('unattended-refused')
+        expect(await h.log.scan({ type: 'x/core/unattended-refused', limit: 10 })).toHaveLength(3)
+        const results = await h.log.scan({ type: 'tool/result', limit: 10 })
+        expect(results.map((row) => JSON.stringify(row.data).includes('Stop repeating it'))).toEqual([
+          false,
+          false,
+          true,
+        ])
+      } finally {
+        await h.session.close()
+      }
+    },
+  )
   it.each(
     [false, true].flatMap((legacyReview) => [false, true].map((answered) => ({ legacyReview, answered }))),
   )(

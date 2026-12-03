@@ -5,6 +5,7 @@ import { type EventEnvelope, rpcError } from '@agnes/protocol'
 import { waitForHistoryOpen } from './history-open.js'
 import type { Feed, LocalContext } from './methods/acp.js'
 import { admitSessionEnvironment } from './methods/session-environment.js'
+import { registerPermissionResume } from './permission-resume.js'
 import type { SessionEntry } from './sessions.js'
 
 /** ACP replay and window-based clients share exactly one execution admission path. */
@@ -14,6 +15,7 @@ export function registerSessionLoading(
   feedFor: (entry: SessionEntry, replay?: boolean) => Feed,
   requireOwner: (method: string, sessionId: string) => void,
   throwSessionOpenRpcError: (error: unknown, sessionId: string) => never,
+  permissionPrompt: Parameters<typeof registerPermissionResume>[4],
 ): void {
   const loading = new Map<string, Set<AbortController>>()
   const loadingIds = new WeakMap<AbortController, string>()
@@ -178,12 +180,30 @@ export function registerSessionLoading(
         }
         // Whatever is streaming now is not in the transcript yet; the snapshot says it.
         feed.previewResync()
+        if (
+          meta?.['ai.agnes.harness']?.exportWorkspacePaths === true &&
+          call.conn.authKind === 'local' &&
+          call.conn.credentialKind === 'local'
+        ) {
+          requireOwner(method, p.sessionId)
+          return {
+            _meta: {
+              'ai.agnes.harness': {
+                workspaceRoots: [
+                  cx.workspaces.sessionPath(p.sessionId),
+                  ...cx.workspaces.extraRoots(p.sessionId),
+                ].filter(Boolean),
+              },
+            },
+          }
+        }
         return {}
       } finally {
         pending.delete(controller)
         if (!pending.size) loading.delete(p.sessionId)
       }
     }
+  registerPermissionResume(ep, cx, requireOwner, feedFor, permissionPrompt)
   ep.register('session/load', loadSession(true))
   ep.register('_agnes/v1/session.open', loadSession(false))
 }

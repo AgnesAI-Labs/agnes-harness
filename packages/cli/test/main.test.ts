@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { type AddressInfo, createConnection, createServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
@@ -258,8 +259,35 @@ describe('main', () => {
 
   it('answers --version and --help without booting anything', async () => {
     const h = harness(scratch())
-    expect(await main(['--version'], h.io, h.boot)).toBe(0)
+    // Embedded hosts can supply inherited configuration alongside their own streams.
+    expect(await main(['--version'], Object.create(h.io) as MainIO, h.boot)).toBe(0)
     expect(h.out()).toMatch(/^agh 9\.9\.9 node \S+ protocol _agnes\/v1\n$/)
+    class EmbeddedIO {
+      #version = 'host-version'
+      get agnesVersion() {
+        return this.#version
+      }
+    }
+    Object.setPrototypeOf(EmbeddedIO.prototype, h.io)
+    const inherited = new EmbeddedIO() as EmbeddedIO & MainIO
+    expect(await main(['--version'], inherited, h.boot)).toBe(0)
+    expect(h.out()).toContain('agh host-version node ')
+    const server = createServer()
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const connected = once(server, 'connection')
+    const output = createConnection((server.address() as AddressInfo).port, '127.0.0.1')
+    const [peer] = (await connected) as [Socket]
+    try {
+      const data = once(peer, 'data')
+      inherited.stdout = output
+      expect(await main(['--version'], Object.freeze(inherited), h.boot)).toBe(0)
+      expect(String((await data)[0])).toMatch(/^agh host-version node /)
+    } finally {
+      peer.destroy()
+      output.destroy()
+      server.close()
+    }
     const g = harness(scratch())
     expect(await main(['--help'], g.io, g.boot)).toBe(0)
     expect(g.out()).toContain('agh -p [prompt]')

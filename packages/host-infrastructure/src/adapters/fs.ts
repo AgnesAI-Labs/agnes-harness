@@ -5,12 +5,15 @@ import { sessionHasFullFileAccess } from '@agnes/host-common/session-file-access
 import { AGH_DIR } from '@agnes/protocol'
 import type { FsIo } from './fs-io.js'
 import { localFsIo } from './fs-io-local.js'
+import { writeVersionedWorkspaceFile, writeWorkspaceFile } from './workspace-write.js'
 
 /** The consumption contract the seam packages are written against. */
 export type HostFs = {
   realpath(p: string): Promise<string>
   read(p: string, opts?: { unit?: 'lines' | 'bytes'; offset?: number; limit?: number }): Promise<Uint8Array>
   write(p: string, data: Uint8Array): Promise<void>
+  readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+  writeVersioned?(path: string, data: Uint8Array, expected: string | null): Promise<string>
   create?(p: string, data: Uint8Array): Promise<{ size: number; sha256: string }>
   stat(p: string): Promise<FsStat>
   list(p: string): Promise<FsEntry[]>
@@ -94,6 +97,8 @@ async function canonicalNames(
       const stat = await io.lstat(next)
       if (stat === undefined) return settle(current, parts.slice(index), named)
       if (stat.kind !== 'symlink') {
+        if (stat.kind !== 'dir' && index + 1 < parts.length)
+          return settle(next, parts.slice(index + 1), named)
         current = next
         continue
       }
@@ -342,6 +347,24 @@ export function createFs(
         lines.slice(start, opts.limit === undefined ? undefined : start + opts.limit).join(''),
       )
     },
+    ...(io.readVersioned
+      ? {
+          async readVersioned(p: string, limit?: number) {
+            if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0))
+              throw new RangeError('Invalid byte limit')
+            return io.readVersioned!((await authorizeRead(p)).real, limit)
+          },
+        }
+      : {}),
+    ...(io.writeVersioned
+      ? {
+          async writeVersioned(p: string, data: Uint8Array, expected: string | null) {
+            const { real, named } = await authorize(p, 'write')
+            if (expected === null && real !== named) return refuse(p, 'contains a symbolic link or alias')
+            return writeVersionedWorkspaceFile(io, real, data, expected)
+          },
+        }
+      : {}),
     ...(io.createFile
       ? {
           async create(p: string, data: Uint8Array) {
@@ -356,8 +379,7 @@ export function createFs(
       : {}),
     async write(p, data) {
       const { real } = await authorize(p, 'write')
-      await io.mkdir(dirname(real))
-      await io.writeFile(real, data)
+      await writeWorkspaceFile(io, real, data)
     },
     async list(p) {
       const ents = await io.readdir((await authorizeRead(p)).real)

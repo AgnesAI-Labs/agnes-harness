@@ -14,6 +14,7 @@ export type RpcEndpoint = {
   handle(msg: JsonRpcMessage): Promise<JsonRpcMessage | void>
   // The server-to-client direction - session event notifications, permission requests -
   // travels on this iterator, never on handle's return value.
+  beforeSend?(message: JsonRpcMessage): JsonRpcMessage
   notifications: AsyncIterable<JsonRpcMessage>
   close(): Promise<void>
 }
@@ -50,7 +51,7 @@ export function inprocTransport(endpoint: RpcEndpoint): TransportFactory {
         // Delivered on a microtask of its own, never inside the send() frame: the caller
         // (RpcConnection.request) finishes registering the request before the answer to
         // it can arrive, whatever the endpoint does.
-        if (reply) queueMicrotask(() => handlers.onMessage(reply))
+        if (reply) queueMicrotask(() => handlers.onMessage(endpoint.beforeSend?.(reply) ?? reply))
       },
       async close() {
         // The endpoint is closed whether or not the pump is still running. The daemon

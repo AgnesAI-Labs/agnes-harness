@@ -135,7 +135,7 @@ describe('redact', () => {
   })
   it('recurses through JSON values without changing keys or the input', () => {
     const input = {
-      'a.b@example.com': ['token: ACME-12345', 1, true, null],
+      'a.b@example.com': ['token: ACME-12345', 'sample: ACME-6789', 1, true, null],
       nested: { value: `${workspaceRoot}/private.txt` },
     }
     const output = redact(input, {
@@ -144,9 +144,43 @@ describe('redact', () => {
     })
 
     expect(output).toEqual({
-      'a.b@example.com': ['token: [ACME]', 1, true, null],
+      'a.b@example.com': ['token: [REDACTED:secret]', 'sample: [ACME]', 1, true, null],
       nested: { value: '<workspace>/private.txt' },
     })
     expect(input.nested.value).toBe(`${workspaceRoot}/private.txt`)
   })
+})
+
+it('removes synthetic Ark credentials split by display controls', () => {
+  const body = 'synthetic_observer_fixture'
+  expect(redactText('ark-\u200b' + body, DEFAULT_RULES).text).not.toContain(body)
+})
+
+it('handles custom matches across scan windows and rejects ambiguous repetitions', () => {
+  const rule = { pattern: 'fixture-[0-9]+', replace: '[fixture]' }
+  const padding = 'a'.repeat(16380)
+  const value = padding + 'fixture-' + '1'.repeat(40000) + ' tail'
+  expect(redactText(value, { ...DEFAULT_RULES, pii: false, custom: [rule] }).text).toBe(
+    padding + '[fixture] tail',
+  )
+  expect(() => redactText('', { ...DEFAULT_RULES, custom: [{ ...rule, pattern: '(a+)+$' }] })).toThrow()
+})
+
+it('masks escaped quoted reference bindings and Markdown or sentence path delimiters', () => {
+  const rules = {
+    ...DEFAULT_RULES,
+    paths: { workspaceRoot: '/work/project', extraRoots: [String.raw`C:\data\project`] },
+  }
+  const text =
+    String.raw`"secret://binding": "first\" last" C:\data\project.` + ' `/work/project` /work/project.sibling'
+  const result = redactText(text, rules).text
+  expect(result).not.toContain('last')
+  expect(result).toContain('<workspace>. `<workspace>` /work/project.sibling')
+})
+
+it('redacts the admitted canonical temp workspace and its public path in diagnostics from macOS', () => {
+  const local = { ...rules, paths: { workspaceRoot: '/private/tmp/project' } }
+  expect(redactText('Use `/tmp/project` or /private/tmp/project/file. Keep /tmp/project2.', local).text).toBe(
+    'Use `<workspace>` or <workspace>/file. Keep /tmp/project2.',
+  )
 })

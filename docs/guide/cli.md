@@ -12,6 +12,8 @@ Examples assume the repository root as the working directory. From another direc
 
 <a id="一次性输出"></a>
 
+Each `agh -p` starts a new session. Use `agh -p --session ID "prompt"` or `--resume ID` to reuse a named session, or `--continue` to resume the previous session. A local owner can pass `--permission read-only` when resuming a cold, idle session for one turn. The daemon records the applied permission and releases the session after the turn. A subsequent ordinary resume uses the recorded original permission. A busy session, an upgrade, or an unsupported daemon or sandbox exits with an error before the prompt runs.
+
 ## One-shot output
 
 ```sh

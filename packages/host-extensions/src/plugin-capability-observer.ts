@@ -123,6 +123,22 @@ export function observePluginCapabilities(
               fs('write', path)
               return context.fs.write(path, data)
             },
+            ...(context.fs.readVersioned
+              ? {
+                  readVersioned: (path: string, limit?: number) => {
+                    fs('read', path)
+                    return context.fs.readVersioned!(path, limit)
+                  },
+                }
+              : {}),
+            ...(context.fs.writeVersioned
+              ? {
+                  writeVersioned: (path: string, data: Uint8Array, expected: string | null) => {
+                    fs('write', path)
+                    return context.fs.writeVersioned!(path, data, expected)
+                  },
+                }
+              : {}),
             ...(context.fs.create
               ? {
                   create: (path: string, data: Uint8Array) => {

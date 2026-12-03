@@ -94,6 +94,8 @@ describe('bootLocal', () => {
             d: { cwd: options.cwd, log: {} },
             scan: async () => [],
             onPreview: () => () => undefined,
+            onClosed: () => () => undefined,
+            onFault: () => () => undefined,
             latest: () => undefined,
             close: async () => undefined,
           } as unknown as HostSession

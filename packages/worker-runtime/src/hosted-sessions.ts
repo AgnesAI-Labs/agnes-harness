@@ -128,6 +128,7 @@ export class HostedSessions {
     return [...this.sessions.keys()]
   }
 
+  private readonly singleTurn = new WeakSet<HostSession>()
   async open(frame: SessionOpenFrame): Promise<SessionOpenResult> {
     if (this.closingAll) throw new Error('shared worker is closing')
     const envelope = parseWorkspaceBinding(frame.params.binding, frame.sessionKey)
@@ -160,6 +161,13 @@ export class HostedSessions {
     try {
       controller.signal.throwIfAborted()
       const rules = frame.params.outwardCommandRules === true
+      if (
+        frame.params.resumePermission &&
+        (this.dormant(frame.sessionKey) ||
+          this.sessions.has(frame.sessionKey) ||
+          this.opening.has(frame.sessionKey))
+      )
+        throw new Error('permission resume requires an exclusive cold session')
       if (this.dormant(frame.sessionKey)) {
         const woken = await this.acquire(frame.sessionKey, history)
         this.assertAuthority(woken.session, binding, parent, rules)
@@ -167,12 +175,14 @@ export class HostedSessions {
       }
       const existing = this.sessions.get(frame.sessionKey)
       if (existing) {
+        if (this.singleTurn.has(existing.session)) throw rpcError('CAPABILITY_DENIED')
         this.assertAuthority(existing.session, binding, parent, rules)
         return this.describe(existing.session)
       }
       const pending = this.opening.get(frame.sessionKey)
       if (pending) {
         const hosted = await pending
+        if (this.singleTurn.has(hosted.session)) throw rpcError('CAPABILITY_DENIED')
         this.assertAuthority(hosted.session, binding, parent, rules)
         return this.describe(hosted.session)
       }
@@ -181,6 +191,9 @@ export class HostedSessions {
           .createSession({
             key: frame.sessionKey,
             ...history,
+            ...(frame.params.resumePermission
+              ? { resumePermission: frame.params.resumePermission, skipBackgroundWriters: true }
+              : {}),
             binding,
             ...(frame.params.preset ? { preset: frame.params.preset } : {}),
             ...(frame.params.permission ? { permission: frame.params.permission } : {}),
@@ -206,6 +219,7 @@ export class HostedSessions {
               })
             throw error
           })
+        if (frame.params.resumePermission) this.singleTurn.add(session)
         const hosted = this.adopt(frame.sessionKey, session)
         return hosted
       })
@@ -374,7 +388,7 @@ export class HostedSessions {
 
   private quiet(key: string, hosted: HostedSession): boolean {
     const { session } = hosted
-    if (session.hasActiveProcesses?.()) return false
+    if (this.singleTurn.has(session) || session.hasActiveProcesses?.()) return false
     if (hosted.inflight > 0 || hosted.aborts.size > 0 || this.options.channel.hasPending(key)) return false
     if (session.turn !== null || session.op() !== null || session.d.log.faulted) return false
     for (const { value } of session.state.registers.decisionStates.values())
@@ -509,6 +523,13 @@ export class HostedSessions {
   private adopt(key: string, session: HostSession): HostedSession {
     const hosted: HostedSession = { session, aborts: new Map(), inflight: 0, lastActivityAt: this.clock() }
     this.sessions.set(key, hosted)
+    session.onFault?.((error) =>
+      queueMicrotask(() => {
+        if (this.sessions.get(key) !== hosted || !['E_STORAGE_FAULT', 'E_WRITER_LEASE'].includes(error.code))
+          return
+        void this.close(key).catch(() => this.log(key, 'warn', 'faulted session cleanup failed'))
+      }),
+    )
     return hosted
   }
 

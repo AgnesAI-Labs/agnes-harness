@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'esbuild'
@@ -34,12 +34,21 @@ beforeAll(async () => {
 })
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-function runBootstrap(...argv: string[]) {
+function runBootstrap(argv: string[], files = false) {
   rmSync(join(dir, 'loaded'), { force: true })
+  const out = files ? openSync(join(dir, 'stdout'), 'w') : undefined
+  const err = files ? openSync(join(dir, 'stderr'), 'w') : undefined
   const result = spawnSync(process.execPath, [bootstrap, ...argv], {
+    stdio: ['ignore', out ?? 'pipe', err ?? 'pipe'],
     encoding: 'utf8',
     env: { ...process.env, AGH_HOME: join(dir, 'home') },
   })
+  if (out !== undefined && err !== undefined) {
+    closeSync(out)
+    closeSync(err)
+    result.stdout = readFileSync(join(dir, 'stdout'), 'utf8')
+    result.stderr = readFileSync(join(dir, 'stderr'), 'utf8')
+  }
   return { ...result, loaded: existsSync(join(dir, 'loaded')) }
 }
 
@@ -63,9 +72,9 @@ async function entryLine(flag: string): Promise<string> {
 }
 
 it.each(['--version', '-v'])(
-  'answers %s from the bootstrap with the line the entry prints, never loading the bundle',
+  'answers %s with regular files from the bootstrap with the line the entry prints, never loading the bundle',
   async (flag) => {
-    const fromBootstrap = runBootstrap(flag)
+    const fromBootstrap = runBootstrap([flag], true)
     expect(fromBootstrap.status).toBe(0)
     expect(fromBootstrap.loaded).toBe(false)
     expect(fromBootstrap.stderr).toBe('')
@@ -74,9 +83,16 @@ it.each(['--version', '-v'])(
   },
 )
 
-it('still loads the main bundle for every other argv, --version among other arguments included', () => {
-  for (const argv of [['--help'], ['sessions', '--version'], ['--version', '--json'], []]) {
-    const result = runBootstrap(...argv)
+it('routes redirected versions and all other commands to the main bundle', () => {
+  for (const argv of [
+    ['--version'],
+    ['-v'],
+    ['--help'],
+    ['sessions', '--version'],
+    ['--version', '--json'],
+    [],
+  ]) {
+    const result = runBootstrap(argv)
     expect(result.loaded, argv.join(' ')).toBe(true)
     expect(result.status, argv.join(' ')).not.toBe(0)
   }

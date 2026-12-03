@@ -8,6 +8,7 @@ import {
   memoryRetryLedger,
   nextRetryDelay,
   RETRY_ATTEMPT_STALE_MS,
+  responseRetryPolicy,
   retryAttemptFresh,
 } from '../src/retry.js'
 
@@ -34,14 +35,30 @@ describe('classifyModelFailure', () => {
   })
 })
 
+it('anchors server waits at receipt and honors explicit retry refusals', () => {
+  const date = new Date(10_000).toUTCString()
+  for (const value of ['2', date, 'Thursday, 01-Jan-70 00:00:10 GMT', 'Thu Jan  1 00:00:10 1970']) {
+    expect(responseRetryPolicy(new Headers({ 'retry-after': value }), 8000, 123).retryAt).toBe(2123)
+  }
+  for (const headers of [
+    { 'x-should-retry': 'false' },
+    { 'retry-after': '9007199254741' },
+    { 'x-ratelimit-remaining-tokens': '0' },
+  ] as HeadersInit[]) {
+    expect(responseRetryPolicy(new Headers(headers)).refused).toBe(true)
+  }
+})
+
 describe('nextRetryDelay', () => {
   const random = () => 0.5
 
-  it('starts at 500ms, doubles, and caps at 10s when jitter is zero', () => {
+  it('doubles from 500ms and jitters downward at the cap', () => {
     expect(nextRetryDelay(1, { random })).toBe(500)
     expect(nextRetryDelay(2, { random })).toBe(1000)
     expect(nextRetryDelay(3, { random })).toBe(2000)
-    expect(nextRetryDelay(8, { random })).toBe(10_000)
+    expect(nextRetryDelay(8, { random })).toBe(7_500)
+    expect(nextRetryDelay(8, { random: () => 0 })).toBe(5_000)
+    expect(nextRetryDelay(8, { random: () => 1 })).toBe(10_000)
   })
 
   it('uses a provider retry-after when one is present', () => {

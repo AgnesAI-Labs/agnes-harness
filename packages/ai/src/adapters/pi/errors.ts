@@ -34,6 +34,7 @@ const TABLE: Array<[RegExp, AiErrorCode, boolean]> = [
   [/\b429\b|rate limit/i, 'RATE_LIMIT', true],
   [/\b402\b/, 'QUOTA', false],
   [/timed? ?out|ETIMEDOUT|deadline/i, 'TIMEOUT', true],
+  [/stream ended without finish_reason/i, 'TRANSPORT', true],
   [/overloaded|at capacity/i, 'TRANSPORT', true],
   [/\b404\b.*model|model .*not (found|exist)|unknown model/i, 'NO_MODEL', false],
   [/unexpected token|invalid json|malformed|parse error/i, 'FORMAT', false],
@@ -72,17 +73,17 @@ export function classifyPiError(msg: AssistantMessage, contextWindow?: number, s
       const note = code === 'QUOTA' ? quotaNote(text) : undefined
       const message = note ? `${redact(text)} note=${JSON.stringify(note)}` : redact(text)
       const c: Classified = { code, message, retryable }
-      if (code === 'RATE_LIMIT') c.retryAfterMs = retryAfterMs(text)
+      if (code === 'RATE_LIMIT') c.retryAfterMs = statedRetryAfterMs(text) ?? 1000
       return c
     }
   }
   return { code: 'TRANSPORT', message: redact(text), retryable: false }
 }
 
-/** What the far end asked us to wait ("retry-after: 7", "retry in 41.5s"), when it said; a second otherwise. */
-function retryAfterMs(text: string): number {
+/** What the far end asked us to wait ("retry-after: 7", "retry in 41.5s"), when present. */
+export function statedRetryAfterMs(text: string): number | undefined {
   const m = /retry(?:[- ]after:?| in)\s*(\d+(?:\.\d+)?)/i.exec(text)
-  return m ? Math.ceil(Number(m[1]) * 1000) : 1000
+  return m ? Math.ceil(Number(m[1]) * 1000) : undefined
 }
 
 /**

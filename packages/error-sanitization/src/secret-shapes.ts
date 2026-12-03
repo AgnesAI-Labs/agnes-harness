@@ -23,8 +23,18 @@ const BARE_HEX = /\b[A-Fa-f0-9]{32,128}\b/g
 // alternatives are structural rather than entropic: a `Basic` credential is short enough to slip
 // under any length threshold, and a password inside a URL cannot be told from a path by entropy -
 // `postgres://user:pw@host` is a realistic thing to quote in a connector error.
+export const VENDOR_CREDENTIALS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['aws', /\b(?:AKIA|ASIA)[0-9A-Z]{12,}|AKIA[0-9A-Z]{16}/g],
+  ['github', /\b(?:github_pat_[A-Za-z0-9_]{10,}|gh[pousr]_[A-Za-z0-9]{10,})|gh[pousr]_[A-Za-z0-9]{36,}/g],
+  ['sk', /(?:\b|(?<=_))(?:sk|rk|pk)[-_][A-Za-z0-9][A-Za-z0-9_-]{2,}|sk-[A-Za-z0-9_-]{16,}/g],
+  [
+    'secret',
+    /\bxox[baprse]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{20,}|\b(?:hf|npm)_[A-Za-z0-9]{20,}|\bglpat-[A-Za-z0-9_-]{16,}/g,
+  ],
+]
 const CREDENTIAL =
-  /(?:\b|_)(?:sk|rk|pk)[-_][A-Za-z0-9][A-Za-z0-9_-]{2,}|-----BEGIN[A-Z ]*(?:PRIVATE KEY|CERTIFICATE)-----|\bgithub_pat_[A-Za-z0-9_]{10,}|\bgh[pousr]_[A-Za-z0-9]{10,}|\bxox[baprse]-[A-Za-z0-9-]{10,}|\b(?:AKIA|ASIA)[0-9A-Z]{12,}|\bAIza[0-9A-Za-z_-]{20,}|\bhf_[A-Za-z0-9]{20,}|\bnpm_[A-Za-z0-9]{20,}|\bglpat-[A-Za-z0-9_-]{16,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|\bBasic\s+[A-Za-z0-9+/]{8,}={0,2}|\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:[^\s@/]+@/
+  /-----BEGIN[A-Z ]*(?:PRIVATE KEY|CERTIFICATE)-----|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|\bBasic\s+[A-Za-z0-9+/]{8,}={0,2}|\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:[^\s@/]+@/
+export const VENDOR_SHAPE = new RegExp(VENDOR_CREDENTIALS.map(([, pattern]) => pattern.source).join('|'))
 // A hex run long enough to be key material and not announced as a digest. Thirty-two, not forty,
 // because a 32-character hex API key is the shape the previous pass left clean - including the one
 // its own write-up used as the example of what had been fixed.
@@ -72,7 +82,7 @@ function looksLikeWords(run: string): boolean {
 export function looksLikeSecret(message: string): boolean {
   let rest = message.replace(SAFE_DIGEST, '<digest>')
   if (DIGEST_LABEL.test(message)) rest = rest.replace(BARE_HEX, '<digest>')
-  if (CREDENTIAL.test(rest) || HEX_TOKEN.test(rest)) return true
+  if (VENDOR_SHAPE.test(rest) || CREDENTIAL.test(rest) || HEX_TOKEN.test(rest)) return true
   for (const run of rest.match(OPAQUE_RUN) ?? []) if (/[0-9]/.test(run) && !looksLikeWords(run)) return true
   return false
 }

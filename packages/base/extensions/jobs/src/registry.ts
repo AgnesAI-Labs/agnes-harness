@@ -14,6 +14,7 @@ import {
   upsertChildProjection,
 } from './child-jobs.js'
 import { legacyProcess } from './legacy-process.js'
+import { OutputCapture } from './output-capture.js'
 import { OutputCursors, type OutputPosition, outputPosition } from './output-cursor.js'
 import { PersistentShell, type PersistentShellName, type ShellName, shellArgv } from './persistent-shell.js'
 
@@ -31,7 +32,7 @@ interface Job {
   readOnly?: boolean
   /** Last output, input or read; an idle persistent shell or terminal is closed from it. */
   activeAt: number
-  capturedBytes: number
+  capture: OutputCapture
   position: OutputPosition
   cleanupPending?: boolean
   done: Promise<ShellJobView>
@@ -44,8 +45,7 @@ interface Job {
   /** The child's newest message as last read; a child reports one message, never a stream. */
   childText?: string
 }
-const MAX_JOBS = 128,
-  MAX_OUTPUT = 4 * 1024 * 1024
+const MAX_JOBS = 128
 /**
  * A persistent shell with no command running, or a terminal nobody has written to, read or heard
  * from, is closed after these. Both otherwise keep a process alive for the whole daemon lifetime and
@@ -57,7 +57,7 @@ const IDLE_SWEEP_MS = 60_000
 /** How long a command's shell may take to exit after reporting its own code. */
 const FOREGROUND_SETTLE_MS = 100
 const owner = (ctx: JobOwner) => `${ctx.session.key}\0${ctx.session.lane}`
-const copy = (job: Job) => ({ ...job.view })
+const copy = (job: Job) => job.capture.preview(job.view)
 
 /** One owner-scoped registry for every executable kind. Handles live until session/provider shutdown. */
 export class ShellJobs {
@@ -110,7 +110,7 @@ export class ShellJobs {
       ...(readOnly ? { readOnly: true } : {}),
       startedAt: Date.now(),
       activeAt: Date.now(),
-      capturedBytes: 0,
+      capture: new OutputCapture(),
       position: outputPosition(),
       done: new Promise((r) => {
         resolve = r
@@ -168,17 +168,7 @@ export class ShellJobs {
   }
   private append(job: Job, chunk: ProcessOutput) {
     job.activeAt = Date.now()
-    const available = Math.max(0, MAX_OUTPUT - job.capturedBytes)
-    const bytes = Buffer.from(chunk.text)
-    let end = Math.min(available, bytes.length)
-    // Do not expose half of a UTF-8 character at the byte limit.
-    if (end < bytes.length) while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--
-    job.capturedBytes += end
-    job.view[chunk.stream] += bytes.subarray(0, end).toString('utf8')
-    if (end < bytes.length) {
-      job.view.truncated = true
-      job.position.lost += bytes.length - end
-    }
+    job.capture.append(job.view, job.position, chunk)
   }
   private watchIdle(): void {
     if (this.sweeper) return
@@ -306,8 +296,9 @@ export class ShellJobs {
       this.append(job, { stream: 'stderr', text: chunk.text.replace(found[0], '') })
       job.endForeground(Number(found[1]))
     })
-    void handle.exited.then(({ code, error, stoppedProcesses, signal }) => {
+    void handle.exited.then(({ code, error, stoppedProcesses, signal, sandboxDenial }) => {
       off()
+      if (sandboxDenial) job.view.sandboxDenial = sandboxDenial
       if (stoppedProcesses !== undefined) job.view.stoppedProcesses = stoppedProcesses
       if (code === null && signal && !error) job.view.signal = signal
       job.cleanupPending = error !== undefined
@@ -478,6 +469,7 @@ export class ShellJobs {
       [this.sessions.get(key), this.directChildren.get(key), this.descendants.get(key)],
       selectedJobId,
       limit,
+      copy,
     )
   }
   findLocalJob(ctx: JobOwner, id: string): ShellJobView | undefined {
@@ -598,7 +590,14 @@ export class ShellJobs {
     return {
       ...copy(job),
       startedAt: job.startedAt,
-      ...this.cursors.read(owner(ctx), id, job.position, job.view.stdout, job.view.stderr, cursor),
+      ...this.cursors.read(
+        owner(ctx),
+        id,
+        job.position,
+        job.capture.tail(job.view, 'stdout'),
+        job.capture.tail(job.view, 'stderr'),
+        cursor,
+      ),
     }
   }
   async wait(

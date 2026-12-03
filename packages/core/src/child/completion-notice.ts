@@ -7,6 +7,7 @@ import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import type { SystemInput } from '@agnes/protocol'
 import { bestEffort } from '../best-effort.js'
 import type { SessionImpl } from '../step/session.js'
+import { reconcileChildCost, settlementAcknowledgements } from './child-cost-summary.js'
 import { childResultCollected, childResultSequence } from './collected-result.js'
 import { type ChildEnd, childEnd, childFailureSuffix, clipText as clip } from './failure.js'
 import { retiredCompletionIdentity } from './idle-retirement-fact.js'
@@ -186,6 +187,28 @@ async function childCompletionDelivered(parent: SessionImpl, commandId: string):
   return false
 }
 
+// A child admitted during a one-turn permission scope can be collected explicitly.
+// Queuing an autonomous parent turn would outlive that scope, including after process recovery.
+export async function scopedChild(parent: SessionImpl, record: ChildTaskRecord) {
+  if (record.admissionSeq === undefined) {
+    // Legacy children may have forked from earlier history. Without an admission marker,
+    // a later scope cannot be ruled out. Their result remains available to explicit collection.
+    const [latest] = await parent.scan({ type: 'x/core/permission-resume', order: 'desc', limit: 1 })
+    if (!latest) return false
+    if (latest.seq >= record.boundarySeq) return true
+  }
+  const [scope] = await parent.scan({
+    type: ['x/core/permission-resume', 'x/core/permission-resume-ended'],
+    toSeq: record.admissionSeq ?? record.boundarySeq,
+    order: 'desc',
+    limit: 1,
+  })
+  return (
+    !!scope &&
+    (scope.type === 'x/core/permission-resume' || scope.origin !== 'system' || scope.trust !== 'trusted')
+  )
+}
+
 /**
  * Exactly one wakeup per uncollected result: the commandId dedupes against the parent's inbox history, so the live
  * path, a retried close and the recovery scan converge. A closed parent cannot take it; recovery
@@ -197,7 +220,8 @@ export async function deliverChildCompletion(
   outcome: ChildOutcome,
   options: ChildCompletionOptions = {},
 ): Promise<void> {
-  if (parent.closingOrClosed || !isBackgroundChild(parent, record)) return
+  if (parent.closingOrClosed || !isBackgroundChild(parent, record) || (await scopedChild(parent, record)))
+    return
   const { system, commandId, resultSeq } = await childCompletionInput(parent, record, outcome, options)
   await parent.enqueue(
     'next-turn',
@@ -226,7 +250,8 @@ export async function deliverChildStateNotice(
   state: 'waiting_approval' | 'disconnected' | 'paused',
   detail?: string,
 ): Promise<void> {
-  if (parent.closingOrClosed || !isBackgroundChild(parent, record)) return
+  if (parent.closingOrClosed || !isBackgroundChild(parent, record) || (await scopedChild(parent, record)))
+    return
   const { childKey, stateRevision } = record
   const batch = await batchFacts(parent)
   const text = detail ? clip(detail, MAX_SUMMARY_RESULT_CHARS) : ''
@@ -338,7 +363,8 @@ async function recoverIdleChildCompletion(
   record: ChildTaskRecord,
   index: ParentCompletionIndex,
 ): Promise<void> {
-  if (parent.closingOrClosed || !isBackgroundChild(parent, record)) return
+  if (parent.closingOrClosed || !isBackgroundChild(parent, record) || (await scopedChild(parent, record)))
+    return
   const fromSeq = (record.boundarySeq + 1) as typeof record.boundarySeq
   const [[end], [start]] = await Promise.all([
     parent.d.log.storage.scan(record.childKey, {
@@ -373,6 +399,16 @@ export async function recoverChildCompletions(
   const storage = parent.d.log.storage
   if (!hasChildControl(storage)) return
   const rows = knownRows ?? (await storage.listByParent(parent.key).catch(() => []))
+  const terminal = rows.filter(
+    (row) => row.creationPhase === 'committed' && isTerminalChildState(row.state) && !skip?.(row.childKey),
+  )
+  if (terminal.length) {
+    const acknowledged = await settlementAcknowledgements(parent).catch(() => undefined)
+    for (const row of terminal)
+      await reconcileChildCost(parent, row, acknowledged?.get(row.childKey)).catch(
+        bestEffort(parent.d.logger, 'child-cost-recovery'),
+      )
+  }
   const candidates = rows.filter(
     (row) =>
       row.creationPhase === 'committed' &&

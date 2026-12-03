@@ -80,6 +80,7 @@ import {
   registerSessionSelection,
   sessionSelectionProvider,
 } from './methods/session-selection.js'
+import { registerSessionSharing, ShareStore } from './methods/session-share.js'
 import { registerSessionView } from './methods/session-view.js'
 import {
   registerSessionWorkspaceReveal,
@@ -101,6 +102,7 @@ type ComputerUseStatusSource = Readonly<{
   setSessionYolo(session: Readonly<{ key: string; lane: string }>, enabled: boolean): Promise<void>
 }>
 const embeddedSessionOwnership = new WeakMap<Host, MemorySessionPrincipalOwnership>()
+const embeddedShares = new WeakMap<Host, { store: ShareStore; users: number }>()
 const embeddedSessionPreferences = new WeakMap<Host, SessionPreferencesStore>()
 
 function lockedPackageMutationStatusSource(host: Host): LockedPackageMutationStatusSource | undefined {
@@ -464,6 +466,21 @@ export function createLocalEndpoint(
   registerSessionWorkspaceReveal(ep, workspaces, requireSessionOwner(cx), {
     local: cx.auth.config.transport === 'unix' || cx.auth.config.localWeb === true,
   })
+  let sharing = embeddedShares.get(host)
+  if (!sharing) {
+    sharing = {
+      users: 0,
+      store: new ShareStore(clock, opts.dataDir ?? host.profile.dataDir, host.profile.name),
+    }
+    embeddedShares.set(host, sharing)
+  }
+  sharing.users++
+  registerSessionSharing(ep, sharing.store, {
+    registry,
+    owner: requireSessionOwner(cx),
+    workspaceRoot: (key) => workspaces.sessionPath(key),
+    extraRoots: (key) => workspaces.extraRoots(key),
+  })
   registerSessionView(ep, host, requireSessionOwner(cx))
   registerWorkspaceReveal(ep, workspaces, {
     local: cx.auth.config.transport === 'unix' || cx.auth.config.localWeb === true,
@@ -596,6 +613,10 @@ export function createLocalEndpoint(
       : {}),
   })
   registerDiagnostics(ep, {
+    workspacePaths: (key) => ({
+      ...(workspaces.sessionPath(key) ? { workspaceRoot: workspaces.sessionPath(key)! } : {}),
+      extraRoots: workspaces.extraRoots(key) ?? [],
+    }),
     authority:
       opts.packageAdmin?.authority ??
       (cx.auth.config.transport === 'unix' ? localPackageAdminAuthority() : denyPackageAdminAuthority),
@@ -671,6 +692,7 @@ export function createLocalEndpoint(
       return sessionId
     },
   })
+  let releasedShares = false
   const close = ep.close.bind(ep)
   return Object.assign(ep, {
     prompter,
@@ -683,6 +705,13 @@ export function createLocalEndpoint(
       prompterLifetime.abort()
       unbindAutoTitle?.()
       await close()
+      if (!releasedShares) {
+        releasedShares = true
+        if (--sharing.users === 0) {
+          sharing.store.dispose()
+          embeddedShares.delete(host)
+        }
+      }
       disposeFeeds(feeds)
       if (ownsCommandQueue) await commandQueue.close()
       await registry.closeAll()

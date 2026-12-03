@@ -29,6 +29,8 @@ function joinedUrls(count: number, separator: string): string {
 describe('redactDiagnostic (structured)', () => {
   it('redacts a plain string value under a secret-shaped key', () => {
     expect(redactDiagnostic({ apiKey: 'plain' })).toEqual({ apiKey: REDACTED })
+    for (const prefix of ['github_pat_', 'npm_', 'hf_', 'sk_live_'])
+      expect(redactDiagnosticText(prefix + 'SyntheticFixtureOnly'.repeat(2))).toBe('***REDACTED***')
   })
 
   it('keeps a bare secret:// reference key untouched', () => {
@@ -452,9 +454,9 @@ describe('redactDiagnosticText (common secret spellings)', () => {
     expect(redactDiagnosticText(`{"githubToken":"${V}"}`)).toBe(`{"githubToken":"${REDACTED}"}`)
   })
 
-  it('redacts the userinfo password of any URL in free text, keeping scheme, user and host', () => {
+  it('redacts the userinfo password of any URL in free text, keeping scheme and host', () => {
     expect(redactDiagnosticText(`dial postgres://admin:${V}@db.internal:5432/app failed`)).toBe(
-      `dial postgres://admin:${REDACTED}@db.internal:5432/app failed`,
+      `dial postgres://${REDACTED}@db.internal:5432/app failed`,
     )
     expect(leaks([`https://user:${V}@host.example/x`, `redis://:${V}@cache:6379/0`])).toEqual([])
     const out = redactDiagnostic({ DATABASE_URL: `postgres://u:${V}@h/db` })

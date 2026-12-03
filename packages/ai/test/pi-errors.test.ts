@@ -269,7 +269,7 @@ function adapter(cfg: Partial<ConstructorParameters<typeof PiAdapter>[0]> & { st
 }
 const drain = async (
   a: PiAdapter,
-  over: Partial<{ signal: AbortSignal; retry: false; timeoutMs: { firstToken: number; total: number } }> = {},
+  over: Partial<Parameters<PiAdapter['stream']>[2]> = {},
 ): Promise<WireEvent[]> => {
   const out: WireEvent[] = []
   for await (const e of a.stream('gw', fakeRequest({ route: 'gw', model: 'm' }), {
@@ -282,7 +282,7 @@ const drain = async (
     out.push(e)
   return out
 }
-const slow = { firstToken: 5000, total: 5000 }
+const slow = { firstToken: 5000, total: 30_000 }
 
 it('bounds nested transport retries and stops before a replacement when cancelled', async () => {
   for (const cancelled of [false, true]) {
@@ -315,6 +315,63 @@ describe('timeouts and cancellation', () => {
   // The total deadline is set far out of reach, so only the first-token one can end this. With both
   // in range the two are indistinguishable - the message is chosen from whether anything arrived,
   // not from which timer fired - and a case that cannot tell them apart tests neither.
+  it('flushes bounded provisional reasoning and never replays the flushed prefix', async () => {
+    let attempts = 0
+    const prefix = 'r'.repeat(65536)
+    const streamImpl: StreamImpl = () =>
+      (async function* () {
+        attempts++
+        yield { type: 'thinking_delta', contentIndex: 0, delta: prefix, partial: msg('') } as const
+        throw Object.assign(new Error('connection lost'), { code: 'ECONNRESET' })
+      })()
+    const events = await drain(adapter({ streamImpl, maxRetries: 2 }))
+    expect(attempts).toBe(1)
+    expect(events.filter((event) => event.type === 'thinking_delta')).toEqual([
+      { type: 'thinking_delta', delta: prefix },
+    ])
+  })
+
+  it('interrupts a passive attempt sink that never settles', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = drain(adapter({ streamImpl: hang }), { reportAttempt: () => new Promise(() => {}) })
+      await vi.advanceTimersByTimeAsync(1001)
+      expect((await pending).at(-1)).toMatchObject({ type: 'error', code: 'TIMEOUT' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a delayed usage trailer and closes a terminal stream whose sender stays open', async () => {
+    vi.useFakeTimers()
+    try {
+      const encoder = new TextEncoder()
+      const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"finish_reason":"stop"}]}\n\n'))
+          setTimeout(
+            () =>
+              controller.enqueue(encoder.encode('data: {"choices":[],"usage":{"completion_tokens":42}}\n\n')),
+            400,
+          )
+        },
+      })
+      const usage = vi.fn()
+      const text = watchResponse(
+        new Response(source, { headers: { 'content-type': 'text/event-stream' } }),
+        () => {},
+        1000,
+        undefined,
+        usage,
+      ).text()
+      await vi.advanceTimersByTimeAsync(1001)
+      expect(await text).toContain('"completion_tokens":42')
+      expect(usage).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([undefined, 'start', 'text_start', 'thinking_start', 'toolcall_start', 'text_delta'])(
     'a stream with only %s and no output fails on the first-token deadline',
     async (type) => {
@@ -500,7 +557,15 @@ describe('timeouts and cancellation', () => {
   it('a caller abort ends the stream as ABORTED rather than as a timeout', async () => {
     const ac = new AbortController()
     setTimeout(() => ac.abort(), 10)
-    const out = await drain(adapter({ streamImpl: hang }), { signal: ac.signal, timeoutMs: slow })
+    const observed: Array<{ attemptId: string; status: string }> = []
+    const out = await drain(adapter({ streamImpl: hang }), {
+      signal: ac.signal,
+      timeoutMs: slow,
+      reportAttempt: async ({ attemptId, status }) => {
+        observed.push({ attemptId, status })
+      },
+    })
+    expect(observed.at(-1)).toEqual({ attemptId: observed[0]!.attemptId, status: 'cancelled' })
     expect(out).toEqual([
       { type: 'error', reason: 'aborted', code: 'ABORTED', message: 'aborted', retryable: false },
     ])
@@ -542,6 +607,58 @@ describe('timeouts and cancellation', () => {
       { timeoutMs: slow },
     )
     expect(out.at(-1)).toMatchObject({ type: 'error', code, retryable: false })
+  })
+
+  it.each([0, 1])('books both failed attempts when only attempt %i reports reasoning', async (reported) => {
+    let index = 0
+    const a = adapter({
+      maxRetries: 1,
+      sleep: async () => {},
+      streamImpl: (...args) =>
+        scripted({
+          type: 'error',
+          reason: 'error',
+          error: msg('503 unavailable', 'error', {
+            input: 30,
+            output: 20,
+            ...(index++ === reported ? { reasoning: 2 } : {}),
+          }),
+        })(...args),
+    })
+    const events = await drain(a, { timeoutMs: slow })
+    expect(events).toMatchObject([
+      { type: 'usage', tokens: { input: 60, output: 40 } },
+      { type: 'error', retryable: false },
+    ])
+    expect(events[0]).not.toHaveProperty('tokens.reasoning')
+  })
+  it('discards private partial reasoning across two empty attempts and stops', async () => {
+    let attempts = 0
+    const a = adapter({
+      maxRetries: 5,
+      sleep: async () => {},
+      streamImpl(...args) {
+        attempts++
+        return scripted(
+          { type: 'thinking_delta', delta: 'unfinished', contentIndex: 0, partial: msg('') },
+          { type: 'error', reason: 'error', error: msg('503 dropped', 'error', { input: 3, output: 2 }) },
+        )(...args)
+      },
+    })
+    a.bindCredential('gw', 'k')
+    const recorded: unknown[] = []
+    const events = await drain(a, {
+      timeoutMs: slow,
+      reportAttempt: async (attempt) => {
+        if (attempt.providerActualTokens) recorded.push(attempt.providerActualTokens)
+      },
+    })
+    expect(recorded).toEqual(Array(2).fill({ input: 3, output: 2, cacheRead: 0, cacheWrite: 0 }))
+    expect(events).toMatchObject([
+      { type: 'usage', tokens: { input: 6, output: 4 } },
+      { type: 'error', retryable: false },
+    ])
+    expect(attempts).toBe(2)
   })
 
   // The default nobody walks. maxRetries defaults to 5 extra attempts, so one retryable failure
@@ -690,7 +807,7 @@ describe('context overflow through stream()', () => {
       }),
     })
     a.bindCredential('gw', 'k')
-    expect((await drain(a, { timeoutMs: slow }))[0]).toMatchObject({
+    expect((await drain(a, { timeoutMs: slow })).at(-1)).toMatchObject({
       code: 'OVERFLOW',
       retryable: false,
     })
@@ -709,9 +826,69 @@ describe('context overflow through stream()', () => {
       }),
     })
     a.bindCredential('gw', 'k')
-    expect((await drain(a, { timeoutMs: slow }))[0]).toMatchObject({
+    expect((await drain(a, { timeoutMs: slow })).at(-1)).toMatchObject({
       code: 'OVERFLOW',
       retryable: false,
     })
   })
 })
+
+it.each(['Provider finish_reason: content_filter', 'connection closed', 'cancelled'])(
+  'preserves measured provider usage before %s',
+  (message) => {
+    const error = msg(message, message === 'cancelled' ? 'aborted' : 'error', {
+      input: 7,
+      cacheRead: 3,
+      output: 5,
+      reasoning: 2,
+    })
+    const model = { contextWindow: 4096 } as Parameters<typeof translateEvent>[1]
+    expect(translateEvent({ type: 'error', reason: 'error', error }, model, () => 0)).toMatchObject([
+      { type: 'usage', tokens: { input: 7, output: 5, cacheRead: 3, cacheWrite: 0, reasoning: 2 } },
+      { type: 'error' },
+    ])
+  },
+)
+
+it('keeps billed auth rejection eligible for existing credential recovery', async () => {
+  let attempts = 0,
+    refreshed = 0
+  const a = adapter({
+    maxRetries: 1,
+    sleep: async () => {},
+    resolveCredential: async () => ({ apiKey: 'test' }),
+    recoverRejectedAuth: async () => {
+      refreshed++
+      return true
+    },
+    streamImpl: (...args) => {
+      attempts++
+      return scripted({
+        type: 'error',
+        reason: 'error',
+        error: msg('401 Unauthorized', 'error', { input: 7 }),
+      })(...args)
+    },
+  })
+  const out = await drain(a, { timeoutMs: slow })
+  expect(out.filter((e) => e.type === 'usage').at(-1)).toMatchObject({ tokens: { input: 14 } })
+  expect(attempts).toBe(2)
+  expect(refreshed).toBe(1)
+})
+it.each([-1, 0.5, Number.NaN, 6])(
+  'omits invalid optional reasoning count %s on failed streams',
+  (reasoning) => {
+    const model = { contextWindow: 4096 } as Parameters<typeof translateEvent>[1]
+    const out = translateEvent(
+      {
+        type: 'error',
+        reason: 'error',
+        error: msg('connection closed', 'error', { input: 7, output: 5, reasoning }),
+      },
+      model,
+      () => 0,
+    )
+    expect(out[0]).toMatchObject({ type: 'usage', tokens: { input: 7 } })
+    expect(out[0]?.type === 'usage' && out[0].tokens.reasoning).toBeUndefined()
+  },
+)

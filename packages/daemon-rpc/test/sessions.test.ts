@@ -7,6 +7,27 @@ import { openTestHost } from './host.js'
 const actor = { id: 'tester', org: 'local', role: 'owner', deptPath: [], attrs: {} }
 
 describe('SessionRegistry', () => {
+  it('evicts a writer after lease takeover and lets the owner append after release', async () => {
+    const h = await openTestHost()
+    const reg = new SessionRegistry(h.host, { clock: Date.now })
+    try {
+      const o = { key: 'lease-reopen', cwd: h.dataDir }
+      const live = await reg.open(o)
+      const original = h.host.kernel.get(live.session.key)!
+      const storage = original.d.log.storage
+      await storage.release(original.key, original.writerRunId)
+      await storage.open(original.key, { writerRunId: 'peer', ttlMs: 10000 })
+      const item = { content: [{ type: 'text' as const, text: 'retry' }], actor: original.d.actor }
+      await expect(original.enqueue('next-turn', item)).rejects.toMatchObject({ code: 'E_WRITER_LEASE' })
+      await storage.release(original.key, 'peer')
+      const replacement = await reg.open(o)
+      expect(replacement).not.toBe(live)
+      await h.host.kernel.get(original.key)!.enqueue('next-turn', item)
+    } finally {
+      await reg.closeAll()
+      await h.close()
+    }
+  })
   it('decodes and forwards daemon workspace authority for opens and forks', async () => {
     const stopped = new Error('stop after capture')
     const accept = vi.fn(
@@ -127,6 +148,26 @@ describe('SessionRegistry', () => {
     expect(e.backlog).toHaveLength(0)
     await reg.closeAll()
     await h.close()
+  })
+
+  it('evicts a faulted session and admits its replacement independently of healthy keys', async () => {
+    const h = await openTestHost()
+    const reg = new SessionRegistry(h.host, { clock: Date.now })
+    try {
+      const broken = await reg.open({ key: 'broken', cwd: h.dataDir })
+      const healthy = await reg.open({ key: 'healthy', cwd: h.dataDir })
+      vi.spyOn(broken.session.d.log.storage, 'commit').mockRejectedValueOnce(new Error('unknown commit'))
+      await expect(
+        broken.session.enqueue('next-turn', { content: [{ type: 'text', text: 'input' }], actor }),
+      ).rejects.toThrow()
+      expect(reg.get(broken.key)).toBeUndefined()
+      expect(reg.require(healthy.key)).toBe(healthy)
+      const reopened = await reg.open({ key: broken.key, cwd: h.dataDir })
+      expect(reopened.session).not.toBe(broken.session)
+    } finally {
+      await reg.closeAll()
+      await h.close()
+    }
   })
 
   it('closing a key stops its tail and forgets it', async () => {

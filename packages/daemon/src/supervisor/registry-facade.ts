@@ -1,6 +1,7 @@
 import type { SessionLister, SessionMetaRow } from '@agnes/daemon-foundation/local/ports'
 import type { Disposer } from '@agnes/daemon-foundation/local/tail'
 import type { PreviewSnapshotEntry, PreviewUpdate, Registry } from '@agnes/daemon-foundation/registry'
+import { canAccessPermissionTurn, checkPermissionTurn } from '@agnes/daemon-foundation/registry'
 import type { SessionWorkspacePort } from '@agnes/daemon-foundation/storage/lister'
 import type { WorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
 import type { SessionEntry } from '@agnes/daemon-rpc/local/sessions'
@@ -91,6 +92,9 @@ class RemoteEntryView implements SessionEntry {
 type SessionOpenRequest = Parameters<Registry<SessionEntry>['open']>[0] & { resume?: boolean }
 
 export class SupervisorRegistry implements Registry<SessionEntry> {
+  get permissionScope() {
+    return this.inner
+  }
   private readonly opening = new Map<
     string,
     {
@@ -110,9 +114,11 @@ export class SupervisorRegistry implements Registry<SessionEntry> {
     private readonly workspaces: SessionWorkspacePort,
   ) {}
   async open(o: SessionOpenRequest): Promise<SessionEntry> {
+    if (o.key) checkPermissionTurn(o.key, this.inner)
     if (o.agent === undefined) o = { ...o, permission: o.permission ?? 'default' }
     if (o.key) {
       const pending = this.opening.get(o.key)
+      if (o.resumePermission && (pending || this.inner.get(o.key))) throw rpcError('CAPABILITY_DENIED')
       if (pending) {
         if (
           pending.cwd !== o.cwd ||
@@ -201,6 +207,7 @@ export class SupervisorRegistry implements Registry<SessionEntry> {
     return new RemoteEntryView(entry)
   }
   get(key: string): SessionEntry | undefined {
+    if (!canAccessPermissionTurn(key, this.inner)) return undefined
     const e = this.inner.get(key)
     return e ? new RemoteEntryView(e) : undefined
   }
@@ -216,6 +223,7 @@ export class SupervisorRegistry implements Registry<SessionEntry> {
     return this.open(o)
   }
   require(key: string): SessionEntry {
+    checkPermissionTurn(key, this.inner)
     return new RemoteEntryView(this.inner.require(key))
   }
   subscribe(key: string, fn: (e: EventEnvelope) => void): Disposer {

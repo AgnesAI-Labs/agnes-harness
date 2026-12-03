@@ -96,6 +96,19 @@ describe('guardOutput', () => {
     const r = await guardOutput(ctx, big)
     expect(r.truncated).toBe(true)
     expect(r.ref?.size).toBe(big.length)
+    expect(r.page).toMatchObject({
+      total_bytes: big.length,
+      offset: 0,
+      length: headBytes,
+      next_cursor: headBytes,
+    })
+    const next = await readTool.execute(
+      { path: r.page!.artifact_uri + '&cursor=' + r.page!.next_cursor },
+      ctx,
+    )
+    expect(next.structured).toMatchObject({ pagedSource: true, offset: headBytes, next_cursor: null })
+    expect(next.content[0]).toEqual({ type: 'text', text: big.slice(headBytes) })
+    expect(ctx.calls.artifacts).toHaveLength(1)
     expect(r.text.startsWith('x'.repeat(headBytes))).toBe(true)
     expect(r.text.endsWith('x'.repeat(tailBytes))).toBe(true)
     expect(r.text).toContain('[truncated')
@@ -164,6 +177,19 @@ describe('guardOutput', () => {
     const ctx = ctxOf()
     await guardOutput(ctx, 'z'.repeat(maxBytes + 1), { mime: 'text/x-diff' })
     expect(ctx.calls.artifacts[0]?.mime).toBe('text/x-diff')
+  })
+
+  it('bounds a stored artifact and keeps decodable UTF-8 at both ends of the omitted middle', async () => {
+    const ctx = ctxOf()
+    const text = 'prefix' + '界🌲'.repeat(2_400_000) + 'suffix'
+    const result = await guardOutput(ctx, text)
+    const bytes = await ctx.artifacts.get(result.ref!)
+    expect(bytes.byteLength).toBeLessThanOrEqual(16 * 1024 * 1024)
+    expect(result.page?.total_bytes).toBe(bytes.byteLength)
+    const stored = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    expect(stored.startsWith('prefix界🌲')).toBe(true)
+    expect(stored.endsWith('界🌲suffix')).toBe(true)
+    expect(stored).toContain('[artifact size limit reached; middle omitted]')
   })
 
   it('does not split a surrogate pair at the head or tail boundary', async () => {

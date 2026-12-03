@@ -292,6 +292,18 @@ function invocationView(source: WorkspaceInvocationSource, scope: InvocationScop
       : {}),
     read: (path, opts) => scope.track(() => source.fs.read(path, opts)),
     write: (path, data) => scope.track(() => source.fs.write(path, data)),
+    ...(source.fs.readVersioned
+      ? {
+          readVersioned: (path: string, limit?: number) =>
+            scope.track(() => source.fs.readVersioned!(path, limit)),
+        }
+      : {}),
+    ...(source.fs.writeVersioned
+      ? {
+          writeVersioned: (path: string, data: Uint8Array, expected: string | null) =>
+            scope.track(() => source.fs.writeVersioned!(path, data, expected)),
+        }
+      : {}),
     ...(source.fs.create
       ? { create: (path: string, data: Uint8Array) => scope.track(() => source.fs.create!(path, data)) }
       : {}),

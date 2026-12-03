@@ -2,9 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import type { EffectIntent, EffectSettled, EventEnvelope, ToolCall, TurnEndReason } from '@agnes/protocol'
+import type {
+  ContentBlock,
+  EffectIntent,
+  EffectSettled,
+  EventEnvelope,
+  ToolCall,
+  TurnEndReason,
+} from '@agnes/protocol'
 import { publicErrorHelp } from '@agnes/protocol'
-import type { Session } from '@agnes/sdk'
+import { promptWithPolicy, type Session } from '@agnes/sdk'
 import {
   CommandError,
   ExitCode,
@@ -37,10 +44,20 @@ export type PrintIO = {
   locale?: string
   /** How the signal ladder reaches the turn in flight. Absent in tests that send no signals. */
   registerCancel?: (cancel: () => Promise<void>) => void
+  /** Keep first-signal cleanup alive while the reader accepts pending frame bytes. */
+  onOutputProgress?: () => void
   /** Which signal, if any, has arrived. Read after the turn: an abort's exit code is the signal's. */
   signal?: () => SignalName | undefined
   /** This terminal pane's memory of its last session; absent over --connect and without a pane id. */
   breadcrumb?: Breadcrumb
+}
+
+/** Output operations needed by a print turn. The caller owns delivery and cleanup. */
+type PrintOutput = {
+  readonly failed: Promise<Error>
+  write(text: string): Promise<void>
+  interrupt(exitCode?: number): void
+  announceSession(id: string, stderr: PrintIO['stderr']): void
 }
 
 /**
@@ -65,6 +82,19 @@ const DRAIN_MS = 1_000
  * long wait would only be five seconds of silence before the same exit code.
  */
 const ERROR_DRAIN_MS = 50
+
+type TurnExit = {
+  reason: TurnEndReason
+  timedOut: boolean
+  signal: SignalName | undefined
+  turnError: { code?: unknown } | undefined
+}
+
+function resolveTurnExitCode({ reason, timedOut, signal, turnError }: TurnExit): number {
+  if (signal) return SIGNAL_EXIT_CODES[signal]
+  const expired = reason === 'aborted' && turnError?.code === 'TIMEOUT'
+  return expired || (timedOut && reason !== 'completed') ? ExitCode.TIMEOUT : exitCodeForReason(reason)
+}
 
 type Outcome = { reason: TurnEndReason; lastSeq: number; credits?: unknown }
 
@@ -116,16 +146,14 @@ export async function sessionToOpen(
  * presets.allowed. It is only a resume that cannot take it, because session/load has no preset.
  */
 export function refuseWhatCannotBeHonoured(p: ParsedArgs): void {
+  if (!p.print && p.permission && (p.continue || resumedSessionId(p) !== undefined))
+    throw new UsageError('--permission on resume requires a single print turn (-p)')
   if (p.park)
     throw new UsageError(
       '--park needs the profile flags layer, which this build does not have: run without it, or set limits."approval.park" to 1 in the profile',
     )
   if (p.preset !== undefined && (p.continue || resumedSessionId(p) !== undefined))
     throw new UsageError('--preset cannot be applied to a resumed session: session/load takes no preset')
-  if (p.permission !== undefined && (p.continue || resumedSessionId(p) !== undefined))
-    throw new UsageError(
-      '--permission cannot be applied to a resumed session: session/load takes no permission',
-    )
 }
 
 async function openSession(
@@ -145,7 +173,20 @@ async function openSession(
   // a tool was handed outside the workspace root, which only a resumed run against a real model
   // showed, because a unit test on either side agreed with itself.
   const resume = await sessionToOpen(booted, p, cwd, breadcrumb)
-  if (resume !== undefined) return booted.client.session.load(resume, { cwd })
+  if (resume !== undefined) {
+    try {
+      return await booted.client.session.load(resume, {
+        cwd,
+        ...(p.permission ? { permission: p.permission } : {}),
+      })
+    } catch (error) {
+      if (p.permission && (error as { code?: number })?.code === -32006)
+        throw new CommandError(
+          `--permission ${p.permission} was refused. Resume requires an idle, exclusively available session and a permission allowed by its original policy.`,
+        )
+      throw error
+    }
+  }
   await booted.client.workspace.add(cwd)
   const extraDirs = p.addDir
     ? await (await import('./add-dir.js')).addDirectoriesFor(booted.client, p, locale)
@@ -158,9 +199,7 @@ async function openSession(
     ...(p.loop ? { loop: p.loop } : {}),
     ...(p.agent ? { agent: p.agent } : {}),
     ...(append === undefined ? {} : { systemPromptAppend: append }),
-    ...(p.agent || p.loop || p.newSession || append !== undefined
-      ? { sessionKey: `agnes:local:${booted.profileName}:cli:${p.loop ? 'loop' : 'session'}:${randomUUID()}` }
-      : {}),
+    sessionKey: `agnes:local:${booted.profileName}:cli:${p.loop ? 'loop' : 'session'}:${randomUUID()}`,
   })
   if (append !== undefined) {
     try {
@@ -220,7 +259,7 @@ function errorCause(error: unknown, locale = 'en'): string {
  * the prompt for the same reason one rung down: the listener is registered synchronously when the
  * `for await` begins, so starting it afterwards has the same hole inside this process.
  */
-export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Promise<number> {
+export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdout: PrintOutput) {
   refuseWhatCannotBeHonoured(p)
   const caps = parseTurnCaps(p)
   const timeoutMs = parseTimeoutMs(p)
@@ -231,7 +270,16 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
 
   // Before anything is sent: a schema that cannot be used is a usage error, not a failed run.
   const outputSchema = p.outputSchema === undefined ? undefined : loadOutputSchema(p.outputSchema, io.cwd)
-  const blocks = await readPromptInput({
+  let signalArrived!: () => void
+  const interrupted = new Promise<void>((resolve) => {
+    signalArrived = () => {
+      const signal = io.signal?.()
+      stdout.interrupt(signal ? SIGNAL_EXIT_CODES[signal] : undefined)
+      resolve()
+    }
+  })
+  io.registerCancel?.(async () => signalArrived())
+  const readBlocks = readPromptInput({
     positional: (p.command === 'resume' ? p.positional.slice(1) : p.positional).join(' '),
     stdin: io.stdin,
     stdinIsTTY: io.stdin.isTTY === true,
@@ -245,12 +293,17 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
           },
         }),
   })
+  const blocks: ContentBlock[] = await Promise.race([readBlocks, interrupted.then(() => [])])
   if (outputSchema) blocks.push({ type: 'text', text: schemaInstruction(outputSchema, io.locale) })
   // The ladder can only cancel a turn that exists. A signal that lands before the prompt is sent --
   // while stdin is still being read, or while the session opens -- is honoured by never sending it.
-  const signalledBeforePrompt = (): number | undefined => {
+  const signalledBeforePrompt = (id = resumedSessionId(p) ?? p.key ?? ''): number | undefined => {
     const signal = io.signal?.()
     if (!signal) return undefined
+    if (machine)
+      stdout.write(
+        cliResultLine({ sessionId: id, reason: 'aborted', exitCode: SIGNAL_EXIT_CODES[signal], lastSeq: 0 }),
+      )
     if (!machine) io.stderr.write(`agh: ${signal}; prompt not sent (exit ${SIGNAL_EXIT_CODES[signal]})\n`)
     return SIGNAL_EXIT_CODES[signal]
   }
@@ -273,13 +326,16 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
     Object.assign(caps, await timeLimitCap(booted.client, timeoutMs))
     const session = await openSession(booted, p, io.cwd, io.breadcrumb, append, io.locale)
     io.breadcrumb?.write(session.id, io.cwd)
-    io.stderr.write(`Session: ${session.id}\n`)
+    stdout.announceSession(session.id, io.stderr)
     // Before the model switch, attach and the one prompt: the agent never sees a tool the user took away.
     if (p.toolFilter) await applyToolFilter(session, p.toolFilter)
     // Before attach/prompt, not after: setModel takes effect for the next request onward, so it has
     // to land before the one prompt this invocation is about to send, not race it.
     if (p.model) await session.setModel(p.model)
-    io.registerCancel?.(() => session.cancel())
+    io.registerCancel?.(async () => {
+      signalArrived()
+      await session.cancel()
+    })
     await session.attach({ filter: { acpUpdates: false } })
     // Everything at or below this is history: a fresh session has its session/start row, and a
     // resumed one replays its whole transcript through the same attach. Without the watermark the
@@ -287,7 +343,7 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
     const startSeq = session.lastServerSeq
     // runPrint does not await again before session.prompt: a signal from here on goes to the cancel
     // registered above rather than to this check.
-    const opening = signalledBeforePrompt()
+    const opening = signalledBeforePrompt(session.id)
     if (opening !== undefined) return opening
 
     // toolUseId -> name (from tool/call), and effectId -> toolUseId (from effect/intent, only
@@ -295,17 +351,47 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
     // is the join that gets a name and a duration onto the same printed line.
     const toolNames = new Map<string, string>()
     const toolEffects = new Map<string, string>()
-    const events: EventEnvelope[] = []
+    const pendingTools = new Map<string, string>()
+    let ended: EventEnvelope | undefined
+    const openTickets = new Set<string>()
+    let latestText = '',
+      latestNonempty = '',
+      completedText = ''
     let sawToken = false
+    let writing: Promise<void> | undefined
+    const ledger = session.events()[Symbol.asyncIterator]()
     const collector = (async () => {
-      for await (const e of session.events()) {
+      for await (const e of { [Symbol.asyncIterator]: () => ledger }) {
         if (e.seq <= startSeq) continue
         if (!sawToken && (e.type === 'assistant/output' || e.type === 'assistant/message')) {
           sawToken = true
           timingMark('first-token')
         }
-        events.push(e)
-        if (streaming) io.stdout.write(cliEventLine(e))
+        if (e.type === 'turn/end') ended = e
+        if (e.type === 'assistant/message') {
+          latestText = lastAssistantText([e])
+          if (latestText) {
+            latestNonempty = latestText
+            if ((e.data as { stopReason?: string }).stopReason === 'end_turn') completedText = latestText
+          }
+        }
+        if (e.type === 'decision/state') {
+          const id = (e.data as { handle?: { id?: string } })?.handle?.id
+          if (id) {
+            openTickets.delete(id)
+            if (findParkedTicket([e])) openTickets.add(id)
+          }
+        }
+        if (e.type === 'tool/call') {
+          const call = e.data as ToolCall
+          pendingTools.set(call.toolUseId, call.name)
+        } else if (e.type === 'tool/result') pendingTools.delete((e.data as { toolUseId: string }).toolUseId)
+        // Pull the next cursor only once this frame has drained.
+        if (streaming) {
+          writing = stdout.write(cliEventLine(e))
+          await writing
+          writing = undefined
+        }
         if (!machine) {
           if (e.type === 'tool/call') {
             const call = e.data as ToolCall
@@ -318,6 +404,8 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
             const settled = e.data as EffectSettled
             const toolUseId = toolEffects.get(settled.effectId)
             const name = toolUseId !== undefined ? toolNames.get(toolUseId) : undefined
+            toolEffects.delete(settled.effectId)
+            if (toolUseId !== undefined) toolNames.delete(toolUseId)
             if (name !== undefined) {
               const duration = settled.durationMs !== undefined ? ` · ${settled.durationMs}ms` : ''
               io.stderr.write(`- tool ${name} · ${settled.outcome}${duration}\n`)
@@ -335,25 +423,55 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
       timeoutMs === undefined
         ? undefined
         : setTimeout(() => {
+            stdout.interrupt(ExitCode.TIMEOUT)
             timedOut = true
             void session.cancel().catch(() => undefined)
           }, timeoutMs)
     let outcome: Outcome
     let threw = false
-    let thrownError: unknown
+    let thrownError: TurnExit['turnError']
     try {
       // Nobody attends a -p run, so its turn offers no tool that waits on a person (see headless.md).
-      const r = await session.prompt(blocks, { ...caps, unattended: true })
+      const r = await Promise.race([
+        promptWithPolicy(session, blocks, {
+          ...caps,
+          unattended: true,
+          unattendedApproval: 'refuse',
+          ...(caps.maxSteps === undefined ? {} : { wrapUpOnMaxSteps: true }),
+          ...(caps.timeLimitMs === undefined ? {} : { hardTimeLimit: true }),
+        }),
+        stdout.failed.then((error) => {
+          throw error
+        }),
+        interrupted.then(() => ({
+          reason: 'aborted' as const,
+          lastSeq: session.lastSeq,
+          credits: undefined,
+          error: undefined,
+        })),
+      ])
+      thrownError = r.error
       outcome = { reason: r.reason, lastSeq: r.lastSeq, ...(r.credits ? { credits: r.credits } : {}) }
     } catch (e) {
       const reason = reasonFromThrow(e)
-      if (!reason) throw e
+      if (!reason) {
+        void session.cancel().catch(() => {})
+        void ledger.return?.().catch(() => {})
+        throw e
+      }
       threw = true
-      thrownError = (e as { data?: { error?: unknown } }).data?.error
+      thrownError = (e as { data?: { error?: TurnExit['turnError'] } }).data?.error
       outcome = { reason, lastSeq: session.lastSeq }
+    } finally {
+      clearTimeout(deadline)
     }
-    clearTimeout(deadline)
-    const drained = await settleWithin(collector, threw ? ERROR_DRAIN_MS : DRAIN_MS)
+    io.registerCancel?.(async () => signalArrived())
+    let drained: boolean
+    do {
+      if (writing) await writing
+      drained = await settleWithin(collector, threw ? ERROR_DRAIN_MS : DRAIN_MS)
+    } while (!drained && writing)
+    if (!drained) await ledger.return?.()
     if (!drained && !threw)
       io.stderr.write(
         `agh: no turn/end row arrived within ${DRAIN_MS} ms; the reason below is the one the reply carried\n`,
@@ -364,7 +482,6 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
     // is coarser: end_turn reads as `completed` for a turn that actually parked, was blocked, or ran
     // out of budget. Whether the notification beat the reply is a property of the transport, so the
     // exit code is taken from the row itself once the drain above has waited for it.
-    const ended = events.find((e) => e.type === 'turn/end')
     const rowReason = (ended?.data as { reason?: unknown } | null)?.reason
     const reason = typeof rowReason === 'string' ? (rowReason as TurnEndReason) : outcome.reason
     // Same reading for the position: sdk reports the session's own `seq`, which is behind whenever
@@ -376,14 +493,15 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
     // leaves with this same number by its own route, so the two cannot disagree -- which they did
     // while `aborted` was pinned to 130 and a SIGTERM raced it.
     const signal = io.signal?.()
-    let exitCode: number = signal ? SIGNAL_EXIT_CODES[signal] : exitCodeForReason(reason)
-    // A signal still wins; a turn that finished before the cancel landed keeps its own code.
-    if (timedOut && !signal && reason !== 'completed') {
-      exitCode = ExitCode.TIMEOUT
-      io.stderr.write(`agh: timeout after ${p.timeout}s; turn cancelled (exit ${ExitCode.TIMEOUT})\n`)
-    }
-    const ticket = reason === 'parked' ? findParkedTicket(events) : undefined
-    const turnError = (ended?.data as { error?: unknown } | null)?.error ?? thrownError
+    const turnError = (ended?.data as { error?: { code?: unknown } } | null)?.error ?? thrownError
+    let exitCode: number = resolveTurnExitCode({ reason, timedOut, signal, turnError })
+    if (exitCode === ExitCode.TIMEOUT)
+      io.stderr.write(
+        p.timeout
+          ? `agh: timeout after ${p.timeout}s; turn cancelled (exit ${ExitCode.TIMEOUT})\n`
+          : `agh: turn deadline reached (exit ${ExitCode.TIMEOUT})\n`,
+      )
+    const ticket = reason === 'parked' ? [...openTickets].at(-1) : undefined
     const reviewHelp = reason === 'blocked' ? publicErrorHelp(turnError, io.locale) : undefined
     const reviewCode =
       reviewHelp &&
@@ -394,11 +512,16 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
       ].includes(reviewHelp.code)
         ? reviewHelp.code
         : undefined
-    const errorCode = reason === 'error' ? (turnError as { code?: unknown } | undefined)?.code : reviewCode
+    const errorCode =
+      exitCode === ExitCode.TIMEOUT
+        ? 'TIMEOUT'
+        : reason === 'error'
+          ? (turnError as { code?: unknown } | undefined)?.code
+          : reviewCode
     const closeCode = (turnError as { closeError?: { code?: unknown } } | undefined)?.closeError?.code
     const safeCloseCode =
       typeof closeCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(closeCode) ? closeCode : undefined
-    const text = lastAssistantText(events, reviewCode !== undefined)
+    const text = reviewCode === undefined ? latestText : completedText || latestNonempty
     // Only a turn that completed is checked; any other ending keeps its own code and prints as before.
     const structured =
       outputSchema && exitCode === ExitCode.OK ? checkStructured(text, outputSchema) : undefined
@@ -425,7 +548,7 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
     }
     if (machine) {
       // The result line is last in both machine modes; stream-json has already written the events.
-      io.stdout.write(
+      stdout.write(
         cliResultLine({
           sessionId: session.id,
           reason,
@@ -433,6 +556,15 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
           lastSeq,
           ...(outcome.credits ? { credits: outcome.credits } : {}),
           ...(ticket ? { ticket } : {}),
+          ...(signal && pendingTools.size
+            ? {
+                cancelledTools: Array.from(pendingTools, ([toolUseId, name]) => ({
+                  toolUseId,
+                  name,
+                  outcome: 'aborted' as const,
+                })),
+              }
+            : {}),
           // A turn can end in `error` with no turn/end row behind it; the code is what a wrapper has.
           ...(typeof errorCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(errorCode)
             ? {
@@ -444,13 +576,13 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
         }),
       )
     } else if (reason === 'parked') {
-      io.stdout.write(`parked ticket=${ticket ?? '?'} session=${session.id}\n`)
+      stdout.write(`parked ticket=${ticket ?? '?'} session=${session.id}\n`)
     } else if (structured?.ok) {
-      io.stdout.write(`${JSON.stringify(structured.value)}\n`)
+      stdout.write(`${JSON.stringify(structured.value)}\n`)
     } else if (text) {
       // A terminal would act on escapes in the reply (clipboard writes, title, repaint); a pipe gets
       // the reply byte for byte.
-      io.stdout.write(
+      stdout.write(
         `${io.stdout.isTTY ? text.replace(TERMINAL_CONTROL, (c) => (c === '\t' ? '    ' : '')) : text}\n`,
       )
     }
