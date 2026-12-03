@@ -28,7 +28,9 @@ const roots: string[] = []
 // Tool schemas now carry standard #/$defs refs and no $id (8db85dc27).
 // Background job tools (job_kill, job_list, job_output) are loaded up front.
 // Media tools (generate_image, generate_video) from agnes/media-gen are loaded up front.
-const EXPECTED_SKILL_TOOL_SCHEMA_HASH = '1848f466717c8e79b4fff5b94c725faa919c9e2f6e5d89afcc99904dc80ffcfa'
+// grep's context has no schema maximum (values above 10 are clamped), and web_search is absent
+// because no search provider is configured here.
+const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'a4cf58128495816c7c8abbe160951e38f9ac026f5e78ee5e09452cea78956ee3'
 const expectedToolNames = [
   'ask_user_question',
   'compact',
@@ -55,7 +57,6 @@ const expectedToolNames = [
   'ui_render',
   'ui_update',
   'web_fetch',
-  'web_search',
   'write',
 ]
 

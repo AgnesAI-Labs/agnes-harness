@@ -4,6 +4,11 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ## Unreleased
 
+- `SearchProvider` may implement `ready()`. When it answers false, the official `agnes/tools-web`
+  extension does not register `web_search`, so the model is not offered a tool that can only fail;
+  readiness is checked again at session start and at each turn end. A provider without `ready()` is
+  treated as ready. The official search provider is ready when a default provider is selected,
+  enabled, and has its key.
 - Tool argument recovery no longer disables a tool with `meta.isReadOnly: true`: each invalid call
   gets its field-specific error and the model may retry. `meta.invalidArgumentLimit` still applies to
   every other tool.
