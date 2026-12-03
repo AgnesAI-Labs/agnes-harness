@@ -11,6 +11,9 @@ const webRules = { placeholder: REDACTED, secrets: true, paths: false as const, 
 
 const CLOUD_KEY_NAME = 'AGH_(?:CLOUD|API)_KEY'
 const CLOUD_KEY_FIELD = new RegExp(`^${CLOUD_KEY_NAME}$`, 'i')
+// Token-suffixed metric names also match SECRET_KEY. Only explicit credential names mask scalars.
+const EXPLICIT_CREDENTIAL =
+  /^secret:\/\/|^(?:authorization|proxy-authorization|bearer|cookie|set-cookie|token|credentials?|pwd|passphrase)$|(?:password|passwd|secret(?:[_-]?(?:access[_-]?)?key)?|api[_-]?key|private[_-]?key|(?:access|auth|refresh|session|github|npm)[_-]?token|passphrase)$/i
 const URL_KEY = /^(baseUrl|url|endpoint)$/i
 
 // Mirrors host/src/adapters/secrets.ts:10's REF shape exactly (case-insensitive, since Web-side
@@ -274,7 +277,7 @@ function redactValue(value: unknown, seen: WeakSet<object>, depth: number): unkn
           outputKey = `${redactedKey} (${nextSuffix++})`
       }
       // An exact cloud Key field can carry a credential that a tool parsed as a JSON scalar.
-      if (reference || CLOUD_KEY_FIELD.test(key))
+      if (reference || EXPLICIT_CREDENTIAL.test(key) || CLOUD_KEY_FIELD.test(key))
         out[outputKey] = typeof item === 'string' && BARE_REF.test(item) ? item : REDACTED
       else if (SECRET_KEY.test(key) || (depth > 0 && JSON_TEXT_SECRET_KEY.test(key)))
         out[outputKey] = redactSecretField(item)

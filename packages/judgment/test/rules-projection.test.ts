@@ -63,7 +63,7 @@ it('reconstructs durable reminders through the real Core registry after owner di
   const initial = before.snapshotOne('s', `${owner}/rules.reminders`, ledger as any, ledger.length)
   expect(initial).toMatchObject({
     state: { lanes: { [digest('main')]: { tainted: true } } },
-    stateVersion: 3,
+    stateVersion: 4,
   })
   dispose()
   expect(before.snapshotOne('s', `${owner}/rules.reminders`, ledger as any, ledger.length)).toEqual({

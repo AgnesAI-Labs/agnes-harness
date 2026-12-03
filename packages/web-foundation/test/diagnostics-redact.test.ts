@@ -565,6 +565,11 @@ describe('redactDiagnostic (common secret key names)', () => {
 
   it('keeps count-shaped and near-miss keys, and non-string values under a token-suffixed key', () => {
     const input = { maxTokens: 5, inputTokens: 3, sessionKey: 'k', tokenizer: 'bpe', firstToken: 12 }
+    expect(redactDiagnostic({ password: 123456, api_key: 999999, passphrase: false })).toEqual({
+      password: REDACTED,
+      api_key: REDACTED,
+      passphrase: REDACTED,
+    })
     expect(redactDiagnostic(input)).toEqual(input)
   })
 })

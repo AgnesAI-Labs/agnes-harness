@@ -24,6 +24,17 @@ API additions require a minor version; removals or semantic changes require a ma
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.28.0
+
+Core supplies the registered tool's optional `authenticationArgs` on result hooks and
+resolves declared paths during direct tool-call review. Conditional writers can set
+`ToolContext.fs.bindsCreatePath` to advertise support for both destination spellings
+even through wrappers. Workspace and memory adapters propagate this capability.
+`supportsBoundCreate(fs)` recognizes the four-parameter 5.27 method
+on older hosts. Three-parameter create methods receive the lexical name.
+`redactionEdits` and `redactionEditSteps` accept an optional scan limit and raise a
+`RangeError` when their redaction index exceeds it.
+
 ## 5.27.0
 
 Conditional creates can pass the original lexical path as the optional fourth argument to

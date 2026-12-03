@@ -1,4 +1,4 @@
-import type { Bytes, ToolResult } from '@agnes/extension-api'
+import { type Bytes, supportsBoundCreate, type ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import type { LspSessions } from '../../../lsp/src/registry.js'
 import type { FileChangeRecorder } from '../file-change.js'
@@ -123,12 +123,10 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
               ],
               details: { code: 'FS_STALE_VERSION', path: args.path },
             }
-          writtenVersion = await ctx.fs.writeVersioned(
-            target,
-            after,
-            currentVersion ?? null,
-            !existed && resource !== undefined ? args.path : undefined,
-          )
+          writtenVersion =
+            !existed && resource !== undefined && supportsBoundCreate(ctx.fs)
+              ? await ctx.fs.writeVersioned(target, after, null, args.path)
+              : await ctx.fs.writeVersioned(existed ? target : args.path, after, currentVersion ?? null)
         } catch (e) {
           const code = (e as { code?: string } | null)?.code
           const uncertain = ['ESTALE', 'EEXIST', 'ENOENT', 'FS_WRITE_OUTCOME_UNKNOWN'].includes(code ?? '')

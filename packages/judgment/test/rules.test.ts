@@ -285,6 +285,24 @@ it('redacts complete context before taking the original argument prefix and resu
   expect(JSON.stringify(state)).not.toContain('OUTSIDE_')
   expect(JSON.stringify(state)).not.toContain('s'.repeat(20))
 })
+it('masks declared result arguments and credentials spanning text blocks', async () => {
+  const f = fixture()
+  f.payload.args = { ticket: 'opaque-fixture', action: 'list' }
+  f.payload.authenticationArgs = ['ticket']
+  f.payload.result.content = [
+    { type: 'text', text: 'prefix sk_live_51Split' },
+    { type: 'text', text: 'Secret9999999 suffix pass' },
+    { type: 'text', text: 'word=opaque-fixture' },
+  ]
+  await f.run()
+  const state = vi.mocked(f.judge.judge).mock.calls[0]![1].state
+  expect(state).toMatchObject({
+    args: '{"ticket":"[REDACTED]","action":"list"}',
+    result: 'prefix [REDACTED:sk]\n suffix pass\nword=[REDACTED]',
+    redaction: { count: 2, kinds: ['sk', 'assigned'], hasHighConfidenceSecret: true },
+  })
+})
+
 it('includes catalogue lookup and judging in the total rules deadline', async () => {
   vi.useFakeTimers()
   try {

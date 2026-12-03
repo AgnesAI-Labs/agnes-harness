@@ -33,7 +33,7 @@ Generated from schema/hooks.json by tools/gen-docs.ts. Do not edit by hand.
 | `before_request` | `request`, `slot`, `model`, `attempt` | `patch?` |
 | `request_error` | `code`, `message`, `attempt`, `retryable` | `void` |
 | `tool_call` | `toolUseId`, `name`, `args`, `meta`, `actor`, `taint`, `authenticationArgs?`, `resolvedPaths?`, `resolvedPolicy?`, `executionDomain?`, `definitionFingerprint?`, `policyHash?` | `allow` \| `allow`, `reason` |
-| `tool_result` | `toolUseId`, `name`, `args`, `result`, `originalResult?`, `builtinReadPage?`, `enforcement` | `result?`, `reminder?` |
+| `tool_result` | `toolUseId`, `name`, `args`, `result`, `authenticationArgs?`, `originalResult?`, `builtinReadPage?`, `enforcement` | `result?`, `reminder?` |
 | `turn_stopping` | `turn`, `step`, `proposedReason`, `plan?`, `verifier?` | `action` \| `action`, `note` |
 | `approval_request` | `request` | `request?` |
 | `before_compact` | `contextTokens`, `contextWindow`, `reserveTokens`, `reason`, `previousSummarySeq?`, `customInstructions?` | `void` \| `{}` |

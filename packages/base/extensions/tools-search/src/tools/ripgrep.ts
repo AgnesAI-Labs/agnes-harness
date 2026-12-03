@@ -3,7 +3,7 @@ import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import { fsFailure, scrubFeedback, toolFailure } from '../../../tools-core/src/guards/feedback.js'
 import { cutHead, guardedResult, refBlock, spillLocator } from '../../../tools-core/src/guards/output.js'
-import { normalizeWorkspacePath } from '../../../tools-core/src/paths.js'
+import { declaredReference, normalizeWorkspacePath } from '../../../tools-core/src/paths.js'
 import { MAX_ARTIFACT_READ_BYTES } from '../../../tools-core/src/tools/read.js'
 import { FindParams, GrepParams } from '../../../tools-core/src/tools/schemas.js'
 import { findTool as fallbackFind } from './find.js'
@@ -14,6 +14,7 @@ import {
   allowed,
   DEFAULT_SKIP,
   DENIED_PATHS,
+  GREP_META,
   globToRegExp,
   SEARCH_META,
   searchPathError,
@@ -238,9 +239,9 @@ export const ripgrepGrepTool = defineTool({
   description:
     'Search file contents with bundled ripgrep regular expressions (literal for exact text). Returns path:line:text and optional context. Does not follow symlinks or search denied/build/dependency paths. Results beyond limit spill to an artifact readable with read; artifact paths may also be searched.',
   parameters: GrepParams,
-  meta: SEARCH_META,
+  meta: GREP_META,
   async execute(args, ctx) {
-    if (args.path?.startsWith('artifact://')) return artifactGrep.execute(args, ctx)
+    if (declaredReference(args.path, ['artifact'])) return artifactGrep.execute(args, ctx)
     const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'grep', root)
     if (denied) return denied

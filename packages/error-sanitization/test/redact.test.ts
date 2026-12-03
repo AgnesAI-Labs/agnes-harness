@@ -176,6 +176,13 @@ it('masks escaped quoted reference bindings and Markdown or sentence path delimi
     ...DEFAULT_RULES,
     paths: { workspaceRoot: '/work/project', extraRoots: [String.raw`C:\data\project`] },
   }
+  for (const depth of [1, 2, 3]) {
+    let source = JSON.stringify({ 'secret://ref': 'private "quoted" value', public: 'visible' })
+    for (let i = 0; i < depth; i++) source = JSON.stringify(source)
+    let masked = redactText(source, rules).text
+    for (let i = 0; i < depth; i++) masked = JSON.parse(masked)
+    expect(JSON.parse(masked)).toEqual({ 'secret://ref': '[REDACTED:secret]', public: 'visible' })
+  }
   const nested = 'log "secret://ref": {"v":["first",{"q":"}"}],"other":"last"}; public'
   expect(redactText(nested, rules).text).toBe('log "secret://ref": "[REDACTED:secret]"; public')
   const begin = '-----BEGIN ' + 'RSA PRIVATE KEY-----\n'
@@ -193,5 +200,18 @@ it('redacts the admitted canonical temp workspace and its public path in diagnos
   const local = { ...rules, paths: { workspaceRoot: '/private/tmp/project' } }
   expect(redactText('Use `/tmp/project` or /private/tmp/project/file. Keep /tmp/project2.', local).text).toBe(
     'Use `<workspace>` or <workspace>/file. Keep /tmp/project2.',
+  )
+})
+
+it('masks primitive diagnostic credentials while preserving exact numeric metrics', async () => {
+  const { REDACTED, redactDiagnostic, redactDiagnosticText } = await import('../src/diagnostics-redact.js')
+  expect(redactDiagnostic({ passwd: 123n, private_key: false, 'secret://pin': 10, firstToken: 5 })).toEqual({
+    passwd: REDACTED,
+    private_key: REDACTED,
+    'secret://pin': REDACTED,
+    firstToken: 5,
+  })
+  expect(redactDiagnosticText('{"api_key":12345678901234567890,"count":12345678901234567890}')).toBe(
+    '{"api_key":"***REDACTED***","count":12345678901234567890}',
   )
 })

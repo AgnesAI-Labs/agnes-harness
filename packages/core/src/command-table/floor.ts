@@ -1,6 +1,6 @@
 import { HARD_BLOCK_RULES, hardBlockedCommand } from '@agnes/core-common/command-table/hard-block'
 import type { ToolMeta, ToolPolicy, ToolPolicyDecision, ToolPolicyInput } from '@agnes/extension-api'
-import { matchPolicy, normalizeArgv, type PolicyRule } from './normalize.js'
+import { matchPolicy, matchResourcePolicy, normalizeArgument, type PolicyRule } from './normalize.js'
 import { commandText, outwardCall, outwardDecision, statefulShell } from './outward.js'
 
 const DENIED: ToolPolicyDecision = { effect: 'deny', reason: 'blocked by the command policy' }
@@ -85,7 +85,7 @@ export async function commandRuleAction(
   try {
     const scope = await pathScope?.(input, signal)
     signal.throwIfAborted()
-    const argv = normalizeArgv(
+    const { argv, reference } = normalizeArgument(
       input.call.name,
       input.call.args,
       input.workspaceRoot,
@@ -93,6 +93,7 @@ export async function commandRuleAction(
       scope?.root,
       nonWorkspaceSchemes(declared),
     )
+    if (reference) return matchResourcePolicy(rules, input.call.name, argv)
     return matchPolicy(rules, input.call.name, argv) ?? (scope ? 'allow' : undefined)
   } catch {
     signal.throwIfAborted()

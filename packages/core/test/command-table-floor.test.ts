@@ -29,9 +29,7 @@ const commandArgOf = (tool: string) => ({ shell: 'command', pty_send: 'text', ru
 /** What the official tools that name a path declare as `ToolMeta.paths[].nonWorkspaceSchemes`. */
 const NON_WORKSPACE_SCHEMES: Record<string, readonly string[]> = {
   read: ['artifact', 'session-file', 'session-image'],
-  ls: ['artifact'],
   grep: ['artifact'],
-  find: ['artifact'],
 }
 const nonWorkspaceSchemesOf = (tool: string) => NON_WORKSPACE_SCHEMES[tool]
 const decide = (
@@ -263,6 +261,26 @@ describe('non-workspace URI identity', () => {
     '../outside',
   ])('still refuses %s on a Windows workspace', async (path) => {
     expect((await decide([ALLOW_READ], read(path))).effect).toBe('deny')
+  })
+
+  it('checks every image and artifact identity before granting a resource rule', async () => {
+    const exact = (path: string, action: PolicyRule['action']): PolicyRule => ({
+      tool: 'read',
+      argv: '^' + path.replaceAll('?', '\\?') + '$',
+      action,
+    })
+    const images = 'session-image://1/1,2/1'
+    const first = exact('session-image://1/1', 'allow')
+    const second = exact('session-image://2/1', 'allow')
+    expect((await decide([ALLOW_READ, { ...second, action: 'deny' }], read(images), ask)).effect).toBe('deny')
+    expect((await decide([first], read(images), ask)).effect).toBe('ask')
+    expect((await decide([first, second], read(images), ask)).effect).toBe('allow')
+    const digest = 'artifact://' + 'b'.repeat(64)
+    const sized = digest + '?size=32'
+    for (const path of [digest, sized])
+      expect((await decide([ALLOW_READ, exact(path, 'deny')], read(sized + '&cursor=16'), ask)).effect).toBe(
+        'deny',
+      )
   })
 
   it('only admits a scheme the tool itself declared', async () => {

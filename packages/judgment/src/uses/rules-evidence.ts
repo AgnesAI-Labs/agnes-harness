@@ -8,6 +8,7 @@ export function secretEvidence(
   text: string,
   edits: ReturnType<typeof redactionEdits> = redactionEdits(text),
   page: (ReturnType<typeof redactionFeatures> & { count: number })[] = [],
+  display?: { text: string; edits: ReturnType<typeof redactionEdits> },
 ) {
   const kinds = new Set<string>()
   let count = 0
@@ -24,10 +25,16 @@ export function secretEvidence(
     kinds.add(kind)
     count += n
   }
-  for (const e of edits) consider(redactionFeatures(text, e), 1)
+  let masked = !!page.length
+  for (const input of [{ text, edits }, ...(display ? [display] : [])]) {
+    for (const e of input.edits) {
+      if (e.kind !== 'syntax') masked = true
+      consider(redactionFeatures(input.text, e), 1)
+    }
+  }
   for (const f of page) consider(f, f.count)
   return {
-    maskedByTrustedRedactor: !!page.length || edits.some((e) => e.kind !== 'syntax'),
+    maskedByTrustedRedactor: masked,
     hasHighConfidenceSecret: count > 0,
     count,
     kinds: [...kinds],

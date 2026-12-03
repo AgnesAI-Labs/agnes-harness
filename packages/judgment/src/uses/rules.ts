@@ -1,10 +1,11 @@
-import { type PluginContextFacets, redactionEditSteps, redactSecrets } from '@agnes/extension-api'
+import { type PluginContextFacets, redactSecrets } from '@agnes/extension-api'
 import { resolveRulesConfig } from '../config.js'
 import { deadlineScope, within } from '../deadline.js'
 import { cooperate, preparation } from '../preparation.js'
 import { type JudgmentRequest, object } from '../questions.js'
 import type { JudgmentRuntime } from '../runtime.js'
 import { redactedRanges } from './redacted-range.js'
+import { resultTextSteps } from './result-text.js'
 import { argumentWindow, secretEvidence } from './rules-evidence.js'
 import { rulesGate } from './rules-gate.js'
 import questions from './rules-questions.json' with { type: 'json' }
@@ -31,12 +32,14 @@ export function registerRuleChecks(
       const scope = deadlineScope(AbortSignal.any([owner, ctx.signal]), end - Date.now())
       try {
         if (scope.signal.aborted) return {}
-        const raw = (payload.originalResult ?? payload.result).content
-          .flatMap((b) => (b.type === 'text' ? [b.text] : []))
-          .join('\n')
         const prep = preparation(scope.signal, end)
-        await prep.step(raw.length >= 65536)
-        const edits = await cooperate(redactionEditSteps(raw), prep)
+        const content = (payload.originalResult ?? payload.result).content
+        const size = content.reduce((n, block) => n + (block.type === 'text' ? block.text.length + 1 : 0), 0)
+        await prep.step(size >= 65536)
+        const { raw, edits, source, sourceEdits, displayOnly } = await cooperate(
+          resultTextSteps(content),
+          prep,
+        )
         const details = payload.originalResult?.details
         const page =
           payload.builtinReadPage && object(details) && Array.isArray(details.pageEvidence)
@@ -51,9 +54,9 @@ export function registerRuleChecks(
                   ['field', 'spaced', 'example', 'material'].every((k) => typeof f[k] === 'boolean'),
               )
             : []
-        const redaction = secretEvidence(raw, edits, page)
+        const redaction = secretEvidence(source, sourceEdits, page, { text: raw, edits: displayOnly })
         prep.check()
-        const args = await argumentWindow(payload.args, preparation(scope.signal, end))
+        const args = await argumentWindow(payload.args, prep, false, payload.authenticationArgs)
         const judge = await within(
           runtime.judge({ ...ctx, signal: scope.signal }, { nativeOnly: true }),
           scope.signal,

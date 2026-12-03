@@ -13,6 +13,8 @@ type Span = {
 
 // Only the mask locations and non-secret evidence survive the read. Access to the bytes is
 // checked by the artifact store on every page, including cache hits.
+// At most three complete indices, each with this many fixed-size span/evidence records.
+const MAX_SPANS = 8192
 const indices = new Map<string, Span[]>()
 function spansFor(ref: ArtifactRef, bytes: Uint8Array): Span[] {
   const key = ref.sha256 + '/' + ref.size
@@ -22,8 +24,9 @@ function spansFor(ref: ArtifactRef, bytes: Uint8Array): Span[] {
   const spans: Span[] = []
   let char = 0
   let byte = 0
-  for (const edit of redactionEdits(text)) {
+  for (const edit of redactionEdits(text, MAX_SPANS)) {
     if (edit.kind === 'syntax' || edit.from === edit.to) continue
+    if (edit.replacement.length > 128) throw new RangeError('Redaction span budget exceeded')
     const start = byte + sourceLength(bytes, byte, text.slice(char, edit.from))
     const value = text.slice(edit.from, edit.to)
     byte = start + sourceLength(bytes, start, value)
@@ -32,7 +35,8 @@ function spansFor(ref: ArtifactRef, bytes: Uint8Array): Span[] {
       start,
       end: byte,
       displayBytes: Buffer.byteLength(value),
-      replacement: edit.replacement,
+      // A delimiter from an embedded JSON string can share the artifact's backing string.
+      replacement: Buffer.from(edit.replacement).toString(),
       shape: redactionFeatures(text, edit),
       boundaryOnly: edit.kind === 'assigned' && !edit.credentialField && !edit.evidenceKind,
     })

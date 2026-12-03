@@ -1,4 +1,4 @@
-import { normalizeWorkspacePath } from '@agnes/core-common/workspace-path'
+import { declaredReference, normalizeWorkspacePath } from '@agnes/core-common/workspace-path'
 import type { ToolMeta } from '@agnes/extension-api'
 import { admitOriginal } from '../../request/session-files.js'
 import type { SessionImpl } from '../../step/session.js'
@@ -44,11 +44,11 @@ export async function preflightDeclaredPaths(
     if (target === undefined) continue
     if (typeof target !== 'string' || !target || target.includes('\0'))
       return { code: 'E_FS_DENIED', message: 'E_FS_DENIED: Invalid declared workspace path' }
-    const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(target)?.[1]?.toLowerCase()
-    if (scheme && path.nonWorkspaceSchemes?.includes(scheme)) {
-      if (scheme === 'session-file' || scheme === 'session-image') {
+    const reference = declaredReference(target, path.nonWorkspaceSchemes)
+    if (reference) {
+      if (reference.scheme === 'session-file' || reference.scheme === 'session-image') {
         try {
-          if (!(await admitOriginal(s, target, args.save_to !== undefined, signal)))
+          if (!(await admitOriginal(s, reference.uri, args.save_to !== undefined, signal)))
             return {
               code: 'ATTACHMENT_UNAVAILABLE',
               message: 'Original unavailable in this session and lane.',
@@ -58,7 +58,7 @@ export async function preflightDeclaredPaths(
           return preflightError(error)
         }
       }
-      facts[path.arg] = target
+      facts[path.arg] = reference.uri
       continue
     }
     if ((call.name === 'read' && path.arg === 'save_to') || path.relativeTo === 'cwd')
@@ -129,8 +129,7 @@ export async function touchesAghConfig(
     const target = Object.hasOwn(args, path.arg) ? args[path.arg] : path.default
     if (target === undefined) continue
     if (typeof target !== 'string' || !target || target.includes('\0')) return true
-    const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(target)?.[1]?.toLowerCase()
-    if (scheme && path.nonWorkspaceSchemes?.includes(scheme)) continue
+    if (declaredReference(target, path.nonWorkspaceSchemes)) continue
     try {
       const protectedPath = await s.d.workspaceInvocation?.run(async (view) => {
         const check = view.fs().isConfigPath

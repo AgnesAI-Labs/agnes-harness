@@ -1,7 +1,9 @@
+import { checkSpanBudget } from './redaction-budget.js'
+
 const referenceBinding = /(?:"secret:\/\/[^"\s]+"|'secret:\/\/[^'\s]+'|secret:\/\/[^\s"'=:]+)\s*[:=]\s*/g
 const JSON_LITERAL = /^(?:-?\d[\d.eE+-]*|true|false|null)$/
 
-export function containerValueEnd(text: string, from: number, escaping = '') {
+export function containerValueEnd(text: string, from: number, escaping = '', maxSpans = Infinity) {
   const closers = [text[from] === '{' ? '}' : ']']
   const quotePeriod = 2 * (escaping.length + 1)
   let quote = '',
@@ -18,8 +20,10 @@ export function containerValueEnd(text: string, from: number, escaping = '') {
     if (quote) {
       if (c === quote && delimiter) quote = ''
     } else if ((c === '"' || c === "'") && delimiter) quote = c
-    else if (c === '{' || c === '[') closers.push(c === '{' ? '}' : ']')
-    else if (c === '}' || c === ']') {
+    else if (c === '{' || c === '[') {
+      checkSpanBudget(closers.length, maxSpans)
+      closers.push(c === '{' ? '}' : ']')
+    } else if (c === '}' || c === ']') {
       if (closers.pop() !== c) {
         to = text.length
         break
@@ -30,9 +34,29 @@ export function containerValueEnd(text: string, from: number, escaping = '') {
   return to
 }
 
+// A quote in JSON encoded inside another string is itself preceded by 1, 3, ... slashes.
+// Only delimiters at the opening quote's depth close the value. Deeper quotes are content.
+function bindingString(text: string, start: number) {
+  let open = start
+  while (text[open] === '\\') open++
+  const quote = text[open]
+  if (quote !== '"' && quote !== "'") return undefined
+  const depth = open - start
+  const period = 2 * (depth + 1)
+  let slashes = 0
+  for (let i = open + 1; i < text.length; i++) {
+    const c = text[i]
+    if (c === quote && slashes % period === depth)
+      return { from: open + 1, to: i - depth, next: i + 1, suffix: '' }
+    slashes = c === '\\' ? slashes + 1 : 0
+  }
+  return { from: open + 1, to: text.length, next: text.length, suffix: text.slice(start, open + 1) }
+}
+
 export function* referenceBindingEdits(
   text: string,
   placeholder = '[REDACTED:secret]',
+  maxSpans = Infinity,
 ): Generator<{ from: number; to: number; replacement: string; kind: 'secret' }> {
   const pattern = new RegExp(referenceBinding)
   let at = 0,
@@ -52,21 +76,14 @@ export function* referenceBindingEdits(
     const start = pattern.lastIndex
     let end = start
     const quote = text[start]
-    if (quote === '"' || quote === "'") {
-      end++
-      while (end < text.length && text[end] !== quote)
-        end += text[end] === '\\' && end + 1 < text.length ? 2 : 1
-      if (end < text.length) {
-        yield { from: start + 1, to: end, replacement: placeholder, kind: 'secret' }
-        pattern.lastIndex = end + 1
-      } else {
-        yield { from: start + 1, to: end, replacement: placeholder + quote, kind: 'secret' }
-        pattern.lastIndex = end
-      }
+    const string = bindingString(text, start)
+    if (string) {
+      yield { from: string.from, to: string.to, replacement: placeholder + string.suffix, kind: 'secret' }
+      pattern.lastIndex = string.next
       continue
     }
     if (quote === '{' || quote === '[') {
-      const to = containerValueEnd(text, start)
+      const to = containerValueEnd(text, start, '', maxSpans)
       const value = text.slice(start, to)
       if (value !== placeholder)
         yield {

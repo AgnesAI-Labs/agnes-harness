@@ -67,6 +67,13 @@ it('masks nested textual credential values while retaining public siblings', asy
     'secret://pin': '[REDACTED:secret]',
     public: true,
   })
+  for (const depth of [1, 2, 3]) {
+    let source = JSON.stringify({ 'secret://ref': 'private "quoted" value', public: 'visible' })
+    for (let i = 0; i < depth; i++) source = JSON.stringify(source)
+    let masked = api.redactSecrets(source)
+    for (let i = 0; i < depth; i++) masked = JSON.parse(masked)
+    expect(JSON.parse(masked)).toEqual({ 'secret://ref': '[REDACTED:secret]', public: 'visible' })
+  }
   const source = '{"password":{"private":["SYNTHETIC_A",{"v":"SYNTHETIC_B"}]},"public":"visible"}'
   expect(JSON.parse(api.redactSecrets(source))).toEqual({ password: '[REDACTED]', public: 'visible' })
   expect(api.redactSecrets(source.slice(0, 45))).not.toContain('SYNTHETIC_')

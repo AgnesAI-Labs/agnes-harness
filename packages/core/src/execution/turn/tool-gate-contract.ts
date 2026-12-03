@@ -5,6 +5,7 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { HookPayloadMap, HookReturnMap, ToolMeta, ToolResult } from '@agnes/extension-api'
 import type { ExecutionDomain, JsonValue, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { dispatchLoopEvent } from '../../loop/events.js'
+import { toolAuthentication } from '../../registry/tool-authentication.js'
 import type { SessionImpl } from '../../step/session.js'
 import { preflightDeclaredPaths } from './preflight-paths.js'
 import type { PlannedCall } from './tools.js'
@@ -64,20 +65,7 @@ export function toolReview(
   turn: number,
   signal: AbortSignal,
 ) {
-  const fields = (parameters as { properties?: Record<string, unknown> } | undefined)?.properties
-  const authenticationArgs = Object.entries(fields ?? {})
-    .filter(
-      ([name, prop]) =>
-        name.length <= 64 &&
-        prop &&
-        typeof prop === 'object' &&
-        'x-agnes-authentication' in prop &&
-        prop['x-agnes-authentication'] === true &&
-        'type' in prop &&
-        prop.type === 'string',
-    )
-    .slice(0, 32)
-    .map(([key]) => key)
+  const authentication = toolAuthentication(parameters)
   const boundResources = new Map<string, string>()
   const lexicalPaths = new Map<string, string>()
   const paths: Record<string, string> = Object.create(null)
@@ -145,7 +133,7 @@ export function toolReview(
       )
         throw new ToolReviewChanged('Recovered destination differs from its admitted resource')
     },
-    decide: (taint: boolean) => beforeToolCall(s, call, meta, taint, paths, authenticationArgs, signal),
+    decide: (taint: boolean) => beforeToolCall(s, call, meta, taint, paths, authentication, signal),
     async recheck() {
       if (revision === undefined || !Object.keys(paths).length) return
       const fresh: Record<string, string> = Object.create(null)
@@ -165,7 +153,7 @@ async function beforeToolCall(
   meta: ToolMeta,
   taint: boolean,
   resolvedPaths: Record<string, string>,
-  authenticationArgs: string[],
+  authentication: ReturnType<typeof toolAuthentication>,
   signal: AbortSignal,
 ) {
   let source: string | undefined
@@ -180,7 +168,7 @@ async function beforeToolCall(
       actor: s.d.actor,
       taint,
       resolvedPaths,
-      ...(authenticationArgs.length ? { authenticationArgs } : {}),
+      ...authentication,
       resolvedPolicy: call.resolvedPolicy,
       executionDomain: call.executionDomain,
       definitionFingerprint: call.definitionFingerprint,

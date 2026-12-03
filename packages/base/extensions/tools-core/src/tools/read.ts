@@ -3,7 +3,7 @@ import { defineTool } from '@agnes/plugin-runtime'
 import { failureCode, fsFailure, toolFailure } from '../guards/feedback.js'
 import { observe, UNKNOWN_VERSION, versionOf } from '../guards/observed.js'
 import { byteLength, describeFailure, parseSpillLocator, splitByBytes } from '../guards/output.js'
-import { normalizeWorkspacePath } from '../paths.js'
+import { declaredReference, normalizeWorkspacePath } from '../paths.js'
 import { artifactCursorPage } from './artifact-cursor-page.js'
 import { utf8Boundary } from './artifact-utf8.js'
 import { localImageMime, readLocalImage } from './local-image.js'
@@ -214,6 +214,8 @@ function pageOfLines(
   }
 }
 
+const READ_SCHEMES = ['artifact', 'session-file', 'session-image'] as const
+
 export const readTool = defineTool({
   name: 'read',
   description:
@@ -221,7 +223,7 @@ export const readTool = defineTool({
   parameters: ReadParams,
   meta: {
     paths: [
-      { arg: 'path', access: 'read', nonWorkspaceSchemes: ['artifact', 'session-file', 'session-image'] },
+      { arg: 'path', access: 'read', nonWorkspaceSchemes: READ_SCHEMES },
       { arg: 'save_to', access: 'write' },
     ],
     isReadOnly: true,
@@ -252,6 +254,8 @@ export const readTool = defineTool({
         }
   },
   async execute(args, ctx): Promise<ToolResult> {
+    const reference = declaredReference(args.path, READ_SCHEMES)
+    if (reference) args = { ...args, path: reference.uri }
     const evidence: PageEvidence = new Map()
     if (args.save_to !== undefined) return saveAttachment(args.path, args.save_to, ctx)
     if (args.path.startsWith('session-file://')) {

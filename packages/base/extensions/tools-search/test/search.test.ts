@@ -509,6 +509,9 @@ describe('grep in an artifact the output guard stored', () => {
       // A long line is reported where it begins; the match is in the rows that follow it.
       expect(textOf(await readTool.execute({ path, offset: n, limit: 4 }, ctx))).toContain(shows)
     }
+    expect(
+      textOf(await grepTool.execute({ pattern: 'HIT 1', path: path.replace('artifact:', 'ARTIFACT:') }, ctx)),
+    ).toContain('HIT 1')
     const limited = textOf(
       await grepTool.execute({ pattern: 'HIT', context: 1, limit: 1, glob: '*.ts', path }, ctx),
     )

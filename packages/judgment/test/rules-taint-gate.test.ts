@@ -6,7 +6,7 @@ import { humanSource } from '../src/uses/conversation-projection.js'
 import { redactedRanges } from '../src/uses/redacted-range.js'
 import { argumentWindow, secretEvidence } from '../src/uses/rules-evidence.js'
 import { rulesGate } from '../src/uses/rules-gate.js'
-import { digest, RULES } from '../src/uses/rules-taint.js'
+import { createRulesProjection, digest, RULES } from '../src/uses/rules-taint.js'
 
 const multiSecret = () => 'ghp_' + 'A'.repeat(36)
 
@@ -81,6 +81,29 @@ it('counts original credential shapes before clipping, ignoring header prose, pl
     'secret=[REDACTED] | secret=[REDACTED] | secret=[REDACTED]',
   )
 })
+it('keeps only masked evidence from credentials split between result blocks', () => {
+  const p = createRulesProjection()
+  const row = (type: string, data: unknown, trust = 'trusted') =>
+    ({ type, data, trust, lane: 'main', origin: 'system', actor: { id: 'u' } }) as any
+  let state = p.apply(p.init(), row('session/start', { key: 's' }))
+  state = p.apply(state, row('turn/start', { turn: 1 }))
+  state = p.apply(
+    state,
+    row(
+      'tool/result',
+      {
+        toolUseId: 'r',
+        content: [
+          { type: 'text', text: 'prefix sk_live_51Split' },
+          { type: 'text', text: 'Secret9999999 suffix' },
+        ],
+      },
+      'untrusted',
+    ),
+  )
+  expect(state.lanes[digest('main')]!.evidence[0]?.excerpt).toBe('prefix [REDACTED:sk]\n suffix')
+})
+
 it.each([
   'allowed',
   'scheduled-one-off',

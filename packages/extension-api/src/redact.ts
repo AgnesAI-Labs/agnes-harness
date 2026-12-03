@@ -1,3 +1,4 @@
+import { checkSpanBudget } from './redaction-budget.js'
 import { containerValueEnd, referenceBindingEdits } from './reference-bindings.js'
 import { sanitizationSteps } from './sanitize.js'
 
@@ -71,7 +72,7 @@ export interface RedactionEdit {
 const PEM_MARKER =
   /(?:-{1,5}|\b)(BEGIN|END) ((?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED|ED25519) )?PRIVATE KEY)-{0,5}|-----(BEGIN|END) ((?:[A-Z0-9-]{1,24} ){1,3}PRIVATE KEY)-----/g
 
-function* privateKeyEdits(text: string): Generator<RedactionEdit> {
+function* privateKeyEdits(text: string, maxSpans: number): Generator<RedactionEdit> {
   const labels: string[] = []
   let start = 0
   let lastEnd = 0
@@ -80,6 +81,7 @@ function* privateKeyEdits(text: string): Generator<RedactionEdit> {
     const label = (match[2] ?? match[4])!
     if (kind === 'BEGIN') {
       if (!labels.length) start = match.index
+      checkSpanBudget(labels.length, maxSpans)
       labels.push(label)
       continue
     }
@@ -208,7 +210,7 @@ export function isCredentialFieldName(key: string): boolean {
 }
 
 /** Consume the complete assigned JSON structure, including escaped quotes and truncated containers. */
-function* containers(text: string): Generator<RedactionEdit> {
+function* containers(text: string, maxSpans: number): Generator<RedactionEdit> {
   if (!text.includes('[') && !text.includes('{')) return
   const pattern = new RegExp(CONTAINER)
   for (;;) {
@@ -225,7 +227,7 @@ function* containers(text: string): Generator<RedactionEdit> {
     )
       continue
     const escaping = match[2] ?? ''
-    const to = containerValueEnd(text, from, escaping)
+    const to = containerValueEnd(text, from, escaping, maxSpans)
     pattern.lastIndex = to
     const wrapper = escaping + '"'
     yield { from, to, replacement: wrapper + MASK + wrapper, kind: 'container' }
@@ -240,20 +242,21 @@ const evidenceRank = (kind: string) =>
       : 0
 
 // A fixed number of ordered streams makes union linear in input and output size.
-function* merge(streams: Iterable<RedactionEdit>[]): Generator<void, RedactionEdit[]> {
+function* merge(streams: Iterable<RedactionEdit>[], maxSpans: number): Generator<void, RedactionEdit[]> {
   let visits = 0
   const iterators = streams.map((s) => s[Symbol.iterator]())
   const heads = iterators.map((it) => it.next())
   const result: RedactionEdit[] = []
   let current: RedactionEdit | undefined
   for (;;) {
-    if (++visits % 512 === 0) yield
+    if (visits % 512 === 0) yield
     let index = -1
     for (let i = 0; i < heads.length; i++) {
       const h = heads[i]!
       if (!h.done && (index < 0 || h.value.from < heads[index]!.value.from)) index = i
     }
     if (index < 0) break
+    checkSpanBudget(visits++, maxSpans)
     const next: RedactionEdit = heads[index]!.value
     heads[index] = iterators[index]!.next()
     if (!current || next.from >= current.to) {
@@ -282,7 +285,7 @@ function* merge(streams: Iterable<RedactionEdit>[]): Generator<void, RedactionEd
 }
 
 /** Ordered, disjoint UTF-16 source ranges and their safe replacement text. */
-export function* redactionEditSteps(original: string): Generator<void, RedactionEdit[]> {
+export function* redactionEditSteps(original: string, maxSpans = Infinity): Generator<void, RedactionEdit[]> {
   let text = original
   type Run = { at: number; end: number; from: number; to: number }
   const layers: Run[][] = []
@@ -327,6 +330,7 @@ export function* redactionEditSteps(original: string): Generator<void, Redaction
       if (runs.length % 512 === 0) yield
       const from = m.index!,
         to = from + m[0].length
+      checkSpanBudget(runs.length, maxSpans)
       edits.push(map({ from, to, replacement, kind: 'syntax' }))
       const at = from + offset
       runs.push({ at, end: at + replacement.length, from, to })
@@ -338,26 +342,29 @@ export function* redactionEditSteps(original: string): Generator<void, Redaction
     text = text.replace(pattern, replacement)
   }
   yield
-  const masks = yield* merge([
-    privateKeyEdits(text),
-    ...TOKENS.map(([p, mark]) => matches(text, p, mark, mark.slice(10, -1))),
-    // Keep typed markers for exact known tokens, and cover the full vendor token on a longer match.
-    matches(text, SK_FAMILY, MASK, 'sk'),
-    matches(text, VENDOR_EXTRA, MASK, 'vendor'),
-    urlCredentialEdits(text),
-    urlQueryEdits(text),
-    jwtEdits(text),
-    containers(text),
-    referenceBindingEdits(text),
-    matches(text, BASIC, MASK, 'basic'),
-    matches(text, BEARER, MASK, 'bearer'),
-    matches(text, ASSIGNED, MASK, 'assigned', true),
-  ])
-  return streams.length ? yield* merge([masks.map(sourceMap()), ...streams]) : masks
+  const masks = yield* merge(
+    [
+      privateKeyEdits(text, maxSpans),
+      ...TOKENS.map(([p, mark]) => matches(text, p, mark, mark.slice(10, -1))),
+      // Keep typed markers for exact known tokens, and cover the full vendor token on a longer match.
+      matches(text, SK_FAMILY, MASK, 'sk'),
+      matches(text, VENDOR_EXTRA, MASK, 'vendor'),
+      urlCredentialEdits(text),
+      urlQueryEdits(text),
+      jwtEdits(text),
+      containers(text, maxSpans),
+      referenceBindingEdits(text, undefined, maxSpans),
+      matches(text, BASIC, MASK, 'basic'),
+      matches(text, BEARER, MASK, 'bearer'),
+      matches(text, ASSIGNED, MASK, 'assigned', true),
+    ],
+    maxSpans,
+  )
+  return streams.length ? yield* merge([masks.map(sourceMap()), ...streams], maxSpans) : masks
 }
 
-export function redactionEdits(text: string): RedactionEdit[] {
-  const steps = redactionEditSteps(text)
+export function redactionEdits(text: string, maxSpans = Infinity): RedactionEdit[] {
+  const steps = redactionEditSteps(text, maxSpans)
   for (;;) {
     const next = steps.next()
     if (next.done) return next.value

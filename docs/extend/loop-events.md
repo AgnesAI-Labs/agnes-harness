@@ -32,7 +32,7 @@ The default loop emits response events after a successful stream and before assi
 
 Custom loops receive the same handling automatically through `LoopContext.model`, `tools` and `events.finish()`. The `before_step` and `turn_stopping` hooks, the verifier and the repair decision are platform edges too: they run for every loop, at the step a port opens and at `events.finish('completed')`. The runtime also supplies `events.dispatch(name, payload, signal)` for explicit boundaries. Avoid manually dispatching an event around an operation that already emits it. The field is optional in the type for compatibility with older test ports. Custom wire requests support protocol sampling fields and `maxTokens`; unsupported sampling or metadata patches fail explicitly.
 
-When a loop dispatches `before_tool_call` directly, Core looks up the registered tool, validates its arguments and checks the session policy and captured role ceilings before invoking listeners. A policy refusal returns `allow: false`.
+When a loop dispatches `before_tool_call` directly, Core looks up the registered tool, validates its arguments and checks the session policy and captured role ceilings before invoking listeners. Core preflights declared paths and supplies the resolved identities to reviewers. Both call and result hooks receive the names of schema-declared authentication arguments. A policy refusal returns `allow: false`.
 
 ## Human controls
 

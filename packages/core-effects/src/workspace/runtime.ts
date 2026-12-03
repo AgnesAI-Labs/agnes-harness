@@ -1,6 +1,6 @@
 import type { SessionKey } from '@agnes/core-common/types'
 import { CoreError } from '@agnes/core-common/types'
-import type { HookInvocationSnapshot } from '@agnes/extension-api'
+import { type HookInvocationSnapshot, supportsBoundCreate } from '@agnes/extension-api'
 import type { ApprovalRequest, ApprovalSeam, CheckpointSeam, SandboxSeam } from '../effects/seams.js'
 import type { FsOps } from '../effects/tool-context.js'
 
@@ -310,6 +310,7 @@ function invocationView(source: WorkspaceInvocationSource, scope: InvocationScop
       : {}),
     ...(source.fs.writeVersioned
       ? {
+          bindsCreatePath: supportsBoundCreate(source.fs),
           writeVersioned: (path: string, data: Uint8Array, expected: string | null, lexicalPath?: string) =>
             scope.track(() => source.fs.writeVersioned!(path, data, expected, lexicalPath)),
         }

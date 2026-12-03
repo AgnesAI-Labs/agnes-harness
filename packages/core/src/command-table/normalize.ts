@@ -1,13 +1,11 @@
 import type { PolicyRule } from '@agnes/core-common/command-table/rules'
 import { jcs } from '@agnes/core-common/jcs'
 import { sha256Hex } from '@agnes/core-common/request/hash'
-import { normalizeWorkspacePath } from '@agnes/core-common/workspace-path'
+import { declaredReference, normalizeWorkspacePath } from '@agnes/core-common/workspace-path'
 
 export type { PolicyRule }
 
 const PATH_TOOLS = new Set(['read', 'write', 'edit', 'ls', 'grep', 'find'])
-
-const URI_SCHEME = /^([a-z][a-z0-9+.-]*):\/\//i
 
 const unpadded = (digits: string) => digits.replace(/^0+(?=\d)/, '')
 
@@ -143,24 +141,23 @@ function normalizeWindowsPath(path: string, workspaceRoot: string, controlledRoo
  * Only the declared schemes are treated that way: an undeclared one stays an ambiguous path on
  * Windows, exactly as before.
  */
-export function normalizeArgv(
+export function normalizeArgument(
   tool: string,
   args: unknown,
   workspaceRoot: string,
   commandArg?: string,
   controlledRoot?: string,
   nonWorkspaceSchemes?: readonly string[],
-): string {
+): { argv: string; reference?: true } {
   const a = (args ?? {}) as Record<string, unknown>
   const command = commandArg === undefined ? undefined : a[commandArg]
-  if (typeof command === 'string') return command.trim().replace(/\s+/g, ' ')
+  if (typeof command === 'string') return { argv: command.trim().replace(/\s+/g, ' ') }
   if (PATH_TOOLS.has(tool) && typeof a.path === 'string') {
     const p = a.path
-    const scheme = URI_SCHEME.exec(p)
-    const name = scheme?.[1]?.toLowerCase()
-    if (scheme && name && nonWorkspaceSchemes?.includes(name))
-      return normalizeNonWorkspaceReference(name, p.slice(scheme[0].length))
-    if (windowsRoot(workspaceRoot)) return normalizeWindowsPath(p, workspaceRoot, controlledRoot)
+    const reference = declaredReference(p, nonWorkspaceSchemes)
+    if (reference)
+      return { argv: normalizeNonWorkspaceReference(reference.scheme, reference.remainder), reference: true }
+    if (windowsRoot(workspaceRoot)) return { argv: normalizeWindowsPath(p, workspaceRoot, controlledRoot) }
     if (p.includes('\0')) throw new NotCanonical('path contains NUL')
     if (p.includes('\\')) throw new NotCanonical('path contains a backslash')
     if (p.split('/').some((seg) => /^[A-Za-z]:/.test(seg)))
@@ -170,11 +167,15 @@ export function normalizeArgv(
     // has to have one canonical identity; this is never a fallback for normalization failures.
     if (!n.inside && (!controlledRoot || !normalizeWorkspacePath(n.abs, controlledRoot).inside))
       throw new NotCanonical('path is outside the workspace')
-    return n.abs
+    return { argv: n.abs }
   }
   // `env` is not stripped. Stripping it let one approval cover calls carrying different
   // environments; no parameter schema declares `env` today, which is why keeping it costs nothing.
-  return jcs(a)
+  return { argv: jcs(a) }
+}
+
+export function normalizeArgv(...args: Parameters<typeof normalizeArgument>): string {
+  return normalizeArgument(...args).argv
 }
 
 /**
@@ -201,6 +202,28 @@ export function matchPolicy(
   // A deny anywhere in the table beats every allow in it, whatever the order they were written in.
   if (rules.some((r) => r.action === 'deny' && hit(r))) return 'deny'
   return rules.find((r) => r.action !== 'deny' && hit(r))?.action
+}
+
+/** Evaluate every resource covered by the canonical path without broadening a page-specific grant. */
+export function matchResourcePolicy(rules: readonly PolicyRule[], tool: string, uri: string) {
+  const action = (identity: string) => matchPolicy(rules, tool, identity)
+  const whole = action(uri)
+  if (whole === 'deny') return whole
+  const images = uri.startsWith('session-image://') && uri.includes(',')
+  const members = images
+    ? uri
+        .slice('session-image://'.length)
+        .split(',')
+        .map((id) => 'session-image://' + id)
+    : uri.startsWith('artifact://') && uri.includes('?')
+      ? [uri.split('?')[0]!, ...(uri.includes('&') ? [uri.split('&')[0]!] : [])]
+      : []
+  if (!members.length) return whole
+  const actions = members.map(action)
+  if (actions.includes('deny')) return 'deny'
+  if (whole === 'require_approval' || actions.includes('require_approval')) return 'require_approval'
+  if (images) return actions.every((a) => a === 'allow') ? 'allow' : undefined
+  return whole
 }
 
 /**

@@ -129,6 +129,19 @@ describe('guardOutput', () => {
     ).toBeGreaterThan(0)
   })
 
+  it('refuses cursor pages whose redaction index exceeds its span budget', async () => {
+    const ctx = ctxOf()
+    for (const value of ['password=fixture ', '\u200b']) {
+      const bytes = new TextEncoder().encode(value.repeat(20_000))
+      const uri = spillLocator(await ctx.artifacts.put(bytes))
+      for (const offset of [0, 3]) {
+        const page = await readTool.execute({ path: uri + '&cursor=' + offset }, ctx)
+        expect(page).toMatchObject({ isError: true, details: { code: 'FS_ARTIFACT_READ' } })
+        expect(page.content[0]).toMatchObject({ text: expect.stringContaining('span budget') })
+      }
+    }
+  })
+
   it('budgets masked cursor pages in source coordinates and reuses the artifact scan', async () => {
     const ctx = ctxOf({ outputMaxBytes: 64 })
     const publicText = '中🙂remainder/'.repeat(30)

@@ -19,7 +19,7 @@ export function sourcePageEvidence(evidence: PageEvidence, start: number, end: n
 // The page indexes original rows, including wrapped lines. A continuation row can intersect a
 // credential whose opener is on a previous page. Render that row in original coordinates.
 export function continuationRows(text: string, offset = 1, evidence?: PageEvidence) {
-  const edits = offset <= 1 ? [] : redactionEdits(text).filter((e) => e.kind !== 'syntax')
+  const edits = redactionEdits(text).filter((e) => e.kind !== 'syntax')
   let index = 0
   let row = 0
   return (line: string, start: number) => {
@@ -32,9 +32,7 @@ export function continuationRows(text: string, offset = 1, evidence?: PageEviden
     for (let i = index; i < edits.length && edits[i]!.from < end; i++) {
       const edit = edits[i]!
       if (
-        edit.kind === 'assigned' &&
-        !edit.credentialField &&
-        !edit.evidenceKind &&
+        (offset <= 1 || (edit.kind === 'assigned' && !edit.credentialField && !edit.evidenceKind)) &&
         edit.from >= start &&
         edit.to <= end
       )

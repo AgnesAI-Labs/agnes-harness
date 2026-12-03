@@ -508,6 +508,19 @@ describe('ToolContext platform view and sandbox enforcement (spec 2026-09-15 §4
   })
 })
 
+it('indexes a dynamic conditional create checkpoint under both spellings', async () => {
+  const dynamic = setup(fakeSeams(), undefined, {
+    fsOps: {
+      resolveResource: async () => '/workspace/parent/new.txt',
+      writeVersioned: async () => 'created',
+    },
+  })
+  await dynamic.context.fs.writeVersioned!('new.txt', new Uint8Array(), null)
+  const canonical = dynamic.context.fs.checkpointOf?.('/workspace/parent/new.txt')
+  expect(canonical).toEqual(expect.any(String))
+  expect(dynamic.context.fs.checkpointOf?.('new.txt')).toBe(canonical)
+})
+
 it('names the checkpoint taken before a write, per path', async () => {
   const ids = ['cp-a', 'cp-b', 'cp-c']
   const snapshots: string[][] = []
@@ -538,6 +551,10 @@ it('names the checkpoint taken before a write, per path', async () => {
   expect(context.fs.checkpointOf?.('/workspace/parent/c.txt')).toBe('cp-c')
   expect(context.fs.checkpointOf?.('c.txt')).toBe('cp-c')
   expect(owners).toEqual(['parent-1', 'parent-1', 'parent-1'])
+  await expect(
+    context.fs.writeVersioned!('/workspace/other', new Uint8Array(), null, 'c.txt'),
+  ).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+  expect(snapshots).toHaveLength(3)
   // A memory provider written against the three-argument API can transparently delegate a create.
   const legacy = setup(fakeSeams(), undefined, {
     boundResources: new Map([['note', '/workspace/parent/note']]),
@@ -551,7 +568,10 @@ it('names the checkpoint taken before a write, per path', async () => {
       session: {
         files: (fallback) => ({
           ...fallback,
-          writeVersioned: (path, data, expected) => fallback.writeVersioned!(path, data, expected),
+          writeVersioned: (path, data, expected) => {
+            expect(path).toBe('note')
+            return fallback.writeVersioned!(path, data, expected)
+          },
         }),
       },
       approve: async () => ({ status: 'approved' }),

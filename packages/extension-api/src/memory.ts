@@ -53,6 +53,7 @@ export type MemoryFilePort = Readonly<{
   list(path: string): Promise<FsEntry[]>
   stat(path: string): Promise<FsStat>
   readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+  readonly bindsCreatePath?: boolean
   /** Forward lexicalPath when delegating a bound workspace create. Managed files use the resolved path. */
   writeVersioned?(
     path: string,

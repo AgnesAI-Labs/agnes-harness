@@ -467,6 +467,11 @@
         "name": { "type": "string" },
         "args": { "$ref": "#/$defs/JsonValue" },
         "result": { "$ref": "#/$defs/ToolResult" },
+        "authenticationArgs": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "maxLength": 64 }
+        },
         "originalResult": { "$ref": "#/$defs/ToolResult" },
         "builtinReadPage": { "const": true },
         "enforcement": {

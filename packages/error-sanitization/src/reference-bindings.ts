@@ -16,6 +16,25 @@ function containerEnd(text: string, start: number): number {
   }
   return at
 }
+// A quote in JSON encoded inside another string is itself preceded by 1, 3, ... slashes.
+// Only delimiters at the opening quote's depth close the value. Deeper quotes are content.
+function bindingString(text: string, start: number) {
+  let open = start
+  while (text[open] === '\\') open++
+  const quote = text[open]
+  if (quote !== '"' && quote !== "'") return undefined
+  const depth = open - start
+  const period = 2 * (depth + 1)
+  let slashes = 0
+  for (let i = open + 1; i < text.length; i++) {
+    const c = text[i]
+    if (c === quote && slashes % period === depth)
+      return { from: open + 1, to: i - depth, next: i + 1, suffix: '' }
+    slashes = c === '\\' ? slashes + 1 : 0
+  }
+  return { from: open + 1, to: text.length, next: text.length, suffix: text.slice(start, open + 1) }
+}
+
 export function redactReferenceBindings(text: string, placeholder = '[REDACTED:secret]') {
   const pieces: string[] = []
   let cut = 0,
@@ -25,21 +44,21 @@ export function redactReferenceBindings(text: string, placeholder = '[REDACTED:s
     const start = referenceBinding.lastIndex
     let end = start
     const quote = text[start]
-    if (quote === '"' || quote === "'") {
-      end = quotedValueEnd(text, start)
-      if (end < text.length) end++
-    } else if (quote === '{' || quote === '[') {
+    const string = bindingString(text, start)
+    if (string) {
+      pieces.push(text.slice(cut, string.from), placeholder + string.suffix)
+      cut = string.to
+      count++
+      referenceBinding.lastIndex = string.next
+      continue
+    }
+    if (quote === '{' || quote === '[') {
       end = containerEnd(text, start)
     } else {
       while (end < text.length && !/[\s"'\],;}]/.test(text[end]!)) end++
     }
     if (end === start) continue
-    const delimiter = quote === '"' || quote === "'" ? quote : ''
-    const jsonValue = match[0][0] === '"' && !delimiter
-    pieces.push(
-      text.slice(cut, start),
-      jsonValue ? JSON.stringify(placeholder) : delimiter + placeholder + delimiter,
-    )
+    pieces.push(text.slice(cut, start), match[0][0] === '"' ? JSON.stringify(placeholder) : placeholder)
     count++
     cut = end
     referenceBinding.lastIndex = end

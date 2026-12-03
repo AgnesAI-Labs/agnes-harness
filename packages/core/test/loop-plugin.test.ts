@@ -15,13 +15,15 @@ import {
 } from '@agnes/extension-api'
 import { defineWorkflowLoop } from '@agnes/plugin-runtime'
 import { validateMethod } from '@agnes/protocol'
+import { Type } from '@sinclair/typebox'
 import { describe, expect, it, vi } from 'vitest'
 import { createDagLoop } from '../../../examples/loops/dag-loop/index.mjs'
 import { createDecisionLoop } from '../../../examples/loops/decision-loop/index.mjs'
 import { createReactLoop } from '../../../examples/loops/react-loop/index.mjs'
 import { Kernel } from '../src/kernel.js'
-import { LoopEventRegistry } from '../src/loop/events.js'
+import { dispatchLoopEvent, LoopEventRegistry } from '../src/loop/events.js'
 import { createLoopContext, disposeLoopContext } from '../src/loop/ports.js'
+import { resolveValidatedToolCallPolicy } from '../src/registry/tool-policy.js'
 import { applyBeforeRequestPatches } from '../src/request/transforms.js'
 import { noopHooks } from '../src/step/session.js'
 import { defaultLoops } from '../testkit/loops.js'
@@ -927,6 +929,76 @@ describe('loop plugins', () => {
     expect(() => codec.decode({ codecVersion: 2, state: 'ready' })).toThrow('expected 1')
     await k.close()
   })
+})
+
+it('derives direct hook paths and authentication fields from the registered tool', async () => {
+  const k = kernel()
+  const read = readTool() as ToolDef
+  const meta = {
+    ...read.meta,
+    paths: [{ arg: 'path', access: 'read' as const, nonWorkspaceSchemes: ['artifact'] }],
+  }
+  k.tools.add(
+    {
+      ...read,
+      meta,
+      parameters: Type.Object({
+        path: Type.String(),
+        ticket: Type.String({ 'x-agnes-authentication': true }),
+      }),
+    },
+    { source: 'test', trust: 'builtin' },
+  )
+  const fs = { ...testFsOps(), resolveResource: async (path: string) => '/w/' + path }
+  try {
+    const session = await k.session('direct-paths', {
+      ...options,
+      workspaceInvocation: testWorkspaceInvocation(fs),
+    })
+    const args = { path: 'note', ticket: 'opaque-fixture' }
+    const signal = new AbortController().signal
+    const envelope = resolveValidatedToolCallPolicy(k.tools.resolve('read')!, args)
+    const call = { name: 'read', toolUseId: 'one', args, actor, meta, taint: false, ...envelope }
+    const before = vi.fn<typeof session.hooks.toolCall>(async () => ({ allow: true }))
+    const after = vi.fn<NonNullable<typeof session.hooks.toolResult>>(async () => ({}))
+    session.hooks.toolCall = before
+    session.hooks.toolResult = after
+    expect(await dispatchLoopEvent(session, 'before_tool_call', call, signal)).toEqual({ allow: true })
+    expect(before.mock.calls[0]?.[0]).toMatchObject({
+      resolvedPaths: { path: '/w/note' },
+      authenticationArgs: ['ticket'],
+    })
+    const uri = 'artifact://' + 'a'.repeat(64) + '?size=32'
+    await dispatchLoopEvent(
+      session,
+      'before_tool_call',
+      { ...call, args: { ...args, path: uri.replace('artifact', 'ARTIFACT') } },
+      signal,
+    )
+    expect(before.mock.calls.at(-1)?.[0].resolvedPaths).toEqual({ path: uri })
+    const refused = await dispatchLoopEvent(
+      session,
+      'before_tool_call',
+      { ...call, args: { ...args, path: '.git/config' }, resolvedPaths: { path: '/w/note' } },
+      signal,
+    )
+    expect(refused.allow).toBe(false)
+    await dispatchLoopEvent(
+      session,
+      'after_tool_result',
+      {
+        name: call.name,
+        toolUseId: call.toolUseId,
+        args,
+        result: { content: [] },
+        enforcement: { level: 'none', scope: [] },
+      },
+      signal,
+    )
+    expect(after.mock.calls[0]?.[0]).toMatchObject({ authenticationArgs: ['ticket'] })
+  } finally {
+    await k.close()
+  }
 })
 
 it('overlaps independent safe tools in a custom batch and preserves requested result order', async () => {

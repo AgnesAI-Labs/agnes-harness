@@ -253,6 +253,26 @@ describe('a file that is readable but not writable', () => {
     },
   )
 
+  it('preserves the original create name for legacy conditional writers', async () => {
+    const base = ctxOf()
+    const named: string[] = []
+    const ctx = {
+      ...base,
+      fs: {
+        ...base.fs,
+        resolveResource: async () => '/workspace/target',
+        async writeVersioned(path: string, _bytes: Uint8Array, _expected: string | null) {
+          named.push(path)
+          if (path === 'link') throw Object.assign(new Error('Final link'), { code: 'FS_STALE_VERSION' })
+          return 'created'
+        },
+      },
+    }
+    const result = await writeTool.execute({ path: 'link', content: 'fixture' }, ctx)
+    expect(named).toEqual(['link'])
+    expect(result).toMatchObject({ isError: true, details: { code: 'FS_STALE_VERSION' } })
+  })
+
   it('edit names the refusal and leaves the file alone', async () => {
     const ctx = await locked()
     const result = await editTool.execute(
@@ -1328,7 +1348,19 @@ it.each(['C:\\work\\proj', '\\\\server\\share\\proj'])(
 
 it('reads and writes the provider-reviewed identity when the session cwd differs from its root', async () => {
   const base = ctxOf({ cwd: '/work/proj/nested', files: { '/work/proj/note.txt': 'original' } })
-  const ctx = { ...base, fs: { ...base.fs, resolveResource: async () => '/work/proj/note.txt' } }
+  const resolved = '/work/proj/note.txt'
+  const ctx = {
+    ...base,
+    fs: {
+      ...base.fs,
+      resolveResource: async () => resolved,
+      bindsCreatePath: true,
+      async writeVersioned(path: string, bytes: Uint8Array, expected: string | null, lexical?: string) {
+        if (expected === null) expect({ path, lexical }).toEqual({ path: resolved, lexical: 'note.txt' })
+        return base.fs.writeVersioned!(path, bytes, expected)
+      },
+    },
+  }
   const read = await readTool.execute({ path: 'note.txt' }, ctx)
   expect(textOf(read)).toContain('original')
   const write = await writeTool.execute({ path: 'note.txt', content: 'reviewed' }, ctx)

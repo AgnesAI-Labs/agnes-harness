@@ -20,10 +20,10 @@ export const DENIED_PATHS = ['.git', ...WORKSPACE_SECRET_DIRS, 'secrets', 'table
 // The meta the three search tools share. All eight keys are written out here rather than in each
 // tool, because they genuinely are the same answer: reading a tree changes nothing, costs nothing
 // worth quoting, and accesses local files through the Host's filesystem port.
+const searchPath = { arg: 'path', access: 'read', default: '.', relativeTo: 'cwd' } as const
+
 export const SEARCH_META: ToolMeta = {
-  paths: [
-    { arg: 'path', access: 'read', default: '.', relativeTo: 'cwd', nonWorkspaceSchemes: ['artifact'] },
-  ],
+  paths: [searchPath],
   isReadOnly: true,
   isDestructive: false,
   isConcurrencySafe: true,
@@ -32,6 +32,11 @@ export const SEARCH_META: ToolMeta = {
   costHint: {},
   deferLoading: false,
   requiresApproval: 'never',
+}
+
+export const GREP_META: ToolMeta = {
+  ...SEARCH_META,
+  paths: [{ ...searchPath, nonWorkspaceSchemes: ['artifact'] }],
 }
 
 export function toolError(text: string, code = 'FS_SEARCH_FAILED'): ToolResult {

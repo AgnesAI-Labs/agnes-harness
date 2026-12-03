@@ -176,11 +176,29 @@ describe('read', () => {
       offset = Number(next[1])
     }
     expect(reconstructed).toBe('中'.repeat(12000))
-    expect(textOf(await readTool.execute({ path: 'session-file://list', offset: 21 }, ctx))).toContain(
+    expect(textOf(await readTool.execute({ path: 'SESSION-FILE://list', offset: 21 }, ctx))).toContain(
       'offset=22',
     )
     expect((await readTool.execute({ path: 'session-file://3/1' }, base)).isError).toBe(true)
     expect(base.calls.read).toEqual([])
+  })
+
+  it('reads mixed-case artifact URIs through the artifact store', async () => {
+    const ctx = ctxOf()
+    const uri = spillLocator(await ctx.artifacts.put(new TextEncoder().encode('stored text')))
+    const page = await readTool.execute({ path: uri.replace('artifact:', 'ArTiFaCt:') + '&cursor=0' }, ctx)
+    expect(textOf(page)).toBe('stored text')
+    expect(ctx.calls.read).toEqual([])
+  })
+
+  it('masks a first-page credential crossing a wrapped row and counts it once', async () => {
+    const ctx = ctxOf()
+    const source = ' '.repeat(2038) + 'sk_live_51SplitSecret9999 next row'
+    const uri = spillLocator(await ctx.artifacts.put(new TextEncoder().encode(source)))
+    const page = await readTool.execute({ path: uri }, ctx)
+    expect(textOf(page)).toContain('next row')
+    expect(textOf(page)).not.toMatch(/sk_live|SplitSecret/)
+    expect(page.details).toMatchObject({ pageEvidence: [{ kind: 'sk', count: 1 }] })
   })
 
   it('has a complete definition', () => {
@@ -462,7 +480,7 @@ it('reads session images through the session port and fails closed on older runt
       },
     },
   }
-  expect(await readTool.execute({ path: 'session-image://list', offset: 21, limit: 5 }, withImages)).toEqual({
+  expect(await readTool.execute({ path: 'Session-Image://list', offset: 21, limit: 5 }, withImages)).toEqual({
     content,
   })
   expect(ctx.calls.read).toEqual([])

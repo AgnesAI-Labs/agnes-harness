@@ -14,7 +14,7 @@ import type {
   WorkspaceInvocationSource,
 } from '@agnes/core'
 import { createWorkspaceInvocationPort } from '@agnes/core'
-import type { HookInvocationSnapshot, SandboxProcess } from '@agnes/extension-api'
+import { type HookInvocationSnapshot, type SandboxProcess, supportsBoundCreate } from '@agnes/extension-api'
 import { withSessionFileAccess } from '@agnes/host-common/session-file-access'
 import {
   assertWorkspaceBinding,
@@ -519,6 +519,7 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
           : {}),
         ...(runtime.fs.writeVersioned
           ? {
+              bindsCreatePath: supportsBoundCreate(runtime.fs),
               writeVersioned: (
                 path: string,
                 data: Uint8Array,

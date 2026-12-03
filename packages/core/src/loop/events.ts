@@ -12,7 +12,9 @@ import type {
   ToolResult,
 } from '@agnes/extension-api'
 import { automaticPermissionDecision, inspectJsonData } from '@agnes/protocol'
+import { preflightDeclaredPaths } from '../execution/turn/preflight-paths.js'
 import { authorHookReturn } from '../hooks/returns.js'
+import { toolAuthentication } from '../registry/tool-authentication.js'
 import { resolveValidatedToolCallPolicy } from '../registry/tool-policy.js'
 import type { DeriveOutput } from '../request/derive.js'
 import { applyBeforeRequestPatches } from '../request/transforms.js'
@@ -192,6 +194,9 @@ async function directToolCall(s: SessionImpl, input: HookPayloadMap['tool_call']
   const def = sessionTool(s, name)
   if (!def || toolArgumentError(def.parameters, args)) return
   const meta = await verifiedToolMeta(s.d.log, def.meta)
+  const resolvedPaths: Record<string, string> = Object.create(null)
+  const turn = s.op()?.meta.turn ?? 0
+  if (await preflightDeclaredPaths(s, { name, toolUseId, args }, turn, meta, signal, resolvedPaths)) return
   const envelope = resolveValidatedToolCallPolicy(def, args)
   const settings = await s.d.toolPolicySettings?.(s.preset.approval.policy ?? 'default', signal)
   const tainted = taint || s.laneTaint()
@@ -222,7 +227,17 @@ async function directToolCall(s: SessionImpl, input: HookPayloadMap['tool_call']
   )
   if (decision.effect !== 'allow' && decision.effect !== 'ask') return
   if (sessionTool(s, name)?.definitionFingerprint !== def.definitionFingerprint) return
-  return { name, toolUseId, args, actor, meta, taint: tainted, ...envelope }
+  return {
+    name,
+    toolUseId,
+    args,
+    actor,
+    meta,
+    taint: tainted,
+    resolvedPaths,
+    ...toolAuthentication(def.parameters),
+    ...envelope,
+  }
 }
 
 /** Aliases reuse existing hook decisions; a denial is terminal and cannot be reversed. */
@@ -247,7 +262,8 @@ export async function dispatchLoopEvent<E extends LoopEventName>(
   }
   if (event === 'after_tool_result') {
     const p = payload as HookPayloadMap['tool_result']
-    const { builtinReadPage: _claim, ...observation } = p
+    const { builtinReadPage: _claim, authenticationArgs: _declared, ...resultInput } = p
+    const observation = { ...resultInput, ...toolAuthentication(sessionTool(s, p.name)?.parameters) }
     const source = onReminders && s.turn?.snapshot.byName.get(p.name)?.source
     const builtinReadPage =
       p.name === 'read' &&

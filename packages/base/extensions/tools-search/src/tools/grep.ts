@@ -3,13 +3,14 @@ import type { ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import { scrubFeedback } from '../../../tools-core/src/guards/feedback.js'
 import { cutHead, guardedResult } from '../../../tools-core/src/guards/output.js'
+import { declaredReference } from '../../../tools-core/src/paths.js'
 import { isBinary, loadSpilledLines, MAX_READ_BYTES } from '../../../tools-core/src/tools/read.js'
 import { GrepParams } from '../../../tools-core/src/tools/schemas.js'
 import { type FoundPath, referencedResult } from './references.js'
 import {
+  GREP_META,
   globToRegExp,
   newWalkReport,
-  SEARCH_META,
   searchPathError,
   searchRoot,
   toolError,
@@ -35,7 +36,7 @@ export const grepTool = defineTool({
   description:
     'Search file contents under a directory with a regular expression, or with a literal string when literal is true. Returns path:line:text, with context lines marked path-line-text. Build and dependency directories, binary files and paths policy denies are passed over, and the result says which. The path may also be an artifact:// path from a truncated output note, to search that output; the line numbers match what read shows.',
   parameters: GrepParams,
-  meta: SEARCH_META,
+  meta: GREP_META,
   async execute(args, ctx): Promise<ToolResult> {
     const limit = args.limit ?? DEFAULT_LIMIT
     let re: RegExp
@@ -76,13 +77,14 @@ export const grepTool = defineTool({
           out.push(`${label}-${numberOf(j)}-${clip(lines[j] as string)}`)
       }
     }
-    if (args.path?.startsWith('artifact://')) {
+    const artifact = declaredReference(args.path, ['artifact'])
+    if (artifact) {
       // A stored output is one file, whatever glob says. Whole lines are searched, so a match is not
       // lost to a fold, and each is reported at the row where its line begins: the offset to read from.
-      const spilled = await loadSpilledLines(ctx, args.path)
+      const spilled = await loadSpilledLines(ctx, artifact.uri)
       if (!spilled.ok) return toolError(spilled.message, 'FS_ARTIFACT_READ')
       searchLines(
-        `artifact://${args.path.slice('artifact://'.length, 'artifact://'.length + 12)}`,
+        `artifact://${artifact.remainder.slice(0, 12)}`,
         spilled.logical,
         (i) => (spilled.starts[i] as number) + 1,
       )

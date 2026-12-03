@@ -367,6 +367,8 @@ export interface ToolContext {
     read(path: string, opts?: { offset?: number; limit?: number }): Promise<Bytes>
     write(path: string, data: Bytes | string): Promise<void>
     readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+    /** True when conditional creates accept the canonical destination and its lexical spelling. */
+    readonly bindsCreatePath?: boolean
     /** Conditional create binds the resolved path to the original spelling for the final no-follow check. */
     writeVersioned?(
       path: string,
@@ -913,4 +915,9 @@ export function checkToolDef(
       ),
     )
   return problems.length ? { ok: false, problems } : { ok: true }
+}
+
+/** Detect the 5.27 four-parameter port on hosts predating the explicit capability. */
+export function supportsBoundCreate(fs: Pick<ToolContext['fs'], 'writeVersioned' | 'bindsCreatePath'>) {
+  return fs.bindsCreatePath ?? (fs.writeVersioned?.length ?? 0) >= 4
 }

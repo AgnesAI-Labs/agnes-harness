@@ -213,6 +213,7 @@ export type FsOps = {
   read(path: string, opts?: { offset?: number; limit?: number }): Promise<Uint8Array>
   write(path: string, data: Uint8Array | string): Promise<void>
   readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+  readonly bindsCreatePath?: boolean
   writeVersioned?(
     path: string,
     data: Uint8Array,
@@ -743,6 +744,7 @@ export function buildToolContext(
         : {}),
       ...(files.writeVersioned
         ? {
+            bindsCreatePath: true,
             writeVersioned: (path: string, data: Uint8Array, expected: string | null, lexicalPath?: string) =>
               write(() => writeVersioned(files, path, data, expected, lexicalPath)),
           }

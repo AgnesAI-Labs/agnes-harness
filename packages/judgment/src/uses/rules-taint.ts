@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
-import { type PluginProjectionDef, redactionEdits } from '@agnes/extension-api'
+import type { PluginProjectionDef } from '@agnes/extension-api'
 import { object } from '../questions.js'
 import { redactedRanges } from './redacted-range.js'
+
+import { resultText } from './result-text.js'
 
 export const RULES = 'rules.reminders'
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -16,7 +18,7 @@ export type RulesState = { sessionHash: string; lanes: Record<string, Lane> }
 export function createRulesProjection(): PluginProjectionDef<RulesState> {
   return {
     name: RULES,
-    stateVersion: 3,
+    stateVersion: 4,
     maxStateBytes: 150000,
     inputEventTypes: ['session/start', 'turn/start', 'turn/end', 'tool/result', 'x/core/tool-reminder'],
     stateSchema: {
@@ -70,12 +72,7 @@ export function createRulesProjection(): PluginProjectionDef<RulesState> {
       }
       if (event.type !== 'tool/result' || (event.trust !== 'untrusted' && !lane.pending.includes(callKey)))
         return state
-      const raw = Array.isArray(data.content)
-        ? data.content
-            .flatMap((b) => (object(b) && b.type === 'text' && typeof b.text === 'string' ? [b.text] : []))
-            .join('\n')
-        : ''
-      const edits = redactionEdits(raw)
+      const { raw, edits } = resultText(data.content)
       const hash = createHash('sha256')
       let pos = 0
       for (const e of edits) {
