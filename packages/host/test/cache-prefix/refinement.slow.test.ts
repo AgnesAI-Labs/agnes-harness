@@ -6,7 +6,7 @@ import { fakeModel } from '@agnes/ai/testkit'
 import { defaultLoopPlugin, memoryPlugin } from '@agnes/base'
 import { operations as codeOperations } from '@agnes/code'
 import { CompactionRunner, refinementFacade } from '@agnes/core'
-import type { HookPayloadMap } from '@agnes/extension-api'
+import type { HookPayloadMap, MemorySession } from '@agnes/extension-api'
 import { normalizedContentHash, RefinementRegistry } from '@agnes/host-infrastructure/refinement-registry'
 import { RefinementSettingsStore } from '@agnes/host-infrastructure/refinement-settings'
 import { normalizePluginExport } from '@agnes/plugin-runtime/host'
@@ -31,7 +31,27 @@ const ENTRY_TEXT = 'run pnpm build before the tests'
 const ENVELOPED_ENTRY =
   /<untrusted id=\\"[0-9a-f]{32,64}-n[0-9a-f]{16}-0\\" bytes=\\"\d+\\">[^<]*run pnpm build before the tests[^<]*<\/untrusted id=\\"/
 
-type Session = Awaited<ReturnType<Awaited<ReturnType<typeof createTestHost>>['host']['createSession']>>
+type Host = Awaited<ReturnType<typeof createTestHost>>['host']
+type Session = Awaited<ReturnType<Host['createSession']>>
+
+/**
+ * Opens a memory session, runs `work` on it and closes it: a session holds its SQLite index open until
+ * closed, and Windows cannot remove an open file.
+ */
+async function withMemory<T>(
+  host: Host,
+  root: string,
+  key: string,
+  work: (memory: MemorySession) => Promise<T>,
+): Promise<T> {
+  const memory = host.memory(root, key)
+  if (!memory) throw new Error('no memory provider assembled')
+  try {
+    return await work(memory)
+  } finally {
+    await memory.close?.()
+  }
+}
 
 async function turn(session: Session, prompt: string) {
   await session.enqueue('next-turn', {
@@ -134,7 +154,7 @@ async function fixture(
     session: Session,
     requests: CapturedRequest[],
     restart: () => Promise<Session>,
-    host: Awaited<ReturnType<typeof createTestHost>>['host'],
+    host: Host,
   ) => Promise<void>,
   before?: (dataDir: string) => Promise<void> | void,
   /** Assemble the default loop and the bundled file memory as the only base plugins. */
@@ -352,22 +372,23 @@ describe('refinement experience on the provider wire', () => {
             const older = await host.createSession({ cwd: session.d.cwd, key: 'wire-refinement-older' })
             await switchTo(true)
             const root = session.workspaceRoot
-            const admin = host.memory(root, 'admin')
-            if (!admin) throw new Error('no memory provider assembled')
-            await admin.configure({ mode: 'auto' })
-            seed(root)
-            const stored = await admin.readFile('MEMORY.md')
-            await admin.editFile(
-              'MEMORY.md',
-              `Human preference line.\n\n<!-- refinement:${ID} -->\n${LESSON}\n<!-- /refinement:${ID} -->\n`,
-              stored.hash,
-            )
-            const probe = host.memory(root, 'probe')
-            const before = (await probe?.snapshot(1))?.revision
+            await withMemory(host, root, 'admin', async (admin) => {
+              await admin.configure({ mode: 'auto' })
+              seed(root)
+              const stored = await admin.readFile('MEMORY.md')
+              await admin.editFile(
+                'MEMORY.md',
+                `Human preference line.\n\n<!-- refinement:${ID} -->\n${LESSON}\n<!-- /refinement:${ID} -->\n`,
+                stored.hash,
+              )
+            })
+            const revisionOf = (key: string) =>
+              withMemory(host, root, key, async (probe) => (await probe.snapshot(1))?.revision)
+            const before = await revisionOf('probe')
             await turn(session, 'First question')
             await turn(older, 'First question')
             vi.setSystemTime(T0 + 2 * DAY)
-            const after = (await host.memory(root, 'probe-later')?.snapshot(1))?.revision
+            const after = await revisionOf('probe-later')
             await turn(session, 'Second question')
             await turn(older, 'Second question')
             expect(requests).toHaveLength(4)

@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { fakeModel } from '@agnes/ai/testkit'
 import { defaultLoopPlugin, memoryPlugin } from '@agnes/base'
 import { operations as codeOperations } from '@agnes/code'
+import type { MemorySession } from '@agnes/extension-api'
 import { REVIEW_AFTER_MS, RefinementRegistry } from '@agnes/host-infrastructure/refinement-registry'
 import { RefinementSettingsStore } from '@agnes/host-infrastructure/refinement-settings'
 import { normalizePluginExport } from '@agnes/plugin-runtime/host'
@@ -63,6 +64,25 @@ const plugins = [
 type Evidence = { id: string; kind: string; text: string }
 type Host = Awaited<ReturnType<typeof createTestHost>>['host']
 type Session = Awaited<ReturnType<Host['createSession']>>
+
+/**
+ * Opens a memory session, runs `work` on it and closes it: a session holds its SQLite index open until
+ * closed, and Windows cannot remove an open file.
+ */
+async function withMemory<T>(
+  host: Host,
+  root: string,
+  key: string,
+  work: (memory: MemorySession) => Promise<T>,
+): Promise<T> {
+  const memory = host.memory(root, key)
+  if (!memory) throw new Error('no memory provider assembled')
+  try {
+    return await work(memory)
+  } finally {
+    await memory.close?.()
+  }
+}
 
 function evidenceOf(body: unknown): Evidence[] {
   const found: Evidence[] = []
@@ -236,8 +256,8 @@ async function twoWorkspaces(
     try {
       const setup = await openHost(a)
       // A keeps its memory but does not read user memory; B reads it. Nothing here is changed later.
-      await setup.memory(a, 'admin')?.configure({ mode: 'auto', userEnabled: false })
-      await setup.memory(b, 'admin')?.configure({ mode: 'auto', userEnabled: true })
+      await withMemory(setup, a, 'admin', (memory) => memory.configure({ mode: 'auto', userEnabled: false }))
+      await withMemory(setup, b, 'admin', (memory) => memory.configure({ mode: 'auto', userEnabled: true }))
       await run({
         host: setup,
         openHost,
@@ -293,8 +313,10 @@ describe('promoting task experience to user memory in an assembled host', () => 
         }),
       ])
       // Nothing went to A's workspace memory, and A's settings are as they were.
-      expect((await host.memory(a, 'admin')?.readFile('MEMORY.md'))?.content).toBe('')
-      expect((await host.memory(a, 'admin')?.inspect())?.settings).toMatchObject({ userEnabled: false })
+      await withMemory(host, a, 'admin', async (memory) => {
+        expect((await memory.readFile('MEMORY.md')).content).toBe('')
+        expect((await memory.inspect()).settings).toMatchObject({ userEnabled: false })
+      })
       expect(existsSync(join(dataDir, 'refinement', 'workspaces'))).toBe(false)
       await first.close()
 
@@ -318,14 +340,14 @@ describe('promoting task experience to user memory in an assembled host', () => 
       expect(systemOf(expired)).toBe(systemOf(before))
 
       // Renewed on the memory page, it is back; withdrawn, it is gone from the file and the next request.
-      const editor = () => beta.memory(b, 'human-editor')
       const id = section?.id ?? ''
-      const manage = beta.savedParagraphs
-      const renewed = await manage(editor() as never, b, { action: 'renew', paragraphId: id, layer: 'user' })
+      const manage = (request: Parameters<Host['savedParagraphs']>[2]) =>
+        withMemory(beta, b, 'human-editor', (editor) => beta.savedParagraphs(editor, b, request))
+      const renewed = await manage({ action: 'renew', paragraphId: id, layer: 'user' })
       expect(renewed.paragraphs).toEqual([expect.objectContaining({ id, validity: 'valid' })])
       await turn(second, 'Still there?')
       expect(main().at(-1)?.raw).toContain(`${ref} (saved)`)
-      await manage(editor() as never, b, { action: 'withdraw', paragraphId: id, layer: 'user' })
+      await manage({ action: 'withdraw', paragraphId: id, layer: 'user' })
       expect(readFileSync(userFile, 'utf8')).toBe('')
       expect(registry.read().revocations).toEqual([expect.objectContaining({ action: 'memory-withdrawn' })])
       await turn(second, 'And after withdrawing?')
