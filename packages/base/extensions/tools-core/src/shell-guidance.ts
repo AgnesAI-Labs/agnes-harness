@@ -41,8 +41,10 @@ const AUTH_DENIAL = /permission denied(?: \([^)]*\)|, please try again)/i
 /**
  * A command that ran under AGH's file sandbox, exited non-zero and printed a permission error may
  * have been stopped by the sandbox rather than by the files' own permissions. The output alone
- * cannot tell which, so the note says "may". Windows reports through its own setup failures. Only a
- * turn that offers ask_user_question has someone to ask for access.
+ * cannot tell which, so the note says "may". Only a working OS backend (bubblewrap or Seatbelt)
+ * reports `full`: `partial` file scope also describes full-access without a backend, where nothing
+ * confines the shell, and the Windows write restriction, which reports through its own setup
+ * failures. Only a turn that offers ask_user_question has someone to ask for access.
  */
 export function sandboxDenialNote(
   ctx: ToolContext,
@@ -51,8 +53,7 @@ export function sandboxDenialNote(
   stderr: string,
 ): string | undefined {
   const enforcement = ctx.sandbox.enforcement()
-  if (exitCode <= 0 || enforcement.level === 'none' || !enforcement.scope.includes('file')) return undefined
-  if (enforcement.boundary) return undefined
+  if (exitCode <= 0 || enforcement.level !== 'full' || !enforcement.scope.includes('file')) return undefined
   const denied = `${stdout}\n${stderr}`
     .split('\n')
     .some((line) => SANDBOX_DENIAL.test(line) && !AUTH_DENIAL.test(line))

@@ -1052,21 +1052,22 @@ it('reports measured descendant cleanup and PowerShell wrapper guidance, without
 
 describe('shell when a sandboxed command reports a permission error', () => {
   const NOTE = 'may have blocked a path outside the folders this session may read or write'
-  const sandboxed = (base: ReturnType<typeof fakeToolContext>, level: 'full' | 'none' = 'full') => ({
+  type Level = 'full' | 'partial' | 'none'
+  const sandboxed = (base: ReturnType<typeof fakeToolContext>, level: Level = 'full') => ({
     ...base,
     sandbox: {
       ...base.sandbox,
       enforcement: () => ({ level, scope: level === 'none' ? [] : ['file' as const] }),
     },
   })
-  const viaJob = (stdout: string, stderr: string, code: number, level?: 'full' | 'none') => {
+  const viaJob = (stdout: string, stderr: string, code: number, level?: Level) => {
     const jobs = new ShellJobs()
     const view = { id: 'job-1', status: code === 0 ? 'completed' : 'failed', stdout, stderr, code }
     vi.spyOn(jobs, 'start').mockResolvedValue({ ...view, status: 'running', code: null } as never)
     vi.spyOn(jobs, 'wait').mockResolvedValue(view as never)
     return createShellTool(jobs).execute({ command: 'touch ~/x' }, sandboxed(fakeToolContext(), level))
   }
-  const viaExec = (stdout: string, stderr: string, code: number, level?: 'full' | 'none') =>
+  const viaExec = (stdout: string, stderr: string, code: number, level?: Level) =>
     shellTool.execute(
       { command: 'touch ~/x' },
       sandboxed(fakeToolContext({ exec: () => ({ code, stdout, stderr }) }), level),
@@ -1095,6 +1096,8 @@ describe('shell when a sandboxed command reports a permission error', () => {
     'through %s, adds nothing unsandboxed, on success, or without the error',
     async (_path, run) => {
       expect(textOf(await run('', 'touch: x: Operation not permitted\n', 1, 'none'))).not.toContain(NOTE)
+      // full-access without a working OS backend still reports partial file scope; nothing confines it.
+      expect(textOf(await run('', 'touch: x: Operation not permitted\n', 1, 'partial'))).not.toContain(NOTE)
       expect(textOf(await run('Permission denied is a phrase\n', '', 0))).not.toContain(NOTE)
       expect(textOf(await run('', 'make: *** [all] Error 2\n', 2))).not.toContain(NOTE)
       // ssh and login refusals say "Permission denied" too, about credentials, not files.
