@@ -30,12 +30,20 @@ export const channelKind = defineKind<ChannelProvider>({
       .filter(([, value]) => value === true)
       .map(([key]) => key),
 })
+export type ChannelAttachmentMode = 'sync' | 'notify-approve' | 'context-only'
+export type ChannelAttachmentVerbosity = 'concise' | 'verbose'
+export type ChannelUnboundPolicy = 'guide' | 'auto-create' | 'silent'
+
 export interface ChannelInstance {
   id: string
-  workspace: string
+  label?: string
+  mode?: 'shared' | 'dedicated'
+  allowedWorkspaces?: string[]
+  unboundPolicy?: ChannelUnboundPolicy
+  workspace?: string
   /** `default` selects the general assistant; otherwise an explicit package#bundle reference.
    * Binding an existing session always preserves that session's agent. */
-  agent: string
+  agent?: string
   credentialRefs: Record<string, string>
   allowFrom: string[]
   requireMention: boolean
@@ -48,8 +56,14 @@ export interface ChannelRuntime {
   status(): JsonValue
   session?(session: { id: string; workspace: string }): Promise<JsonValue>
   binding?(
-    action: 'bind' | 'unbind',
-    input: { instanceId: string; targetId?: string; expectedVersion: number },
+    action: 'bind' | 'unbind' | 'update',
+    input: {
+      instanceId: string
+      targetId?: string
+      mode?: ChannelAttachmentMode
+      verbosity?: ChannelAttachmentVerbosity
+      expectedVersion: number
+    },
     session: { id: string; workspace: string },
   ): Promise<JsonValue>
   reconfigure?(next: ChannelConfiguration): Promise<void>
@@ -71,6 +85,12 @@ export function channelServiceCapabilities(): import('./services.js').ServiceCap
               instanceId: { type: 'string', maxLength: 48 },
               targetId: { type: 'string', pattern: '^[a-f0-9]{32}$' },
               expectedVersion: { type: 'integer', minimum: 0 },
+              ...(method === 'bind'
+                ? {
+                    mode: { type: 'string', enum: ['sync', 'notify-approve', 'context-only'] },
+                    verbosity: { type: 'string', enum: ['concise', 'verbose'] },
+                  }
+                : {}),
             },
             required:
               method === 'bind'
@@ -107,9 +127,17 @@ export const CHANNEL_CONFIG_SCHEMA: import('./services.js').ServiceDef['inputSch
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['id', 'workspace', 'agent', 'credentialRefs', 'allowFrom', 'requireMention'],
+        required: ['id', 'credentialRefs', 'allowFrom', 'requireMention'],
         properties: {
           id: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,47}$' },
+          label: { type: 'string', maxLength: 128 },
+          mode: { type: 'string', enum: ['shared', 'dedicated'] },
+          allowedWorkspaces: {
+            type: 'array',
+            maxItems: 64,
+            items: { type: 'string', minLength: 1, maxLength: 4096 },
+          },
+          unboundPolicy: { type: 'string', enum: ['guide', 'auto-create', 'silent'] },
           workspace: { type: 'string', minLength: 1, maxLength: 4096 },
           agent: { type: 'string', minLength: 1, maxLength: 512, pattern: '^[a-zA-Z0-9@_./#-]+$' },
           credentialRefs: {

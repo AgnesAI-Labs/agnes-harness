@@ -72,6 +72,7 @@ import { registerDiagnostics } from './methods/diagnostics.js'
 import { registerExtensions } from './methods/extensions.js'
 import { registerFactChain } from './methods/fact-chain.js'
 import { registerProfileServices } from './methods/profile-services.js'
+import { registerSessionChannels } from './methods/session-channels.js'
 import { requireSessionHistory } from './methods/session-integrity.js'
 import { copyForkBookmarks, registerSessionPreferences } from './methods/session-preferences.js'
 import { registerSessionRuntime } from './methods/session-runtime.js'
@@ -456,7 +457,29 @@ export function createLocalEndpoint(
     return titlePreferences.get(sessionKey).title === undefined
   })
   const lister = withSessionPreferences(opts.lister ?? new RegistryLister(registry), preferences)
-  registerSessionPreferences(ep, lister, preferences)
+  registerSessionPreferences(ep, lister, preferences, {
+    onArchived: (sessionId) => host.detachSessionChannels?.(sessionId, workspaces.sessionPath(sessionId)),
+  })
+  if (host.sessionChannels) {
+    const channels = host.sessionChannels
+    registerSessionChannels(ep, {
+      activationBarrier: cx.activationBarrier,
+      journal,
+      commandQueue,
+      requireOwner: requireSessionOwner(cx),
+      resolveWorkspace: async (sessionId) => {
+        try {
+          return (await workspaces.restoreBinding(sessionId)).canonicalRoot
+        } catch {
+          throw rpcError('INTERNAL_ERROR', { code: 'E_WORKSPACE_REQUIRED', sessionId })
+        }
+      },
+      list: (params, credential, workspace) => channels.list(params, credential, { workspace }),
+      bind: (params, credential, workspace) => channels.bind(params, credential, { workspace }),
+      update: (params, credential, workspace) => channels.update(params, credential, { workspace }),
+      unbind: (params, credential, workspace) => channels.unbind(params, credential, { workspace }),
+    })
+  }
   registerConfiguration(ep, opts.configuration)
   registerSessionRuntime(ep, host, requireSessionOwner(cx), (key) =>
     registry.get(key)?.session.integrityStatus(),
@@ -472,6 +495,7 @@ export function createLocalEndpoint(
     running: (id) => Boolean(registry.get(id)?.inflight || registry.get(id)?.session.isRunning),
     archive: (id) => {
       preferences.archive(id, true)
+      void host.detachSessionChannels?.(id, workspaces.sessionPath(id)).catch(() => undefined)
     },
   })
   registerAcp(ep, cx, feeds, attached)

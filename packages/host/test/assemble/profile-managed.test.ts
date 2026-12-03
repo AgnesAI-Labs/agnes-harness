@@ -883,3 +883,293 @@ it('upgrades the pre-stream-normalization snapshot, reviews current code, reconc
     await host.close()
   }
 })
+
+it('runs host-native session channel control plane across pinned generations, rejects agent actors, and detaches on archive', async () => {
+  const directory = scratch(),
+    dataDir = scratch(),
+    packageId = '@sample/native-channel'
+  const snapshotId = `sha256-${'d'.repeat(64)}`,
+    rowId = 'ext:sample/native-channel',
+    owner = pluginRowSource(rowId)
+  const manifest = JSON.parse(
+    readFileSync(
+      new URL('../../../channels/testkit/fixtures/example-im.channel.json', import.meta.url),
+      'utf8',
+    ),
+  )
+  const inject = ['profileRuntime', 'services', 'providers']
+  // Deliberately omits the 3 legacy channel.session/channel.bind/channel.unbind session services.
+  const services = [...managedServiceCapabilities('channel', CHANNEL_CONFIG_SCHEMA)]
+  writeFileSync(
+    join(directory, 'package.json'),
+    JSON.stringify({
+      name: packageId,
+      version: '1.0.0',
+      type: 'module',
+      exports: './index.js',
+      agnes: {
+        plugins: [
+          {
+            id: rowId,
+            export: 'main',
+            apiRange: '^5.5.0',
+            inject,
+            capabilities: {
+              store: true,
+              network: ['*'],
+              services,
+              managedServices: [
+                {
+                  id: 'channel',
+                  scope: 'profile',
+                  artifact: { kind: 'in-process' },
+                  listeners: [],
+                  requires: [],
+                  healthPath: '/health',
+                  apiVersion: '1.0.0',
+                  startupTimeoutMs: 1000,
+                  shutdownTimeoutMs: 1000,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    }),
+  )
+  writeFileSync(
+    join(directory, 'index.js'),
+    `export const main = { inject: ${JSON.stringify(inject)},
+    apply(ctx) { ctx.profileRuntime.registerChannel({ id: ${JSON.stringify(manifest.id)},
+      version: '1.0.0', manifest: ${JSON.stringify(manifest)}, create() { throw Error('unused') } }) }
+  }`,
+  )
+  const source: RuntimePluginSnapshot = {
+    snapshot: {
+      snapshotId,
+      profile: 'local-dev',
+      packageId,
+      version: '1.0.0',
+      integrity: snapshotId,
+      treeIntegrity: hashDirectory(directory, { exclude: [] }),
+      capabilityHash: 'fixture',
+      directory,
+      contributions: [],
+    },
+    generation: 1,
+    trusted: true,
+  }
+  const row = createPluginRow({
+    id: rowId,
+    plugin: `${packageId}@${snapshotId}/main`,
+    snapshotDigest: snapshotId,
+    exportName: 'main',
+    entryRevision: snapshotId,
+    extrasRevision: 'none',
+    mountRevision: 'host-ordinary-row:v1',
+    inject,
+  })
+  const target = (enabled: boolean) =>
+    buildRuntimeTarget({
+      rows: enabled ? [row] : [],
+      resources: { mcp: [], skills: {} },
+      resourceRevision: '0'.repeat(64),
+      compositeRevision: '0'.repeat(64),
+    })
+
+  const targetId = 'a'.repeat(32)
+  let version = 0
+  let bindingCalls = 0
+  const bound = new Map<string, { targetId: string; mode: string; verbosity: string; workspace: string }>()
+  const { host } = await createTestHost({
+    dataDir,
+    runtimePluginCatalogue: [source],
+    extensionLoader: { import: async (file) => import(pathToFileURL(file).href) },
+    seams: {
+      principals: {
+        async resolve(credential) {
+          if ((credential as { role?: string } | null)?.role === 'agent')
+            return { id: 'agent-1', org: 'local', role: 'agent', deptPath: [], attrs: {} }
+          if ((credential as { user?: string } | null)?.user === 'other')
+            return { id: 'other', org: 'local', role: 'owner', deptPath: [], attrs: {} }
+          return { id: 'local', org: 'local', role: 'owner', deptPath: [], attrs: {} }
+        },
+        async authorize() {
+          return { decisionId: 'n/a', effect: 'allow', reason: 'test' }
+        },
+      },
+    },
+    channelRuntime: async (provider, init) => {
+      init.onShutdown(async () => ({ state: 'settled' }))
+      init.ready()
+      return {
+        status: () => ({
+          provider: provider.id,
+          instances: [
+            {
+              id: 'bot-im-123456',
+              version,
+              connection: { channel: 'connected', daemon: 'connected' },
+              bindings: [...bound.entries()].map(([sessionId, entry]) => ({
+                sessionId,
+                targetId: entry.targetId,
+                label: 'Ops',
+                mode: entry.mode,
+                verbosity: entry.verbosity,
+                workspace: entry.workspace,
+                state: 'active',
+              })),
+            },
+          ],
+        }),
+        session: async (session) => ({
+          instances: [
+            {
+              id: 'bot-im-123456',
+              version,
+              targets: [{ id: targetId, label: 'Ops', confirmed: true, unavailable: false }],
+              bindings: bound.has(session.id) ? [{ ...bound.get(session.id)! }] : [],
+            },
+          ],
+        }),
+        binding: async (action, input, session) => {
+          bindingCalls++
+          if (input.expectedVersion !== version)
+            throw new Error('Channel binding changed; refresh before retrying')
+          if (action === 'bind') {
+            version += 2
+            bound.set(session.id, {
+              targetId: input.targetId!,
+              mode: input.mode ?? 'sync',
+              verbosity: input.verbosity ?? 'concise',
+              workspace: session.workspace,
+            })
+          } else if (action === 'update') {
+            const current = bound.get(session.id)
+            if (!current) throw new Error('Channel binding is not active')
+            version += 2
+            bound.set(session.id, {
+              ...current,
+              ...(input.mode ? { mode: input.mode } : {}),
+              ...(input.verbosity ? { verbosity: input.verbosity } : {}),
+            })
+          } else if (action === 'unbind') {
+            version += 2
+            bound.delete(session.id)
+          }
+          return {
+            version,
+            bindings: bound.has(session.id) ? [{ ...bound.get(session.id)! }] : [],
+          }
+        },
+      }
+    },
+  })
+  try {
+    // 1. Open and pin a session BEFORE the channel plugin is enabled (gen 1).
+    await host.applyRuntimeTarget(target(false))
+    await host.createSession({ key: 'pinned-session', cwd: dataDir })
+    const pinnedGeneration = host.sessionGeneration?.('pinned-session')
+    const pinnedBinding = host.sessionBinding?.('pinned-session')
+    expect(pinnedGeneration).toBeDefined()
+
+    // 2. Enable the channel plugin in a newer generation (gen 2).
+    await host.applyRuntimeTarget(target(true))
+    expect(host.channelCatalog?.()).toMatchObject({
+      providers: [{ extension: owner, packageId, bindingAvailable: false }],
+    })
+
+    // 3. Agent actors and foreign principals are refused with CAPABILITY_DENIED.
+    await expect(
+      host.sessionChannels!.list({ sessionId: 'pinned-session' }, { role: 'agent' }),
+    ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    await expect(
+      host.sessionChannels!.list({ sessionId: 'pinned-session' }, { user: 'other' }),
+    ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+
+    // 4. Host-native list/bind/update/unbind work for the pinned session without altering its pin.
+    const listed = await host.sessionChannels!.list({ sessionId: 'pinned-session' }, { kind: 'local' })
+    expect(listed).toEqual({
+      channels: [
+        {
+          extension: owner,
+          providerId: manifest.id,
+          instances: [expect.objectContaining({ id: 'bot-im-123456', version: 0, bindings: [] })],
+        },
+      ],
+    })
+    const bindParams = {
+      sessionId: 'pinned-session',
+      extension: owner,
+      instanceId: 'bot-im-123456',
+      targetId,
+      mode: 'sync' as const,
+      verbosity: 'concise' as const,
+      expectedVersion: 0,
+      commandId: 'bind-cmd-1',
+    }
+    const boundResult = await host.sessionChannels!.bind(bindParams, { kind: 'local' })
+    expect(boundResult).toMatchObject({
+      version: 2,
+      bindings: [{ targetId, mode: 'sync', verbosity: 'concise' }],
+    })
+    // Replaying the exact same commandId returns the cached result without re-invoking runtime.binding.
+    expect(await host.sessionChannels!.bind(bindParams, { kind: 'local' })).toEqual(boundResult)
+    expect(bindingCalls).toBe(1)
+    // Reusing commandId with a different payload throws ID_CONFLICT.
+    await expect(
+      host.sessionChannels!.bind({ ...bindParams, mode: 'context-only' }, { kind: 'local' }),
+    ).rejects.toMatchObject({ data: { code: 'ID_CONFLICT' } })
+
+    const updated = await host.sessionChannels!.update(
+      {
+        sessionId: 'pinned-session',
+        extension: owner,
+        instanceId: 'bot-im-123456',
+        targetId,
+        mode: 'notify-approve',
+        verbosity: 'verbose',
+        expectedVersion: 2,
+        commandId: 'update-cmd-1',
+      },
+      { kind: 'local' },
+    )
+    expect(updated).toMatchObject({
+      version: 4,
+      bindings: [{ targetId, mode: 'notify-approve', verbosity: 'verbose' }],
+    })
+    // Session's pinned generation and seams are untouched.
+    expect(host.sessionGeneration?.('pinned-session')).toBe(pinnedGeneration)
+    expect(host.sessionBinding?.('pinned-session')).toEqual(pinnedBinding)
+
+    // 5. Detaching session channels (called by session.archive) unbinds active bindings.
+    await host.detachSessionChannels!('pinned-session')
+    expect(bound.has('pinned-session')).toBe(false)
+    expect(
+      await host.sessionChannels!.list({ sessionId: 'pinned-session' }, { kind: 'local' }),
+    ).toMatchObject({
+      channels: [{ extension: owner, instances: [{ bindings: [] }] }],
+    })
+
+    // 6. Legacy channel.session is not exposed for plugins without channelServiceCapabilities,
+    // and disabling the channel plugin immediately fails closed on host-native RPCs too.
+    await expect(
+      host.callService(
+        { sessionId: 'pinned-session', extension: owner, service: 'channel.session', input: {} },
+        { kind: 'local' },
+      ),
+    ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    await host.applyRuntimeTarget(target(false))
+    expect(await host.sessionChannels!.list({ sessionId: 'pinned-session' }, { kind: 'local' })).toEqual({
+      channels: [],
+    })
+    await expect(
+      host.sessionChannels!.bind(
+        { ...bindParams, expectedVersion: 6, commandId: 'bind-disabled' },
+        { kind: 'local' },
+      ),
+    ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+  } finally {
+    await host.close()
+  }
+})

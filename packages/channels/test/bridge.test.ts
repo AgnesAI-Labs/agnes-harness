@@ -1140,15 +1140,49 @@ it('restarts only the edited instance on non-sensitive config change while prese
   })
 })
 
-it('invalidates bindings when workspace or agent changes while preserving sibling bindings', async () => {
+it('preserves bindings on default workspace/agent edits, suspends on allowedWorkspaces exclusion, and wipes only on credentialRefs changes', async () => {
   const f = await fixture()
-  const otherWorkspace = await mkdtemp(join(tmpdir(), 'agh-channel-ws-'))
-  cleanups.push(() => rm(otherWorkspace, { recursive: true, force: true }))
-  const second: ChannelInstance = { ...f.instance, id: 'second' }
-  Object.assign(f.init, { config: { instances: [f.instance, second] } })
+  const wsA = await mkdtemp(join(tmpdir(), 'agh-channel-wsa-'))
+  const wsB = await mkdtemp(join(tmpdir(), 'agh-channel-wsb-'))
+  cleanups.push(
+    () => rm(wsA, { recursive: true, force: true }),
+    () => rm(wsB, { recursive: true, force: true }),
+  )
+  f.provider = {
+    ...f.provider,
+    manifest: {
+      ...FAKE_MANIFEST,
+      credentials: { ...FAKE_MANIFEST.credentials, required: ['token'], optional: [] },
+    },
+    create() {
+      const adapter = new FakeChannel({ manifest: f.provider.manifest })
+      f.adapters.push(adapter)
+      return adapter
+    },
+  }
+  const first: ChannelInstance = {
+    id: 'first',
+    mode: 'shared',
+    allowedWorkspaces: [wsA, wsB],
+    workspace: wsA,
+    agent: '@example/agent#main',
+    credentialRefs: { token: 'secret://channel/first' },
+    allowFrom: [],
+    requireMention: true,
+  }
+  const second: ChannelInstance = {
+    id: 'second',
+    mode: 'shared',
+    allowedWorkspaces: [wsA],
+    credentialRefs: { token: 'secret://channel/second' },
+    allowFrom: [],
+    requireMention: true,
+  }
+  Object.assign(f.init, { config: { instances: [first, second] } })
   const runtime = await startChannelBridge(f.provider, f.init, f.options)
   cleanups.push(f.stop)
-  const sessionA = { id: 'web-session-a', workspace: f.root }
+  const sessionA = { id: 'web-session-a', workspace: wsA }
+  const sessionB = { id: 'web-session-b', workspace: wsB }
   for (let i = 0; i < 2; i++) {
     f.clients[i]!.setTimeline(sessionA.id, {
       sessionId: sessionA.id,
@@ -1158,40 +1192,38 @@ it('invalidates bindings when workspace or agent changes while preserving siblin
       turns: [],
       nodes: [],
     })
-    f.adapters[i]!.emit(dm('hello', { eventId: `seed-${i}` }))
+    f.clients[i]!.setTimeline(sessionB.id, {
+      sessionId: sessionB.id,
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+    f.adapters[i]!.emit(dm('hello a', { eventId: `seed-a-${i}`, chat: { id: 'chat-a', type: 'dm' } }))
   }
+  f.adapters[0]!.emit(dm('hello b', { eventId: 'seed-b', chat: { id: 'chat-b', type: 'dm' } }))
   const viewA = (await runtime.session!(sessionA)) as {
-    instances: { id: string; version: number; targets: { id: string }[] }[]
+    instances: { id: string; version: number; targets: { id: string; label: string }[] }[]
   }
-  for (const row of viewA.instances)
-    await runtime.binding!(
-      'bind',
-      { instanceId: row.id, targetId: row.targets[0]!.id, expectedVersion: row.version },
-      sessionA,
-    )
-
-  // Changing `first` workspace clears `first` bindings while keeping `second` intact.
-  await runtime.reconfigure!({
-    instances: [{ ...f.instance, workspace: otherWorkspace }, second],
-  })
-  const sessionB = { id: 'web-session-b', workspace: otherWorkspace }
-  expect(await runtime.session!(sessionB)).toMatchObject({
-    instances: [{ id: 'first', targets: [], bindings: [] }],
-  })
-  expect(await runtime.session!(sessionA)).toMatchObject({
-    instances: [{ id: 'second', bindings: [{ state: 'active' }] }],
-  })
-
-  // Bind `first` in `otherWorkspace`, then change `agent` -> invalidates bindings.
-  f.clients[2]!.setTimeline(sessionB.id, {
-    sessionId: sessionB.id,
-    upto: 1,
-    generation: 1,
-    opState: null,
-    turns: [],
-    nodes: [],
-  })
-  f.adapters[2]!.emit(dm('hello in b', { eventId: 'seed-b' }))
+  await runtime.binding!(
+    'bind',
+    {
+      instanceId: 'first',
+      targetId: viewA.instances[0]!.targets[0]!.id,
+      expectedVersion: viewA.instances[0]!.version,
+    },
+    sessionA,
+  )
+  await runtime.binding!(
+    'bind',
+    {
+      instanceId: 'second',
+      targetId: viewA.instances[1]!.targets[0]!.id,
+      expectedVersion: viewA.instances[1]!.version,
+    },
+    sessionA,
+  )
   const viewB = (await runtime.session!(sessionB)) as {
     instances: { id: string; version: number; targets: { id: string }[] }[]
   }
@@ -1199,19 +1231,65 @@ it('invalidates bindings when workspace or agent changes while preserving siblin
     'bind',
     {
       instanceId: 'first',
-      targetId: viewB.instances[0]!.targets[0]!.id,
+      targetId: viewB.instances[0]!.targets[1]!.id,
       expectedVersion: viewB.instances[0]!.version,
     },
     sessionB,
   )
+
+  // Editing default workspace/agent on `first` must NOT wipe valid explicit bindings or break routing.
   await runtime.reconfigure!({
-    instances: [{ ...f.instance, workspace: otherWorkspace, agent: 'default' }, second],
+    instances: [{ ...first, workspace: wsB, agent: 'default' }, second],
+  })
+  expect(await runtime.session!(sessionA)).toMatchObject({
+    instances: [
+      { id: 'first', bindings: [{ state: 'active' }] },
+      { id: 'second', bindings: [{ state: 'active' }] },
+    ],
+  })
+  f.adapters[0]!.emit(
+    dm('after default edit', { eventId: 'after-default-edit', chat: { id: 'chat-a', type: 'dm' } }),
+  )
+  await vi.waitFor(() => expect(f.clients[0]!.calls.some((call) => call.method === 'followUp')).toBe(true))
+
+  // Narrowing allowedWorkspaces on `first` to [wsB] suspends/blocks sessionA while keeping sessionB and sibling `second` active.
+  await runtime.reconfigure!({
+    instances: [{ ...first, allowedWorkspaces: [wsB], workspace: wsB, agent: 'default' }, second],
+  })
+  const viewAfterNarrow = (await runtime.session!(sessionA)) as { instances: { id: string }[] }
+  expect(viewAfterNarrow.instances.map((row) => row.id)).toEqual(['second'])
+  await expect(
+    runtime.binding!('unbind', { instanceId: 'first', expectedVersion: 0 }, sessionA),
+  ).rejects.toThrow('workspace')
+  expect(await runtime.session!(sessionB)).toMatchObject({
+    instances: [{ id: 'first', bindings: [{ state: 'active' }] }],
+  })
+  const followUpsBefore = f.clients[0]!.calls.filter((call) => call.method === 'followUp').length
+  f.adapters[0]!.emit(
+    dm('blocked after narrow', { eventId: 'blocked-narrow', chat: { id: 'chat-a', type: 'dm' } }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  expect(f.clients[0]!.calls.filter((call) => call.method === 'followUp')).toHaveLength(followUpsBefore)
+
+  // Rotating credentialRefs on `first` wipes `first` bindings while preserving `second`.
+  await runtime.reconfigure!({
+    instances: [
+      {
+        ...first,
+        allowedWorkspaces: [wsA, wsB],
+        credentialRefs: { token: 'secret://channel/first-rotated' },
+      },
+      second,
+    ],
   })
   expect(await runtime.session!(sessionB)).toMatchObject({
     instances: [{ id: 'first', targets: [], bindings: [] }],
   })
   expect(await runtime.session!(sessionA)).toMatchObject({
-    instances: [{ id: 'second', bindings: [{ state: 'active' }] }],
+    instances: [
+      { id: 'first', targets: [], bindings: [] },
+      { id: 'second', bindings: [{ state: 'active' }] },
+    ],
   })
 })
 
@@ -1460,15 +1538,7 @@ it('fails closed in channelBindingSnapshot on missing or mismatched bindings:cre
   })
 
   // Seed matching binding scope fingerprint plus orphan & stale legacy keys; startup preserves active and prunes orphans.
-  const scopeFp = createHash('sha256')
-    .update(
-      JSON.stringify({
-        credentialRefs: f.instance.credentialRefs,
-        workspace: f.instance.workspace,
-        agent: f.instance.agent,
-      }),
-    )
-    .digest('hex')
+  const scopeFp = createHash('sha256').update(JSON.stringify(f.instance.credentialRefs)).digest('hex')
   f.init.store.set(`bindings:cred:${activeKey}`, scopeFp)
   f.init.store.set(`bindings:${orphanKey}`, savedState)
   f.init.store.set(`bindings:cred:${orphanKey}`, scopeFp)
@@ -1711,5 +1781,470 @@ it('canonicalizes credentialRefs key order so reordered keys preserve bindings a
     channelBindingSnapshot(f.provider, { instances: [reorderedInstance] }, f.init.store, f.options.owner),
   ).toMatchObject({
     instances: [{ id: 'first', bindings: [{ sessionId: session.id, targetId }] }],
+  })
+})
+
+it('supports a shared connection without fixed workspace/agent across allowedWorkspaces and hides dedicated instances', async () => {
+  const f = await fixture()
+  const wsA = await mkdtemp(join(tmpdir(), 'agh-shared-a-'))
+  const wsB = await mkdtemp(join(tmpdir(), 'agh-shared-b-'))
+  const wsC = await mkdtemp(join(tmpdir(), 'agh-shared-c-'))
+  cleanups.push(
+    () => rm(wsA, { recursive: true, force: true }),
+    () => rm(wsB, { recursive: true, force: true }),
+    () => rm(wsC, { recursive: true, force: true }),
+  )
+  const shared: ChannelInstance = {
+    id: 'shared-hub',
+    label: 'Team Bot',
+    mode: 'shared',
+    allowedWorkspaces: [wsA, wsB],
+    credentialRefs: {},
+    allowFrom: [],
+    requireMention: true,
+  }
+  const openShared: ChannelInstance = {
+    id: 'open-hub',
+    credentialRefs: {},
+    allowFrom: [],
+    requireMention: true,
+  }
+  const dedicated: ChannelInstance = {
+    id: 'dedicated-bot',
+    mode: 'dedicated',
+    workspace: wsA,
+    credentialRefs: {},
+    allowFrom: [],
+    requireMention: true,
+  }
+  Object.assign(f.init, { config: { instances: [shared, openShared, dedicated] } })
+  const runtime = await startChannelBridge(f.provider, f.init, f.options)
+  cleanups.push(f.stop)
+
+  const adapter = f.adapters[0]!
+  const client = f.clients[0]!
+  adapter.emit(dm('hello t1', { eventId: 'e-t1', chat: { id: 'chat-1', type: 'dm' } }))
+  adapter.emit(dm('hello t2', { eventId: 'e-t2', chat: { id: 'chat-2', type: 'dm' } }))
+
+  const s1 = { id: 'session-1', workspace: wsA }
+  const s2 = { id: 'session-2', workspace: wsB }
+  const s3 = { id: 'session-3', workspace: wsC }
+  for (const s of [s1, s2, s3]) {
+    client.setTimeline(s.id, {
+      sessionId: s.id,
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+  }
+
+  const viewA = (await runtime.session!(s1)) as {
+    instances: { id: string; label?: string; version: number; targets: { id: string }[] }[]
+  }
+  expect(viewA.instances.map((row) => row.id)).toEqual(['shared-hub', 'open-hub'])
+  expect(viewA.instances[0]?.label).toBe('Team Bot')
+
+  const viewC = (await runtime.session!(s3)) as { instances: { id: string }[] }
+  expect(viewC.instances.map((row) => row.id)).toEqual(['open-hub'])
+
+  // Bind T1 -> S1 (wsA) and T2 -> S2 (wsB) on the SAME shared instance, reject S3 (wsC) and dedicated.
+  const t1 = viewA.instances[0]!.targets[0]!.id
+  const t2 = viewA.instances[0]!.targets[1]!.id
+  await runtime.binding!(
+    'bind',
+    { instanceId: 'shared-hub', targetId: t1, expectedVersion: viewA.instances[0]!.version },
+    s1,
+  )
+  const viewB = (await runtime.session!(s2)) as { instances: { id: string; version: number }[] }
+  await runtime.binding!(
+    'bind',
+    { instanceId: 'shared-hub', targetId: t2, expectedVersion: viewB.instances[0]!.version },
+    s2,
+  )
+  await expect(
+    runtime.binding!(
+      'bind',
+      { instanceId: 'shared-hub', targetId: t1, expectedVersion: viewB.instances[0]!.version + 1 },
+      s3,
+    ),
+  ).rejects.toThrow('workspace')
+  await expect(
+    runtime.binding!('bind', { instanceId: 'dedicated-bot', targetId: t1, expectedVersion: 0 }, s1),
+  ).rejects.toThrow('workspace')
+
+  expect(runtime.status()).toMatchObject({
+    instances: [
+      {
+        id: 'shared-hub',
+        label: 'Team Bot',
+        bindings: [
+          { sessionId: 'session-1', targetId: t1, mode: 'sync', verbosity: 'concise', state: 'active' },
+          { sessionId: 'session-2', targetId: t2, mode: 'sync', verbosity: 'concise', state: 'active' },
+        ],
+      },
+      { id: 'open-hub', bindings: [] },
+      { id: 'dedicated-bot', bindings: [] },
+    ],
+  })
+})
+
+it('enforces notify-approve and context-only modes and re-samples afterSeq on mode escalation via update', async () => {
+  const f = await fixture()
+  const approvalCalls: unknown[] = []
+  const interactions: NonNullable<import('../src/bridge-instance.js').ChannelBridgeOptions['interactions']> =
+    {
+      surface: async () => ({ seq: 1, revision: 1, commandId: 'c', digest: '0'.repeat(64) }) as never,
+      approval: async (params, cred) => {
+        approvalCalls.push({ params, cred })
+        return { seq: 2, revision: 2, commandId: params.commandId, digest: '0'.repeat(64) }
+      },
+    }
+  const shared: ChannelInstance = {
+    id: 'hub',
+    mode: 'shared',
+    credentialRefs: {},
+    allowFrom: ['owner'],
+    requireMention: true,
+  }
+  Object.assign(f.init, { config: { instances: [shared] } })
+  const runtime = await startChannelBridge(f.provider, f.init, { ...f.options, interactions })
+  cleanups.push(f.stop)
+  const adapter = f.adapters[0]!
+  const client = f.clients[0]!
+  const session = { id: 'sess-modes', workspace: f.root }
+  client.setTimeline(session.id, {
+    sessionId: session.id,
+    upto: 1,
+    generation: 1,
+    opState: null,
+    turns: [],
+    nodes: [],
+  })
+  adapter.emit(dm('hello', { eventId: 'seed-mode' }))
+  const view = (await runtime.session!(session)) as {
+    instances: { version: number; targets: { id: string }[] }[]
+  }
+  const targetId = view.instances[0]!.targets[0]!.id
+
+  // Bind in context-only mode: no outbound mirroring and no inbound text injection.
+  const boundCo = (await runtime.binding!(
+    'bind',
+    {
+      instanceId: 'hub',
+      targetId,
+      mode: 'context-only',
+      expectedVersion: view.instances[0]!.version,
+    },
+    session,
+  )) as { version: number; bindings: { mode: string; state: string }[] }
+  expect(boundCo.bindings).toMatchObject([{ mode: 'context-only', state: 'active' }])
+
+  // Private local turn happens while in context-only mode (seq 2-3).
+  client.setTimeline(session.id, {
+    sessionId: session.id,
+    upto: 3,
+    generation: 1,
+    opState: null,
+    turns: [],
+    nodes: [
+      {
+        kind: 'user',
+        id: 'priv-u',
+        seq: 2,
+        commandId: 'web-priv',
+        content: [{ type: 'text', text: 'private local question' }],
+      },
+      { kind: 'assistant', id: 'priv-a', seq: 3, text: 'private local secret answer' },
+    ],
+  })
+  adapter.emit(dm('ignored in context-only', { eventId: 'co-msg' }))
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  expect(adapter.sent).toHaveLength(0)
+  expect(client.calls.some((call) => call.method === 'followUp')).toBe(false)
+
+  // Escalate context-only -> notify-approve: must re-sample afterSeq (3) so prior private turns NEVER leak!
+  const escalatedNa = (await runtime.binding!(
+    'update',
+    {
+      instanceId: 'hub',
+      targetId,
+      mode: 'notify-approve',
+      expectedVersion: boundCo.version,
+    },
+    session,
+  )) as { version: number; bindings: { mode: string; state: string }[] }
+  expect(escalatedNa.bindings).toMatchObject([{ mode: 'notify-approve', state: 'active' }])
+  expect(JSON.stringify(adapter.sent)).not.toContain('private local')
+
+  // New turn in notify-approve: user echo & tool suppressed, approval + final reply forwarded; plain chat dropped, cardAction accepted.
+  client.setTimeline(session.id, {
+    sessionId: session.id,
+    upto: 7,
+    generation: 1,
+    opState: null,
+    turns: [],
+    nodes: [
+      {
+        kind: 'user',
+        id: 'priv-u',
+        seq: 2,
+        commandId: 'web-priv',
+        content: [{ type: 'text', text: 'private local question' }],
+      },
+      { kind: 'assistant', id: 'priv-a', seq: 3, text: 'private local secret answer' },
+      {
+        kind: 'user',
+        id: 'na-u',
+        seq: 4,
+        commandId: 'web-na',
+        content: [{ type: 'text', text: 'web prompt in notify-approve' }],
+      },
+      {
+        kind: 'tool',
+        id: 'na-t',
+        seq: 5,
+        toolUseId: 'tu1',
+        name: 'shell',
+        status: 'completed',
+        summary: 'ran shell',
+      },
+      {
+        kind: 'approval',
+        id: 'na-ap',
+        seq: 6,
+        state: 'pending',
+        summary: 'approve release',
+        risk: 'destructive',
+        options: ['allow_once', 'reject_once'],
+        decisionRef: { sessionId: session.id, id: 'ap-release', revision: 1 },
+      },
+      { kind: 'assistant', id: 'na-a', seq: 7, text: 'Release ready for review.' },
+    ],
+  })
+  client.pushEvent(session.id, {
+    seq: 7,
+    ts: '2026-11-12T00:00:00.000Z',
+    id: 'ev-7',
+    type: 'turn/end',
+    data: {},
+    actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+    origin: 'principal',
+    trust: 'trusted',
+    _meta: { promptTurnId: '1', eventSequence: 7, generation: 1, lane: 'main', phase: 'event' },
+  } as never)
+  await vi.waitFor(() => expect(adapter.sent).toHaveLength(2), { timeout: 3_000 })
+  expect(JSON.stringify(adapter.sent)).toContain('approve release')
+  expect(JSON.stringify(adapter.sent)).toContain('Release ready for review.')
+  expect(JSON.stringify(adapter.sent)).not.toContain('private local')
+  expect(JSON.stringify(adapter.sent)).not.toContain('web prompt in notify-approve')
+  expect(JSON.stringify(adapter.sent)).not.toContain('shell')
+
+  adapter.emit(dm('plain chat ignored in notify-approve', { eventId: 'na-plain' }))
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  expect(client.calls.some((call) => call.method === 'followUp')).toBe(false)
+
+  const approvalCardRef = adapter.sent.find((row) =>
+    row.msg.blocks.some((block) => block.kind === 'approval'),
+  )!.ref
+  adapter.emit(
+    click(`appr:${session.id}/ap-release/1:allow_once`, {
+      eventId: 'na-approve-click',
+      cardBizId: approvalCardRef.messageId,
+    }),
+  )
+  await vi.waitFor(() => expect(approvalCalls).toHaveLength(1))
+
+  // Escalate notify-approve -> sync: re-samples afterSeq (7) so seq 4 (web prompt in notify-approve) is NOT backfilled!
+  adapter.sent.length = 0
+  const escalatedSync = (await runtime.binding!(
+    'update',
+    {
+      instanceId: 'hub',
+      targetId,
+      mode: 'sync',
+      verbosity: 'concise',
+      expectedVersion: escalatedNa.version,
+    },
+    session,
+  )) as { version: number; bindings: { mode: string; verbosity: string }[] }
+  expect(escalatedSync.bindings).toMatchObject([{ mode: 'sync', verbosity: 'concise' }])
+  expect(adapter.sent).toHaveLength(0)
+
+  // Now ordinary inbound chat text works in sync mode, and new assistant reply is forwarded.
+  adapter.emit(dm('now in sync mode', { eventId: 'sync-msg' }))
+  await vi.waitFor(() => expect(client.calls.some((call) => call.method === 'followUp')).toBe(true))
+
+  // Downgrade sync -> context-only detaches outbound cleanly.
+  const downgraded = (await runtime.binding!(
+    'update',
+    {
+      instanceId: 'hub',
+      targetId,
+      mode: 'context-only',
+      expectedVersion: escalatedSync.version,
+    },
+    session,
+  )) as { bindings: { mode: string; state: string }[] }
+  expect(downgraded.bindings).toMatchObject([{ mode: 'context-only', state: 'active' }])
+  const followUpsBefore = client.calls.filter((call) => call.method === 'followUp').length
+  adapter.emit(dm('ignored after downgrade', { eventId: 'co-after-downgrade' }))
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(followUpsBefore)
+
+  // Restarting the bridge preserves context-only without attaching outbound or routing inbound text.
+  await f.stop()
+  const restarted = await startChannelBridge(f.provider, f.init, { ...f.options, interactions })
+  expect(await restarted.session!(session)).toMatchObject({
+    instances: [{ id: 'hub', bindings: [{ mode: 'context-only', state: 'active' }] }],
+  })
+  expect(f.adapters[1]!.sent).toHaveLength(0)
+  f.adapters[1]!.emit(dm('ignored after restart', { eventId: 'co-after-restart' }))
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  expect(f.clients[1]!.calls.some((call) => call.method === 'followUp')).toBe(false)
+})
+
+it('discovers real chat names via adapter.listChats(), preserves them on observe(), and degrades cleanly on error', async () => {
+  const f = await fixture()
+  let shouldFail = false
+  const listChats = vi.fn(async (opts: { cursor?: string }) => {
+    if (shouldFail) throw new Error('platform-read-outage')
+    if (!opts.cursor) {
+      return {
+        chats: [
+          { id: 'group-eng', name: 'Engineering' },
+          { id: 'group-ops', name: 'Operations' },
+        ],
+        cursor: 'page-2',
+      }
+    }
+    return { chats: [{ id: 'group-design', name: 'Design' }] }
+  })
+  f.provider = {
+    ...f.provider,
+    create() {
+      const adapter = new FakeChannel()
+      adapter.capabilities = () => ({ ...FAKE_MANIFEST.capabilities, read: { chats: true } })
+      Object.assign(adapter, { listChats })
+      f.adapters.push(adapter)
+      return adapter
+    },
+  }
+  const shared: ChannelInstance = {
+    id: 'discover',
+    mode: 'shared',
+    credentialRefs: {},
+    allowFrom: [],
+    requireMention: true,
+  }
+  Object.assign(f.init, { config: { instances: [shared] } })
+  const runtime = await startChannelBridge(f.provider, f.init, f.options)
+  cleanups.push(f.stop)
+  const session = { id: 'sess-discover', workspace: f.root }
+
+  const view1 = (await runtime.session!(session)) as {
+    instances: { version: number; targets: { id: string; label: string; confirmed: boolean }[] }[]
+  }
+  expect(listChats).toHaveBeenCalledTimes(2)
+  expect(view1.instances[0]!.targets).toMatchObject([
+    { label: 'Engineering', confirmed: true },
+    { label: 'Operations', confirmed: true },
+    { label: 'Design', confirmed: true },
+  ])
+
+  // Repeated session() with identical chats must NOT bump binding version.
+  const view2 = (await runtime.session!(session)) as { instances: { version: number }[] }
+  expect(view2.instances[0]!.version).toBe(view1.instances[0]!.version)
+
+  // Live group message on `group-eng` must preserve the real group name 'Engineering' rather than overwriting with 'group-eng'.
+  f.adapters[0]!.emit({
+    kind: 'message',
+    eventId: 'eng-live',
+    messageId: 'eng-live',
+    accountId: 'real-account',
+    text: '@bot status',
+    attachments: [],
+    at: '2026-11-12T00:00:00Z',
+    chat: { id: 'group-eng', type: 'group' },
+    sender: { userId: 'alice', raw: {} },
+    mentions: { bot: true, replyToBot: false, quoteBot: false },
+  })
+  // Graceful degradation when listChats() throws.
+  shouldFail = true
+  const view3 = (await runtime.session!(session)) as {
+    instances: { targets: { label: string; confirmed: boolean }[] }[]
+  }
+  expect(view3.instances[0]!.targets.map((t) => t.label)).toEqual(['Engineering', 'Operations', 'Design'])
+  expect(view3.instances[0]!.targets.every((t) => t.confirmed)).toBe(true)
+})
+
+it('validates unboundPolicy auto-create fail-closed and runs guide/auto-create policies through the bridge', async () => {
+  // Missing allowFrom, workspace, or agent must fail validation before connecting.
+  for (const invalid of [
+    { allowFrom: [], workspace: '/tmp', agent: 'default' },
+    { allowFrom: ['owner'], workspace: undefined, agent: 'default' },
+    { allowFrom: ['owner'], workspace: '/tmp', agent: undefined },
+  ]) {
+    const f = await fixture()
+    Object.assign(f.init, {
+      config: {
+        instances: [
+          {
+            id: 'bad-auto',
+            mode: 'shared',
+            unboundPolicy: 'auto-create',
+            credentialRefs: {},
+            requireMention: true,
+            ...invalid,
+          },
+        ],
+      },
+    })
+    await expect(startChannelBridge(f.provider, f.init, f.options)).rejects.toThrow()
+    expect(f.adapters).toHaveLength(0)
+  }
+
+  // Valid guide + auto-create instances running side by side.
+  const f = await fixture()
+  const guideInst: ChannelInstance = {
+    id: 'guide-bot',
+    mode: 'shared',
+    unboundPolicy: 'guide',
+    credentialRefs: {},
+    allowFrom: ['owner'],
+    requireMention: true,
+  }
+  const autoInst: ChannelInstance = {
+    id: 'auto-bot',
+    mode: 'shared',
+    unboundPolicy: 'auto-create',
+    workspace: f.root,
+    agent: '@example/agent#main',
+    credentialRefs: {},
+    allowFrom: ['owner'],
+    requireMention: true,
+  }
+  Object.assign(f.init, { config: { instances: [guideInst, autoInst] } })
+  const runtime = await startChannelBridge(f.provider, f.init, f.options)
+  cleanups.push(f.stop)
+
+  // Guide sends one notice per chat (rate-limited on second message).
+  f.adapters[0]!.emit(dm('hi unbound', { eventId: 'guide-1' }))
+  await vi.waitFor(() => expect(f.adapters[0]!.sent).toHaveLength(1))
+  f.adapters[0]!.emit(dm('hi again', { eventId: 'guide-2' }))
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  expect(f.adapters[0]!.sent).toHaveLength(1)
+
+  // Auto-create creates a session in f.root with launchAgent, registers an active sync binding, and delivers the message.
+  f.adapters[1]!.emit(dm('start fresh task', { eventId: 'auto-1' }))
+  await vi.waitFor(() => expect(f.clients[1]!.calls.some((call) => call.method === 'followUp')).toBe(true))
+  const newCall = f.clients[1]!.calls.find((call) => call.method === 'session.new')
+  expect(newCall?.args[0]).toMatchObject({ agent: '@example/agent#main' })
+  expect(runtime.status()).toMatchObject({
+    instances: [
+      { id: 'guide-bot', bindings: [] },
+      { id: 'auto-bot', bindings: [{ mode: 'sync', verbosity: 'concise', state: 'active' }] },
+    ],
   })
 })

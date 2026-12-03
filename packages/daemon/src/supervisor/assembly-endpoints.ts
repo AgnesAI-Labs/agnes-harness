@@ -62,7 +62,7 @@ import { registerOwnerInputReview } from './managed-input-review.js'
 import { registerManagedWorkspaceGrants } from './managed-workspace-grants.js'
 import { registerPluginRuntimeIngress } from './plugin-runtime-ingress.js'
 import { activateForkOwnership } from './registry-facade.js'
-import { registerSessionMethods } from './session-methods.js'
+import { detachArchivedSessionChannels, registerSessionMethods } from './session-methods.js'
 import { telemetrySurface } from './telemetry/wire.js'
 import { workspaceDeployments } from './workspace-deployments.js'
 
@@ -329,12 +329,15 @@ function registerSessionEndpoints(
       : denyPackageAdminAuthority,
     effectivePackageAdmin?.service,
   )
-  sessionPrefs.registerSessionPreferences(ep, lister, preferences)
+  const detachArchived = (id: string) =>
+    detachArchivedSessionChannels(pool, id, workspaceCatalog.sessionPath(id), (event) => o.audit?.(event))
+  sessionPrefs.registerSessionPreferences(ep, lister, preferences, { onArchived: detachArchived })
   registerSessionMethods(ep, pool, cx, o.sessionViewRead)
   registerWorkspaces(ep, workspaceCatalog, {
     running: (id) => Boolean(registry.get(id)?.inflight || registry.get(id)?.session.running),
     archive: (id) => {
       preferences.archive(id, true)
+      void detachArchived(id)
     },
   })
   registerAcp(ep, cx, feeds, attached)

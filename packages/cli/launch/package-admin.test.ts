@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import type { AdminSurfaceOptions } from '@agnes/daemon/packages'
 import {
   CLOUD_AUTHORIZATION_PATH,
+  configurationRevision,
   type PackageCatalogPage,
   type PackageSource,
   REMOTE_FRONTEND_INFO,
@@ -780,6 +781,130 @@ it('relays only a same-origin typed browser service request and strips page-supp
     })
     expect(refused.status).toBe(409)
     expect(JSON.stringify(await refused.json())).not.toContain('internal detail')
+    // New unified BFF routes: availability, configureConnection, and sessionList/Bind/Update/Unbind.
+    mocks.request.mockResolvedValueOnce({ providers: [{ extension: dedicated.extension }] } as never)
+    const availability = await sendChannel({ method: 'channels.availability', params: {} })
+    expect(availability.status).toBe(200)
+    expect(await availability.json()).toEqual({ providers: [{ extension: dedicated.extension }] })
+    expect((await sendChannel({ method: 'channels.availability', params: { extra: true } })).status).toBe(400)
+
+    const sessionBindParams = {
+      sessionId: 'session-a',
+      extension: dedicated.extension,
+      instanceId: 'bot-chat-123456',
+      targetId: 'a'.repeat(32),
+      mode: 'sync',
+      verbosity: 'concise',
+      expectedVersion: 0,
+      commandId: 'bind-1',
+    }
+    mocks.request.mockResolvedValueOnce({ channels: [] } as never)
+    expect(
+      (await sendChannel({ method: 'channels.sessionList', params: { sessionId: 'session-a' } })).status,
+    ).toBe(200)
+    expect(mocks.request).toHaveBeenCalledWith('_agnes/v1/session.channels.list', { sessionId: 'session-a' })
+    mocks.request.mockResolvedValueOnce({ version: 2, bindings: [] } as never)
+    expect((await sendChannel({ method: 'channels.sessionBind', params: sessionBindParams })).status).toBe(
+      200,
+    )
+    expect(mocks.request).toHaveBeenCalledWith('_agnes/v1/session.channels.bind', sessionBindParams)
+    mocks.request.mockResolvedValueOnce({ version: 4, bindings: [] } as never)
+    const sessionUpdateParams = {
+      sessionId: 'session-a',
+      extension: dedicated.extension,
+      instanceId: 'bot-chat-123456',
+      mode: 'notify-approve',
+      expectedVersion: 2,
+      commandId: 'update-1',
+    }
+    expect(
+      (await sendChannel({ method: 'channels.sessionUpdate', params: sessionUpdateParams })).status,
+    ).toBe(200)
+    expect(mocks.request).toHaveBeenCalledWith('_agnes/v1/session.channels.update', sessionUpdateParams)
+    mocks.request.mockResolvedValueOnce({ version: 6, bindings: [] } as never)
+    const sessionUnbindParams = {
+      sessionId: 'session-a',
+      extension: dedicated.extension,
+      instanceId: 'bot-chat-123456',
+      expectedVersion: 4,
+      commandId: 'unbind-1',
+    }
+    expect(
+      (await sendChannel({ method: 'channels.sessionUnbind', params: sessionUnbindParams })).status,
+    ).toBe(200)
+    expect(mocks.request).toHaveBeenCalledWith('_agnes/v1/session.channels.unbind', sessionUnbindParams)
+    // Error code mapping on session channel RPCs never leaks internal daemon detail.
+    mocks.request.mockRejectedValueOnce(
+      Object.assign(new Error('secret internal detail'), { data: { code: 'CAPABILITY_DENIED' } }) as never,
+    )
+    const deniedSession = await sendChannel({ method: 'channels.sessionBind', params: sessionBindParams })
+    expect(deniedSession.status).toBe(403)
+    expect(JSON.stringify(await deniedSession.json())).not.toContain('secret internal detail')
+    mocks.request.mockRejectedValueOnce(
+      Object.assign(new Error('stale version detail'), { data: { code: 'SEMANTIC_REJECTED' } }) as never,
+    )
+    const conflictSession = await sendChannel({ method: 'channels.sessionBind', params: sessionBindParams })
+    expect(conflictSession.status).toBe(409)
+    expect(JSON.stringify(await conflictSession.json())).not.toContain('stale version detail')
+    // Happy path for channels.configureConnection through the HTTP relay.
+    mocks.request
+      .mockResolvedValueOnce({
+        providers: [
+          {
+            extension: dedicated.extension,
+            bindingAvailable: false,
+            manifest: { id: 'chat', credentials: { required: ['appId'], optional: [] } },
+          },
+        ],
+      } as never)
+      .mockResolvedValueOnce({ output: { instances: [] } } as never)
+      .mockResolvedValueOnce({ state: 'completed', operationId: 'conn-relay-1' } as never)
+    const configuredConn = await sendChannel({
+      method: 'channels.configureConnection',
+      params: {
+        extension: dedicated.extension,
+        label: 'Relay Bot',
+        mode: 'shared',
+        unboundPolicy: 'guide',
+        credentialRefs: { appId: 'secret://generic/app-id' },
+        allowFrom: ['alice'],
+        requireMention: true,
+        operationId: 'conn-relay-1',
+        configurationRevision: configurationRevision({ instances: [] }),
+      },
+    })
+    expect(configuredConn.status).toBe(200)
+    expect(await configuredConn.json()).toMatchObject({
+      instanceId: expect.stringMatching(/^bot-chat-[a-f0-9]{6}$/),
+      receipt: { state: 'completed', operationId: 'conn-relay-1' },
+    })
+    for (const bad of [
+      { method: 'channels.sessionList', params: { sessionId: 'session-a', actor: 'forged' } },
+      { method: 'channels.sessionBind', params: { ...sessionBindParams, actor: 'forged' } },
+      { method: 'channels.sessionBind', params: { ...sessionBindParams, targetId: 'bad' } },
+      { method: 'channels.sessionUpdate', params: { ...sessionUpdateParams, mode: 'unknown' } },
+      { method: 'channels.sessionUnbind', params: { ...sessionUnbindParams, commandId: '' } },
+      {
+        method: 'channels.configureConnection',
+        params: {
+          extension: dedicated.extension,
+          sessionId: 'forged',
+          credentialRefs: { appId: 'secret://generic/app-id' },
+          operationId: 'op-1',
+          configurationRevision: 'rev',
+        },
+      },
+      {
+        method: 'channels.configureConnection',
+        params: {
+          extension: dedicated.extension,
+          credentialRefs: { appId: 'plain-secret' },
+          operationId: 'op-1',
+          configurationRevision: 'rev',
+        },
+      },
+    ])
+      expect((await sendChannel(bad)).status).toBe(400)
     const profile = await fetch(`${origin}/api/client-modules/profile`, {
       method: 'POST',
       headers: { Origin: origin, 'Content-Type': 'application/json' },

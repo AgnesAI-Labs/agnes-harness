@@ -1,3 +1,4 @@
+import type { ChannelAttachmentVerbosity } from '@agnes/extension-api'
 import type { ChannelCapabilities, ChannelManifest, UITimeline } from '@agnes/protocol'
 import type { Session } from '@agnes/sdk'
 import type { Block, ChannelAdapter, ChannelMessage, ChatTarget, MessageRef } from '../adapter.js'
@@ -43,6 +44,8 @@ type Watermark = Pick<UITimeline, 'generation' | 'upto'>
 type Lane = {
   afterSeq: number | undefined
   interactionsOnly: boolean
+  finalSummary: boolean
+  verbosity: ChannelAttachmentVerbosity
   assertCurrent?: () => Promise<void>
   session: OutboundSession
   chat: ChatTarget
@@ -78,11 +81,14 @@ export class Outbound {
     afterSeq?: number,
     interactionsOnly = false,
     assertCurrent?: () => Promise<void>,
+    options?: { verbosity?: ChannelAttachmentVerbosity; finalSummary?: boolean },
   ): void {
     if (this.stopped || this.lanes.has(sessionKey)) return
     const lane: Lane = {
       afterSeq,
       interactionsOnly,
+      finalSummary: options?.finalSummary ?? false,
+      verbosity: options?.verbosity ?? 'verbose',
       ...(assertCurrent ? { assertCurrent } : {}),
       session,
       chat,
@@ -309,12 +315,18 @@ export class Outbound {
     const known = this.dependencies.refs.forSession(sessionKey, lane.session.id)
     const messages: Array<{ id: string; message: ChannelMessage }> = []
     for (const node of timeline.nodes) {
-      if (lane.interactionsOnly && node.kind !== 'approval') continue
+      if (
+        lane.interactionsOnly &&
+        node.kind !== 'approval' &&
+        !(lane.finalSummary && node.kind === 'assistant')
+      )
+        continue
       if (lane.afterSeq !== undefined && (node.seq ?? 0) <= lane.afterSeq && !known.has(node.id)) continue
       if (!this.isCurrent(sessionKey, lane)) return
       const message = whatToDraw(node, {
         costLine: this.dependencies.cfg.outbound.costLine,
         caps: this.dependencies.caps,
+        verbosity: lane.verbosity,
         ...(this.dependencies.artifactsUrl === undefined
           ? {}
           : { artifactsUrl: this.dependencies.artifactsUrl }),

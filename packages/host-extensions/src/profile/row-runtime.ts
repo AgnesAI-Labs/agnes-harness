@@ -236,10 +236,16 @@ export function installProfileRuntime(
         deps.bundledApp && deps.hostGrants?.(row.origin).bundledApp === true
           ? { host: deps.bundledApp, packageId: row.origin.packageId, service: definition.id }
           : undefined
+      const legacyChannelServices =
+        definition.id === 'channel' &&
+        channelServiceCapabilities().every((cap) =>
+          row.capabilities?.services?.some((d) => d.name === cap.name && d.scope === 'session'),
+        )
       const handle = deps.managed.register({
         ...row,
         packageId: row.origin.packageId,
         wakesAllowed: row.capabilities?.wake === true,
+        ...(legacyChannelServices ? { legacyChannelServices: true } : {}),
         ...(bundledApp ? { bundledApp } : {}),
         definition,
         descriptor,

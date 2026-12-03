@@ -10,25 +10,16 @@ export function legacyInstanceFingerprint(instance: ChannelInstance): string {
 }
 
 /**
- * Binding invalidation fingerprint over `credentialRefs`, `workspace`, and `agent`.
- * Editing `allowFrom`, `requireMention`, or non-sensitive `config` preserves bindings, while
- * changing credentials, workspace, or agent invalidates prior bindings.
+ * Binding invalidation fingerprint strictly over canonicalized `credentialRefs`.
+ * Editing policy, metadata, or default `workspace`/`agent` (used only for `auto-create`) preserves
+ * existing explicit session bindings; workspace authorization is enforced dynamically via
+ * `allowedWorkspaces` instead.
  */
-export function bindingScopeFingerprint(
-  instance: Pick<ChannelInstance, 'credentialRefs' | 'workspace' | 'agent'>,
-): string {
+export function bindingScopeFingerprint(instance: Pick<ChannelInstance, 'credentialRefs'>): string {
   const credentialRefs = Object.fromEntries(
     Object.entries(instance.credentialRefs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   )
-  return createHash('sha256')
-    .update(
-      JSON.stringify({
-        credentialRefs,
-        workspace: instance.workspace,
-        agent: instance.agent,
-      }),
-    )
-    .digest('hex')
+  return createHash('sha256').update(JSON.stringify(credentialRefs)).digest('hex')
 }
 
 export const stableBindingKey = (instanceKey: string): string => `bindings:${instanceKey}`

@@ -118,6 +118,100 @@ describe('whatToDraw', () => {
     expect(JSON.stringify(message)).not.toContain('secret')
   })
 
+  it('omits tool status lines in concise verbosity while keeping inline cards, replies, approvals and artifacts', () => {
+    const concise = { ...context, verbosity: 'concise' as const }
+    const verbose = { ...context, verbosity: 'verbose' as const }
+    const plainTool: UINode = {
+      kind: 'tool',
+      id: 't-plain',
+      seq: 3,
+      toolUseId: 'x1',
+      name: 'shell',
+      status: 'running',
+      summary: 'running shell',
+    }
+    expect(whatToDraw(plainTool, concise)).toBeNull()
+    expect(whatToDraw(plainTool, verbose)).toEqual({
+      blocks: [{ kind: 'text', markdown: '⚙ shell · 运行中' }],
+    })
+
+    const inlineTool: UINode = {
+      kind: 'tool',
+      id: 't-inline',
+      seq: 4,
+      toolUseId: 'x2',
+      name: 'query',
+      status: 'completed',
+      summary: 'sales query',
+      slots: [
+        {
+          slot: 'tool.card.inline',
+          extId: 'xinwei/sales',
+          requestSeq: 4,
+          payload: {
+            title: '销售',
+            actions: [{ id: 'export', label: '导出' }],
+          },
+        },
+      ],
+    }
+    expect(whatToDraw(inlineTool, concise)).toEqual({
+      blocks: [
+        {
+          kind: 'card',
+          title: '销售',
+          body: '',
+          actions: [{ id: 'export', label: '导出' }],
+          requestSeq: 4,
+        },
+      ],
+    })
+    expect(whatToDraw(inlineTool, verbose)?.blocks).toHaveLength(2)
+
+    expect(whatToDraw({ kind: 'assistant', id: 'a', seq: 5, text: 'final answer' }, concise)).toEqual({
+      blocks: [{ kind: 'text', markdown: 'final answer' }],
+    })
+    expect(
+      whatToDraw(
+        {
+          kind: 'user',
+          id: 'u',
+          seq: 6,
+          commandId: 'web-1',
+          content: [{ type: 'text', text: 'local prompt' }],
+        },
+        concise,
+      ),
+    ).toEqual({ blocks: [{ kind: 'text', markdown: '来自 AGH 的用户消息：\n\nlocal prompt' }] })
+    expect(
+      whatToDraw(
+        {
+          kind: 'approval',
+          id: 'ap',
+          seq: 7,
+          state: 'pending',
+          summary: 'rm file',
+          risk: 'destructive',
+          options: ['allow_once', 'reject_once'],
+          decisionRef: { sessionId: 's', id: 'req1', revision: 1 },
+        },
+        concise,
+      )?.blocks[0],
+    ).toMatchObject({ kind: 'approval', summary: 'rm file' })
+    expect(
+      whatToDraw(
+        {
+          kind: 'artifact',
+          id: 'art',
+          seq: 8,
+          name: 'out.txt',
+          ref: { sha256: 'abc', size: 4, mime: 'text/plain' },
+        },
+        concise,
+      )?.blocks[0],
+    ).toMatchObject({ kind: 'file', name: 'out.txt' })
+  })
+
   it('draws approval, cost, artifact, notification, and status states', () => {
     const pending: UINode = {
       kind: 'approval',

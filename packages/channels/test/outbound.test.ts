@@ -932,4 +932,135 @@ describe('Outbound', () => {
     expect(tracked.size).toBeLessThanOrEqual(2)
     await expect(outbound.stop()).resolves.toBeUndefined()
   })
+
+  it('applies verbosity and notify-approve finalSummary filtering per attached lane', async () => {
+    const { adapter, client, outbound, session } = await setup({ nativeInteractions: true })
+    const { choiceSurface } = await import('../testkit/choice-surface.js')
+    try {
+      outbound.detach('k')
+      // notify-approve lane: interactionsOnly + finalSummary forwards approvals, surfaces and final assistant replies only.
+      outbound.attach('k', session, { chatId: 'chat-1' }, 0, true, undefined, {
+        finalSummary: true,
+        verbosity: 'concise',
+      })
+      client.setTimeline(
+        'k',
+        timeline(
+          [
+            {
+              kind: 'user',
+              id: 'u1',
+              seq: 1,
+              commandId: 'web-1',
+              content: [{ type: 'text', text: 'local prompt' }],
+            },
+            {
+              kind: 'tool',
+              id: 't1',
+              seq: 2,
+              toolUseId: 'tu1',
+              name: 'bash',
+              status: 'completed',
+              summary: 'ran bash',
+            },
+            { kind: 'assistant', id: 'a-stream', seq: 3, text: 'draft...', streaming: true },
+            {
+              kind: 'approval',
+              id: 'ap1',
+              seq: 4,
+              state: 'pending',
+              summary: 'deploy prod',
+              risk: 'destructive',
+              options: ['allow_once', 'reject_once'],
+              decisionRef: { sessionId: 'k', id: 'dec1', revision: 1 },
+            },
+            { kind: 'assistant', id: 'a-final', seq: 5, text: 'All done.' },
+          ],
+          5,
+        ),
+      )
+      client.setSurfaces('k', {
+        sessionId: 'k',
+        lastSeq: 6,
+        actions: [],
+        surfaces: [
+          {
+            surface: choiceSurface('q-notify'),
+            status: 'open',
+            owner: 'agnes/intelligent-ui',
+            lane: 'main',
+            taskId: 'task',
+            createdSeq: 6,
+            updatedSeq: 6,
+          },
+        ],
+      })
+      await outbound.flush('k')
+      const notifySent = adapter.sent.map((row) => row.msg.blocks)
+      expect(notifySent.some((blocks) => blocks.some((b) => b.kind === 'approval'))).toBe(true)
+      expect(notifySent.some((blocks) => blocks.some((b) => b.kind === 'surface'))).toBe(true)
+      expect(
+        notifySent.some((blocks) => blocks.some((b) => b.kind === 'text' && b.markdown === 'All done.')),
+      ).toBe(true)
+      expect(JSON.stringify(notifySent)).not.toContain('local prompt')
+      expect(JSON.stringify(notifySent)).not.toContain('bash')
+      expect(JSON.stringify(notifySent)).not.toContain('draft...')
+
+      // sync + concise lane: suppresses plain tool status line while forwarding user echo, inline card and assistant reply.
+      adapter.sent.length = 0
+      outbound.detach('k', { retire: true })
+      outbound.attach('k', session, { chatId: 'chat-1' }, 0, false, undefined, { verbosity: 'concise' })
+      client.setSurfaces('k', { sessionId: 'k', lastSeq: 0, actions: [], surfaces: [] })
+      client.setTimeline(
+        'k',
+        timeline(
+          [
+            {
+              kind: 'user',
+              id: 'u2',
+              seq: 1,
+              commandId: 'web-2',
+              content: [{ type: 'text', text: 'hello from web' }],
+            },
+            {
+              kind: 'tool',
+              id: 't2',
+              seq: 2,
+              toolUseId: 'tu2',
+              name: 'read_file',
+              status: 'completed',
+              summary: 'read file',
+            },
+            {
+              kind: 'tool',
+              id: 't3',
+              seq: 3,
+              toolUseId: 'tu3',
+              name: 'chart_tool',
+              status: 'completed',
+              summary: 'rendered chart',
+              slots: [
+                {
+                  slot: 'tool.card.inline',
+                  extId: 'ext/chart',
+                  requestSeq: 3,
+                  payload: { title: 'Revenue', actions: [{ id: 'open', label: 'Open' }] },
+                },
+              ],
+            },
+            { kind: 'assistant', id: 'a2', seq: 4, text: 'Concise reply' },
+          ],
+          4,
+        ),
+      )
+      await outbound.flush('k')
+      expect(JSON.stringify(adapter.sent)).not.toContain('read_file')
+      expect(JSON.stringify(adapter.sent)).not.toContain('⚙ chart_tool')
+      expect(JSON.stringify(adapter.sent)).toContain('hello from web')
+      expect(JSON.stringify(adapter.sent)).toContain('Revenue')
+      expect(JSON.stringify(adapter.sent)).toContain('Concise reply')
+    } finally {
+      await outbound.stop()
+    }
+  })
 })

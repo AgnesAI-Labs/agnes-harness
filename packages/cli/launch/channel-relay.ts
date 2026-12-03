@@ -12,6 +12,83 @@ const PAIRING_REFUSALS = [
   'ID_CONFLICT',
 ]
 
+const SESSION_CHANNEL_METHODS = {
+  'channels.sessionList': '_agnes/v1/session.channels.list',
+  'channels.sessionBind': '_agnes/v1/session.channels.bind',
+  'channels.sessionUpdate': '_agnes/v1/session.channels.update',
+  'channels.sessionUnbind': '_agnes/v1/session.channels.unbind',
+} as const
+
+type SessionChannelMethod = keyof typeof SESSION_CHANNEL_METHODS
+
+function dispatchWorkbench(
+  api: ReturnType<typeof channelWorkbench>,
+  method: string,
+  record: Record<string, unknown>,
+) {
+  switch (method) {
+    case 'channels.availability':
+      return api.availability()
+    case 'channels.overview':
+      return api.overview()
+    case 'channels.context':
+      return api.context(
+        String(record.extension),
+        String(record.sessionId),
+        typeof record.instanceId === 'string' ? record.instanceId : undefined,
+      )
+    case 'channels.remove':
+      return api.remove(record)
+    case 'channels.dedicatedContext':
+      return api.dedicatedContext(String(record.extension))
+    case 'channels.configureDedicated':
+      return api.configureDedicated(record)
+    case 'channels.configureConnection':
+      return api.configureConnection(record)
+    case 'channels.sessionList':
+      return api.sessionList(record)
+    case 'channels.sessionBind':
+      return api.sessionBind(record)
+    case 'channels.sessionUpdate':
+      return api.sessionUpdate(record)
+    case 'channels.sessionUnbind':
+      return api.sessionUnbind(record)
+    default:
+      return api.configure(record)
+  }
+}
+
+function replyWorkbenchError(
+  reply: (response: ServerResponse, status: number, value: unknown) => void,
+  response: ServerResponse,
+  method: string,
+  error: unknown,
+) {
+  // A deterministic connection refusal is distinct from an unconfirmed outcome.
+  if (error instanceof ChannelRefusal) {
+    const refused = httpRpcError(409, 'CHANNEL_REFUSED')
+    const reason = error.reason ? { reason: error.reason } : {}
+    reply(response, 409, { error: { ...refused, data: { ...refused.data, ...reason } } })
+    return
+  }
+  if (Object.hasOwn(SESSION_CHANNEL_METHODS, method)) {
+    const code = (error as { data?: { code?: unknown } }).data?.code
+    if (code === 'CAPABILITY_DENIED') {
+      reply(response, 403, { error: httpRpcError(403, 'CAPABILITY_DENIED') })
+      return
+    }
+    if (code === 'INVALID_PARAMS') {
+      reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
+      return
+    }
+    if (code === 'SEMANTIC_REJECTED' || code === 'ID_CONFLICT') {
+      reply(response, 409, { error: httpRpcError(409, code) })
+      return
+    }
+  }
+  reply(response, 503, { error: httpRpcError(503, 'UNAVAILABLE') })
+}
+
 /** Fixed workbench controls. Browser SDK control-plane restrictions remain in force. */
 export function channelRelay(input: {
   client: Client
@@ -62,30 +139,9 @@ export function channelRelay(input: {
       try {
         await input.initialize()
         const api = channelWorkbench(input.client, input.profile)
-        const result =
-          body.method === 'channels.overview'
-            ? await api.overview()
-            : body.method === 'channels.context'
-              ? await api.context(
-                  String(record.extension),
-                  String(record.sessionId),
-                  typeof record.instanceId === 'string' ? record.instanceId : undefined,
-                )
-              : body.method === 'channels.remove'
-                ? await api.remove(record)
-                : body.method === 'channels.dedicatedContext'
-                  ? await api.dedicatedContext(String(record.extension))
-                  : body.method === 'channels.configureDedicated'
-                    ? await api.configureDedicated(record)
-                    : await api.configure(record)
-        input.reply(response, 200, result)
+        input.reply(response, 200, await dispatchWorkbench(api, body.method, record))
       } catch (error) {
-        // A deterministic dedicated-connection refusal is distinct from an unconfirmed outcome.
-        if (error instanceof ChannelRefusal) {
-          const refused = httpRpcError(409, 'CHANNEL_REFUSED')
-          const reason = error.reason ? { reason: error.reason } : {}
-          input.reply(response, 409, { error: { ...refused, data: { ...refused.data, ...reason } } })
-        } else input.reply(response, 503, { error: httpRpcError(503, 'UNAVAILABLE') })
+        replyWorkbenchError(input.reply, response, body.method, error)
       }
       return true
     }
@@ -137,6 +193,7 @@ export function channelRelay(input: {
 const CONNECTION_FIELDS = ['credentialRefs', 'config', 'allowFrom', 'requireMention', 'operationId']
 /** Workbench methods and the only fields each accepts. Identity, paths and agents are server-derived. */
 const WORKBENCH_FIELDS: Record<string, readonly string[]> = {
+  'channels.availability': [],
   'channels.overview': [],
   'channels.context': ['extension', 'sessionId', 'instanceId'],
   'channels.configure': [
@@ -156,6 +213,102 @@ const WORKBENCH_FIELDS: Record<string, readonly string[]> = {
     ...CONNECTION_FIELDS,
     'configurationRevision',
   ],
+  'channels.configureConnection': [
+    'extension',
+    'instanceId',
+    'label',
+    'mode',
+    'allowedWorkspaces',
+    'unboundPolicy',
+    'workspace',
+    'agent',
+    ...CONNECTION_FIELDS,
+    'configurationRevision',
+  ],
+  'channels.sessionList': ['sessionId'],
+  'channels.sessionBind': [
+    'sessionId',
+    'extension',
+    'instanceId',
+    'targetId',
+    'mode',
+    'verbosity',
+    'expectedVersion',
+    'commandId',
+  ],
+  'channels.sessionUpdate': [
+    'sessionId',
+    'extension',
+    'instanceId',
+    'targetId',
+    'mode',
+    'verbosity',
+    'expectedVersion',
+    'commandId',
+  ],
+  'channels.sessionUnbind': [
+    'sessionId',
+    'extension',
+    'instanceId',
+    'targetId',
+    'expectedVersion',
+    'commandId',
+  ],
+}
+
+function isNonEmptyText(record: Record<string, unknown>, key: string, max = 512): boolean {
+  return (
+    typeof record[key] === 'string' &&
+    (record[key] as string).length > 0 &&
+    (record[key] as string).length <= max
+  )
+}
+
+function validConnectionCore(record: Record<string, unknown>, requireInstanceId: boolean): boolean {
+  const refs = record.credentialRefs
+  return (
+    (!requireInstanceId || isNonEmptyText(record, 'instanceId')) &&
+    isNonEmptyText(record, 'operationId') &&
+    isNonEmptyText(record, 'configurationRevision') &&
+    !!refs &&
+    typeof refs === 'object' &&
+    !Array.isArray(refs) &&
+    Object.keys(refs).length <= 32 &&
+    Object.values(refs).every(
+      (ref) =>
+        typeof ref === 'string' && ref.length <= 256 && /^secret:\/\/[a-z0-9-]+\/[a-z0-9._-]+$/.test(ref),
+    ) &&
+    (record.allowFrom === undefined ||
+      (Array.isArray(record.allowFrom) &&
+        record.allowFrom.length <= 1024 &&
+        record.allowFrom.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 256))) &&
+    (record.requireMention === undefined || typeof record.requireMention === 'boolean') &&
+    (record.config === undefined ||
+      (!!record.config && typeof record.config === 'object' && !Array.isArray(record.config)))
+  )
+}
+
+function validConfigureConnection(record: Record<string, unknown>): boolean {
+  return (
+    validConnectionCore(record, false) &&
+    (record.instanceId === undefined ||
+      (typeof record.instanceId === 'string' && /^[a-z][a-z0-9-]{0,47}$/.test(record.instanceId))) &&
+    (record.label === undefined || (typeof record.label === 'string' && record.label.length <= 128)) &&
+    (record.mode === undefined || record.mode === 'shared' || record.mode === 'dedicated') &&
+    (record.unboundPolicy === undefined ||
+      record.unboundPolicy === 'guide' ||
+      record.unboundPolicy === 'auto-create' ||
+      record.unboundPolicy === 'silent') &&
+    (record.workspace === undefined || isNonEmptyText(record, 'workspace', 4096)) &&
+    (record.allowedWorkspaces === undefined ||
+      (Array.isArray(record.allowedWorkspaces) &&
+        record.allowedWorkspaces.length <= 64 &&
+        record.allowedWorkspaces.every(
+          (entry) => typeof entry === 'string' && entry.length > 0 && entry.length <= 4096,
+        ))) &&
+    (record.agent === undefined ||
+      (isNonEmptyText(record, 'agent') && /^[a-zA-Z0-9@_./#-]+$/.test(record.agent as string)))
+  )
 }
 
 function workbenchParams(method: string, body: Record<string, unknown>) {
@@ -164,41 +317,31 @@ function workbenchParams(method: string, body: Record<string, unknown>) {
     params && typeof params === 'object' && !Array.isArray(params)
       ? (params as Record<string, unknown>)
       : undefined
-  const text = (key: string) =>
-    typeof record?.[key] === 'string' &&
-    (record[key] as string).length > 0 &&
-    (record[key] as string).length <= 512
-  const refs = record?.credentialRefs
-  const connection = () =>
-    text('instanceId') &&
-    text('operationId') &&
-    text('configurationRevision') &&
-    !!refs &&
-    typeof refs === 'object' &&
-    !Array.isArray(refs) &&
-    Object.keys(refs).length <= 32 &&
-    Object.values(refs).every(
-      (ref) => typeof ref === 'string' && /^secret:\/\/[a-z0-9-]+\/[a-z0-9._-]+$/.test(ref),
-    ) &&
-    (record.allowFrom === undefined ||
-      (Array.isArray(record.allowFrom) &&
-        record.allowFrom.length <= 1024 &&
-        record.allowFrom.every((id) => typeof id === 'string' && id.length <= 256))) &&
-    (record.requireMention === undefined || typeof record.requireMention === 'boolean')
   if (
     Object.keys(body).some((key) => !['method', 'params'].includes(key)) ||
     !record ||
-    Object.keys(record).some((key) => !WORKBENCH_FIELDS[method]?.includes(key)) ||
-    (method !== 'channels.overview' && !text('extension')) ||
-    (['channels.context', 'channels.configure'].includes(method) && !text('sessionId')) ||
+    Object.keys(record).some((key) => !WORKBENCH_FIELDS[method]?.includes(key))
+  )
+    return undefined
+  if (Object.hasOwn(SESSION_CHANNEL_METHODS, method)) {
+    return validateMethod(SESSION_CHANNEL_METHODS[method as SessionChannelMethod], 'params', record).ok
+      ? record
+      : undefined
+  }
+  if (method === 'channels.overview' || method === 'channels.availability') return record
+  if (!isNonEmptyText(record, 'extension')) return undefined
+  if (
+    (['channels.context', 'channels.configure'].includes(method) && !isNonEmptyText(record, 'sessionId')) ||
     (method === 'channels.remove' &&
-      (!text('instanceId') ||
-        !text('operationId') ||
-        !text('configurationRevision') ||
+      (!isNonEmptyText(record, 'instanceId') ||
+        !isNonEmptyText(record, 'operationId') ||
+        !isNonEmptyText(record, 'configurationRevision') ||
         !Number.isSafeInteger(record.expectedVersion) ||
         Number(record.expectedVersion) < 0)) ||
-    (method === 'channels.configure' && !connection()) ||
-    (method === 'channels.configureDedicated' && (!text('workspaceId') || !connection()))
+    (method === 'channels.configure' && !validConnectionCore(record, true)) ||
+    (method === 'channels.configureDedicated' &&
+      (!isNonEmptyText(record, 'workspaceId') || !validConnectionCore(record, true))) ||
+    (method === 'channels.configureConnection' && !validConfigureConnection(record))
   )
     return undefined
   return record

@@ -54,6 +54,38 @@ export async function profileServiceCommand(
     case 'channels.receipts':
       if (!host?.channelReceipts) throw rpcError('CAPABILITY_DENIED')
       return host.channelReceipts(p)
+    case 'channels.session.list':
+      if (!host?.sessionChannels) throw rpcError('CAPABILITY_DENIED')
+      return host.sessionChannels.list(
+        p.params as import('@agnes/protocol').AppServerMethods['_agnes/v1/session.channels.list']['params'],
+        p.credential,
+        typeof p.workspace === 'string' ? { workspace: p.workspace } : undefined,
+      )
+    case 'channels.session.bind':
+      if (!host?.sessionChannels) throw rpcError('CAPABILITY_DENIED')
+      return host.sessionChannels.bind(
+        p.params as import('@agnes/protocol').AppServerMethods['_agnes/v1/session.channels.bind']['params'],
+        p.credential,
+        typeof p.workspace === 'string' ? { workspace: p.workspace } : undefined,
+      )
+    case 'channels.session.update':
+      if (!host?.sessionChannels) throw rpcError('CAPABILITY_DENIED')
+      return host.sessionChannels.update(
+        p.params as import('@agnes/protocol').AppServerMethods['_agnes/v1/session.channels.update']['params'],
+        p.credential,
+        typeof p.workspace === 'string' ? { workspace: p.workspace } : undefined,
+      )
+    case 'channels.session.unbind':
+      if (!host?.sessionChannels) throw rpcError('CAPABILITY_DENIED')
+      return host.sessionChannels.unbind(
+        p.params as import('@agnes/protocol').AppServerMethods['_agnes/v1/session.channels.unbind']['params'],
+        p.credential,
+        typeof p.workspace === 'string' ? { workspace: p.workspace } : undefined,
+      )
+    case 'channels.detachSession':
+      if (!host?.detachSessionChannels || typeof p.sessionId !== 'string') throw rpcError('CAPABILITY_DENIED')
+      await host.detachSessionChannels(p.sessionId, typeof p.workspace === 'string' ? p.workspace : undefined)
+      return {}
     case 'profileManaged.status': {
       const manager = host?.profileServices?.managed
       if (!manager) throw rpcError('CAPABILITY_DENIED')

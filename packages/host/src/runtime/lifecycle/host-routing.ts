@@ -35,6 +35,8 @@ export const HOST_MEMBER_SCOPES = {
   clearChannelState: 'deployment',
   channelPairing: 'deployment',
   channelReceipts: 'deployment',
+  sessionChannels: 'session',
+  detachSessionChannels: 'deployment',
   resolveService: 'session',
   callService: 'session',
   inspectService: 'session',

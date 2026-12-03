@@ -1,8 +1,60 @@
 import { createServer } from 'node:net'
 import { decisionSubjectDigest } from '@agnes/core'
 import type { OwnedStore, PreparedServiceEffect } from '@agnes/extension-api'
-import type { JsonValue, ManagedServiceDescriptor } from '@agnes/protocol'
+import { type JsonValue, type ManagedServiceDescriptor, rpcError } from '@agnes/protocol'
 import { managedMarkerBinding } from './managed-marker.js'
+
+export type ActiveManagedResource<T> = {
+  owner: string
+  packageId: string
+  integrity: string
+  revision: string
+  legacyChannelServices: boolean
+  signal: AbortSignal
+  assertCurrent(): void
+  get(): Promise<T>
+}
+
+export type ActiveResourceRow = {
+  owner: string
+  packageId: string
+  integrity: string
+  revision: string
+  legacyChannelServices?: true
+  retired?: true
+  lifetime: AbortController
+  status: { state: 'starting' | 'ready' | 'stopping' | 'failed' | 'stopped' }
+  value: Promise<unknown>
+}
+
+export function createActiveResourceHandle<T>(
+  resource: ActiveResourceRow | undefined,
+  isLive: (row: ActiveResourceRow) => boolean,
+): ActiveManagedResource<T> | undefined {
+  if (!resource) return undefined
+  const isUsable = () =>
+    isLive(resource) && (resource.status.state === 'ready' || resource.status.state === 'starting')
+  const isReady = () => isLive(resource) && resource.status.state === 'ready'
+  if (!isUsable()) return undefined
+  const assertCurrent = () => {
+    if (!isUsable()) throw rpcError('CAPABILITY_DENIED')
+  }
+  return {
+    owner: resource.owner,
+    packageId: resource.packageId,
+    integrity: resource.integrity,
+    revision: resource.revision,
+    legacyChannelServices: resource.legacyChannelServices === true,
+    signal: resource.lifetime.signal,
+    assertCurrent,
+    async get(): Promise<T> {
+      if (!isUsable()) throw rpcError('CAPABILITY_DENIED')
+      const value = await resource.value
+      if (!isReady()) throw rpcError('CAPABILITY_DENIED')
+      return value as T
+    },
+  }
+}
 
 const CHANNEL_STARTUP_CODES = new Set([
   'channel-state-directory',

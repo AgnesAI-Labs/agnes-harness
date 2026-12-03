@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { AGNES_ERRORS, type DaemonNotice, type UINode } from '@agnes/protocol'
+import { AGNES_ERRORS } from '@agnes/protocol'
 import { type Client, JsonRpcError } from '@agnes/sdk'
 import {
   type Block,
@@ -22,7 +22,18 @@ import { handleInteraction, type InteractionAdmission } from './interactions.js'
 import { noticeText } from './notices.js'
 import { Outbound } from './outbound.js'
 import { RefStore } from './ref-store.js'
+import {
+  abortableDelay,
+  cancelled,
+  isDaemonNotice,
+  nodeHasSlotAction,
+  remaining,
+  sessionIdOf,
+  settlePromises,
+  settleTasks,
+} from './runner-utils.js'
 import { type BoundSession, SessionCache } from './session-cache.js'
+import { createUnboundHandler, type RunnerBindingHooks } from './unbound.js'
 
 export type RunnerLog = {
   info(message: string, meta?: Record<string, unknown>): void
@@ -57,13 +68,7 @@ export type RunnerDeps = {
   inboundSettleMs?: number
   /** Managed resources must not confirm shutdown when external cleanup is uncertain. */
   strictShutdown?: boolean
-  bindings?: {
-    resolve(key: string): { sessionId: string; afterSeq: number } | undefined
-    restore?(): Promise<void>
-    observe(event: ChannelEvent): void
-    /** True when the event was routed elsewhere (a pairing code or a paired chat) and must stop here. */
-    intercept?(event: ChannelEvent): boolean
-  }
+  bindings?: RunnerBindingHooks
   interactions?: InteractionAdmission
   now?: () => number
 }
@@ -116,7 +121,12 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     maxPendingKeys: maxTrackedSessions,
     onRemove: (key) => removeSession?.(key),
     ...(dependencies.bindings
-      ? { resolve: (key: string) => dependencies.bindings?.resolve(key)?.sessionId }
+      ? {
+          resolve: (key: string) => {
+            const resolved = dependencies.bindings?.resolve(key)
+            return resolved && (resolved.mode ?? 'sync') !== 'context-only' ? resolved.sessionId : undefined
+          },
+        }
       : {}),
   })
   if (dependencies.refsPath !== undefined && dependencies.refsPath !== ':memory:') {
@@ -193,6 +203,19 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     safeWarn('channel outbound capability degraded', { sessionKey, capability })
   }
   let participantSupported = false
+  const attachOutbound = (key: string, session: BoundSession, target: ChatTarget): void => {
+    const resolved = dependencies.bindings?.resolve(key)
+    if (!resolved) {
+      outbound.attach(key, session, target)
+      return
+    }
+    const mode = resolved.mode ?? 'sync'
+    if (mode === 'context-only') return
+    outbound.attach(key, session, target, resolved.afterSeq, mode === 'notify-approve', undefined, {
+      verbosity: resolved.verbosity ?? 'verbose',
+      finalSummary: mode === 'notify-approve',
+    })
+  }
   const inbound = new Inbound({
     adapter: dependencies.adapter,
     claim: dependencies.client.claim,
@@ -233,11 +256,25 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       requesters.set(key, requesterUserId)
       targets.delete(key)
       targets.set(key, target)
-      outbound.attach(key, session, target, dependencies.bindings?.resolve(key)?.afterSeq)
+      attachOutbound(key, session, target)
       if (!dependencies.bindings) watchApproval(key, session, target)
       trimTracked()
     },
   })
+  const unbound = dependencies.bindings
+    ? createUnboundHandler({
+        adapter: dependencies.adapter,
+        cfg: dependencies.cfg,
+        client: dependencies.client,
+        outbound,
+        inbound,
+        bindings: dependencies.bindings,
+        signal: abort.signal,
+        now,
+        getPreset: () => sessionConfig.preset,
+        safeWarn,
+      })
+    : undefined
   const subscribers: Array<(event: ChannelEvent) => void> = []
   let phase: 'new' | 'starting' | 'running' | 'stopping' | 'stopped' = 'new'
   let channelState: RunnerStatus['channel'] = 'stopped'
@@ -281,9 +318,13 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       }
     },
     async activate(key, target) {
+      if ((dependencies.bindings?.resolve(key)?.mode ?? 'sync') === 'context-only') {
+        outbound.detach(key)
+        return
+      }
       const { session } = await cache.get(key)
       targets.set(key, target)
-      outbound.attach(key, session, target, dependencies.bindings?.resolve(key)?.afterSeq)
+      attachOutbound(key, session, target)
       inbound.resume(key)
       await outbound.flush(key)
     },
@@ -403,6 +444,19 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     },
   }
 
+  const routeKeyFor = (event: ChannelEvent): string => {
+    const agent = dependencies.cfg.agent || 'default'
+    return (
+      dependencies.adapter.toSession(event, { tenant: dependencies.cfg.tenant, agent })?.sessionKey ??
+      sessionKeyFor({
+        tenant: dependencies.cfg.tenant,
+        agent,
+        channel: dependencies.adapter.manifest.id,
+        chat: event.chat,
+      })
+    )
+  }
+
   const receive = (event: ChannelEvent): void => {
     if (!intake || abort.signal.aborted) return
     dependencies.bindings?.observe(event)
@@ -412,19 +466,20 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     }
     // A bot sender may reach a subscriber or paired service above, but never a session.
     if (fromBot(event)) return
+    const routeKey = routeKeyFor(event)
+    let unboundTask: (() => Promise<void>) | undefined
+    let bindingMode: 'sync' | 'notify-approve' | undefined
     if (dependencies.bindings) {
-      const key =
-        dependencies.adapter.toSession(event, {
-          tenant: dependencies.cfg.tenant,
-          agent: dependencies.cfg.agent,
-        })?.sessionKey ??
-        sessionKeyFor({
-          tenant: dependencies.cfg.tenant,
-          agent: dependencies.cfg.agent,
-          channel: dependencies.adapter.manifest.id,
-          chat: event.chat,
-        })
-      if (!dependencies.bindings.resolve(key)) return
+      const resolved = dependencies.bindings.resolve(routeKey)
+      if (!resolved) {
+        unboundTask = unbound?.prepare(event, routeKey)
+        if (!unboundTask) return
+      } else {
+        const mode = resolved.mode ?? 'sync'
+        if (mode === 'context-only') return
+        if (mode === 'notify-approve' && event.kind !== 'cardAction') return
+        bindingMode = mode
+      }
     }
     lastEventAt = new Date().toISOString()
     if (pendingInbound.size >= maxTrackedSessions) {
@@ -435,28 +490,22 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     let task: Promise<void>
     task = Promise.resolve()
       .then(async () => {
-        const routeKey =
-          dependencies.adapter.toSession(event, {
-            tenant: dependencies.cfg.tenant,
-            agent: dependencies.cfg.agent,
-          })?.sessionKey ??
-          sessionKeyFor({
-            tenant: dependencies.cfg.tenant,
-            agent: dependencies.cfg.agent,
-            channel: dependencies.adapter.manifest.id,
-            chat: event.chat,
-          })
+        if (unboundTask) {
+          await unboundTask()
+          return
+        }
         if (await runner.handleInteraction(event, [routeKey])) return
         if (await approval.handleAction(event)) return
         if (event.kind === 'cardAction') {
           const sessionKey = sessionKeyFor({
             tenant: dependencies.cfg.tenant,
-            agent: dependencies.cfg.agent,
+            agent: dependencies.cfg.agent || 'default',
             channel: dependencies.adapter.manifest.id,
             chat: event.chat,
           })
           if (await approval.handleSlotAction(sessionKey, event)) return
         }
+        if (bindingMode === 'notify-approve') return
         await inbound.handle(event)
       })
       .catch(() => {
@@ -735,91 +784,4 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   }
 
   return runner
-}
-
-function cancelled(): ChannelError {
-  return new ChannelError('E_CONNECT_FAILED', 'channel runner startup was cancelled')
-}
-
-function nodeHasSlotAction(node: UINode, requestSeq: number, actionId: string): boolean {
-  const fills = node.kind === 'tool' ? (node.slots ?? []) : node.kind === 'slot' ? [node.fill] : []
-  return fills.some((fill) => {
-    if (fill.requestSeq !== requestSeq || typeof fill.payload !== 'object' || fill.payload === null)
-      return false
-    const actions = (fill.payload as { actions?: unknown }).actions
-    return (
-      Array.isArray(actions) &&
-      actions.some(
-        (action) =>
-          typeof action === 'object' && action !== null && (action as { id?: unknown }).id === actionId,
-      )
-    )
-  })
-}
-
-function sessionIdOf(payload: unknown): string | undefined {
-  if (typeof payload !== 'object' || payload === null) return undefined
-  const sessionId = (payload as { sessionId?: unknown }).sessionId
-  return typeof sessionId === 'string' ? sessionId : undefined
-}
-
-function isDaemonNotice(payload: unknown): payload is DaemonNotice {
-  if (typeof payload !== 'object' || payload === null) return false
-  const notice = payload as { kind?: unknown; detail?: unknown; at?: unknown }
-  return (
-    typeof notice.kind === 'string' &&
-    [
-      'resumed',
-      'worker_crashed',
-      'worker_quarantined',
-      'overloaded',
-      'job_dispatched',
-      'job_dead',
-      'automation_attention',
-      'shutting_down',
-    ].includes(notice.kind) &&
-    'detail' in notice &&
-    typeof notice.at === 'string'
-  )
-}
-
-function abortableDelay(delayMs: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(cancelled())
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(finish, delayMs)
-    function finish(): void {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }
-    function onAbort(): void {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-      reject(cancelled())
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
-function settleTasks(tasks: Set<Promise<void>>, timeoutMs: number): Promise<boolean> {
-  return settlePromises([...tasks], timeoutMs)
-}
-
-function settlePromises(tasks: Promise<unknown>[], timeoutMs: number): Promise<boolean> {
-  if (tasks.length === 0) return Promise.resolve(true)
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (drained: boolean): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(drained)
-    }
-    const timer = setTimeout(() => finish(false), Math.max(0, timeoutMs))
-    timer.unref?.()
-    void Promise.allSettled([...tasks]).then(() => finish(true))
-  })
-}
-
-function remaining(deadline: number): number {
-  return Math.max(0, deadline - Date.now())
 }

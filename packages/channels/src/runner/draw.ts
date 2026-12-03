@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { ChannelAttachmentVerbosity } from '@agnes/extension-api'
 import type { AcpPermissionKind, ChannelCapabilities, UINode, UiSurfaceRecord } from '@agnes/protocol'
 import { surfaceText } from '@agnes/protocol/intelligent-ui'
 import type { Block, CardBlock, ChannelMessage } from '../adapter.js'
@@ -75,7 +76,12 @@ function slotBlocks(slot: string, value: unknown, requestSeq?: number): Block[] 
 
 export function whatToDraw(
   node: UINode,
-  context: { costLine: boolean; artifactsUrl?: string; caps: ChannelCapabilities },
+  context: {
+    costLine: boolean
+    artifactsUrl?: string
+    caps: ChannelCapabilities
+    verbosity?: ChannelAttachmentVerbosity
+  },
 ): ChannelMessage | null {
   switch (node.kind) {
     case 'user': {
@@ -98,15 +104,16 @@ export function whatToDraw(
       // text was lost with its process, and a retry follows it.
       return node.streaming || node.text === '' ? null : { blocks: [{ kind: 'text', markdown: node.text }] }
     case 'tool': {
-      const blocks: Block[] = [
-        { kind: 'text', markdown: `⚙ ${node.name} · ${STATUS_LABEL[node.status] ?? node.status}` },
-      ]
+      const blocks: Block[] =
+        context.verbosity === 'concise'
+          ? []
+          : [{ kind: 'text', markdown: `⚙ ${node.name} · ${STATUS_LABEL[node.status] ?? node.status}` }]
       for (const fill of node.slots ?? []) {
         if (fill.slot === 'tool.card.inline') {
           blocks.push(...slotBlocks(fill.slot, fill.payload, fill.requestSeq))
         }
       }
-      return { blocks }
+      return blocks.length === 0 ? null : { blocks }
     }
     case 'approval':
       if (node.state === 'decided') {

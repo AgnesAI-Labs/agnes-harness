@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Kernel, SeamImplementations } from '@agnes/core'
 import type { PersistenceMetadataPort } from '@agnes/extension-api'
 import { pluginRowSource } from '@agnes/host-extensions/ext-host/row-extension-host'
 import type { createChannelPairingApprovals } from '@agnes/host-extensions/profile/channel-pairing'
@@ -7,6 +8,7 @@ import { parseAgnesPluginEntries, type RuntimePluginSnapshot } from '@agnes/pack
 import { grantKey } from '@agnes/plugin-runtime/host'
 import { type AppServerMethods, type JsonValue, rpcError } from '@agnes/protocol'
 import type { ProcessServices } from './process-services.js'
+import { createSessionChannels } from './session-channels.js'
 
 /** Host-owned index: package removal must not erase credentials or unrelated plugin stores. */
 export function channelState(metadata: PersistenceMetadataPort, profile: string) {
@@ -54,8 +56,11 @@ export function channelControls(
   profile: string,
   pairing: Pick<ReturnType<typeof createChannelPairingApprovals>, 'mint'>,
   log: import('@agnes/extension-api').Logger,
+  kernel: Kernel,
+  seams: SeamImplementations,
 ) {
   return {
+    ...createSessionChannels({ proc, kernel, seams, log }),
     channelCatalog: () => ({
       providers: [...proc.channelDirectory].flatMap(([extension, read]) => {
         try {

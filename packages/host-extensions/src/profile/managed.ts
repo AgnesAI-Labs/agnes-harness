@@ -17,9 +17,11 @@ import { type BundledAppProvision, openBundledApp } from './bundled-app.js'
 import { type ChannelTargets, deniedChannelTargets } from './channel-targets.js'
 import { writeManagedConfiguration } from './managed-configuration.js'
 import {
+  type ActiveManagedResource,
   allocateListeners,
   automaticReconciliation,
   bundledAppFence,
+  createActiveResourceHandle,
   deadline,
   managedRevision,
   startupErrorCode,
@@ -59,6 +61,8 @@ type Resource = ManagedPredecessor & {
   }
   /** Holds a release bundled-app grant: it is stopped as soon as its row is dropped (see `retireAbsent`). */
   bundledApp?: true
+  /** Channel plugin also declared the 3 legacy session services (channel.session/bind/unbind). */
+  legacyChannelServices?: true
   /** A publication or a dropped row retired it: never retained, and a retry may not take its slot. */
   retired?: true
   /** The instance a retry or reconcile installed in this slot; a pending publication keeps that one. */
@@ -106,6 +110,21 @@ export class ProfileManagedResources {
     assert()
     return value as T
   }
+  /** Resolve the current live ready resource for `(owner, id)` in this profile, across generations. */
+  activeResource<T>(owner: string, id: string): ActiveManagedResource<T> | undefined {
+    const resource = profiles
+      .get(this.key)
+      ?.resources.find((row) => row.owner === owner && row.id === id && !row.retired)
+    return createActiveResourceHandle<T>(
+      resource,
+      (row) =>
+        !this.closed &&
+        !row.retired &&
+        profiles.get(this.key)?.resources.includes(row as Resource) === true &&
+        !row.lifetime.signal.aborted &&
+        (!this.current || Boolean(this.current(row.owner, row.integrity, row.revision))),
+    )
+  }
   private readonly definitions: {
     owner: string
     packageId: string
@@ -115,6 +134,7 @@ export class ProfileManagedResources {
     descriptor: ManagedServiceDescriptor
     store: OwnedStore
     wakesAllowed?: boolean
+    legacyChannelServices?: boolean
     bundledApp?: BundledAppProvision
     assert(): void
   }[] = []
@@ -136,6 +156,7 @@ export class ProfileManagedResources {
     definition: ProfileManagedDefinition<T>
     store: OwnedStore
     wakesAllowed?: boolean
+    legacyChannelServices?: boolean
     /** Release-assembly grant, decided by the caller from Host grants; never from the definition. */
     bundledApp?: BundledAppProvision
     assert(): void
@@ -353,6 +374,7 @@ export class ProfileManagedResources {
       ...(confirmation ? { shutdownConfirmation: confirmation } : {}),
       revision: input.revision,
       id: input.definition.id,
+      ...(input.legacyChannelServices ? { legacyChannelServices: true } : {}),
       lifetime,
       status: { state: 'starting' },
       value: Promise.resolve(undefined),

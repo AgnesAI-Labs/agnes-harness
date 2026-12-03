@@ -7,6 +7,7 @@ import type {
   ChannelProvider,
   ProfileManagedInit,
 } from '@agnes/extension-api'
+import { sessionKeyFor } from './adapter.js'
 import { instanceStorageKey, stableBindingKey } from './binding-migration.js'
 import { ChannelBindings } from './bindings.js'
 import { type ChannelSubscriptionsPort, createSubscriptionRouter, fromBot } from './builtin-subscriptions.js'
@@ -15,6 +16,10 @@ import type { RunnerConfig } from './runner/config.js'
 import { createRunner, type Runner, type RunnerDeps, type RunnerLog } from './runner/runner.js'
 import { createRunnerSupervisor } from './runner/supervisor.js'
 import { type ChannelTargetsPort, createTargetRouter, credentialFingerprint } from './targets.js'
+
+const LIST_CHATS_TIMEOUT_MS = 5_000
+const LIST_CHATS_MAX_PAGES = 2
+const LIST_CHATS_MAX_ITEMS = 100
 
 export interface ChannelBridgeOptions {
   owner: string
@@ -35,7 +40,8 @@ export type RunningInstanceRow = {
   id: string
   key: string
   instance: ChannelInstance
-  workspace: string
+  workspace?: string
+  allowedWorkspaces?: string[]
   cfg?: RunnerConfig
   bindings: ChannelBindings
   rowAbort: AbortController
@@ -51,6 +57,34 @@ export type RunningInstanceRow = {
   adapter?: Awaited<ReturnType<ChannelProvider['create']>>
   failed?: { code: string }
   stopping?: Promise<void>
+}
+
+function effectiveAllowedWorkspaces(
+  row: Pick<RunningInstanceRow, 'instance' | 'workspace' | 'allowedWorkspaces'>,
+): readonly string[] | undefined {
+  if (row.allowedWorkspaces !== undefined) {
+    return row.allowedWorkspaces.length > 0 ? row.allowedWorkspaces : undefined
+  }
+  // Legacy v1 instances specified a single fixed `workspace` without v2 fields (`mode`, `allowedWorkspaces`, `unboundPolicy`).
+  if (
+    row.workspace !== undefined &&
+    row.instance.mode === undefined &&
+    row.instance.unboundPolicy === undefined
+  ) {
+    return [row.workspace]
+  }
+  return undefined
+}
+
+export function workspaceAllowed(
+  row: Pick<RunningInstanceRow, 'instance' | 'workspace' | 'allowedWorkspaces'>,
+  sessionWorkspace: string | undefined,
+): boolean {
+  if (row.instance.mode === 'dedicated') return false
+  const allowed = effectiveAllowedWorkspaces(row)
+  if (!allowed) return true
+  const candidate = sessionWorkspace ?? row.workspace
+  return candidate !== undefined && allowed.includes(candidate)
 }
 
 export function validateChannelConfiguration(
@@ -74,13 +108,38 @@ export function validateChannelConfiguration(
       typeof instance.id !== 'string' ||
       !/^[a-z][a-z0-9-]{0,47}$/.test(instance.id) ||
       ids.has(instance.id) ||
-      typeof instance.workspace !== 'string' ||
-      !isAbsolute(instance.workspace) ||
-      typeof instance.agent !== 'string' ||
+      (instance.label !== undefined && (typeof instance.label !== 'string' || instance.label.length > 128)) ||
+      (instance.mode !== undefined && instance.mode !== 'shared' && instance.mode !== 'dedicated') ||
+      (instance.unboundPolicy !== undefined &&
+        instance.unboundPolicy !== 'guide' &&
+        instance.unboundPolicy !== 'auto-create' &&
+        instance.unboundPolicy !== 'silent') ||
+      (instance.workspace !== undefined &&
+        (typeof instance.workspace !== 'string' ||
+          instance.workspace.length === 0 ||
+          instance.workspace.length > 4096 ||
+          !isAbsolute(instance.workspace))) ||
+      (instance.agent !== undefined &&
+        (typeof instance.agent !== 'string' ||
+          instance.agent.length === 0 ||
+          instance.agent.length > 512 ||
+          !/^[a-zA-Z0-9@_./#-]+$/.test(instance.agent))) ||
+      (instance.allowedWorkspaces !== undefined &&
+        (!Array.isArray(instance.allowedWorkspaces) ||
+          instance.allowedWorkspaces.length > 64 ||
+          instance.allowedWorkspaces.some(
+            (entry) =>
+              typeof entry !== 'string' || entry.length === 0 || entry.length > 4096 || !isAbsolute(entry),
+          ))) ||
       !Array.isArray(instance.allowFrom) ||
       typeof instance.requireMention !== 'boolean'
     )
       throw new Error('Invalid or duplicate channel instance')
+    if (
+      instance.unboundPolicy === 'auto-create' &&
+      (instance.allowFrom.length === 0 || !instance.workspace || !instance.agent)
+    )
+      throw new Error('Auto-create unbound policy requires allowFrom, workspace, and agent')
     ids.add(instance.id)
     if (
       !instance.credentialRefs ||
@@ -100,11 +159,84 @@ export function validateChannelConfiguration(
 
 export function sameNonPolicyFields(a: ChannelInstance, b: ChannelInstance): boolean {
   return (
-    a.workspace === b.workspace &&
-    a.agent === b.agent &&
+    (a.mode ?? 'shared') === (b.mode ?? 'shared') &&
     isDeepStrictEqual(a.credentialRefs, b.credentialRefs) &&
     isDeepStrictEqual(a.config ?? {}, b.config ?? {})
   )
+}
+
+export async function discoverRowChats(
+  row: RunningInstanceRow,
+  channelId: string,
+  assertCurrent: () => void,
+): Promise<void> {
+  if (
+    row.failed ||
+    row.rowStopping ||
+    row.rowEnded ||
+    !row.adapter ||
+    !row.cfg ||
+    row.subscriptions?.claimedInstance()
+  )
+    return
+  const adapter = row.adapter
+  const cfg = row.cfg
+  if (adapter.capabilities().read?.chats !== true || typeof adapter.listChats !== 'function') return
+  const listChats = adapter.listChats.bind(adapter)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const chats = await Promise.race([
+      (async () => {
+        const collected: Array<{ id: string; name?: string; chatType?: 'dm' | 'group' }> = []
+        let cursor: string | undefined
+        for (let page = 0; page < LIST_CHATS_MAX_PAGES && collected.length < LIST_CHATS_MAX_ITEMS; page++) {
+          if (row.rowStopping || row.rowEnded) return collected
+          const result = await listChats(cursor ? { cursor } : {})
+          if (!result || !Array.isArray(result.chats)) break
+          for (const chat of result.chats) {
+            if (collected.length >= LIST_CHATS_MAX_ITEMS) break
+            if (!chat || typeof chat.id !== 'string' || !chat.id) continue
+            const rawType = (chat as { chatType?: unknown }).chatType
+            const chatType = rawType === 'dm' || rawType === 'group' ? rawType : undefined
+            collected.push({
+              id: chat.id,
+              ...(typeof chat.name === 'string' ? { name: chat.name } : {}),
+              ...(chatType ? { chatType } : {}),
+            })
+          }
+          if (!result.cursor || result.cursor === cursor) break
+          cursor = result.cursor
+        }
+        return collected
+      })(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('listChats timed out')), LIST_CHATS_TIMEOUT_MS)
+        timer.unref?.()
+      }),
+    ])
+    assertCurrent()
+    if (row.rowStopping || row.rowEnded || chats.length === 0) return
+    const rawAccountId = (adapter as { accountId?: unknown }).accountId
+    const adapterAccountId = typeof rawAccountId === 'string' && rawAccountId ? rawAccountId : undefined
+    const knownAccountId = adapterAccountId ?? row.bindings.knownAccountId()
+    const accountId = knownAccountId ?? row.key
+    row.bindings.mergeDiscoveredChats(
+      accountId,
+      chats,
+      (chat) =>
+        sessionKeyFor({
+          tenant: cfg.tenant,
+          agent: cfg.agent,
+          channel: channelId,
+          chat,
+        }),
+      { provisional: knownAccountId === undefined },
+    )
+  } catch {
+    // Transient platform read failures or timeouts must never break runtime.session().
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }
 
 export function stopInstanceRow(row: RunningInstanceRow): Promise<void> {
@@ -176,22 +308,30 @@ export async function startInstanceRow(input: {
     assertRowCurrent,
     (id) => targets?.paired(instance.id, id) ?? false,
     (chat) => subscriptions?.claimsChat(chat) ?? false,
+    (bindingWorkspace) => (row ? workspaceAllowed(row, bindingWorkspace) : true),
   )
   let stage = 'workspace'
-  let workspace = instance.workspace
+  let workspace: string | undefined = instance.workspace
+  let allowedWorkspaces: string[] | undefined = instance.allowedWorkspaces
   try {
     assertRowCurrent()
-    workspace = await realpath(instance.workspace)
+    if (instance.workspace !== undefined) workspace = await realpath(instance.workspace)
+    assertRowCurrent()
+    if (instance.allowedWorkspaces !== undefined) {
+      allowedWorkspaces = await Promise.all(instance.allowedWorkspaces.map((entry) => realpath(entry)))
+    }
     assertRowCurrent()
     const state = join(options.stateDirectory, key)
     stage = 'state-directory'
     ensurePrivateDirectory(state)
+    const launchAgent = instance.agent && instance.agent !== 'default' ? instance.agent : undefined
     const cfg: RunnerConfig = {
       channel: provider.id,
       tenant: key,
-      agent: instance.agent,
-      ...(instance.agent === 'default' ? {} : { launchAgent: instance.agent }),
-      workspace,
+      agent: 'default',
+      ...(launchAgent ? { launchAgent } : {}),
+      workspace: workspace ?? '',
+      unboundPolicy: instance.unboundPolicy ?? 'silent',
       connect: { kind: 'unix', path: 'host-discovery' },
       credentialsFile: '',
       allowFrom: [...instance.allowFrom],
@@ -205,7 +345,8 @@ export async function startInstanceRow(input: {
       id: instance.id,
       key,
       instance,
-      workspace,
+      ...(workspace !== undefined ? { workspace } : {}),
+      ...(allowedWorkspaces !== undefined ? { allowedWorkspaces } : {}),
       cfg,
       bindings,
       rowAbort,
@@ -289,6 +430,8 @@ export async function startInstanceRow(input: {
               const intent = adapter.toSession(event, { tenant: cfg.tenant, agent: cfg.agent })
               if (intent) bindings.observe(event, intent.sessionKey)
             },
+            autoBind: (event, route, sessionId, ws) => bindings.autoBind(event, route, sessionId, ws),
+            workspaceAllowed: (ws) => workspaceAllowed(activeRow, ws),
             // A claimed instance or group goes to its claimant before any pairing or session route.
             intercept: (event) =>
               activeRow.subscriptions?.intercept(event) || (activeRow.router?.intercept(event) ?? false),
@@ -345,7 +488,8 @@ export async function startInstanceRow(input: {
       id: instance.id,
       key,
       instance,
-      workspace,
+      ...(workspace !== undefined ? { workspace } : {}),
+      ...(allowedWorkspaces !== undefined ? { allowedWorkspaces } : {}),
       rowAbort: failedAbort,
       rowStopping: false,
       rowEnded: false,
@@ -359,6 +503,7 @@ export async function startInstanceRow(input: {
         },
         (id) => targets?.paired(instance.id, id) ?? false,
         (chat) => subscriptions?.claimsChat(chat) ?? false,
+        (bindingWorkspace) => workspaceAllowed(failedRow, bindingWorkspace),
       ),
       failed: { code: `channel-${failedStage}` },
     }

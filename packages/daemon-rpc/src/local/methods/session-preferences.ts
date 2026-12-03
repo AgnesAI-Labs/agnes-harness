@@ -55,6 +55,9 @@ export function registerSessionPreferences(
   endpoint: LocalEndpoint,
   lister: SessionLister,
   store: SessionPreferencesStore,
+  hooks?: {
+    onArchived?(sessionId: string): Promise<void> | void
+  },
 ): void {
   const requireSession = async (sessionId: string, context: CallContext) => {
     // A remote authenticated identity is not automatically the local workspace owner.
@@ -77,7 +80,15 @@ export function registerSessionPreferences(
   endpoint.register('_agnes/v1/session.archive', async (params, context) => {
     const request = params as SessionArchiveParams
     await requireSession(request.sessionId, context)
-    return store.archive(request.sessionId, request.archived)
+    const preferences = store.archive(request.sessionId, request.archived)
+    if (request.archived && hooks?.onArchived) {
+      try {
+        await hooks.onArchived(request.sessionId)
+      } catch {
+        // Best-effort channel detach must never block archiving a session.
+      }
+    }
+    return preferences
   })
   endpoint.register('_agnes/v1/session.pin', async (params, context) => {
     const request = params as SessionPinParams

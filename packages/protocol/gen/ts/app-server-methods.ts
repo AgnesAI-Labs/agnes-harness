@@ -15,6 +15,10 @@ export interface AppServerMethods {
   "_agnes/v1/admin.composition.get": { params: Static<typeof import("./app-server.js").AdminCompositionParams>; result: Static<typeof import("./app-server.js").AdminCompositionResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/channels.catalog": { params: Static<typeof import("./app-server.js").AdminEmpty>; result: Static<typeof import("./app-server.js").ChannelCatalogResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/channels.pairing": { params: Static<typeof import("./app-server.js").ChannelPairingParams>; result: Static<typeof import("./app-server.js").ChannelPairingResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.channels.list": { params: Static<typeof import("./app-server.js").SessionChannelsListParams>; result: Static<typeof import("./app-server.js").SessionChannelsListResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.channels.bind": { params: Static<typeof import("./app-server.js").SessionChannelsBindParams>; result: Static<typeof import("./app-server.js").JsonValue>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.channels.update": { params: Static<typeof import("./app-server.js").SessionChannelsUpdateParams>; result: Static<typeof import("./app-server.js").JsonValue>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.channels.unbind": { params: Static<typeof import("./app-server.js").SessionChannelsUnbindParams>; result: Static<typeof import("./app-server.js").JsonValue>; direction: "c2s"; kind: "request" }
   "_agnes/v1/admin.search.get": { params: Static<typeof import("./app-server.js").AdminEmpty>; result: Static<typeof import("./app-server.js").AdminSearchResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/admin.search.save": { params: Static<typeof import("./app-server.js").AdminSearchSave>; result: Static<typeof import("./app-server.js").AdminSearchResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/admin.search.test": { params: Static<typeof import("./app-server.js").AdminSearchTest>; result: Static<typeof import("./app-server.js").AdminSearchResult>; direction: "c2s"; kind: "request" }

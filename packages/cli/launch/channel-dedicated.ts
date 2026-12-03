@@ -8,12 +8,12 @@ import type { Instance } from './channel-workbench.js'
 const DEDICATED_ID = /^d-[a-f0-9]{12}$/
 /** A deterministic refusal: the same request is refused again until the person changes or re-reads it. */
 export class ChannelRefusal extends Error {
-  /** `exists`: the connection id is already configured, for example by an earlier unconfirmed attempt. */
-  constructor(readonly reason?: 'exists') {
+  /** `exists`: the connection id is already configured; `stale`: configuration moved since review. */
+  constructor(readonly reason?: 'exists' | 'stale') {
     super('Channel workbench request refused')
   }
 }
-function refuse(reason?: 'exists'): never {
+function refuse(reason?: 'exists' | 'stale'): never {
   throw new ChannelRefusal(reason)
 }
 

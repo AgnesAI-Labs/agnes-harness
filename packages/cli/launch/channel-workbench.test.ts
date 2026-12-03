@@ -391,3 +391,217 @@ it.each([
   ).rejects.toBeInstanceOf(ChannelRefusal)
   expect(configures(f)).toHaveLength(0)
 })
+
+it('availability calls only channels.catalog without fanning out session.list or channel.check', async () => {
+  const f = fixture()
+  const result = await f.api.availability()
+  expect(result).toMatchObject({
+    providers: [{ extension: 'plugin/chat', manifest: { id: 'chat' } }],
+  })
+  expect(f.call).toHaveBeenCalledTimes(1)
+  expect(f.call).toHaveBeenCalledWith('_agnes/v1/channels.catalog', {})
+  expect(f.client.session.list).not.toHaveBeenCalled()
+})
+
+it('configureConnection creates standalone bot-* connections, edits bot/s/d connections, and enforces validation', async () => {
+  const f = fixture()
+  f.setConfiguration({
+    instances: [
+      structuredClone(bound),
+      {
+        id: 'd-0123456789ab',
+        workspace: '/work/team',
+        agent: 'default',
+        credentialRefs: refs,
+        allowFrom: [],
+        requireMention: true,
+        config: {},
+      },
+    ],
+  })
+  const initialRev = (await f.api.overview()).channels[0]!.configurationRevision!
+
+  // Create standalone v2 bot connection without sessionId
+  f.setApproved(false)
+  const createParams = {
+    extension: 'plugin/chat',
+    label: 'Ops Bot',
+    mode: 'shared',
+    allowedWorkspaces: ['/work/team'],
+    unboundPolicy: 'guide',
+    credentialRefs: refs,
+    allowFrom: ['alice'],
+    requireMention: true,
+    config: { mode: 'stream' },
+    operationId: 'conn-create-1',
+    configurationRevision: initialRev,
+  }
+  const pending = await f.api.configureConnection(createParams)
+  expect(pending.instanceId).toMatch(/^bot-chat-[a-f0-9]{6}$/)
+  expect(pending.receipt).toEqual({ state: 'approval-required', operationId: 'conn-create-1' })
+
+  // Retry after approval reuses the same generated instanceId and replays cleanly
+  f.setApproved(true)
+  const completed = await f.api.configureConnection(createParams)
+  expect(completed.instanceId).toBe(pending.instanceId)
+  expect(completed.receipt).toEqual({ state: 'completed', operationId: 'conn-create-1' })
+  const replayed = await f.api.configureConnection(createParams)
+  expect(replayed.instanceId).toBe(pending.instanceId)
+  expect(replayed.receipt).toEqual({ state: 'completed', operationId: 'conn-create-1' })
+  expect(configures(f)).toHaveLength(2)
+
+  // Overview surfaces v2 fields and per-binding mode/verbosity
+  f.setBindings([
+    {
+      sessionId: 'owned',
+      targetId: 'a'.repeat(32),
+      label: 'Team chat',
+      mode: 'notify-approve',
+      verbosity: 'concise',
+      state: 'active',
+    },
+  ])
+  const afterCreate = await f.api.overview()
+  const createdInstance = afterCreate.channels[0]!.instances.find((i) => i.id === completed.instanceId)
+  expect(createdInstance).toMatchObject({
+    id: completed.instanceId,
+    label: 'Ops Bot',
+    mode: 'shared',
+    allowedWorkspaces: ['/work/team'],
+    unboundPolicy: 'guide',
+    bindings: [
+      {
+        sessionId: 'owned',
+        mode: 'notify-approve',
+        verbosity: 'concise',
+      },
+    ],
+  })
+
+  // Edit existing bot-*, legacy s-*, and legacy d-* connections
+  for (const [index, id] of [completed.instanceId, bound.id, 'd-0123456789ab'].entries()) {
+    const rev = (await f.api.overview()).channels[0]!.configurationRevision!
+    const edited = await f.api.configureConnection({
+      extension: 'plugin/chat',
+      instanceId: id,
+      label: `Updated ${index}`,
+      mode: id.startsWith('d-') ? 'dedicated' : 'shared',
+      unboundPolicy: 'auto-create',
+      workspace: '/work/team',
+      agent: 'default',
+      credentialRefs: refs,
+      allowFrom: ['alice'],
+      requireMention: false,
+      operationId: `conn-edit-${index}`,
+      configurationRevision: rev,
+    })
+    expect(edited).toMatchObject({ instanceId: id, receipt: { state: 'completed' } })
+  }
+
+  // Reject stale revision, invalid auto-create policy, unavailable workspace, unknown instanceId, and inaccessible bindings
+  const currentRev = (await f.api.overview()).channels[0]!.configurationRevision!
+  const beforeInvalidCount = configures(f).length
+  await expect(
+    f.api.configureConnection({
+      ...createParams,
+      operationId: 'stale-op',
+      configurationRevision: 'stale-rev',
+    }),
+  ).rejects.toThrow()
+  for (const bad of [
+    // auto-create missing allowFrom
+    { unboundPolicy: 'auto-create', workspace: '/work/team', agent: 'default', allowFrom: [] },
+    // auto-create missing workspace
+    { unboundPolicy: 'auto-create', agent: 'default', allowFrom: ['alice'] },
+    // auto-create missing agent
+    { unboundPolicy: 'auto-create', workspace: '/work/team', allowFrom: ['alice'] },
+    // unregistered / unavailable workspace
+    { workspace: '/work/gone' },
+    { workspace: '/work/legacy' },
+    { allowedWorkspaces: ['/work/gone'] },
+    // nonexistent instanceId
+    { instanceId: 'bot-chat-ffffff' },
+    // invalid mode / policy
+    { mode: 'invalid' },
+    { unboundPolicy: 'invalid' },
+  ]) {
+    await expect(
+      f.api.configureConnection({
+        extension: 'plugin/chat',
+        credentialRefs: refs,
+        operationId: `bad-${JSON.stringify(bad)}`,
+        configurationRevision: currentRev,
+        ...bad,
+      }),
+    ).rejects.toBeInstanceOf(ChannelRefusal)
+  }
+
+  // Editing an instance that has inaccessible bindings is refused
+  f.setBindings([{ sessionId: 'private', targetId: 'b'.repeat(32), label: 'Secret', state: 'active' }])
+  await expect(
+    f.api.configureConnection({
+      extension: 'plugin/chat',
+      instanceId: completed.instanceId,
+      label: 'Hijack attempt',
+      credentialRefs: refs,
+      operationId: 'hijack-op',
+      configurationRevision: currentRev,
+    }),
+  ).rejects.toBeInstanceOf(ChannelRefusal)
+  expect(configures(f)).toHaveLength(beforeInvalidCount)
+})
+
+it('forwards sessionList, sessionBind, sessionUpdate, and sessionUnbind to host-native session.channels RPCs', async () => {
+  const f = fixture()
+  const original = f.call.getMockImplementation()!
+  f.call.mockImplementation(async (method, params) => {
+    if (method === '_agnes/v1/session.channels.list') return { channels: [] } as never
+    if (method.startsWith('_agnes/v1/session.channels.')) return { version: 1, bindings: [] } as never
+    return original(method, params)
+  })
+  expect(await f.api.sessionList({ sessionId: 'owned' })).toEqual({ channels: [] })
+  expect(
+    await f.api.sessionBind({
+      sessionId: 'owned',
+      extension: 'plugin/chat',
+      instanceId: 'bot-chat-123456',
+      targetId: 'a'.repeat(32),
+      mode: 'sync',
+      verbosity: 'concise',
+      expectedVersion: 0,
+      commandId: 'cmd-1',
+    }),
+  ).toEqual({ version: 1, bindings: [] })
+  expect(
+    await f.api.sessionUpdate({
+      sessionId: 'owned',
+      extension: 'plugin/chat',
+      instanceId: 'bot-chat-123456',
+      mode: 'notify-approve',
+      expectedVersion: 1,
+      commandId: 'cmd-2',
+    }),
+  ).toEqual({ version: 1, bindings: [] })
+  expect(
+    await f.api.sessionUnbind({
+      sessionId: 'owned',
+      extension: 'plugin/chat',
+      instanceId: 'bot-chat-123456',
+      expectedVersion: 2,
+      commandId: 'cmd-3',
+    }),
+  ).toEqual({ version: 1, bindings: [] })
+  expect(f.call).toHaveBeenCalledWith('_agnes/v1/session.channels.list', { sessionId: 'owned' })
+  expect(f.call).toHaveBeenCalledWith(
+    '_agnes/v1/session.channels.bind',
+    expect.objectContaining({ sessionId: 'owned', commandId: 'cmd-1' }),
+  )
+  expect(f.call).toHaveBeenCalledWith(
+    '_agnes/v1/session.channels.update',
+    expect.objectContaining({ sessionId: 'owned', mode: 'notify-approve', commandId: 'cmd-2' }),
+  )
+  expect(f.call).toHaveBeenCalledWith(
+    '_agnes/v1/session.channels.unbind',
+    expect.objectContaining({ sessionId: 'owned', commandId: 'cmd-3' }),
+  )
+})

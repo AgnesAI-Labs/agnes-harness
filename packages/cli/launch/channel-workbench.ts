@@ -7,12 +7,17 @@ import {
   type SessionMeta,
 } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk'
+import { unifiedConnections } from './channel-connections.js'
 import { dedicatedChannels } from './channel-dedicated.js'
 
 export type Instance = {
   id: string
-  workspace: string
-  agent: string
+  label?: string
+  mode?: 'shared' | 'dedicated'
+  allowedWorkspaces?: string[]
+  unboundPolicy?: 'guide' | 'auto-create' | 'silent'
+  workspace?: string
+  agent?: string
   credentialRefs: Record<string, string>
   allowFrom: string[]
   requireMention: boolean
@@ -24,7 +29,15 @@ type Provider = {
   bindingAvailable: boolean
   [key: string]: unknown
 }
-type Binding = { sessionId: string; targetId: string; label: string; state: string }
+export type Binding = {
+  sessionId: string
+  targetId: string
+  label: string
+  state: string
+  mode?: 'sync' | 'notify-approve' | 'context-only'
+  verbosity?: 'concise' | 'verbose'
+  workspace?: string
+}
 type Pairing = {
   id: string
   label: string
@@ -32,7 +45,7 @@ type Pairing = {
   pairedAt: string
   running: boolean
 }
-type Health = {
+export type Health = {
   id: string
   version: number
   connection: { channel: string; daemon: string } | null
@@ -46,10 +59,41 @@ function refuse(): never {
   throw new Error('Channel workbench request refused')
 }
 
+async function listOwnedSessions(client: Client): Promise<SessionMeta[]> {
+  const items: SessionMeta[] = []
+  let cursor: string | undefined
+  const seen = new Set<string>()
+  do {
+    const page = await client.session.list({ limit: 100, ...(cursor ? { cursor } : {}) })
+    items.push(...page.items)
+    cursor = page.next
+    if (cursor && seen.has(cursor)) refuse()
+    if (cursor) seen.add(cursor)
+  } while (cursor)
+  return items.filter((item) => !item.archived)
+}
+
+function sessionChannelActions(client: Client) {
+  return {
+    sessionList: (params: Record<string, unknown>) =>
+      client.call<{ channels: Array<{ extension: string; providerId: string; instances: JsonValue }> }>(
+        '_agnes/v1/session.channels.list',
+        params,
+      ),
+    sessionBind: (params: Record<string, unknown>) =>
+      client.call<JsonValue>('_agnes/v1/session.channels.bind', params),
+    sessionUpdate: (params: Record<string, unknown>) =>
+      client.call<JsonValue>('_agnes/v1/session.channels.update', params),
+    sessionUnbind: (params: Record<string, unknown>) =>
+      client.call<JsonValue>('_agnes/v1/session.channels.unbind', params),
+  }
+}
+
 /** Private loopback workbench contract. Session facts and configuration merges stay server-owned. */
 export function channelWorkbench(client: Client, profile: string) {
   const catalog = async () =>
     (await client.call<{ providers: Provider[] }>('_agnes/v1/channels.catalog', {})).providers
+  const availability = async () => ({ providers: await catalog() })
   const scoped = async <T>(
     extension: string,
     service: string,
@@ -78,19 +122,7 @@ export function channelWorkbench(client: Client, profile: string) {
       return undefined
     }
   }
-  const sessions = async () => {
-    const items: SessionMeta[] = []
-    let cursor: string | undefined
-    const seen = new Set<string>()
-    do {
-      const page = await client.session.list({ limit: 100, ...(cursor ? { cursor } : {}) })
-      items.push(...page.items)
-      cursor = page.next
-      if (cursor && seen.has(cursor)) refuse()
-      if (cursor) seen.add(cursor)
-    } while (cursor)
-    return items.filter((item) => !item.archived)
-  }
+  const sessions = () => listOwnedSessions(client)
   const context = async (extension: string, sessionId: string, existingId?: string) => {
     const [providers, owned, runtime] = await Promise.all([
       catalog(),
@@ -239,11 +271,14 @@ export function channelWorkbench(client: Client, profile: string) {
   const pairing = async (params: Record<string, unknown>) =>
     client.call<Record<string, unknown>>('_agnes/v1/channels.pairing', params)
   return {
+    availability,
     overview,
     context,
     configure,
     remove,
     pairing,
     ...dedicatedChannels({ client, catalog, scoped, replay }),
+    ...unifiedConnections({ client, profile, catalog, sessions, scoped, replay }),
+    ...sessionChannelActions(client),
   }
 }

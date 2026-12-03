@@ -15,11 +15,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import {
-  CHANNEL_CONFIG_SCHEMA,
-  channelServiceCapabilities,
-  managedServiceCapabilities,
-} from '@agnes/extension-api'
+import { CHANNEL_CONFIG_SCHEMA, managedServiceCapabilities } from '@agnes/extension-api'
 import type { Block, ChannelSurfaceBlock } from '@agnes/extension-api/channel-contract'
 import { initializeHome } from '@agnes/host'
 import type { DecisionHandle, PackageOperationReceipt } from '@agnes/protocol'
@@ -71,6 +67,7 @@ const empty = { type: 'object', properties: {}, additionalProperties: false } as
 
 /** The part of the launcher's channel workbench this test drives. */
 type Workbench = {
+  availability(): Promise<{ providers: { extension: string; bindingAvailable: boolean }[] }>
   overview(): Promise<{
     channels: {
       provider: { extension: string }
@@ -80,6 +77,27 @@ type Workbench = {
   }>
   dedicatedContext(extension: string): Promise<{ instanceId: string; workspaces: { workspaceId: string }[] }>
   configureDedicated(params: Record<string, unknown>): Promise<{ receipt: { state: string } }>
+  sessionList(params: { sessionId: string }): Promise<{
+    channels: Array<{
+      extension: string
+      providerId: string
+      instances: Array<{
+        id: string
+        version: number
+        targets: Array<{ id: string; label: string; unavailable: boolean }>
+        bindings: Array<{ targetId: string; mode?: string; verbosity?: string; state: string }>
+      }>
+    }>
+  }>
+  sessionBind(
+    params: Record<string, unknown>,
+  ): Promise<{ version: number; bindings: Array<Record<string, unknown>> }>
+  sessionUpdate(
+    params: Record<string, unknown>,
+  ): Promise<{ version: number; bindings: Array<Record<string, unknown>> }>
+  sessionUnbind(
+    params: Record<string, unknown>,
+  ): Promise<{ version: number; bindings: Array<Record<string, unknown>> }>
 }
 
 async function bounded<T>(promise: Promise<T>, label: string): Promise<T> {
@@ -148,7 +166,8 @@ const adapter = () => {
     credentialOf(event) {
       return { kind: 'channel', channel: manifest.id, accountId: event.accountId, userId: event.sender.userId, chatId: event.chat.id, chatType: event.chat.type }
     },
-    capabilities() { return manifest.capabilities },
+    capabilities() { return { ...manifest.capabilities, read: { chats: true } } },
+    async listChats() { return { chats: [{ id: 'team-group', name: 'Team group', chatType: 'group' }] } },
   }
 }
 export const main = {
@@ -226,10 +245,8 @@ function writePlugins(root: string, workspace: string) {
         capabilities: {
           store: true,
           network: ['*'],
-          services: [
-            ...managedServiceCapabilities('channel', CHANNEL_CONFIG_SCHEMA),
-            ...channelServiceCapabilities(),
-          ],
+          // Deliberately omit legacy channelServiceCapabilities() to prove host-native session.channels.* works without them.
+          services: [...managedServiceCapabilities('channel', CHANNEL_CONFIG_SCHEMA)],
           managedServices: [service('channel')],
         },
       },
@@ -961,6 +978,103 @@ it.skipIf(process.platform === 'win32')(
         ?.instances.find((instance) => instance.id === dedicated.instanceId)
       expect(row).toMatchObject({ bindings: [], pairings: [] })
       expect(row?.intendedSession).toBeUndefined()
+
+      // Host-native session.channels.{list,bind,update,unbind} works without legacy 3 session services,
+      // session.fork does not inherit channel bindings, and session.archive auto-detaches active bindings.
+      expect(await workbench.availability()).toMatchObject({
+        providers: [expect.objectContaining({ extension, bindingAvailable: false })],
+      })
+      const parent = await client.session.new({ cwd: workspace })
+      await expect(parent.prompt('plain reply')).resolves.toMatchObject({ reason: 'completed' })
+      const { timeline } = await parent.projectUIOpening({ surface: 'tui' })
+      const forkAt = timeline.turns.findLast((turn) => turn.forkable && turn.endSeq !== undefined)?.endSeq
+      expect(forkAt, 'completed turn provides a fork boundary').toBeTypeOf('number')
+
+      const listed = await workbench.sessionList({ sessionId: parent.id })
+      const deskBot = listed.channels
+        .find((group) => group.extension === extension)
+        ?.instances.find((instance) => instance.id === 'desk-bot')
+      const teamTarget = deskBot?.targets.find((target) => target.label === 'Team group')
+      expect(deskBot, 'host-native list exposes desk-bot without legacy services').toBeDefined()
+      expect(teamTarget, 'listChats discovered Team group target').toBeDefined()
+
+      const bindParams = {
+        sessionId: parent.id,
+        extension,
+        instanceId: 'desk-bot',
+        targetId: teamTarget!.id,
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: deskBot!.version,
+        commandId: 'e2e-bind-1',
+      }
+      const bound = await workbench.sessionBind(bindParams)
+      expect(bound.bindings).toMatchObject([
+        { targetId: teamTarget!.id, mode: 'sync', verbosity: 'concise', state: 'active' },
+      ])
+      expect(await workbench.sessionBind(bindParams), 'same commandId replays idempotently').toEqual(bound)
+      await expect(
+        workbench.sessionBind({ ...bindParams, mode: 'context-only' }),
+        'different params on same commandId conflict',
+      ).rejects.toMatchObject({ data: { code: 'ID_CONFLICT' } })
+
+      const updated = await workbench.sessionUpdate({
+        sessionId: parent.id,
+        extension,
+        instanceId: 'desk-bot',
+        targetId: teamTarget!.id,
+        mode: 'notify-approve',
+        verbosity: 'verbose',
+        expectedVersion: bound.version,
+        commandId: 'e2e-update-1',
+      })
+      expect(updated.bindings).toMatchObject([
+        { targetId: teamTarget!.id, mode: 'notify-approve', verbosity: 'verbose', state: 'active' },
+      ])
+
+      const forked = await client.session.fork(parent.id, forkAt!)
+      const forkedDeskBot = (await workbench.sessionList({ sessionId: forked.id })).channels
+        .find((group) => group.extension === extension)
+        ?.instances.find((instance) => instance.id === 'desk-bot')
+      expect(forkedDeskBot?.bindings, 'forked session does not inherit channel bindings').toEqual([])
+      expect(
+        forkedDeskBot?.targets.find((target) => target.id === teamTarget!.id)?.unavailable,
+        'target remains occupied by parent before archive',
+      ).toBe(true)
+
+      await client.request('_agnes/v1/session.archive', { sessionId: parent.id, archived: true })
+      const afterArchive = (await workbench.sessionList({ sessionId: forked.id })).channels
+        .find((group) => group.extension === extension)
+        ?.instances.find((instance) => instance.id === 'desk-bot')
+      expect(
+        afterArchive?.targets.find((target) => target.id === teamTarget!.id)?.unavailable,
+        'archiving parent automatically detached its channel binding',
+      ).toBe(false)
+      expect(
+        (await workbench.overview()).channels
+          .find((group) => group.provider.extension === extension)
+          ?.instances.find((instance) => instance.id === 'desk-bot')?.bindings,
+      ).toEqual([])
+
+      const rebound = await workbench.sessionBind({
+        sessionId: forked.id,
+        extension,
+        instanceId: 'desk-bot',
+        targetId: teamTarget!.id,
+        mode: 'context-only',
+        expectedVersion: afterArchive!.version,
+        commandId: 'e2e-rebind-1',
+      })
+      expect(rebound.bindings).toMatchObject([{ targetId: teamTarget!.id, mode: 'context-only' }])
+      const unbound = await workbench.sessionUnbind({
+        sessionId: forked.id,
+        extension,
+        instanceId: 'desk-bot',
+        targetId: teamTarget!.id,
+        expectedVersion: rebound.version,
+        commandId: 'e2e-unbind-1',
+      })
+      expect(unbound.bindings).toEqual([])
     } catch (error) {
       failures.push(
         new Error(`${String(error)}\nSource daemon stderr:\n${running.log.stderr}`, { cause: error }),

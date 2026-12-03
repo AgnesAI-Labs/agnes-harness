@@ -21,11 +21,13 @@ import {
 import { ChannelBindings } from './bindings.js'
 import {
   type ChannelBridgeOptions,
+  discoverRowChats,
   type RunningInstanceRow,
   sameNonPolicyFields,
   startInstanceRow,
   stopInstanceRow,
   validateChannelConfiguration,
+  workspaceAllowed,
 } from './bridge-instance.js'
 import { credentialFingerprint } from './targets.js'
 
@@ -143,10 +145,36 @@ export async function startChannelBridge(
       const existing = currentById.get(instance.id)
       if (!existing || (!existing.failed && isDeepStrictEqual(existing.instance, instance))) continue
       if (!existing.failed && sameNonPolicyFields(existing.instance, instance) && existing.cfg) {
-        existing.cfg.allowFrom = [...instance.allowFrom]
-        existing.cfg.requireMention = instance.requireMention
-        existing.instance = structuredClone(instance)
-        continue
+        let nextWorkspace: string | undefined
+        let nextAllowedWorkspaces: string[] | undefined
+        let resolvedPaths = true
+        try {
+          if (instance.workspace !== undefined) nextWorkspace = await realpath(instance.workspace)
+          if (instance.allowedWorkspaces !== undefined) {
+            nextAllowedWorkspaces = await Promise.all(
+              instance.allowedWorkspaces.map((entry) => realpath(entry)),
+            )
+          }
+        } catch {
+          resolvedPaths = false
+        }
+        assertCurrent()
+        if (stopped) throw new Error('Channel resource is stopping')
+        if (resolvedPaths) {
+          if (nextWorkspace !== undefined) existing.workspace = nextWorkspace
+          else delete existing.workspace
+          if (nextAllowedWorkspaces !== undefined) existing.allowedWorkspaces = nextAllowedWorkspaces
+          else delete existing.allowedWorkspaces
+          existing.cfg.allowFrom = [...instance.allowFrom]
+          existing.cfg.requireMention = instance.requireMention
+          existing.cfg.unboundPolicy = instance.unboundPolicy ?? 'silent'
+          existing.cfg.workspace = nextWorkspace ?? ''
+          if (instance.agent && instance.agent !== 'default') existing.cfg.launchAgent = instance.agent
+          else delete existing.cfg.launchAgent
+          existing.instance = structuredClone(instance)
+          await existing.bindings.reconcileWorkspacePolicy()
+          continue
+        }
       }
       toRestart.add(instance.id)
       currentById.delete(instance.id)
@@ -250,11 +278,17 @@ export async function startChannelBridge(
       async session(session) {
         assertCurrent()
         const workspace = await realpath(session.workspace)
+        const eligible = liveRows().filter((row) => workspaceAllowed(row, workspace))
+        await Promise.all(eligible.map((row) => discoverRowChats(row, provider.id, assertCurrent)))
+        assertCurrent()
         return {
-          instances: liveRows()
-            .filter((row) => row.workspace === workspace)
+          instances: eligible
+            .filter((row) => !row.rowStopping && !row.rowEnded && workspaceAllowed(row, workspace))
             .map((row) => ({
               id: row.id,
+              ...(row.instance.label !== undefined ? { label: row.instance.label } : {}),
+              mode: row.instance.mode ?? 'shared',
+              unboundPolicy: row.instance.unboundPolicy ?? 'silent',
               connection: row.active?.status() ?? null,
               ...(row.failed ? { recovery: true, failed: row.failed } : {}),
               ...row.bindings.view(session.id),
@@ -263,10 +297,10 @@ export async function startChannelBridge(
       },
       async binding(action, input, session) {
         assertCurrent()
-        const row = liveRows().find((row) => row.id === input.instanceId)
-        if (!row || row.workspace !== (await realpath(session.workspace)))
-          throw new Error('Channel workspace differs from session')
-        return await row.bindings.change(action, input, session.id)
+        const workspace = await realpath(session.workspace)
+        const row = liveRows().find((row) => row.id === input.instanceId && workspaceAllowed(row, workspace))
+        if (!row) throw new Error('Channel workspace differs from session')
+        return await row.bindings.change(action, input, session.id, workspace)
       },
       status() {
         assertCurrent()
@@ -274,6 +308,9 @@ export async function startChannelBridge(
           provider: provider.id,
           instances: liveRows().map((row) => ({
             id: row.id,
+            ...(row.instance.label !== undefined ? { label: row.instance.label } : {}),
+            mode: row.instance.mode ?? 'shared',
+            unboundPolicy: row.instance.unboundPolicy ?? 'silent',
             connection: row.active?.status() ?? null,
             ...(row.failed ? { recovery: true, failed: row.failed } : {}),
             ...row.bindings.summary(),
