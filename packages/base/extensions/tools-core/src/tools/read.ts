@@ -344,13 +344,19 @@ export const readTool = defineTool({
             return toolFailure(ctx, 'FS_ARTIFACT_READ', 'Invalid text artifact or UTF-8 cursor.')
           let end = Math.min(bytes.length, offset + Math.max(4, ctx.outputMaxBytes))
           while (end > offset && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--
+          const cursorDec = new TextDecoder('utf-8', { ignoreBOM: true })
+          const rawSlice = cursorDec.decode(bytes.subarray(offset, end))
+          let text = rawSlice
+          let pageEvidence: ReturnType<typeof sourcePageEvidence> = []
+          if (offset > 0) {
+            const prefix = cursorDec.decode(bytes.subarray(0, offset))
+            const full = prefix + rawSlice + cursorDec.decode(bytes.subarray(end))
+            text = continuationRows(full, 2, evidence)(rawSlice, prefix.length)
+            pageEvidence = sourcePageEvidence(evidence, 1, 1)
+          }
           return {
-            content: [
-              {
-                type: 'text',
-                text: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(offset, end)),
-              },
-            ],
+            content: [{ type: 'text', text }],
+            ...(pageEvidence.length ? { details: { pageEvidence } } : {}),
             structured: {
               pagedSource: true,
               total_bytes: ref.size,

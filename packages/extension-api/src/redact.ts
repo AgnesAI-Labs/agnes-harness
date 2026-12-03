@@ -65,33 +65,40 @@ export interface RedactionEdit {
 }
 
 // A log window can start inside a PEM block. Recover complete base64 lines before an orphan footer
-// while also matching standard 5-dash multi-word PEM headers in linear time.
+// while also matching standard 5-dash multi-word PEM headers and closing only on the matching label.
 const PEM_MARKER =
-  /(?:-{1,5}|\b)(BEGIN|END) (?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED|ED25519) )?PRIVATE KEY-{0,5}|-----(BEGIN|END) (?:[A-Z0-9-]{1,24} ){1,3}PRIVATE KEY-----/g
+  /(?:-{1,5}|\b)(BEGIN|END) ((?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED|ED25519) )?PRIVATE KEY)-{0,5}|-----(BEGIN|END) ((?:[A-Z0-9-]{1,24} ){1,3}PRIVATE KEY)-----/g
 
 function* privateKeyEdits(text: string): Generator<RedactionEdit> {
-  let start: number | undefined
+  let open: { from: number; label: string } | undefined
   let lastEnd = 0
   for (const match of text.matchAll(PEM_MARKER)) {
-    const kind = match[1] ?? match[2]
+    const kind = match[1] ?? match[3]
+    const label = (match[2] ?? match[4])!
     if (kind === 'BEGIN') {
-      start ??= match.index
+      open ??= { from: match.index, label }
       continue
     }
-    let from = start ?? match.index
-    if (start === undefined) {
-      while (from > lastEnd && text[from - 1] === '\n') {
-        const previous = from <= 1 ? 0 : text.lastIndexOf('\n', from - 2) + 1
-        if (previous < lastEnd || !/^[A-Za-z0-9+/=_-]+\r?$/.test(text.slice(previous, from - 1))) break
-        from = previous
-      }
+    if (open !== undefined) {
+      if (label !== open.label) continue
+      const end = match.index + match[0].length
+      yield { from: open.from, to: end, replacement: '[REDACTED:pem]', kind: 'pem' }
+      lastEnd = end
+      open = undefined
+      continue
+    }
+    let from = match.index
+    while (from > lastEnd && text[from - 1] === '\n') {
+      const previous = from <= 1 ? 0 : text.lastIndexOf('\n', from - 2) + 1
+      if (previous < lastEnd || !/^[A-Za-z0-9+/=_-]+\r?$/.test(text.slice(previous, from - 1))) break
+      from = previous
     }
     const end = match.index + match[0].length
     yield { from, to: end, replacement: '[REDACTED:pem]', kind: 'pem' }
     lastEnd = end
-    start = undefined
   }
-  if (start !== undefined) yield { from: start, to: text.length, replacement: '[REDACTED:pem]', kind: 'pem' }
+  if (open !== undefined)
+    yield { from: open.from, to: text.length, replacement: '[REDACTED:pem]', kind: 'pem' }
 }
 
 function* urlCredentialEdits(text: string): Generator<RedactionEdit> {

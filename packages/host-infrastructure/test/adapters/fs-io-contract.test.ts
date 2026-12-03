@@ -183,6 +183,17 @@ describe.each(FIXTURES)('FsIo contract through the fence: %s', { timeout: 30_000
     expect(dec(await fs.read('real-parent/new'))).toBe('admitted parent')
     fixtureRoot.link('dangling', join(fixtureRoot.root, 'missing'))
     await expect(fs.writeVersioned!('dangling', Buffer.from('unwanted'), null)).rejects.toThrow()
+    const write = TOOLS_CORE.find((tool) => tool.name === 'write')!
+    const writeCtx = fakeToolContext({ cwd: fixtureRoot.root, sessionKey: 'dangling-create' })
+    Object.assign(writeCtx.fs, {
+      readVersioned: fs.readVersioned,
+      writeVersioned: fs.writeVersioned,
+      resolveResource: (p: string) => fs.canonicalize(p),
+    })
+    await expect(write.execute({ path: 'dangling', content: 'unwanted' }, writeCtx)).rejects.toThrow(
+      'contains a symbolic link or alias',
+    )
+    expect(await fixtureRoot.io.lstat(join(fixtureRoot.root, 'missing'))).toBeUndefined()
     const read = await fs.readVersioned!('observed', 2)
     expect(dec(read.bytes)).toBe('ab')
     fixtureRoot.seed('observed', 'new content')

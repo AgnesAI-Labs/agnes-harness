@@ -123,7 +123,11 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
               ],
               details: { code: 'FS_STALE_VERSION', path: args.path },
             }
-          writtenVersion = await ctx.fs.writeVersioned(target, after, currentVersion ?? null)
+          writtenVersion = await ctx.fs.writeVersioned(
+            existed ? target : args.path,
+            after,
+            currentVersion ?? null,
+          )
         } catch (e) {
           const code = (e as { code?: string } | null)?.code
           const uncertain = ['ESTALE', 'EEXIST', 'ENOENT', 'FS_WRITE_OUTCOME_UNKNOWN'].includes(code ?? '')

@@ -185,6 +185,8 @@ async function beforeToolCall(
     (deniedBy) => {
       source = deniedBy
     },
+    undefined,
+    true,
   )
   return decision.allow ? undefined : { reason: decision.reason, rows: deniedCallRows(s, call, source) }
 }

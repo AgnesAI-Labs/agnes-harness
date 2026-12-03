@@ -115,6 +115,18 @@ describe('guardOutput', () => {
     // Which limit was hit is part of the message, so the model is told why it lost the middle.
     expect(r.text).toContain(`over the ${maxBytes}-byte limit`)
     expect(r.text).not.toContain('line limit')
+    const secretPayload =
+      'a'.repeat(headBytes - 9) + ' sk_live_51SplitCursorSecret9999 ' + 'z'.repeat(maxBytes)
+    const secretSpill = await guardOutput(ctx, secretPayload)
+    const maskedPage = await readTool.execute(
+      { path: secretSpill.page!.artifact_uri + '&cursor=' + secretSpill.page!.next_cursor },
+      ctx,
+    )
+    expect(maskedPage.content[0]).toMatchObject({ type: 'text' })
+    expect((maskedPage.content[0] as { text: string }).text).not.toContain('SplitCursorSecret9999')
+    expect(
+      (maskedPage.details as { pageEvidence?: unknown[] } | undefined)?.pageEvidence?.length,
+    ).toBeGreaterThan(0)
   })
 
   it('spills over the line limit even when the text is small, and says so', async () => {

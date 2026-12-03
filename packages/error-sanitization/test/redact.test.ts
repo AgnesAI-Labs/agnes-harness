@@ -154,6 +154,9 @@ describe('redact', () => {
 it('removes synthetic Ark credentials split by display controls', () => {
   const body = 'synthetic_observer_fixture'
   expect(redactText('ark-\u200b' + body, DEFAULT_RULES).text).not.toContain(body)
+  expect(redactText('benchmark-run dark-mode bookmark-icon', DEFAULT_RULES).text).toBe(
+    'benchmark-run dark-mode bookmark-icon',
+  )
 })
 
 it('handles custom matches across scan windows and rejects ambiguous repetitions', () => {

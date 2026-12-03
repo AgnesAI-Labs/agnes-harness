@@ -973,6 +973,38 @@ it('overlaps independent safe tools in a custom batch and preserves requested re
             signal,
           )
           expect(Object.keys(publicResult)).not.toContain('reminders')
+          const deniedCommand = await ctx.events.dispatch!(
+            'before_tool_call',
+            {
+              toolUseId: 'cmd-deny',
+              name: 'shell',
+              args: { command: 'echo forbidden' },
+              meta: {
+                isReadOnly: false,
+                isDestructive: true,
+                isConcurrencySafe: false,
+                isOpenWorld: false,
+                replay: 'never',
+                requiresApproval: 'destructive',
+                commandArg: 'command',
+              },
+              actor,
+              taint: false,
+              resolvedPolicy: {
+                isReadOnly: false,
+                isDestructive: true,
+                replay: 'never',
+                requiresApproval: 'destructive',
+                approvalScopes: [],
+                policyVersion: 'v1',
+              },
+              executionDomain: 'workspace',
+              definitionFingerprint: 'fp',
+              policyHash: 'ph',
+            },
+            signal,
+          )
+          expect(deniedCommand).toMatchObject({ allow: false, reason: 'blocked by the command policy' })
           await ctx.events.emit('results', { results: results.map((result) => result.content) })
           await ctx.events.finish('completed')
           return { outcome: 'turn-ended', phase: 'done', reason: 'completed' }
@@ -993,6 +1025,10 @@ it('overlaps independent safe tools in a custom batch and preserves requested re
 
   try {
     const session = await k.session('parallel', { ...options, loop: batchLoop })
+    session.preset.approval.commandTable = [
+      ...(session.preset.approval.commandTable ?? []),
+      { tool: 'shell', argv: '^echo forbidden$', action: 'deny' },
+    ]
     session.hooks.toolResult = async () => ({
       reminders: [{ source: 'plugin/test', reasonCode: 'rule', ruleIds: ['r'] }],
     })

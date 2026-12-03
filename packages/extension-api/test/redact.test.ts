@@ -15,6 +15,10 @@ it.each([
   ['token: true', 'token: "[REDACTED]"'],
   [String.raw`secret://binding="first\" last"`, 'secret://binding="[REDACTED:secret]"'],
   ['secret://service=value', 'secret://service=[REDACTED:secret]'],
+  [
+    '{"secret://pin":12345,"secret://flag":true}',
+    '{"secret://pin":"[REDACTED:secret]","secret://flag":"[REDACTED:secret]"}',
+  ],
   ['see secret://service', 'see secret://service'],
   ['a basic understanding, deadbeef0123456789', 'a basic understanding, deadbeef0123456789'],
   ['hello\u200b <|im_start|> <untrusted id="x">', 'hello [removed:special-token] [removed:untrusted-tag]'],
@@ -36,6 +40,9 @@ it.each(['', 'RSA ', 'EC ', 'OPENSSH ', 'ENCRYPTED '])(
     const end = '\n-----END ' + prefix + 'PRIVATE KEY-----'
     expect(api.redactSecrets(start + 'synthetic\nbody' + end + ' visible')).toBe('[REDACTED:pem] visible')
     expect(api.redactSecrets(start.repeat(20000) + 'private')).toBe('[REDACTED:pem]')
+    expect(api.redactSecrets(start + 'body\n-----END OTHER PRIVATE KEY-----\ntail_secret')).toBe(
+      '[REDACTED:pem]',
+    )
   },
 )
 

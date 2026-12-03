@@ -84,7 +84,7 @@ export function redactVendorTextBlocks(values: unknown[], mask: string): unknown
 type Range = { start: number; end: number; kind: string }
 const patterns: ReadonlyArray<readonly [string, RegExp]> = [
   ...VENDOR_CREDENTIALS,
-  ['secret', /(?:ark-|sk-ant-|xox[baprs]-|agh_sk_)[\w-]+/g],
+  ['secret', /(?:\b|(?<=_))(?:ark-|sk-ant-|xox[baprs]-|agh_sk_)[\w-]+/g],
   ['secret', /\bBearer\s+([^\s"',;<>]+)/gi],
 ]
 

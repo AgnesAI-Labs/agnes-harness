@@ -1,4 +1,5 @@
 const referenceBinding = /(?:"secret:\/\/[^"\s]+"|'secret:\/\/[^'\s]+'|secret:\/\/[^\s"'=:]+)\s*[:=]\s*/g
+const JSON_LITERAL = /^(?:-?\d[\d.eE+-]*|true|false|null)$/
 
 export function* referenceBindingEdits(
   text: string,
@@ -25,7 +26,9 @@ export function* referenceBindingEdits(
     if (quote === '{' || quote === '[') continue
     while (end < text.length && !/[\s,;}]/.test(text[end]!)) end++
     if (end === start) continue
-    yield { from: start, to: end, replacement: placeholder, kind: 'secret' }
+    const value = text.slice(start, end)
+    const replacement = JSON_LITERAL.test(value) ? `"${placeholder}"` : placeholder
+    yield { from: start, to: end, replacement, kind: 'secret' }
     pattern.lastIndex = end
   }
 }

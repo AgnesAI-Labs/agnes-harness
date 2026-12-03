@@ -793,7 +793,7 @@ export function buildToolContext(
       ...(files.writeVersioned
         ? {
             writeVersioned: (path: string, data: Uint8Array, expected: string | null) =>
-              write(() => files.writeVersioned!(resource(path), data, expected)),
+              write(() => files.writeVersioned!(expected === null ? path : resource(path), data, expected)),
           }
         : {}),
       ...(d.fsOps.create
