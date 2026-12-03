@@ -30,13 +30,13 @@
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-more {
     display: none;
   }
-  /* Quiet scope switch inside the sidebar: no raised white card that competes with the active page. */
+  /* Slim 26px macOS NSSegmentedControl for Local / Cloud scope switch. */
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-list {
     width: 100%;
     gap: var(--s2);
     padding: 2px;
-    border-radius: var(--radius-control);
-    background: var(--agnes-bg-hover);
+    border-radius: var(--radius-sm);
+    background: var(--agnes-segment-track);
     box-shadow: none;
   }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab {
@@ -44,24 +44,27 @@
     z-index: 1;
     flex: 1;
     min-inline-size: 0;
+    height: 1.375rem;
+    min-height: 1.375rem;
     justify-content: center;
     margin: 0;
-    padding-block: 0.25rem;
-    border-radius: calc(var(--radius-control) - 2px);
+    padding-block: 0;
+    border-radius: calc(var(--radius-sm) - 2px);
     color: var(--agnes-text-secondary);
     background: transparent;
     font-size: var(--font-size-xs);
     font-weight: var(--font-weight-medium);
     transition:
       background-color var(--transition-fast),
-      color var(--transition-fast);
+      color var(--transition-fast),
+      box-shadow var(--transition-fast);
   }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab:hover:not(.ant-tabs-tab-active) {
     color: var(--agnes-text-primary);
   }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active {
-    background: var(--agnes-bg-selected);
-    box-shadow: none;
+    background: var(--agnes-bg-control);
+    box-shadow: var(--shadow-raised);
   }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
     color: var(--agnes-text-primary);

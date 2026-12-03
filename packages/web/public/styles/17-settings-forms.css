@@ -205,7 +205,7 @@
     justify-content: space-between;
     gap: var(--s16);
     padding: var(--s16) var(--s20);
-    border-bottom: 1px solid var(--agnes-line-primary);
+    border-bottom: 1px solid var(--agnes-line-subtle);
   }
   #config-form .config-detail-heading .eyebrow {
     margin-bottom: var(--s4);
@@ -487,7 +487,7 @@
     justify-content: space-between;
     gap: var(--s16);
     padding: var(--s16) var(--s20);
-    border-top: 1px solid var(--agnes-line-primary);
+    border-top: 1px solid var(--agnes-line-subtle);
     background: var(--agnes-bg-surface);
   }
   /* Actions end at the trailing edge whether or not a status sits on the left. */
@@ -537,6 +537,7 @@
       margin: 0;
       border: 0;
       border-radius: 0;
+      background: var(--agnes-bg-page);
     }
     #config-form {
       grid-template-columns: 1fr;

@@ -97,7 +97,7 @@
   .agh-btn--link:is(:hover, :focus-visible):not(:disabled):not([aria-disabled="true"]) {
     text-decoration: underline;
   }
-  /* Destructive: a soft red fill with a crisp 3:1 danger outline; the label carries the colour. */
+  /* Destructive: soft rose fill with whisper rose hairline; the label carries the colour. */
   .agh-btn--danger:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-status-danger-text);
     border-color: var(--agnes-danger-border);
@@ -140,7 +140,7 @@
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button)[aria-disabled="true"] {
     color: var(--agnes-text-tertiary);
     background: var(--agnes-bg-subtle);
-    border-color: var(--agnes-line-subtle);
+    border-color: transparent;
     box-shadow: none;
     opacity: 1;
     cursor: not-allowed;
@@ -185,11 +185,11 @@
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-control);
     border-color: var(--agnes-control-border);
-    box-shadow: var(--shadow-hairline);
+    box-shadow: var(--shadow-control);
   }
   .agh-btn--secondary:hover:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
-    background: color-mix(in srgb, var(--agnes-bg-control) 95%, var(--agnes-text-primary));
+    background: var(--agnes-bg-control-hover);
     border-color: var(--agnes-control-border-hover);
   }
   /* Keyboard hint: one small rounded keycap per key, a light fill and no outline, never the primary
@@ -782,21 +782,45 @@
   }
   /* Shared settings page order: heading, banner, toolbar, content, dirty save bar. */
   :is(.agnes-settings-card, .config-card) {
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
-    box-shadow: var(--elevation-0);
+    box-shadow: var(--shadow-card);
   }
-  /* Icon tile: the small tinted square that leads a row, a card header or an empty state. */
+  /* Icon tile: satin macOS Sequoia squircle with optional category tint. */
   .agh-icon-tile {
     flex: 0 0 auto;
     display: grid;
     place-items: center;
-    width: 28px;
-    height: 28px;
-    border-radius: var(--radius-chip);
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-tile);
     color: var(--agnes-icon-secondary);
     background: var(--agnes-bg-fill);
+  }
+  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="azure"] {
+    background: var(--agnes-tile-azure-bg);
+    color: var(--agnes-tile-azure-fg);
+  }
+  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="indigo"] {
+    background: var(--agnes-tile-indigo-bg);
+    color: var(--agnes-tile-indigo-fg);
+  }
+  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="emerald"] {
+    background: var(--agnes-tile-emerald-bg);
+    color: var(--agnes-tile-emerald-fg);
+  }
+  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="amber"] {
+    background: var(--agnes-tile-amber-bg);
+    color: var(--agnes-tile-amber-fg);
+  }
+  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="violet"] {
+    background: var(--agnes-tile-violet-bg);
+    color: var(--agnes-tile-violet-fg);
+  }
+  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="slate"] {
+    background: var(--agnes-tile-slate-bg);
+    color: var(--agnes-tile-slate-fg);
   }
   .agnes-settings-page[data-layout] {
     width: 100%;
@@ -989,12 +1013,16 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: var(--s32);
-    height: var(--s32);
+    width: 2.125rem;
+    height: 2.125rem;
     flex: 0 0 auto;
-    border-radius: var(--radius-chip);
+    border-radius: var(--radius-tile);
     color: var(--agnes-icon-secondary);
     background: var(--agnes-bg-fill);
+  }
+  .agh-list-row > .agh-list-row-icon > svg {
+    width: 1.125rem;
+    height: 1.125rem;
   }
   .agh-list-row-copy {
     flex: 1;
@@ -2219,7 +2247,7 @@
   /* Group: a single quiet elevated card around setting rows; rows are divided, never boxed again. */
   .agnes-settings-group {
     min-width: 0;
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
     box-shadow: var(--shadow-card);
@@ -2232,7 +2260,7 @@
     content: "";
     position: absolute;
     inset: 0 var(--s16) auto;
-    border-top: 1px solid var(--agnes-line-primary);
+    border-top: 1px solid var(--agnes-line-subtle);
     pointer-events: none;
   }
   /* Prose that is not made of setting rows keeps one rhythm: a paragraph, then one divided
@@ -3100,7 +3128,7 @@
     min-width: 0;
     box-sizing: border-box;
     padding: var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
     box-shadow: var(--shadow-card);
@@ -3116,7 +3144,7 @@
   .agnes-settings-modes > div:has(input:checked) {
     border-color: var(--agnes-brand-primary);
     box-shadow:
-      0 0 0 1px var(--agnes-brand-primary),
+      0 0 0 2.5px var(--agnes-focus-ring-soft),
       var(--shadow-card);
     background: var(--agnes-bg-surface-tinted);
   }

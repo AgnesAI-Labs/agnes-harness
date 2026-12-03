@@ -5,7 +5,21 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    background: var(--agnes-bg-app-content);
+    background: var(--agnes-bg-page);
+  }
+  main:not([data-home-page]) {
+    background: var(--agnes-bg-canvas);
+  }
+  /* Desktop floating macOS Sequoia window-in-window content sheet. */
+  @media (min-width: 901px) {
+    body[data-agnes-region="app"]:not([data-agh-backend-frame="cloud"]) main {
+      height: calc(100dvh - 16px);
+      margin: 8px 8px 8px 0;
+      border: 1px solid var(--agnes-line-subtle);
+      border-radius: 14px;
+      box-shadow: var(--shadow-sheet);
+      overflow: hidden;
+    }
   }
   /* The main area is focusable only as the skip link's target. A ring around the whole pane says
    nothing about where typing goes, so it draws none; the next Tab lands on a real control. */
@@ -23,8 +37,8 @@
     gap: var(--s8);
     min-height: 2.75rem;
     padding: 0 var(--s12) 0 var(--s16);
-    border-bottom: var(--hairline) solid var(--agnes-line-hairline);
-    background: var(--agnes-bg-app-content);
+    border-bottom: var(--hairline) solid var(--agnes-line-subtle);
+    background: var(--agnes-bg-canvas);
   }
   .topbar {
     min-width: 0;
@@ -289,7 +303,7 @@
     width: 100%;
     min-height: 0;
     overflow: hidden;
-    background: var(--agnes-bg-app-content);
+    background: transparent;
   }
   .conversation-region-root {
     position: absolute;

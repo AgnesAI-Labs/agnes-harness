@@ -6,7 +6,7 @@ import { ADMIN_LIST_LOCALE_NAMESPACE, adminListLocaleCatalog } from './locales/a
 import { PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog } from './locales/plugin-presentation.js'
 import type { PluginPresentation } from './plugin-presentation.js'
 import { PluginPrimaryStatus } from './plugin-primary-status.js'
-import { PluginPurposeBadges, PluginSourceBadge, pluginIconName } from './plugin-purpose.js'
+import { PluginPurposeBadges, PluginSourceBadge, pluginIconName, pluginIconTone } from './plugin-purpose.js'
 import { SettingsDetails, SettingsList, SettingsState } from './settings-layout.js'
 import { Button } from './ui/button.js'
 import { EmptyState } from './ui/empty-state.js'
@@ -327,7 +327,8 @@ export function PluginList({
               data-plugin-version={item.version}
               data-tab={tab}
               data-highlighted={highlighted === item.id || undefined}
-              icon={<Icon name={pluginIconName(item.id)} size={20} />}
+              icon={<Icon name={pluginIconName(item.id, item.provides)} size={20} />}
+              iconTone={pluginIconTone(item)}
               titleClassName="plugin-details-button"
               title={displayName}
               titleLabel={t('row.details', { id: displayName })}

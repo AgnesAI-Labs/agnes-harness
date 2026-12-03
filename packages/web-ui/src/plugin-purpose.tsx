@@ -5,18 +5,75 @@ import { type PluginPresentation, type PluginPurposeItem, pluginOrigin } from '.
 import { SettingsTechnicalDetails } from './settings-layout.js'
 import { Badge } from './ui/badge.js'
 import type { IconName } from './ui/icon-set.js'
+import type { IconTileTone } from './ui/icon-tile.js'
 import { MetaText } from './ui/tag.js'
 import { useUiText } from './ui-locale.js'
 
-const PLUGIN_ICONS = new Map<string, IconName>([
-  ['@agnes/plugin-helper', 'puzzle'],
-  ['@agnes/document-reader', 'file-text'],
-  ['@agnes/skill-helper', 'sparkles'],
-  ['@agnes/mcp-helper', 'plug'],
+type PluginGlyph = Readonly<{ icon: IconName; tone: IconTileTone }>
+
+const PLUGIN_GLYPHS = new Map<string, PluginGlyph>([
+  ['@agnes/browser', { icon: 'globe', tone: 'azure' }],
+  ['@agnes/conversation-ui', { icon: 'message-square', tone: 'azure' }],
+  ['@agnes/deliverables-ui', { icon: 'folder-open', tone: 'amber' }],
+  ['@agnes/document-reader', { icon: 'file-text', tone: 'emerald' }],
+  ['@agnes/goal-ui', { icon: 'activity', tone: 'emerald' }],
+  ['@agnes/interaction-ui', { icon: 'sliders-horizontal', tone: 'violet' }],
+  ['@agnes/jev-loop', { icon: 'route', tone: 'indigo' }],
+  ['@agnes/judgment', { icon: 'shield-check', tone: 'violet' }],
+  ['@agnes/mcp-helper', { icon: 'plug', tone: 'emerald' }],
+  ['@agnes/navigation-ui', { icon: 'panel-left', tone: 'slate' }],
+  ['@agnes/plugin-helper', { icon: 'puzzle', tone: 'violet' }],
+  ['@agnes/skill-helper', { icon: 'sparkles', tone: 'amber' }],
+  ['@agnes/superagent', { icon: 'bot', tone: 'indigo' }],
 ])
 
-/** Known package IDs carry purpose across locales; other plugins keep the generic glyph. */
-export const pluginIconName = (id: string): IconName => PLUGIN_ICONS.get(id) ?? 'puzzle'
+const KEYWORD_TONES: readonly (readonly [RegExp, IconTileTone])[] = [
+  [/browser|web|search|http|fetch|crawl|url|ui|panel|view|card|nav/i, 'azure'],
+  [/agent|bot|assistant|chat|loop|dag|plan|route|workflow|batch/i, 'indigo'],
+  [/mcp|bridge|connect|plug|doc|read|pdf|markdown|note|wiki|goal/i, 'emerald'],
+  [/skill|prompt|spark|magic|file|folder|deliver|storage|drive/i, 'amber'],
+  [/policy|guard|shield|auth|security|judgment|audit|review/i, 'violet'],
+  [/code|dev|sandbox|docker|terminal|git|shell|cli/i, 'slate'],
+]
+
+const TONE_CYCLE: readonly IconTileTone[] = ['azure', 'indigo', 'emerald', 'amber', 'violet', 'slate']
+
+function hashTone(seed: string): IconTileTone {
+  let hash = 0
+  for (let index = 0; index < seed.length; index += 1) {
+    hash = (hash * 31 + seed.charCodeAt(index)) >>> 0
+  }
+  return TONE_CYCLE[hash % TONE_CYCLE.length] ?? 'slate'
+}
+
+function glyphForProvides(provides?: readonly string[]): PluginGlyph | undefined {
+  if (!provides?.length) return undefined
+  if (provides.includes('bundle')) return { icon: 'bot', tone: 'indigo' }
+  if (provides.includes('skills')) return { icon: 'sparkles', tone: 'amber' }
+  if (provides.includes('mcp')) return { icon: 'plug', tone: 'emerald' }
+  if (provides.includes('ui')) return { icon: 'panel-left', tone: 'azure' }
+  if (provides.includes('tool')) return { icon: 'code', tone: 'violet' }
+  return undefined
+}
+
+/** Known package IDs and declared capabilities carry purposeful glyphs; arbitrary IDs keep puzzle. */
+export const pluginIconName = (id: string, provides?: readonly string[]): IconName =>
+  PLUGIN_GLYPHS.get(id)?.icon ?? glyphForProvides(provides)?.icon ?? 'puzzle'
+
+/** Category-tinted squircle palette tone for installed rows and marketplace cards. */
+export const pluginIconTone = (item: {
+  id: string
+  provides?: readonly string[] | undefined
+}): IconTileTone => {
+  const known = PLUGIN_GLYPHS.get(item.id)
+  if (known) return known.tone
+  const byProvides = glyphForProvides(item.provides)
+  if (byProvides) return byProvides.tone
+  for (const [pattern, tone] of KEYWORD_TONES) {
+    if (pattern.test(item.id)) return tone
+  }
+  return hashTone(item.id)
+}
 
 /** Where the plugin comes from: built in, official, community, local or an example. */
 export function PluginSourceBadge({ item }: { item: PluginPurposeItem }) {

@@ -52,10 +52,10 @@
   :is(.agh-page-title, .agnes-settings-page > .agnes-settings-page-heading h2, .agnes-settings-page-top h2) {
     margin: 0;
     color: var(--agnes-text-primary);
-    font-size: var(--font-size-title);
-    font-weight: var(--font-weight-bold);
-    line-height: var(--line-title);
-    letter-spacing: var(--tracking-title);
+    font-size: var(--font-size-2xl);
+    font-weight: var(--font-weight-semibold);
+    line-height: 1.9rem;
+    letter-spacing: -0.025em;
     text-wrap: balance;
     overflow-wrap: anywhere;
   }
@@ -71,12 +71,12 @@
     line-height: 1.6;
     text-wrap: pretty;
   }
-  /* The label sits on the upper left of its group; the hierarchy is size and space. */
+  /* The label sits on the upper left of its group; quiet 12px medium Apple HIG hierarchy. */
   :is(.agh-group-label, .agnes-settings-section-heading h3, .agnes-settings-section > h3) {
     margin: 0;
     color: var(--agnes-text-secondary);
-    font-size: var(--font-size-caption);
-    font-weight: var(--font-weight-semibold);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
   }
   :is(.agh-group-label, .agnes-settings-section > h3) {
@@ -94,8 +94,8 @@
 
   /* ── 2. Shape: hairlines on dense screens, continuous corners where supported ────── */
   :is(.agnes-settings-card, .config-card, .agnes-settings-group) {
-    border-width: var(--hairline);
-    border-color: var(--agnes-line-hairline);
+    border-width: 1px;
+    border-color: var(--agnes-line-subtle);
   }
   .agnes-settings-group > * + *::before {
     border-top-width: var(--hairline);
@@ -152,14 +152,14 @@
   }
 
   /* ── 3. Controls ─────────────────────────────────────────────────────────────────── */
-  /* Buttons: crisp macOS/Linear hairline control surface for secondary actions, lit top edge on primary. */
+  /* Buttons: weightless macOS Sequoia satin micro-bevel secondary buttons, specular primary edge. */
   :is(.agh-btn--secondary, .secondary-button):not(:disabled):not([aria-disabled="true"]) {
     background: var(--agnes-bg-control);
     border-color: var(--agnes-control-border);
-    box-shadow: var(--shadow-hairline);
+    box-shadow: var(--shadow-control);
   }
   :is(.agh-btn--secondary, .secondary-button):hover:not(:disabled):not([aria-disabled="true"]) {
-    background: color-mix(in srgb, var(--agnes-bg-control) 95%, var(--agnes-text-primary));
+    background: var(--agnes-bg-control-hover);
     border-color: var(--agnes-control-border-hover);
   }
   :is(.agh-btn--primary, .primary-button, .agh-btn--danger-filled):not(:disabled):not(
@@ -168,7 +168,7 @@
     box-shadow: var(--shadow-control-primary);
   }
   :is(.agh-btn--secondary, .secondary-button):focus-visible:not(:disabled):not([aria-disabled="true"]) {
-    box-shadow: var(--focus-line), var(--shadow-hairline);
+    box-shadow: var(--focus-line), var(--shadow-control);
   }
   :is(.agh-btn--primary, .primary-button, .agh-btn--danger-filled):focus-visible:not(:disabled):not(
     [aria-disabled="true"]
@@ -202,7 +202,7 @@
       filter var(--transition-fast);
   }
 
-  /* Switch (Ant-backed): 38×22 track, 18px knob that settles on a spring. */
+  /* Switch (Ant-backed): 34×20 macOS Sequoia track, 16px knob that settles on a spring. */
   .agnes-ui-switch.ant-switch {
     --ant-switch-track-height: var(--switch-height);
     --ant-switch-track-min-width: var(--switch-width);
@@ -210,11 +210,17 @@
     --ant-switch-track-padding: calc((var(--switch-height) - var(--switch-knob)) / 2);
     --ant-switch-handle-bg: var(--agnes-switch-knob);
     --ant-switch-handle-shadow: var(--shadow-knob);
-    /* AGH has one switch size: antd's small size reads these instead, so they name the same proportions. */
+    /* AGH has one switch size: default and small share identical track, knob, and inner lane margins. */
     --ant-switch-track-height-sm: var(--switch-height);
     --ant-switch-track-min-width-sm: var(--switch-width);
     --ant-switch-handle-size-sm: var(--switch-knob);
-    /* antd's default inner margins: half the knob, and the knob plus three track paddings. */
+    --ant-switch-inner-min-margin: calc(var(--switch-knob) / 2);
+    --ant-switch-inner-max-margin: calc(
+      var(--switch-knob) +
+      3 *
+      (var(--switch-height) - var(--switch-knob)) /
+      2
+    );
     --ant-switch-inner-min-margin-sm: calc(var(--switch-knob) / 2);
     --ant-switch-inner-max-margin-sm: calc(
       var(--switch-knob) +
@@ -226,7 +232,7 @@
     min-height: var(--switch-height);
     padding: 0;
     background: var(--agnes-switch-track);
-    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-input-border);
+    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-subtle);
   }
   :is(.agnes-ui-switch.ant-switch, .switch) {
     transition:
@@ -238,7 +244,7 @@
     cursor: progress;
   }
   .agnes-ui-switch.ant-switch.ant-switch-checked {
-    --ant-switch-handle-bg: var(--agnes-button-primary-content);
+    --ant-switch-handle-bg: var(--agnes-switch-knob);
     background: var(--agnes-brand-primary);
     box-shadow: none;
   }
@@ -886,10 +892,12 @@
     border-color: var(--agnes-input-border);
     background-color: var(--agnes-input-surface);
     color: var(--agnes-input-content-strong);
-    box-shadow: none;
+    box-shadow: var(--shadow-input);
   }
   .select-picker-trigger {
-    border: 1px solid var(--agnes-input-border);
+    border: 1px solid var(--agnes-control-border);
+    background-color: var(--agnes-bg-control);
+    box-shadow: var(--shadow-control);
     background-image: none;
   }
   :is(.agnes-settings-input, .agnes-ui-select.ant-select, .select-picker-trigger):hover:where(
@@ -900,6 +908,12 @@
     border-color: var(--agnes-input-border-emphasis);
     background-color: var(--agnes-input-surface);
     background-image: none;
+  }
+  .select-picker-trigger:hover:where(
+    :not(:disabled):not([aria-readonly="true"]):not([data-readonly="true"])
+  ) {
+    border-color: var(--agnes-control-border-hover);
+    background-color: var(--agnes-bg-control-hover);
   }
   select.agnes-settings-input:not([multiple]):hover:not(:disabled) {
     background-image:
@@ -923,7 +937,7 @@
   .select-picker-trigger[aria-expanded="true"] {
     outline: none;
     border-color: var(--agnes-input-border-focus);
-    background-color: var(--agnes-input-surface);
+    background-color: var(--agnes-input-surface-focus);
     box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
   }
   :is(.agnes-settings-input, .agnes-ui-select.ant-select, .select-picker-trigger)[aria-invalid="true"],

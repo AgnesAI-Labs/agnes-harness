@@ -224,7 +224,7 @@ export {
 export { Icon, type IconProps } from './ui/icon.js'
 export { IconButton, type IconButtonProps } from './ui/icon-button.js'
 export { type IconName, icons } from './ui/icon-set.js'
-export { IconTile } from './ui/icon-tile.js'
+export { IconTile, type IconTileTone } from './ui/icon-tile.js'
 export { Kbd, type KbdProps, type ShortcutKey, shortcutKeys, shortcutLabel } from './ui/kbd.js'
 export { LabeledSwitch, type LabeledSwitchProps } from './ui/labeled-switch.js'
 export { ListRow, type ListRowProps } from './ui/list-row.js'

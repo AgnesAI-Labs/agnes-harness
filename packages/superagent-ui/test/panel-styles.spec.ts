@@ -104,14 +104,14 @@ const switchGeometry = (page: Page) =>
   )
 
 for (const theme of ['light', 'dark'] as const)
-  test(`every panel switch is AGH's 38×22 switch with its 18px knob centred, and the antd tooltip is styled (${theme})`, async ({
+  test(`every panel switch is AGH's 34×20 switch with its 16px knob centred, and the antd tooltip is styled (${theme})`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     const opened = await openPanel(page, feishuSettings, { theme })
     await expect(page.locator('#dt-source-feishu [role="switch"]').first()).toBeVisible()
     const size = await switchTokens(page)
-    expect(size).toEqual({ width: 38, height: 22, knob: 18 })
+    expect(size).toEqual({ width: 34, height: 20, knob: 16 })
     const switches = await switchGeometry(page)
     expect(switches.length).toBeGreaterThanOrEqual(2)
     expect(switches.some((item) => item.checked)).toBe(true)

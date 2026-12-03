@@ -6,6 +6,8 @@ import {
   IconTile,
   MetaText,
   PLUGIN_PRESENTATION_NAMESPACE,
+  pluginIconName,
+  pluginIconTone,
   pluginPresentationCatalog,
   Select,
   Tag,
@@ -67,10 +69,13 @@ export const CommunityCard = memo(function CommunityCard({
 }) {
   const { locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const name = communityText(row.title, locale) || row.name || row.fullName
+  const firstVersion = row.versions?.[0]
+  const provides = firstVersion && 'compatibility' in firstVersion ? firstVersion.provides : undefined
+  const seedId = row.name || row.fullName
   return (
     <article className="plugins-page-card community-market-card" data-testid="community-card">
       <header>
-        <IconTile name="puzzle" />
+        <IconTile name={pluginIconName(seedId, provides)} tone={pluginIconTone({ id: seedId, provides })} />
         <div>
           <h3>
             <Button
@@ -92,6 +97,7 @@ export const CommunityCard = memo(function CommunityCard({
         <MetaText>{row.versions?.[0]?.version || '—'}</MetaText>
         <Button
           size="small"
+          className="plugins-page-install-pill"
           data-testid="community-view"
           onClick={(event) => onView(row, event.currentTarget)}
         >

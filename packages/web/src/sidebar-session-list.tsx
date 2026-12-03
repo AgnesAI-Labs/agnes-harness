@@ -520,7 +520,6 @@ export function WorkspaceSessions({ options, t }: { options: SidebarNavigationOp
       {count === 0 && (!ordered.paging || (ordered.paging.ready && !ordered.paging.error)) && (
         <EmptyState
           className="session-list-empty"
-          icon={<Icon name="message-square" />}
           title={t('nav.empty.title')}
           description={t('nav.empty.description')}
         />
@@ -704,7 +703,6 @@ export function InventorySessions({
         ) : (
           <EmptyState
             className="session-list-empty"
-            icon={<Icon name="message-square" />}
             title={t('nav.empty.title')}
             description={t('nav.empty.description')}
           />

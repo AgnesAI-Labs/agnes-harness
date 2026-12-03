@@ -108,8 +108,8 @@
     position: sticky;
     top: 0;
     z-index: 4;
-    background: var(--agnes-bg-app-content);
-    border-bottom: 1px solid var(--agnes-line-primary);
+    background: var(--agnes-bg-page);
+    border-bottom: 1px solid var(--agnes-line-subtle);
     margin-bottom: var(--s20, 1.25rem);
   }
   .plugins-page-panel {
@@ -306,9 +306,9 @@
     gap: var(--s8);
   }
   .plugins-page-card.community-market-card {
-    height: 16.5rem;
+    height: 14.5rem;
     content-visibility: auto;
-    contain-intrinsic-block-size: 16.5rem;
+    contain-intrinsic-block-size: 14.5rem;
     grid-template-rows: auto minmax(0, 1fr) auto auto;
     overflow: hidden;
   }
@@ -317,8 +317,8 @@
     align-self: start;
     overflow: hidden;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow-wrap: anywhere;
   }
   .community-market-card > .agh-meta-text,
@@ -337,10 +337,10 @@
   .community-market-description {
     margin: 0;
     padding: var(--s12) var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     line-height: 1.65;
@@ -351,10 +351,10 @@
     justify-content: space-between;
     gap: var(--s12);
     padding: var(--s10, 0.625rem) var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
     color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-medium);
@@ -378,14 +378,14 @@
   .community-market-compatibility > p {
     margin: 0;
   }
-  /* Header, summary, footer, and the optional failed-check line under the footer. */
+  /* App-Store / Raycast-Store Sequoia Market Card: squircle icon, crisp 2-line summary, tucked footer meta & soft-tinted install pill. */
   .plugins-page-card {
     min-width: 0;
     display: grid;
-    grid-template-rows: auto 1fr auto auto;
-    gap: var(--s10, 0.625rem);
-    padding: var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    gap: 0.6875rem;
+    padding: 1.0625rem 1.125rem;
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
     box-shadow: var(--agnes-card-highlight), var(--shadow-card);
@@ -394,8 +394,8 @@
       box-shadow var(--transition-fast);
   }
   .plugins-page-card:hover {
-    border-color: var(--agnes-line-emphasis);
-    box-shadow: var(--shadow-card-hover);
+    border-color: var(--agnes-line-primary);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card-hover);
   }
   .plugins-page-card > header {
     min-width: 0;
@@ -403,15 +403,27 @@
     align-items: center;
     gap: var(--s12);
   }
+  .plugins-page-card > header > .agh-icon-tile {
+    width: 2.375rem;
+    height: 2.375rem;
+    border-radius: var(--radius-md);
+  }
+  .plugins-page-card > header > .agh-icon-tile > svg {
+    width: 1.125rem;
+    height: 1.125rem;
+  }
   .plugins-page-card > header > div {
     min-width: 0;
     display: grid;
+    gap: 1px;
   }
   .plugins-page-card h3 {
     min-width: 0;
     margin: 0;
-    font-size: var(--font-size-body);
+    font-size: 0.90625rem;
     font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.015em;
+    line-height: 1.35;
   }
   /* The title is a button: as a block it can clip one line and keep the ellipsis, like an agent
      card's heading. An inline-flex button would clip the text without drawing the ellipsis. */
@@ -428,19 +440,108 @@
   .plugins-page-card > p {
     margin: 0;
     display: -webkit-box;
+    align-self: start;
     overflow: hidden;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
-    line-height: 1.6;
+    line-height: 1.55;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
   .plugins-page-card > footer {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--s8);
+    padding-top: var(--s2);
+  }
+  .plugins-page-card > footer:has(.plugins-page-version-chip[data-open="true"]) {
+    flex-wrap: wrap;
+    align-items: flex-end;
+  }
+  .plugins-page-card-footer-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem var(--s8);
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .plugins-page-version-chip {
+    display: inline-flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .plugins-page-version-chip[data-open="true"] {
+    width: 100%;
+  }
+  .plugins-page-version-chip > .agh-disclosure-summary {
+    width: fit-content;
+    max-width: 100%;
+    min-height: 1.5rem;
+    padding: 0 var(--s8);
+    gap: var(--s4);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-pill);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    font-variant-numeric: tabular-nums;
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast);
+  }
+  .plugins-page-version-chip > .agh-disclosure-summary:hover {
+    background: var(--agnes-bg-hover);
+    color: var(--agnes-text-primary);
+  }
+  .plugins-page-version-chip > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
+    padding-top: var(--s8);
+  }
+  .plugins-page-version-chip label {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .plugins-page-version-chip .plugin-version-picker {
+    flex: 1 1 auto;
+    min-width: 6.5rem;
+  }
+  /* Apple App Store soft-tinted action pill: whisper tint at rest, crisp System Sapphire on hover. */
+  .plugins-page-install-pill.agh-btn {
+    flex: 0 0 auto;
+    height: 1.75rem;
+    min-height: 1.75rem;
+    padding: 0 0.875rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    background: var(--agnes-brand-emphasis-soft);
+    color: var(--agnes-text-emphasis);
+    box-shadow: none;
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
+  }
+  .plugins-page-install-pill.agh-btn:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--agnes-button-primary-bg);
+    color: var(--agnes-button-primary-content);
+    box-shadow: none;
+  }
+  .plugins-page-install-pill.agh-btn:disabled {
+    border-color: transparent;
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-tertiary);
+    box-shadow: none;
+  }
+  @supports (corner-shape: squircle) {
+    .plugins-page-install-pill.agh-btn {
+      corner-shape: round;
+    }
   }
   .dialog-step,
   .form-hint {
@@ -490,10 +591,10 @@
     min-height: var(--row-min-height);
     box-sizing: border-box;
     padding: var(--s10) var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
   .plugin-overview-capabilities > h3 {
     margin: 0;
@@ -515,15 +616,15 @@
   .plugin-review-section {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--s8);
+    gap: 0.375rem;
     min-width: 0;
   }
   .plugin-review-heading {
     margin: 0;
     padding-inline-start: var(--s4);
     color: var(--agnes-text-secondary);
-    font-size: var(--font-size-caption);
-    font-weight: var(--font-weight-semibold);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
   }
   .plugin-review-link {
     justify-self: start;
@@ -597,7 +698,7 @@
   .plugin-review-empty {
     margin: 0;
     padding: var(--s12) var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
     color: var(--agnes-text-tertiary);
@@ -621,16 +722,16 @@
     display: grid;
     gap: var(--s8);
     padding: var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
   .plugin-purpose-card > h3 {
     margin: 0;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-medium);
   }
   .plugin-purpose-card > p {
     margin: 0;
@@ -716,10 +817,10 @@
     gap: var(--s12);
     min-width: 0;
     padding: var(--s16) var(--s20);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
   .capability-editor-card .agh-field,
   .capability-editor-card .agnes-settings-input {
@@ -984,10 +1085,10 @@
   .install-review-data-use-card {
     margin: 0;
     padding: var(--s12) var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
     line-height: 1.6;
@@ -1023,7 +1124,7 @@
     position: sticky;
     bottom: 0;
     flex-wrap: wrap;
-    background: var(--agnes-bg-app-content);
+    background: var(--agnes-bg-page);
   }
 }
 /* The explicit install window shares the same theme and content review primitives. */
@@ -1181,10 +1282,10 @@
     gap: var(--s12);
     min-width: 0;
     padding: var(--s16) var(--s20);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
   .source-dialog-card .form-field {
     display: grid;

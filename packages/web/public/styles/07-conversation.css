@@ -150,10 +150,11 @@
     padding: 0;
   }
   .assistant .node-body {
+    max-width: var(--measure-prose);
     margin-top: 0;
     color: var(--agnes-text-primary);
     font-size: var(--font-size-body);
-    line-height: 1.5rem;
+    line-height: 1.62;
   }
   .assistant .node-body:empty {
     display: none;
@@ -166,7 +167,7 @@
   }
   .code-block {
     overflow: hidden;
-    border: 0;
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: 0.75rem;
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-code);
@@ -174,7 +175,7 @@
   .table-scroll {
     max-width: 100%;
     overflow-x: auto;
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
   }
   .markdown p,

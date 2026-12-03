@@ -487,13 +487,15 @@ test('V6 R2 remediation: mobile secret touch isolation, FactList bounds LTR/RTL,
     { top: '1px', bottom: '0px' },
   ])
 
-  // 7. [P2 #4, #5, #12] 3:1 control/input/danger boundaries, distinct enabled vs disabled secondary buttons,
-  // and >= 3:1 active search option indicator in BOTH light and dark themes.
+  // 7. Sequoia Precision contrast & differentiation: >= 4.5:1 text contrast on inputs/buttons,
+  // >= 3:1 focus ring & active search option indicator, and distinct enabled vs disabled secondary buttons
+  // (surface, hairline border, and micro-bevel shadow) in BOTH light and dark themes.
   await page.setViewportSize({ width: 1280, height: 900 })
   for (const theme of ['light', 'dark'] as const) {
     await page.evaluate((dark) => {
       document.documentElement.classList.toggle('dark', dark)
     }, theme === 'dark')
+    await page.locator('#credential-value').focus()
     await settled(page)
     const contrastMetrics = await page.evaluate(() => {
       const parseRgb = (str: string): [number, number, number, number] => {
@@ -534,33 +536,47 @@ test('V6 R2 remediation: mobile secret touch isolation, FactList bounds LTR/RTL,
         number,
         number,
       ]
-      const inputBorder = composite(parseRgb(getComputedStyle(input).borderTopColor), cardBg)
+      const inputStyle = getComputedStyle(input)
+      const inputBg = composite(parseRgb(inputStyle.backgroundColor), cardBg)
+      const inputText = composite(parseRgb(inputStyle.color), inputBg)
+      const inputFocusBorder = composite(parseRgb(inputStyle.borderTopColor), cardBg)
       const enabledBtn = getComputedStyle(enabled)
       const disabledBtn = getComputedStyle(disabled)
       const dangerBtn = getComputedStyle(danger)
+      const enabledSurface = composite(parseRgb(enabledBtn.backgroundColor), pageBg)
+      const enabledText = composite(parseRgb(enabledBtn.color), enabledSurface)
+      const dangerSurface = composite(parseRgb(dangerBtn.backgroundColor), pageBg)
+      const dangerText = composite(parseRgb(dangerBtn.color), dangerSurface)
       const activeOptBg = composite(parseRgb(getComputedStyle(activeOpt).backgroundColor), pageBg)
       const activeMarker = getComputedStyle(activeOpt, '::before')
       const activeMarkerBg = composite(parseRgb(activeMarker.backgroundColor), activeOptBg)
       return {
-        inputVsCard: cr(inputBorder, cardBg),
-        secondaryVsPage: cr(composite(parseRgb(enabledBtn.borderTopColor), pageBg), pageBg),
-        dangerVsPage: cr(composite(parseRgb(dangerBtn.borderTopColor), pageBg), pageBg),
+        inputTextVsBg: cr(inputText, inputBg),
+        inputFocusBorderVsCard: cr(inputFocusBorder, cardBg),
+        secondaryTextVsBg: cr(enabledText, enabledSurface),
+        dangerTextVsBg: cr(dangerText, dangerSurface),
         enabledBg: enabledBtn.backgroundColor,
         disabledBg: disabledBtn.backgroundColor,
         enabledBorder: enabledBtn.borderTopColor,
         disabledBorder: disabledBtn.borderTopColor,
+        enabledShadow: enabledBtn.boxShadow,
+        disabledShadow: disabledBtn.boxShadow,
         activeMarkerWidth: Number.parseFloat(activeMarker.width),
         activeMarkerContrast: cr(activeMarkerBg, activeOptBg),
       }
     })
-    expect(contrastMetrics.inputVsCard, `${theme} empty input border`).toBeGreaterThanOrEqual(3)
-    expect(contrastMetrics.secondaryVsPage, `${theme} secondary button border`).toBeGreaterThanOrEqual(3)
-    expect(contrastMetrics.dangerVsPage, `${theme} soft-danger button border`).toBeGreaterThanOrEqual(3)
+    expect(contrastMetrics.inputTextVsBg, `${theme} input text contrast`).toBeGreaterThanOrEqual(4.5)
+    expect(contrastMetrics.inputFocusBorderVsCard, `${theme} focused input border`).toBeGreaterThanOrEqual(3)
+    expect(contrastMetrics.secondaryTextVsBg, `${theme} secondary button text`).toBeGreaterThanOrEqual(4.5)
+    expect(contrastMetrics.dangerTextVsBg, `${theme} soft-danger button text`).toBeGreaterThanOrEqual(4.5)
     expect(contrastMetrics.enabledBorder, `${theme} enabled vs disabled border`).not.toBe(
       contrastMetrics.disabledBorder,
     )
     expect(contrastMetrics.enabledBg, `${theme} enabled vs disabled surface`).not.toBe(
       contrastMetrics.disabledBg,
+    )
+    expect(contrastMetrics.enabledShadow, `${theme} enabled vs disabled shadow`).not.toBe(
+      contrastMetrics.disabledShadow,
     )
     expect(contrastMetrics.activeMarkerWidth, `${theme} search active marker width`).toBeGreaterThanOrEqual(3)
     expect(

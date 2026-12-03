@@ -12,6 +12,7 @@ import {
   Button,
   Count,
   Icon,
+  type IconTileTone,
   ListRow,
   type MenuItem,
   PluginList,
@@ -36,6 +37,12 @@ const CAPABILITY_ICON: Readonly<Record<Capability, 'globe' | 'monitor' | 'bot'>>
   search: 'globe',
   'computer-use': 'monitor',
   subagents: 'bot',
+}
+
+const CAPABILITY_TILE_TONE: Readonly<Record<Capability, IconTileTone>> = {
+  search: 'azure',
+  'computer-use': 'amber',
+  subagents: 'indigo',
 }
 
 const CAPABILITY_KINDS: Readonly<Record<Capability, readonly string[]>> = {
@@ -310,7 +317,8 @@ export function PluginsTab({
               data-tab="installed"
               data-testid="plugin-capability-row"
               data-capability={id}
-              icon={<Icon name={CAPABILITY_ICON[id]} size={20} />}
+              icon={<Icon name={CAPABILITY_ICON[id]} size={18} />}
+              iconTone={CAPABILITY_TILE_TONE[id]}
               titleClassName="plugin-details-button"
               title={name}
               titleDescribedBy={statusId}

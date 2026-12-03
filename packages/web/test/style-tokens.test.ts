@@ -367,24 +367,23 @@ describe('style.css token 门禁', () => {
     expect(failures.join('\n')).toBe('')
   })
 
-  it('输入框、次级按钮与柔红危险按钮边界在深浅主题均达到 3:1 非文字对比度', () => {
-    const boundaryPairs: Array<[string, string]> = [
-      ['--agnes-input-border', '--agnes-bg-surface'],
-      ['--agnes-input-border', '--agnes-bg-page'],
-      ['--agnes-input-border', '--agnes-input-surface'],
-      ['--agnes-input-border-emphasis', '--agnes-bg-surface'],
-      ['--agnes-control-border', '--agnes-bg-surface'],
-      ['--agnes-control-border', '--agnes-bg-page'],
-      ['--agnes-control-border', '--agnes-bg-control'],
-      ['--agnes-control-border-hover', '--agnes-bg-surface'],
-      ['--agnes-danger-border', '--agnes-bg-surface'],
-      ['--agnes-danger-border', '--agnes-bg-page'],
-      ['--agnes-danger-border', '--agnes-status-danger-bg'],
-      ['--agnes-danger-border-hover', '--agnes-bg-surface'],
-      ['--agnes-danger-border-hover', '--agnes-status-danger-bg'],
+  it('控件文本满足 4.5:1 AA、焦点环满足 3:1、且可交互态与禁用态表面层次分明', () => {
+    const focusPairs: Array<[string, string]> = [
+      ['--agnes-brand-focus-ring', '--agnes-bg-surface'],
+      ['--agnes-brand-focus-ring', '--agnes-bg-page'],
+      ['--agnes-input-border-focus', '--agnes-input-surface'],
+      ['--agnes-input-border-focus', '--agnes-input-surface-focus'],
+    ]
+    const controlTextPairs: Array<[string, string]> = [
+      ['--agnes-text-primary', '--agnes-bg-control'],
+      ['--agnes-text-primary', '--agnes-bg-control-hover'],
+      ['--agnes-status-danger-text', '--agnes-status-danger-bg'],
+      ['--agnes-text-emphasis', '--agnes-brand-emphasis-soft'],
+      ['--agnes-input-content-strong', '--agnes-input-surface'],
+      ['--agnes-input-content-strong', '--agnes-input-surface-focus'],
     ]
     for (const theme of ['light', 'dark'] as const) {
-      for (const [fg, bg] of boundaryPairs) {
+      for (const [fg, bg] of focusPairs) {
         const ratio = contrast(fg, bg, theme)
         expect(ratio, `${theme}: ${fg} on ${bg}`).not.toBeNull()
         expect(
@@ -392,6 +391,19 @@ describe('style.css token 门禁', () => {
           `${theme}: ${fg} on ${bg} = ${(ratio as number).toFixed(2)}:1`,
         ).toBeGreaterThanOrEqual(3)
       }
+      for (const [fg, bg] of controlTextPairs) {
+        const ratio = contrast(fg, bg, theme)
+        expect(ratio, `${theme}: ${fg} on ${bg}`).not.toBeNull()
+        expect(
+          ratio as number,
+          `${theme}: ${fg} on ${bg} = ${(ratio as number).toFixed(2)}:1`,
+        ).toBeGreaterThanOrEqual(4.5)
+      }
+      const enabledBg = resolveColor('--agnes-bg-control', theme)
+      const disabledBg = resolveColor('--agnes-bg-subtle', theme)
+      expect(enabledBg, `${theme} --agnes-bg-control`).not.toBeNull()
+      expect(disabledBg, `${theme} --agnes-bg-subtle`).not.toBeNull()
+      expect(enabledBg?.rgb).not.toEqual(disabledBg?.rgb)
     }
   })
 

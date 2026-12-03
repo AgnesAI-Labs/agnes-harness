@@ -46,10 +46,10 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
     min-width: 0;
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
     overflow-wrap: anywhere;
@@ -64,10 +64,10 @@
   .plugin-drain-icon {
     display: grid;
     place-items: center;
-    width: 1.5rem;
-    height: 1.5rem;
+    width: 1.625rem;
+    height: 1.625rem;
     margin-top: 1px;
-    border-radius: var(--radius-xs);
+    border-radius: var(--radius-sm);
     background: var(--agnes-status-info-bg);
     color: var(--agnes-status-info-text);
   }
@@ -251,15 +251,16 @@
     height: min(32rem, calc(100dvh - 18rem));
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
     overflow: hidden;
   }
   .plugin-candidates .candidate-summary {
     flex: 0 0 auto;
     padding: var(--s16);
-    border-bottom: 1px solid var(--agnes-line-primary);
+    border-bottom: 1px solid var(--agnes-line-subtle);
   }
   .plugin-candidates .candidate-summary-heading {
     display: flex;
@@ -319,12 +320,12 @@
     flex: 0 0 auto;
     margin: 0;
     padding: var(--s12) var(--s16);
-    border-top: 1px solid var(--agnes-line-primary);
+    border-top: 1px solid var(--agnes-line-subtle);
     background: var(--agnes-bg-surface);
   }
   .plugin-candidates .candidate-file {
     margin-block: var(--s8);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-md);
   }
   .plugin-candidates .candidate-file .agh-disclosure-summary {

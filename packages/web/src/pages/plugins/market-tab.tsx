@@ -11,6 +11,7 @@ import {
   MetaText,
   PLUGIN_PRESENTATION_NAMESPACE,
   pluginIconName,
+  pluginIconTone,
   pluginPresentationCatalog,
   Select,
   SettingsDetails,
@@ -82,7 +83,7 @@ function MarketCard({
       data-testid="market-card"
     >
       <header>
-        <IconTile name={pluginIconName(item.id)} />
+        <IconTile name={pluginIconName(item.id, item.provides)} tone={pluginIconTone(item)} />
         <div>
           <h3>
             <Button
@@ -94,54 +95,60 @@ function MarketCard({
               {name}
             </Button>
           </h3>
-          <MetaText>{purposeText(`origin.${origin}`)}</MetaText>
+          <MetaText>
+            {alternatives.length > 1
+              ? purposeText(`origin.${origin}`)
+              : `${purposeText(`origin.${origin}`)} · v${item.version}`}
+          </MetaText>
         </div>
       </header>
       <p data-testid="plugin-summary">{purpose?.summary ?? t('market.noPurpose')}</p>
-      {alternatives.length > 1 && (
-        <SettingsDetails
-          compact
-          title={listText('row.versions', { version: item.version })}
-          data-testid="plugin-other-versions"
-          onOpenChange={(open) => {
-            if (open) setVersionsMounted(true)
-          }}
-        >
-          {versionsMounted && (
-            <label htmlFor={`market-version-${encodeURIComponent(item.id)}`}>
-              {listText('row.version')}
-              <Select<string>
-                id={`market-version-${encodeURIComponent(item.id)}`}
-                data-testid="plugin-version-picker"
-                className="plugin-version-picker"
-                virtual={false}
-                aria-label={listText('row.version')}
-                value={item.version}
-                options={alternatives.map((entry) => ({ value: entry.version, label: entry.version }))}
-                getPopupContainer={(trigger) => trigger.parentElement ?? trigger}
-                onChange={setVersion}
-              />
-            </label>
-          )}
-        </SettingsDetails>
-      )}
       <footer>
-        {item.compatibility === 'unsupported' ? (
-          <Tag tone="bad">{view.t('state.unsupported')}</Tag>
-        ) : item.metadata ? (
-          <MetaText>
-            {item.provides
-              ?.map((kind) => purposeText(`provide.${kind === 'skills' ? 'skill' : kind}`))
-              .join(' · ')}
-          </MetaText>
-        ) : (
-          <span />
-        )}
+        <div className="plugins-page-card-footer-meta">
+          {item.compatibility === 'unsupported' ? (
+            <Tag tone="bad">{view.t('state.unsupported')}</Tag>
+          ) : item.metadata ? (
+            <MetaText>
+              {item.provides
+                ?.map((kind) => purposeText(`provide.${kind === 'skills' ? 'skill' : kind}`))
+                .join(' · ')}
+            </MetaText>
+          ) : null}
+          {alternatives.length > 1 && (
+            <SettingsDetails
+              compact
+              className="plugins-page-version-chip"
+              title={listText('row.versions', { version: item.version })}
+              data-testid="plugin-other-versions"
+              onOpenChange={(open) => {
+                if (open) setVersionsMounted(true)
+              }}
+            >
+              {versionsMounted && (
+                <label htmlFor={`market-version-${encodeURIComponent(item.id)}`}>
+                  {listText('row.version')}
+                  <Select<string>
+                    id={`market-version-${encodeURIComponent(item.id)}`}
+                    data-testid="plugin-version-picker"
+                    className="plugin-version-picker"
+                    virtual={false}
+                    aria-label={listText('row.version')}
+                    value={item.version}
+                    options={alternatives.map((entry) => ({ value: entry.version, label: entry.version }))}
+                    getPopupContainer={(trigger) => trigger.parentElement ?? trigger}
+                    onChange={setVersion}
+                  />
+                </label>
+              )}
+            </SettingsDetails>
+          )}
+        </div>
         {installed && installed.version === item.version ? (
           <Badge tone="ok">{t('market.installed')}</Badge>
         ) : (
           <Button
             size="small"
+            className="plugins-page-install-pill"
             data-testid="market-install"
             loading={checking}
             disabled={action.disabled || checking}

@@ -123,9 +123,9 @@
     gap: var(--s8) var(--s16);
     margin: var(--s20) 0;
     padding: var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
-    background: var(--agnes-bg-page);
+    background: var(--agnes-bg-surface);
   }
   .resource-facts:not(.agh-fact-list) dt {
     color: var(--agnes-text-secondary);
@@ -152,7 +152,7 @@
     gap: 0.625rem;
     margin-top: var(--s12);
     padding: 0.625rem var(--s12);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     color: var(--agnes-text-secondary);
     background: var(--agnes-bg-surface);
@@ -402,9 +402,9 @@
     border: 0;
     border-radius: var(--radius-full);
     background: var(--agnes-switch-track);
-    /* The hairline is the track's 3:1 boundary; the fill alone is only a tint. */
-    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-input-border);
+    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-subtle);
     cursor: pointer;
+    transition: background-color var(--transition-fast);
   }
   .switch:hover:not(:disabled) {
     background: var(--agnes-switch-track);
@@ -425,6 +425,7 @@
     background: var(--agnes-switch-knob);
     box-shadow: var(--shadow-knob);
     transform: translateY(-50%);
+    transition: transform var(--transition-fast);
   }
   .switch[aria-checked="true"],
   .switch[aria-checked="true"]:hover:not(:disabled) {
@@ -432,9 +433,7 @@
     box-shadow: none;
   }
   .switch[aria-checked="true"] .switch-knob {
-    /* 轨道是品牌填充色，圆钮沿用"品牌填充上的内容色"这个既有语义 token，
-     深浅色各自取到正确的前景（浅色白、深色近黑）。 */
-    background: var(--agnes-button-primary-content);
+    background: var(--agnes-switch-knob);
     transform: translate(calc(var(--switch-width) - var(--switch-height)), -50%);
   }
   .switch:focus-visible {
@@ -549,10 +548,10 @@
     gap: var(--s8) var(--s12);
     margin: var(--s20) 0 0;
     padding: var(--s12) var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
     font-size: var(--font-size-xs);
     line-height: 1.6;
   }
@@ -587,7 +586,7 @@
   .plugin-config-empty {
     margin: 0;
     padding: var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
     color: var(--agnes-text-secondary);
@@ -601,10 +600,10 @@
     gap: var(--s8) var(--s12);
     min-width: 0;
     padding: var(--s10) var(--s12);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
-    box-shadow: var(--agnes-card-highlight), var(--shadow-hairline);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
   .plugin-config-header-meta {
     display: flex;
@@ -708,7 +707,7 @@
     display: grid;
     gap: var(--s8);
     padding: var(--s10) var(--s12);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-md);
     background: var(--agnes-bg-surface);
   }
@@ -737,7 +736,7 @@
     background: var(--agnes-status-danger-bg);
   }
   .plugin-operations {
-    border-color: var(--agnes-line-primary);
+    border-color: var(--agnes-line-subtle);
     background: var(--agnes-bg-surface);
   }
   .plugin-blockers h3,
