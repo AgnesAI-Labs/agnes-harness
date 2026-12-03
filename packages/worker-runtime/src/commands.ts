@@ -25,7 +25,7 @@ import {
   type WorkerResourceState,
 } from '@agnes/resource-control-worker'
 import { readDeliverablesPage } from './deliverables.js'
-import { explicitTurnTools } from './explicit-turn-tools.js'
+import { explicitTurnTools, turnCatalogEvidence } from './explicit-turn-tools.js'
 import { sessionFileUpload } from './file-upload.js'
 import type { SessionCommandFrame, WorkerCommandFrame } from './frames.js'
 import { migrateSessionGeneration } from './generation-migration.js'
@@ -468,7 +468,11 @@ export async function handleCommand(
       let releaseResources: (() => void) | undefined
       try {
         releaseResources = await admitResourceRun(o, ac.signal)
-        await o.resources?.mcpRows?.prepareTurn?.(ac.signal, () => explicitTurnTools(session, o.host))
+        await o.resources?.mcpRows?.prepareTurn?.(
+          ac.signal,
+          () => explicitTurnTools(session, o.host),
+          turnCatalogEvidence(session),
+        )
         await noticeConnectingMcp(session, o.resources?.mcpRows)
         // A run cancelled while it waited for admission still reaches the core, with its signal
         // already aborted: the prompt it was sent for is queued, and the core ends that turn as

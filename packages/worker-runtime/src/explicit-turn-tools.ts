@@ -32,3 +32,26 @@ export function explicitTurnTools(session: HostSession, host: Host): string[] {
   }
   return result
 }
+
+const MCP_OWNER = /^agnes\/mcp-[a-z0-9-]+-[a-f0-9]{8}$/
+
+/** Owner extension id when the scoped registry already attests this name. Otherwise unknown. */
+export function attestedTurnToolOwner(session: HostSession, name: string): string | undefined {
+  const tool = session.currentTools().resolve(name)
+  if (!tool) return undefined
+  if (tool.source.trust !== 'builtin' || tool.packageIdentity !== '@agnes/base') return undefined
+  return MCP_OWNER.test(tool.source.source) ? tool.source.source : undefined
+}
+
+/** Fires when the scoped registry gains or loses a tool. */
+export function watchTurnTools(session: HostSession, listener: () => void): () => void {
+  return session.currentTools().onChange(listener)
+}
+
+/** Evidence a cold catalog wait uses to drop a server once a named tool belongs to another one. */
+export function turnCatalogEvidence(session: HostSession) {
+  return {
+    owner: (name: string) => attestedTurnToolOwner(session, name),
+    subscribe: (listener: () => void) => watchTurnTools(session, listener),
+  }
+}

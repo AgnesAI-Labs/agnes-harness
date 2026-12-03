@@ -3,6 +3,7 @@ import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolDef } from '@agnes/extension-api'
 import { mcpPublicToolName, mcpServerExtensionId, mcpStablePrefix } from '@agnes/extension-api/mcp-naming'
+import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import {
   admitTurnMcpCatalog,
@@ -26,6 +27,23 @@ const ownerOf = (serverId: string) => ({
 function pingTool(name: string, description: string, readOnly = true): ToolDef {
   const base = readTool(async () => ({ content: [{ type: 'text', text: 'pong' }] })) as ToolDef
   return { ...base, name, description, meta: { ...base.meta, isReadOnly: readOnly } }
+}
+
+function searchStub(execute: ToolDef['execute']): ToolDef {
+  const base = readTool() as ToolDef
+  return {
+    ...base,
+    name: 'tool_search',
+    description: 'Search tools',
+    parameters: Type.Object(
+      {
+        query: Type.String({ minLength: 1, maxLength: 256 }),
+        source: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+      },
+      { additionalProperties: false },
+    ),
+    execute,
+  }
 }
 
 describe('turn MCP catalog admission', () => {
@@ -215,6 +233,124 @@ describe('turn MCP catalog admission', () => {
     })
     expect(mcpCatalogAuthorized(emptyRole.session, 'lookup')).toBe(false)
     await emptyRole.session.close()
+  })
+
+  it('attributes an overlapping public name to the attested owner', async () => {
+    const shared = mcpPublicToolName('alpha__beta', 'ping')
+    expect(mcpPublicToolName('alpha', 'beta__ping')).toBe(shared)
+    const preset = presetDefaults()
+    const allow = { ...preset, tools: { ...preset.tools, allow: [shared] } }
+    const unresolved = await openSession({ provider: fakeProvider([]), preset: allow })
+    expect(mcpCatalogAuthorized(unresolved.session, 'alpha')).toBe(true)
+    expect(mcpCatalogAuthorized(unresolved.session, 'alpha__beta')).toBe(true)
+    await unresolved.session.close()
+
+    const foreign = new ToolRegistry()
+    foreign.add(pingTool(shared, 'Ping'), { source: 'test', trust: 'builtin' })
+    const unowned = await openSession({ provider: fakeProvider([]), registry: foreign, preset: allow })
+    expect(mcpCatalogAuthorized(unowned.session, 'alpha')).toBe(true)
+    expect(mcpCatalogAuthorized(unowned.session, 'alpha__beta')).toBe(true)
+    await unowned.session.close()
+
+    const longer = new ToolRegistry()
+    longer.add(pingTool(shared, 'Ping'), ownerOf('alpha__beta'))
+    const owned = await openSession({ provider: fakeProvider([]), registry: longer, preset: allow })
+    expect(mcpCatalogAuthorized(owned.session, 'alpha')).toBe(false)
+    expect(mcpCatalogAuthorized(owned.session, 'alpha__beta')).toBe(true)
+    expect(owned.session.currentTools().resolve(shared)?.source.source).toBe(
+      mcpServerExtensionId('alpha__beta'),
+    )
+    await owned.session.close()
+
+    const shorter = new ToolRegistry()
+    shorter.add(pingTool(shared, 'Ping'), ownerOf('alpha'))
+    const remote = await openSession({ provider: fakeProvider([]), registry: shorter, preset: allow })
+    expect(mcpCatalogAuthorized(remote.session, 'alpha')).toBe(true)
+    expect(mcpCatalogAuthorized(remote.session, 'alpha__beta')).toBe(false)
+    await remote.session.close()
+  })
+
+  it('settles a named search without waiting on a server that does not own the allowed tool', async () => {
+    const shared = mcpPublicToolName('alpha__beta', 'ping')
+    const registry = new ToolRegistry()
+    registry.add(pingTool(shared, 'Ping'), ownerOf('alpha__beta'))
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let sawAuthorize = false
+    registry.add(
+      searchStub(async (_args, ctx) => {
+        const authorize = ctx.tools.authorizeMcpCatalog
+        if (!authorize) throw new Error('missing catalog authorization')
+        sawAuthorize = true
+        expect(authorize('alpha')).toBe(false)
+        expect(authorize('alpha__beta')).toBe(true)
+        if (authorize('alpha')) await gate
+        return { content: [{ type: 'text', text: 'found' }] }
+      }),
+      { source: 'agnes/mcp-search', trust: 'builtin', packageIdentity: '@agnes/base' },
+    )
+    const preset = presetDefaults()
+    const opened = await openSession({
+      provider: fakeProvider([toolTurn('tool_search', { query: 'ping', source: 'alpha' }), textTurn('done')]),
+      registry,
+      preset: { ...preset, tools: { ...preset.tools, allow: ['tool_search', shared] } },
+    })
+    const { session } = opened
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'find ping' }] })
+      expect((await session.run({ until: 'turn-end', signal: AbortSignal.timeout(3_500) })).reason).toBe(
+        'completed',
+      )
+      expect(sawAuthorize).toBe(true)
+      expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
+    } finally {
+      release()
+      await session.close()
+    }
+  })
+
+  it('still waits on the named server when that server owns the remote tool', async () => {
+    const shared = mcpPublicToolName('alpha', 'beta__ping')
+    const registry = new ToolRegistry()
+    registry.add(pingTool(shared, 'Ping'), ownerOf('alpha'))
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    registry.add(
+      searchStub(async (_args, ctx) => {
+        const authorize = ctx.tools.authorizeMcpCatalog
+        if (!authorize) throw new Error('missing catalog authorization')
+        expect(authorize('alpha')).toBe(true)
+        expect(authorize('alpha__beta')).toBe(false)
+        await gate
+        return { content: [{ type: 'text', text: 'found' }] }
+      }),
+      { source: 'agnes/mcp-search', trust: 'builtin', packageIdentity: '@agnes/base' },
+    )
+    const preset = presetDefaults()
+    const opened = await openSession({
+      provider: fakeProvider([toolTurn('tool_search', { query: 'ping', source: 'alpha' }), textTurn('done')]),
+      registry,
+      preset: { ...preset, tools: { ...preset.tools, allow: ['tool_search', shared] } },
+    })
+    const { session } = opened
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'find ping' }] })
+      const pending = session.run({ until: 'turn-end', signal: AbortSignal.timeout(3_500) })
+      const early = await Promise.race([
+        pending.then(() => 'done' as const),
+        new Promise<'held'>((resolve) => setTimeout(() => resolve('held'), 250)),
+      ])
+      expect(early).toBe('held')
+      release()
+      expect((await pending).reason).toBe('completed')
+    } finally {
+      release()
+      await session.close()
+    }
   })
 })
 

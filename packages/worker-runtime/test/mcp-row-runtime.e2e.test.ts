@@ -1336,7 +1336,7 @@ const toolCall = (name: string, args: Record<string, JsonValue>) => [
 ]
 
 /** One shared gate per server. A second lease of the same opener waits on the first connect. */
-function gatedOpener() {
+function gatedOpener(remoteName: (serverId: string) => string = () => 'ping') {
   const pending = new Map<string, Promise<void>>()
   const open = new Map<string, () => void>()
   const started: string[] = []
@@ -1357,7 +1357,7 @@ function gatedOpener() {
         id,
         async listTools() {
           listed.push(id)
-          return [{ name: 'ping', description: 'ping', inputSchema: { type: 'object' } }]
+          return [{ name: remoteName(id), description: 'ping', inputSchema: { type: 'object' } }]
         },
         async callTool() {
           return { content: [{ type: 'text' as const, text: 'pong' }] }
@@ -1630,6 +1630,161 @@ describe('cold historical MCP catalogs', () => {
     expect(results).toContain('pong')
     expect(gate.listed).toContain('lookup')
     expect(gate.listed).not.toContain('unrelated')
+    await session.close()
+  }, 30_000)
+
+  it('calls the provider while a shorter overlapping server is still held', async () => {
+    const ping = mcpPublicToolName('alpha__beta', 'ping')
+    expect(mcpPublicToolName('alpha', 'beta__ping')).toBe(ping)
+    const allowed = {
+      name: 'standard',
+      extends: 'base',
+      disclosure: 'standard',
+      model: { route: { primary: 'default' } },
+      tools: { allow: [ping] },
+    }
+    const dataDir = await mkdtemp(join(tmpdir(), 'mcp-cold-overlap-'))
+    const archiveOpener = countingOpener()
+    const archived = await archivedHost({
+      dataDir,
+      entries: [namedEntry('alpha__beta', 'Longer'), namedEntry('alpha', 'Alpha')],
+      key: 'overlap-mcp',
+      opener: archiveOpener.opener,
+      presets: { standard: allowed },
+    })
+    await forkCode(archived.host)
+    await archived.session.close()
+    await archived.host.close()
+
+    const gate = gatedOpener()
+    const catalogs = createMcpInitialCatalogs()
+    let calls = 0
+    const opened = await coldHost({
+      dataDir,
+      opener: gate.opener,
+      catalogs,
+      presets: { standard: allowed },
+      script: [
+        (request) => {
+          calls += 1
+          if (!request.tools.some((tool) => tool.name === ping)) throw new Error(`missing ${ping}`)
+          return toolCall(ping, {})
+        },
+        () => textDone(),
+      ],
+    })
+    cleanup.push(() => opened.host.close())
+    const runtime = createMcpRowRuntime({
+      host: opened.host,
+      opener: gate.opener,
+      initialCatalogs: catalogs,
+    })
+    const applying = runtime.apply([namedEntry('alpha__beta', 'Longer'), namedEntry('alpha', 'Alpha')])
+    cleanup.push(() =>
+      applying.then(
+        () => undefined,
+        () => undefined,
+      ),
+    )
+    cleanup.push(async () => {
+      gate.release('alpha__beta')
+      gate.release('alpha')
+    })
+    await vi.waitFor(() => expect(gate.started).toEqual(expect.arrayContaining(['alpha', 'alpha__beta'])))
+    const session = await opened.host.createSession({ key: 'overlap-mcp', cwd: dataDir })
+    await session.enqueue('next-turn', {
+      actor: session.d.actor,
+      content: [{ type: 'text', text: 'ping' }],
+      kind: 'prompt',
+    })
+    const pending = runTurn(session, opened.host, runtime, 'overlap')
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(calls).toBe(0)
+    gate.release('alpha__beta')
+    await vi.waitFor(() => expect(calls).toBeGreaterThan(0))
+    expect(gate.listed).toContain('alpha__beta')
+    expect(gate.listed).not.toContain('alpha')
+    await expect(pending).resolves.toMatchObject({ reason: 'completed' })
+    const results = JSON.stringify(await session.scan({ type: 'tool/result', toSeq: session.lastSeq }))
+    expect(results).toContain('pong')
+    expect(gate.listed).not.toContain('alpha')
+    await session.close()
+  }, 30_000)
+
+  it('still waits for alpha when alpha owns a remote tool named beta__ping', async () => {
+    const ping = mcpPublicToolName('alpha', 'beta__ping')
+    const allowed = {
+      name: 'standard',
+      extends: 'base',
+      disclosure: 'standard',
+      model: { route: { primary: 'default' } },
+      tools: { allow: [ping] },
+    }
+    const dataDir = await mkdtemp(join(tmpdir(), 'mcp-cold-remote-'))
+    const archiveOpener = countingOpener()
+    const archived = await archivedHost({
+      dataDir,
+      entries: [namedEntry('alpha', 'Alpha'), namedEntry('alpha__beta', 'Longer')],
+      key: 'remote-mcp',
+      opener: archiveOpener.opener,
+      presets: { standard: allowed },
+    })
+    await forkCode(archived.host)
+    await archived.session.close()
+    await archived.host.close()
+
+    const gate = gatedOpener((id) => (id === 'alpha' ? 'beta__ping' : 'other'))
+    const catalogs = createMcpInitialCatalogs()
+    let calls = 0
+    const opened = await coldHost({
+      dataDir,
+      opener: gate.opener,
+      catalogs,
+      presets: { standard: allowed },
+      script: [
+        (request) => {
+          calls += 1
+          if (!request.tools.some((tool) => tool.name === ping)) throw new Error(`missing ${ping}`)
+          return toolCall(ping, {})
+        },
+        () => textDone(),
+      ],
+    })
+    cleanup.push(() => opened.host.close())
+    const runtime = createMcpRowRuntime({
+      host: opened.host,
+      opener: gate.opener,
+      initialCatalogs: catalogs,
+    })
+    const applying = runtime.apply([namedEntry('alpha', 'Alpha'), namedEntry('alpha__beta', 'Longer')])
+    cleanup.push(() =>
+      applying.then(
+        () => undefined,
+        () => undefined,
+      ),
+    )
+    cleanup.push(async () => {
+      gate.release('alpha')
+      gate.release('alpha__beta')
+    })
+    await vi.waitFor(() => expect(gate.started).toEqual(expect.arrayContaining(['alpha', 'alpha__beta'])))
+    const session = await opened.host.createSession({ key: 'remote-mcp', cwd: dataDir })
+    await session.enqueue('next-turn', {
+      actor: session.d.actor,
+      content: [{ type: 'text', text: 'ping' }],
+      kind: 'prompt',
+    })
+    const pending = runTurn(session, opened.host, runtime, 'remote')
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(calls).toBe(0)
+    gate.release('alpha')
+    await vi.waitFor(() => expect(calls).toBeGreaterThan(0))
+    expect(gate.listed).toContain('alpha')
+    expect(gate.listed).not.toContain('alpha__beta')
+    await expect(pending).resolves.toMatchObject({ reason: 'completed' })
+    const results = JSON.stringify(await session.scan({ type: 'tool/result', toSeq: session.lastSeq }))
+    expect(results).toContain('pong')
+    expect(gate.listed).not.toContain('alpha__beta')
     await session.close()
   }, 30_000)
 

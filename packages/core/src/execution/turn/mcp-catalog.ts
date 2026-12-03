@@ -45,12 +45,30 @@ function effectiveCatalogNames(s: SessionImpl): readonly string[] | undefined {
   return deny.size ? narrowed.filter((name) => !deny.has(name)) : narrowed
 }
 
-/** A server is waited on only when the effective tool set names that server's own prefix. */
+function attestedOwner(tool: RegisteredTool | undefined): string | undefined {
+  return tool && isMcpTool(tool) ? tool.source.source : undefined
+}
+
+/** Live registration wins. A turn snapshot covers a tool that was known and then left the live view. */
+function knownCatalogOwner(s: SessionImpl, name: string): string | undefined {
+  const live = s.currentTools().resolve(name)
+  if (live) return attestedOwner(live)
+  return attestedOwner(s.turn?.snapshot?.byName?.get(name))
+}
+
+/**
+ * A known tool selects only its attested server. A name with no owner evidence still uses the prefix,
+ * so an unresolved overlapping id can join every candidate until the registry records one owner.
+ */
 export function mcpCatalogAuthorized(s: SessionImpl, serverId: string): boolean {
   const names = effectiveCatalogNames(s)
   if (names === undefined) return true
+  const ownerId = mcpServerExtensionId(serverId)
   const prefix = mcpStablePrefix(serverId)
-  return names.some((name) => name.startsWith(prefix))
+  return names.some((name) => {
+    const known = knownCatalogOwner(s, name)
+    return known !== undefined ? known === ownerId : name.startsWith(prefix)
+  })
 }
 
 /** Ports handed only to the attested built-in discovery tool. */

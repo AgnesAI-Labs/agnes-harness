@@ -8,7 +8,12 @@ import {
 } from '@agnes/protocol'
 import { McpOAuthNeedsReconnectError, mcpConnectionFailure } from '@agnes/resource-control-runtime'
 import { withMcpCatalogReadScope } from './mcp-catalog-scope.js'
-import { createMcpInitialCatalogs, type McpInitialCatalogs, settledWithin } from './mcp-initial-catalogs.js'
+import {
+  createMcpInitialCatalogs,
+  type McpCatalogEvidence,
+  type McpInitialCatalogs,
+  settledWithin,
+} from './mcp-initial-catalogs.js'
 import {
   type McpServerRowsResult,
   type McpServerSnapshotEntry,
@@ -149,7 +154,11 @@ export type McpRowRuntime = Readonly<{
    *  snapshot. Read after an out-of-band status frame, or by a caller that only has a serverId. */
   status(serverId: string): McpStatus | undefined
   /** Join first attempts still inside their original deadline. Named tools skip unrelated cold servers. */
-  prepareTurn?(signal?: AbortSignal, explicitTools?: () => Iterable<string>): Promise<void>
+  prepareTurn?(
+    signal?: AbortSignal,
+    explicitTools?: () => Iterable<string>,
+    evidence?: McpCatalogEvidence,
+  ): Promise<void>
   /** Wait for the current row's ready/failure observation, including a generation remount. */
   waitForStatus(serverId: string, timeoutMs?: number, signal?: AbortSignal): Promise<McpStatus | undefined>
   /** A page of this server's live tool catalog, or `undefined` if it has no row, no successful sync
@@ -334,10 +343,10 @@ export function createMcpRowRuntime(
         return Object.freeze({ rowIds, skipped, statuses: settled })
       },
     ),
-    async prepareTurn(signal, explicitTools) {
+    async prepareTurn(signal, explicitTools, evidence) {
       // A composition can mount these factories after apply() has returned. Its first model
       // request joins those attempts inside the deadline they already started with.
-      await initialCatalogs.settle(signal, explicitTools)
+      await initialCatalogs.settle(signal, explicitTools, evidence)
     },
     status: (serverId) => statuses.get(serverId),
     waitForStatus(serverId, timeoutMs = cap, signal) {

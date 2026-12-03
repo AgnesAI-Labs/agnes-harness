@@ -1,4 +1,10 @@
-import { isMcpServerRowId, type McpConnection, mcpPublicToolName, mcpStablePrefix } from '@agnes/base'
+import {
+  isMcpServerRowId,
+  type McpConnection,
+  mcpPublicToolName,
+  mcpServerExtensionId,
+  mcpStablePrefix,
+} from '@agnes/base'
 import { MemNamespace, MemTable } from '@agnes/base/testkit'
 import type { McpServerDefinitionInput } from '@agnes/protocol'
 import * as workerResources from '@agnes/resource-control-worker'
@@ -651,6 +657,151 @@ describe('createMcpInitialCatalogs', () => {
     expect(joined).toBe(true)
     catalogs.track(new Promise(() => undefined), 0)
     await catalogs.settle()
+  })
+
+  it('drops the shorter server once the allowed name is attested to the longer one', async () => {
+    const catalogs = createMcpInitialCatalogs()
+    let releaseAlpha!: () => void
+    let releaseBeta!: () => void
+    const alpha = new Promise<void>((resolve) => {
+      releaseAlpha = resolve
+    })
+    const beta = new Promise<void>((resolve) => {
+      releaseBeta = resolve
+    })
+    catalogs.track(alpha, 10_000, 'alpha')
+    catalogs.track(beta, 10_000, 'alpha__beta')
+    const shared = mcpPublicToolName('alpha__beta', 'ping')
+    let owner: string | undefined
+    const listeners = new Set<() => void>()
+    let settled = false
+    const pending = catalogs
+      .settle(undefined, () => [shared], {
+        owner: () => owner,
+        subscribe: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      })
+      .then(() => {
+        settled = true
+      })
+    try {
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      releaseBeta()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      owner = mcpServerExtensionId('alpha__beta')
+      for (const listener of [...listeners]) listener()
+      await pending
+      expect(settled).toBe(true)
+      let alphaSettled = false
+      void alpha.then(() => {
+        alphaSettled = true
+      })
+      await Promise.resolve()
+      expect(alphaSettled).toBe(false)
+    } finally {
+      releaseAlpha()
+      releaseBeta()
+    }
+  })
+
+  it('keeps an unresolved overlapping name waiting on both servers', async () => {
+    const catalogs = createMcpInitialCatalogs()
+    let releaseAlpha!: () => void
+    let releaseBeta!: () => void
+    const alpha = new Promise<void>((resolve) => {
+      releaseAlpha = resolve
+    })
+    const beta = new Promise<void>((resolve) => {
+      releaseBeta = resolve
+    })
+    catalogs.track(alpha, 10_000, 'alpha')
+    catalogs.track(beta, 10_000, 'alpha__beta')
+    const shared = mcpPublicToolName('alpha__beta', 'ping')
+    let settled = false
+    const pending = catalogs
+      .settle(undefined, () => [shared], {
+        owner: () => undefined,
+        subscribe: () => () => undefined,
+      })
+      .then(() => {
+        settled = true
+      })
+    try {
+      releaseBeta()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      releaseAlpha()
+      await pending
+      expect(settled).toBe(true)
+    } finally {
+      releaseAlpha()
+      releaseBeta()
+    }
+  })
+
+  it('waits for alpha when alpha owns the remote tool beta__ping', async () => {
+    const shared = mcpPublicToolName('alpha', 'beta__ping')
+    expect(shared).toBe(mcpPublicToolName('alpha__beta', 'ping'))
+    const catalogs = createMcpInitialCatalogs()
+    let releaseAlpha!: () => void
+    const alpha = new Promise<void>((resolve) => {
+      releaseAlpha = resolve
+    })
+    const beta = new Promise<void>(() => undefined)
+    catalogs.track(alpha, 10_000, 'alpha')
+    catalogs.track(beta, 10_000, 'alpha__beta')
+    const owner = mcpServerExtensionId('alpha')
+    let settled = false
+    const pending = catalogs
+      .settle(undefined, () => [shared], {
+        owner: () => owner,
+        subscribe: () => () => undefined,
+      })
+      .then(() => {
+        settled = true
+      })
+    try {
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      releaseAlpha()
+      await pending
+      expect(settled).toBe(true)
+    } finally {
+      releaseAlpha()
+    }
+  })
+
+  it('does not let owner evidence skip a recovery wait that named no tools', async () => {
+    const catalogs = createMcpInitialCatalogs()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    catalogs.track(held, 10_000, 'alpha')
+    let settled = false
+    const pending = catalogs
+      .settle(undefined, undefined, {
+        owner: () => mcpServerExtensionId('alpha__beta'),
+        subscribe: () => () => undefined,
+      })
+      .then(() => {
+        settled = true
+      })
+    try {
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      release()
+      await pending
+      expect(settled).toBe(true)
+    } finally {
+      release()
+    }
   })
 })
 
