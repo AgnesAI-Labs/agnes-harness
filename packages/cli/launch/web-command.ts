@@ -29,6 +29,7 @@ export type WebCommandIO = {
   resources?: LaunchResources
   developmentReload?: boolean
   onWebServerReady?: (web: WebServer) => void
+  desktopShutdown?: AbortSignal
   createServer?: typeof createWebServer
   ensureBackend?: typeof ensureLocalBackend
   signals?: NodeJS.EventEmitter
@@ -140,6 +141,8 @@ export async function runWebCommand(
   argv: readonly string[] = process.argv.slice(2),
   io: WebCommandIO = {},
 ): Promise<void> {
+  const { desktopShutdown } = io
+  if (desktopShutdown?.aborted) return
   const parsed = parseWebCommand(argv, io.env ?? process.env)
   const cwd = parsed.cwd ?? io.cwd ?? process.cwd()
   const port = parsed.port ?? DEFAULT_WEB_PORT
@@ -199,7 +202,12 @@ export async function runWebCommand(
   // Keep both handlers installed from bootstrap through resource cleanup.
   signals.on('SIGINT', stop)
   signals.on('SIGTERM', stop)
+  desktopShutdown?.addEventListener('abort', stop, { once: true })
   try {
+    if (desktopShutdown?.aborted) return
+    if (desktopShutdown && !exposeWeb) {
+      throw Object.assign(new Error('Web workbench disabled by profile'), { code: 'E_DESKTOP_WEB_DISABLED' })
+    }
     backend = await ensure({
       ...(io.env ? { env: io.env } : {}),
       cwd,
@@ -211,7 +219,9 @@ export async function runWebCommand(
       webPort: port,
       resources,
       ...(exposeWeb ? {} : { exposeWeb: false }),
+      ...(desktopShutdown ? { signal: desktopShutdown } : {}),
     })
+    if (desktopShutdown?.aborted) return
     if (!exposeWeb) {
       ;(io.write ?? ((text: string) => process.stdout.write(text)))(
         'Daemon ready; Web UI disabled by composition.\n',
@@ -257,6 +267,7 @@ export async function runWebCommand(
     // authoritative mount table; healthy idle launchers do not poll.
     // This creates the feed immediately; the first mount RPC runs in the background.
     mounts = await fetchSurfaceMountProxy(linked)
+    if (desktopShutdown?.aborted) return
     web = await makeServer({
       root: resources.webRoot,
       cloudGateway: adminHandler.cloudGateway,
@@ -301,7 +312,13 @@ export async function runWebCommand(
       mountProxy: mounts.proxy,
       surfaceMountsReady: mounts.ready,
     })
+    if (desktopShutdown?.aborted) return
     io.onWebServerReady?.(web)
+    // Desktop owns only the local workbench. Explicit CLI launches can publish an external frontend.
+    if (desktopShutdown) {
+      await stopping
+      return
+    }
     if (!io.ensureBackend)
       publication = await startFrontendPublication(
         linked,
@@ -315,8 +332,11 @@ export async function runWebCommand(
     )
     await stopping
   } catch (error) {
+    if (desktopShutdown?.aborted) return
     const message = startupFailure(error, env)
-    if (message) throw Object.assign(new Error(message), { code: (error as { code: string }).code })
+    if (message) {
+      throw Object.assign(new Error(message, { cause: error }), { code: (error as { code: string }).code })
+    }
     throw error
   } finally {
     await publication?.close().catch(() => undefined)
@@ -330,5 +350,6 @@ export async function runWebCommand(
     await backend?.closeClient().catch(() => undefined)
     signals.off('SIGINT', stop)
     signals.off('SIGTERM', stop)
+    desktopShutdown?.removeEventListener('abort', stop)
   }
 }

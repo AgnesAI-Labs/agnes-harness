@@ -1,0 +1,135 @@
+import { spawn } from 'node:child_process'
+import { access, mkdir } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { join } from 'node:path'
+
+const DEFAULT_PORT = 4182
+// Allow the CLI's 120-second readiness deadline plus time for profile and listener setup.
+const STARTUP_TIMEOUT_MS = 150_000
+const SHUTDOWN_TIMEOUT_MS = 8_000
+const MANAGED_ENV = new Set([
+  'AGH_HOME', 'AGH_DESKTOP_CHILD', 'AGNES_HOME', 'AGNES_LOCALE', 'NODE_OPTIONS', 'NODE_PATH', 'ELECTRON_RUN_AS_NODE',
+])
+
+export function workbenchPort(env = process.env) {
+  const value = env.AGH_DESKTOP_PORT
+  if (value === undefined) return DEFAULT_PORT
+  if (!/^[0-9]+$/.test(value) || Number(value) < 1024 || Number(value) > 65_535) {
+    throw new Error('AGH_DESKTOP_PORT must be an integer between 1024 and 65535')
+  }
+  return Number(value)
+}
+
+export function workbenchPaths({ appPath, resourcesPath, userData, packaged, env = process.env }) {
+  const runtime = packaged ? join(resourcesPath, 'runtime') : join(appPath, '..', 'cli', 'dist', 'local')
+  return {
+    entry: join(runtime, 'agnes.mjs'),
+    icon: join(runtime, 'web', 'favicon.png'),
+    node: packaged
+      ? join(resourcesPath, 'node', process.platform === 'win32' ? 'node.exe' : 'node') // guards-allow-platform: bundled Node executable name.
+      : env.AGH_DESKTOP_NODE,
+    home: join(userData, 'harness'),
+    workspace: join(userData, 'workspace'),
+  }
+}
+
+// Fail before starting the daemon if a different process already owns the selected origin.
+async function checkPort(port) {
+  const probe = createServer()
+  await new Promise((resolve, reject) => {
+    probe.once('error', reject)
+    probe.listen(port, '127.0.0.1', () => {
+      probe.close((error) => (error ? reject(error) : resolve()))
+    })
+  }).catch((error) => {
+    if (error.code === 'EADDRINUSE') {
+      throw new Error(`Workbench port ${port} is in use. Stop its listener or select a free AGH_DESKTOP_PORT.`)
+    }
+    throw error
+  })
+}
+
+export async function prepareWorkbench(paths, port) {
+  if (!paths.node) throw new Error('Start the development app with the desktop start command')
+  try {
+    await Promise.all([access(paths.node), access(paths.entry)])
+  } catch {
+    throw new Error('The local Harness runtime is missing. Build the CLI runtime before starting Desktop.')
+  }
+  await checkPort(port)
+  await mkdir(paths.workspace, { recursive: true })
+}
+
+export function startWorkbench(paths, port, locale) {
+  const url = `http://127.0.0.1:${port}/`
+  const args = [
+    'serve',
+    '--home', paths.home,
+    '--cwd', paths.workspace,
+    '--profile', 'local-dev',
+    '--port', String(port),
+  ]
+  // Windows resolves environment names case-insensitively, even if the inherited spelling differs.
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !MANAGED_ENV.has(name.toUpperCase())),
+  )
+  const env = {
+    ...inherited,
+    AGH_DESKTOP_CHILD: '1',
+    AGH_HOME: paths.home,
+    AGNES_LOCALE: process.env.AGNES_LOCALE ?? locale,
+  }
+
+  const child = spawn(paths.node, [paths.entry, ...args], {
+    cwd: paths.workspace,
+    env,
+    shell: false,
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  })
+
+  const ended = new Promise((resolve) => {
+    child.once('close', (code, signal) => resolve({ code, signal }))
+  })
+
+  let startupTimer
+  const ready = new Promise((resolve, reject) => {
+    startupTimer = setTimeout(
+      () => reject(new Error('Timed out waiting for the local Harness workbench')),
+      STARTUP_TIMEOUT_MS,
+    )
+    child.on('message', (message) => {
+      if (message?.type === 'workbench-ready') {
+        if (message.url === url) resolve(url)
+        else reject(new Error('The local Harness workbench reported an unexpected address'))
+      }
+      if (message?.type === 'workbench-failed' && typeof message.message === 'string') {
+        reject(new Error(message.message))
+      }
+    })
+    child.on('error', () => reject(new Error('Could not start the local Harness runtime')))
+    child.once('close', (code, signal) => {
+      reject(new Error(`The local Harness runtime exited before startup (${code ?? signal ?? 'unknown'})`))
+    })
+  }).finally(() => clearTimeout(startupTimer))
+
+  let stopping
+  function stop() {
+    stopping ??= new Promise((resolve) => {
+      let forcedTimeout
+      const gracePeriod = setTimeout(() => {
+        child.kill('SIGKILL')
+        forcedTimeout = setTimeout(resolve, 1_000)
+      }, SHUTDOWN_TIMEOUT_MS)
+      if (child.connected) child.disconnect()
+      void ended.then(() => {
+        clearTimeout(gracePeriod)
+        clearTimeout(forcedTimeout)
+        resolve()
+      })
+    })
+    return stopping
+  }
+
+  return { ready, ended, stop }
+}

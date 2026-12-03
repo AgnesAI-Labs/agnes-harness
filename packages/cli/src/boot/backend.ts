@@ -244,7 +244,9 @@ function validateWeb(discovery: DaemonDiscovery, requested: LocalWebOptions | un
   if (!requested) return
   if (!discovery.web) throw new BootError('local daemon has no Web capability; stop/restart the local daemon')
   if (discovery.web.origin !== requested.origin)
-    throw new BootError('local daemon Web origin does not match the selected origin')
+    throw new BootError('local daemon Web origin does not match the selected origin', {
+      code: 'E_DAEMON_WEB_ORIGIN_MISMATCH',
+    })
 }
 
 async function readReady(

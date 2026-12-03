@@ -18,6 +18,8 @@ const en = {
   warn: 'needs attention',
   fail: 'checks failed',
   port: 'The Web port is already in use. Choose another port with --port or stop the listener that owns it.',
+  desktopOrigin: 'The desktop daemon is already running on a different Web port. Reuse its port or stop the desktop daemon before changing AGH_DESKTOP_PORT.',
+  desktopWebDisabled: 'This profile disables the Web workbench. Enable the Web surface in the desktop profile and try again.',
   writable:
     'The AGH home is not writable. Choose a private writable directory with AGH_HOME; check ownership and permissions.',
   credentials:
@@ -41,6 +43,8 @@ const zh: Record<keyof typeof en, string> = {
   warn: '需要关注',
   fail: '检查未通过',
   port: 'Web 端口已被占用。使用 --port 选择其他端口，或停止占用它的服务。',
+  desktopOrigin: '桌面 daemon 正在使用其他 Web 端口。请沿用原端口，或先停止桌面 daemon，再更改 AGH_DESKTOP_PORT。',
+  desktopWebDisabled: '此配置档已关闭 Web 工作台。请在桌面端配置档中启用 Web 界面后重试。',
   writable: 'AGH 运行目录不可写。通过 AGH_HOME 选择私有可写目录，并检查所有者和权限。',
   credentials: '凭据存储不可用或不安全。检查目录权限 0700、文件权限 0600，然后运行 agh doctor。',
   version: '此运行目录的布局不受支持。请通过 AGH_HOME 选择新的私有空目录；已有文件未被修改。',
@@ -56,6 +60,10 @@ export function startupFailure(
   const homeMessage = homeVersionMessage(error, env.AGNES_LOCALE)
   if (homeMessage) return homeMessage
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+  if (code === 'E_DESKTOP_WEB_DISABLED') return firstRunText(env, 'desktopWebDisabled')
+  if (code === 'E_DAEMON_WEB_ORIGIN_MISMATCH' && env.AGH_DESKTOP_CHILD === '1') {
+    return firstRunText(env, 'desktopOrigin')
+  }
   if (
     code !== 'E_DAEMON_SCOPE_CONFLICT' &&
     error &&
