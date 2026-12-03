@@ -13,7 +13,7 @@ outputs (or a task with a non-zero atol), when it is the same type and close wit
 task gives 0) and rtol 1e-7; `find_zero` passes when the polynomial is within atol of 0 at the answer.
 Each input has a time limit of max(1 s, 4 x the canonical solution's time on it) and the whole run at
 most 60 s. The candidate runs in a child interpreter (-I) with its own working directory, its output
-swallowed; it never sees the expected outputs' source.
+swallowed; it never sees the expected outputs' source. POSIX only: the per-input limit is an interval timer (SIGALRM).
 """
 
 import copy

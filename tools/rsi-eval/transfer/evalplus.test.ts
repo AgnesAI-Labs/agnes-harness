@@ -91,7 +91,8 @@ describe('EvalPlus task folders', () => {
   })
 })
 
-describe('the EvalPlus grader', () => {
+// The grader limits each input with an interval timer (SIGALRM), which Windows has not; the runs are made on macOS.
+describe.skipIf(process.platform === 'win32')('the EvalPlus grader', () => {
   const grade = (solution: string): { code: number; out: string } => {
     const file = join(root, 'problem.json')
     writeFileSync(file, problem(1).raw)

@@ -126,13 +126,17 @@ describe('loadSuite', () => {
     )
   })
 
-  it('bundles ten own transfer tasks that pass their self-check', async () => {
-    const own = join(dirname(defaultTasksDir), 'transfer', 'own')
-    const tasks = loadSuite(own)
-    expect(tasks.map((t) => t.category)).toEqual(Array(10).fill('transfer'))
-    for (const task of tasks)
-      expect(await selfCheckTask(task, join(own, task.id))).toEqual({ ok: true, problems: [] })
-  })
+  // The checks and solutions are bash and python3 commands, as the runner runs them; the runs are made on macOS.
+  it.skipIf(process.platform === 'win32')(
+    'bundles ten own transfer tasks that pass their self-check',
+    async () => {
+      const own = join(dirname(defaultTasksDir), 'transfer', 'own')
+      const tasks = loadSuite(own)
+      expect(tasks.map((t) => t.category)).toEqual(Array(10).fill('transfer'))
+      for (const task of tasks)
+        expect(await selfCheckTask(task, join(own, task.id))).toEqual({ ok: true, problems: [] })
+    },
+  )
 
   it('suite requires 2 sessions with distinct fixtures for cross-workspace', () => {
     const prompts = [prompt(1), prompt(2), prompt(3)]
