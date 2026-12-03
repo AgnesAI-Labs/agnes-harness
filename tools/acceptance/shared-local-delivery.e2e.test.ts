@@ -388,8 +388,26 @@ it.skipIf(!entry)(
       expect((await command(['-p', '--resume', id, 'Reply again after restart.'])).stdout).toContain(
         'Shared backend acceptance reply.',
       )
-      provider.queueTool({ name: 'shell', args: { command: 'echo unexpected > shell-should-not-run.txt' } })
-      // A one-shot caller cannot answer for a person: the durable gate survives its exit.
+      const shellProbe = { name: 'shell', args: { command: 'echo unexpected > shell-should-not-run.txt' } }
+      // By default nobody can answer a one-shot caller's approval, so it is refused to the model
+      // and the run completes without running the command.
+      provider.queueTool(shellProbe)
+      const refused = await command(['-p', 'Run the requested shell probe.'])
+      expect(refused.stdout).toContain('Shared backend acceptance reply.')
+      expect(refused.stdout).not.toContain('parked')
+      // The last request with a tool catalogue; a background title request carries none.
+      expect(provider.requests.findLast((request) => request.tools.length > 0)?.messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ role: 'tool', content: expect.stringContaining('unattended-refused') }),
+        ]),
+      )
+      await expect(readFile(join(cwd, 'shell-should-not-run.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+      // A profile that sets limits."approval.park" parks instead: the durable gate survives the
+      // one-shot caller's exit, for a person to answer later. The daemon reads the profile when it
+      // starts, so stop it; the next command starts it again with the setting.
+      await writeFile(join(home, 'profiles', 'local-dev', 'profile.yaml'), 'limits: { "approval.park": 1 }\n')
+      await command(['daemon', 'stop'])
+      provider.queueTool(shellProbe)
       const parked = await command(['-p', 'Run the requested shell probe.']).catch(
         (error: { code: number; stdout: string }) => error,
       )
@@ -397,12 +415,13 @@ it.skipIf(!entry)(
       const ticket = /parked ticket=(\S+) session=(\S+)/.exec(parked.stdout)
       if (!ticket) throw new Error('print did not report its durable approval ticket')
       await expect(readFile(join(cwd, 'shell-should-not-run.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+      const parkOwner = JSON.parse(await readFile(ownerFile, 'utf8'))
       const approver = createClient({
         transport: {
           kind: 'unix',
-          path: nextOwner.socketPath,
-          ...(nextOwner.socketPath.startsWith('\\\\.\\pipe\\')
-            ? { serverIdentity: { pid: nextOwner.pid, processStartId: nextOwner.processStartId } }
+          path: parkOwner.socketPath,
+          ...(parkOwner.socketPath.startsWith('\\\\.\\pipe\\')
+            ? { serverIdentity: { pid: parkOwner.pid, processStartId: parkOwner.processStartId } }
             : {}),
         },
         auth: { kind: 'local' },

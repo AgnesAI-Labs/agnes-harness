@@ -30,7 +30,9 @@ const roots: string[] = []
 // Media tools (generate_image, generate_video) from agnes/media-gen are loaded up front.
 // grep's context has no schema maximum (values above 10 are clamped), and web_search is absent
 // because no search provider is configured here.
-const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'a4cf58128495816c7c8abbe160951e38f9ac026f5e78ee5e09452cea78956ee3'
+// shell says each call runs in a fresh shell (#728); present names ask_user_question and ui_render
+// only for when they are offered (#729).
+const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'e0e96faa66399a1509a8c1e0307d877817c585059b50fc3cf72f78488219ea26'
 const expectedToolNames = [
   'ask_user_question',
   'compact',
