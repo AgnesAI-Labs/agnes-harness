@@ -214,7 +214,7 @@ describe('decode machine', () => {
       'hermes_tool_call',
       'inline_json',
     ])
-    expect(PARSER_VERSION).toBe('3')
+    expect(PARSER_VERSION).toBe('4')
   })
 })
 
