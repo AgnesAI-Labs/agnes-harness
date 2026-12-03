@@ -418,6 +418,8 @@ export interface ToolContext {
     disclose?(name: string): Promise<void>
     /** Admit one already-authorized MCP server into the current turn. Builtin discovery only. */
     admitMcpCatalog?(serverId: string): Promise<void>
+    /** Whether this turn may wait for one MCP server. Builtin discovery only. */
+    authorizeMcpCatalog?(serverId: string): boolean
   }
   readonly codeRuntime?: {
     state: 'persistent' | 'stateless'

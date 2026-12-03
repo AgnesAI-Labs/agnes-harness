@@ -25,6 +25,7 @@ import {
   type WorkerResourceState,
 } from '@agnes/resource-control-worker'
 import { readDeliverablesPage } from './deliverables.js'
+import { explicitTurnTools } from './explicit-turn-tools.js'
 import { sessionFileUpload } from './file-upload.js'
 import type { SessionCommandFrame, WorkerCommandFrame } from './frames.js'
 import { migrateSessionGeneration } from './generation-migration.js'
@@ -300,19 +301,6 @@ export async function prepareIdleResources(
  * are separate frames dispatched concurrently, and `run` stays awaited for the whole turn, so a
  * per-command copy written back afterwards would revert whatever the overlapping notification wrote.
  */
-/** Tools a turn already named. Cold catalogs for other servers stay in the background. */
-function explicitTurnTools(session: HostSession, host: Host): string[] {
-  const selected = host.sessionCapabilities?.(session.key)?.tools ?? []
-  return [
-    ...(session.preset?.tools?.allow ?? []),
-    ...(session.toolFilter?.allow ?? []),
-    ...(session.roleAuthority?.tools.ids ?? []),
-    ...selected.flatMap(({ id, reasons }) =>
-      reasons.some((reason) => reason.rule === 'tool-unavailable') ? [id] : [],
-    ),
-  ]
-}
-
 export async function handleCommand(
   session: HostSession,
   cmd: SessionCommandInvocation,

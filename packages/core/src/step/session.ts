@@ -122,7 +122,6 @@ import { roleAuthority, rolePermissionContext } from '../child/role-authority.js
 import { type ChildRolePort, type RoleDelegation, roleToolSnapshot } from '../child/roles.js'
 import { unbindChildFactory } from '../child/sessions.js'
 import { runDeferred } from '../execution/turn/deferred.js'
-import { restoreTurnMcpCatalog } from '../execution/turn/mcp-catalog.js'
 import type { SessionMemoryDeps } from '../execution/turn/memory-approval.js'
 import { restoreToolDisclosure } from '../execution/turn/tool-disclosure.js'
 import { turnWaitEvent } from '../execution/turn-wait.js'
@@ -218,7 +217,7 @@ import {
   validateTurnOverrides,
 } from './step-cap.js'
 import { sessionToolCatalog } from './tool-catalog.js'
-import { filteredTools, NO_TOOL_FILTER, type SessionToolFilter, setToolFilter, toolFilterRule } from './tool-filter.js'
+import { filteredTools, NO_TOOL_FILTER, type SessionToolFilter, setToolFilter } from './tool-filter.js'
 import { effectiveToolPolicy, sessionFloor } from './tool-policy.js'
 import { runToolsPhase } from './tools.js'
 import { inboxBudget, rehydratedBudget } from './turn-budget.js'
@@ -907,9 +906,7 @@ export class SessionImpl {
       this.filteredView = {
         source: view,
         filter: this.toolFilter,
-        view: filteredTools(view, () => this.toolFilter, () =>
-          toolFilterRule(this.toolFilter, 'tool_describe') ? (this.toolFilter.allow ?? []) : [],
-        ),
+        view: filteredTools(view, () => this.toolFilter),
       }
     return this.filteredView.view
   }
@@ -1903,7 +1900,6 @@ export class SessionImpl {
       if (budget.hard) turn.hardBudgetCap = budget.creditsCap
     }
     await rehydrateTurnCaps(this, op, turn)
-    await restoreTurnMcpCatalog(this, op, turn)
     if (last?.envelopeNonce) {
       turn.nonce = last.envelopeNonce
       turn.lastHeader = last

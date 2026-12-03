@@ -104,7 +104,8 @@ export function mcpServerExtension(cfg: McpServerConfig, deps: McpServerExtensio
             }),
           sleep: abortableSleep,
           onStatus: (event) => {
-            discoveryState = event.state === 'ready' ? 'ready' : event.state === 'unavailable' ? 'failed' : 'connecting'
+            discoveryState =
+              event.state === 'ready' ? 'ready' : event.state === 'unavailable' ? 'failed' : 'connecting'
             deps.catalogHub.readiness(cfg.id, claimant, {
               name: deps.displayName ?? cfg.id,
               state: event.state === 'unavailable' ? 'failed' : event.state,

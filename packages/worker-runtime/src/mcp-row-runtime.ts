@@ -141,7 +141,10 @@ export type McpRowApplyResult = Readonly<{
 
 /** Keeps the tree's MCP rows equal to one resource snapshot's MCP entries. */
 export type McpRowRuntime = Readonly<{
-  apply(entries: readonly McpServerSnapshotEntry[]): Promise<McpRowApplyResult>
+  apply(
+    entries: readonly McpServerSnapshotEntry[],
+    options?: { settleCatalogs?: boolean },
+  ): Promise<McpRowApplyResult>
   /** This server's last-known status, or `undefined` if it has never been part of any applied
    *  snapshot. Read after an out-of-band status frame, or by a caller that only has a serverId. */
   status(serverId: string): McpStatus | undefined
@@ -232,7 +235,10 @@ export function createMcpRowRuntime(
   const initialCatalogs = deps.initialCatalogs ?? createMcpInitialCatalogs()
   return Object.freeze({
     apply: withMcpCatalogReadScope(
-      async (entries: readonly McpServerSnapshotEntry[]): Promise<McpRowApplyResult> => {
+      async (
+        entries: readonly McpServerSnapshotEntry[],
+        options?: { settleCatalogs?: boolean },
+      ): Promise<McpRowApplyResult> => {
         await deps.beforeApply?.(entries)
         const present = new Set(entries.map((entry) => entry.definition.serverId))
         for (const serverId of [...revisions.keys()])
@@ -306,7 +312,8 @@ export function createMcpRowRuntime(
         }
         const rowIds = Object.freeze(prepared.map((row) => row.id))
         owned = new Set(rowIds)
-        await settledWithin(started, cap)
+        // Cold startup publishes the rows and returns. Named turns and live edits still wait.
+        if (options?.settleCatalogs !== false) await settledWithin(started, cap)
         for (const { serverId, reason } of skipped) {
           const status = statusForSkip(serverId, reason)
           statuses.set(serverId, status)
@@ -395,6 +402,7 @@ export function createMcpRowRuntime(
  * spend it on servers the turn did not name. */
 export const FIRST_ATTEMPT_TIMEOUT_MS = 10_000
 export { settledWithin }
+
 /** Matches the protocol schema's `McpToolCatalogPage.items` cap. */
 const PAGE_SIZE = 100
 

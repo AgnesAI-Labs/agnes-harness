@@ -4,10 +4,10 @@ import { checkToolDef, type ToolDef } from '@agnes/extension-api'
 import { describe, expect, it, vi } from 'vitest'
 import { MetadataToolIndex, type ToolIndex } from '../../../src/mcp/index-table.js'
 import { mcpStablePrefix } from '../../../src/mcp/naming.js'
-import type { McpDiscoverySource } from '../../mcp-server/src/catalog-hub.js'
 import { MemFts } from '../../../testkit/mem-fts.js'
 import { MemNamespace } from '../../../testkit/seam-init.js'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
+import type { McpDiscoverySource } from '../../mcp-server/src/catalog-hub.js'
 import { pluginCreatorTools } from '../../plugin-creator/src/index.js'
 import { createWebSearchTool } from '../../tools-web/src/search.js'
 import { toolDescribeTool, toolSearchTool } from '../src/search-tools.js'
@@ -131,7 +131,7 @@ describe('tool_search / tool_describe', () => {
       },
     }
     const index = Object.assign(new MemFts(), { discoverySources: () => [source] })
-    const visible: { name: string; description: string; parameters: object; meta: object }[] = []
+    const visible: ToolDef[] = []
     let admitted: string | undefined
     const ctx = fakeToolContext()
     const result = await toolSearchTool(index).execute(
@@ -143,12 +143,8 @@ describe('tool_search / tool_describe', () => {
           list: () => visible,
           admitMcpCatalog: async (serverId: string) => {
             admitted = serverId
-            visible.push({
-              name: `${mcpStablePrefix(serverId)}ping`,
-              description: 'Lookup ping',
-              parameters: {},
-              meta: {},
-            })
+            const ping = readTool(async () => ({ content: [{ type: 'text', text: 'pong' }] })) as ToolDef
+            visible.push({ ...ping, name: `${mcpStablePrefix(serverId)}ping`, description: 'Lookup ping' })
           },
         },
       },
@@ -185,6 +181,123 @@ describe('tool_search / tool_describe', () => {
     )
     expect(admitted).toBe(false)
     expect(result.content).toEqual([{ type: 'text', text: 'no matching tools' }])
+  })
+
+  it('selects an explicit source even when the query names a different server', async () => {
+    const sources: McpDiscoverySource[] = [
+      { id: 'docs', label: 'Docs', state: () => 'ready' },
+      { id: 'wiki', label: 'Wiki', state: () => 'ready' },
+    ]
+    const index = Object.assign(new MemFts(), { discoverySources: () => sources })
+    const admitted: string[] = []
+    const ctx = fakeToolContext()
+    await toolSearchTool(index).execute(
+      { query: 'Wiki', source: 'Docs' },
+      {
+        ...ctx,
+        tools: {
+          ...ctx.tools,
+          list: () => [],
+          admitMcpCatalog: async (serverId: string) => {
+            admitted.push(serverId)
+          },
+        },
+      },
+    )
+    expect(admitted).toEqual(['docs'])
+  })
+
+  it('admits a later sibling, repeats a search, and refuses a server the session did not allow', async () => {
+    let waited = 0
+    const source: McpDiscoverySource = {
+      id: 'lookup',
+      label: 'Lookup',
+      state: () => 'ready',
+      waitForCatalog: async () => {
+        waited += 1
+      },
+    }
+    const index = Object.assign(new MemFts(), { discoverySources: () => [source] })
+    const prefix = mcpStablePrefix('lookup')
+    const admitted: string[] = []
+    const ctx = fakeToolContext()
+    const listed = readTool(async () => ({ content: [{ type: 'text', text: 'first' }] })) as ToolDef
+    const tools = {
+      ...ctx.tools,
+      list: () => [{ ...listed, name: `${prefix}first` }],
+      admitMcpCatalog: async (serverId: string) => {
+        admitted.push(serverId)
+      },
+      authorizeMcpCatalog: () => true,
+    }
+    const search = toolSearchTool(index)
+    await search.execute({ query: 'Lookup', source: 'Lookup' }, { ...ctx, tools })
+    await search.execute({ query: 'Lookup', source: 'Lookup' }, { ...ctx, tools })
+    expect(admitted).toEqual(['lookup', 'lookup'])
+    expect(waited).toBe(0)
+    let blocked = false
+    await search.execute(
+      { query: 'Lookup', source: 'Lookup' },
+      {
+        ...ctx,
+        tools: {
+          ...tools,
+          authorizeMcpCatalog: () => false,
+          admitMcpCatalog: async () => {
+            blocked = true
+          },
+        },
+      },
+    )
+    expect(blocked).toBe(false)
+  })
+
+  it('propagates cancellation and storage failure and keeps an ordinary catalog failure soft', async () => {
+    const failure = (error: unknown): McpDiscoverySource => ({
+      id: 'lookup',
+      label: 'Lookup',
+      state: () => 'connecting',
+      waitForCatalog: async () => {
+        throw error
+      },
+    })
+    const run = (source: McpDiscoverySource) => {
+      const index = Object.assign(new MemFts(), { discoverySources: () => [source] })
+      const ctx = fakeToolContext()
+      return toolSearchTool(index).execute(
+        { query: 'Lookup', source: 'Lookup' },
+        { ...ctx, tools: { ...ctx.tools, list: () => [], admitMcpCatalog: async () => undefined } },
+      )
+    }
+    await expect(run(failure(new DOMException('aborted', 'AbortError')))).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    await expect(
+      run(failure(Object.assign(new Error('disk'), { code: 'E_STORAGE_FAULT' }))),
+    ).rejects.toMatchObject({
+      code: 'E_STORAGE_FAULT',
+    })
+    await expect(run(failure(new Error('joined')))).resolves.toMatchObject({
+      content: [{ type: 'text', text: 'no matching tools' }],
+    })
+    const ready: McpDiscoverySource = { id: 'lookup', label: 'Lookup', state: () => 'ready' }
+    const index = Object.assign(new MemFts(), { discoverySources: () => [ready] })
+    const ctx = fakeToolContext()
+    await expect(
+      toolSearchTool(index).execute(
+        { query: 'Lookup', source: 'Lookup' },
+        {
+          ...ctx,
+          tools: {
+            ...ctx.tools,
+            list: () => [],
+            admitMcpCatalog: async () => {
+              throw Object.assign(new Error('ledger'), { code: 'E_LEDGER_INTEGRITY' })
+            },
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
   })
 
   it.each(['my skill', 'my skills', '请列出技能'])('finds catalogued ready Skills for %s', async (query) => {

@@ -1,7 +1,6 @@
 import { defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
 import { scoreToolIndexRows, type ToolIndexReader } from '../../../src/mcp/index-table.js'
-import { mcpStablePrefix } from '../../../src/mcp/naming.js'
 import type { McpCatalogHub, McpDiscoverySource } from '../../mcp-server/src/catalog-hub.js'
 import { modelVisibleSkill, type SkillRuntimeDiscovery } from '../../skills/src/runtime.js'
 
@@ -30,18 +29,34 @@ const discoveryName = (value: string): string => value.normalize('NFKC').trim().
 function discoveryMatches(source: McpDiscoverySource, query: string, named: string): boolean {
   const label = discoveryName(source.label)
   const id = discoveryName(source.id)
-  if (named && (named === label || named === id)) return true
+  // An explicit source is that server alone. The ranking query must not also select a different one.
+  if (named) return named === label || named === id
   if (!query) return false
   if (query === label || query === id) return true
-  if (named) return false
   return (label.length >= 2 && query.includes(label)) || (id.length >= 2 && query.includes(id))
+}
+
+const HARD_CATALOG = new Set(['E_STORAGE_FAULT', 'E_LEDGER_INTEGRITY', 'E_CLOSED', 'E_WRITER_LEASE'])
+
+function hardCatalogError(error: unknown): boolean {
+  if (error instanceof Error && error.name === 'AbortError') return true
+  const code =
+    error && typeof error === 'object' && 'code' in error ? (error as { code?: unknown }).code : undefined
+  return typeof code === 'string' && HARD_CATALOG.has(code)
 }
 
 /** Join one uniquely named connecting catalog, then admit its tools into this turn. */
 async function joinDiscoveredCatalog(
   index: ToolIndexReader & Pick<McpCatalogHub, 'discoverySources'>,
   args: { query: string; source?: string },
-  ctx: { signal: AbortSignal; tools: { list(): { name: string }[]; admitMcpCatalog?(serverId: string): Promise<void> } },
+  ctx: {
+    signal: AbortSignal
+    tools: {
+      list(): { name: string }[]
+      admitMcpCatalog?(serverId: string): Promise<void>
+      authorizeMcpCatalog?(serverId: string): boolean
+    }
+  },
 ): Promise<void> {
   const sources = index.discoverySources?.() ?? []
   if (!sources.length || !ctx.tools.admitMcpCatalog) return
@@ -49,26 +64,30 @@ async function joinDiscoveredCatalog(
   const named = discoveryName(args.source ?? '')
   const actionable = sources.filter(
     (source) =>
-      (source.state() === 'connecting' || source.state() === 'ready') && discoveryMatches(source, query, named),
+      (source.state() === 'connecting' || source.state() === 'ready') &&
+      discoveryMatches(source, query, named),
   )
   if (actionable.length !== 1) return
   const match = actionable[0]
   if (!match) return
+  // Session authority decides before this search waits on a host-wide catalog.
+  if (ctx.tools.authorizeMcpCatalog && !ctx.tools.authorizeMcpCatalog(match.id)) return
   if (match.state() === 'connecting' && match.waitForCatalog) {
     try {
       await match.waitForCatalog(ctx.signal)
-    } catch {
-      // A failed or aborted catalog still leaves the ordinary search result.
+    } catch (error) {
+      if (hardCatalogError(error)) throw error
+      // A failed catalog still leaves the ordinary search result.
     }
   }
   ctx.signal.throwIfAborted()
   if (match.state() !== 'ready') return
-  const prefix = mcpStablePrefix(match.id)
-  if (ctx.tools.list().some((tool) => tool.name.startsWith(prefix))) return
   try {
+    // Core drops the call when every new tool is already visible or ineligible.
     await ctx.tools.admitMcpCatalog(match.id)
-  } catch {
-    // Admission refuses a revoked or filtered catalog; search continues with what is visible.
+  } catch (error) {
+    if (hardCatalogError(error)) throw error
+    // A revoked or filtered catalog stays soft; search continues with what is visible.
   }
 }
 

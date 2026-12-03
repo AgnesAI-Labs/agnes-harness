@@ -15,7 +15,7 @@ import {
 import type { Host, HostSession, ResolvedProfile } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
 import { buildRuntimeTarget } from '@agnes/plugin-runtime/host'
-import { type McpServerDefinitionInput, validateResourceControlData } from '@agnes/protocol'
+import { type JsonValue, type McpServerDefinitionInput, validateResourceControlData } from '@agnes/protocol'
 import { createSkillCandidateRegistry, type SkillCandidate } from '@agnes/resource-control-runtime'
 import {
   createWorkerMcpServerOpener,
@@ -1321,13 +1321,12 @@ describe('a session MCP row whose catalog holds tools the model cannot be shown'
   })
 })
 
-const textDone = () =>
-  [
-    { type: 'text_delta' as const, delta: 'done' },
-    { type: 'done' as const, reason: 'stop' as const },
-  ]
+const textDone = () => [
+  { type: 'text_delta' as const, delta: 'done' },
+  { type: 'done' as const, reason: 'stop' as const },
+]
 
-const toolCall = (name: string, args: Record<string, unknown>) => [
+const toolCall = (name: string, args: Record<string, JsonValue>) => [
   {
     type: 'toolcall_end' as const,
     via: 'native' as const,
@@ -1382,11 +1381,13 @@ function gatedOpener() {
 
 async function forkCode(host: Host) {
   await host.extensionRows.apply(
-    host.extensionRows.current().map((row) =>
-      row.id === 'ext:agnes/tools-web'
-        ? host.extensionRows.prepare({ extensionId: 'agnes/tools-web', entryRevision: 'code-fork' })
-        : row,
-    ),
+    host.extensionRows
+      .current()
+      .map((row) =>
+        row.id === 'ext:agnes/tools-web'
+          ? host.extensionRows.prepare({ extensionId: 'agnes/tools-web', entryRevision: 'code-fork' })
+          : row,
+      ),
   )
 }
 
@@ -1398,7 +1399,12 @@ function namedEntry(serverId: string, displayName = serverId): McpServerSnapshot
   }
 }
 
-async function runTurn(session: HostSession, host: Host, runtime: ReturnType<typeof createMcpRowRuntime>, runId: string) {
+async function runTurn(
+  session: HostSession,
+  host: Host,
+  runtime: ReturnType<typeof createMcpRowRuntime>,
+  runId: string,
+) {
   const resources: WorkerResourceSlot = {
     generation: undefined,
     staleMarks: 0,
@@ -1451,7 +1457,11 @@ describe('cold historical MCP catalogs', () => {
       packageDirs: { '@agnes/base': baseDir },
       ...(input.presets ? { presets: input.presets } : {}),
       ...(input.script ? { script: input.script } : {}),
-      restoreGenerationExtension: generationExtensionRestorer({ env: {} } as never, input.opener, input.catalogs),
+      restoreGenerationExtension: generationExtensionRestorer(
+        { env: {} } as never,
+        input.opener,
+        input.catalogs,
+      ),
       settleRecoveryTools: (signal) => input.catalogs.settle(signal),
     })
   }
@@ -1488,8 +1498,7 @@ describe('cold historical MCP catalogs', () => {
           return toolCall('tool_search', { query: 'Lookup', source: 'Lookup' })
         },
         (request) => {
-          if (!request.tools.some((tool) => tool.name === ping))
-            throw new Error(`missing ${ping}`)
+          if (!request.tools.some((tool) => tool.name === ping)) throw new Error(`missing ${ping}`)
           return toolCall(ping, {})
         },
         () => textDone(),
@@ -1502,7 +1511,12 @@ describe('cold historical MCP catalogs', () => {
       initialCatalogs: catalogs,
     })
     const applying = runtime.apply([namedEntry('lookup', 'Lookup'), namedEntry('unrelated', 'Unrelated')])
-    cleanup.push(() => applying.then(() => undefined, () => undefined))
+    cleanup.push(() =>
+      applying.then(
+        () => undefined,
+        () => undefined,
+      ),
+    )
     cleanup.push(async () => {
       gate.release('lookup')
       gate.release('unrelated')
@@ -1517,7 +1531,9 @@ describe('cold historical MCP catalogs', () => {
       content: [{ type: 'text', text: 'hello' }],
       kind: 'prompt',
     })
-    await expect(runTurn(session, opened.host, runtime, 'hello')).resolves.toMatchObject({ reason: 'completed' })
+    await expect(runTurn(session, opened.host, runtime, 'hello')).resolves.toMatchObject({
+      reason: 'completed',
+    })
     expect(performance.now() - helloAt).toBeLessThan(2_000)
     expect(gate.listed).toEqual([])
     expect(lookupAsked).toBe(false)
@@ -1527,7 +1543,9 @@ describe('cold historical MCP catalogs', () => {
       content: [{ type: 'text', text: 'use Lookup' }],
       kind: 'prompt',
     })
-    await expect(runTurn(session, opened.host, runtime, 'lookup')).resolves.toMatchObject({ reason: 'completed' })
+    await expect(runTurn(session, opened.host, runtime, 'lookup')).resolves.toMatchObject({
+      reason: 'completed',
+    })
     const results = JSON.stringify(await session.scan({ type: 'tool/result', toSeq: session.lastSeq }))
     expect(results).toContain('pong')
     expect(results).toContain(ping)
@@ -1584,7 +1602,12 @@ describe('cold historical MCP catalogs', () => {
       initialCatalogs: catalogs,
     })
     const applying = runtime.apply([namedEntry('lookup', 'Lookup'), namedEntry('unrelated', 'Unrelated')])
-    cleanup.push(() => applying.then(() => undefined, () => undefined))
+    cleanup.push(() =>
+      applying.then(
+        () => undefined,
+        () => undefined,
+      ),
+    )
     cleanup.push(async () => {
       gate.release('lookup')
       gate.release('unrelated')
@@ -1649,7 +1672,12 @@ describe('cold historical MCP catalogs', () => {
       initialCatalogs: catalogs,
     })
     const applying = runtime.apply([namedEntry('alpha')])
-    cleanup.push(() => applying.then(() => undefined, () => undefined))
+    cleanup.push(() =>
+      applying.then(
+        () => undefined,
+        () => undefined,
+      ),
+    )
     cleanup.push(async () => {
       gate.release('alpha')
     })

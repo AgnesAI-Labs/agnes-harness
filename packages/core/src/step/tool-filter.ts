@@ -117,7 +117,10 @@ export function assertKnownTools(request: SessionToolFilter, known: ReadonlySet<
 export function filteredTools(
   source: ToolRegistry,
   filter: () => SessionToolFilter,
-  eager: () => readonly string[] = () => [],
+  eager: () => readonly string[] = () => {
+    const current = filter()
+    return toolFilterRule(current, 'tool_describe') ? (current.allow ?? []) : []
+  },
 ): ToolRegistry {
   return new ToolRegistryView(
     source,

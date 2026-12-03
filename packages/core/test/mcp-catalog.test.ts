@@ -1,8 +1,13 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
-import { mcpPublicToolName, mcpServerExtensionId } from '@agnes/extension-api/mcp-naming'
 import type { ToolDef } from '@agnes/extension-api'
+import { mcpPublicToolName, mcpServerExtensionId } from '@agnes/extension-api/mcp-naming'
 import { describe, expect, it } from 'vitest'
-import { admitTurnMcpCatalog, restoreTurnMcpCatalog } from '../src/execution/turn/mcp-catalog.js'
+import {
+  admitTurnMcpCatalog,
+  ensureTurnMcpBaseline,
+  mcpCatalogAuthorized,
+  restoreTurnMcpCatalog,
+} from '../src/execution/turn/mcp-catalog.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { filteredTools, toolFilterRule } from '../src/step/tool-filter.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
@@ -80,7 +85,38 @@ describe('turn MCP catalog admission', () => {
       'completed',
     )
     expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
+    expect(mcpCatalogAuthorized(session, 'lookup')).toBe(false)
     expect(session.turn).toBeNull()
+    await session.close()
+  })
+
+  it('keeps a pre-marker MCP tool and drops one registered after the turn baseline', async () => {
+    const registry = new ToolRegistry()
+    const early = mcpPublicToolName('early', 'ping')
+    const late = mcpPublicToolName('late', 'ping')
+    const provider = fakeProvider([textTurn('done')])
+    const opened = await openSession({ provider, registry })
+    const { session } = opened
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })
+    expect(await session.acceptInput()).toBe(true)
+    expect(mcpCatalogAuthorized(session, 'early')).toBe(true)
+    registry.add(pingTool(early, 'Early'), ownerOf('early'))
+    const op = session.op()
+    const turn = session.turn
+    if (!op || !turn) throw new Error('expected an open turn')
+    turn.snapshot = session.currentTools().snapshot(session.lastSeq)
+    await restoreTurnMcpCatalog(session, op, turn)
+    expect(turn.snapshot.byName.has(early)).toBe(true)
+    await ensureTurnMcpBaseline(session)
+    registry.add(pingTool(late, 'Late'), ownerOf('late'))
+    turn.snapshot = session.currentTools().snapshot(session.lastSeq)
+    await restoreTurnMcpCatalog(session, op, turn)
+    expect(turn.snapshot.byName.has(early)).toBe(true)
+    expect(turn.snapshot.byName.has(late)).toBe(false)
+    expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
+    const baseline = await session.scan({ type: 'x/core/mcp-catalog-baseline', toSeq: session.lastSeq })
+    expect(baseline).toHaveLength(1)
+    expect(baseline[0]?.data).toMatchObject({ tools: [{ name: early }] })
     await session.close()
   })
 
@@ -92,9 +128,13 @@ describe('turn MCP catalog admission', () => {
       { source: 's', trust: 'builtin' },
     )
     const filter = { deny: ['tool_describe'], allow: ['later'] }
-    const view = filteredTools(registry, () => filter, () =>
-      toolFilterRule(filter, 'tool_describe') ? (filter.allow ?? []) : [],
+    const view = filteredTools(
+      registry,
+      () => filter,
+      () => (toolFilterRule(filter, 'tool_describe') ? (filter.allow ?? []) : []),
     )
+    const implicit = filteredTools(registry, () => filter)
     expect(view.snapshot(1).defs.find((tool) => tool.name === 'later')?.meta.deferLoading).toBe(false)
+    expect(implicit.snapshot(1).defs.find((tool) => tool.name === 'later')?.meta.deferLoading).toBe(false)
   })
 })

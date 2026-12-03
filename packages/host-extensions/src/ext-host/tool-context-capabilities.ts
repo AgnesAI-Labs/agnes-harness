@@ -56,6 +56,9 @@ export function capabilityToolContext(manifest: ExtensionManifest, context: Tool
       ...(context.tools?.admitMcpCatalog
         ? { admitMcpCatalog: (serverId: string) => context.tools.admitMcpCatalog!(serverId) }
         : {}),
+      ...(context.tools?.authorizeMcpCatalog
+        ? { authorizeMcpCatalog: (serverId: string) => context.tools.authorizeMcpCatalog!(serverId) }
+        : {}),
       invoke(name, args, opts) {
         if (caps['tools.invoke'] !== true) refuse(id, 'tools.invoke')
         return context.tools.invoke(name, args, opts)

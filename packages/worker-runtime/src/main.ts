@@ -14,9 +14,9 @@ import {
 import { decodeArtifactMediaResponse } from './artifact-media-response.js'
 import { bestEffort } from './best-effort.js'
 import { reportWorkerBootFailure } from './boot-failure.js'
+import { createMcpInitialCatalogs } from './mcp-initial-catalogs.js'
 import { requestPluginManage } from './plugin-manage.js'
 import { profileSessionPorts } from './profile-session-producer.js'
-import { createMcpInitialCatalogs } from './mcp-initial-catalogs.js'
 import { generationExtensionRestorer } from './runtime-generation-restore.js'
 import { scanWorkspaceSkillRequest } from './skill-scan.js'
 import { runtimeSkillView } from './skill-view.js'
@@ -514,7 +514,7 @@ export async function runWorker(
     })
     resourceSlot.mcpRows = mcpRows
     try {
-      await mcpRows.apply(bootResources.mcpEntries)
+      await mcpRows.apply(bootResources.mcpEntries, { settleCatalogs: false })
     } catch (error) {
       console.error('agnes worker: MCP rows failed to mount, will retry on the next run:', error)
       resourceSlot.staleMarks++

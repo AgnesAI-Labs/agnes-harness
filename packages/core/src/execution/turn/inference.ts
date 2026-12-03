@@ -90,6 +90,7 @@ import { beforeStepGate, builtinBudgetPreflight, contextBudgetError } from './ga
 import { appendHookData } from './hook-data-note.js'
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
+import { ensureTurnMcpBaseline } from './mcp-catalog.js'
 import { surfaceProducers } from './message-producers.js'
 import { progressCheckNote } from './progress-check.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
@@ -932,6 +933,7 @@ export async function admitInferenceRequest(
 }
 
 export async function runInference(s: SessionImpl): Promise<StepOutcome> {
+  await ensureTurnMcpBaseline(s)
   const op = s.op()
   const t = s.turn
   if (!op || !t) return { phase: 'idle' }
