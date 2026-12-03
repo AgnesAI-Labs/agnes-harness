@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
 const appPath = fileURLToPath(new URL('../', import.meta.url))
-const userData = process.env.AGH_DESKTOP_USER_DATA ??
+const userData =
+  process.env.AGH_DESKTOP_USER_DATA ??
   fileURLToPath(new URL('../../../.agnes-scratch/desktop-user-data', import.meta.url))
 const cli = require.resolve('electron/cli.js')
 const child = spawn(process.execPath, [cli, appPath], {

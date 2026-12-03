@@ -133,7 +133,7 @@ headers 准备需要网络和包含 npm 的 Node 安装。升级 Node 后应重�
 
 ## Windows、macOS 和 Linux 桌面端
 
-先按上文安装工作区依赖并准备对应平台的原生构建环境，然后在仓库根目录构建并启动：
+先按上文安装工作区依赖并准备对应平台的原生构建环境。在 Linux 上构建桌面分发包时，为构建命令设置 `AGNES_NATIVE_BUILDER=glibc228`。在仓库根目录构建并启动：
 
 ```sh
 mise exec -- node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop
@@ -142,9 +142,24 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop start
 
 桌面端在独立窗口打开现有 Web 工作台。开发预览使用当前检出目录下的 `.agnes-scratch/desktop-user-data/`，该目录由 Git 忽略。打包后的应用使用本平台的 `Agnes Harness` 应用数据目录。两种方式都可通过 `AGH_DESKTOP_USER_DATA` 指定另一个私有绝对路径，所在文件系统需支持同目录原子重命名。
 
-工作台默认监听 `http://127.0.0.1:4182/`。如果首次启动时端口已占用，先将 `AGH_DESKTOP_PORT` 设为 1024 至 65535 之间的空闲端口，后续保持同一值。配置完成后如需换端口，先结束运行中的任务，再运行 `agh daemon stop --home HOME_DIR --workspace WORKSPACE_DIR --profile local-dev`。两个路径分别填写桌面应用数据中的 `harness` 和 `workspace` 目录。退出桌面端会关闭工作台监听器，daemon 可继续处理后台任务。
+工作台默认监听 `http://127.0.0.1:4182/`。如果首次启动时端口已占用，将 `AGH_DESKTOP_PORT` 设为 1024 至 65535 之间的空闲端口。未设置该变量时，桌面端会沿用上一次成功启动的端口。工作台偏好和已保存的云端连接按端口存储，沿用原端口即可访问。
 
-Linux 桌面窗口还需要系统提供 Electron 使用的 Chromium 沙箱。Ubuntu 24.04 及之后的版本可能需要给应用可执行文件配置 [AppArmor 策略](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)。
+退出桌面端会关闭工作台监听器，daemon 可继续处理后台任务。更换端口、移动应用包或升级运行时之前，先等运行中的任务结束，再停止桌面 daemon。POSIX shell 下运行：
+
+```sh
+AGH_HOME="HOME_DIR" agh daemon stop --workspace "WORKSPACE_DIR" --profile local-dev
+```
+
+Windows PowerShell 下运行：
+
+```powershell
+$env:AGH_HOME = 'HOME_DIR'
+agh daemon stop --workspace 'WORKSPACE_DIR' --profile local-dev
+```
+
+`HOME_DIR` 和 `WORKSPACE_DIR` 分别填写桌面应用数据中的 `harness` 和 `workspace` 目录。
+
+Electron 要求 macOS 13 或 Windows 10 起。Linux 还需要 Chromium 使用的系统图形库（包括 GTK 和 NSS/NSPR）和沙箱支持。Ubuntu 24.04 及之后的版本可能需要给应用可执行文件配置 [AppArmor 策略](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)。
 
 使用与原生构建相同的官方固定版本 Node，可以为当前操作系统和 CPU 架构打包：
 

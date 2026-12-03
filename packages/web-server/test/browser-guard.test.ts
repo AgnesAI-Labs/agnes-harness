@@ -194,6 +194,7 @@ it('admits only the explicitly selected backend origin in a remote page CSP', as
     const isolated = /data-cloud-origin="([^"]+)"/u.exec(html)?.[1]
     if (!isolated) throw Error('missing isolated origin')
     isolatedOrigin = isolated
+    expect(web.cloudFrameOrigin).toBe(isolated)
     expect(new URL(isolated).origin).not.toBe(web.url)
     const remote = await fetch(`${isolated}${selected}`)
     expect(remote.status).toBe(200)

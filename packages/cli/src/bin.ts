@@ -41,12 +41,16 @@ export type MainIO = {
   signals?: NodeJS.EventEmitter
   desktop?: {
     shutdown: AbortSignal
-    reportReady: (url: string) => void
+    runtimeKey?: string
+    reportReady: (info: DesktopReady) => void
     reportFailure: (message: string) => void
   }
 }
 
-type DesktopStatus = { type: 'workbench-ready'; url: string } | { type: 'workbench-failed'; message: string }
+type DesktopReady = { url: string; cloudFrameOrigin?: string }
+type DesktopStatus =
+  | ({ type: 'workbench-ready' } & DesktopReady)
+  | { type: 'workbench-failed'; message: string }
 
 function exitTimingMark(phase: string, io: Pick<MainIO, 'env' | 'stderr'> = process): void {
   try {
@@ -284,7 +288,12 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
           ...(desktop
             ? {
                 desktopShutdown: desktop.shutdown,
-                onWebServerReady: (web) => desktop.reportReady(`${web.url}/`),
+                ...(desktop.runtimeKey ? { desktopRuntimeKey: desktop.runtimeKey } : {}),
+                onWebServerReady: (web) =>
+                  desktop.reportReady({
+                    url: `${web.url}/`,
+                    ...(web.cloudFrameOrigin ? { cloudFrameOrigin: web.cloudFrameOrigin } : {}),
+                  }),
               }
             : {}),
         })
@@ -688,7 +697,24 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
         io.stderr.write((await worktreeFlag?.printWorktreeEnd(worktree, resolveLocale(io.env))) ?? '')
     }
   } catch (e) {
-    return (await import('./command-failure.js')).reportCommandFailure(e, p.command, io, p.json)
+    const { reportCommandFailure } = await import('./command-failure.js')
+    const desktop = io.desktop
+    return reportCommandFailure(
+      e,
+      p.command,
+      desktop
+        ? {
+            env: io.env,
+            stderr: {
+              write: (line) => {
+                desktop.reportFailure(String(line).trim())
+                return io.stderr.write(line)
+              },
+            },
+          }
+        : io,
+      p.json,
+    )
   } finally {
     stopDiagnostics?.()
     eph?.release()
@@ -776,6 +802,7 @@ export async function runExecutable(): Promise<void> {
     if (!process.connected) disconnect()
   }
   let pendingDesktopReport: Promise<void> | undefined
+  const desktopRuntimeKey = process.env.AGH_DESKTOP_RUNTIME_KEY
   const reportDesktop = (message: DesktopStatus) => {
     const send = process.send?.bind(process)
     if (!process.connected || !send) {
@@ -800,7 +827,8 @@ export async function runExecutable(): Promise<void> {
       ? {
           desktop: {
             shutdown: desktopShutdown.signal,
-            reportReady: (url: string) => reportDesktop({ type: 'workbench-ready', url }),
+            ...(desktopRuntimeKey ? { runtimeKey: desktopRuntimeKey } : {}),
+            reportReady: (info: DesktopReady) => reportDesktop({ type: 'workbench-ready', ...info }),
             reportFailure: (message: string) => reportDesktop({ type: 'workbench-failed', message }),
           },
         }

@@ -30,6 +30,7 @@ export type WebCommandIO = {
   developmentReload?: boolean
   onWebServerReady?: (web: WebServer) => void
   desktopShutdown?: AbortSignal
+  desktopRuntimeKey?: string
   createServer?: typeof createWebServer
   ensureBackend?: typeof ensureLocalBackend
   signals?: NodeJS.EventEmitter
@@ -143,6 +144,8 @@ export async function runWebCommand(
 ): Promise<void> {
   const { desktopShutdown } = io
   if (desktopShutdown?.aborted) return
+  const desktopRuntime =
+    desktopShutdown && io.desktopRuntimeKey ? { desktopRuntimeKey: io.desktopRuntimeKey } : {}
   const parsed = parseWebCommand(argv, io.env ?? process.env)
   const cwd = parsed.cwd ?? io.cwd ?? process.cwd()
   const port = parsed.port ?? DEFAULT_WEB_PORT
@@ -220,6 +223,7 @@ export async function runWebCommand(
       resources,
       ...(exposeWeb ? {} : { exposeWeb: false }),
       ...(desktopShutdown ? { signal: desktopShutdown } : {}),
+      ...desktopRuntime,
     })
     if (desktopShutdown?.aborted) return
     if (!exposeWeb) {
@@ -249,6 +253,7 @@ export async function runWebCommand(
         attach: { scope: attached.scope },
         signal,
         readinessTimeoutMs,
+        ...desktopRuntime,
       }),
     )
     link = daemonLink

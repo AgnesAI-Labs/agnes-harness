@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, systemPreferences } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, systemPreferences } from 'electron'
 import { prepareWorkbench, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
 
 const APP_NAME = 'Agnes Harness'
@@ -9,6 +9,7 @@ const APP_ID = 'com.agnesai.harness.desktop'
 const TITLEBAR_HEIGHT = 36
 const CAPTION_CHANNEL = 'agh:desktop:caption'
 const CAPTION_MENU_NAMES = new Set(['file', 'edit', 'view', 'help'])
+const MHS_MAIL_RECIPIENTS = new Set(['support@agnes-ai.com', 'support@agnes-ai.cn'])
 const CAPTION_PRELOAD = fileURLToPath(new URL('./titlebar.cjs', import.meta.url))
 const CAPTION_CSS = new URL('./titlebar.css', import.meta.url)
 const macOS = process.platform === 'darwin' // guards-allow-platform: native app lifecycle and permissions.
@@ -22,6 +23,8 @@ let windowConfig
 let mainWindow
 let shuttingDown = false
 let canQuit = false
+let quitHandlerInstalled = false
+let startupFailed = false
 
 function parsedUrl(value) {
   try {
@@ -41,8 +44,38 @@ function openExternal(url) {
   }
 }
 
-function captionColors(dark) {
-  return { color: '#00000000', symbolColor: dark ? '#e4e7ec' : '#272c35', height: TITLEBAR_HEIGHT }
+function mhsMailDraft(url, source) {
+  if (url?.protocol !== 'mailto:' || !MHS_MAIL_RECIPIENTS.has(url.pathname) || url.hash) return
+  if (source?.pathname !== '/' || source.searchParams.get('page') !== 'mhs') return
+  const fields = []
+  const seen = new Set()
+  for (const [name, value] of url.searchParams) {
+    if ((name !== 'subject' && name !== 'body') || seen.has(name)) return
+    // MHS separates form values with line feeds in the body. Mail headers stay single-line.
+    const singleLine = name === 'body' ? value.replaceAll('\n', '') : value
+    if ([...singleLine].some((character) => character < ' ' || character === '\x7f')) return
+    seen.add(name)
+    fields.push(`${name}=${encodeURIComponent(value)}`)
+  }
+  return `mailto:${url.pathname}${fields.length ? `?${fields.join('&')}` : ''}`
+}
+
+function isolatedCloudOrigin(value, workbenchOrigin) {
+  const url = parsedUrl(value)
+  if (
+    url &&
+    value === url.origin &&
+    url.protocol === 'http:' &&
+    url.hostname === '127.0.0.1' &&
+    url.port &&
+    url.origin !== workbenchOrigin
+  )
+    return url.origin
+}
+
+function captionColors(symbolColor) {
+  // Electron parses an alpha colour for the native overlay above the Web title bar.
+  return { color: '#00000000', symbolColor, height: TITLEBAR_HEIGHT }
 }
 
 function installCaption(window, origin) {
@@ -71,8 +104,13 @@ function receiveCaptionAction(event, action) {
   if (event.sender !== contents || event.senderFrame !== contents.mainFrame) return
   if (!workbenchUrl(parsedUrl(event.senderFrame.url), windowConfig.origin)) return
 
-  if (action?.type === 'theme' && !macOS && typeof action.dark === 'boolean') {
-    window.setTitleBarOverlay(captionColors(action.dark))
+  if (
+    action?.type === 'theme' &&
+    !macOS &&
+    typeof action.color === 'string' &&
+    /^(?:#[\da-f]{3,8}|rgba?\([\d.,%\s]+\))$/iu.test(action.color)
+  ) {
+    window.setTitleBarOverlay(captionColors(action.color))
     return
   }
   if (action?.type !== 'menu' || macOS || !CAPTION_MENU_NAMES.has(action.name)) return
@@ -84,7 +122,7 @@ function receiveCaptionAction(event, action) {
   Menu.getApplicationMenu()?.getMenuItemById(action.name)?.submenu?.popup({ window, x, y })
 }
 
-function installWindowPolicy(window, origin) {
+function installWindowPolicy(window, origin, cloudFrameOrigin) {
   const contents = window.webContents
   const navigate = (event) => {
     const url = parsedUrl(event.url)
@@ -93,7 +131,19 @@ function installWindowPolicy(window, origin) {
       openExternal(url)
     }
   }
-  contents.on('will-navigate', navigate)
+  contents.on('will-navigate', (event) => {
+    const target = parsedUrl(event.url)
+    const source = parsedUrl(contents.mainFrame.url)
+    if (event.initiator === contents.mainFrame && workbenchUrl(source, origin)) {
+      const draft = mhsMailDraft(target, source)
+      if (draft) {
+        event.preventDefault()
+        void shell.openExternal(draft).catch(() => undefined)
+        return
+      }
+    }
+    navigate(event)
+  })
   contents.on('will-redirect', (event) => {
     if (event.isMainFrame) navigate(event)
   })
@@ -110,9 +160,34 @@ function installWindowPolicy(window, origin) {
 
   const trusted = (sender, details, url) =>
     sender === contents && details.isMainFrame && workbenchUrl(parsedUrl(url), origin)
+  const trustedCloudClipboard = (sender, details, requestingOrigin) => {
+    if (
+      !cloudFrameOrigin ||
+      sender !== contents ||
+      details.isMainFrame ||
+      (requestingOrigin !== undefined && requestingOrigin !== cloudFrameOrigin) ||
+      (details.embeddingOrigin && details.embeddingOrigin !== origin)
+    )
+      return false
+    const mainFrame = contents.mainFrame
+    const requested = parsedUrl(details.requestingUrl)
+    // The Web server supplies this distinct origin over IPC. Only its direct Cloud document
+    // under the current workbench gets delegated clipboard writes, matching the iframe's allow.
+    return (
+      workbenchUrl(parsedUrl(mainFrame.url), origin) &&
+      workbenchUrl(requested, cloudFrameOrigin) &&
+      requested.pathname === '/' &&
+      requested.searchParams.getAll('remote').length === 1 &&
+      mainFrame.frames.some((frame) => frame.url === requested.href)
+    )
+  }
   contents.session.setPermissionCheckHandler((sender, permission, requestingOrigin, details) => {
+    if (permission === 'clipboard-sanitized-write') {
+      return (
+        trusted(sender, details, requestingOrigin) || trustedCloudClipboard(sender, details, requestingOrigin)
+      )
+    }
     if (!trusted(sender, details, requestingOrigin)) return false
-    if (permission === 'clipboard-sanitized-write') return true
     return (
       permission === 'media' &&
       details.mediaType === 'audio' &&
@@ -120,8 +195,10 @@ function installWindowPolicy(window, origin) {
     )
   })
   contents.session.setPermissionRequestHandler((sender, permission, reply, details) => {
+    if (permission === 'clipboard-sanitized-write') {
+      return reply(trusted(sender, details, details.requestingUrl) || trustedCloudClipboard(sender, details))
+    }
     if (!trusted(sender, details, details.requestingUrl)) return reply(false)
-    if (permission === 'clipboard-sanitized-write') return reply(true)
     const microphone =
       permission === 'media' && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio'
     if (microphone && macOS) {
@@ -134,9 +211,13 @@ function installWindowPolicy(window, origin) {
 
 function fail(error) {
   if (shuttingDown) return
-  const title = app.getLocale().startsWith('zh') ? 'Agnes Harness 无法运行' : 'Agnes Harness could not continue'
+  startupFailed = true
+  const title = app.getLocale().startsWith('zh')
+    ? 'Agnes Harness 无法运行'
+    : 'Agnes Harness could not continue'
   dialog.showErrorBox(title, error.message)
-  app.quit()
+  if (quitHandlerInstalled) app.quit()
+  else app.exit(1)
 }
 
 function focusWorkbench() {
@@ -147,18 +228,17 @@ function focusWorkbench() {
     return
   }
 
-  const { url, origin, icon } = windowConfig
+  const { url, origin, cloudFrameOrigin, icon } = windowConfig
   const window = new BrowserWindow({
     title: APP_NAME,
     width: 1280,
     height: 850,
     minWidth: 760,
     minHeight: 540,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#171717' : '#ffffff',
     titleBarStyle: 'hidden',
     ...(macOS
       ? { trafficLightPosition: { x: 14, y: 11 } }
-      : { titleBarOverlay: captionColors(nativeTheme.shouldUseDarkColors), autoHideMenuBar: true }),
+      : { titleBarOverlay: captionColors(), autoHideMenuBar: true }),
     icon,
     show: false,
     webPreferences: {
@@ -175,12 +255,14 @@ function focusWorkbench() {
   })
   mainWindow = window
   if (!macOS) window.setMenuBarVisibility(false)
-  installWindowPolicy(window, origin)
+  installWindowPolicy(window, origin, cloudFrameOrigin)
   const captionReady = installCaption(window, origin)
   window.once('closed', () => {
     mainWindow = undefined
   })
-  window.webContents.on('render-process-gone', () => fail(new Error('The workbench window stopped responding')))
+  window.webContents.on('render-process-gone', () =>
+    fail(new Error('The workbench window stopped responding')),
+  )
   void Promise.all([window.loadURL(url), captionReady])
     .then(() => {
       if (!window.isDestroyed() && !shuttingDown) window.show()
@@ -228,9 +310,12 @@ function installMenu() {
     submenu: [
       {
         label: zh ? '使用文档' : 'Documentation',
-        click: () => openExternal(new URL(
-          `https://github.com/AgnesAI-Labs/agnes-harness/blob/main/docs/README${zh ? '.zh-CN' : ''}.md`,
-        )),
+        click: () =>
+          openExternal(
+            new URL(
+              `https://github.com/AgnesAI-Labs/agnes-harness/blob/main/docs/README${zh ? '.zh-CN' : ''}.md`,
+            ),
+          ),
       },
     ],
   }
@@ -252,20 +337,26 @@ async function launch() {
     userData: app.getPath('userData'),
     packaged: app.isPackaged,
   })
-  const port = workbenchPort()
+  const port = workbenchPort(process.env, paths.portFile)
   installMenu()
   await prepareWorkbench(paths, port)
   if (shuttingDown) return
 
   if (macOS) app.dock?.setIcon(paths.icon)
   workbench = startWorkbench(paths, port, app.getLocale().startsWith('zh') ? 'zh-CN' : 'en')
-  const url = await workbench.ready
+  const { url, cloudFrameOrigin } = await workbench.ready
   if (shuttingDown) return
 
   void workbench.ended.then(({ code, signal }) => {
     fail(new Error(`The local Harness runtime stopped (${code ?? signal ?? 'unknown'})`))
   })
-  windowConfig = { url, origin: new URL(url).origin, icon: paths.icon }
+  const origin = new URL(url).origin
+  windowConfig = {
+    url,
+    origin,
+    cloudFrameOrigin: isolatedCloudOrigin(cloudFrameOrigin, origin),
+    icon: paths.icon,
+  }
   focusWorkbench()
 }
 
@@ -296,10 +387,12 @@ function startApplication() {
     shuttingDown = true
     const finishQuit = () => {
       canQuit = true
-      app.quit()
+      if (startupFailed) app.exit(1)
+      else app.quit()
     }
     void Promise.resolve(workbench?.stop()).then(finishQuit, finishQuit)
   })
+  quitHandlerInstalled = true
   process.once('SIGINT', () => app.quit())
   process.once('SIGTERM', () => app.quit())
   void app.whenReady().then(launch).catch(fail)

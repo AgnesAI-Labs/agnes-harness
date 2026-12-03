@@ -15,7 +15,15 @@ const labels = {
     view: 'View',
     help: 'Help',
   },
-  zh: { caption: '窗口导航', back: '后退', forward: '前进', file: '文件', edit: '编辑', view: '视图', help: '帮助' },
+  zh: {
+    caption: '窗口导航',
+    back: '后退',
+    forward: '前进',
+    file: '文件',
+    edit: '编辑',
+    view: '视图',
+    help: '帮助',
+  },
 }
 
 function historyIcon(direction) {
@@ -94,7 +102,7 @@ function mountCaption() {
   })
 
   let activeLabels
-  let activeDark
+  let activeColor
   function updateAppearance() {
     const nextLabels = /^zh\b/i.test(root.lang) ? labels.zh : labels.en
     if (nextLabels !== activeLabels) {
@@ -106,11 +114,10 @@ function mountCaption() {
       }
       for (const button of menuButtons) button.textContent = activeLabels[button.dataset.menu]
     }
-    const { theme } = root.dataset
-    const dark = theme === 'dark' || (theme !== 'light' && root.classList.contains('dark'))
-    if (dark !== activeDark) {
-      activeDark = dark
-      ipcRenderer.send(channel, { type: 'theme', dark })
+    const color = getComputedStyle(root).getPropertyValue('--agnes-text-primary').trim()
+    if (!mac && color && color !== activeColor) {
+      activeColor = color
+      ipcRenderer.send(channel, { type: 'theme', color })
     }
   }
 
@@ -134,6 +141,7 @@ function mountCaption() {
 }
 
 if (process.isMainFrame && location.origin === trustedOrigin) {
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountCaption, { once: true })
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', mountCaption, { once: true })
   else mountCaption()
 }

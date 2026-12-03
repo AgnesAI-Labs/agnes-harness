@@ -55,6 +55,7 @@ export async function createCloudFrameServer(
   const origin = `http://127.0.0.1:${bound.port}`
   serve = createWebDocumentResponder({ ...options, frameOrigin: origin })
   return {
+    origin,
     serve,
     close: () =>
       new Promise<void>((resolve, reject) => {

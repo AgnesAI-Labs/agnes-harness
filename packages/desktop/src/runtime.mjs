@@ -1,21 +1,39 @@
 import { spawn } from 'node:child_process'
-import { access, mkdir } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync, realpathSync } from 'node:fs'
+import { access, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const DEFAULT_PORT = 4182
 // Allow the CLI's 120-second readiness deadline plus time for profile and listener setup.
 const STARTUP_TIMEOUT_MS = 150_000
 const SHUTDOWN_TIMEOUT_MS = 8_000
 const MANAGED_ENV = new Set([
-  'AGH_HOME', 'AGH_DESKTOP_CHILD', 'AGNES_HOME', 'AGNES_LOCALE', 'NODE_OPTIONS', 'NODE_PATH', 'ELECTRON_RUN_AS_NODE',
+  'AGH_HOME',
+  'AGH_DESKTOP_CHILD',
+  'AGH_DESKTOP_RUNTIME_KEY',
+  'AGNES_HOME',
+  'AGNES_LOCALE',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'ELECTRON_RUN_AS_NODE',
 ])
 
-export function workbenchPort(env = process.env) {
-  const value = env.AGH_DESKTOP_PORT
+function savedPort(portFile) {
+  try {
+    return readFileSync(portFile, 'utf8').trim()
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    return undefined
+  }
+}
+
+export function workbenchPort(env = process.env, portFile) {
+  const value = env.AGH_DESKTOP_PORT ?? (portFile ? savedPort(portFile) : undefined)
   if (value === undefined) return DEFAULT_PORT
   if (!/^[0-9]+$/.test(value) || Number(value) < 1024 || Number(value) > 65_535) {
-    throw new Error('AGH_DESKTOP_PORT must be an integer between 1024 and 65535')
+    throw new Error('Set AGH_DESKTOP_PORT to an integer between 1024 and 65535')
   }
   return Number(value)
 }
@@ -30,6 +48,36 @@ export function workbenchPaths({ appPath, resourcesPath, userData, packaged, env
       : env.AGH_DESKTOP_NODE,
     home: join(userData, 'harness'),
     workspace: join(userData, 'workspace'),
+    portFile: join(userData, 'workbench-port'),
+  }
+}
+
+function runtimeKey(paths) {
+  const entry = realpathSync(paths.entry)
+  const node = realpathSync(paths.node)
+  const manifestPath = join(dirname(entry), 'desktop-runtime.json')
+  let manifest
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  } catch {
+    throw new Error('Desktop runtime metadata is unavailable. Rebuild with --distribution desktop.')
+  }
+  if (typeof manifest?.runtimeId !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.runtimeId)) {
+    throw new Error('Desktop runtime metadata is invalid. Rebuild with --distribution desktop.')
+  }
+  return createHash('sha256')
+    .update(JSON.stringify([node, entry, manifest.runtimeId]))
+    .digest('hex')
+}
+
+async function rememberPort(portFile, port) {
+  if (!portFile || savedPort(portFile) === String(port)) return
+  const temporary = `${portFile}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temporary, `${port}\n`, { mode: 0o600, flag: 'wx' })
+    await rename(temporary, portFile)
+  } finally {
+    await rm(temporary, { force: true })
   }
 }
 
@@ -43,7 +91,9 @@ async function checkPort(port) {
     })
   }).catch((error) => {
     if (error.code === 'EADDRINUSE') {
-      throw new Error(`Workbench port ${port} is in use. Stop its listener or select a free AGH_DESKTOP_PORT.`)
+      throw new Error(
+        `Workbench port ${port} is in use. Stop its listener or select a free AGH_DESKTOP_PORT.`,
+      )
     }
     throw error
   })
@@ -64,10 +114,14 @@ export function startWorkbench(paths, port, locale) {
   const url = `http://127.0.0.1:${port}/`
   const args = [
     'serve',
-    '--home', paths.home,
-    '--cwd', paths.workspace,
-    '--profile', 'local-dev',
-    '--port', String(port),
+    '--home',
+    paths.home,
+    '--cwd',
+    paths.workspace,
+    '--profile',
+    'local-dev',
+    '--port',
+    String(port),
   ]
   // Windows resolves environment names case-insensitively, even if the inherited spelling differs.
   const inherited = Object.fromEntries(
@@ -76,6 +130,7 @@ export function startWorkbench(paths, port, locale) {
   const env = {
     ...inherited,
     AGH_DESKTOP_CHILD: '1',
+    AGH_DESKTOP_RUNTIME_KEY: runtimeKey(paths),
     AGH_HOME: paths.home,
     AGNES_LOCALE: process.env.AGNES_LOCALE ?? locale,
   }
@@ -100,8 +155,13 @@ export function startWorkbench(paths, port, locale) {
     )
     child.on('message', (message) => {
       if (message?.type === 'workbench-ready') {
-        if (message.url === url) resolve(url)
-        else reject(new Error('The local Harness workbench reported an unexpected address'))
+        if (message.url !== url) {
+          reject(new Error('The local Harness workbench reported an unexpected address'))
+          return
+        }
+        const cloudFrameOrigin =
+          typeof message.cloudFrameOrigin === 'string' ? message.cloudFrameOrigin : undefined
+        resolve({ url, cloudFrameOrigin })
       }
       if (message?.type === 'workbench-failed' && typeof message.message === 'string') {
         reject(new Error(message.message))
@@ -111,7 +171,12 @@ export function startWorkbench(paths, port, locale) {
     child.once('close', (code, signal) => {
       reject(new Error(`The local Harness runtime exited before startup (${code ?? signal ?? 'unknown'})`))
     })
-  }).finally(() => clearTimeout(startupTimer))
+  })
+    .finally(() => clearTimeout(startupTimer))
+    .then(async (info) => {
+      await rememberPort(paths.portFile, port)
+      return info
+    })
 
   let stopping
   function stop() {

@@ -141,7 +141,7 @@ Preparing headers requires network access and a Node installation that includes 
 
 ## Desktop app on Windows, macOS and Linux
 
-Install the workspace dependencies and prepare the native build for your platform as described above. Build and run from the repository root:
+Install the workspace dependencies and prepare the native build for your platform as described above. For the Linux desktop distribution, set `AGNES_NATIVE_BUILDER=glibc228` for the build command. Build and run from the repository root:
 
 ```sh
 mise exec -- node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop
@@ -150,9 +150,24 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop start
 
 The desktop app opens the existing Web workbench in its own window. The development launcher uses the ignored `.agnes-scratch/desktop-user-data/` directory in this checkout. Packaged apps use the platform's `Agnes Harness` application data directory. Set `AGH_DESKTOP_USER_DATA` to an absolute private directory to use another location. For either launch method, use a filesystem that supports atomic rename within that directory.
 
-The local workbench uses `http://127.0.0.1:4182/`. If that port is occupied on first launch, set `AGH_DESKTOP_PORT` to a free port between 1024 and 65535 before launching, and keep using that same port. To change it after setup, finish the running tasks and stop the desktop daemon first with `agh daemon stop --home HOME_DIR --workspace WORKSPACE_DIR --profile local-dev`. Use the `harness` and `workspace` directories from the desktop app's data. Quitting the desktop app stops its Web listener. The daemon can continue running tasks in the background.
+The local workbench defaults to `http://127.0.0.1:4182/`. If that port is occupied on first launch, set `AGH_DESKTOP_PORT` to a free port between 1024 and 65535. The app remembers the last successfully used port when the variable is unset. Web preferences and saved cloud connections are scoped to the port where they were created. Use the original port to access them.
 
-On Linux, the desktop window also requires the distribution's Chromium sandbox support for Electron. Ubuntu 24.04 and later may require an [AppArmor profile](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions) for the application executable.
+Quitting the app stops its Web listener and leaves the daemon available for background tasks. Before changing ports, moving the bundle or upgrading its runtime, finish any running tasks and stop the desktop daemon. In a POSIX shell, run:
+
+```sh
+AGH_HOME="HOME_DIR" agh daemon stop --workspace "WORKSPACE_DIR" --profile local-dev
+```
+
+In Windows PowerShell, run:
+
+```powershell
+$env:AGH_HOME = 'HOME_DIR'
+agh daemon stop --workspace 'WORKSPACE_DIR' --profile local-dev
+```
+
+Use the desktop app data's `harness` directory for `HOME_DIR` and its `workspace` directory for `WORKSPACE_DIR`.
+
+Electron requires macOS 13 or Windows 10 and later. Linux also needs the system graphics libraries used by Chromium, including GTK and NSS/NSPR, and distribution support for its sandbox. Ubuntu 24.04 and later may require an [AppArmor profile](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions) for the application executable.
 
 To package for the current OS and CPU architecture, run the following with the same official pinned Node distribution used for the native build:
 
