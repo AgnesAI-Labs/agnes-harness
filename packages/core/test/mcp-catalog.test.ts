@@ -29,6 +29,38 @@ function pingTool(name: string, description: string, readOnly = true): ToolDef {
   return { ...base, name, description, meta: { ...base.meta, isReadOnly: readOnly } }
 }
 
+function waitingSearch(
+  serverId: string,
+  entered: () => void,
+  onDispose: () => void,
+  capture?: (watch: (serverId: string, onWithdrawn: () => void) => () => void) => void,
+): ToolDef {
+  return searchStub(async (_args, ctx) => {
+    const watch = ctx.tools.watchMcpCatalog
+    if (!watch) throw new Error('missing catalog watch')
+    capture?.(watch)
+    let withdrawn = false
+    let wake: (() => void) | undefined
+    const stop = watch(serverId, () => {
+      withdrawn = true
+      wake?.()
+    })
+    try {
+      entered()
+      if (!withdrawn) {
+        await new Promise<void>((resolve) => {
+          wake = resolve
+          if (withdrawn) resolve()
+        })
+      }
+      return { content: [{ type: 'text', text: 'released' }] }
+    } finally {
+      stop()
+      onDispose()
+    }
+  })
+}
+
 function searchStub(execute: ToolDef['execute']): ToolDef {
   const base = readTool() as ToolDef
   return {
@@ -279,15 +311,25 @@ describe('turn MCP catalog admission', () => {
       release = resolve
     })
     let sawAuthorize = false
+    let notices = 0
     registry.add(
       searchStub(async (_args, ctx) => {
         const authorize = ctx.tools.authorizeMcpCatalog
-        if (!authorize) throw new Error('missing catalog authorization')
+        const watch = ctx.tools.watchMcpCatalog
+        if (!authorize || !watch) throw new Error('missing catalog authorization')
         sawAuthorize = true
         expect(authorize('alpha')).toBe(false)
         expect(authorize('alpha__beta')).toBe(true)
-        if (authorize('alpha')) await gate
-        return { content: [{ type: 'text', text: 'found' }] }
+        const stop = watch('alpha', () => {
+          notices += 1
+        })
+        try {
+          expect(notices).toBeGreaterThan(0)
+          if (authorize('alpha')) await gate
+          return { content: [{ type: 'text', text: 'found' }] }
+        } finally {
+          stop()
+        }
       }),
       { source: 'agnes/mcp-search', trust: 'builtin', packageIdentity: '@agnes/base' },
     )
@@ -304,6 +346,10 @@ describe('turn MCP catalog admission', () => {
         'completed',
       )
       expect(sawAuthorize).toBe(true)
+      expect(notices).toBeGreaterThan(0)
+      const seen = notices
+      registry.add(pingTool(mcpPublicToolName('gamma', 'ping'), 'Other'), ownerOf('gamma'))
+      expect(notices).toBe(seen)
       expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
     } finally {
       release()
@@ -319,14 +365,32 @@ describe('turn MCP catalog admission', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
+    let entered!: () => void
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let withdrawn = false
+    let disposed = false
     registry.add(
       searchStub(async (_args, ctx) => {
         const authorize = ctx.tools.authorizeMcpCatalog
-        if (!authorize) throw new Error('missing catalog authorization')
+        const watch = ctx.tools.watchMcpCatalog
+        if (!authorize || !watch) throw new Error('missing catalog watch')
         expect(authorize('alpha')).toBe(true)
         expect(authorize('alpha__beta')).toBe(false)
-        await gate
-        return { content: [{ type: 'text', text: 'found' }] }
+        const stop = watch('alpha', () => {
+          withdrawn = true
+        })
+        try {
+          entered()
+          expect(withdrawn).toBe(false)
+          await gate
+          expect(withdrawn).toBe(false)
+          return { content: [{ type: 'text', text: 'found' }] }
+        } finally {
+          stop()
+          disposed = true
+        }
       }),
       { source: 'agnes/mcp-search', trust: 'builtin', packageIdentity: '@agnes/base' },
     )
@@ -340,15 +404,111 @@ describe('turn MCP catalog admission', () => {
     try {
       await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'find ping' }] })
       const pending = session.run({ until: 'turn-end', signal: AbortSignal.timeout(3_500) })
+      await started
+      expect(withdrawn).toBe(false)
       const early = await Promise.race([
         pending.then(() => 'done' as const),
         new Promise<'held'>((resolve) => setTimeout(() => resolve('held'), 250)),
       ])
       expect(early).toBe('held')
+      expect(withdrawn).toBe(false)
+      expect(disposed).toBe(false)
       release()
       expect((await pending).reason).toBe('completed')
+      expect(disposed).toBe(true)
     } finally {
       release()
+      await session.close()
+    }
+  })
+
+  it('finishes a pending named search when another server becomes the attested owner', async () => {
+    const shared = mcpPublicToolName('alpha__beta', 'ping')
+    const registry = new ToolRegistry()
+    let entered!: () => void
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let disposed = false
+    let watch: ((serverId: string, onWithdrawn: () => void) => () => void) | undefined
+    registry.add(
+      waitingSearch(
+        'alpha',
+        entered,
+        () => {
+          disposed = true
+        },
+        (subscription) => {
+          watch = subscription
+        },
+      ),
+      { source: 'agnes/mcp-search', trust: 'builtin', packageIdentity: '@agnes/base' },
+    )
+    const preset = presetDefaults()
+    const opened = await openSession({
+      provider: fakeProvider([toolTurn('tool_search', { query: 'ping', source: 'alpha' }), textTurn('done')]),
+      registry,
+      preset: { ...preset, tools: { ...preset.tools, allow: ['tool_search', shared] } },
+    })
+    const { session } = opened
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'find ping' }] })
+      const pending = session.run({ until: 'turn-end', signal: AbortSignal.timeout(3_500) })
+      await started
+      expect(disposed).toBe(false)
+      registry.add(pingTool(shared, 'Ping'), ownerOf('alpha__beta'))
+      expect((await pending).reason).toBe('completed')
+      expect(disposed).toBe(true)
+      expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
+      let notices = 0
+      const stop = watch?.('alpha', () => {
+        notices += 1
+      })
+      expect(notices).toBeGreaterThan(0)
+      stop?.()
+      const seen = notices
+      registry.add(pingTool(mcpPublicToolName('gamma', 'ping'), 'Other'), ownerOf('gamma'))
+      expect(notices).toBe(seen)
+    } finally {
+      await session.close()
+    }
+  })
+
+  it('finishes a pending named search when the session filter withdraws the server', async () => {
+    const shared = mcpPublicToolName('alpha__beta', 'ping')
+    const registry = new ToolRegistry()
+    let entered!: () => void
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let disposed = false
+    registry.add(
+      waitingSearch('alpha', entered, () => {
+        disposed = true
+      }),
+      { source: 'agnes/mcp-search', trust: 'builtin', packageIdentity: '@agnes/base' },
+    )
+    const opened = await openSession({
+      provider: fakeProvider([toolTurn('tool_search', { query: 'ping', source: 'alpha' }), textTurn('done')]),
+      registry,
+    })
+    const { session } = opened
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'find ping' }] })
+      const pending = session.run({ until: 'turn-end', signal: AbortSignal.timeout(3_500) })
+      await started
+      registry.add(pingTool(shared, 'Ping'), ownerOf('alpha__beta'))
+      const early = await Promise.race([
+        pending.then(() => 'done' as const),
+        new Promise<'held'>((resolve) => setTimeout(() => resolve('held'), 200)),
+      ])
+      expect(early).toBe('held')
+      expect(disposed).toBe(false)
+      await session.setToolFilter({ allow: ['tool_search', shared] })
+      expect((await pending).reason).toBe('completed')
+      expect(disposed).toBe(true)
+      expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
+    } finally {
       await session.close()
     }
   })

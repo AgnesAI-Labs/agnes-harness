@@ -38,11 +38,74 @@ function discoveryMatches(source: McpDiscoverySource, query: string, named: stri
 
 const HARD_CATALOG = new Set(['E_STORAGE_FAULT', 'E_LEDGER_INTEGRITY', 'E_CLOSED', 'E_WRITER_LEASE'])
 
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError'
+}
+
 function hardCatalogError(error: unknown): boolean {
-  if (error instanceof Error && error.name === 'AbortError') return true
+  if (isAbortError(error)) return true
   const code =
     error && typeof error === 'object' && 'code' in error ? (error as { code?: unknown }).code : undefined
   return typeof code === 'string' && HARD_CATALOG.has(code)
+}
+
+type CatalogPorts = {
+  admitMcpCatalog?(serverId: string): Promise<void>
+  authorizeMcpCatalog?(serverId: string): boolean
+  watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
+}
+
+/**
+ * Wait for one connecting catalog. A live authority subscription ends this search's wait only:
+ * the caller signal, the catalog connection, and that connection's original deadline stay as they were.
+ */
+async function waitForNamedCatalog(
+  match: McpDiscoverySource,
+  signal: AbortSignal,
+  tools: CatalogPorts,
+): Promise<void> {
+  if (match.state() !== 'connecting' || !match.waitForCatalog) return
+  const watch = tools.watchMcpCatalog
+  if (!watch) {
+    await match.waitForCatalog(signal)
+    return
+  }
+  let withdrawn = false
+  let wake: (() => void) | undefined
+  const stop = watch(match.id, () => {
+    withdrawn = true
+    wake?.()
+  })
+  const release = new AbortController()
+  let finish = (): void => undefined
+  try {
+    const stillAuthorized = !tools.authorizeMcpCatalog || tools.authorizeMcpCatalog(match.id)
+    if (withdrawn || !stillAuthorized) return
+    const child = AbortSignal.any([signal, release.signal])
+    const lost = new Promise<void>((resolve) => {
+      finish = () => {
+        release.abort()
+        resolve()
+      }
+      wake = finish
+      if (withdrawn) finish()
+    })
+    const waiting = match.waitForCatalog(child).then(
+      () => undefined,
+      (error: unknown) => {
+        if (withdrawn && !signal.aborted && isAbortError(error)) return undefined
+        throw error
+      },
+    )
+    // The loser can still reject after the race returns. Observe it so withdrawal cannot surface later.
+    void waiting.catch(() => undefined)
+    await Promise.race([waiting, lost])
+  } finally {
+    wake = undefined
+    finish()
+    stop()
+    release.abort()
+  }
 }
 
 /** Join one uniquely named connecting catalog, then admit its tools into this turn. */
@@ -53,9 +116,7 @@ async function joinDiscoveredCatalog(
     signal: AbortSignal
     tools: {
       list(): { name: string }[]
-      admitMcpCatalog?(serverId: string): Promise<void>
-      authorizeMcpCatalog?(serverId: string): boolean
-    }
+    } & CatalogPorts
   },
 ): Promise<void> {
   const sources = index.discoverySources?.() ?? []
@@ -72,16 +133,15 @@ async function joinDiscoveredCatalog(
   if (!match) return
   // Session authority decides before this search waits on a host-wide catalog.
   if (ctx.tools.authorizeMcpCatalog && !ctx.tools.authorizeMcpCatalog(match.id)) return
-  if (match.state() === 'connecting' && match.waitForCatalog) {
-    try {
-      await match.waitForCatalog(ctx.signal)
-    } catch (error) {
-      if (hardCatalogError(error)) throw error
-      // A failed catalog still leaves the ordinary search result.
-    }
+  try {
+    await waitForNamedCatalog(match, ctx.signal, ctx.tools)
+  } catch (error) {
+    if (hardCatalogError(error)) throw error
+    // A failed catalog still leaves the ordinary search result.
   }
   ctx.signal.throwIfAborted()
   if (match.state() !== 'ready') return
+  if (ctx.tools.authorizeMcpCatalog && !ctx.tools.authorizeMcpCatalog(match.id)) return
   // Core drops a call that committed nothing. An unexpected admission failure is not that case.
   await ctx.tools.admitMcpCatalog(match.id)
 }

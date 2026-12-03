@@ -315,6 +315,206 @@ describe('tool_search / tool_describe', () => {
     ).rejects.toThrow('admission failed')
   })
 
+  it('does not wait when authority is already gone at subscription', async () => {
+    let waited = false
+    let disposed = false
+    const source: McpDiscoverySource = {
+      id: 'lookup',
+      label: 'Lookup',
+      state: () => 'connecting',
+      waitForCatalog: async () => {
+        waited = true
+      },
+    }
+    const index = Object.assign(new MemFts(), { discoverySources: () => [source] })
+    const ctx = fakeToolContext()
+    let admitted = false
+    const result = await toolSearchTool(index).execute(
+      { query: 'Lookup', source: 'Lookup' },
+      {
+        ...ctx,
+        tools: {
+          ...ctx.tools,
+          list: () => [],
+          admitMcpCatalog: async () => {
+            admitted = true
+          },
+          authorizeMcpCatalog: () => true,
+          watchMcpCatalog: (_serverId, onWithdrawn) => {
+            onWithdrawn()
+            return () => {
+              disposed = true
+            }
+          },
+        },
+      },
+    )
+    expect(waited).toBe(false)
+    expect(admitted).toBe(false)
+    expect(disposed).toBe(true)
+    expect(ctx.signal.aborted).toBe(false)
+    expect(result.content).toEqual([{ type: 'text', text: 'no matching tools' }])
+
+    let checks = 0
+    let rechecked = false
+    const again = await toolSearchTool(index).execute(
+      { query: 'Lookup', source: 'Lookup' },
+      {
+        ...ctx,
+        tools: {
+          ...ctx.tools,
+          list: () => [],
+          admitMcpCatalog: async () => {
+            admitted = true
+          },
+          authorizeMcpCatalog: () => {
+            checks += 1
+            return checks === 1
+          },
+          watchMcpCatalog: () => () => {
+            rechecked = true
+          },
+        },
+      },
+    )
+    expect(checks).toBeGreaterThan(1)
+    expect(waited).toBe(false)
+    expect(rechecked).toBe(true)
+    expect(again.content).toEqual([{ type: 'text', text: 'no matching tools' }])
+  })
+
+  it('returns the ordinary result when authority is withdrawn during the wait', async () => {
+    let connected = false
+    let child: AbortSignal | undefined
+    let notify: (() => void) | undefined
+    let subscribed!: () => void
+    const ready = new Promise<void>((resolve) => {
+      subscribed = resolve
+    })
+    let disposed = false
+    const source: McpDiscoverySource = {
+      id: 'lookup',
+      label: 'Lookup',
+      state: () => (connected ? 'ready' : 'connecting'),
+      waitForCatalog: (signal) =>
+        new Promise<void>((_resolve, reject) => {
+          child = signal
+          signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {
+            once: true,
+          })
+        }),
+    }
+    const index = Object.assign(new MemFts(), { discoverySources: () => [source] })
+    const ctx = fakeToolContext()
+    let admitted = false
+    const pending = toolSearchTool(index).execute(
+      { query: 'Lookup', source: 'Lookup' },
+      {
+        ...ctx,
+        tools: {
+          ...ctx.tools,
+          list: () => [],
+          admitMcpCatalog: async () => {
+            admitted = true
+          },
+          authorizeMcpCatalog: () => true,
+          watchMcpCatalog: (_serverId, onWithdrawn) => {
+            notify = onWithdrawn
+            subscribed()
+            return () => {
+              disposed = true
+            }
+          },
+        },
+      },
+    )
+    await ready
+    expect(child?.aborted).toBe(false)
+    expect(disposed).toBe(false)
+    notify?.()
+    await expect(pending).resolves.toMatchObject({ content: [{ type: 'text', text: 'no matching tools' }] })
+    expect(admitted).toBe(false)
+    expect(connected).toBe(false)
+    expect(child?.aborted).toBe(true)
+    expect(ctx.signal.aborted).toBe(false)
+    expect(disposed).toBe(true)
+  })
+
+  it('disposes the authority subscription when the watched catalog becomes ready or the caller aborts', async () => {
+    let state: 'connecting' | 'ready' = 'connecting'
+    let disposed = 0
+    const source: McpDiscoverySource = {
+      id: 'lookup',
+      label: 'Lookup',
+      state: () => state,
+      waitForCatalog: async () => {
+        state = 'ready'
+      },
+    }
+    const index = Object.assign(new MemFts(), { discoverySources: () => [source] })
+    const ctx = fakeToolContext()
+    const admitted: string[] = []
+    await toolSearchTool(index).execute(
+      { query: 'Lookup', source: 'Lookup' },
+      {
+        ...ctx,
+        tools: {
+          ...ctx.tools,
+          list: () => [],
+          admitMcpCatalog: async (serverId: string) => {
+            admitted.push(serverId)
+          },
+          authorizeMcpCatalog: () => true,
+          watchMcpCatalog: () => () => {
+            disposed += 1
+          },
+        },
+      },
+    )
+    expect(admitted).toEqual(['lookup'])
+    expect(disposed).toBe(1)
+
+    const caller = new AbortController()
+    let entered!: () => void
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const hanging: McpDiscoverySource = {
+      id: 'lookup',
+      label: 'Lookup',
+      state: () => 'connecting',
+      waitForCatalog: (signal) =>
+        new Promise<void>((_resolve, reject) => {
+          entered()
+          signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {
+            once: true,
+          })
+        }),
+    }
+    const hung = Object.assign(new MemFts(), { discoverySources: () => [hanging] })
+    const cancelled = toolSearchTool(hung).execute(
+      { query: 'Lookup', source: 'Lookup' },
+      {
+        ...ctx,
+        signal: caller.signal,
+        tools: {
+          ...ctx.tools,
+          list: () => [],
+          admitMcpCatalog: async () => undefined,
+          authorizeMcpCatalog: () => true,
+          watchMcpCatalog: () => () => {
+            disposed += 1
+          },
+        },
+      },
+    )
+    await started
+    caller.abort()
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+    expect(disposed).toBe(2)
+    expect(ctx.signal.aborted).toBe(false)
+  })
+
   it.each(['my skill', 'my skills', '请列出技能'])('finds catalogued ready Skills for %s', async (query) => {
     const index = populated()
     const search = toolSearchTool(index, {

@@ -420,6 +420,11 @@ export interface ToolContext {
     admitMcpCatalog?(serverId: string): Promise<void>
     /** Whether this turn may wait for one MCP server. Builtin discovery only. */
     authorizeMcpCatalog?(serverId: string): boolean
+    /**
+     * Notifies when one server loses scoped discovery authority, including once if it already has.
+     * The returned function removes the subscription. Builtin discovery only.
+     */
+    watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
   }
   readonly codeRuntime?: {
     state: 'persistent' | 'stateless'

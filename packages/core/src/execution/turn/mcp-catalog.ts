@@ -71,6 +71,26 @@ export function mcpCatalogAuthorized(s: SessionImpl, serverId: string): boolean 
   })
 }
 
+/**
+ * Subscribe, then recheck. The callback runs when this server is not authorized, including immediately,
+ * and stays quiet while it remains eligible. Later registry and filter changes both reach the same check.
+ */
+function watchMcpCatalogAuthority(s: SessionImpl, serverId: string, onWithdrawn: () => void): () => void {
+  let stopped = false
+  const check = () => {
+    if (stopped || mcpCatalogAuthorized(s, serverId)) return
+    onWithdrawn()
+  }
+  const offTools = s.currentTools().onChange(check)
+  const offSettings = s.onSettingsChanged(check)
+  check()
+  return () => {
+    stopped = true
+    offTools()
+    offSettings()
+  }
+}
+
 /** Ports handed only to the attested built-in discovery tool. */
 export function searchCatalogAdmission(
   s: SessionImpl,
@@ -79,6 +99,7 @@ export function searchCatalogAdmission(
 ): {
   admitMcpCatalog?: (serverId: string, signal: AbortSignal) => Promise<void>
   authorizeMcpCatalog?: (serverId: string) => boolean
+  watchMcpCatalog?: (serverId: string, onWithdrawn: () => void) => () => void
 } {
   if (
     name !== 'tool_search' ||
@@ -90,6 +111,7 @@ export function searchCatalogAdmission(
   return {
     admitMcpCatalog: (serverId, signal) => admitTurnMcpCatalog(s, serverId, signal),
     authorizeMcpCatalog: (serverId) => mcpCatalogAuthorized(s, serverId),
+    watchMcpCatalog: (serverId, onWithdrawn) => watchMcpCatalogAuthority(s, serverId, onWithdrawn),
   }
 }
 

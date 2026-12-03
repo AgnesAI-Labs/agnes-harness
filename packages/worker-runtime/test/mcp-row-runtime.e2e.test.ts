@@ -10,6 +10,7 @@ import {
   type McpConnection,
   type McpServerOpener,
   mcpPublicToolName,
+  mcpServerExtensionId,
   mcpStablePrefix,
 } from '@agnes/base'
 import type { Host, HostSession, ResolvedProfile } from '@agnes/host'
@@ -1785,6 +1786,182 @@ describe('cold historical MCP catalogs', () => {
     const results = JSON.stringify(await session.scan({ type: 'tool/result', toSeq: session.lastSeq }))
     expect(results).toContain('pong')
     expect(gate.listed).not.toContain('alpha__beta')
+    await session.close()
+  }, 30_000)
+
+  it.each([
+    ['alpha__beta', 'alpha', false],
+    ['alpha', 'alpha__beta', false],
+    ['alpha__beta', 'alpha', true],
+  ] as const)(
+    'ends a named search while %s owns the tool and %s stays held (worker filter %s)',
+    async (ownerId, selectedId, throughWorker) => {
+      const shared = mcpPublicToolName('alpha__beta', 'ping')
+      const allowed = {
+        name: 'standard',
+        extends: 'base',
+        disclosure: 'standard',
+        model: { route: { primary: 'default' } },
+        tools: { allow: ['tool_search', shared] },
+      }
+      const dataDir = await mkdtemp(join(tmpdir(), 'mcp-cold-named-owner-'))
+      const entries = [namedEntry('alpha', 'Alpha'), namedEntry('alpha__beta', 'Longer')]
+      const archived = await archivedHost({
+        dataDir,
+        entries,
+        key: 'named-mcp',
+        opener: countingOpener().opener,
+        ...(!throughWorker ? { presets: { standard: allowed } } : {}),
+      })
+      await forkCode(archived.host)
+      await archived.session.close()
+      await archived.host.close()
+
+      const gate = gatedOpener((id) => (id === 'alpha' ? 'beta__ping' : 'ping'))
+      const catalogs = createMcpInitialCatalogs()
+      let providerCalls = 0
+      const opened = await coldHost({
+        dataDir,
+        opener: gate.opener,
+        catalogs,
+        ...(!throughWorker ? { presets: { standard: allowed } } : {}),
+        script: [
+          () => {
+            providerCalls += 1
+            return toolCall('tool_search', { source: selectedId, query: 'ping' })
+          },
+          () => {
+            providerCalls += 1
+            return textDone()
+          },
+        ],
+      })
+      cleanup.push(() => opened.host.close())
+      const runtime = createMcpRowRuntime({
+        host: opened.host,
+        opener: gate.opener,
+        initialCatalogs: catalogs,
+      })
+      const applying = runtime.apply(entries)
+      cleanup.push(() =>
+        applying.then(
+          () => undefined,
+          () => undefined,
+        ),
+      )
+      cleanup.push(async () => {
+        gate.release('alpha')
+        gate.release('alpha__beta')
+      })
+      await vi.waitFor(() => expect(gate.started).toEqual(expect.arrayContaining(['alpha', 'alpha__beta'])))
+      const session = await opened.host.createSession({ key: 'named-mcp', cwd: dataDir })
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text: 'search for ping' }],
+        kind: 'prompt',
+      })
+      const pending = throughWorker
+        ? runTurn(session, opened.host, runtime, 'filter-during-search')
+        : session.run({ until: 'turn-end', signal: AbortSignal.timeout(3_500) })
+      await vi.waitFor(() => expect(providerCalls).toBe(1))
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      gate.release(ownerId)
+      await vi.waitFor(() => {
+        expect(session.currentTools().resolve(shared)?.source.source).toBe(mcpServerExtensionId(ownerId))
+      })
+      const marked = performance.now()
+      if (throughWorker) await session.setToolFilter({ allow: ['tool_search', shared] })
+      await vi.waitFor(() => expect(providerCalls).toBe(2), { timeout: 2_000 })
+      expect(performance.now() - marked).toBeLessThan(2_000)
+      expect(gate.listed).not.toContain(selectedId)
+      expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
+      await expect(pending).resolves.toMatchObject({ reason: 'completed' })
+      await session.close()
+    },
+    30_000,
+  )
+
+  it('keeps a named search waiting while its owning server is still connecting', async () => {
+    const shared = mcpPublicToolName('alpha', 'beta__ping')
+    const allowed = {
+      name: 'standard',
+      extends: 'base',
+      disclosure: 'standard',
+      model: { route: { primary: 'default' } },
+      tools: { allow: ['tool_search', shared] },
+    }
+    const dataDir = await mkdtemp(join(tmpdir(), 'mcp-cold-named-owner-'))
+    const entries = [namedEntry('alpha', 'Alpha'), namedEntry('alpha__beta', 'Longer')]
+    const archived = await archivedHost({
+      dataDir,
+      entries,
+      key: 'named-owner-mcp',
+      opener: countingOpener().opener,
+      presets: { standard: allowed },
+    })
+    await forkCode(archived.host)
+    await archived.session.close()
+    await archived.host.close()
+
+    const gate = gatedOpener((id) => (id === 'alpha' ? 'beta__ping' : 'ping'))
+    const catalogs = createMcpInitialCatalogs()
+    let providerCalls = 0
+    const opened = await coldHost({
+      dataDir,
+      opener: gate.opener,
+      catalogs,
+      presets: { standard: allowed },
+      script: [
+        () => {
+          providerCalls += 1
+          return toolCall('tool_search', { source: 'alpha', query: 'ping' })
+        },
+        () => {
+          providerCalls += 1
+          return textDone()
+        },
+      ],
+    })
+    cleanup.push(() => opened.host.close())
+    const runtime = createMcpRowRuntime({
+      host: opened.host,
+      opener: gate.opener,
+      initialCatalogs: catalogs,
+    })
+    const applying = runtime.apply(entries)
+    cleanup.push(() =>
+      applying.then(
+        () => undefined,
+        () => undefined,
+      ),
+    )
+    cleanup.push(async () => {
+      gate.release('alpha')
+      gate.release('alpha__beta')
+    })
+    await vi.waitFor(() => expect(gate.started).toEqual(expect.arrayContaining(['alpha', 'alpha__beta'])))
+    const session = await opened.host.createSession({ key: 'named-owner-mcp', cwd: dataDir })
+    await session.enqueue('next-turn', {
+      actor: session.d.actor,
+      content: [{ type: 'text', text: 'search for ping' }],
+      kind: 'prompt',
+    })
+    const pending = session.run({ until: 'turn-end', signal: AbortSignal.timeout(3_500) })
+    await vi.waitFor(() => expect(providerCalls).toBe(1))
+    const early = await Promise.race([
+      pending.then(() => 'done' as const),
+      new Promise<'held'>((resolve) => setTimeout(() => resolve('held'), 300)),
+    ])
+    expect(early).toBe('held')
+    expect(gate.listed).not.toContain('alpha')
+    expect(gate.listed).not.toContain('alpha__beta')
+    gate.release('alpha')
+    await vi.waitFor(() => expect(providerCalls).toBe(2))
+    expect(gate.listed).toContain('alpha')
+    expect(gate.listed).not.toContain('alpha__beta')
+    await expect(pending).resolves.toMatchObject({ reason: 'completed' })
+    const admitted = await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })
+    expect(admitted.every((row) => (row.data as { serverId?: string }).serverId !== 'alpha__beta')).toBe(true)
     await session.close()
   }, 30_000)
 
