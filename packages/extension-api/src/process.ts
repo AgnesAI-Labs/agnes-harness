@@ -9,7 +9,7 @@ export type ProcessExit = Readonly<{
   stoppedProcesses?: number
   /**
    * The process exited, but something outside the process tree it stopped (such as a daemon that
-   * moved to its own session) still held the output open. The Host stopped reading the output about
+   * moved to its own session) still held the output open. The Host stopped capturing the output about
    * a second after the exit and left that process running.
    */
   detachedOutput?: true

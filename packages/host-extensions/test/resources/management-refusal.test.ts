@@ -21,7 +21,10 @@ it('reads only the daemon parameter refusal as proof that nothing happened', () 
 it.each([
   ['INVALID_PARAMS', 'its parameters are invalid'],
   ['MCP_DEFINITION_CONFLICT', 'Inspect it with list or status, or prepare it under a different serverId'],
-  ['MCP_EXECUTABLE_NOT_FOUND', 'Give its absolute path, or install it first'],
+  [
+    'MCP_EXECUTABLE_NOT_FOUND',
+    'Check that the executable exists and is executable at that path, or install it first',
+  ],
   ['MCP_DEPLOYMENT_POLICY_DENIED', 'deployment policy'],
   ['MCP_CREDENTIALS_USE_AGH_SETTINGS', 'AGH Settings → MCP'],
   ['MCP_PROPOSAL_LIMIT', 'Commit or cancel'],

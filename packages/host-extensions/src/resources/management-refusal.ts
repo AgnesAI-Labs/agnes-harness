@@ -30,7 +30,7 @@ const MCP_REFUSALS: Readonly<Record<string, string>> = Object.freeze({
   MCP_DEFINITION_CONFLICT:
     'a server with this serverId is already registered with a different definition. Inspect it with list or status, or prepare it under a different serverId.',
   MCP_EXECUTABLE_NOT_FOUND:
-    "the stdio executable is not an executable file on the AGH daemon's PATH. Give its absolute path, or install it first.",
+    "the stdio executable was not found as an executable file. A bare command name is looked up on the AGH daemon's PATH; a path must be absolute and is checked as given. Check that the executable exists and is executable at that path, or install it first.",
   MCP_DEPLOYMENT_POLICY_DENIED:
     "this AGH deployment's MCP policy does not allow this executable. Use an allowed executable, or ask the user to change the deployment policy.",
   MCP_CREDENTIALS_USE_AGH_SETTINGS:

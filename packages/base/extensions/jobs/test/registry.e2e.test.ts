@@ -235,6 +235,54 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       await jobs.dispose()
     }
   }, 15_000)
+  // Letting go of the output once closed its read end: a daemon that logged afterwards died of
+  // SIGPIPE (EPIPE in Node, BrokenPipeError in Python) a second after the command ended.
+  it('leaves a detached daemon that keeps logging alive after its command settles', async () => {
+    const jobs = new ShellJobs()
+    const ctx = fakeToolContext({ cwd: tmpdir(), sessionKey: 'logging-daemon', timeoutMs: 5_000 })
+    ctx.sandbox.confine = async (argv) => ['/bin/sh', ...argv.slice(1)]
+    ctx.sandbox.openProcess = async ({ argv, cwd }) => legacyProcess(ctx, [...argv], cwd ?? ctx.cwd)
+    const daemon = `perl -e 'use POSIX; $| = 1; if (my $pid = fork) { print "daemon:$pid\\n"; exit 0 } POSIX::setsid(); for (1..150) { print STDERR "tick\\n"; select(undef, undef, undef, 0.2) }'`
+    const text = (result: { content: unknown[] }) => (result.content[0] as { text: string }).text
+    let pid = 0
+    try {
+      const ended = text(await createShellTool(jobs).execute({ command: daemon }, ctx))
+      pid = Number(/daemon:(\d+)/.exec(ended)?.[1])
+      expect(pid).toBeGreaterThan(0)
+      expect(ended).toContain('its later output is not captured')
+      expect(jobs.list(ctx)[0]).toMatchObject({ status: 'completed', detachedOutput: true })
+      await new Promise((r) => setTimeout(r, 2_000))
+      expect(() => process.kill(pid, 0)).not.toThrow()
+    } finally {
+      try {
+        if (pid) process.kill(pid, 'SIGKILL')
+      } catch {
+        /* Already gone. */
+      }
+      await jobs.dispose()
+    }
+  }, 15_000)
+  // A third-party provider need not let go of output a detached process holds: once the shell said
+  // it was exiting, the foreground call waited for the job's end until its own time limit.
+  it('waits only briefly for a shell that said it is exiting when the provider never settles', async () => {
+    const jobs = new ShellJobs()
+    const ctx = fakeToolContext({ cwd: tmpdir(), sessionKey: 'stuck-provider', timeoutMs: 10_000 })
+    ctx.sandbox.confine = async (argv) => ['/bin/sh', ...argv.slice(1)]
+    ctx.sandbox.openProcess = async ({ argv, cwd }) => ({
+      ...(await legacyProcess(ctx, [...argv], cwd ?? ctx.cwd)),
+      exited: new Promise(() => undefined),
+    })
+    try {
+      const started = Date.now()
+      const text = (await createShellTool(jobs).execute({ command: 'echo done' }, ctx)).content[0] as {
+        text: string
+      }
+      expect(Date.now() - started).toBeLessThan(3_000)
+      expect(text.text).toContain('done')
+    } finally {
+      await jobs.dispose()
+    }
+  }, 15_000)
   it('says when a command ended its own shell with a signal', async () => {
     const jobs = new ShellJobs()
     const ctx = context('self-kill')
