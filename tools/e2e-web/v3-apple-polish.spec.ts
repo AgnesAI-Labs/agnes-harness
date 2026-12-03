@@ -13,9 +13,12 @@ const RESPONSIVE_VIEWPORTS = [
 const PLUGIN_TABS = ['plugins', 'market', 'skills', 'mcp', 'channels', 'review'] as const
 
 function alphaOf(color: string): number {
-  const rgba = /^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)$/i.exec(color.trim())
+  const trimmed = color.trim()
+  const rgba = /^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)$/i.exec(trimmed)
   if (rgba) return Number(rgba[1])
-  if (/^rgb\(/i.test(color.trim())) return 1
+  const css4 = /^color\([^/]+(?:\/\s*([\d.]+)(%?))?\)$/i.exec(trimmed)
+  if (css4) return css4[1] === undefined ? 1 : Number(css4[1]) / (css4[2] === '%' ? 100 : 1)
+  if (/^rgb\(/i.test(trimmed)) return 1
   return 0
 }
 
