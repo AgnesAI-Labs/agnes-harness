@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bundleRequiredMcp } from '@agnes/package-manager'
@@ -265,6 +265,78 @@ describe('packages.list with MCP requirements', () => {
       expect(await status()).toEqual(['ready', 'ready', true])
       enabled = new Set()
       expect(await status()).toEqual(['ready', 'mcp-required', false])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('an operator who replaced an agent preset MCP list', () => {
+  const name = '@fixture/career'
+  const agnes = {
+    bundles: {
+      base: { profile: { mcp: ['career-map'] } },
+      // career-map comes from the launch preset: the admin layer may replace it.
+      workflow: {
+        presets: { hire: { name: 'hire', bundles: [`${name}#base`] } },
+        launch: { preset: 'hire' },
+      },
+      // jobs is the agent bundle's own list, written after the admin layer.
+      review: { profile: { mcp: ['jobs'] }, launch: { preset: 'standard' } },
+    },
+  }
+
+  it('no longer requires the connections the admin layer dropped, nor adds the ones it chose', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agnes-mcp-admin-layer-'))
+    const directory = join(root, 'career')
+    await mkdir(directory)
+    await writeFile(join(directory, 'package.json'), JSON.stringify({ name, version: '1.0.0', agnes }))
+    const row = {
+      id: name,
+      trusted: true,
+      enabled: true,
+      blockers: [],
+      contributions: [],
+      directory,
+      capabilityHash: 'c'.repeat(64),
+      presentation: { rows: [], requiredMcp: bundleRequiredMcp(name, agnes.bundles) },
+      entry: { version: '1.0.0', source: installed.source, integrity: installed.integrity, trust: 'trusted' },
+    }
+    const manager = new Proxy({ inventory: async () => ({ packages: [row] }) } as Record<string, unknown>, {
+      get: (target, key) => target[key as string] ?? (async () => undefined),
+    })
+    let admin: readonly unknown[] | undefined
+    const service = createPackageAdminService({
+      manager: manager as never,
+      profileDirectory: async () => root,
+      operations: new FilePackageOperationStore(join(root, 'operations')),
+      activation: { actual: async () => 'running', reconcile: async () => ({ actual: 'running' }) },
+      configuredMcp: async () => new Set(),
+      adminMcp: (profile) => (profile === 'local-dev' ? admin : undefined),
+    })
+    const listed = async () => {
+      const result = (await service.call(
+        '_agnes/v1/packages.list',
+        { profile: 'local-dev' },
+        { audience: 'admin', principalId: 'p', clientId: 'c', permissions: ['packages.read'] },
+      )) as { packages: PackageInstalledDescriptor[] }
+      const item = result.packages[0]
+      if (!item) throw new Error('package missing')
+      return {
+        workflow: missingMcp(item, `${name}#workflow`),
+        review: missingMcp(item, `${name}#review`),
+        reason: item.primaryStatus?.reasonCode,
+      }
+    }
+    try {
+      // Without an admin list, the package's own reading stands.
+      expect(await listed()).toEqual({ workflow: ['career-map'], review: ['jobs'], reason: 'mcp-required' })
+      // The operator replaced the preset's list with none: the workflow agent launches.
+      admin = []
+      expect(await listed()).toEqual({ workflow: [], review: ['jobs'], reason: 'mcp-required' })
+      // A list naming another connection is the operator's choice, not this package's requirement.
+      admin = ['github']
+      expect(await listed()).toEqual({ workflow: [], review: ['jobs'], reason: 'mcp-required' })
     } finally {
       await rm(root, { recursive: true, force: true })
     }

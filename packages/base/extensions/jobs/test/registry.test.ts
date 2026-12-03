@@ -698,3 +698,71 @@ it('keeps a caught-up cursor contiguous when its previously consumed output is e
     stdout: 'next🐋',
   })
 })
+
+// The truncation notice in figures, for machine readers: the numbers the notice gives, what was
+// shown, and the stored copy. A job that hit its capture limit stored only what it captured, and the
+// notice no longer calls that the full output.
+it.each([
+  ['fits', 'hello\n'],
+  ['cut', `${'line of output\n'.repeat(8000)}`],
+  ['capture limit', 'x'.repeat(4 * 1024 * 1024 + 100)],
+])('reports a shell result cut by the output guard as structured truncation: %s', async (name, output) => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: `truncation-${name}` })
+  tool.sandbox.openProcess = async () => {
+    let exit!: (value: import('@agnes/extension-api').ProcessExit) => void
+    const exited = new Promise<import('@agnes/extension-api').ProcessExit>((done) => {
+      exit = done
+    })
+    return {
+      enforcement: { level: 'none', scope: [] },
+      exited,
+      onOutput: (listener: (chunk: import('@agnes/extension-api').ProcessOutput) => void) => {
+        setTimeout(() => {
+          listener({ stream: 'stdout', text: output })
+          exit({ code: 0 })
+        }, 0)
+        return () => {}
+      },
+      write: async () => {},
+      resize: async () => {},
+      signal: async () => {},
+      close: async () => exit({ code: -1 }),
+    }
+  }
+  try {
+    const result = await runShellJob(jobs, { command: 'produce' }, tool)
+    const structured = result.structured as Record<string, unknown>
+    expect(structured).toMatchObject({ jobId: expect.any(String), status: 'completed' })
+    const text = result.content.map((block) => (block.type === 'text' ? block.text : '')).join('')
+    if (name === 'fits') {
+      expect(structured.truncation).toBeUndefined()
+      return
+    }
+    const note = /\n\[truncated: (\d+) bytes, (\d+) lines;[^\n]*\]\n/.exec(text)
+    if (!note) throw new Error('missing truncation notice')
+    const bytes = (value: string) => new TextEncoder().encode(value).length
+    const lines = (value: string) => (value === '' ? 0 : value.split('\n').length)
+    const head = text.slice(0, note.index),
+      tail = text.slice(note.index + note[0].length)
+    const ref = result.content.find((block) => block.type === 'ref')
+    if (ref?.type !== 'ref') throw new Error('missing stored copy')
+    expect(structured.truncation).toEqual({
+      totalBytes: Number(note[1]),
+      totalLines: Number(note[2]),
+      shownBytes: bytes(head) + bytes(tail),
+      shownLines: lines(head) + lines(tail),
+      storedBytes: ref.ref.size,
+      uri: `artifact://${ref.ref.sha256}?size=${ref.ref.size}`,
+      ...(name === 'capture limit' ? { captureLimitBytes: 4 * 1024 * 1024 } : {}),
+    })
+    // The stored copy is the whole result text the guard was handed.
+    expect(ref.ref.size).toBe(Number(note[1]))
+    if (name === 'capture limit') {
+      expect(note[0]).toContain('holding only the first 4194304 bytes the command printed')
+      expect(note[0]).not.toContain('full output stored')
+    } else expect(note[0]).toContain('full output stored at artifact://')
+  } finally {
+    await jobs.dispose()
+  }
+})

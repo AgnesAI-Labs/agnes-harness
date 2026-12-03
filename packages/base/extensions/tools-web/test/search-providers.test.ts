@@ -130,6 +130,11 @@ describe('official search providers', () => {
     const admin = createSearchAdmin({ dataDir: dir, credentials: store, fetchImpl: jsonFetch({}).fetchImpl })
     const empty = await admin.handle('GET', 'search', undefined)
     expect(empty.body).toMatchObject({ configured: false, defaultProvider: null })
+    const readiness = createOfficialSearchProvider({
+      dataDir: dir,
+      resolveSecret: (ref) => store.values.get(ref),
+    })
+    expect(readiness.ready?.()).toBe(false)
     expect(JSON.stringify(empty.body)).not.toContain(KEY)
     const saved = await admin.handle('PUT', 'search', {
       defaultProvider: 'brave',
@@ -151,6 +156,11 @@ describe('official search providers', () => {
       verifiedProvider: 'brave',
     })
     expect(store.values.get(searchSecretRef('brave'))).toBe(KEY)
+    expect(readiness.ready?.()).toBe(true)
+    // A keyed backend without its key is not ready.
+    expect(createOfficialSearchProvider({ dataDir: dir, resolveSecret: () => undefined }).ready?.()).toBe(
+      false,
+    )
     const file = readFileSync(searchConfigPath(dir), 'utf8')
     expect(file).not.toContain(KEY)
     expect(() => parseStoredConfig({ version: 1, providers: [], apiKey: KEY })).toThrow(/not valid/)

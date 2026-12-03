@@ -8,8 +8,8 @@ import type { PromptSection } from './contribute.js'
 import { pendingLiveContextClear } from './live-context.js'
 import { withNoteLanguage } from './note-language.js'
 
-const permissions = { id: 'core:permissions', order: 118, source: 'core', delivery: 'live-note' } as const
-const constraints = { id: 'core:session-rules', order: 119, source: 'core', delivery: 'live-note' } as const
+const permissions = { id: 'core:permissions', order: 121, source: 'core', delivery: 'live-note' } as const
+const constraints = { id: 'core:session-rules', order: 122, source: 'core', delivery: 'live-note' } as const
 const PERMISSIONS_TITLE = '# Core Session Permissions (Read-Only View)'
 const RULES_TITLE = '# Core Session Constraints (Verified User-Issued Directives)'
 

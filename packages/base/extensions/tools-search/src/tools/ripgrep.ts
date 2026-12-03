@@ -5,7 +5,7 @@ import { fsFailure, scrubFeedback, toolFailure } from '../../../tools-core/src/g
 import { cutHead, guardedResult, refBlock, spillLocator } from '../../../tools-core/src/guards/output.js'
 import { declaredReference, normalizeWorkspacePath } from '../../../tools-core/src/paths.js'
 import { MAX_ARTIFACT_READ_BYTES } from '../../../tools-core/src/tools/read.js'
-import { FindParams, GrepParams } from '../../../tools-core/src/tools/schemas.js'
+import { FindParams, GREP_MAX_CONTEXT, GrepParams } from '../../../tools-core/src/tools/schemas.js'
 import { findTool as fallbackFind } from './find.js'
 import { grepTool as artifactGrep } from './grep.js'
 import { type FoundPath, type Row, referencedResult } from './references.js'
@@ -272,7 +272,7 @@ export const ripgrepGrepTool = defineTool({
           ...(args.ignoreCase ? ['--ignore-case'] : []),
           ...(args.literal ? ['--fixed-strings'] : []),
           '--context',
-          String(args.context ?? 0),
+          String(Math.min(args.context ?? 0, GREP_MAX_CONTEXT)),
         ]
         const r = await ctx.exec([ripgrepPath(), '--json', ...flags, '-e', args.pattern, '--', ...batch], {
           cwd: ctx.cwd,

@@ -11,7 +11,8 @@
         "export": "default",
         "apiRange": "^5.0.0",
         "inject": [
-          "tools"
+          "tools",
+          "hooks"
         ],
         "capabilities": {
           "tools": {
@@ -21,7 +22,9 @@
               "tool_describe"
             ]
           },
-          "hooks": [],
+          "hooks": [
+            "context"
+          ],
           "slots": [],
           "events": false,
           "resources": [],

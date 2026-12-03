@@ -551,6 +551,8 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
         }
       }
       let cancel: () => Promise<void> = async () => undefined
+      // A forced exit's own `aborted` result line, set by a machine-mode one-shot run.
+      let forcedResult: (code: number) => void = () => undefined
       let interruptIgnored: () => boolean = () => false
       // Remembered rather than acted on here: the turn the signal cancels ends as `aborted`, and which
       // code that becomes -- 130, 143 or 129 -- is only knowable from the signal that caused it. The
@@ -586,6 +588,7 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
           graceMs: GRACE_MS,
           exit: (code) => {
             // A forced exit must also settle the embedding contract and release its temporary home.
+            forcedResult(code)
             leave(code)
             ;(io.exit ?? hardExit)(code)
           },
@@ -668,6 +671,9 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
                 cwd: p.cwd ?? io.cwd,
                 registerCancel: (fn) => {
                   cancel = fn
+                },
+                registerForcedResult: (fn) => {
+                  forcedResult = fn
                 },
                 signal: () => signal,
               })

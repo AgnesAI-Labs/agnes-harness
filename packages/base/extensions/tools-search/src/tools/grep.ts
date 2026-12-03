@@ -5,7 +5,7 @@ import { scrubFeedback } from '../../../tools-core/src/guards/feedback.js'
 import { cutHead, guardedResult } from '../../../tools-core/src/guards/output.js'
 import { declaredReference } from '../../../tools-core/src/paths.js'
 import { isBinary, loadSpilledLines, MAX_READ_BYTES } from '../../../tools-core/src/tools/read.js'
-import { GrepParams } from '../../../tools-core/src/tools/schemas.js'
+import { GREP_MAX_CONTEXT, GrepParams } from '../../../tools-core/src/tools/schemas.js'
 import { type FoundPath, referencedResult } from './references.js'
 import {
   GREP_META,
@@ -58,7 +58,7 @@ export const grepTool = defineTool({
     // The rows of `out` that hold a match rather than context.
     const matchRows: number[] = []
     let atLimit = false
-    const context = args.context ?? 0
+    const context = Math.min(args.context ?? 0, GREP_MAX_CONTEXT)
     // Matches one file's lines, as `label` and a 1-based line number. Shared by a file in the tree
     // and a stored output, so both are reported the same way and stop at the same limit.
     const searchLines = (label: string, lines: string[], numberOf = (i: number): number => i + 1): void => {

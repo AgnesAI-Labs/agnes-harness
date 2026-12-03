@@ -16,6 +16,8 @@ export interface ShellJobView {
   truncated: boolean
   sandboxDenial?: string
   stoppedProcesses?: number
+  /** A process the command detached (such as a daemon) still held its output and was left running. */
+  detachedOutput?: true
   /** The signal that ended the job's own shell when it did not exit by itself. */
   signal?: string
   /** A shell command's own exit code, known before the processes it backgrounded have ended. */

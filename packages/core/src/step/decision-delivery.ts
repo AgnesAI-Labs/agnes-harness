@@ -9,7 +9,7 @@ import type { DecisionSource } from './decisions.js'
 import { isUnattendedRefuse } from './inbox.js'
 import { runCoreReplacement } from './reentry.js'
 import type { SessionImpl } from './session.js'
-import { inputTrigger } from './turn-restore.js'
+import { inputTrigger, refusesUnanswered } from './turn-restore.js'
 
 export async function askApprovalAnswer(
   s: SessionImpl,
@@ -138,6 +138,11 @@ export async function deliverDecision(
               isPending(answer) ? 'detached' : (answer.reason ?? 'invalid-answer'),
             ),
           }
+        if (refusesUnanswered(s)) {
+          const refused = await s.decisions.withdraw(current.handle, source, 'unattended-refused')
+          rememberRefusalReminder(s, refused)
+          return { snapshot: refused }
+        }
         return {
           snapshot: current,
           pending: isPending(answer),

@@ -1,5 +1,6 @@
 import type { ContentBlock } from '@agnes/protocol'
 import { UsageError } from '../errors.js'
+import type { ParsedArgs } from '../types.js'
 
 const WAIT_HINT_MS = 3000
 
@@ -29,6 +30,16 @@ async function readAll(s: NodeJS.ReadableStream, hint?: () => void, delayMs = WA
     if (timer) clearTimeout(timer)
   }
   return Buffer.concat(chunks).toString('utf8')
+}
+
+/**
+ * The words of the prompt a run starts with: `--prompt <text>` first (taken verbatim, so a task that
+ * starts with a dash needs no quoting tricks), then the positional words; `agh resume <id>` leaves out
+ * its session id.
+ */
+export function promptWords(p: ParsedArgs): string[] {
+  const words = p.command === 'resume' ? p.positional.slice(1) : p.positional
+  return p.prompt === undefined ? words : [p.prompt, ...words]
 }
 
 /**

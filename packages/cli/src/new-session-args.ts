@@ -8,7 +8,7 @@ export const MAX_ADD_DIRS = 8
 /**
  * Reads the flags that shape a new session out of `argv` before the main loop sees them:
  * `--worktree[=name]` and the repeatable `--add-dir <dir>` / `--add-dir=<dir>`. Everything after `--`
- * is data and passes through. The directories are stored as typed; resolveAddDirs makes them absolute.
+ * is data and passes through, as does the value of `--prompt`. The directories are stored as typed; resolveAddDirs makes them absolute.
  */
 export function takeNewSessionFlags(p: ParsedArgs, argv: string[]): string[] {
   const rest: string[] = []
@@ -17,6 +17,12 @@ export function takeNewSessionFlags(p: ParsedArgs, argv: string[]): string[] {
     if (a === '--') {
       rest.push(...argv.slice(i))
       break
+    }
+    // `--prompt` takes its next argument verbatim, even one spelled like a flag read here.
+    if (a === '--prompt') {
+      rest.push(a, ...argv.slice(i + 1, i + 2))
+      i++
+      continue
     }
     if (takeWorktreeFlag(p, a)) continue
     if (a !== '--add-dir' && !a.startsWith('--add-dir=')) {

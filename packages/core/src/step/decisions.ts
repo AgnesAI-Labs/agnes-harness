@@ -27,13 +27,15 @@ import {
   DecisionSpec as SpecSchema,
 } from '@agnes/protocol/gen/session-v1'
 import { ROLE_APPROVAL_REFUSAL } from '../child/roles.js'
-import { automaticAnswer, delegatedDecisionRefused, humanDecisionActorAllowed } from './decision-authority.js'
+import { automaticAnswer, humanDecisionActorAllowed, requestRefusal } from './decision-authority.js'
 import { decisionCheckpoints } from './decision-checkpoints.js'
 
 /** Minimal authority needed by the decision commands; the session supplies the writer gate. */
 export interface DecisionAuthority {
   unattendedRefuse?(): boolean
   readonly refuseApprovals?: boolean
+  /** Nobody attends the open turn and it does not park for approval (see `refusesUnanswered`). */
+  readonly refuseUnanswered?: boolean
   /** The role's application declared that core tool gates follow the live parent's full access. */
   readonly delegatedFullAccess?: boolean
   readonly delegatedToolApprovals?: boolean
@@ -419,17 +421,16 @@ export class DecisionCommands {
       // A gate the declaring role may answer under full access is never refused, even when unattended,
       // exactly as the main session answers it.
       const automatic = automaticAnswer(this.s, spec, source.permission === true, source)
-      const unattended = !automatic && this.s.unattendedRefuse?.() === true && source.permission === true
-      const refused = unattended || (!automatic && delegatedDecisionRefused(this.s, source, spec))
+      const refused = automatic
+        ? undefined
+        : this.s.unattendedRefuse?.() === true && source.permission === true
+          ? 'unattended-refused'
+          : requestRefusal(this.s, source, spec)
       // Persist request and refusal in one commit, following the existing decision transition contract.
       const initial = refused ? detached(value) : undefined
       if (refused) {
         value.revision = 2
-        value.result = {
-          reason: 'unavailable',
-          code: unattended ? 'unattended-refused' : 'delegated-approval-refused',
-          at: new Date(now).toISOString(),
-        }
+        value.result = { reason: 'unavailable', code: refused, at: new Date(now).toISOString() }
       }
       if (
         automatic &&

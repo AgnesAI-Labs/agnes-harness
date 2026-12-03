@@ -151,21 +151,52 @@ export const toolSearchTool = (index: ToolIndexReader, skills?: SkillRuntimeDisc
     },
   })
 
+/**
+ * The MCP tools a bare tool name (`create_issue`) can mean: each `mcp__<server>__create_issue`, visible
+ * or indexed. A model often drops the server prefix it was shown once; the exact name still wins.
+ */
+function mcpToolsNamed(name: string, visible: readonly string[], index: ToolIndexReader): string[] {
+  if (name.startsWith('mcp__')) return []
+  const suffix = `__${name}`
+  return [...new Set([...visible, ...index.search(name, 100).map((hit) => hit.name)])]
+    .filter((candidate) => {
+      if (!candidate.startsWith('mcp__') || !candidate.endsWith(suffix)) return false
+      const server = candidate.slice('mcp__'.length, -suffix.length)
+      return server.length > 0 && !server.includes('__')
+    })
+    .sort()
+}
+
 export const toolDescribeTool = (index: ToolIndexReader) =>
   defineTool({
     name: 'tool_describe',
     description:
-      'Load an available tool by exact name for subsequent model requests and show its parameters. Loading grants no permission; normal validation and authorization still apply.',
+      'Load an available tool by exact name for subsequent model requests and show its parameters. An MCP tool may also be named without its mcp__<server>__ prefix when only one server offers it. Loading grants no permission; normal validation and authorization still apply.',
     parameters: Type.Object(
       { name: Type.String({ minLength: 1, maxLength: 128 }) },
       { additionalProperties: false },
     ),
     meta: READ_ONLY,
     async execute(args, ctx) {
-      const visible = ctx.tools.list().find((tool) => tool.name === args.name)
+      const tools = ctx.tools.list()
+      let name = args.name
+      if (!tools.some((tool) => tool.name === name) && !index.get(name)) {
+        const named = mcpToolsNamed(
+          name,
+          tools.map((tool) => tool.name),
+          index,
+        )
+        if (named.length > 1)
+          return textResult(
+            `ambiguous tool name: ${args.name}; more than one MCP server offers it. Use one exact name: ${named.join(', ')}`,
+            true,
+          )
+        if (named.length === 1) name = named[0] as string
+      }
+      const visible = tools.find((tool) => tool.name === name)
       const row = visible
         ? { name: visible.name, description: visible.description, schema: JSON.stringify(visible.parameters) }
-        : index.get(args.name)
+        : index.get(name)
       if (!row) return textResult(`unknown tool: ${args.name}`, true)
       if (visible) await ctx.tools.disclose?.(visible.name)
       return textResult(`${row.name}: ${row.description}\nparameters: ${capUtf8(row.schema, 8192)}`)

@@ -36,6 +36,10 @@ const meta = {
   deferLoading: 'auto' as const,
   requiresApproval: 'never' as const,
 }
+/** goal_get's reply when the session has no goal. */
+const NO_GOAL_TEXT =
+  'No goal is set for this session. Only the user can create one (/goal create …); use todo to plan your own steps.'
+
 export function createGoalExtension(deps: GoalExtensionDeps = {}) {
   return defineAgnesPlugin({
     inject: ['tools', 'hooks', 'projections', 'slots', 'eventLog', 'self'],
@@ -66,7 +70,9 @@ export function createGoalExtension(deps: GoalExtensionDeps = {}) {
             meta,
             async execute(_args, ctx) {
               const goal = (await read(ctx)).goal
-              return { content: [{ type: 'text', text: JSON.stringify(goal) }], details: { goal } }
+              // A bare `null` read as "the goal tracker is unavailable"; say what it means instead.
+              const text = goal ? JSON.stringify(goal) : NO_GOAL_TEXT
+              return { content: [{ type: 'text', text }], details: { goal } }
             },
           }),
         ),

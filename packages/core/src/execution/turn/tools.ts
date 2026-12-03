@@ -1447,15 +1447,15 @@ export async function approveAndExecute(
         }
         // Code and `unknown` settlement stay: the call may have changed the world, so it is never replayed.
         await fence.recordUncertainEffect(s, fenceCall, effect.effectId)
-        const { rows, answer, park } = await unknownOutcomeRows(s, call.toolUseId, call.name)
+        const reconciled = await unknownOutcomeRows(s, call.toolUseId, call.name)
         const cause = timedOut ? 'timeout' : cancelled ? 'cancelled' : undefined
         const result = await settleFailed(attempt, 'may_have_sent', {
           code: 'TOOL_OUTCOME_UNKNOWN',
-          reconciliation: rows,
-          message: unknownOutcomeMessage(call.name, cause, timeoutMs) + reconciledMessage(answer),
+          reconciliation: reconciled.rows,
+          message: unknownOutcomeMessage(call.name, cause, timeoutMs) + reconciledMessage(reconciled),
           outcome: 'unknown',
         })
-        return { result, ...(park ? { park } : {}) }
+        return { result, ...(reconciled.park ? { park: reconciled.park } : {}) }
       }
       if (timedOut || cancelled) {
         const result = await settleFailed(attempt, 'may_have_sent', {

@@ -4,6 +4,7 @@ import {
   checkManifest,
   type HookContext,
   type HookHandler,
+  type ToolDef,
 } from '@agnes/extension-api'
 import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
@@ -157,10 +158,14 @@ it('blocks exhausted budgets and unavailable continuation through the public hoo
     session_start?: HookHandler<'session_start'>
   } = {}
   const noop = () => () => undefined
+  const tools: ToolDef[] = []
   const api = {
     ctx: { signal: new AbortController().signal },
     registerProjection: noop,
-    registerTool: noop,
+    registerTool: (tool: ToolDef) => {
+      tools.push(tool)
+      return () => undefined
+    },
     registerSlot: noop,
     registerHook: (event: string, handler: unknown) => {
       Object.assign(hooks, { [event]: handler })
@@ -188,7 +193,22 @@ it('blocks exhausted budgets and unavailable continuation through the public hoo
   ).toMatchObject({ park: true, reason: 'Goal credit budget exhausted' })
   expect(state.goal).toMatchObject({ phase: 'blocked', reason: 'Credit budget exhausted' })
   state = input(state, '/goal clear')
+  // With no goal, goal_get says so in words (a bare `null` read as an unavailable tracker); the
+  // details keep `goal: null` for machine readers. A goal is still returned as its JSON.
+  const goalGet = tools.find((tool) => tool.name === 'goal_get')
+  if (!goalGet) throw new Error('missing goal_get')
+  const none = await goalGet.execute({}, ctx as never)
+  expect(none.content).toEqual([
+    {
+      type: 'text',
+      text: 'No goal is set for this session. Only the user can create one (/goal create …); use todo to plan your own steps.',
+    },
+  ])
+  expect(none.details).toEqual({ goal: null })
   state = input(state, '/goal Finish')
+  const some = await goalGet.execute({}, ctx as never)
+  expect(some.content).toEqual([{ type: 'text', text: JSON.stringify(state.goal) }])
+  expect(some.details).toEqual({ goal: state.goal })
   state = input(state, '/goal show')
   expect(await hooks.turn_stopping({ turn: 2, step: 1, proposedReason: 'completed' }, ctx)).toEqual({
     action: 'stop',

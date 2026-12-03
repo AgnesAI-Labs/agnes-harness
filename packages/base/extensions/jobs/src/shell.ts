@@ -3,20 +3,29 @@ import { failureCode, shellFailure } from '../../tools-core/src/guards/feedback.
 import { noteShellActivity } from '../../tools-core/src/guards/observed.js'
 import { guardedCommandResult, shellFields } from '../../tools-core/src/guards/output.js'
 import {
-  commandNetworkNote,
+  commandNotes,
   DEADLINE_ADVICE,
+  DETACHED_OUTPUT_NOTE,
   deadlineStop,
   deadlineWait,
   deadlineYield,
   FOREGROUND_WAIT_MAX_MS,
   jobToolsHint,
-  packageListsNote,
   shellGuidance,
   shellSetupFailure,
   signalNote,
   timeoutGuidance,
 } from '../../tools-core/src/shell-guidance.js'
-import type { ShellJobs } from './registry.js'
+import { JOB_CAPTURE_LIMIT_BYTES, type ShellJobs } from './registry.js'
+
+// The same advice the tools-core shell gives. The command's stdout and [stderr] are already above
+// it, so it points there: sending the model to job_output for a finished command only repeats them.
+const COMMAND_FAILED =
+  'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
+
+/** A job that reached its capture limit kept only the start of its output; the guard says so. */
+export const captured = (job: { truncated: boolean }): { captureLimitBytes?: number } =>
+  job.truncated ? { captureLimitBytes: JOB_CAPTURE_LIMIT_BYTES } : {}
 
 export async function runShellJob(
   jobs: ShellJobs,
@@ -73,7 +82,7 @@ export async function runShellJob(
           code: capped ? 'SHELL_TURN_DEADLINE' : 'SHELL_TIMEOUT',
         }
         return {
-          ...(await guardedCommandResult(ctx, text, job.stderr, details)),
+          ...(await guardedCommandResult(ctx, text, { stderr: job.stderr, fields: details, ...captured(job) })),
           isError: true,
         }
       }
@@ -87,8 +96,7 @@ export async function runShellJob(
         ...(await guardedCommandResult(
           ctx,
           `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started${args.background ? '' : capped ? ` (foreground wait ${deadlineYield(ctx, waitMs, ownWaitMs)}; the same process continues)` : boundedMs < ownWaitMs ? ` (foreground wait stopped at ${waitMs}ms, the most one call waits (requested ${ownWaitMs}ms); the same process continues)` : ` (foreground wait reached ${waitMs}ms; the same process continues)`}; ${hint}${capped ? `. ${DEADLINE_ADVICE}` : ''}`,
-          job.stderr,
-          details,
+          { stderr: job.stderr, fields: details, ...captured(job) },
         )),
       }
     }
@@ -101,8 +109,8 @@ export async function runShellJob(
       job.status === 'running'
         ? `\n[processes this command started in the background (with & or nohup) keep running as background job ${id}; ${hint}]`
         : ''
-    const packageLists = packageListsNote(job.stdout, job.stderr)
-    const networkNote = commandNetworkNote(ctx, job.stdout, job.stderr)
+    const outputNotes = commandNotes(ctx, job.signal ? -1 : (code ?? -1), job.stdout, job.stderr)
+    if (job.detachedOutput) outputNotes.push(DETACHED_OUTPUT_NOTE)
     const details = {
       ...shellFields(ctx, job, code, false),
       jobId: id,
@@ -117,9 +125,8 @@ export async function runShellJob(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${packageLists ? `\n${packageLists}` : ''}${networkNote ? `\n${networkNote}` : ''}${ended}${kept}${code === 0 ? '' : '\nCommand failed; inspect job_output and current state, correct the command/arguments before retrying.'}\n[exit ${code}]${job.truncated ? ' [capture limit reached]' : ''}`,
-        job.stderr,
-        details,
+          )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code}]${job.truncated ? ' [capture limit reached]' : ''}`,
+        { stderr: job.stderr, fields: details, ...captured(job) },
       )),
       ...(code === 0 ? {} : { isError: true }),
     }

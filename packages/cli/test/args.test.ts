@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { COMMANDS, type ParsedArgs, parseArgs, resolveMode, usage } from '../src/args.js'
 import { routesProtocolConsole } from '../src/command-entry.js'
 import { UsageError } from '../src/errors.js'
+import { promptWords } from '../src/modes/prompt-input.js'
 import { mistypedCommand } from '../src/suggest.js'
 import { refuseTurnCapsOutsidePrint } from '../src/turn-caps.js'
 
@@ -314,6 +315,35 @@ describe('parseArgs: subcommands', () => {
 
   it('-- stops parsing and passes the remainder through as positionals', () => {
     expect(parseArgs(['-p', '--', '--not-a-flag', '-x']).positional).toEqual(['--not-a-flag', '-x'])
+    expect(promptWords(parseArgs(['-p', '--', '- x']))).toEqual(['- x'])
+  })
+
+  it('a prompt that starts with a dash is text when it cannot be a flag, and --prompt takes it verbatim', () => {
+    const task = '- You are given a PyTorch state dictionary'
+    expect(parseArgs(['-p', task])).toMatchObject({ print: true, positional: [task] })
+    expect(parseArgs(['-p', '- x']).positional).toEqual(['- x'])
+    expect(parseArgs(['-p', '-x is not a flag here']).positional).toEqual(['-x is not a flag here'])
+    expect(promptWords(parseArgs(['-p', '--prompt', '- x']))).toEqual(['- x'])
+    expect(promptWords(parseArgs(['-p', '--prompt', '--json', 'more']))).toEqual(['--json', 'more'])
+    expect(promptWords(parseArgs(['resume', 'abc', '-p', '--prompt', '-x']))).toEqual(['-x'])
+    // The new-session pre-pass leaves --prompt's value alone too.
+    for (const flag of ['--worktree', '--worktree=x', '--add-dir']) {
+      const parsed = parseArgs(['-p', '--prompt', flag])
+      expect(promptWords(parsed)).toEqual([flag])
+      expect(parsed).not.toHaveProperty('worktree')
+      expect(parsed).not.toHaveProperty('addDir')
+    }
+    // Words after `--` join the prompt in order, after the ones before it.
+    expect(promptWords(parseArgs(['-p', 'a', '--', '-b']))).toEqual(['a', '-b'])
+    expect(parseArgs(['-p', 'hi', '--append-system-prompt', '- Be brief.']).appendSystemPrompt).toBe(
+      '- Be brief.',
+    )
+    // One token that is a flag's shape is still a flag, and an unknown one is still refused.
+    expect(throws(['-p', '-x']).message).toBe('unknown flag -x')
+    expect(throws(['-p', '--bogus', 'go']).message).toBe('unknown flag --bogus')
+    expect(throws(['-p', '--token=a b']).message).toBe('unknown flag --token')
+    expect(throws(['-p', '--prompt']).message).toBe('--prompt needs a value')
+    expect(throws(['--profile', '--json']).message).toBe('--profile needs a value')
   })
 })
 

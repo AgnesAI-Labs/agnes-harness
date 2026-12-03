@@ -61,8 +61,8 @@ it('injects verified rules and current permissions in order, then clears both wi
   expect(events[0]?.sourceEventSeqs).toHaveLength(1)
   const sections = await durableContextSections(session, 'English')
   expect(sections.map((s) => [s.source, s.id, s.order, s.delivery])).toEqual([
-    ['core', 'core:permissions', 118, 'live-note'],
-    ['core', 'core:session-rules', 119, 'live-note'],
+    ['core', 'core:permissions', 121, 'live-note'],
+    ['core', 'core:session-rules', 122, 'live-note'],
   ])
   for (const section of sections) expect(section.text.endsWith(noteLanguageLine('English'))).toBe(true)
   expect(sections[1]?.text).toContain('newer event order')

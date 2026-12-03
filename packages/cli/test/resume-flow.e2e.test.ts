@@ -107,6 +107,8 @@ describe('parked approval across a CLI restart', () => {
       return (
         await createTestHost({
           dataDir: home,
+          // Without it a one-shot run refuses the unanswered approval instead of parking.
+          limits: { 'approval.park': 1 },
           packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
           packages: { '@agnes/code': { operations } },
           seams: {
@@ -235,6 +237,31 @@ describe('parked approval across a CLI restart', () => {
       } finally {
         observation.mockRestore()
       }
+    }
+  }, 30_000)
+
+  it('without approval.park the unanswered approval is refused to the model and the run completes', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'agnes-resume-flow-'))
+    const createHostImpl = async () =>
+      (
+        await createTestHost({
+          dataDir: home,
+          packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+          packages: { '@agnes/code': { operations } },
+          seams: { approval: { ask: async () => 'unavailable' } },
+          script: [toolCall(), completion()],
+        })
+      ).host
+    const booted = await bootLocal(parseArgs(['-p', 'clean']), testDeps(home, { createHostImpl }))
+    try {
+      const output = printIo(home)
+      expect(await runPrint(booted, parseArgs(['-p', 'clean']), output)).toBe(0)
+      expect(output.out()).not.toContain('parked')
+      expect(output.out()).toBe('approved continuation completed\n')
+      expect(output.err()).toContain('- tool shell\n')
+    } finally {
+      await booted.close()
+      rmSync(home, { recursive: true, force: true })
     }
   }, 30_000)
 })

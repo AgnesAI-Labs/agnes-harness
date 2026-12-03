@@ -28,7 +28,10 @@ function mergeValue(base: unknown, over: unknown): unknown {
  * `profile.mcp` list written last, in the Host's order. That order is the launch preset's `bundles`,
  * then its own `composition.mcp` (the preset layer), then the agent bundle, each bundle's `extends`
  * applied first, parents once. Admin-layer bundles an operator selects for the deployment apply
- * between the two and are not read here. A list another package's bundle may write is not claimed.
+ * between the two: `adminMcp` is the list they write last, or undefined when they write none. A
+ * package's own reading leaves it out; a profile's status passes it, so an operator who replaced a
+ * preset's list is not asked for the connections it dropped. A list another package's bundle may
+ * write is not claimed.
  * An id equal to the package's own id only narrows its tools, and a package that supplies MCP
  * resources itself may supply any id, so neither is listed. Bundles without `launch` require nothing:
  * no launch checks them.
@@ -37,6 +40,7 @@ export function bundleRequiredMcp(
   packageId: string,
   bundles: unknown,
   suppliesMcp = false,
+  adminMcp?: readonly unknown[],
 ): PackageRequiredMcp[] {
   const catalog = record(bundles) ?? {}
   if (suppliesMcp) return []
@@ -94,7 +98,12 @@ export function bundleRequiredMcp(
   const effective = (name: string): readonly unknown[] | undefined => {
     const own = expand([`${packageId}#${name}`])
     let value: readonly unknown[] | undefined
-    for (const step of [...presetSteps(own, record(record(catalog[name])?.launch)?.preset), ...own]) {
+    const admin: Step[] = adminMcp === undefined ? [] : [{ profile: { mcp: adminMcp } }]
+    for (const step of [
+      ...presetSteps(own, record(record(catalog[name])?.launch)?.preset),
+      ...admin,
+      ...own,
+    ]) {
       const mcp = step === UNKNOWN ? undefined : record(step.profile)?.mcp
       if (step === UNKNOWN) value = undefined
       else if (Array.isArray(mcp)) value = mcp

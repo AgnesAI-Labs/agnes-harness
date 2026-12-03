@@ -68,6 +68,8 @@ function stack(home: string, script: (open: number) => InferenceEvent[][]) {
     (
       await createTestHost({
         dataDir: home,
+        // These runs park for the approval a later client answers; without it `-p` refuses it.
+        limits: { 'approval.park': 1 },
         packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
         allowed: recipes,
         packages: {

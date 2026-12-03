@@ -70,7 +70,13 @@ import {
   reviewedUpdateOptions,
 } from './dependent-updates.js'
 import { frontendPublicationOwner } from './frontend-publication-owner.js'
-import { type ConfiguredMcpReader, readMcpFacts, withMcpRequirements } from './mcp-requirements.js'
+import {
+  type AdminMcpReader,
+  type ConfiguredMcpReader,
+  readMcpFacts,
+  withAdminLayer,
+  withMcpRequirements,
+} from './mcp-requirements.js'
 import { metadataView } from './metadata-view.js'
 import { failureHelp, operationError, removalRefusal } from './operation-error.js'
 import {
@@ -463,6 +469,8 @@ type PackageAdminServiceOptions = {
   runtimePins?: RuntimePinsAdapter
   /** Which MCP connections are configured and enabled, to show what a package's bundles still need. */
   configuredMcp?: ConfiguredMcpReader
+  /** The admin layer's MCP list for each profile; it can replace the list an agent's preset writes. */
+  adminMcp?: AdminMcpReader
   clientModules?: ClientModuleRegistry
   pluginTree?: CompositeTargetStore | (() => CompositeTargetStore | undefined)
   revokeRuntimePackage?: (packageId: string) => Promise<void>
@@ -1910,7 +1918,13 @@ class Service implements PackageAdminService {
     generations?: PluginGenerationStatus,
   ): Promise<PackageInstalledDescriptor[]> {
     const entries: PackageInstalledDescriptor[] = []
-    const mcp = await readMcpFacts(this.options.configuredMcp, profile, inventory.packages)
+    const mcp = await readMcpFacts(
+      this.options.configuredMcp,
+      profile,
+      inventory.packages,
+      [],
+      this.options.adminMcp,
+    )
     for (const row of inventory.packages) {
       let observation: PackageActivationObservation = { actual: 'unavailable' }
       if (this.options.activation) {
@@ -1924,7 +1938,11 @@ class Service implements PackageAdminService {
       const plugin = generations?.plugins.find((item) => item.id === row.id)
       entries.push(
         projectPluginReadStatus(
-          withMcpRequirements(projectPackage(row, observation), mcp, row.entry.dependencies),
+          withMcpRequirements(
+            withAdminLayer(projectPackage(row, observation), mcp, row.directory),
+            mcp,
+            row.entry.dependencies,
+          ),
           plugin,
         ),
       )
