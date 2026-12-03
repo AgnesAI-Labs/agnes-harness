@@ -78,6 +78,9 @@ describe('the transfer report', () => {
     expect(md.startsWith('# RSI 冻结经验跨任务迁移评测')).toBe(true)
     expect(md).toContain('## 中文摘要')
     expect(md).toContain('| frozen | 6 | 0/0 | 100.0% (6/6)')
+    // Three tasks: the summary names no significance, whatever the interval says.
+    expect(md).toContain('仅 3 题，题数太少，不做显著性判断')
+    expect(md).not.toContain('正向且显著')
   })
 
   it('counts recall tool calls and the memory_recall results that quote a seeded lesson', () => {

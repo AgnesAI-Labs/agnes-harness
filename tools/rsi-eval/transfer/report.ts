@@ -333,9 +333,15 @@ export type TransferReport = {
   revocation?: RevocationResult
 }
 
+/** Fewer tasks than this: the summary gives no significance verdict. */
+export const MIN_TASKS_FOR_INTERVAL = 5
+
 const verdict = (g: GroupReport, arm: TransferArm): string => {
   const d = g.diffs[arm]?.pass
   if (!d || d.tasks === 0) return '无数据'
+  // A bootstrap over a handful of tasks has an interval that says nothing; give the point estimate only.
+  if (d.tasks < MIN_TASKS_FOR_INTERVAL)
+    return `点估计 ${signedPct(d.estimate)}；仅 ${d.tasks} 题，题数太少，不做显著性判断`
   if (d.ci95[0] > 0) return `正向且显著（${signedPct(d.estimate)}，95% CI 不含 0）`
   if (d.estimate > 0) return `点估计为正（${signedPct(d.estimate)}），但 95% CI 含 0，不显著`
   if (d.ci95[1] < 0) return `负向且显著（${signedPct(d.estimate)}）`
