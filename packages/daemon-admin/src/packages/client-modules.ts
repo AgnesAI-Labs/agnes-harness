@@ -155,11 +155,16 @@ type ClientRegistryInput = {
 
 type NativeOrIsolated = Exclude<ClientAdmission, { kind: 'denied' }>
 
+/** Extra reconciliations a read may run when the runtime moved on while it was being prepared. */
+const RUNTIME_CHANGED_READ_ATTEMPTS = 2
+
 type Reconciled = {
   roster: ClientModuleListResult
   assets: readonly RowAssets[]
   state: ProfileState
   resourcesChanged: boolean
+  /** How the runtime looked when the assets were selected; `runtime-changed` withholds every asset. */
+  freshness: ObservationStatus
   checkCurrent(includePresentation: boolean): Promise<ObservationStatus>
 }
 
@@ -1191,7 +1196,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         publishedReads.invalidate(input.profile)
       }
     }
-    return { roster: result, assets: allowed, state, resourcesChanged, checkCurrent }
+    return { roster: result, assets: allowed, state, resourcesChanged, freshness, checkCurrent }
   }
 
   const retainedAsset = async (
@@ -1334,7 +1339,21 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           selected = { ...input, inventory: failure.inventory }
           inputs.set(profile, selected)
         }
-        const prepared = await reconcile(selected)
+        let prepared = await reconcile(selected)
+        // A read can start just before an unrelated change (an install, an adoption) moves the
+        // inventory or activations on. That reconciliation withholds every asset, so a page would get
+        // a 404 for packages that did not change. Reconcile against the fresh inventory a bounded
+        // number of times; each pass verifies everything again.
+        for (
+          let attempt = 0;
+          prepared.freshness === 'runtime-changed' && attempt < RUNTIME_CHANGED_READ_ATTEMPTS && !closed;
+          attempt++
+        ) {
+          selected = { ...selected, inventory: await selected.refreshInventory('asset-delivery') }
+          inputs.set(profile, selected)
+          prepared = await reconcile(selected)
+        }
+        if (closed) return
         recordRoster(profile, prepared.roster, prepared.resourcesChanged)
         await readBatch(remaining, prepared)
       } finally {
