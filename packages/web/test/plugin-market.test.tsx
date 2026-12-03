@@ -618,4 +618,175 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       await act(async () => root.unmount())
     }
   })
+
+  it('locks checkboxes during reviewed phase, prevents double-click review/install races, aborts polling cleanly, and refreshes inventory on partial install+trust failure', async () => {
+    const feishu = channelCatalogEntry('feishu', 'Feishu', '1')
+    const dingtalk = channelCatalogEntry('dingtalk', 'DingTalk', '2')
+    const feishuPreview = makePreview(feishu, '1'.repeat(64), 'https://open.feishu.cn')
+    const dingtalkPreview = makePreview(dingtalk, '2'.repeat(64), 'https://api.dingtalk.com')
+
+    let resolveInspect!: () => void
+    let resolveInstall!: () => void
+    let runningOpId: string | undefined
+    const harness = createMarketHarness({
+      catalog: [feishu, dingtalk],
+      kind: 'channel',
+      previewsBySourceRef: {
+        [feishu.source.ref]: feishuPreview,
+        [dingtalk.source.ref]: dingtalkPreview,
+      },
+    })
+    const { view, api, refresh } = harness
+    const baseInspect = api.inspect.getMockImplementation()!
+    const baseInstall = api.install.getMockImplementation()!
+    const baseOperation = api.operation.getMockImplementation()!
+    let delayInspect = true
+    let delayInstall = true
+    let failTrust = true
+
+    api.inspect.mockImplementation(async (source: PackageSource) => {
+      if (delayInspect) {
+        await new Promise<void>((resolve) => {
+          resolveInspect = resolve
+        })
+      }
+      return baseInspect(source)
+    })
+    api.install.mockImplementation(async (source: PackageSource, integrity: string) => {
+      if (delayInstall) {
+        await new Promise<void>((resolve) => {
+          resolveInstall = resolve
+        })
+      }
+      return baseInstall(source, integrity)
+    })
+    api.trust.mockImplementation(async () => {
+      if (failTrust) throw new Error('Trust approval denied')
+      return { operationId: 'op-trust-ok', state: 'received' as const }
+    })
+    api.operation.mockImplementation(async (operationId: string) => {
+      if (runningOpId && operationId === runningOpId) {
+        return {
+          operationId,
+          profile: 'default',
+          operation: 'inspect',
+          state: 'inspecting',
+          progress: 50,
+          startedAt: '2026-12-03T00:00:00.000Z',
+          updatedAt: '2026-12-03T00:00:01.000Z',
+        }
+      }
+      return baseOperation(operationId)
+    })
+
+    const rejections: unknown[] = []
+    const onRejection = (event: PromiseRejectionEvent) => {
+      event.preventDefault()
+      rejections.push(event.reason)
+    }
+    const packagesChanged = vi.fn()
+    const pluginsInvalidated = vi.fn()
+    const channelsUpdated = vi.fn()
+    window.addEventListener('unhandledrejection', onRejection)
+    window.addEventListener('agnes:packages-changed', packagesChanged)
+    window.addEventListener(PLUGINS_INVALIDATED, pluginsInvalidated)
+    window.addEventListener(CHANNELS_CHANGED, channelsUpdated)
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(createElement(MarketTab, { view, t: (key) => key }))
+      })
+
+      const feishuCheck = host.querySelector<HTMLInputElement>(
+        `[data-testid="channel-suite-check-${feishu.id}"]`,
+      )!
+      const dingtalkCheck = host.querySelector<HTMLInputElement>(
+        `[data-testid="channel-suite-check-${dingtalk.id}"]`,
+      )!
+      await act(async () => {
+        feishuCheck.click()
+      })
+
+      // Finding 4a: double-clicking Review synchronously only dispatches ONE api.inspect call.
+      const reviewBtn = host.querySelector<HTMLButtonElement>('[data-testid="channel-suite-review"]')!
+      await act(async () => {
+        reviewBtn.click()
+        reviewBtn.click()
+      })
+      expect(api.inspect).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        resolveInspect()
+      })
+      await vi.waitFor(() => {
+        const confirmBtn = host.querySelector<HTMLButtonElement>(
+          '[data-testid="channel-suite-confirm-install"]',
+        )
+        expect(confirmBtn && !confirmBtn.disabled).toBe(true)
+      })
+
+      // Finding 3: checkboxes are disabled during phase === 'reviewed'.
+      expect(feishuCheck.disabled).toBe(true)
+      expect(dingtalkCheck.disabled).toBe(true)
+
+      // Finding 4a: double-clicking Confirm Install synchronously only dispatches ONE api.install call.
+      const confirmBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="channel-suite-confirm-install"]',
+      )!
+      await act(async () => {
+        confirmBtn.click()
+        confirmBtn.click()
+      })
+      expect(api.install).toHaveBeenCalledTimes(1)
+
+      // Finding 4c: install succeeds, trust fails -> status is failed AND inventory refresh/events still fire!
+      await act(async () => {
+        resolveInstall()
+      })
+      await vi.waitFor(() =>
+        expect(host.querySelector('[data-testid="channel-suite-done-banner"]')).not.toBeNull(),
+      )
+      expect(
+        host
+          .querySelector(`[data-testid="channel-suite-review-item"][data-package-id="${feishu.id}"]`)
+          ?.getAttribute('data-status'),
+      ).toBe('failed')
+      expect(packagesChanged).toHaveBeenCalledTimes(1)
+      expect(pluginsInvalidated).toHaveBeenCalledTimes(1)
+      expect(channelsUpdated).toHaveBeenCalledTimes(1)
+      expect(refresh).toHaveBeenCalledTimes(1)
+
+      // Finding 4b: cancelling while polling an in-progress inspect produces zero unhandled rejections.
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('[data-testid="channel-suite-done"]')?.click()
+      })
+      delayInspect = false
+      delayInstall = false
+      failTrust = false
+      api.inspect.mockImplementationOnce(async () => {
+        runningOpId = 'op-stuck-poll'
+        return { operationId: 'op-stuck-poll', state: 'received' as const }
+      })
+      await act(async () => {
+        host.querySelector<HTMLInputElement>(`[data-testid="channel-suite-check-${dingtalk.id}"]`)?.click()
+      })
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('[data-testid="channel-suite-review"]')?.click()
+      })
+      await vi.waitFor(() => expect(api.operation).toHaveBeenCalledWith('op-stuck-poll'))
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('[data-testid="channel-suite-review-cancel"]')?.click()
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(rejections).toEqual([])
+      expect(host.querySelector('[data-testid="channel-suite-review"]')).not.toBeNull()
+    } finally {
+      window.removeEventListener('unhandledrejection', onRejection)
+      window.removeEventListener('agnes:packages-changed', packagesChanged)
+      window.removeEventListener(PLUGINS_INVALIDATED, pluginsInvalidated)
+      window.removeEventListener(CHANNELS_CHANGED, channelsUpdated)
+      await act(async () => root.unmount())
+    }
+  })
 })

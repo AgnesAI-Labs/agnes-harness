@@ -567,7 +567,75 @@ it('configureConnection creates standalone bot-* connections, edits bot/s/d conn
       configurationRevision: currentRev,
     }),
   ).rejects.toBeInstanceOf(ChannelRefusal)
+
+  // Editing fails closed when channel.check omits the instance or omits health.bindings
+  const origCall = f.call.getMockImplementation()!
+  for (const checkInstances of [[], [{ id: completed.instanceId, version: 7, connection: null }]]) {
+    f.call.mockImplementationOnce(async (method, params) => origCall(method, params))
+    f.call.mockImplementationOnce(async (method, params) => origCall(method, params))
+    f.call.mockImplementationOnce(async (_method, _params) => ({ output: { instances: checkInstances } }))
+    await expect(
+      f.api.configureConnection({
+        extension: 'plugin/chat',
+        instanceId: completed.instanceId,
+        label: 'Missing health attempt',
+        credentialRefs: refs,
+        operationId: `missing-health-${checkInstances.length}`,
+        configurationRevision: currentRev,
+      }),
+    ).rejects.toBeInstanceOf(ChannelRefusal)
+  }
   expect(configures(f)).toHaveLength(beforeInvalidCount)
+})
+
+it('refuses prototype-chain credential keys (toString/constructor/__proto__) in configureConnection and configureDedicated', async () => {
+  const f = fixture()
+  const original = f.call.getMockImplementation()!
+  f.call.mockImplementation(async (method, params) => {
+    if (method === '_agnes/v1/channels.catalog')
+      return {
+        providers: [
+          {
+            extension: 'plugin/chat',
+            bindingAvailable: true,
+            manifest: { id: 'chat', credentials: { required: ['toString'], optional: ['constructor'] } },
+          },
+        ],
+      }
+    return original(method, params)
+  })
+  const rev = (await f.api.overview()).channels[0]!.configurationRevision!
+  // Omitting required key `toString` must NOT pass via Object.prototype.toString
+  await expect(
+    f.api.configureConnection({
+      extension: 'plugin/chat',
+      credentialRefs: {},
+      operationId: 'proto-conn-1',
+      configurationRevision: rev,
+    }),
+  ).rejects.toBeInstanceOf(ChannelRefusal)
+  // JSON-parsed __proto__ key must be refused
+  await expect(
+    f.api.configureConnection({
+      extension: 'plugin/chat',
+      credentialRefs: JSON.parse('{"__proto__":"secret://generic/pwn","toString":"secret://generic/ok"}'),
+      operationId: 'proto-conn-2',
+      configurationRevision: rev,
+    }),
+  ).rejects.toBeInstanceOf(ChannelRefusal)
+  // Dedicated flow must also refuse missing `toString` required key rather than reading Object.prototype.toString
+  const dedicatedCtx = await f.api.dedicatedContext('plugin/chat')
+  await expect(
+    f.api.configureDedicated({
+      extension: 'plugin/chat',
+      workspaceId: 'w-team',
+      instanceId: dedicatedCtx.instanceId,
+      credentialRefs: {},
+      operationId: 'proto-ded-1',
+      configurationRevision: rev,
+    }),
+  ).rejects.toBeInstanceOf(ChannelRefusal)
+  expect(configures(f)).toHaveLength(0)
 })
 
 it('forwards sessionList, sessionBind, sessionUpdate, and sessionUnbind to host-native session.channels RPCs', async () => {

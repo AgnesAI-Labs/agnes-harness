@@ -35,7 +35,7 @@ export interface SessionChannelCapsuleProps {
   sessionId: string | undefined
   data?: Pick<HomePageData, 'call' | 'channelCall'> | undefined
   workspace?: string | undefined
-  prepareComposerSession?: (() => Promise<{ id: string }>) | undefined
+  prepareComposerSession?: ((options?: { carryDraft?: boolean }) => Promise<{ id: string }>) | undefined
   wrapAsDraftHeader?: boolean | undefined
 }
 
@@ -152,13 +152,14 @@ export function SessionChannelCapsule({
   const hasBindError = Boolean(
     draft.bindError && (!draft.bindError.sessionId || draft.bindError.sessionId === sessionId),
   )
+  const hasPendingDraft = Boolean(draft.selection && (isDraft || draft.pendingSessionId === sessionId))
   const liveLabel = !isDraft ? formatLiveCapsuleLabel(bindings, hasBindError, lang) : undefined
   const draftLabel =
-    isDraft && draft.selection
+    hasPendingDraft && draft.selection
       ? `${draft.selection.targetLabel} · ${channelText('channel.capsule.status.pending', undefined, lang)}`
       : undefined
   const summaryLabel = liveLabel ?? draftLabel
-  const pillState = hasBindError ? 'error' : summaryLabel ? (isDraft ? 'pending' : 'bound') : 'unbound'
+  const pillState = hasBindError ? 'error' : liveLabel ? 'bound' : draftLabel ? 'pending' : 'unbound'
 
   const handleAttach = async (input: {
     instance: SessionChannelInstance
@@ -186,6 +187,10 @@ export function SessionChannelCapsule({
         commandId: bindCommandId.current.commandId,
       })
       bindCommandId.current = undefined
+      const currentDraft = draftChannelState.getSnapshot()
+      if (currentDraft.bindError?.sessionId === sessionId || currentDraft.pendingSessionId === sessionId) {
+        draftChannelState.clear()
+      }
       channelsChanged()
       await refresh()
     } catch {
@@ -254,10 +259,11 @@ export function SessionChannelCapsule({
     setBusy(true)
     setError('')
     try {
-      const created = await prepareSession()
+      const created = await prepareSession({ carryDraft: true })
       await bindPendingDraftChannel({
         sessionId: created.id,
         createdInThisSubmit: true,
+        mode: 'create-now',
         channelCall,
       })
       if (alive.current) setOpen(false)
@@ -342,17 +348,62 @@ export function DraftConversationHeader({ session }: { session?: SessionService 
 
 /**
  * Explicit fail-closed recovery banner shown whenever atomic channel binding rejects on first draft
- * submission. Keeps the user's draft text in the composer and offers Retry / Send locally / Cancel.
+ * submission or "Create & start syncing now". Gated to the active session so errors never leak.
  */
-export function DraftChannelBindBanner() {
+export function DraftChannelBindBanner(props: {
+  session?: SessionService | undefined
+  sessionId?: string | undefined
+}) {
   const language = useDocumentLanguage()
   const lang = language === 'zh-CN' ? 'zh-CN' : 'en'
+  const { session } = props
+  const subscribedSessionId = useSyncExternalStore(
+    session ? session.subscribe : NO_SUBSCRIBE,
+    session ? session.getSnapshot : NO_SESSION,
+  )
   const { selection, bindError } = useSyncExternalStore(
     draftChannelState.subscribe,
     draftChannelState.getSnapshot,
   )
+  const [retrying, setRetrying] = useState(false)
+  const retryingRef = useRef(false)
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+
   if (!bindError) return null
+  const hasSessionScope = session !== undefined || Object.hasOwn(props, 'sessionId')
+  const activeSessionId = props.sessionId ?? subscribedSessionId
+  if (hasSessionScope && bindError.sessionId && bindError.sessionId !== activeSessionId) {
+    return null
+  }
+
   const target = selection?.targetLabel ?? selection?.targetId ?? ''
+  const isCreateNow = bindError.mode === 'create-now'
+  const handleRetry = () => {
+    if (isCreateNow) {
+      if (retryingRef.current || !bindError.sessionId) return
+      retryingRef.current = true
+      setRetrying(true)
+      void bindPendingDraftChannel({
+        sessionId: bindError.sessionId,
+        createdInThisSubmit: false,
+        mode: 'create-now',
+      })
+        .catch(() => undefined)
+        .finally(() => {
+          retryingRef.current = false
+          if (aliveRef.current) setRetrying(false)
+        })
+      return
+    }
+    retryDraftChannelBindAndSend()
+  }
+
   return (
     <Banner
       tone="error"
@@ -364,26 +415,51 @@ export function DraftChannelBindBanner() {
             size="small"
             appearance="primary"
             data-testid="draft-channel-retry"
-            onClick={retryDraftChannelBindAndSend}
+            loading={retrying}
+            disabled={retrying}
+            onClick={handleRetry}
           >
-            {channelText('channel.bindError.retry', undefined, lang)}
+            {channelText(
+              isCreateNow ? 'channel.bindError.createNow.retry' : 'channel.bindError.retry',
+              undefined,
+              lang,
+            )}
           </Button>
-          <Button size="small" data-testid="draft-channel-send-local" onClick={sendDraftLocallyOnly}>
-            {channelText('channel.bindError.sendLocal', undefined, lang)}
-          </Button>
+          {!isCreateNow && (
+            <Button size="small" data-testid="draft-channel-send-local" onClick={sendDraftLocallyOnly}>
+              {channelText('channel.bindError.sendLocal', undefined, lang)}
+            </Button>
+          )}
           <Button
             size="small"
             appearance="ghost"
             data-testid="draft-channel-cancel"
+            disabled={retrying}
             onClick={cancelDraftChannelBindError}
           >
-            {channelText('channel.bindError.cancel', undefined, lang)}
+            {channelText(
+              isCreateNow ? 'channel.bindError.createNow.dismiss' : 'channel.bindError.cancel',
+              undefined,
+              lang,
+            )}
           </Button>
         </div>
       }
     >
-      <strong>{channelText('channel.bindError.title', undefined, lang)}</strong>{' '}
-      <span>{channelText('channel.bindError.body', { target }, lang)}</span>
+      <strong>
+        {channelText(
+          isCreateNow ? 'channel.bindError.createNow.title' : 'channel.bindError.title',
+          undefined,
+          lang,
+        )}
+      </strong>{' '}
+      <span>
+        {channelText(
+          isCreateNow ? 'channel.bindError.createNow.body' : 'channel.bindError.body',
+          { target },
+          lang,
+        )}
+      </span>
       {bindError.message ? <span className="channel-bind-banner-detail"> ({bindError.message})</span> : null}
     </Banner>
   )

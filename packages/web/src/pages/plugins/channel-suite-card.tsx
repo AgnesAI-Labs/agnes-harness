@@ -34,6 +34,10 @@ function shortDigest(hash: string): string {
   return hash.length > 16 ? `${hash.slice(0, 12)}…` : hash
 }
 
+function isAbortError(error: unknown, signal: AbortSignal): boolean {
+  return signal.aborted || (error instanceof Error && error.name === 'AbortError')
+}
+
 function reviewStatusBadge(item: SuiteMemberReview, t: Text) {
   switch (item.status) {
     case 'installed':
@@ -226,10 +230,13 @@ export function ChannelSuiteCard({
   const [phase, setPhase] = useState<Phase>('select')
   const [reviews, setReviews] = useState<SuiteMemberReview[]>([])
   const abortRef = useRef<AbortController | null>(null)
+  const inFlightRef = useRef<AbortController | null>(null)
 
   useEffect(
     () => () => {
       abortRef.current?.abort()
+      abortRef.current = null
+      inFlightRef.current = null
     },
     [],
   )
@@ -242,6 +249,7 @@ export function ChannelSuiteCard({
     suite.curated && suite.description ? suite.description : t('market.channelSuite.description')
 
   const toggleMember = (id: string, checked: boolean) => {
+    if (phase !== 'select') return
     setSelected((prev) => {
       const next = new Set(prev)
       if (checked) next.add(id)
@@ -252,10 +260,11 @@ export function ChannelSuiteCard({
 
   const startReview = async () => {
     const api = view.api
-    if (!api || !canInstall || !selectedMembers.length) return
+    if (!api || !canInstall || phase !== 'select' || !selectedMembers.length || inFlightRef.current) return
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
+    inFlightRef.current = controller
     const initial: SuiteMemberReview[] = selectedMembers.map((member) => ({
       member,
       status: 'inspecting',
@@ -265,67 +274,85 @@ export function ChannelSuiteCard({
     setReviews(initial)
     setPhase('inspecting')
 
-    const results = [...initial]
-    for (let index = 0; index < selectedMembers.length; index++) {
-      const member = selectedMembers[index]
-      if (!member || controller.signal.aborted) return
-      const reviewed = await inspectSuiteMember(api, member, controller.signal, t)
-      if (controller.signal.aborted) return
-      results[index] = reviewed
-      setReviews([...results])
+    try {
+      const results = [...initial]
+      for (let index = 0; index < selectedMembers.length; index++) {
+        const member = selectedMembers[index]
+        if (!member || controller.signal.aborted) return
+        const reviewed = await inspectSuiteMember(api, member, controller.signal, t)
+        if (controller.signal.aborted) return
+        results[index] = reviewed
+        setReviews([...results])
+      }
+      if (!controller.signal.aborted) setPhase('reviewed')
+    } catch (error) {
+      if (isAbortError(error, controller.signal)) return
+      throw error
+    } finally {
+      if (inFlightRef.current === controller) inFlightRef.current = null
+      if (abortRef.current === controller) abortRef.current = null
     }
-    if (!controller.signal.aborted) setPhase('reviewed')
   }
 
   const confirmInstall = async () => {
     const api = view.api
-    if (!api || !canInstall || phase !== 'reviewed') return
+    if (!api || !canInstall || phase !== 'reviewed' || inFlightRef.current) return
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
+    inFlightRef.current = controller
     setPhase('installing')
 
-    const next = [...reviews]
-    const permissions = {
-      canTrust: view.can('packages.trust'),
-      canActivate: view.canEffect('packages.activate'),
-    }
-    let installedAny = false
-    for (let index = 0; index < next.length; index++) {
-      const item = next[index]
-      if (item?.status !== 'ready' || !item.preview || item.preview.blockers.length > 0) continue
-      if (controller.signal.aborted) return
-      next[index] = { ...item, status: 'installing' }
-      setReviews([...next])
-      const outcome = await installSuiteMember(api, item.preview, permissions, controller.signal, t)
-      if (controller.signal.aborted) return
-      if (outcome.ok) {
-        installedAny = true
-        next[index] = { ...item, status: 'installed', error: undefined }
-      } else {
-        next[index] = { ...item, status: 'failed', error: outcome.error }
+    try {
+      const next = [...reviews]
+      const permissions = {
+        canTrust: view.can('packages.trust'),
+        canActivate: view.canEffect('packages.activate'),
       }
-      setReviews([...next])
-    }
-    if (controller.signal.aborted) return
-    setPhase('done')
-    setSelected(new Set())
-    if (installedAny) {
-      window.dispatchEvent(new CustomEvent('agnes:packages-changed'))
-      window.dispatchEvent(new Event(PLUGINS_INVALIDATED))
-      channelsChanged()
-      await view.refresh?.()
+      let installedAny = false
+      for (let index = 0; index < next.length; index++) {
+        const item = next[index]
+        if (item?.status !== 'ready' || !item.preview || item.preview.blockers.length > 0) continue
+        if (controller.signal.aborted) return
+        next[index] = { ...item, status: 'installing' }
+        setReviews([...next])
+        const outcome = await installSuiteMember(api, item.preview, permissions, controller.signal, t)
+        if (controller.signal.aborted) return
+        if (outcome.ok) {
+          installedAny = true
+          next[index] = { ...item, status: 'installed', error: undefined }
+        } else {
+          if (outcome.installed) installedAny = true
+          next[index] = { ...item, status: 'failed', error: outcome.error }
+        }
+        setReviews([...next])
+      }
+      if (controller.signal.aborted) return
+      setPhase('done')
+      setSelected(new Set())
+      if (installedAny) {
+        window.dispatchEvent(new CustomEvent('agnes:packages-changed'))
+        window.dispatchEvent(new Event(PLUGINS_INVALIDATED))
+        channelsChanged()
+        await view.refresh?.()
+      }
+    } catch (error) {
+      if (isAbortError(error, controller.signal)) return
+      throw error
+    } finally {
+      if (inFlightRef.current === controller) inFlightRef.current = null
+      if (abortRef.current === controller) abortRef.current = null
     }
   }
 
   const resetReview = () => {
     abortRef.current?.abort()
     abortRef.current = null
+    inFlightRef.current = null
     setReviews([])
     setPhase('select')
   }
 
-  const busy = phase === 'inspecting' || phase === 'installing'
   return (
     <section
       className="plugins-market-suite-card"
@@ -355,7 +382,7 @@ export function ChannelSuiteCard({
               <SettingsCheckbox
                 data-testid={`channel-suite-check-${member.id}`}
                 checked={member.installed || selected.has(member.id)}
-                disabled={member.installed || busy}
+                disabled={member.installed || phase !== 'select'}
                 label={member.name}
                 onChange={(event) => toggleMember(member.id, event.currentTarget.checked)}
               />

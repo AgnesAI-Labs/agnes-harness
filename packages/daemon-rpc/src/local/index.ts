@@ -467,10 +467,13 @@ export function createLocalEndpoint(
       journal,
       commandQueue,
       requireOwner: requireSessionOwner(cx),
-      resolveWorkspace: async (sessionId) => {
+      resolveWorkspace: async (sessionId, action) => {
         try {
           return (await workspaces.restoreBinding(sessionId)).canonicalRoot
         } catch {
+          if (action === 'unbind' || action === 'list') {
+            return workspaces.sessionPath(sessionId) ?? ''
+          }
           throw rpcError('INTERNAL_ERROR', { code: 'E_WORKSPACE_REQUIRED', sessionId })
         }
       },

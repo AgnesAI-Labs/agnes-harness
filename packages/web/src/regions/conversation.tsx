@@ -84,7 +84,7 @@ export function mountConversationRegion(
             <>
               <SlotOutlet name={'conversation.session.header'} hideWhenEmpty={true} />
               <DraftConversationHeader session={options.session} />
-              <DraftChannelBindBanner />
+              <DraftChannelBindBanner session={options.session} />
             </>
           ),
         }}

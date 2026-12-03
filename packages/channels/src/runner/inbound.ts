@@ -52,6 +52,7 @@ export type InboundDeps = {
   ) => Promise<boolean>
   onNewSession?: (oldKey: string) => Promise<void>
   onHistoryRefused?: (key: string) => void
+  assertSendable?: () => void
   signal?: AbortSignal
   maxPendingLanes?: number
   ackTimeoutMs?: number
@@ -115,8 +116,9 @@ export class Inbound {
     this.refused.add(key)
     const sessionId = this.dependencies.cache.current(key)?.id ?? key
     this.dependencies.onHistoryRefused?.(key)
-    if (this.isStopped()) return true
+    if (this.isStopped() || !this.canSendAdapter()) return true
     try {
+      this.dependencies.assertSendable?.()
       // One delivery attempt, with a stable id for adapters that support deduplication. A send
       // failure must neither retry the session nor erase its terminal marker.
       await this.dependencies.adapter.send(
@@ -131,7 +133,12 @@ export class Inbound {
 
   private async process(event: ChannelEvent, intent: InboundIntent): Promise<void> {
     if (this.paused.has(intent.sessionKey)) return
-    if (this.isStopped() || (this.refused.has(intent.sessionKey) && !isNewSession(intent))) return
+    if (
+      this.isStopped() ||
+      !this.canSendAdapter() ||
+      (this.refused.has(intent.sessionKey) && !isNewSession(intent))
+    )
+      return
     const attention =
       this.dependencies.adapter.attention?.(event) ??
       decideAttention(event, this.dependencies.config, intent.kind === 'command')
@@ -151,6 +158,7 @@ export class Inbound {
       if (this.dependencies.onNewSession === undefined) return
       await this.dependencies.onNewSession(intent.sessionKey)
       this.refused.delete(intent.sessionKey)
+      if (!this.canSendAdapter()) return
       await this.dependencies.adapter.send(chatTarget(event), {
         blocks: [{ kind: 'text', markdown: '已开始新会话' }],
         ephemeral: true,
@@ -219,6 +227,7 @@ export class Inbound {
             await this.dependencies.onNewSession?.(intent.sessionKey)
           },
         })
+        if (!this.canSendAdapter()) return
         await this.dependencies.adapter.send(
           {
             chatId: event.chat.id,
@@ -267,7 +276,11 @@ export class Inbound {
   }
 
   private async submit(session: BoundSession, intent: InboundIntent): Promise<void> {
-    if (this.paused.has(intent.sessionKey) || this.dependencies.cache.current(intent.sessionKey) !== session)
+    if (
+      !this.canSendAdapter() ||
+      this.paused.has(intent.sessionKey) ||
+      this.dependencies.cache.current(intent.sessionKey) !== session
+    )
       return
     if (this.refused.has(intent.sessionKey)) return
     // Correlation survives queuing and restart. This namespace prevents echo; it grants no authority.
@@ -294,7 +307,7 @@ export class Inbound {
 
   private acknowledge(event: Extract<ChannelEvent, { kind: 'message' }>): void {
     const reaction = this.dependencies.adapter.react
-    if (reaction === undefined || this.isStopped()) return
+    if (reaction === undefined || this.isStopped() || !this.canSendAdapter()) return
     void settleReaction(
       Promise.resolve().then(() =>
         reaction.call(this.dependencies.adapter, { chatId: event.chat.id, messageId: event.messageId }, '👀'),
@@ -302,6 +315,15 @@ export class Inbound {
       this.dependencies.ackTimeoutMs ?? 1_000,
       this.dependencies.signal,
     ).catch(() => this.safeWarn('channel acknowledgement reaction failed', { eventId: event.eventId }))
+  }
+
+  private canSendAdapter(): boolean {
+    try {
+      this.dependencies.assertSendable?.()
+      return true
+    } catch {
+      return false
+    }
   }
 
   private isStopped(): boolean {

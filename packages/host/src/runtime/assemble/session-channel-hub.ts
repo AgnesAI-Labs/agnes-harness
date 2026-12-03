@@ -1,9 +1,32 @@
+import { createHash } from 'node:crypto'
 import type { ChannelRuntime } from '@agnes/extension-api'
 import type { ProfileManagedResources } from '@agnes/host-extensions/profile/managed'
 import {
   type SessionChannelAttachmentRecord,
   SessionChannelHub,
 } from '@agnes/host-extensions/profile/session-channel-hub'
+import { rpcError } from '@agnes/protocol'
+
+function assertAttachmentCurrent(active: { assertCurrent(): void }): void {
+  try {
+    active.assertCurrent()
+  } catch {
+    throw rpcError('SEMANTIC_REJECTED', { code: 'CHANNEL_UNAVAILABLE' })
+  }
+}
+
+function sessionAttachmentId(
+  extension: string,
+  instanceId: string,
+  targetId: string,
+  chatId: string,
+): string {
+  const digest = createHash('sha256')
+    .update(`${extension}\0${instanceId}\0${targetId}\0${chatId}`)
+    .digest('hex')
+    .slice(0, 16)
+  return `${extension}:${instanceId}:${targetId}:${digest}`
+}
 
 /** Live profile-scoped SessionChannelHub backed directly by active ready ChannelRuntimes. */
 export function createProcessSessionChannelHub(profileManaged: ProfileManagedResources): SessionChannelHub {
@@ -24,7 +47,7 @@ export function createProcessSessionChannelHub(profileManaged: ProfileManagedRes
       for (const item of items) {
         out.push({
           ...item,
-          attachmentId: `${extension}:${item.instanceId}:${item.targetId}`,
+          attachmentId: sessionAttachmentId(extension, item.instanceId, item.targetId, item.chatId),
           extension,
           providerId,
           platformName,
@@ -45,7 +68,7 @@ export function createProcessSessionChannelHub(profileManaged: ProfileManagedRes
             }
           },
           post: async (text, deliveryKey) => {
-            active.assertCurrent()
+            assertAttachmentCurrent(active)
             return await item.post(text, deliveryKey)
           },
         })

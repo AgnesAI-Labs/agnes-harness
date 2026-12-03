@@ -136,6 +136,10 @@ export function validateChannelConfiguration(
               typeof entry !== 'string' || entry.length === 0 || entry.length > 4096 || !isAbsolute(entry),
           ))) ||
       !Array.isArray(instance.allowFrom) ||
+      instance.allowFrom.length > 1024 ||
+      instance.allowFrom.some(
+        (entry) => typeof entry !== 'string' || entry.length === 0 || entry.length > 256,
+      ) ||
       typeof instance.requireMention !== 'boolean'
     )
       throw new Error('Invalid or duplicate channel instance')
@@ -155,7 +159,9 @@ export function validateChannelConfiguration(
           typeof ref !== 'string' ||
           !/^secret:\/\/[a-z0-9-]+\/[a-z0-9._-]+$/.test(ref),
       ) ||
-      provider.manifest.credentials.required.some((key) => !instance.credentialRefs[key])
+      provider.manifest.credentials.required.some(
+        (key) => !Object.hasOwn(instance.credentialRefs, key) || !instance.credentialRefs[key],
+      )
     )
       throw new Error('Channel credentials require declared secret references')
   }
@@ -223,7 +229,8 @@ export async function discoverRowChats(
     if (row.rowStopping || row.rowEnded || chats.length === 0) return
     const rawAccountId = (adapter as { accountId?: unknown }).accountId
     const adapterAccountId = typeof rawAccountId === 'string' && rawAccountId ? rawAccountId : undefined
-    const knownAccountId = adapterAccountId ?? row.bindings.knownAccountId()
+    const knownAccountId =
+      row.active?.status().account?.accountId ?? adapterAccountId ?? row.bindings.knownAccountId()
     const accountId = knownAccountId ?? row.key
     row.bindings.mergeDiscoveredChats(
       accountId,

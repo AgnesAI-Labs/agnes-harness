@@ -437,6 +437,7 @@ export {
 } from '@agnes/host-infrastructure/adapters/secrets'
 export {
   openConfiguredPersistence,
+  sqliteMetadata,
   sqlitePersistenceProvider,
 } from '@agnes/host-infrastructure/adapters/storage-provider'
 export {
@@ -534,6 +535,7 @@ export {
   type AssemblyStep,
   assemble,
 } from './runtime/assemble/assemble.js'
+export { detachPersistedSessionChannels } from './runtime/assemble/channel-state.js'
 export { ChildAgentRegistry, childAgentCatalog } from './runtime/assemble/child-agents.js'
 export {
   childEnginePluginLayers,

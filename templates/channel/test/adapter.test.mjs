@@ -86,4 +86,45 @@ test('passes channelConformance and exposes listChats and credential field metad
   const listed = await adapter.listChats?.({})
   assert.deepEqual(listed, { chats: [{ id: 'chat-general', name: 'General' }] })
   await adapter.disconnect()
+
+  // Racing disconnect() or abort() while gateway.connect() is in flight must close the late connection.
+  let closedCount = 0
+  let releaseConnect
+  let markEntered
+  const connectEntered = new Promise((resolve) => {
+    markEntered = resolve
+  })
+  const slowGateway = {
+    async connect() {
+      markEntered()
+      await new Promise((resolve) => {
+        releaseConnect = resolve
+      })
+      return {
+        async sendText(target) {
+          return { chatId: target.chatId, messageId: 'late-1' }
+        },
+        close() {
+          closedCount += 1
+        },
+      }
+    },
+  }
+  const racingAdapter = await createChannelProvider(slowGateway).create({ config: {} })
+  const ac = new AbortController()
+  const connecting = racingAdapter.connect({
+    credentials: { botToken: 'race-tok' },
+    signal: ac.signal,
+    onEvent() {},
+    log: { info() {}, warn() {}, error() {} },
+  })
+  await connectEntered
+  await racingAdapter.disconnect()
+  releaseConnect()
+  await connecting
+  assert.equal(closedCount, 1)
+  await assert.rejects(
+    racingAdapter.send({ chatId: 'c1' }, { blocks: [{ kind: 'text', markdown: 'hi' }] }),
+    /not connected/i,
+  )
 })

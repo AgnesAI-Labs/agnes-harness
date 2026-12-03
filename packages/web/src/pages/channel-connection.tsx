@@ -26,33 +26,46 @@ export function ConnectionCard({
   const [removing, setRemoving] = useState(false)
   const [message, setMessage] = useState('')
   const pending = useRef<{
+    key: string
     commandId: string
     sessionId: string
-    input: { instanceId: string; expectedVersion: number }
+    targetId: string
+    instanceId: string
+    expectedVersion: number
   }>()
   useEffect(() => {
     if (
       pending.current &&
-      !row.bindings.some((binding) => binding.sessionId === pending.current?.sessionId)
+      !row.bindings.some(
+        (binding) =>
+          binding.sessionId === pending.current?.sessionId && binding.targetId === pending.current?.targetId,
+      )
     ) {
       pending.current = undefined
       setMessage('')
     }
   }, [row.bindings])
-  const unbind = async (sessionId: string) => {
+  const unbind = async (sessionId: string, targetId: string) => {
+    const key = `${sessionId}:${targetId}`
+    if (pending.current && pending.current.key !== key) return
     pending.current ??= {
+      key,
       commandId: crypto.randomUUID(),
       sessionId,
-      input: { instanceId: row.id, expectedVersion: row.version },
+      targetId,
+      instanceId: row.id,
+      expectedVersion: row.version,
     }
-    if (pending.current.sessionId !== sessionId) return
     setBusy(true)
     setMessage('')
     try {
-      await (data.channelCall ?? data.call)('_agnes/v1/extension.call', {
-        ...pending.current,
+      await (data.channelCall ?? data.call)('channels.sessionUnbind', {
+        sessionId: pending.current.sessionId,
         extension: group.provider.extension,
-        service: 'channel.unbind',
+        instanceId: pending.current.instanceId,
+        targetId: pending.current.targetId,
+        expectedVersion: pending.current.expectedVersion,
+        commandId: pending.current.commandId,
       })
       pending.current = undefined
       channelsChanged()
@@ -177,38 +190,46 @@ export function ConnectionCard({
               <dd>{workspaceSummary}</dd>
             </div>
           </dl>
-          {row.bindings.map((binding) => (
-            <div className="channel-binding-detail" key={binding.targetId}>
-              <div>
-                <a
-                  href={withRemoteFrontend(
-                    `?session=${encodeURIComponent(binding.sessionId)}`,
-                    location.href,
-                  )}
+          {row.bindings.map((binding) => {
+            const bindingKey = `${binding.sessionId}:${binding.targetId}`
+            return (
+              <div className="channel-binding-detail" key={bindingKey}>
+                <div>
+                  <a
+                    href={withRemoteFrontend(
+                      `?session=${encodeURIComponent(binding.sessionId)}`,
+                      location.href,
+                    )}
+                  >
+                    {binding.sessionTitle}
+                  </a>
+                  <span>
+                    {binding.label} ·{' '}
+                    {binding.state === 'active'
+                      ? zh
+                        ? '同步中'
+                        : 'Sharing new messages'
+                      : zh
+                        ? '等待确认，尚未同步'
+                        : 'Waiting for confirmation'}
+                  </span>
+                </div>
+                <Button
+                  appearance="ghost"
+                  size="small"
+                  disabled={
+                    busy ||
+                    removing ||
+                    row.unavailable ||
+                    (!!pending.current && pending.current.key !== bindingKey)
+                  }
+                  onClick={() => void unbind(binding.sessionId, binding.targetId)}
                 >
-                  {binding.sessionTitle}
-                </a>
-                <span>
-                  {binding.label} ·{' '}
-                  {binding.state === 'active'
-                    ? zh
-                      ? '同步中'
-                      : 'Sharing new messages'
-                    : zh
-                      ? '等待确认，尚未同步'
-                      : 'Waiting for confirmation'}
-                </span>
+                  {zh ? '解绑' : 'Unbind'}
+                </Button>
               </div>
-              <Button
-                appearance="ghost"
-                size="small"
-                disabled={busy || removing || row.unavailable}
-                onClick={() => void unbind(binding.sessionId)}
-              >
-                {zh ? '解绑' : 'Unbind'}
-              </Button>
-            </div>
-          ))}
+            )
+          })}
           <ChannelPairings
             data={data}
             group={group}

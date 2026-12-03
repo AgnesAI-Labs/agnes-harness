@@ -21,11 +21,17 @@ import {
 } from './channel-read-helpers.js'
 
 export const SESSION_CHANNEL_SOURCE = 'host/session-channels'
+export const MAX_POST_TEXT = 3500
 const DEFAULT_HISTORY_WINDOW_MS = 24 * 60 * 60 * 1000
 const SESSION_READ_MAX_ITEMS = 50
 const SESSION_READ_MAX_PAGES = 10
 const MAX_POST_RECEIPTS = 1024
 const MAX_APPROVAL_TEXT = 4096
+const MAX_ATTACHMENT_ID_CHARS = 600
+const MAX_APPROVAL_PLATFORM_CHARS = 64
+const MAX_APPROVAL_CHAT_LABEL_CHARS = 128
+const MAX_POST_DESCRIPTION_CHARS = 3500
+const CONTROL_CHARS = /[\p{Cc}\r\n]/gu
 
 export const SESSION_CHANNEL_TOOL_NAMES = [
   'channel_read_history',
@@ -99,12 +105,30 @@ function closedObjectSchema(
   } as unknown as ToolDef['parameters']
 }
 
-function clipApprovalText(value: string): string {
-  if (value.length <= MAX_APPROVAL_TEXT) return value
-  let end = MAX_APPROVAL_TEXT - 1
-  const last = value.charCodeAt(end - 1)
+function boundedLabel(value: string, maxChars: number): string {
+  const clean = value.replace(CONTROL_CHARS, ' ').trim() || 'Channel'
+  if (clean.length <= maxChars) return clean
+  let end = maxChars - 1
+  const last = clean.charCodeAt(end - 1)
   if (last >= 0xd800 && last <= 0xdbff) end--
-  return `${value.slice(0, end)}…`
+  return `${clean.slice(0, end)}…`
+}
+
+function formatAttachmentHeader(
+  target: Pick<SessionChannelAttachmentRecord, 'platformName' | 'chatLabel'>,
+): string {
+  const platform = boundedLabel(target.platformName, MAX_APPROVAL_PLATFORM_CHARS)
+  const label = boundedLabel(target.chatLabel, MAX_APPROVAL_CHAT_LABEL_CHARS)
+  return `[${platform}] ${label}`
+}
+
+function parsePostArgs(raw: unknown): { attachmentId: string; text: string } {
+  const record = validateArgsRecord(raw, ['attachmentId', 'text'])
+  const attachmentId = optionalText(record, 'attachmentId')
+  const text = optionalText(record, 'text')
+  if (!attachmentId || attachmentId.length > MAX_ATTACHMENT_ID_CHARS) throw channelInvalidParamsError()
+  if (!text || text.length > MAX_POST_TEXT) throw channelInvalidParamsError()
+  return { attachmentId, text }
 }
 
 function structuredOk(payload: JsonValue): ToolResult {
@@ -244,7 +268,7 @@ class SessionChannelToolRegistry extends ToolRegistry {
   override resolve(name: string) {
     const allowed = this.allowedSet()
     if (allowed.has(name)) {
-      const tool = this.hub.resolveTool(name)
+      const tool = this.hub.resolveTool(name, this.sessionId)
       if (tool) return tool
     }
     return this.base.resolve(name)
@@ -260,7 +284,7 @@ class SessionChannelToolRegistry extends ToolRegistry {
     if (allowed.size === 0) return baseList
     const existing = new Set(baseList.map((tool) => tool.name))
     const extras = this.hub
-      .listTools(filter)
+      .listTools(filter, this.sessionId)
       .filter((tool) => allowed.has(tool.name) && !existing.has(tool.name))
     return extras.length === 0 ? baseList : [...baseList, ...extras]
   }
@@ -269,7 +293,7 @@ class SessionChannelToolRegistry extends ToolRegistry {
     const original = this.base.snapshot(seq)
     const allowed = this.allowedSet()
     if (allowed.size === 0) return original
-    const channelSnap = this.hub.snapshotTools(seq)
+    const channelSnap = this.hub.snapshotTools(seq, this.sessionId)
     const extras = channelSnap.defs.filter((def) => allowed.has(def.name) && !original.byName.has(def.name))
     if (extras.length === 0) return original
     const defs = Object.freeze([...original.defs, ...extras])
@@ -321,41 +345,96 @@ export class SessionChannelHub {
     return new SessionChannelToolRegistry(base, sessionId, this)
   }
 
-  /** Approval summary & context for `channel_post_message` showing `[platform] <chatLabel>` and full body. */
+  /** Pre-approval validation for `channel_post_message` so invalid/detached/oversized calls never prompt blindly. */
+  validatePostCall(sessionId: string, args: unknown): { ok: true } | { ok: false; reason: string } {
+    try {
+      const { attachmentId, text } = parsePostArgs(args)
+      const target = this.resolveTarget(sessionId, canPostMessage, attachmentId, true)
+      const header = formatAttachmentHeader(target)
+      const summary = `Post to ${header}\n\n${text}`
+      const context = `Target: ${header}\n\n${text}`
+      if (summary.length > MAX_APPROVAL_TEXT || context.length > MAX_APPROVAL_TEXT) {
+        return {
+          ok: false,
+          reason: `INVALID_PARAMS: message text exceeds maximum length (${MAX_POST_TEXT}).`,
+        }
+      }
+      return { ok: true }
+    } catch (error) {
+      const code = extractChannelErrorCode(error)
+      if (code === 'INVALID_PARAMS') {
+        return {
+          ok: false,
+          reason: `INVALID_PARAMS: channel_post_message requires a valid attachmentId and text (1..${MAX_POST_TEXT} chars).`,
+        }
+      }
+      return { ok: false, reason: `${code}: Channel attachment is unavailable or detached.` }
+    }
+  }
+
+  /** Approval summary & context for `channel_post_message` showing `[platform] <chatLabel>` and full unclipped body. */
   formatPostApproval(
     sessionId: string,
     args: unknown,
   ): { summary: string; context: string; risk: 'always' } | undefined {
     try {
-      const record = validateArgsRecord(args, ['attachmentId', 'text'])
-      const attachmentId = optionalText(record, 'attachmentId')
-      const text = optionalText(record, 'text')
-      if (!text) return undefined
-      const target = this.resolveTarget(sessionId, canPostMessage, attachmentId, false)
-      const header = `[${target.platformName}] ${target.chatLabel}`
-      return {
-        summary: clipApprovalText(`Post to ${header}\n\n${text}`),
-        context: clipApprovalText(`Target: ${header}\n\n${text}`),
-        risk: 'always',
-      }
+      const { attachmentId, text } = parsePostArgs(args)
+      const target = this.resolveTarget(sessionId, canPostMessage, attachmentId, true)
+      const header = formatAttachmentHeader(target)
+      const summary = `Post to ${header}\n\n${text}`
+      const context = `Target: ${header}\n\n${text}`
+      if (summary.length > MAX_APPROVAL_TEXT || context.length > MAX_APPROVAL_TEXT) return undefined
+      return { summary, context, risk: 'always' }
     } catch {
       return undefined
     }
   }
 
-  /** Internal helper for SessionChannelToolRegistry. */
-  resolveTool(name: string) {
-    return this.registry.resolve(name)
+  private describePostTool(sessionId: string, baseDescription: string): string {
+    const postable = this.liveAttachments(sessionId).filter(canPostMessage)
+    if (postable.length === 0) return baseDescription
+    let out = `${baseDescription}\nActive postable attachments:`
+    for (const item of postable) {
+      const line = `\n- ${item.attachmentId}: ${formatAttachmentHeader(item)}`
+      if (out.length + line.length > MAX_POST_DESCRIPTION_CHARS) break
+      out += line
+    }
+    return out
   }
 
   /** Internal helper for SessionChannelToolRegistry. */
-  listTools(filter: Parameters<ToolRegistry['list']>[0] = {}) {
-    return this.registry.list(filter)
+  resolveTool(name: string, sessionId?: string) {
+    const tool = this.registry.resolve(name)
+    if (!tool || !sessionId || name !== 'channel_post_message') return tool
+    return Object.freeze({ ...tool, description: this.describePostTool(sessionId, tool.description) })
   }
 
   /** Internal helper for SessionChannelToolRegistry. */
-  snapshotTools(seq: number): RegistrySnapshot {
-    return this.registry.snapshot(seq)
+  listTools(filter: Parameters<ToolRegistry['list']>[0] = {}, sessionId?: string) {
+    const list = this.registry.list(filter)
+    if (!sessionId) return list
+    return list.map((tool) =>
+      tool.name === 'channel_post_message'
+        ? Object.freeze({ ...tool, description: this.describePostTool(sessionId, tool.description) })
+        : tool,
+    )
+  }
+
+  /** Internal helper for SessionChannelToolRegistry. */
+  snapshotTools(seq: number, sessionId?: string): RegistrySnapshot {
+    const snap = this.registry.snapshot(seq)
+    if (!sessionId || !snap.byName.has('channel_post_message')) return snap
+    const baseTool = snap.byName.get('channel_post_message')!
+    const customized = Object.freeze({
+      ...baseTool,
+      description: this.describePostTool(sessionId, baseTool.description),
+    })
+    const byName = new Map(snap.byName)
+    byName.set('channel_post_message', customized)
+    const defs = Object.freeze(
+      snap.defs.map((def) => (def.name === 'channel_post_message' ? customized : def)),
+    )
+    return Object.freeze({ ...snap, defs, byName })
   }
 
   private liveAttachments(sessionId: string): readonly SessionChannelAttachmentRecord[] {
@@ -412,10 +491,11 @@ export class SessionChannelHub {
       const initialCursor = optionalText(record, 'cursor')
       const endText = optionalText(record, 'end') ?? new Date().toISOString()
       const endMs = Date.parse(endText)
+      if (!Number.isFinite(endMs)) throw channelInvalidParamsError()
       const startText =
         optionalText(record, 'start') ?? new Date(endMs - DEFAULT_HISTORY_WINDOW_MS).toISOString()
       const startMs = Date.parse(startText)
-      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) {
+      if (!Number.isFinite(startMs) || startMs > endMs) {
         throw channelInvalidParamsError()
       }
       const target = this.resolveTarget(ctx.session.key, canReadHistory, attachmentId)
@@ -541,13 +621,10 @@ export class SessionChannelHub {
     let target: SessionChannelAttachmentRecord
     let text: string
     try {
-      const record = validateArgsRecord(raw, ['attachmentId', 'text'])
-      const attachmentId = optionalText(record, 'attachmentId')
-      const parsedText = optionalText(record, 'text')
-      if (!parsedText) throw channelInvalidParamsError()
-      text = parsedText
+      const parsed = parsePostArgs(raw)
+      text = parsed.text
       ctx.signal.throwIfAborted()
-      target = this.resolveTarget(ctx.session.key, canPostMessage, attachmentId)
+      target = this.resolveTarget(ctx.session.key, canPostMessage, parsed.attachmentId)
     } catch (error) {
       return errorToToolResult(error, 'Failed to resolve channel attachment for posting.')
     }
@@ -555,8 +632,21 @@ export class SessionChannelHub {
     const deliveryKey = channelPostDeliveryKey(ctx.session.key, ctx.session.toolUseId)
     const cached = this.sentPosts.get(deliveryKey)
     if (cached) return structuredOk(cached)
+
+    const awaitPost = async (promise: Promise<PostReceipt>): Promise<ToolResult> => {
+      try {
+        return structuredOk(await promise)
+      } catch (error) {
+        const code = extractChannelErrorCode(error, '')
+        if (code === 'CHANNEL_UNAVAILABLE') {
+          return errorToToolResult(error, 'Channel attachment is unavailable or detached.')
+        }
+        throw error
+      }
+    }
+
     const pending = this.inflightPosts.get(deliveryKey)
-    if (pending) return structuredOk(await pending)
+    if (pending) return awaitPost(pending)
 
     const work = (async (): Promise<PostReceipt> => {
       // Final live check immediately before invoking outbound transport.
@@ -575,13 +665,7 @@ export class SessionChannelHub {
 
     this.inflightPosts.set(deliveryKey, work)
     try {
-      return structuredOk(await work)
-    } catch (error) {
-      const code = extractChannelErrorCode(error, '')
-      if (code === 'CHANNEL_UNAVAILABLE') {
-        return errorToToolResult(error, 'Channel attachment is unavailable or detached.')
-      }
-      throw error
+      return await awaitPost(work)
     } finally {
       if (this.inflightPosts.get(deliveryKey) === work) this.inflightPosts.delete(deliveryKey)
     }
@@ -639,13 +723,13 @@ export class SessionChannelHub {
       {
         name: 'channel_post_message',
         description:
-          'Request posting a message to the session attached messaging channel chat. Always requires explicit human approval showing platform, chat label, and full message text.',
+          'Request posting a message to an attached messaging channel chat. You must specify an active attachmentId from the list below. Always requires explicit human approval showing platform, chat label, and full message text.',
         parameters: closedObjectSchema(
           {
-            attachmentId: stringSchema(600, true),
-            text: stringSchema(16384),
+            attachmentId: stringSchema(MAX_ATTACHMENT_ID_CHARS),
+            text: stringSchema(MAX_POST_TEXT),
           },
-          ['text'],
+          ['attachmentId', 'text'],
         ),
         meta: {
           isReadOnly: false,

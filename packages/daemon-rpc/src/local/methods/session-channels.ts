@@ -6,12 +6,14 @@ import { commandBinding } from '../command-binding.js'
 import type { CommandQueue } from '../command-queue.js'
 import { runQueued } from '../command-queue.js'
 
+export type SessionChannelAction = 'list' | 'bind' | 'update' | 'unbind'
+
 export type SessionChannelsContext = {
   activationBarrier: ExtensionActivationBarrier
   journal: CommandJournal
   commandQueue: CommandQueue
   requireOwner(method: string, sessionId: string, call: CallContext): void
-  resolveWorkspace(sessionId: string): Promise<string>
+  resolveWorkspace(sessionId: string, action?: SessionChannelAction): Promise<string>
   list(
     params: AppServerMethods['_agnes/v1/session.channels.list']['params'],
     credential: unknown,
@@ -77,7 +79,7 @@ export function registerSessionChannels(ep: LocalEndpoint, cx: SessionChannelsCo
     return invocation.run(async () => {
       const credential = resolveCredential(call)
       cx.requireOwner('session.channels.list', p.sessionId, call)
-      const workspace = await cx.resolveWorkspace(p.sessionId)
+      const workspace = await cx.resolveWorkspace(p.sessionId, 'list')
       return cx.list(p, credential, workspace)
     })
   })
@@ -95,11 +97,11 @@ export function registerSessionChannels(ep: LocalEndpoint, cx: SessionChannelsCo
       return invocation.run(async () => {
         const credential = resolveCredential(call)
         cx.requireOwner(`session.channels.${action}`, p.sessionId, call)
-        const workspace = await cx.resolveWorkspace(p.sessionId)
+        const workspace = await cx.resolveWorkspace(p.sessionId, action)
         const queueKey = `session-channels:${p.sessionId}`
         const identity: JournalIdentity = {
           principalId: call.conn.principalId,
-          clientId: call.conn.clientId ?? 'local',
+          clientId: call.conn.authKind === 'local' ? (call.conn.clientId ?? 'local') : call.conn.principalId,
           sessionId: `${queueKey}:${action}`,
           commandId: p.commandId,
         }

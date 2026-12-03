@@ -11,7 +11,16 @@ import {
 
 export const CHANNEL_SUITE_COLLECTION_ID = 'channel-suite'
 const MAX_COLLECTIONS = 64
-const MAX_COLLECTION_MEMBERS = 64
+export const MAX_COLLECTION_MEMBERS = 64
+
+export function itemProvides(item: Pick<CommunityItem, 'versions'>): readonly string[] | undefined {
+  if (!item.versions?.length) return undefined
+  const provides = new Set<string>()
+  for (const version of item.versions) {
+    for (const kind of version.provides ?? []) provides.add(kind)
+  }
+  return provides.size > 0 ? [...provides] : undefined
+}
 
 type WireSnapshot = NonNullable<PackageCatalogPage['communityIndex']>
 type WireItem = WireSnapshot['items'][number]
@@ -127,7 +136,7 @@ export function projectCommunitySnapshot(
   const collections =
     wireVersion === 3
       ? projectCatalogCollections(
-          snapshot.items.map((item) => ({ id: item.id, provides: item.versions?.[0]?.provides })),
+          snapshot.items.map((item) => ({ id: item.id, provides: itemProvides(item) })),
           declaredCollections,
         )
       : undefined

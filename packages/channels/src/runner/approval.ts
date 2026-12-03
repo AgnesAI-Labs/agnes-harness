@@ -60,6 +60,7 @@ type Dependencies = {
   log: Log
   clock?: () => number
   signal?: AbortSignal
+  assertSendable?: () => void
   slotActionTimeoutMs?: number
   validateSlotAction?: (
     sessionKey: string,
@@ -183,11 +184,12 @@ export class Approval {
     const label = escapeText((credential.displayName ?? approver).slice(0, 128))
     const status = action.verdict === 'rejected' ? '已提交拒绝' : '已提交批准'
     await pending.ref
-      .then((ref) =>
-        this.dependencies.adapter.update(ref, {
+      .then((ref) => {
+        if (!this.canSend()) return
+        return this.dependencies.adapter.update(ref, {
           blocks: [{ kind: 'text', markdown: `${status} by ${label}` }],
-        }),
-      )
+        })
+      })
       .catch(() => this.safeWarn('channel approval card update failed', { requestSeq }))
     return true
   }
@@ -381,6 +383,7 @@ export class Approval {
     signal: AbortSignal,
   ): Promise<PermissionOutcome> {
     if (signal.aborted) return Promise.resolve(aborted(signal))
+    if (!this.canSend()) return Promise.resolve({ unanswered: 'transport' })
     const requestSeq = this.nextSequence()
     const deadline = request.deadlineMs
     const expiresAt =
@@ -395,10 +398,14 @@ export class Approval {
           const chars = Math.max(1, Math.min(limits.textChars, Math.floor((limits.cardBytes - 1024) / 12)))
           for (const markdown of chunkText(escapeReviewText(input.plan), chars)) {
             signal.throwIfAborted()
+            this.dependencies.signal?.throwIfAborted()
+            this.dependencies.assertSendable?.()
             await this.dependencies.adapter.send(chat, { blocks: [{ kind: 'text', markdown }] })
           }
         }
         signal.throwIfAborted()
+        this.dependencies.signal?.throwIfAborted()
+        this.dependencies.assertSendable?.()
         return this.dependencies.adapter.send(
           chat,
           this.dependencies.adapter.renderApproval({
@@ -456,7 +463,7 @@ export class Approval {
     this.pending.delete(requestSeq)
     if (pending.timer) clearTimeout(pending.timer)
     pending.signal.removeEventListener('abort', pending.abort)
-    if ('unanswered' in outcome) {
+    if ('unanswered' in outcome && this.canSend()) {
       const text =
         outcome.unanswered === 'deadline'
           ? '审批已超时'
@@ -464,7 +471,10 @@ export class Approval {
             ? '任务已停止，审批已撤销'
             : '审批提示已撤销，尚未回答'
       void pending.ref
-        .then((ref) => this.dependencies.adapter.update(ref, { blocks: [{ kind: 'text', markdown: text }] }))
+        .then((ref) => {
+          if (!this.canSend()) return
+          return this.dependencies.adapter.update(ref, { blocks: [{ kind: 'text', markdown: text }] })
+        })
         .catch(() => this.safeWarn('channel approval withdrawal update failed', { requestSeq }))
     }
     pending.resolve(outcome)
@@ -477,7 +487,18 @@ export class Approval {
     return null
   }
 
+  private canSend(): boolean {
+    if (this.dependencies.signal?.aborted) return false
+    try {
+      this.dependencies.assertSendable?.()
+      return true
+    } catch {
+      return false
+    }
+  }
+
   private async notice(chat: ChatTarget, markdown: string): Promise<void> {
+    if (!this.canSend()) return
     await this.dependencies.adapter.send(chat, {
       blocks: [{ kind: 'text', markdown }],
       ephemeral: true,

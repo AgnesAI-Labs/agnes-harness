@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type {
   ChannelAdapterLog,
   ChannelAuthFlow,
@@ -114,6 +114,11 @@ function optionalBoundedText(value: unknown, max = MAX_TEXT_CHARS): string | und
   return value
 }
 
+function optionalRedactedBoundedText(value: unknown, max = MAX_TEXT_CHARS): string | undefined {
+  const raw = optionalBoundedText(value, max)
+  return raw === undefined ? undefined : redactSecrets(raw).slice(0, max)
+}
+
 function isRpcError(value: unknown): boolean {
   return (
     isPlainObject(value) &&
@@ -160,8 +165,9 @@ function validateVerificationUrl(raw: unknown, allowedHosts: readonly string[] |
   const host = parsed.hostname.toLowerCase()
   const port = parsed.port || '443'
   const allowed = (allowedHosts ?? []).some((entry) => {
-    const normalized = entry.toLowerCase()
-    return normalized === host || normalized === `${host}:${port}`
+    const normalized = entry.trim().toLowerCase()
+    if (!normalized) return false
+    return (port === '443' && normalized === host) || normalized === `${host}:${port}`
   })
   if (!allowed) throw rpcError('CAPABILITY_DENIED')
   return parsed.href
@@ -189,9 +195,44 @@ function makeCredentialSlug(providerId: string, nonce: string, key: string): str
       .replace(/\.{2,}/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 32) || 'cred'
-  const slug = `ch-${providerId}-${nonce}-${keySlug}`.slice(0, 128)
+  const keyHash = createHash('sha256').update(key).digest('hex').slice(0, 8)
+  const suffix = `-${keyHash}`
+  const body = `ch-${providerId}-${nonce}-${keySlug}`.slice(0, 128 - suffix.length).replace(/-+$/, '')
+  const slug = `${body}${suffix}`
   if (!SAFE_SLUG.test(slug) || slug.includes('..')) throw rpcError('CAPABILITY_DENIED')
   return slug
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => undefined)
+    return Promise.reject(new Error(typeof signal.reason === 'string' ? signal.reason : 'aborted'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new Error(typeof signal.reason === 'string' ? signal.reason : 'aborted'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
+function assertAttemptWriteActive(attempt: AuthAttempt): void {
+  try {
+    attempt.assertCurrent()
+  } catch {
+    throw rpcError('CAPABILITY_DENIED')
+  }
+  if (attempt.closed || attempt.abort.signal.aborted) throw rpcError('CAPABILITY_DENIED')
 }
 
 function createAuthLog(log: Logger | undefined, extension: string, provider: string): ChannelAdapterLog {
@@ -252,15 +293,17 @@ async function persistCompletedStep(
       if (!SECRET_REF.test(ref) || !grantMatchesRef(grants, ref)) throw rpcError('CAPABILITY_DENIED')
       return { key, ref, value }
     })
-    attempt.assertCurrent()
-    if (attempt.closed || attempt.abort.signal.aborted) throw rpcError('CAPABILITY_DENIED')
+    if (new Set(planned.map((item) => item.ref)).size !== planned.length) throw rpcError('CAPABILITY_DENIED')
+    assertAttemptWriteActive(attempt)
     const written: string[] = []
     try {
       for (const item of planned) {
+        assertAttemptWriteActive(attempt)
         await secrets.writeSecret(item.ref, item.value)
         written.push(item.ref)
       }
-    } catch {
+      assertAttemptWriteActive(attempt)
+    } catch (error) {
       for (const ref of written) {
         try {
           await secrets.removeSecret?.(ref)
@@ -268,6 +311,7 @@ async function persistCompletedStep(
           // Best-effort rollback of partial credential writes.
         }
       }
+      if (isRpcError(error)) throw error
       throw rpcError('INTERNAL_ERROR')
     }
     const credentialRefs: Record<string, string> = {}
@@ -301,7 +345,7 @@ async function validateAndProcessStep(
     case 'qr': {
       const qrPayload = requireBoundedText(step.qrPayload, 1, MAX_QR_PAYLOAD_CHARS)
       if (!validIsoDateTime(step.expiresAt)) throw rpcError('INVALID_PARAMS')
-      const hint = optionalBoundedText(step.hint)
+      const hint = optionalRedactedBoundedText(step.hint)
       return {
         attemptId: attempt.attemptId,
         state: 'qr',
@@ -314,7 +358,7 @@ async function validateAndProcessStep(
       const userCode = requireBoundedText(step.userCode, 1, 64)
       const verificationUrl = validateVerificationUrl(step.verificationUrl, attempt.capabilities?.network)
       if (!validIsoDateTime(step.expiresAt)) throw rpcError('INVALID_PARAMS')
-      const hint = optionalBoundedText(step.hint)
+      const hint = optionalRedactedBoundedText(step.hint)
       return {
         attemptId: attempt.attemptId,
         state: 'device-code',
@@ -325,11 +369,11 @@ async function validateAndProcessStep(
       }
     }
     case 'scanned': {
-      const hint = optionalBoundedText(step.hint)
+      const hint = optionalRedactedBoundedText(step.hint)
       return { attemptId: attempt.attemptId, state: 'scanned', ...(hint !== undefined ? { hint } : {}) }
     }
     case 'verify-code': {
-      const prompt = optionalBoundedText(step.prompt)
+      const prompt = optionalRedactedBoundedText(step.prompt)
       const minLength = step.minLength ?? 4
       const maxLength = step.maxLength ?? 12
       if (
@@ -354,7 +398,7 @@ async function validateAndProcessStep(
     case 'completed':
       return persistCompletedStep(attempt, step, secrets, closeAttempt)
     case 'expired': {
-      const message = optionalBoundedText(step.message)
+      const message = optionalRedactedBoundedText(step.message)
       await closeAttempt(attempt, 'expired')
       return {
         attemptId: attempt.attemptId,
@@ -363,7 +407,7 @@ async function validateAndProcessStep(
       }
     }
     case 'failed': {
-      const message = optionalBoundedText(step.message)
+      const message = optionalRedactedBoundedText(step.message)
       const code = typeof step.code === 'string' && SAFE_FAILED_CODE.test(step.code) ? step.code : undefined
       await closeAttempt(attempt, 'failed')
       return {
@@ -383,7 +427,7 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
   const ttlMs = deps.ttlMs ?? CHANNEL_AUTH_TTL_MS
   const stepTimeoutMs = deps.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS
   const attempts = new Map<string, AuthAttempt>()
-  let pendingStarts = 0
+  const pendingStarts = new Set<{ extension: string; abort: AbortController }>()
   let managerClosed = false
 
   const closeAttempt = async (attempt: AuthAttempt, reason: string): Promise<void> => {
@@ -392,10 +436,19 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
     clearTimeout(attempt.timer)
     if (attempts.get(attempt.attemptId) === attempt) attempts.delete(attempt.attemptId)
     if (!attempt.abort.signal.aborted) attempt.abort.abort(reason)
+    if (!attempt.flow.cancel) return
+    const cancelAbort = new AbortController()
+    const cancelTimer = setTimeout(() => cancelAbort.abort('cancel-timeout'), Math.min(stepTimeoutMs, 5_000))
+    cancelTimer.unref?.()
     try {
-      await attempt.flow.cancel?.()
+      await raceWithSignal(
+        Promise.resolve().then(() => attempt.flow.cancel?.()),
+        cancelAbort.signal,
+      )
     } catch {
-      // Never propagate plugin cleanup exceptions.
+      // Never propagate plugin cleanup exceptions or timeouts.
+    } finally {
+      clearTimeout(cancelTimer)
     }
   }
 
@@ -406,13 +459,17 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
     attempt.busy = true
     const stepSignal = buildStepSignal(attempt.abort.signal, stepTimeoutMs)
     try {
-      const step = await invoke(stepSignal.signal)
+      const step = await raceWithSignal(
+        Promise.resolve().then(() => invoke(stepSignal.signal)),
+        stepSignal.signal,
+      )
       attempt.assertCurrent()
       return await validateAndProcessStep(attempt, step, deps, closeAttempt)
     } catch (error) {
+      const timedOutOrAborted = stepSignal.signal.aborted || attempt.abort.signal.aborted
       await closeAttempt(attempt, 'error')
       if (isRpcError(error)) throw error
-      if (attempt.abort.signal.aborted) throw rpcError('REQUEST_TIMEOUT')
+      if (timedOutOrAborted) throw rpcError('REQUEST_TIMEOUT')
       throw rpcError('INTERNAL_ERROR')
     } finally {
       stepSignal.dispose()
@@ -436,7 +493,7 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
   return {
     async start(params) {
       if (managerClosed) throw rpcError('CAPABILITY_DENIED')
-      if (attempts.size + pendingStarts >= maxConcurrent)
+      if (attempts.size + pendingStarts.size >= maxConcurrent)
         throw rpcError('OVERLOADED', { reason: 'CHANNEL_AUTH_LIMIT' })
       const readProvider = deps.providers.get(params.extension)
       if (!readProvider) throw rpcError('CAPABILITY_DENIED')
@@ -459,9 +516,10 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
           : inspectJsonData(params.config)
       if (!configChecked.ok) throw rpcError('INVALID_PARAMS')
 
-      pendingStarts++
       const attemptId = randomBytes(16).toString('hex')
       const abort = new AbortController()
+      const pendingEntry = { extension: entry.extension, abort }
+      pendingStarts.add(pendingEntry)
       let attempt: AuthAttempt | undefined
       const timer = setTimeout(() => {
         if (attempt) void closeAttempt(attempt, 'timeout')
@@ -471,12 +529,23 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
       const startTimer = setTimeout(() => abort.abort('start-timeout'), stepTimeoutMs)
       startTimer.unref?.()
       try {
-        const flow = await entry.startAuth({
-          mode: params.mode,
-          config: configChecked.value,
-          signal: abort.signal,
-          log: createAuthLog(deps.log, entry.extension, entry.manifest.id),
-        })
+        const startPromise = Promise.resolve().then(() =>
+          entry.startAuth!({
+            mode: params.mode,
+            config: configChecked.value,
+            signal: abort.signal,
+            log: createAuthLog(deps.log, entry.extension, entry.manifest.id),
+          }),
+        )
+        void startPromise.then(
+          (lateFlow) => {
+            if ((managerClosed || abort.signal.aborted) && !attempt) {
+              void lateFlow?.cancel?.()?.catch(() => undefined)
+            }
+          },
+          () => undefined,
+        )
+        const flow = await raceWithSignal(startPromise, abort.signal)
         if (!flow || typeof flow.next !== 'function') throw rpcError('INTERNAL_ERROR')
         entry.assertCurrent()
         if (managerClosed || abort.signal.aborted) {
@@ -498,12 +567,16 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
         attempts.set(attemptId, attempt)
       } catch (error) {
         clearTimeout(timer)
+        const abortReason = abort.signal.aborted ? abort.signal.reason : undefined
         if (!abort.signal.aborted) abort.abort('start-failed')
         if (isRpcError(error)) throw error
+        if (abortReason === 'start-timeout' || abortReason === 'timeout') throw rpcError('REQUEST_TIMEOUT')
+        if (managerClosed || abortReason === 'unloaded' || abortReason === 'shutdown')
+          throw rpcError('CAPABILITY_DENIED')
         throw rpcError('INTERNAL_ERROR')
       } finally {
         clearTimeout(startTimer)
-        pendingStarts--
+        pendingStarts.delete(pendingEntry)
       }
       return runFlowCall(attempt, (signal) => attempt.flow.next(signal))
     },
@@ -532,12 +605,20 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
     },
 
     async cancelExtension(extension) {
+      for (const pending of pendingStarts) {
+        if (pending.extension === extension && !pending.abort.signal.aborted) {
+          pending.abort.abort('unloaded')
+        }
+      }
       const matching = [...attempts.values()].filter((item) => item.extension === extension)
       await Promise.allSettled(matching.map((item) => closeAttempt(item, 'unloaded')))
     },
 
     async close() {
       managerClosed = true
+      for (const pending of pendingStarts) {
+        if (!pending.abort.signal.aborted) pending.abort.abort('shutdown')
+      }
       const active = [...attempts.values()]
       await Promise.allSettled(active.map((item) => closeAttempt(item, 'shutdown')))
     },

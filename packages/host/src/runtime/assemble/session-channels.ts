@@ -20,6 +20,7 @@ import {
   validateMethod,
 } from '@agnes/protocol'
 import { Actor as ActorSchema } from '@agnes/protocol/gen/authz'
+import { detachPersistedSessionChannels } from './channel-state.js'
 import type { ProcessServices } from './process-services.js'
 
 const MAX_IDEMPOTENCY_ENTRIES = 1024
@@ -124,7 +125,8 @@ export function resolveLegacyChannelService(
     signal: active.signal,
     async handler(input, context) {
       active.assertCurrent()
-      if (!context.session || context.actor.role === 'agent') throw rpcError('CAPABILITY_DENIED')
+      if (!context.session || context.actor.role === 'agent' || context.actor.role === 'extension')
+        throw rpcError('CAPABILITY_DENIED')
       const runtime = await active.get()
       const session = { id: context.session.key, workspace: context.session.workspaceRoot }
       if (name === 'channel.session') {
@@ -203,6 +205,7 @@ async function detachAllSessionChannels(
   proc: ProcessServices,
   kernel: Kernel,
   log: Logger,
+  profile: string,
   sessionId: string,
   explicitWorkspace?: string,
 ): Promise<void> {
@@ -267,6 +270,14 @@ async function detachAllSessionChannels(
       })
     }
   }
+  try {
+    detachPersistedSessionChannels(proc.adapters.storage.metadata, profile, sessionId)
+  } catch (error) {
+    log.warn('Failed to scrub persisted channel bindings on session archive', {
+      sessionId,
+      error: String(error),
+    })
+  }
 }
 
 /** Host-native session channel control plane backed by live profile-managed ChannelRuntimes. */
@@ -275,11 +286,12 @@ export function createSessionChannels(input: {
   kernel: Kernel
   seams: SeamImplementations
   log: Logger
+  profile: string
 }): {
   sessionChannels: SessionChannelControl
   detachSessionChannels(sessionId: string, workspace?: string): Promise<void>
 } {
-  const { proc, kernel, seams, log } = input
+  const { proc, kernel, seams, log, profile } = input
   const completed = new Map<string, { fingerprint: string; result: JsonValue }>()
   const inflight = new Map<string, { fingerprint: string; promise: Promise<JsonValue> }>()
 
@@ -439,6 +451,6 @@ export function createSessionChannels(input: {
       unbind: (params, credential, session) => mutate('unbind', params, credential, session),
     }),
     detachSessionChannels: (sessionId, workspace) =>
-      detachAllSessionChannels(proc, kernel, log, sessionId, workspace),
+      detachAllSessionChannels(proc, kernel, log, profile, sessionId, workspace),
   }
 }

@@ -7,6 +7,8 @@ import {
 import {
   type CommunityItem,
   type CommunityVersion,
+  itemProvides,
+  MAX_COLLECTION_MEMBERS,
   projectCatalogCollections,
   projectCommunitySnapshot,
   readAghEngine,
@@ -50,7 +52,11 @@ function declaredCollections(raw: unknown, knownNames: ReadonlySet<string>): Pac
     const name = plainLocalized(row.name)
     const description = row.description === undefined ? undefined : plainLocalized(row.description)
     const memberIds = Array.isArray(row.memberIds)
-      ? [...new Set(row.memberIds.filter((id): id is string => typeof id === 'string' && knownNames.has(id)))]
+      ? [
+          ...new Set(
+            row.memberIds.filter((id): id is string => typeof id === 'string' && knownNames.has(id)),
+          ),
+        ].slice(0, MAX_COLLECTION_MEMBERS)
       : []
     const candidate = {
       id: row.id,
@@ -140,7 +146,7 @@ export function indexedCommunityCatalog(value: unknown): {
     }
   })
   const collections = projectCatalogCollections(
-    items.map((item) => ({ id: item.id, provides: item.versions?.[0]?.provides })),
+    items.map((item) => ({ id: item.id, provides: itemProvides(item) })),
     declaredCollections(index.collections, names),
   )
   const snapshot = {

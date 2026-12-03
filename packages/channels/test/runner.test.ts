@@ -5,10 +5,14 @@ import { type EventEnvelope, type HarnessMeta, rpcError, sessionVersionNotice } 
 import { type Client, JsonRpcError } from '@agnes/sdk'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import type { MessageEvent, MessageRef } from '../src/adapter.js'
+import { Approval } from '../src/runner/approval.js'
 import type { RunnerConfig } from '../src/runner/config.js'
 import { startHealthz } from '../src/runner/health.js'
+import { Outbound } from '../src/runner/outbound.js'
 import { RefStore } from '../src/runner/ref-store.js'
 import { createRunner, type RunnerDeps } from '../src/runner/runner.js'
+import { SessionCache } from '../src/runner/session-cache.js'
+import { createTransportController } from '../src/runner/transport-state.js'
 import { choiceSurface } from '../testkit/choice-surface.js'
 import { createFakeClient, FAKE_MANIFEST, FakeChannel } from '../testkit/index.js'
 
@@ -1170,5 +1174,267 @@ describe('createRunner', () => {
     expect(adapter2.sent).toHaveLength(0)
     expect(adapter2.updates).toHaveLength(0)
     await runner2.stop()
+  })
+
+  it('suppresses platform echoes of assistant replies and daemon notices even without sender.kind = bot', async () => {
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    const runner = createRunner({ adapter, cfg: config, secrets: {}, client, log: logger() })
+    const key = 'agnes:tenant:agent:fake:group:chat-1'
+    await runner.start()
+
+    adapter.emit(inboundMessage)
+    await vi.waitFor(() => expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(1))
+
+    // Deliver assistant reply via deliverNode and daemon notice via sendNotice.
+    client.setTimeline(key, {
+      sessionId: key,
+      upto: 2,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [{ kind: 'assistant', id: 'a-echo', seq: 2, text: 'hello back' }],
+    })
+    client.pushEvent(key, ledgerEvent(2, 'turn/end'))
+    await vi.waitFor(() => expect(adapter.sent).toHaveLength(1))
+    const replyRef = adapter.sent[0]!.ref
+
+    client.emitNotice({ kind: 'overloaded', detail: {}, at: '2026-09-12T00:00:01.000Z' })
+    await vi.waitFor(() => expect(adapter.sent).toHaveLength(2))
+    const noticeRef = adapter.sent[1]!.ref
+
+    // Echo both messages back as non-bot senders -> MUST be suppressed.
+    adapter.emit({
+      ...inboundMessage,
+      eventId: 'echo-reply-ev',
+      messageId: replyRef.messageId,
+      text: '@bot hello back',
+    })
+    adapter.emit({
+      ...inboundMessage,
+      eventId: 'echo-notice-ev',
+      messageId: noticeRef.messageId,
+      text: '@bot notice echo',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(client.calls.filter((call) => call.method === 'followUp' || call.method === 'steer')).toHaveLength(
+      1,
+    )
+    await runner.stop()
+  })
+
+  it('blocks all four auth-expired circuit-breaker bypasses (Outbound.halt sticky, in-flight awaits, stop drain, Approval/Inbound sends)', async () => {
+    // 1. Outbound.halt() is sticky: attach() refuses new lanes and sends/updates reject.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      const { session } = await cache.get('k-halt')
+      const refs = new RefStore(':memory:')
+      const outbound = new Outbound({
+        adapter,
+        refs,
+        cache,
+        cfg: { outbound: { costLine: false } },
+        caps: adapter.capabilities(),
+        limits: FAKE_MANIFEST.limits,
+        log: logger(),
+      })
+      outbound.halt()
+      outbound.attach('k-halt', session, { chatId: 'chat-1' })
+      expect(outbound.keys()).toEqual([])
+      await expect(
+        outbound.sendDirect({ chatId: 'chat-1' }, { kind: 'text', markdown: 'no' }, 'dk-h1'),
+      ).rejects.toThrow()
+      await expect(
+        outbound.updateDirect({ chatId: 'chat-1', messageId: 'm1' }, { kind: 'text', markdown: 'no' }),
+      ).rejects.toThrow()
+      await outbound.stop()
+      refs.close()
+    }
+
+    // 2. Transport assertSendable() stays throwing after markStopped() once authExpired is true.
+    {
+      const transport = createTransportController({ onAuthExpired() {} })
+      const handle = transport.beginAttempt(new AbortController().signal)
+      handle.onStateChange({ status: 'auth-expired', code: 'token-revoked' })
+      transport.markStopped()
+      expect(() => transport.assertSendable()).toThrow(/auth/i)
+    }
+
+    // 3. In-flight activate(), watchManaged(), onNewSession, and onSession never attach lanes or send after auth-expired.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      let onState: import('../src/adapter.js').ConnectOptions['onStateChange']
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = async (options) => {
+        onState = options.onStateChange
+        await origConnect(options)
+      }
+      let releaseAttach!: () => void
+      const attachGate = new Promise<void>((resolve) => {
+        releaseAttach = resolve
+      })
+      let gatedAttach = false
+      const origAttach = client.session.attach.bind(client.session)
+      client.session.attach = async (id, opts) => {
+        if (gatedAttach) await attachGate
+        return origAttach(id, opts)
+      }
+      const runner = createRunner({ adapter, cfg: config, secrets: {}, client, log: logger() })
+      await runner.start()
+
+      const key = 'agnes:tenant:agent:fake:group:chat-1'
+      client.setTimeline(key, {
+        sessionId: key,
+        upto: 1,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [{ kind: 'assistant', id: 'a-1', seq: 1, text: 'must not send' }],
+      })
+
+      gatedAttach = true
+      const activating = runner.activate(key, { chatId: 'chat-1' })
+      const watching = runner.watchManaged(
+        'managed-key',
+        'managed-session',
+        { chatId: 'chat-2' },
+        async () => {},
+      )
+      onState?.({ status: 'auth-expired', code: 'revoked' })
+      releaseAttach()
+      await expect(activating).rejects.toThrow(/auth/i)
+      await expect(watching).rejects.toThrow(/auth/i)
+      expect(adapter.sent).toHaveLength(0)
+      await runner.stop()
+      expect(adapter.sent).toHaveLength(0)
+    }
+
+    // 4. Approval withdrawal update, Approval ask/notice, and Inbound /new, slash commands, refuseHistory never call adapter after auth-expired.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      let onState: import('../src/adapter.js').ConnectOptions['onStateChange']
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = async (options) => {
+        onState = options.onStateChange
+        await origConnect(options)
+      }
+      const runner = createRunner({ adapter, cfg: config, secrets: {}, client, log: logger() })
+      await runner.start()
+
+      // Establish a session and trigger an active approval card before auth-expired.
+      adapter.emit(inboundMessage)
+      const key = 'agnes:tenant:agent:fake:group:chat-1'
+      await vi.waitFor(() => expect(runner.cache.current(key)).toBeDefined())
+      const session = runner.cache.current(key) as unknown as {
+        permissionHandler?: (
+          req: { toolCall: { name: string }; options: { kind: 'allow_once' }[] },
+          ctx: { signal: AbortSignal },
+        ) => Promise<unknown>
+      }
+      const pendingApproval = session.permissionHandler!(
+        { toolCall: { name: 'bash' }, options: [{ kind: 'allow_once' }] },
+        { signal: new AbortController().signal },
+      )
+      await vi.waitFor(() => expect(adapter.sent).toHaveLength(1))
+      const sentBefore = adapter.sent.length
+      const updatesBefore = adapter.updates.length
+
+      // Gate session.new so an in-flight /new command completes after auth-expired.
+      let releaseNew!: () => void
+      const newGate = new Promise<void>((resolve) => {
+        releaseNew = resolve
+      })
+      const origNew = client.session.new.bind(client.session)
+      client.session.new = async (opts) => {
+        await newGate
+        return origNew(opts)
+      }
+      const slashCmd = runner.inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-new-race',
+        messageId: 'msg-new-race',
+        text: '@bot /new',
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      // Trigger auth-expired while approval is pending and /new is awaiting renew.
+      onState?.({ status: 'auth-expired', code: 'token-revoked' })
+      await expect(pendingApproval).resolves.toEqual({ unanswered: 'detached' })
+      releaseNew()
+      await slashCmd
+
+      // Subsequent slash command reply and Inbound.refuseHistory after auth-expired must send nothing.
+      await runner.inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-help-after-expired',
+        messageId: 'msg-help-after-expired',
+        text: '@bot /help',
+      })
+      const notice = sessionVersionNotice('corrupt', {
+        sessionId: key,
+        ledgerPath: '/private/history.db',
+      })
+      await runner.inbound.refuseHistory(
+        key,
+        { chatId: 'chat-1' },
+        new JsonRpcError(
+          rpcError('SEMANTIC_REJECTED', {
+            code: notice.code,
+            issue: notice.issue,
+            actions: notice.actions,
+            localized: notice.message,
+          }),
+        ),
+      )
+
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(adapter.updates).toHaveLength(updatesBefore)
+      expect(adapter.sent).toHaveLength(sentBefore)
+      await runner.stop()
+      expect(adapter.updates).toHaveLength(updatesBefore)
+      expect(adapter.sent).toHaveLength(sentBefore)
+
+      // Direct Approval.ask and Approval.notice calls with auth-expired assertSendable send zero messages.
+      const approvalAdapter = new FakeChannel()
+      const approvalClient = createFakeClient()
+      const expiredApproval = new Approval({
+        adapter: approvalAdapter,
+        client: approvalClient,
+        cfg: { allowFrom: [] },
+        log: logger(),
+        assertSendable: () => {
+          throw new Error('auth expired')
+        },
+      })
+      const approvalSession = await approvalClient.session.attach('s-exp')
+      const disposeWatch = expiredApproval.watch('s-exp', approvalSession, { chatId: 'chat-exp' }, () => 'u1')
+      await expect(
+        approvalSession.permissionHandler!(
+          {
+            sessionId: 's-exp',
+            toolCall: { name: 'bash' },
+            options: [{ optionId: 'o1', name: 'Allow once', kind: 'allow_once' }],
+          },
+          { signal: new AbortController().signal },
+        ),
+      ).resolves.toEqual({ unanswered: 'transport' })
+      await expiredApproval.handleAction({
+        kind: 'cardAction',
+        eventId: 'ca-exp',
+        accountId: 'acct',
+        at: '2026-12-03T00:00:00Z',
+        chat: { id: 'chat-exp', type: 'group' },
+        sender: { userId: 'u1', raw: {} },
+        cardBizId: 'cb-1',
+        value: 'appr:#999:allow_once',
+      })
+      disposeWatch()
+      expect(approvalAdapter.sent).toHaveLength(0)
+      expect(approvalAdapter.updates).toHaveLength(0)
+    }
   })
 })

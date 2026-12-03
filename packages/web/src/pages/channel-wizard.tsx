@@ -175,83 +175,91 @@ export function ConnectionWizard({
     setFailed(false)
     if (!automatic) setMessage('')
     let input = pending
+    let autoRun = automatic
     try {
-      if (!input) {
-        const resolvedRefs = resolveCredentials.current
-          ? await resolveCredentials.current()
-          : value.credentialRefs
-        if (!alive.current || !resolvedRefs) return
-        const missing = group.provider.manifest.credentials.required.some(
-          (key) => !resolvedRefs[key] || !SECRET_REF.test(resolvedRefs[key]),
+      while (alive.current) {
+        if (!input) {
+          const resolvedRefs = resolveCredentials.current
+            ? await resolveCredentials.current()
+            : value.credentialRefs
+          if (!alive.current || !resolvedRefs) return
+          const missing = group.provider.manifest.credentials.required.some(
+            (key) => !resolvedRefs[key] || !SECRET_REF.test(resolvedRefs[key]),
+          )
+          const invalidRef = Object.values(resolvedRefs).some((ref) => !SECRET_REF.test(ref))
+          if (missing || invalidRef) {
+            say('credentials')
+            return
+          }
+          if (mode === 'dedicated' && !value.workspace) {
+            say('workspaceRequired')
+            return
+          }
+          if (unboundPolicy === 'auto-create' && (!value.allowFrom.length || !value.workspace)) {
+            say('autoCreateRequired')
+            return
+          }
+          const trimmedLabel = value.label?.trim()
+          input = {
+            extension: group.provider.extension,
+            ...(existing ? { instanceId: existing.id } : {}),
+            ...(trimmedLabel ? { label: trimmedLabel } : {}),
+            mode,
+            unboundPolicy,
+            ...(mode === 'shared' && value.allowedWorkspaces?.length
+              ? { allowedWorkspaces: value.allowedWorkspaces }
+              : {}),
+            ...(needsWorkspaceContext && value.workspace ? { workspace: value.workspace } : {}),
+            ...(needsWorkspaceContext && (value.agent || context?.agent)
+              ? { agent: value.agent || context?.agent }
+              : {}),
+            credentialRefs: resolvedRefs,
+            config: value.config ?? {},
+            allowFrom: value.allowFrom,
+            requireMention: value.requireMention,
+            configurationRevision: group.configurationRevision,
+            operationId: crypto.randomUUID(),
+          }
+          setPending(input)
+        }
+        const result = await call<{ receipt: ProfileServiceReceipt; instanceId: string }>(
+          'channels.configureConnection',
+          input,
         )
-        const invalidRef = Object.values(resolvedRefs).some((ref) => !SECRET_REF.test(ref))
-        if (missing || invalidRef) {
-          say('credentials')
+        if (!alive.current) return
+        const { receipt } = result
+        if (receipt.state === 'completed') {
+          clearPending()
+          setSavedId(result.instanceId || existing?.id || '')
+          channelsChanged()
           return
         }
-        if (mode === 'dedicated' && !value.workspace) {
-          say('workspaceRequired')
+        if (receipt.state === 'approval-required') {
+          setAwaitingApproval(true)
+          setDecisionId(receipt.decision?.id)
+          if (!autoRun) data.requestProfileApproval?.(receipt)
+          say('approval')
+          if (queuedResume.current) {
+            queuedResume.current = false
+            autoRun = true
+            continue
+          }
           return
         }
-        if (unboundPolicy === 'auto-create' && (!value.allowFrom.length || !value.workspace)) {
-          say('autoCreateRequired')
+        if (receipt.state === 'refused' && receipt.code === 'REVISION_CONFLICT') {
+          clearPending()
+          onRefresh()
+          say(restarted ? 'maybeSaved' : 'conflict')
           return
         }
-        const trimmedLabel = value.label?.trim()
-        input = {
-          extension: group.provider.extension,
-          ...(existing ? { instanceId: existing.id } : {}),
-          ...(trimmedLabel ? { label: trimmedLabel } : {}),
-          mode,
-          unboundPolicy,
-          ...(mode === 'shared' && value.allowedWorkspaces?.length
-            ? { allowedWorkspaces: value.allowedWorkspaces }
-            : {}),
-          ...(needsWorkspaceContext && value.workspace ? { workspace: value.workspace } : {}),
-          ...(needsWorkspaceContext && (value.agent || context?.agent)
-            ? { agent: value.agent || context?.agent }
-            : {}),
-          credentialRefs: resolvedRefs,
-          config: value.config ?? {},
-          allowFrom: value.allowFrom,
-          requireMention: value.requireMention,
-          configurationRevision: group.configurationRevision,
-          operationId: crypto.randomUUID(),
-        }
-        setPending(input)
-      }
-      const result = await call<{ receipt: ProfileServiceReceipt; instanceId: string }>(
-        'channels.configureConnection',
-        input,
-      )
-      if (!alive.current) return
-      const { receipt } = result
-      if (receipt.state === 'completed') {
-        clearPending()
-        setSavedId(result.instanceId || existing?.id || '')
-        channelsChanged()
-      } else if (receipt.state === 'approval-required') {
-        setAwaitingApproval(true)
-        setDecisionId(receipt.decision?.id)
-        if (!automatic) data.requestProfileApproval?.(receipt)
-        say('approval')
-        if (queuedResume.current) {
-          queuedResume.current = false
-          busyRef.current = false
-          setBusy(false)
-          void save(true)
+        if (['refused', 'cancelled'].includes(receipt.state)) {
+          clearPending()
+          say('notSaved')
           return
         }
-      } else if (receipt.state === 'refused' && receipt.code === 'REVISION_CONFLICT') {
-        clearPending()
-        onRefresh()
-        say(restarted ? 'maybeSaved' : 'conflict')
-      } else if (['refused', 'cancelled'].includes(receipt.state)) {
-        clearPending()
-        say('notSaved')
-      } else {
         setAwaitingApproval(false)
         say('unconfirmed')
+        return
       }
     } catch (error) {
       if (!alive.current) return

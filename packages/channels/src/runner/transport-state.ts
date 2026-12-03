@@ -101,6 +101,7 @@ export function fenceCheckpointPort(
 export function createTransportController(hooks: { onAuthExpired: () => void }) {
   let channel: RunnerChannelState = 'stopped'
   let reasonCode: string | undefined
+  let authExpiredReason: string | undefined
   let account: RunnerAccountMeta | undefined
   let authExpired = false
   let epoch = 0
@@ -108,7 +109,7 @@ export function createTransportController(hooks: { onAuthExpired: () => void }) 
   let attemptAbort: AbortController | undefined
 
   const assertSendable = (): void => {
-    if (!stopped && authExpired) throw authExpiredError(reasonCode)
+    if (authExpired) throw authExpiredError(authExpiredReason)
   }
 
   return {
@@ -146,6 +147,7 @@ export function createTransportController(hooks: { onAuthExpired: () => void }) 
         account = mergeAccountUpdate(account, update)
         if (update.status === 'auth-expired') {
           authExpired = true
+          authExpiredReason = reasonCode
           epoch++
           if (attemptAbort === controller) attemptAbort = undefined
           controller.abort('auth-expired')

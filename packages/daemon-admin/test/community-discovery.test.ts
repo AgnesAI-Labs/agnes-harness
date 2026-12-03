@@ -573,3 +573,64 @@ it('preserves valid declared collections, filters unknown members, and keeps thi
     },
   ])
 })
+
+it('truncates declared collections with >64 valid members instead of dropping them, and scans all versions for synthesized channel-suite', () => {
+  const plugins = Array.from({ length: 70 }, (_, i) => ({
+    ...entry(`https://github.com/acme/plug-${i}`, `@acme/plug-${i}`),
+    versions:
+      i === 0
+        ? [
+            {
+              version: '2.0.0',
+              source: { type: 'git', url: `https://github.com/acme/plug-${i}`, commit: 'd'.repeat(40) },
+            },
+            {
+              version: '1.0.0',
+              source: { type: 'git', url: `https://github.com/acme/plug-${i}`, commit: 'e'.repeat(40) },
+              provides: ['channel'],
+            },
+          ]
+        : [
+            {
+              version: '1.0.0',
+              source: { type: 'git', url: `https://github.com/acme/plug-${i}`, commit: 'd'.repeat(40) },
+            },
+          ],
+  }))
+  const rawIndex = {
+    format: 1,
+    plugins,
+    collections: [
+      {
+        id: 'big-suite',
+        name: 'Big Collection',
+        provides: ['tool'],
+        memberIds: plugins.map((p) => p.name),
+      },
+    ],
+  }
+  const parsed = indexedCommunityCatalog(rawIndex)
+  const big = parsed.collections?.find((c) => c.id === 'big-suite')
+  expect(big).toBeDefined()
+  expect(big?.memberIds).toHaveLength(64)
+
+  // Plugin 0 declares provides: ['channel'] on versions[1] (not versions[0]) -> must appear in synthesized channel-suite.
+  const channelSuite = parsed.collections?.find((c) => c.id === CHANNEL_SUITE_COLLECTION_ID)
+  expect(channelSuite?.memberIds).toEqual(['@acme/plug-0'])
+
+  const projected = projectCommunitySnapshot(
+    {
+      state: 'ready',
+      lastSuccessAt: null,
+      nextAttemptAt: null,
+      error: null,
+      totalReported: parsed.items.length,
+      items: parsed.items,
+      ...(parsed.collections ? { collections: parsed.collections } : {}),
+    },
+    3,
+  )
+  expect(projected.collections?.find((c) => c.id === CHANNEL_SUITE_COLLECTION_ID)?.memberIds).toEqual([
+    '@acme/plug-0',
+  ])
+})

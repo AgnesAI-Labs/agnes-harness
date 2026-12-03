@@ -147,8 +147,12 @@ describe('createChannelAuthManager', () => {
     expect(done.state).toBe('completed')
     if (done.state !== 'completed') throw new Error('expected completed')
     expect(done.accountMeta).toEqual({ accountId: 'acct-42', displayName: 'Alice Bot' })
-    expect(done.credentialRefs.botToken).toMatch(/^secret:\/\/wechat\/ch-wechat-[a-f0-9]+-bottoken$/)
-    expect(done.credentialRefs.refreshToken).toMatch(/^secret:\/\/wechat\/ch-wechat-[a-f0-9]+-refreshtoken$/)
+    expect(done.credentialRefs.botToken).toMatch(
+      /^secret:\/\/wechat\/ch-wechat-[a-f0-9]+-bottoken-[a-f0-9]{8}$/,
+    )
+    expect(done.credentialRefs.refreshToken).toMatch(
+      /^secret:\/\/wechat\/ch-wechat-[a-f0-9]+-refreshtoken-[a-f0-9]{8}$/,
+    )
     expect(writeSecret).toHaveBeenCalledTimes(2)
     expect(stored.get(done.credentialRefs.botToken!)).toBe(botCanary)
     expect(stored.get(done.credentialRefs.refreshToken!)).toBe(refreshCanary)
@@ -242,7 +246,9 @@ describe('createChannelAuthManager', () => {
       ['https://user:pass@auth.example.com/device', 'INVALID_PARAMS'],
       ['https://auth.example.com/device\r\nX-Inject: 1', 'INVALID_PARAMS'],
       ['https://evil.example.net/device', 'CAPABILITY_DENIED'],
+      ['https://auth.example.com:8443/phish', 'CAPABILITY_DENIED'],
       ['https://login.example.com:9443/device', 'CAPABILITY_DENIED'],
+      ['https://login.example.com/device', 'CAPABILITY_DENIED'],
     ]
     for (const [verificationUrl, expectedCode] of invalidUrls) {
       const cancel = vi.fn(async () => {})
@@ -265,25 +271,31 @@ describe('createChannelAuthManager', () => {
       expect(cancel).toHaveBeenCalledTimes(1)
     }
 
-    // Allowlisted https host (including explicit port) succeeds.
-    const { manager } = makeFixture({
-      startAuth: async () => ({
-        async next() {
-          return {
-            state: 'device-code',
-            userCode: 'ABCD-1234',
-            verificationUrl: 'https://login.example.com:8443/device',
-            expiresAt: EXPIRES_AT,
-          }
-        },
-      }),
-    })
-    const ok = await manager.start({ extension: 'plugin/wechat', mode: 'device-code' })
-    expect(ok).toMatchObject({
-      state: 'device-code',
-      userCode: 'ABCD-1234',
-      verificationUrl: 'https://login.example.com:8443/device',
-    })
+    // Allowlisted https hosts (default port 443 and explicit port) succeed.
+    for (const verificationUrl of [
+      'https://auth.example.com/login',
+      'https://auth.example.com:443/login',
+      'https://login.example.com:8443/device',
+    ]) {
+      const { manager } = makeFixture({
+        startAuth: async () => ({
+          async next() {
+            return {
+              state: 'device-code',
+              userCode: 'ABCD-1234',
+              verificationUrl,
+              expiresAt: EXPIRES_AT,
+            }
+          },
+        }),
+      })
+      const ok = await manager.start({ extension: 'plugin/wechat', mode: 'device-code' })
+      expect(ok).toMatchObject({
+        state: 'device-code',
+        userCode: 'ABCD-1234',
+        verificationUrl: new URL(verificationUrl).href,
+      })
+    }
   })
 
   it('aborts AbortSignal and calls flow.cancel() on explicit cancel and on 5-minute TTL timeout', async () => {
@@ -365,5 +377,255 @@ describe('createChannelAuthManager', () => {
       message: 'Upstream rejected request',
     })
     expect('code' in res).toBe(false)
+  })
+
+  it('rolls back partial and post-loop secret writes if attempt is cancelled or unloaded mid-persist', async () => {
+    let cancelMidWrite!: () => Promise<void>
+    const stored = new Map<string, string>()
+    const writeOrder: string[] = []
+    let releaseFirstWrite!: () => void
+    const firstWriteStarted = new Promise<void>((resolve) => {
+      releaseFirstWrite = resolve
+    })
+    let allowFirstWrite!: () => void
+    const firstWriteGate = new Promise<void>((resolve) => {
+      allowFirstWrite = resolve
+    })
+    let writeCount = 0
+    const writeSecret = vi.fn(async (ref: string, value: string) => {
+      writeCount++
+      writeOrder.push(ref)
+      stored.set(ref, value)
+      if (writeCount === 1) {
+        releaseFirstWrite()
+        await firstWriteGate
+      }
+    })
+    const removeSecret = vi.fn(async (ref: string) => {
+      stored.delete(ref)
+    })
+
+    let stepIdx = 0
+    const { manager } = makeFixture({
+      writeSecret,
+      removeSecret,
+      startAuth: async () => ({
+        async next() {
+          stepIdx++
+          if (stepIdx === 1)
+            return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+          return {
+            state: 'completed',
+            credentials: { botToken: 'secret-one-9999', refreshToken: 'secret-two-8888' },
+          }
+        },
+        cancel: async () => {},
+      }),
+    })
+    const started = await manager.start({ extension: 'plugin/wechat', mode: 'qr' })
+    cancelMidWrite = async () => {
+      await manager.cancel({ attemptId: started.attemptId })
+    }
+    const pollPromise = manager.poll({ attemptId: started.attemptId })
+    await firstWriteStarted
+    await cancelMidWrite()
+    allowFirstWrite()
+
+    await expect(pollPromise).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    expect(writeOrder).toHaveLength(1)
+    expect(removeSecret).toHaveBeenCalledWith(writeOrder[0])
+    expect(stored.size).toBe(0)
+
+    // Also verify rollback when cancelled/unloaded right after the final write completes.
+    let loaded = true
+    const stored2 = new Map<string, string>()
+    const written2: string[] = []
+    const { manager: manager2 } = makeFixture({
+      assertCurrent: () => {
+        if (!loaded) throw new Error('unloaded')
+      },
+      writeSecret: async (ref, value) => {
+        written2.push(ref)
+        stored2.set(ref, value)
+        // Extension unloads during the final write before persistCompletedStep returns.
+        if (written2.length === 2) loaded = false
+      },
+      removeSecret: async (ref) => {
+        stored2.delete(ref)
+      },
+      startAuth: async () => ({
+        async next() {
+          return {
+            state: 'completed',
+            credentials: { botToken: 'secret-a', refreshToken: 'secret-b' },
+          }
+        },
+      }),
+    })
+    await expect(manager2.start({ extension: 'plugin/wechat', mode: 'qr' })).rejects.toMatchObject({
+      data: { code: 'CAPABILITY_DENIED' },
+    })
+    expect(written2).toHaveLength(2)
+    expect(stored2.size).toBe(0)
+  })
+
+  it('aborts in-flight startAuth on cancelExtension/close and prevents hung plugins from leaking concurrency slots', async () => {
+    vi.useFakeTimers()
+    const observedSignals: AbortSignal[] = []
+    const cancelSpy = vi.fn(async () => {})
+    const providers = new Map<string, () => ChannelAuthProviderEntry>()
+    const entry: ChannelAuthProviderEntry = {
+      extension: 'plugin/wechat',
+      packageId: '@acme/wechat',
+      manifest: makeManifest(),
+      capabilities: { network: ['auth.example.com'], secrets: ['secret://wechat/*'] },
+      assertCurrent: () => {},
+      startAuth: async ({ signal }) => {
+        observedSignals.push(signal)
+        // Deliberately ignore AbortSignal and hang forever!
+        return new Promise<ChannelAuthFlow>(() => {})
+      },
+    }
+    providers.set(entry.extension, () => entry)
+    const manager = createChannelAuthManager({
+      providers,
+      maxConcurrent: 2,
+      stepTimeoutMs: 1_000,
+    })
+
+    // 1. cancelExtension aborts in-flight startAuth immediately and releases its slot.
+    const inflight = manager.start({ extension: 'plugin/wechat', mode: 'qr' })
+    const inflightHandled = inflight.catch((error) => error)
+    await Promise.resolve()
+    expect(observedSignals[0]?.aborted).toBe(false)
+    await manager.cancelExtension('plugin/wechat')
+    expect(observedSignals[0]?.aborted).toBe(true)
+    expect(await inflightHandled).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+
+    // 2. Hung startAuth that ignores AbortSignal times out and releases its concurrency slot.
+    const hung1 = manager.start({ extension: 'plugin/wechat', mode: 'qr' }).catch((error) => error)
+    const hung2 = manager.start({ extension: 'plugin/wechat', mode: 'qr' }).catch((error) => error)
+    await expect(manager.start({ extension: 'plugin/wechat', mode: 'qr' })).rejects.toMatchObject({
+      data: { code: 'OVERLOADED', reason: 'CHANNEL_AUTH_LIMIT' },
+    })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await hung1).toMatchObject({ data: { code: 'REQUEST_TIMEOUT' } })
+    expect(await hung2).toMatchObject({ data: { code: 'REQUEST_TIMEOUT' } })
+
+    // 3. Slots are completely freed — a healthy flow can start, and a hung flow.next() times out without sticking busy.
+    let hangNext = false
+    const healthyEntry: ChannelAuthProviderEntry = {
+      ...entry,
+      startAuth: async () => ({
+        async next() {
+          if (hangNext) return new Promise<ChannelAuthStep>(() => {})
+          return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+        },
+        cancel: cancelSpy,
+      }),
+    }
+    providers.set(entry.extension, () => healthyEntry)
+    const ok = await manager.start({ extension: 'plugin/wechat', mode: 'qr' })
+    expect(ok.state).toBe('qr')
+    hangNext = true
+    const hungPoll = manager.poll({ attemptId: ok.attemptId }).catch((error) => error)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await hungPoll).toMatchObject({ data: { code: 'REQUEST_TIMEOUT' } })
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+
+    // 4. close() aborts in-flight startAuth too.
+    providers.set(entry.extension, () => entry)
+    const closingStart = manager.start({ extension: 'plugin/wechat', mode: 'qr' }).catch((error) => error)
+    await Promise.resolve()
+    await manager.close()
+    expect(observedSignals.at(-1)?.aborted).toBe(true)
+    expect(await closingStart).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+  })
+
+  it('produces distinct secret refs for case-colliding and long shared-prefix credential keys', async () => {
+    const longPrefix = 'very_long_shared_credential_prefix_0123456789'
+    const keyA = `${longPrefix}_alpha`
+    const keyB = `${longPrefix}_beta`
+    const manifest = makeManifest({
+      credentials: { required: ['appSecret'], optional: ['appsecret', keyA, keyB], exposes: [] },
+      auth: {
+        modes: ['qr'],
+        default: 'qr',
+        credentialKeys: ['appSecret', 'appsecret', keyA, keyB],
+      },
+    })
+    const { manager, stored } = makeFixture({
+      manifest,
+      startAuth: async () => ({
+        async next() {
+          return {
+            state: 'completed',
+            credentials: {
+              appSecret: 'val-upper',
+              appsecret: 'val-lower',
+              [keyA]: 'val-alpha',
+              [keyB]: 'val-beta',
+            },
+          }
+        },
+      }),
+    })
+    const done = await manager.start({ extension: 'plugin/wechat', mode: 'qr' })
+    expect(done.state).toBe('completed')
+    if (done.state !== 'completed') throw new Error('expected completed')
+    const refs = Object.values(done.credentialRefs)
+    expect(new Set(refs).size).toBe(4)
+    expect(stored.size).toBe(4)
+    expect(stored.get(done.credentialRefs.appSecret!)).toBe('val-upper')
+    expect(stored.get(done.credentialRefs.appsecret!)).toBe('val-lower')
+    expect(stored.get(done.credentialRefs[keyA]!)).toBe('val-alpha')
+    expect(stored.get(done.credentialRefs[keyB]!)).toBe('val-beta')
+  })
+
+  it('redacts secret-like plugin strings in hint, prompt, and message fields of auth step results', async () => {
+    const rawBearer = ['Bearer ', 'tok_', 'superSecretValue9876543210'].join('')
+    const rawApiKey = ['sk-', 'liveSecretKey1234567890abcdef'].join('')
+    const steps: ChannelAuthStep[] = [
+      {
+        state: 'qr',
+        qrPayload: 'https://auth.example.com/qr',
+        expiresAt: EXPIRES_AT,
+        hint: `Scan using ${rawBearer}`,
+      },
+      {
+        state: 'verify-code',
+        prompt: `Enter code for ${rawApiKey}`,
+        minLength: 4,
+        maxLength: 8,
+      },
+      {
+        state: 'failed',
+        message: `Auth rejected: token=${rawApiKey}`,
+      },
+    ]
+    let idx = 0
+    const { manager } = makeFixture({
+      startAuth: async () => ({
+        async next() {
+          return steps[idx++]!
+        },
+      }),
+    })
+    const r1 = await manager.start({ extension: 'plugin/wechat', mode: 'qr' })
+    expect(r1.state).toBe('qr')
+    if (r1.state === 'qr') {
+      expect(r1.hint).not.toContain('superSecretValue9876543210')
+      expect(r1.hint).toContain('[REDACTED]')
+    }
+    const r2 = await manager.poll({ attemptId: r1.attemptId })
+    expect(r2.state).toBe('verify-code')
+    if (r2.state === 'verify-code') {
+      expect(r2.prompt).not.toContain('liveSecretKey1234567890abcdef')
+    }
+    const r3 = await manager.poll({ attemptId: r1.attemptId })
+    expect(r3.state).toBe('failed')
+    if (r3.state === 'failed') {
+      expect(r3.message).not.toContain('liveSecretKey1234567890abcdef')
+    }
   })
 })

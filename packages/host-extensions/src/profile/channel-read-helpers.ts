@@ -68,8 +68,10 @@ export async function collectChannelPages<T>(
     const result = await next(cursor, limit - items.length)
     options.admit?.()
     if (!Array.isArray(result?.items)) throw channelReadInvalidError()
-    items.push(...(result.items as T[]))
-    if (items.length >= limit) return items.slice(0, limit)
+    const pageItems = result.items as T[]
+    const take = Math.min(pageItems.length, limit - items.length)
+    for (let i = 0; i < take; i++) items.push(pageItems[i]!)
+    if (items.length >= limit) return items
     if (!result.cursor) return items
     if (result.cursor === cursor) throw channelCursorStalledError()
     cursor = result.cursor
@@ -110,11 +112,14 @@ export async function readBoundedChannelPages<T>(
     const nextCursor = result.cursor
     if (nextCursor !== undefined && typeof nextCursor !== 'string') throw channelReadInvalidError()
     if (nextCursor && seenCursors.has(nextCursor)) throw channelCursorStalledError()
-    items.push(...(result.items as T[]))
-    if (items.length >= options.maxItems) {
-      const truncated = items.length > options.maxItems
+    const pageItems = result.items as T[]
+    const space = Math.max(0, options.maxItems - items.length)
+    const take = Math.min(pageItems.length, space)
+    for (let i = 0; i < take; i++) items.push(pageItems[i]!)
+    const truncated = pageItems.length > space
+    if (truncated || items.length >= options.maxItems) {
       return {
-        items: items.slice(0, options.maxItems),
+        items,
         ...(nextCursor ? { nextCursor } : {}),
         hasMore: Boolean(nextCursor) || truncated,
         ...(truncated ? { truncated: true as const } : {}),

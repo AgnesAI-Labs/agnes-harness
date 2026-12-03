@@ -73,15 +73,25 @@ function validateCredentialRefs(
   const entries = Object.entries(raw as Record<string, unknown>)
   if (entries.length > 32) refuse()
   const allowed = new Set([...declared.required, ...declared.optional])
-  const out: Record<string, string> = {}
+  const out = Object.create(null) as Record<string, string>
   for (const [key, value] of entries) {
-    if (!allowed.has(key) || typeof value !== 'string' || value.length > 256 || !SECRET_REF.test(value)) {
+    if (
+      key === '__proto__' ||
+      !allowed.has(key) ||
+      typeof value !== 'string' ||
+      value.length > 256 ||
+      !SECRET_REF.test(value)
+    ) {
       refuse()
     }
     out[key] = value
   }
-  if (declared.required.some((key) => !out[key])) refuse()
-  return out
+  if (declared.required.some((key) => !Object.hasOwn(out, key) || !out[key])) refuse()
+  const plain: Record<string, string> = {}
+  for (const [key, value] of Object.entries(out)) {
+    Object.defineProperty(plain, key, { value, enumerable: true, configurable: true, writable: true })
+  }
+  return plain
 }
 
 function validateAllowFrom(raw: unknown): string[] {
@@ -240,7 +250,13 @@ export function unifiedConnections(deps: ConnectionDeps) {
       ])
       const owned = new Set(ownedList.map((item) => item.sessionId))
       const health = check.output.instances.find((item) => item.id === requestedId)
-      if (health?.bindings?.some((binding) => !owned.has(binding.sessionId))) refuse()
+      if (
+        !health ||
+        !Array.isArray(health.bindings) ||
+        health.bindings.some((binding) => !owned.has(binding.sessionId))
+      ) {
+        refuse()
+      }
     }
 
     const credentialRefs = validateCredentialRefs(provider.manifest.credentials, params.credentialRefs)

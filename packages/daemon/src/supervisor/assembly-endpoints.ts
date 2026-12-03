@@ -338,9 +338,12 @@ function registerSessionEndpoints(
     effectivePackageAdmin?.service,
   )
   const detachArchived = (id: string) =>
-    detachArchivedSessionChannels(pool, id, workspaceCatalog.sessionPath(id), (event) => o.audit?.(event))
+    detachArchivedSessionChannels(pool, id, workspaceCatalog.sessionPath(id), (event) => o.audit?.(event), {
+      detachPersistedChannels: o.detachPersistedChannels,
+      pendingDetaches: state.pendingChannelDetaches,
+    })
   sessionPrefs.registerSessionPreferences(ep, lister, preferences, { onArchived: detachArchived })
-  registerSessionMethods(ep, pool, cx, o.sessionViewRead)
+  registerSessionMethods(ep, pool, cx, o.sessionViewRead, state.pendingChannelDetaches)
   registerWorkspaces(ep, workspaceCatalog, {
     running: (id) => Boolean(registry.get(id)?.inflight || registry.get(id)?.session.running),
     archive: (id) => {

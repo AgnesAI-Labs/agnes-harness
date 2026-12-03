@@ -5,13 +5,17 @@ import {
   type AttachmentMode,
   type AttachmentVerbosity,
   normalizeMode,
+  normalizeSessionChannels,
   normalizeVerbosity,
   type SessionChannelBinding,
+  type SessionChannelsListResponse,
 } from './session-channel-types.js'
 
 export type { AttachmentMode, AttachmentVerbosity }
 
 export type ChannelCaller = <T = unknown>(method: string, params: unknown) => Promise<T>
+
+export type DraftChannelBindMode = 'submit' | 'create-now'
 
 export type DraftChannelSelection = {
   extension: string
@@ -28,17 +32,19 @@ export type DraftChannelBindError = {
   message: string
   sessionId?: string
   commandId: string
+  mode: DraftChannelBindMode
 }
 
 export type DraftChannelSnapshot = Readonly<{
   workspace?: string
   selection?: DraftChannelSelection
+  pendingSessionId?: string
   bindError?: DraftChannelBindError
 }>
 
 export type DraftChannelBridge = Readonly<{
   channelCall?: ChannelCaller
-  prepareComposerSession?: () => Promise<{ id: string }>
+  prepareComposerSession?: (options?: { carryDraft?: boolean }) => Promise<{ id: string }>
   submitComposer?: () => void
 }>
 
@@ -101,14 +107,23 @@ export const draftChannelState = {
     })
   },
   updateSelection(
-    patch: Partial<Pick<DraftChannelSelection, 'mode' | 'verbosity' | 'expectedVersion'>>,
+    patch: Partial<Pick<DraftChannelSelection, 'mode' | 'verbosity' | 'expectedVersion' | 'commandId'>>,
   ): void {
     const current = draftStore.getSnapshot()
     if (!current.selection) return
+    const changed = (Object.entries(patch) as Array<[keyof typeof patch, unknown]>).some(
+      ([key, value]) => value !== undefined && current.selection?.[key] !== value,
+    )
+    if (!changed) return
     draftStore.set({
       ...current,
       selection: { ...current.selection, ...patch },
     })
+  },
+  attachPendingSession(sessionId: string): void {
+    const current = draftStore.getSnapshot()
+    if (!current.selection || current.pendingSessionId === sessionId) return
+    draftStore.set({ ...current, pendingSessionId: sessionId })
   },
   setBindError(bindError: DraftChannelBindError): void {
     const current = draftStore.getSnapshot()
@@ -116,7 +131,7 @@ export const draftChannelState = {
   },
   clear(): void {
     const current = draftStore.getSnapshot()
-    if (!current.selection && !current.bindError) return
+    if (!current.selection && !current.bindError && !current.pendingSessionId) return
     draftStore.set(current.workspace !== undefined ? { workspace: current.workspace } : {})
   },
   reset(): void {
@@ -150,6 +165,15 @@ export function registerDraftChannelBridge(partial: DraftChannelBridge): () => v
 }
 
 export function retryDraftChannelBindAndSend(): void {
+  const { bindError } = draftChannelState.getSnapshot()
+  if (bindError?.mode === 'create-now' && bindError.sessionId) {
+    void bindPendingDraftChannel({
+      sessionId: bindError.sessionId,
+      createdInThisSubmit: false,
+      mode: 'create-now',
+    }).catch(() => undefined)
+    return
+  }
   bridgeStore.getSnapshot().submitComposer?.()
 }
 
@@ -162,6 +186,36 @@ export function cancelDraftChannelBindError(): void {
   draftChannelState.clear()
 }
 
+async function refreshDraftBindVersion(
+  caller: ChannelCaller,
+  sessionId: string,
+  selection: DraftChannelSelection,
+  currentVersion: number,
+  currentCommandId: string,
+): Promise<{ alreadyBound: boolean; expectedVersion: number; commandId: string }> {
+  const list = await caller<SessionChannelsListResponse>('channels.sessionList', { sessionId })
+  const instances = normalizeSessionChannels(list, [], false)
+  const matched = instances.find(
+    (item) => item.extension === selection.extension && item.id === selection.instanceId,
+  )
+  if (!matched) {
+    return { alreadyBound: false, expectedVersion: currentVersion, commandId: currentCommandId }
+  }
+  if (matched.bindings.some((binding) => binding.targetId === selection.targetId)) {
+    return { alreadyBound: true, expectedVersion: matched.version, commandId: currentCommandId }
+  }
+  const target = matched.targets.find((item) => item.id === selection.targetId)
+  if (target?.unavailable) {
+    throw new Error('Channel target is already bound to another session')
+  }
+  if (matched.version !== currentVersion) {
+    const nextCommandId = crypto.randomUUID()
+    draftChannelState.updateSelection({ expectedVersion: matched.version, commandId: nextCommandId })
+    return { alreadyBound: false, expectedVersion: matched.version, commandId: nextCommandId }
+  }
+  return { alreadyBound: false, expectedVersion: currentVersion, commandId: currentCommandId }
+}
+
 /**
  * Fail-closed atomic bind executed after `session.new` and before the first user prompt is sent.
  * Preserves the draft selection and records a stable `commandId` + `sessionId` on failure so Retry
@@ -170,19 +224,49 @@ export function cancelDraftChannelBindError(): void {
 export async function bindPendingDraftChannel(input: {
   sessionId: string
   createdInThisSubmit: boolean
+  mode?: DraftChannelBindMode | undefined
   channelCall?: ChannelCaller | undefined
 }): Promise<boolean> {
-  const { selection, bindError } = draftChannelState.getSnapshot()
+  const { selection, pendingSessionId, bindError } = draftChannelState.getSnapshot()
   if (!selection) return false
-  if (!input.createdInThisSubmit && bindError?.sessionId !== input.sessionId) return false
+  if (
+    !input.createdInThisSubmit &&
+    pendingSessionId !== input.sessionId &&
+    bindError?.sessionId !== input.sessionId
+  ) {
+    return false
+  }
+  const mode: DraftChannelBindMode = input.mode ?? bindError?.mode ?? 'submit'
   const caller = input.channelCall ?? getDraftChannelBridge().channelCall
-  const commandId = bindError?.commandId ?? selection.commandId ?? crypto.randomUUID()
+  let expectedVersion = selection.expectedVersion ?? 0
+  let commandId = bindError?.commandId ?? selection.commandId ?? crypto.randomUUID()
   if (!caller) {
     const failure = new Error('Channel operation unavailable')
-    draftChannelState.setBindError({ message: failure.message, sessionId: input.sessionId, commandId })
+    draftChannelState.setBindError({
+      message: failure.message,
+      sessionId: input.sessionId,
+      commandId,
+      mode,
+    })
     throw failure
   }
   try {
+    if (bindError) {
+      const refreshed = await refreshDraftBindVersion(
+        caller,
+        input.sessionId,
+        selection,
+        expectedVersion,
+        commandId,
+      )
+      if (refreshed.alreadyBound) {
+        draftChannelState.clear()
+        channelsChanged()
+        return true
+      }
+      expectedVersion = refreshed.expectedVersion
+      commandId = refreshed.commandId
+    }
     await caller('channels.sessionBind', {
       sessionId: input.sessionId,
       extension: selection.extension,
@@ -190,7 +274,7 @@ export async function bindPendingDraftChannel(input: {
       targetId: selection.targetId,
       mode: selection.mode,
       verbosity: selection.verbosity,
-      expectedVersion: selection.expectedVersion ?? 0,
+      expectedVersion,
       commandId,
     })
     draftChannelState.clear()
@@ -198,7 +282,7 @@ export async function bindPendingDraftChannel(input: {
     return true
   } catch (error) {
     const message = error instanceof Error && error.message ? error.message : String(error)
-    draftChannelState.setBindError({ message, sessionId: input.sessionId, commandId })
+    draftChannelState.setBindError({ message, sessionId: input.sessionId, commandId, mode })
     throw error
   }
 }

@@ -171,7 +171,7 @@ function createSessionChannelLease() {
       version: '1.0.0',
       apiRange: '^5.0.0',
       entry: './session-channels',
-      capabilities: { hooks: ['approval_request'] },
+      capabilities: { hooks: ['tool_call', 'approval_request'] },
     },
     { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
   )

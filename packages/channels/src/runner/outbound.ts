@@ -71,6 +71,7 @@ export class Outbound {
   private readonly chatBuckets = new Map<string, TokenBucket>()
   private readonly direct = new AbortController()
   private stopped = false
+  private halted = false
   onDegraded?: (sessionKey: string, capability: DegradedCap) => void
 
   constructor(private readonly dependencies: OutboundDeps) {
@@ -87,7 +88,7 @@ export class Outbound {
     assertCurrent?: () => Promise<void>,
     options?: { verbosity?: ChannelAttachmentVerbosity; finalSummary?: boolean },
   ): void {
-    if (this.stopped || this.lanes.has(sessionKey)) return
+    if (this.stopped || this.halted || this.lanes.has(sessionKey)) return
     const lane: Lane = {
       afterSeq,
       interactionsOnly,
@@ -140,6 +141,11 @@ export class Outbound {
     return [...this.lanes.keys()]
   }
 
+  updateTarget(sessionKey: string, chat: ChatTarget): void {
+    const lane = this.lanes.get(sessionKey)
+    if (lane !== undefined) lane.chat = { ...lane.chat, ...chat }
+  }
+
   flushSession(sessionId: string, reason: 'gap' | 'generationChanged'): Promise<void> {
     const matches = [...this.lanes]
       .filter(([, lane]) => lane.session.id === sessionId)
@@ -166,6 +172,7 @@ export class Outbound {
    */
   async sendMessage(chat: ChatTarget, message: ChannelMessage, deliveryKey?: string): Promise<MessageRef> {
     this.dependencies.assertSendable?.()
+    if (this.stopped || this.halted) throw new Error('channel outbound stopped')
     const pieces = this.split(
       degrade(message, this.dependencies.caps, { limits: this.dependencies.limits }).msg,
     )
@@ -181,7 +188,7 @@ export class Outbound {
 
   private async sendThrottled(chat: ChatTarget, message: ChannelMessage, deliveryKey?: string) {
     this.dependencies.assertSendable?.()
-    if (this.stopped) throw new Error('channel outbound stopped')
+    if (this.stopped || this.halted) throw new Error('channel outbound stopped')
     let bucket = this.chatBuckets.get(chat.chatId)
     if (bucket === undefined) {
       if (this.chatBuckets.size >= 1024) this.chatBuckets.clear()
@@ -190,6 +197,7 @@ export class Outbound {
     }
     await this.takeTokens(bucket, this.direct.signal)
     this.dependencies.assertSendable?.()
+    if (this.stopped || this.halted) throw new Error('channel outbound stopped')
     const { deliveryKey: _replaced, ...target } = chat
     const ref = await this.dependencies.adapter.send(
       deliveryKey === undefined ? target : { ...target, deliveryKey },
@@ -201,7 +209,7 @@ export class Outbound {
 
   async updateDirect(ref: MessageRef, block: Block): Promise<void> {
     this.dependencies.assertSendable?.()
-    if (this.stopped) throw new Error('channel outbound stopped')
+    if (this.stopped || this.halted) throw new Error('channel outbound stopped')
     await this.dependencies.adapter.update(
       ref,
       degrade({ blocks: [block] }, this.dependencies.caps, { limits: this.dependencies.limits }).msg,
@@ -209,6 +217,7 @@ export class Outbound {
   }
 
   halt(): void {
+    this.halted = true
     this.direct.abort()
     for (const key of this.keys()) this.detach(key)
   }
@@ -259,9 +268,12 @@ export class Outbound {
         for (let attempt = 1; attempt <= attempts; attempt++) {
           try {
             this.dependencies.assertSendable?.()
+            if (this.stopped || this.halted) throw new Error('channel outbound stopped')
             await this.take(lane)
             this.dependencies.assertSendable?.()
-            await this.dependencies.adapter.send({ ...lane.chat, deliveryKey }, message)
+            if (this.stopped || this.halted) throw new Error('channel outbound stopped')
+            const ref = await this.dependencies.adapter.send({ ...lane.chat, deliveryKey }, message)
+            this.dependencies.onSent?.(ref)
             return
           } catch (error) {
             if (!this.isCurrent(sessionKey, lane) || attempt === attempts) throw error
@@ -462,8 +474,10 @@ export class Outbound {
       const existing = parts[index]
       if (existing?.contentHash === pieceHash) continue
       this.dependencies.assertSendable?.()
+      if (this.halted) throw new Error('channel outbound stopped')
       await this.take(lane)
       this.dependencies.assertSendable?.()
+      if (this.halted) throw new Error('channel outbound stopped')
       let ref: MessageRef
       if (existing !== undefined && canReuse) {
         await this.dependencies.adapter.update(existing.ref, piece)
@@ -487,6 +501,7 @@ export class Outbound {
           })
         }
         ref = await this.dependencies.adapter.send(target, piece)
+        this.dependencies.onSent?.(ref)
       }
       const interactive = piece.blocks.find((block) => block.kind === 'surface' || block.kind === 'approval')
       const subject =
@@ -521,8 +536,10 @@ export class Outbound {
       }
       for (const extra of parts.slice(pieces.length)) {
         this.dependencies.assertSendable?.()
+        if (this.halted) throw new Error('channel outbound stopped')
         await this.take(lane)
         this.dependencies.assertSendable?.()
+        if (this.halted) throw new Error('channel outbound stopped')
         await this.dependencies.adapter.update(extra.ref, tombstone)
       }
       parts.length = pieces.length
@@ -537,9 +554,16 @@ export class Outbound {
     if (!this.isCurrent(sessionKey, lane)) return
     await lane.assertCurrent?.()
     this.dependencies.assertSendable?.()
+    if (this.halted) throw new Error('channel outbound stopped')
     await this.take(lane)
     this.dependencies.assertSendable?.()
-    const ref = await this.dependencies.adapter.send(intent.target, intent.piece)
+    if (this.halted) throw new Error('channel outbound stopped')
+    const target =
+      !intent.target.accountId && lane.chat.accountId
+        ? { ...intent.target, accountId: lane.chat.accountId }
+        : intent.target
+    const ref = await this.dependencies.adapter.send(target, intent.piece)
+    this.dependencies.onSent?.(ref)
     const interactive = intent.piece.blocks.find(
       (block) => block.kind === 'surface' || block.kind === 'approval',
     )
@@ -557,7 +581,7 @@ export class Outbound {
     intent.parts[intent.index] = {
       ref,
       contentHash: intent.pieceHash,
-      ...(intent.target.accountId ? { accountId: intent.target.accountId } : {}),
+      ...(target.accountId ? { accountId: target.accountId } : {}),
       ...(subject ? { subject } : {}),
     }
     this.persistProgress(sessionKey, lane, intent.nodeId, intent.hash, intent.parts, false, intent.isUpdate)
@@ -680,7 +704,7 @@ export class Outbound {
   }
 
   private isCurrent(sessionKey: string, lane: Lane): boolean {
-    return !lane.stop.signal.aborted && this.lanes.get(sessionKey) === lane
+    return !this.halted && !lane.stop.signal.aborted && this.lanes.get(sessionKey) === lane
   }
 
   private safeError(message: string, meta: Record<string, unknown>): void {

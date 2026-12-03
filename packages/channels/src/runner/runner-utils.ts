@@ -1,5 +1,7 @@
-import type { DaemonNotice, UINode } from '@agnes/protocol'
+import type { DaemonNotice, UINode, UITimeline } from '@agnes/protocol'
+import type { ChannelEvent } from '../adapter.js'
 import { ChannelError } from '../errors.js'
+import type { RefStore } from './ref-store.js'
 
 export function cancelled(): ChannelError {
   return new ChannelError('E_CONNECT_FAILED', 'channel runner startup was cancelled')
@@ -21,13 +23,41 @@ export function nodeHasSlotAction(node: UINode, requestSeq: number, actionId: st
   })
 }
 
+export function matchingSlotSessionId(
+  timeline: UITimeline,
+  refs: RefStore,
+  sessionKey: string,
+  sessionId: string,
+  event: Extract<ChannelEvent, { kind: 'cardAction' }>,
+  requestSeq: number,
+  actionId: string,
+): string | false {
+  for (const node of timeline.nodes) {
+    if (!nodeHasSlotAction(node, requestSeq, actionId)) continue
+    const delivered = refs.getState(sessionKey, node.id, sessionId)
+    if (
+      delivered?.complete === true &&
+      delivered.parts.some(
+        ({ ref }) => ref.chatId === event.chat.id && (ref.cardBizId ?? ref.messageId) === event.cardBizId,
+      )
+    )
+      return sessionId
+  }
+  return false
+}
+
 export function sessionIdOf(payload: unknown): string | undefined {
   if (typeof payload !== 'object' || payload === null) return undefined
   const sessionId = (payload as { sessionId?: unknown }).sessionId
   return typeof sessionId === 'string' ? sessionId : undefined
 }
 
-export function isDaemonNotice(payload: unknown): payload is DaemonNotice {
+type SessionDaemonNotice = Exclude<
+  DaemonNotice,
+  { kind: 'packages_changed' | 'tree_changed' | 'decisions_changed' | 'credential_deleted' }
+>
+
+export function isDaemonNotice(payload: unknown): payload is SessionDaemonNotice {
   if (typeof payload !== 'object' || payload === null) return false
   const notice = payload as { kind?: unknown; detail?: unknown; at?: unknown }
   return (

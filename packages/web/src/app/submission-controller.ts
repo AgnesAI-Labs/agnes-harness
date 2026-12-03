@@ -22,7 +22,11 @@ import {
 import { PlanModeRequestError, submitPlanCommand } from '@agnes/web-conversation/plan-mode'
 import { canSubmitComposer } from '@agnes/web-conversation/presentation'
 import type { AppSessionContext } from '../app.js'
-import { bindPendingDraftChannel, registerDraftChannelBridge } from '../channels/draft-channel-state.js'
+import {
+  bindPendingDraftChannel,
+  draftChannelState,
+  registerDraftChannelBridge,
+} from '../channels/draft-channel-state.js'
 import { showCommandFeedback } from './command-feedback.js'
 import { isRefineCommand, runRefineCommand } from './refine-command.js'
 
@@ -145,7 +149,7 @@ export function createSubmissionController(
     }
   }
 
-  async function prepareComposerSession(): Promise<Session> {
+  async function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Session> {
     if (context.current) return context.current
     if (referenceSessionPending) return referenceSessionPending
     if (
@@ -180,6 +184,8 @@ export function createSubmissionController(
       const opening = context.open(created.id, {
         created,
         preserveSending: true,
+        preserveDraftChannel: true,
+        ...(options?.carryDraft ? { carryDraft: true } : {}),
         ...(workspace ? { workspace } : {}),
         ...(draftModel ? { initialModel: draftModel } : {}),
       })
@@ -188,6 +194,7 @@ export function createSubmissionController(
       if (!context.sessionBinding.isCurrent(openedBinding, created))
         throw new Error(context.t('app.session.selectionChanged'))
       if (!context.current) throw new Error(context.t('app.session.createFailed'))
+      draftChannelState.attachPendingSession(created.id)
       return context.current
     })()
     try {
@@ -447,7 +454,7 @@ export function createSubmissionController(
         session = await prepareComposerSession()
       }
       if (!session) throw new Error(context.t('app.session.createFailed'))
-      await bindPendingDraftChannel({ sessionId: session.id, createdInThisSubmit })
+      await bindPendingDraftChannel({ sessionId: session.id, createdInThisSubmit, mode: 'submit' })
       if (!context.submissions.isCurrent(submission, session))
         throw new Error(context.t('app.error.sessionChanged'))
       if (context.initialModelPending) {
@@ -627,6 +634,7 @@ export function createSubmissionController(
       const opening = context.open(created.id, {
         created,
         preserveSending: true,
+        preserveDraftChannel: true,
         workspace,
         // Opening a session for an upload clears the composer; carry the text the user already
         // typed into the new draft session instead of dropping it.
@@ -637,6 +645,7 @@ export function createSubmissionController(
       await opening
       if (!context.sessionBinding.isCurrent(openedBinding, created))
         throw new Error(context.t('app.session.selectionChanged'))
+      draftChannelState.attachPendingSession(created.id)
       return created.id
     })().finally(() => {
       attachmentSessionOpening = undefined

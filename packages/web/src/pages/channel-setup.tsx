@@ -120,75 +120,81 @@ export function ChannelSetup({
     setBusy(true)
     if (!automatic) setMessage('')
     let input = pending
+    let autoRun = automatic
     try {
-      if (!input) {
-        const resolvedRefs = resolveCredentials.current
-          ? await resolveCredentials.current()
-          : value.credentialRefs
-        if (!alive.current || !resolvedRefs) return
-        if (
-          group.provider.manifest.credentials.required.some(
-            (key) => !resolvedRefs[key] || !SECRET_REF.test(resolvedRefs[key]),
-          ) ||
-          Object.values(resolvedRefs).some((ref) => !SECRET_REF.test(ref))
-        ) {
-          setMessage(zh ? '请选择所有必需的凭据。' : 'Choose every required credential.')
+      while (alive.current) {
+        if (!input) {
+          const resolvedRefs = resolveCredentials.current
+            ? await resolveCredentials.current()
+            : value.credentialRefs
+          if (!alive.current || !resolvedRefs) return
+          if (
+            group.provider.manifest.credentials.required.some(
+              (key) => !resolvedRefs[key] || !SECRET_REF.test(resolvedRefs[key]),
+            ) ||
+            Object.values(resolvedRefs).some((ref) => !SECRET_REF.test(ref))
+          ) {
+            setMessage(zh ? '请选择所有必需的凭据。' : 'Choose every required credential.')
+            return
+          }
+          input = {
+            extension: group.provider.extension,
+            sessionId,
+            instanceId: context.instanceId,
+            ...(source ? { replaceId: source.id } : {}),
+            credentialRefs: resolvedRefs,
+            config: value.config,
+            allowFrom: value.allowFrom,
+            requireMention: value.requireMention,
+            configurationRevision: group.configurationRevision,
+            operationId: crypto.randomUUID(),
+          }
+          setPending(input)
+        }
+        const result = await call<{ receipt: ProfileServiceReceipt; instanceId: string }>(
+          'channels.configure',
+          input,
+        )
+        if (!alive.current) return
+        if (result.receipt.state === 'completed') {
+          clearPending()
+          setPhase('bind')
+          onStage?.(2)
+          channelsChanged()
           return
         }
-        input = {
-          extension: group.provider.extension,
-          sessionId,
-          instanceId: context.instanceId,
-          ...(source ? { replaceId: source.id } : {}),
-          credentialRefs: resolvedRefs,
-          config: value.config,
-          allowFrom: value.allowFrom,
-          requireMention: value.requireMention,
-          configurationRevision: group.configurationRevision,
-          operationId: crypto.randomUUID(),
-        }
-        setPending(input)
-      }
-      const result = await call<{ receipt: ProfileServiceReceipt; instanceId: string }>(
-        'channels.configure',
-        input,
-      )
-      if (!alive.current) return
-      if (result.receipt.state === 'completed') {
-        clearPending()
-        setPhase('bind')
-        onStage?.(2)
-        channelsChanged()
-      } else if (result.receipt.state === 'approval-required') {
-        setAwaitingApproval(true)
-        setDecisionId(result.receipt.decision?.id)
-        if (!automatic) data.requestProfileApproval?.(result.receipt)
-        setMessage(
-          zh
-            ? `请完成原生审批，批准后将自动继续，也可点击“${existing ? '继续保存' : '继续连接'}”。`
-            : `Confirm the native approval to continue automatically, or ${existing ? 'Continue saving' : 'Continue connecting'}.`,
-        )
-        if (queuedResume.current) {
-          queuedResume.current = false
-          busyRef.current = false
-          setBusy(false)
-          void save(true)
+        if (result.receipt.state === 'approval-required') {
+          setAwaitingApproval(true)
+          setDecisionId(result.receipt.decision?.id)
+          if (!autoRun) data.requestProfileApproval?.(result.receipt)
+          setMessage(
+            zh
+              ? `请完成原生审批，批准后将自动继续，也可点击“${existing ? '继续保存' : '继续连接'}”。`
+              : `Confirm the native approval to continue automatically, or ${existing ? 'Continue saving' : 'Continue connecting'}.`,
+          )
+          if (queuedResume.current) {
+            queuedResume.current = false
+            autoRun = true
+            continue
+          }
           return
         }
-      } else if (['refused', 'cancelled'].includes(result.receipt.state)) {
-        clearPending()
-        setMessage(
-          zh
-            ? '连接未保存，请检查配置及审批结果。'
-            : 'Connection was not saved. Check settings and approval.',
-        )
-      } else {
+        if (['refused', 'cancelled'].includes(result.receipt.state)) {
+          clearPending()
+          setMessage(
+            zh
+              ? '连接未保存，请检查配置及审批结果。'
+              : 'Connection was not saved. Check settings and approval.',
+          )
+          return
+        }
         setAwaitingApproval(false)
         setMessage(
           zh
             ? '操作尚未确认，请继续核对同一次操作。'
             : 'Operation unconfirmed. Continue to reconcile this operation.',
         )
+        return
       }
     } catch {
       if (alive.current) {
@@ -297,6 +303,7 @@ export function ChannelSetup({
             onRestart={() => setAuthCompletedMeta(undefined)}
           />
           <InstanceForm
+            key={source?.id ?? 'new'}
             value={value}
             provider={group.provider}
             credentials={credentials}

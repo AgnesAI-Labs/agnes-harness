@@ -203,11 +203,17 @@ function defaultHttpsRequest(input: SafeFetchPublicMediaRequestInput): Promise<S
         },
       },
       (res) => {
-        const abortResponse = () => {
+        if (settled || signal.aborted) {
           res.destroy()
           req.destroy()
+          return
         }
-        const onResponseAbort = () => abortResponse()
+        res.on('error', () => {})
+        const abortResponse = (reason?: Error) => {
+          res.destroy(reason)
+          req.destroy()
+        }
+        const onResponseAbort = () => abortResponse(new ChannelMediaFetchError('aborted'))
         signal.addEventListener('abort', onResponseAbort, { once: true })
         res.once('close', () => signal.removeEventListener('abort', onResponseAbort))
         const contentType =
@@ -219,7 +225,7 @@ function defaultHttpsRequest(input: SafeFetchPublicMediaRequestInput): Promise<S
             ...(contentType !== undefined ? { contentType } : {}),
             ...(contentLength !== undefined ? { contentLength } : {}),
             body: res as AsyncIterable<Uint8Array>,
-            abort: abortResponse,
+            abort: () => abortResponse(),
           }),
         )
       },
@@ -300,22 +306,35 @@ async function readBoundedBody(
   signal: AbortSignal,
   isTimedOut: () => boolean,
 ): Promise<Uint8Array> {
+  const checkAborted = (): void => {
+    if (isTimedOut()) {
+      response.abort?.()
+      throw new ChannelMediaFetchError('timeout')
+    }
+    if (signal.aborted) {
+      response.abort?.()
+      throw new ChannelMediaFetchError('aborted')
+    }
+  }
+  checkAborted()
   if (response.contentLength !== undefined && response.contentLength > maxBytes) {
     response.abort?.()
     throw new ChannelMediaFetchError('too-large')
   }
   const chunks: Uint8Array[] = []
   let total = 0
+  const iterator = response.body[Symbol.asyncIterator]()
+  let finished = false
   try {
-    for await (const rawChunk of response.body) {
-      if (isTimedOut()) {
-        response.abort?.()
-        throw new ChannelMediaFetchError('timeout')
+    while (true) {
+      checkAborted()
+      const next = await raceWithAbort(iterator.next(), signal)
+      if (next.done) {
+        finished = true
+        break
       }
-      if (signal.aborted) {
-        response.abort?.()
-        throw new ChannelMediaFetchError('aborted')
-      }
+      checkAborted()
+      const rawChunk = next.value
       const chunk = rawChunk instanceof Uint8Array ? rawChunk : new Uint8Array(rawChunk as ArrayBufferLike)
       total += chunk.byteLength
       if (total > maxBytes) {
@@ -325,9 +344,20 @@ async function readBoundedBody(
       chunks.push(chunk)
     }
   } catch (error) {
+    if (!finished) {
+      response.abort?.()
+      void Promise.resolve(iterator.return?.()).catch(() => {})
+    }
     if (isTimedOut()) throw new ChannelMediaFetchError('timeout')
     if (signal.aborted) throw new ChannelMediaFetchError('aborted')
     if (error instanceof ChannelMediaFetchError) throw error
+    throw new ChannelMediaFetchError('network-error')
+  }
+  checkAborted()
+  if (
+    (response as { complete?: unknown }).complete === false ||
+    (response.body as { complete?: unknown }).complete === false
+  ) {
     throw new ChannelMediaFetchError('network-error')
   }
   const combined = new Uint8Array(total)

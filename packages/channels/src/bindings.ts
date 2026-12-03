@@ -5,7 +5,7 @@ import type {
   ChannelAttachmentVerbosity,
   OwnedStore,
 } from '@agnes/extension-api'
-import type { ChannelEvent } from './adapter.js'
+import type { ChannelEvent, ChatTarget } from './adapter.js'
 import type { Runner } from './runner/runner.js'
 
 const MAX_TARGETS = 64
@@ -101,7 +101,9 @@ export class ChannelBindings {
     const existing = this.state.targets.find((t) => t.id === id)
     if (existing) {
       let changed = false
+      let accountUpgraded = false
       if (!existing.accountId || !existing.chatType || existing.provisionalAccount) {
+        if (!existing.accountId || existing.provisionalAccount) accountUpgraded = true
         existing.accountId = event.accountId
         delete existing.provisionalAccount
         if (event.chat.type !== 'thread') existing.chatType = event.chat.type
@@ -119,6 +121,7 @@ export class ChannelBindings {
       }
       if (changed) this.save()
       this.fresh.add(id)
+      if (accountUpgraded) this.syncLiveTarget(existing)
       return
     }
     const provisional = this.state.targets.find(
@@ -144,6 +147,7 @@ export class ChannelBindings {
         }
       }
       this.save()
+      this.syncLiveTarget(provisional)
       return
     }
     if (this.state.targets.length >= MAX_TARGETS) {
@@ -179,6 +183,7 @@ export class ChannelBindings {
   ): void {
     this.assertCurrent()
     let changed = false
+    const upgraded: Target[] = []
     for (const chat of chats) {
       if (!chat.id) continue
       const chatType = chat.chatType ?? 'group'
@@ -199,12 +204,28 @@ export class ChannelBindings {
           existing.chatType = chatType
           changed = true
         }
-        if (!existing.accountId && accountId) {
+        if (!opts?.provisional && accountId && (existing.provisionalAccount || !existing.accountId)) {
+          const nextId = chatTargetId(accountId, route)
+          const oldId = existing.id
+          if (oldId !== nextId && !this.state.targets.some((t) => t !== existing && t.id === nextId)) {
+            existing.id = nextId
+            if (this.fresh.delete(oldId)) this.fresh.add(nextId)
+            if (!this.paired(oldId)) {
+              for (const binding of this.state.bindings) {
+                if (binding.targetId === oldId) binding.targetId = nextId
+              }
+            }
+          }
           existing.accountId = accountId
-          if (opts?.provisional) existing.provisionalAccount = true
+          delete existing.provisionalAccount
+          upgraded.push(existing)
+          changed = true
+        } else if (opts?.provisional && !existing.accountId && !existing.provisionalAccount) {
+          existing.provisionalAccount = true
           changed = true
         }
-        if (existing.accountId && existing.chatType) this.fresh.add(existing.id)
+        if ((existing.accountId || existing.provisionalAccount) && existing.chatType)
+          this.fresh.add(existing.id)
         continue
       }
       if (this.state.targets.length >= MAX_TARGETS) continue
@@ -212,16 +233,16 @@ export class ChannelBindings {
       this.state.targets.push({
         id,
         key: route,
-        ...(accountId ? { accountId } : {}),
-        ...(accountId && opts?.provisional ? { provisionalAccount: true } : {}),
+        ...(opts?.provisional ? { provisionalAccount: true } : accountId ? { accountId } : {}),
         chatType,
         chatId: chat.id,
         label: (trimmedName || chat.id).slice(0, 128),
       })
-      if (accountId && chatType) this.fresh.add(id)
+      if ((accountId || opts?.provisional) && chatType) this.fresh.add(id)
       changed = true
     }
     if (changed) this.save()
+    for (const target of upgraded) this.syncLiveTarget(target)
   }
 
   async restore(): Promise<void> {
@@ -232,6 +253,7 @@ export class ChannelBindings {
         const target = this.state.targets.find((item) => item.id === binding.targetId)
         if (
           !target?.accountId ||
+          target.provisionalAccount ||
           !target.chatType ||
           chatTargetId(target.accountId, target.key) !== target.id
         )
@@ -240,12 +262,7 @@ export class ChannelBindings {
         this.fresh.add(target.id)
         if (effectiveMode(binding) === 'context-only') continue
         try {
-          await this.runner?.activate(target.key, {
-            accountId: target.accountId,
-            chatType: target.chatType,
-            chatId: target.chatId,
-            ...(target.threadId ? { threadId: target.threadId } : {}),
-          })
+          await this.activateTarget(target)
         } catch (error) {
           this.fresh.delete(target.id)
           throw error
@@ -267,18 +284,14 @@ export class ChannelBindings {
         }
         if (
           effectiveMode(binding) !== 'context-only' &&
-          target.accountId &&
           target.chatType &&
-          chatTargetId(target.accountId, target.key) === target.id &&
+          (target.provisionalAccount
+            ? this.fresh.has(target.id)
+            : Boolean(target.accountId) && chatTargetId(target.accountId!, target.key) === target.id) &&
           !this.runner?.cache.current(target.key)
         ) {
           this.fresh.add(target.id)
-          await this.runner?.activate(target.key, {
-            accountId: target.accountId,
-            chatType: target.chatType,
-            chatId: target.chatId,
-            ...(target.threadId ? { threadId: target.threadId } : {}),
-          })
+          await this.activateTarget(target)
         }
       }
     })
@@ -374,7 +387,7 @@ export class ChannelBindings {
         chatId: target.chatId,
         chatLabel: target.label,
         ...(target.chatType ? { chatType: target.chatType } : {}),
-        ...(target.accountId ? { accountId: target.accountId } : {}),
+        ...(!target.provisionalAccount && target.accountId ? { accountId: target.accountId } : {}),
         ...(target.threadId ? { threadId: target.threadId } : {}),
         mode: effectiveMode(binding),
         capabilities: effectiveCapabilities(binding),
@@ -479,6 +492,18 @@ export class ChannelBindings {
         action === 'bind'
           ? this.state.targets.find((t) => t.id === input.targetId)
           : this.state.targets.find((t) => t.id === old?.targetId)
+      if (action === 'unbind') {
+        if (!old) throw new Error('Channel target unavailable')
+        if (this.runner && target) {
+          old.state = 'pending'
+          this.save()
+          await this.runner.unlink(target.key)
+          this.assertCurrent()
+        }
+        this.state.bindings = this.state.bindings.filter((b) => b !== old)
+        this.save()
+        return this.view(sessionId)
+      }
       if (!target || !this.runner) throw new Error('Channel target unavailable')
       if (action === 'update') {
         if (old?.state !== 'active') throw new Error('Channel binding is not active')
@@ -529,46 +554,39 @@ export class ChannelBindings {
         return this.view(sessionId)
       }
       if (
-        action === 'bind' &&
-        (!this.fresh.has(target.id) ||
-          this.state.bindings.some((b) => b.targetId === target.id && b.sessionId !== sessionId))
+        !this.fresh.has(target.id) ||
+        this.state.bindings.some((b) => b.targetId === target.id && b.sessionId !== sessionId)
       )
         throw new Error('Channel target has not been confirmed or is already bound')
-      if (action === 'bind' && this.paired(target.id))
+      if (this.paired(target.id))
         throw new Error('Channel target is paired with a plugin service; unpair it first')
-      if (action === 'bind' && this.claimed(target))
+      if (this.claimed(target))
         throw new Error('Channel target is subscribed by a bundled app; unsubscribe it first')
-      if (action === 'bind' && old && old.targetId !== target.id)
-        throw new Error('Unbind the current target first')
+      if (old && old.targetId !== target.id) throw new Error('Unbind the current target first')
       const pending: Binding = old ?? { sessionId, targetId: target.id, afterSeq: 0, state: 'pending' }
       pending.state = 'pending'
       if (!old) this.state.bindings.push(pending)
       this.save()
       await this.runner.unlink(target.key)
       this.assertCurrent()
-      if (action === 'unbind') {
-        this.state.bindings = this.state.bindings.filter((b) => b !== pending)
-        this.save()
-      } else {
-        pending.afterSeq = await this.runner.baseline(sessionId)
-        this.assertCurrent()
-        pending.mode = input.mode ?? old?.mode ?? 'sync'
-        pending.verbosity = input.verbosity ?? old?.verbosity ?? 'concise'
-        pending.capabilities = {
-          readHistory: parsedCaps?.readHistory ?? old?.capabilities?.readHistory ?? false,
-          postMessage: parsedCaps?.postMessage ?? old?.capabilities?.postMessage ?? false,
-        }
-        if (workspace !== undefined) pending.workspace = workspace
-        pending.state = 'active'
-        this.save()
-        if (pending.mode !== 'context-only') {
-          try {
-            await this.activateTarget(target)
-          } catch (error) {
-            pending.state = 'pending'
-            this.save()
-            throw error
-          }
+      pending.afterSeq = await this.runner.baseline(sessionId)
+      this.assertCurrent()
+      pending.mode = input.mode ?? old?.mode ?? 'sync'
+      pending.verbosity = input.verbosity ?? old?.verbosity ?? 'concise'
+      pending.capabilities = {
+        readHistory: parsedCaps?.readHistory ?? old?.capabilities?.readHistory ?? false,
+        postMessage: parsedCaps?.postMessage ?? old?.capabilities?.postMessage ?? false,
+      }
+      if (workspace !== undefined) pending.workspace = workspace
+      pending.state = 'active'
+      this.save()
+      if (pending.mode !== 'context-only') {
+        try {
+          await this.activateTarget(target)
+        } catch (error) {
+          pending.state = 'pending'
+          this.save()
+          throw error
         }
       }
       return this.view(sessionId)
@@ -595,13 +613,19 @@ export class ChannelBindings {
     this.queue = task
     return task
   }
-  private async activateTarget(target: Target): Promise<void> {
-    await this.runner?.activate(target.key, {
+  private chatTargetOf(target: Target): ChatTarget {
+    return {
       chatId: target.chatId,
-      ...(target.accountId ? { accountId: target.accountId } : {}),
+      ...(!target.provisionalAccount && target.accountId ? { accountId: target.accountId } : {}),
       ...(target.chatType ? { chatType: target.chatType } : {}),
       ...(target.threadId ? { threadId: target.threadId } : {}),
-    })
+    }
+  }
+  private syncLiveTarget(target: Target): void {
+    this.runner?.updateTarget(target.key, this.chatTargetOf(target))
+  }
+  private async activateTarget(target: Target): Promise<void> {
+    await this.runner?.activate(target.key, this.chatTargetOf(target))
   }
   private save() {
     this.assertCurrent()

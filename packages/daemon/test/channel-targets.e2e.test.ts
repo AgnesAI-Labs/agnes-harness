@@ -1066,6 +1066,8 @@ it.skipIf(process.platform === 'win32')(
         commandId: 'e2e-rebind-1',
       })
       expect(rebound.bindings).toMatchObject([{ targetId: teamTarget!.id, mode: 'context-only' }])
+      // Deleting the session's workspace directory must NOT prevent unbinding its channel attachment.
+      rmSync(workspace, { recursive: true, force: true })
       const unbound = await workbench.sessionUnbind({
         sessionId: forked.id,
         extension,

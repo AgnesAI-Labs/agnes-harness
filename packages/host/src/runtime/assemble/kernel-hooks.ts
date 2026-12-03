@@ -81,16 +81,27 @@ export async function startKernelHooks(
       compositionLease?.revoke('host closed')
     })
   }
+  const stopChannelToolCall = kernel.hooks.on(
+    'tool_call',
+    (payload, context) => {
+      if (payload.name !== 'channel_post_message') return { allow: true }
+      const checked = sessionChannelHub.validatePostCall(context.session.key, payload.args)
+      return checked.ok ? { allow: true } : { allow: false, reason: checked.reason }
+    },
+    { source: SESSION_CHANNEL_SOURCE, trust: 'builtin', hookRank: 0 },
+  )
   const stopChannelApproval = kernel.hooks.on(
     'approval_request',
     (payload, context) => {
       if (payload.request.tool !== 'channel_post_message') return {}
       const formatted = sessionChannelHub.formatPostApproval(context.session.key, payload.request.argv)
-      return formatted ? { request: formatted } : {}
+      if (!formatted) throw new Error('Channel attachment is unavailable for approval.')
+      return { request: formatted }
     },
     { source: SESSION_CHANNEL_SOURCE, trust: 'builtin', hookRank: 0 },
   )
   rollback.push('session-channel-approval-hook', () => {
+    stopChannelToolCall()
     stopChannelApproval()
     sessionChannelLease.revoke('host closed')
   })

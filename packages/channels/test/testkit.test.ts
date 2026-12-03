@@ -198,6 +198,8 @@ describe('splitChannelText', () => {
     expect(splitChannelText('line1\nline2\nline3', 8)).toEqual(['line1\n', 'line2\n', 'line3'])
     expect(splitChannelText('alpha beta gamma', 10)).toEqual(['alpha ', 'beta gamma'])
     expect(splitChannelText('abcdefghij', 4)).toEqual(['abcd', 'efgh', 'ij'])
+    expect(splitChannelText('\n\nab', 1)).toEqual(['\n', '\n', 'a', 'b'])
+    expect(splitChannelText('a\n\nb', 1)).toEqual(['a', '\n', '\n', 'b'])
   })
 
   it('never splits surrogate pairs (emojis / astral chars), even at tight boundaries', () => {

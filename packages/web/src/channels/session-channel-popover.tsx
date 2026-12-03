@@ -268,7 +268,11 @@ export interface SessionChannelPopoverProps {
   ): void
   onUnbind(binding: SessionChannelBinding): void
   onSelectDraft(selection: DraftChannelSelection): void
-  onUpdateDraft(patch: { mode?: AttachmentMode; verbosity?: AttachmentVerbosity }): void
+  onUpdateDraft(patch: {
+    mode?: AttachmentMode
+    verbosity?: AttachmentVerbosity
+    expectedVersion?: number
+  }): void
   onClearDraft(): void
   onCreateNow?: (() => void) | undefined
   onClose(): void
@@ -315,6 +319,16 @@ export function SessionChannelPopoverContent({
       setManualTarget('')
     }
   }, [instances, selectedKey])
+
+  useEffect(() => {
+    if (mode !== 'draft' || !draftSelection) return
+    const matched = instances.find(
+      (item) => item.extension === draftSelection.extension && item.id === draftSelection.instanceId,
+    )
+    if (matched && matched.version !== draftSelection.expectedVersion) {
+      onUpdateDraft({ expectedVersion: matched.version })
+    }
+  }, [mode, instances, draftSelection, onUpdateDraft])
 
   const selectedInstance =
     instances.find((item) => instanceKey(item.extension, item.id) === selectedKey) ?? instances[0]

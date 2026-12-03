@@ -84,6 +84,19 @@ function observeLiveWorkerEvent(
   if (hasChildFollowUpInbox(event)) childFollowUps.wake?.(sessionKey)
 }
 
+function handleWorkerLifecycle(
+  o: AssemblyBase['o'],
+  pool: WorkerPool,
+  pendingDetaches: StoresState['pendingChannelDetaches'],
+  phase: 'start' | 'stop' | 'restart',
+  id: string,
+): void {
+  o.observability?.lifecycle('worker', phase, undefined, id)
+  if (phase !== 'start' || !id.startsWith('@shared:')) return
+  const link = pool.businessWorker()?.link
+  if (link) void pendingDetaches.drain(link, (event) => o.audit?.(event))
+}
+
 export async function openWorkers(state: AssemblyBase & StoresState, lifetime: AssemblyLifetime) {
   const {
     o,
@@ -174,7 +187,7 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     onResourceStatus: (input) => resourceAdapters?.observeMcpStatus(input),
     onRuntimeLog: (record) => o.audit?.(record),
     onLog: (input) => o.audit?.({ kind: 'worker.log', ...input }),
-    onLifecycle: (phase, id) => o.observability?.lifecycle('worker', phase, undefined, id),
+    onLifecycle: (phase, id) => handleWorkerLifecycle(o, pool, state.pendingChannelDetaches, phase, id),
     onSessionFailure: (sessionKey, error) => registry.interrupt(sessionKey, error),
     ...(runtimeDelivery ? { runtimeDelivery } : {}),
     onRequest: (...args) => workerRequests.read()(...args),

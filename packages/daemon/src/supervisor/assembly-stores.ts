@@ -41,6 +41,7 @@ import { ManagedSessionInputs } from './managed-session-inputs.js'
 import { ManagedSessionRecords } from './managed-session-records.js'
 import { acquireDaemonMutationLock } from './mutation-lock.js'
 import { canonicalPath } from './scope.js'
+import { PendingChannelDetaches } from './session-methods.js'
 import { artifactHistoryReader } from './session-reads.js'
 import { persistResolvedProfile } from './storage-adapters.js'
 import {
@@ -50,6 +51,9 @@ import {
 } from './workspace-catalog.js'
 
 export type Conn = { ep: LocalEndpoint; conn: ConnectionState }
+
+const openPendingDetaches = (jobTables: AssemblyBase['o']['jobTables']) =>
+  new PendingChannelDetaches(jobTables?.table('pending_channel_detaches'))
 
 export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime) {
   const { o, clock, ownerHome } = state
@@ -283,6 +287,7 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
     projectedArtifactRead,
     artifactRead,
     reclaimStore,
+    pendingChannelDetaches: openPendingDetaches(jobTables),
   }
 }
 

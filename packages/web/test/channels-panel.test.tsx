@@ -12,9 +12,11 @@ import {
 } from '../src/channels/draft-channel-state.js'
 import { SessionChannelCapsule } from '../src/channels/session-channel-capsule.js'
 import { callChannel } from '../src/pages/channel-api.js'
+import { ChannelAuthSection } from '../src/pages/channel-auth-flow.js'
 import { ChannelDialogHost } from '../src/pages/channel-dialog.js'
 import { closeChannelDialog } from '../src/pages/channel-dialog-state.js'
-import { ChannelSetup } from '../src/pages/channel-setup.js'
+import { CHANNELS_CHANGED, DECISIONS_CHANGED } from '../src/pages/channel-model.js'
+import { ChannelSetup, ConnectionWizard } from '../src/pages/channel-setup.js'
 import { ChannelsPanel } from '../src/pages/channels.js'
 import type { HomePageData } from '../src/pages/host.js'
 import { createRuntimeDialog } from '../src/session-runtime-dialog.js'
@@ -1116,6 +1118,445 @@ it('renders default-off readHistory and postMessage capability toggles in the se
     resetDraftChannelRuntime()
     await act(async () => root.unmount())
     host.remove()
+    document.documentElement.lang = language
+  }
+})
+
+it('preserves busy lock across queued approval auto-resume in ConnectionWizard and ChannelSetup without concurrent RPCs', async () => {
+  const writable: Awaited<ReturnType<CredentialsApi['context']>> = {
+    profile: 'local-dev',
+    clientId: 'test',
+    permissions: ['packages.read', 'packages.activate', 'credentials.read', 'credentials.write'],
+    readOnly: false,
+  }
+  const contextSpy = vi.spyOn(CredentialsApi.prototype, 'context').mockResolvedValue(writable)
+  const listSpy = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  const provider = {
+    extension: 'plugin/feishu',
+    bindingAvailable: true,
+    configSchema: { type: 'object', properties: {} },
+    manifest: { id: 'feishu', displayName: 'Feishu', credentials: { required: [], optional: [] } },
+  }
+  const deferreds: Array<(value: unknown) => void> = []
+  let callCount = 0
+  const call = vi.fn((method: string) => {
+    if (method === 'channels.context') {
+      return Promise.resolve({
+        sessionId: 'sess-resume',
+        title: 'Resume Session',
+        workspace: '/work/resume',
+        agent: 'default',
+        agentTitle: { en: 'General assistant', 'zh-CN': '通用助手' },
+        instanceId: 's-1234567890ab-abcdef',
+      })
+    }
+    if (method === 'channels.configureConnection' || method === 'channels.configure') {
+      callCount++
+      if (callCount === 1) {
+        return Promise.resolve({
+          receipt: {
+            state: 'approval-required',
+            operationId: 'op-1',
+            decision: { id: 'dec-1', revision: 1 },
+          },
+          instanceId: 'bot-resume-1',
+        })
+      }
+      return new Promise((resolve) => {
+        deferreds.push(resolve)
+      })
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const data = {
+    call,
+    channelCall: call,
+    requestProfileApproval: vi.fn(),
+    openSettings: vi.fn(),
+  } as unknown as HomePageData
+  const group = { provider, configurationRevision: 'rev-1', instances: [] }
+  try {
+    // 1. ConnectionWizard
+    await act(async () =>
+      root.render(
+        createElement(ConnectionWizard, {
+          data,
+          group: group as never,
+          credentials: [],
+          zh: false,
+          onRefresh: vi.fn(),
+        }),
+      ),
+    )
+    const createBtn = () =>
+      [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        ['Create connection', 'Continue creating'].includes(b.textContent?.trim() ?? ''),
+      )!
+    await act(async () => createBtn().click())
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1))
+
+    // Start 2nd attempt (deferred), fire DECISIONS_CHANGED mid-flight to set queuedResume = true.
+    await act(async () => createBtn().click())
+    expect(deferreds).toHaveLength(1)
+    await act(async () =>
+      window.dispatchEvent(new CustomEvent(DECISIONS_CHANGED, { detail: { decisionId: 'dec-1' } })),
+    )
+
+    // Resolve 2nd attempt as approval-required -> triggers iterative auto-resume (3rd call) while keeping busy lock!
+    await act(async () =>
+      deferreds[0]!({
+        receipt: { state: 'approval-required', operationId: 'op-1', decision: { id: 'dec-1', revision: 1 } },
+        instanceId: 'bot-resume-1',
+      }),
+    )
+    await vi.waitFor(() => expect(deferreds).toHaveLength(2))
+    // Lock must STILL be held while 3rd call is in flight: button stays disabled and clicking cannot start a 4th RPC!
+    expect(createBtn().disabled).toBe(true)
+    await act(async () => createBtn().click())
+    expect(deferreds).toHaveLength(2)
+
+    await act(async () =>
+      deferreds[1]!({ receipt: { state: 'completed', operationId: 'op-1' }, instanceId: 'bot-resume-1' }),
+    )
+    await vi.waitFor(() => expect(host.textContent).toContain('bot-resume-1'))
+
+    // 2. ChannelSetup
+    deferreds.length = 0
+    callCount = 0
+    call.mockClear()
+    await act(async () =>
+      root.render(
+        createElement(ChannelSetup, {
+          data,
+          group: group as never,
+          sessionId: 'sess-resume',
+          credentials: [],
+          zh: false,
+        }),
+      ),
+    )
+    const connectBtn = () =>
+      [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        ['Connect and continue', 'Continue connecting'].includes(b.textContent?.trim() ?? ''),
+      )!
+    await vi.waitFor(() => expect(connectBtn().disabled).toBe(false))
+    await act(async () => connectBtn().click())
+    await vi.waitFor(() =>
+      expect(call.mock.calls.filter(([m]) => m === 'channels.configure')).toHaveLength(1),
+    )
+    await act(async () => connectBtn().click())
+    expect(deferreds).toHaveLength(1)
+    await act(async () =>
+      window.dispatchEvent(new CustomEvent(DECISIONS_CHANGED, { detail: { decisionId: 'dec-1' } })),
+    )
+    await act(async () =>
+      deferreds[0]!({
+        receipt: { state: 'approval-required', operationId: 'op-1', decision: { id: 'dec-1', revision: 1 } },
+        instanceId: 's-1234567890ab-abcdef',
+      }),
+    )
+    await vi.waitFor(() => expect(deferreds).toHaveLength(2))
+    expect(connectBtn().disabled).toBe(true)
+    await act(async () => connectBtn().click())
+    expect(deferreds).toHaveLength(2)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    contextSpy.mockRestore()
+    listSpy.mockRestore()
+    document.documentElement.lang = language
+  }
+})
+
+it('fences ChannelAuthFlow async cancel/poll races, renders single-mode cancelled retry UI, and blocks double verify-code submit', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  let startCount = 0
+  let rejectPoll!: (error: Error) => void
+  let resolveSubmit!: (value: unknown) => void
+  const call = vi.fn((method: string) => {
+    if (method === 'channels.auth.start') {
+      startCount++
+      if (startCount === 1) {
+        return Promise.resolve({
+          attemptId: 'attempt-1',
+          state: 'qr',
+          qrPayload: 'https://auth.example.com/qr/1',
+          expiresAt: '2099-01-01T00:00:00.000Z',
+        })
+      }
+      return Promise.resolve({
+        attemptId: 'attempt-2',
+        state: 'verify-code',
+        prompt: 'Enter code',
+        minLength: 4,
+        maxLength: 8,
+      })
+    }
+    if (method === 'channels.auth.poll') {
+      return new Promise((_, reject) => {
+        rejectPoll = reject
+      })
+    }
+    if (method === 'channels.auth.submitCode') {
+      return new Promise((resolve) => {
+        resolveSubmit = resolve
+      })
+    }
+    if (method === 'channels.auth.cancel') return Promise.resolve({ cancelled: true })
+    throw new Error(`unexpected ${method}`)
+  })
+  const singleModeProvider = {
+    extension: 'plugin/qr-only',
+    packageId: '@acme/qr-only',
+    rowId: 'qr-only',
+    bindingAvailable: true,
+    configSchema: {},
+    manifest: {
+      id: 'qr-only',
+      displayName: 'QR Only',
+      credentials: { required: ['token'], optional: [] },
+      auth: { modes: ['qr'] as const, default: 'qr' as const, credentialKeys: ['token'] },
+    },
+  }
+  const onCompleted = vi.fn()
+  try {
+    await act(async () =>
+      root.render(
+        createElement(ChannelAuthSection, {
+          call: call as never,
+          provider: singleModeProvider as never,
+          authMode: 'qr',
+          zh: false,
+          onAuthModeChange: vi.fn(),
+          onCompleted,
+          onRestart: vi.fn(),
+        }),
+      ),
+    )
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="channel-auth-qr"]')).not.toBeNull())
+    // Wait until poll is in-flight, then cancel on a single-mode provider.
+    await vi.waitFor(() => expect(rejectPoll).toBeTypeOf('function'), { timeout: 2000 })
+    const cancelBtn = getByRole(host, 'button', { name: 'Cancel' })
+    await act(async () => cancelBtn.click())
+
+    // Single-mode cancel renders clean cancelled state with Retry (not a dead-end QR card).
+    expect(host.querySelector('[data-testid="channel-auth-cancelled"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="channel-auth-qr"]')).toBeNull()
+
+    // Stale in-flight poll rejecting AFTER cancel must be ignored (must not overwrite with error banner).
+    await act(async () => rejectPoll(new Error('cancelled on server')))
+    expect(host.querySelector('[data-testid="channel-auth-error"]')).toBeNull()
+    expect(host.querySelector('[data-testid="channel-auth-cancelled"]')).not.toBeNull()
+
+    // Clicking Retry starts attempt-2 (verify-code step).
+    const retryBtn = getByRole(host, 'button', { name: 'Try again' })
+    await act(async () => retryBtn.click())
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="channel-auth-verify"]')).not.toBeNull())
+
+    const codeInput = host.querySelector<HTMLInputElement>('[data-testid="channel-auth-code-input"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(codeInput, '123456')
+      codeInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    // Double-clicking Verify synchronously dispatches ONLY ONE channels.auth.submitCode RPC.
+    const verifyBtn = getByRole(host, 'button', { name: 'Verify' })
+    await act(async () => {
+      verifyBtn.click()
+      verifyBtn.click()
+    })
+    expect(call.mock.calls.filter(([m]) => m === 'channels.auth.submitCode')).toHaveLength(1)
+    await act(async () =>
+      resolveSubmit({
+        attemptId: 'attempt-2',
+        state: 'completed',
+        credentialRefs: { token: 'secret://qr/tok' },
+      }),
+    )
+    await vi.waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1))
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    document.documentElement.lang = language
+  }
+})
+
+it('coalesces mid-flight CHANNELS_CHANGED events in useChannelOverview and discards stale overview responses', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  const resolvers: Array<(value: unknown) => void> = []
+  const makeOverview = (label: string) => ({
+    sessions: [],
+    channels: [
+      {
+        provider: {
+          extension: 'plugin/feishu',
+          manifest: { id: 'feishu', displayName: 'Feishu' },
+          bindingAvailable: true,
+        },
+        instances: [
+          {
+            id: 'bot-1',
+            label,
+            version: 1,
+            connection: { channel: 'connected', daemon: 'connected' },
+            unavailable: false,
+            bindings: [],
+          },
+        ],
+      },
+    ],
+  })
+  const call = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        resolvers.push(resolve)
+      }),
+  )
+  const data = { call, channelCall: call, sessionId: () => undefined } as unknown as HomePageData
+  try {
+    await act(async () => root.render(createElement(ChannelsPanel, { data })))
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1))
+
+    // Event arrives while first overview poll is still in-flight!
+    await act(async () => window.dispatchEvent(new Event(CHANNELS_CHANGED)))
+    // First response resolves with stale label -> must be discarded AND immediately issue trailing refresh!
+    await act(async () => resolvers[0]!(makeOverview('Stale Bot')))
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2))
+    expect(host.textContent).not.toContain('Stale Bot')
+
+    await act(async () => resolvers[1]!(makeOverview('Fresh Bot')))
+    await vi.waitFor(() => expect(host.textContent).toContain('Fresh Bot'))
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    document.documentElement.lang = language
+  }
+})
+
+it('syncs InstanceForm allowFromText when switching bot instances in ChannelSetup', async () => {
+  const writable: Awaited<ReturnType<CredentialsApi['context']>> = {
+    profile: 'local-dev',
+    clientId: 'test',
+    permissions: ['packages.read', 'packages.activate', 'credentials.read', 'credentials.write'],
+    readOnly: false,
+  }
+  const contextSpy = vi.spyOn(CredentialsApi.prototype, 'context').mockResolvedValue(writable)
+  const listSpy = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  const provider = {
+    extension: 'plugin/feishu',
+    bindingAvailable: true,
+    configSchema: { type: 'object', properties: {} },
+    manifest: { id: 'feishu', displayName: 'Feishu', credentials: { required: [], optional: [] } },
+  }
+  const group = {
+    provider,
+    configurationRevision: 'rev-switch',
+    instances: [
+      {
+        id: 'bot-a',
+        workspace: '/work/a',
+        agent: 'default',
+        version: 1,
+        credentialRefs: {},
+        config: {},
+        allowFrom: ['alice'],
+        requireMention: true,
+        bindings: [],
+        unavailable: false,
+      },
+      {
+        id: 'bot-b',
+        workspace: '/work/b',
+        agent: 'default',
+        version: 1,
+        credentialRefs: {},
+        config: {},
+        allowFrom: ['bob', 'carol'],
+        requireMention: true,
+        bindings: [],
+        unavailable: false,
+      },
+    ],
+  }
+  const call = vi.fn(async (method: string, params?: { instanceId?: string }) => {
+    if (method === 'channels.context') {
+      return {
+        sessionId: 'sess-switch',
+        title: 'Switch Session',
+        workspace: '/work/switch',
+        agent: 'default',
+        agentTitle: { en: 'General assistant', 'zh-CN': '通用助手' },
+        instanceId: params?.instanceId ?? 's-new-1',
+      }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const data = { call, channelCall: call, openSettings: vi.fn() } as unknown as HomePageData
+  try {
+    await act(async () =>
+      root.render(
+        createElement(ChannelSetup, {
+          data,
+          group: group as never,
+          sessionId: 'sess-switch',
+          credentials: [],
+          zh: false,
+        }),
+      ),
+    )
+    await vi.waitFor(() => expect(host.querySelector('.channel-session-summary')).not.toBeNull())
+
+    const openAndReadAllowFrom = async () => {
+      await vi.waitFor(() => expect(host.querySelector('.channel-session-summary')).not.toBeNull())
+      const advBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('Advanced settings'),
+      )
+      if (advBtn && advBtn.getAttribute('aria-expanded') === 'false') {
+        await act(async () => advBtn.click())
+      }
+      const allowInput = host.querySelector<HTMLInputElement>('input[id$="-allowFrom"]')
+      return allowInput?.value
+    }
+    expect(await openAndReadAllowFrom()).toBe('')
+
+    const selectInstance = async (labelText: string) => {
+      const trigger = host.querySelector<HTMLElement>('.channel-reuse input')!
+      await act(async () => {
+        trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      })
+      const option = await vi.waitFor(() => {
+        const node = [...document.querySelectorAll<HTMLElement>('.ant-select-item-option')].find((item) =>
+          item.textContent?.includes(labelText),
+        )
+        expect(node).toBeTruthy()
+        return node!
+      })
+      await act(async () => option.click())
+    }
+
+    await selectInstance('bot-a')
+    await vi.waitFor(async () => expect(await openAndReadAllowFrom()).toBe('alice'))
+
+    await selectInstance('bot-b')
+    await vi.waitFor(async () => expect(await openAndReadAllowFrom()).toBe('bob,carol'))
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    contextSpy.mockRestore()
+    listSpy.mockRestore()
     document.documentElement.lang = language
   }
 })

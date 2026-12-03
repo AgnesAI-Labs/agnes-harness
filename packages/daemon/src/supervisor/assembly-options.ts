@@ -73,6 +73,8 @@ export type StartSupervisorOptions = {
   jobTables?: Pick<Tables, 'table'>
   /** Dedicated-schema capability for the fail-closed artifact authority index. */
   artifactAuthorityTable?: TableHandle
+  /** Direct metadata scrub for archived session channel bindings when the business worker is stopped. */
+  detachPersistedChannels?: (sessionId: string) => void
   /** Resolved remote credentials. Secret references are resolved only by the executable composition
    * root and never stored in the profile snapshot written for workers. */
   remoteAuth?: Omit<AuthConfig, 'transport'> & {

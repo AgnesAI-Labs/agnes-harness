@@ -229,17 +229,117 @@ it.each([false, true])('shows connection names and reconciles unbind (recovery=%
   expect(host.textContent).toContain('Unbind unconfirmed')
   await act(async () => unbind.click())
   await vi.waitFor(() => expect(host.textContent).not.toContain('Engineering team'))
-  const attempts = call.mock.calls.filter(([method]) => method === '_agnes/v1/extension.call') as unknown as [
+  const attempts = call.mock.calls.filter(([method]) => method === 'channels.sessionUnbind') as unknown as [
     string,
-    { commandId: string; sessionId: string; input: unknown },
+    {
+      commandId: string
+      sessionId: string
+      extension: string
+      instanceId: string
+      targetId: string
+      expectedVersion: number
+    },
   ][]
   expect(attempts).toHaveLength(2)
   expect(attempts[0]![1]).toEqual(attempts[1]![1])
   expect(attempts[0]![1]).toMatchObject({
     sessionId: 'current-session',
-    input: { instanceId: 'bot', expectedVersion: 7 },
+    extension: 'plugin/example',
+    instanceId: 'bot',
+    targetId: 'peer',
+    expectedVersion: 7,
   })
   await act(async () => root.unmount())
+})
+
+it('unbinds multi-target bindings on the same session individually via channels.sessionUnbind with targetId', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const provider = {
+    extension: 'plugin/v2bot',
+    manifest: { id: 'v2bot', displayName: 'V2 Bot' },
+    bindingAvailable: true,
+  }
+  let bindings = [
+    {
+      sessionId: 'shared-session',
+      sessionTitle: 'Multi-target session',
+      targetId: 'target-alpha',
+      label: 'Alpha Chat',
+      state: 'active',
+    },
+    {
+      sessionId: 'shared-session',
+      sessionTitle: 'Multi-target session',
+      targetId: 'target-beta',
+      label: 'Beta Chat',
+      state: 'active',
+    },
+  ]
+  const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'channels.overview') {
+      return {
+        sessions: [],
+        channels: [
+          {
+            provider,
+            configurationRevision: 'rev-multi',
+            instances: [
+              {
+                id: 'bot-v2',
+                workspace: '/work',
+                agent: 'default',
+                version: 4,
+                connection: { channel: 'connected', daemon: 'connected' },
+                recovery: false,
+                bindings,
+                unavailable: false,
+              },
+            ],
+          },
+        ],
+      }
+    }
+    if (method === 'channels.sessionUnbind') {
+      bindings = bindings.filter((item) => item.targetId !== params?.targetId)
+      return { version: 5, bindings }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const data = {
+    call,
+    channelCall: call,
+    sessionId: () => 'shared-session',
+    openSettings: vi.fn(),
+    startDraft: vi.fn(),
+  } as unknown as HomePageData
+  try {
+    await act(async () => root.render(createElement(ChannelsPanel, { data })))
+    await vi.waitFor(() => expect(host.textContent).toContain('Alpha Chat'))
+    const details = host.querySelector<HTMLButtonElement>('.channel-connection-details > button')!
+    await act(async () => details.click())
+    const unbindButtons = [...host.querySelectorAll<HTMLButtonElement>('.channel-binding-detail button')]
+    expect(unbindButtons).toHaveLength(2)
+    await act(async () => unbindButtons[0]!.click())
+    await vi.waitFor(() =>
+      expect(call).toHaveBeenCalledWith(
+        'channels.sessionUnbind',
+        expect.objectContaining({
+          sessionId: 'shared-session',
+          extension: 'plugin/v2bot',
+          instanceId: 'bot-v2',
+          targetId: 'target-alpha',
+          expectedVersion: 4,
+          commandId: expect.any(String),
+        }),
+      ),
+    )
+    await vi.waitFor(() => expect(host.querySelectorAll('.channel-binding-detail')).toHaveLength(1))
+    expect(host.textContent).toContain('Beta Chat')
+    expect(call.mock.calls.some(([method]) => method === '_agnes/v1/extension.call')).toBe(false)
+  } finally {
+    await act(async () => root.unmount())
+  }
 })
 
 it('discovers installed channels and configures inside a dialog using immutable session context and native approval', async () => {

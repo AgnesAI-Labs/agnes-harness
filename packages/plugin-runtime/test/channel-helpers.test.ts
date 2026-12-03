@@ -1,3 +1,4 @@
+import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import {
   CHANNEL_MEDIA_FETCH_ERROR_CODES,
@@ -337,6 +338,79 @@ describe('channel-contract helpers', () => {
             }),
         }),
       ).rejects.toMatchObject({ code: 'timeout' })
+    })
+
+    it('rejects mid-body timeout, abort, and truncated incomplete streams instead of resolving partial bytes', async () => {
+      const cleanAbortStream = (firstChunk: Uint8Array, signal: AbortSignal) => {
+        let release!: () => void
+        const wait = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const abort = () => release()
+        signal.addEventListener('abort', abort, { once: true })
+        const body: SafeFetchPublicMediaResponse['body'] = {
+          async *[Symbol.asyncIterator]() {
+            yield firstChunk
+            await wait
+            // Simulates a Node stream whose destroy() ends iteration cleanly without throwing.
+          },
+        }
+        return { body, abort }
+      }
+
+      // Mid-body timeout after headers + first chunk when stream ends cleanly on abort.
+      await expect(
+        safeFetchPublicMedia('https://cdn.example.com/stalled-timeout.bin', {
+          maxBytes: 1024,
+          timeoutMs: 25,
+          signal: new AbortController().signal,
+          resolveDns: async () => publicIpv4,
+          request: async ({ signal }) => ({
+            statusCode: 200,
+            contentType: 'application/octet-stream',
+            ...cleanAbortStream(new Uint8Array([1, 2, 3]), signal),
+          }),
+        }),
+      ).rejects.toMatchObject({ code: 'timeout' })
+
+      // Mid-body caller abort after first chunk must reject with 'aborted', not return partial bytes.
+      const callerAbort = new AbortController()
+      await expect(
+        safeFetchPublicMedia('https://cdn.example.com/stalled-abort.bin', {
+          maxBytes: 1024,
+          timeoutMs: 5_000,
+          signal: callerAbort.signal,
+          resolveDns: async () => publicIpv4,
+          request: async ({ signal }) => {
+            setTimeout(() => callerAbort.abort(), 15)
+            return {
+              statusCode: 200,
+              contentType: 'application/octet-stream',
+              ...cleanAbortStream(new Uint8Array([4, 5, 6]), signal),
+            }
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'aborted' })
+
+      // Premature EOF on a Node IncomingMessage-like stream (complete === false) must fail closed.
+      await expect(
+        safeFetchPublicMedia('https://cdn.example.com/truncated.bin', {
+          maxBytes: 1024,
+          timeoutMs: 5_000,
+          signal: new AbortController().signal,
+          resolveDns: async () => publicIpv4,
+          request: async () => {
+            const stream = new PassThrough() as PassThrough & { complete?: boolean }
+            stream.complete = false
+            stream.end(new Uint8Array([7, 8]))
+            return {
+              statusCode: 200,
+              contentType: 'application/octet-stream',
+              body: stream as AsyncIterable<Uint8Array>,
+            }
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'network-error' })
     })
   })
 })

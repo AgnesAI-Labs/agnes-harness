@@ -68,14 +68,30 @@ export function dedicatedChannels(deps: {
     const configuration = await scoped<{ output: { instances: Instance[] } }>(extension, 'configuration')
     const replayed = await replay(extension, operationId)
     if (replayed) return { receipt: replayed, instanceId }
-    const credentialRefs = params.credentialRefs as Record<string, string>
     if (
-      Object.keys(credentialRefs).some(
-        (key) => !declared.required.includes(key) && !declared.optional.includes(key),
-      ) ||
-      declared.required.some((key) => !credentialRefs[key])
+      !params.credentialRefs ||
+      typeof params.credentialRefs !== 'object' ||
+      Array.isArray(params.credentialRefs)
     )
       refuse()
+    const rawRefs = params.credentialRefs as Record<string, unknown>
+    const allowed = new Set([...declared.required, ...declared.optional])
+    const checkedRefs = Object.create(null) as Record<string, string>
+    for (const [key, value] of Object.entries(rawRefs)) {
+      if (key === '__proto__' || !allowed.has(key) || typeof value !== 'string' || value.length === 0)
+        refuse()
+      checkedRefs[key] = value
+    }
+    if (declared.required.some((key) => !Object.hasOwn(checkedRefs, key) || !checkedRefs[key])) refuse()
+    const credentialRefs: Record<string, string> = {}
+    for (const [key, value] of Object.entries(checkedRefs)) {
+      Object.defineProperty(credentialRefs, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
     if (configuration.output.instances.some((instance) => instance.id === instanceId)) refuse('exists')
     const workspace = (await workspaces()).find((item) => item.workspaceId === params.workspaceId)
     if (!workspace) refuse()

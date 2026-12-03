@@ -32,7 +32,7 @@ import {
 } from './app/global-events.js'
 import { createReadOnlyController } from './app/read-only-controller.js'
 import { SessionActivityView } from './app/session-activity.js'
-import { createSessionController } from './app/session-controller.js'
+import { createSessionController, type OpenSessionOptions } from './app/session-controller.js'
 import { SessionBindingOwner } from './app/session-owner.js'
 import { createSubmissionController } from './app/submission-controller.js'
 import { SubmissionOwner } from './app/submission-owner.js'
@@ -1676,17 +1676,7 @@ async function list(
     topbarRuntime.setTaskTitle(selectedRow.title ?? t('app.status.newTask'))
   return page
 }
-function open(
-  id: string,
-  options: {
-    created?: Session
-    preserveSending?: boolean
-    /** An attachment opened this session before sending; keep the typed draft in it. */
-    carryDraft?: boolean
-    workspace?: WorkspaceEntry
-    initialModel?: KnownSessionModel
-  } = {},
-): Promise<void> {
+function open(id: string, options: OpenSessionOptions = {}): Promise<void> {
   pluginUiEntries.close('sidebar')
   return sessionController.open(id, options)
 }
@@ -2111,8 +2101,8 @@ function handleComposerDraftChange(value: string): void {
   composerDrafts.setReferences(composerRuntime.getDraftReferences())
   composerController.handleComposerDraftChange(value)
 }
-function prepareComposerSession(): Promise<Session> {
-  return submissionController.prepareComposerSession()
+function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Session> {
+  return submissionController.prepareComposerSession(options)
 }
 
 function submitComposer(options?: { steer?: boolean }): void {

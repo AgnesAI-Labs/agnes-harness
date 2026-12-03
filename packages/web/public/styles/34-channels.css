@@ -682,8 +682,8 @@
     border-style: dashed;
   }
   .channel-capsule-btn[data-channel-state="error"] {
-    color: var(--agnes-status-error);
-    border-color: var(--agnes-status-error);
+    color: var(--agnes-status-danger-text);
+    border-color: var(--agnes-status-danger-border);
   }
   .channel-popover {
     display: grid;

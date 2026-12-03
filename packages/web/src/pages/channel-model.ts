@@ -137,48 +137,77 @@ export function useChannelsAvailable(
 export function useChannelOverview(data: Pick<HomePageData, 'call' | 'channelCall'>, active = true) {
   const [overview, setOverview] = useState<ChannelOverview>()
   const [error, setError] = useState(false)
-  const alive = useRef(false)
-  const reading = useRef(false)
-  const refresh = useCallback(async () => {
-    if (!active || reading.current) return
-    reading.current = true
-    try {
-      const value = await (data.channelCall ?? data.call)<ChannelOverview>('channels.overview', {})
-      if (alive.current) {
-        setOverview(value)
-        setError(false)
-      }
-    } catch {
-      if (alive.current) {
-        setError(true)
-      }
-    } finally {
-      reading.current = false
-    }
-  }, [data, active])
+  const triggerRef = useRef<() => Promise<void>>(async () => {})
+
   useEffect(() => {
     if (!active) {
+      triggerRef.current = async () => {}
       setOverview(undefined)
       setError(false)
       return
     }
-    alive.current = true
-    void refresh()
-    const focus = () => void refresh()
-    const timer = setInterval(() => {
-      if (document.visibilityState !== 'hidden') void refresh()
-    }, 5000)
-    window.addEventListener('focus', focus)
-    window.addEventListener(CHANNELS_CHANGED, focus)
-    window.addEventListener(PLUGINS_INVALIDATED, focus)
-    return () => {
-      alive.current = false
-      clearInterval(timer)
-      window.removeEventListener('focus', focus)
-      window.removeEventListener(CHANNELS_CHANGED, focus)
-      window.removeEventListener(PLUGINS_INVALIDATED, focus)
+    let alive = true
+    let epoch = 0
+    let dirty = false
+    let pending: Promise<void> | undefined
+    const call = data.channelCall ?? data.call
+
+    const read = (): Promise<void> => {
+      if (!alive) return Promise.resolve()
+      if (pending) return pending
+      pending = Promise.resolve().then(async () => {
+        try {
+          if (!alive) return
+          do {
+            dirty = false
+            const requested = epoch
+            try {
+              const value = await call<ChannelOverview>('channels.overview', {})
+              if (alive && requested === epoch) {
+                setOverview(value)
+                setError(false)
+              }
+            } catch {
+              if (alive && requested === epoch) {
+                setError(true)
+              }
+            }
+          } while (alive && dirty)
+        } finally {
+          pending = undefined
+        }
+      })
+      return pending
     }
-  }, [refresh, active])
+
+    const invalidate = (): Promise<void> => {
+      epoch++
+      dirty = true
+      return read()
+    }
+
+    const poll = () => {
+      if (document.visibilityState !== 'hidden' && !pending) void read()
+    }
+
+    triggerRef.current = invalidate
+    void read()
+    const timer = setInterval(poll, 5000)
+    window.addEventListener('focus', invalidate)
+    window.addEventListener(CHANNELS_CHANGED, invalidate)
+    window.addEventListener(PLUGINS_INVALIDATED, invalidate)
+    return () => {
+      alive = false
+      epoch++
+      triggerRef.current = async () => {}
+      clearInterval(timer)
+      window.removeEventListener('focus', invalidate)
+      window.removeEventListener(CHANNELS_CHANGED, invalidate)
+      window.removeEventListener(PLUGINS_INVALIDATED, invalidate)
+    }
+  }, [data, active])
+
+  const refresh = useCallback(() => triggerRef.current(), [])
   return { overview, error, refresh }
 }
 

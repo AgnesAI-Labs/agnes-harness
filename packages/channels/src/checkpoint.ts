@@ -13,14 +13,14 @@ function validateCheckpointTree(
   depth: number,
   ancestors: Set<object>,
   counter: { nodes: number },
-): void {
+): JsonValue {
   if (++counter.nodes > MAX_CHECKPOINT_NODES) {
     throw new Error('Channel checkpoint exceeds maximum complexity')
   }
-  if (value === null || typeof value === 'boolean' || typeof value === 'string') return
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw new Error('Channel checkpoint value must be valid JSON')
-    return
+    return value
   }
   if (typeof value !== 'object') {
     throw new Error('Channel checkpoint value must be valid JSON')
@@ -35,30 +35,40 @@ function validateCheckpointTree(
   ancestors.add(value)
   try {
     if (Array.isArray(value)) {
+      const out: JsonValue[] = []
       for (let i = 0; i < value.length; i++) {
-        if (!(i in value)) throw new Error('Channel checkpoint value must be valid JSON')
-        validateCheckpointTree(value[i], nextDepth, ancestors, counter)
+        if (!Object.hasOwn(value, i)) throw new Error('Channel checkpoint value must be valid JSON')
+        out.push(validateCheckpointTree(value[i], nextDepth, ancestors, counter))
       }
-      return
+      return out
     }
     const proto = Object.getPrototypeOf(value)
     if (proto !== Object.prototype && proto !== null) {
       throw new Error('Channel checkpoint value must be a plain JSON object')
     }
-    if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
-      throw new Error('Channel checkpoint value must be a plain JSON object')
+    const toJsonDesc = Object.getOwnPropertyDescriptor(value, 'toJSON')
+    if (toJsonDesc !== undefined && !toJsonDesc.enumerable) {
+      if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+        throw new Error('Channel checkpoint value must be a plain JSON object')
+      }
     }
+    const out: Record<string, JsonValue> = Object.create(null)
     for (const key of Object.keys(value)) {
-      validateCheckpointTree((value as Record<string, unknown>)[key], nextDepth, ancestors, counter)
+      const entry = (value as Record<string, unknown>)[key]
+      if (key === 'toJSON' && typeof entry === 'function') {
+        throw new Error('Channel checkpoint value must be a plain JSON object')
+      }
+      out[key] = validateCheckpointTree(entry, nextDepth, ancestors, counter)
     }
+    return out
   } finally {
     ancestors.delete(value)
   }
 }
 
 export function validateCheckpointPayload(value: JsonValue): JsonValue {
-  validateCheckpointTree(value, 0, new Set<object>(), { nodes: 0 })
-  const serialized = JSON.stringify(value)
+  const cloned = validateCheckpointTree(value, 0, new Set<object>(), { nodes: 0 })
+  const serialized = JSON.stringify(cloned)
   if (typeof serialized !== 'string') {
     throw new Error('Channel checkpoint value must be valid JSON')
   }

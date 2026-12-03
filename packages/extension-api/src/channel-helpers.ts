@@ -99,8 +99,10 @@ function findWhitespaceCut(text: string, offset: number, windowEnd: number): num
 }
 
 function selectCut(text: string, offset: number, windowEnd: number): number {
-  const paragraph = text.lastIndexOf('\n\n', windowEnd - 2)
-  if (paragraph >= offset) return paragraph + 2
+  if (windowEnd - offset >= 2) {
+    const paragraph = text.lastIndexOf('\n\n', windowEnd - 2)
+    if (paragraph >= offset) return paragraph + 2
+  }
 
   const newline = text.lastIndexOf('\n', windowEnd - 1)
   if (newline >= offset) return newline + 1

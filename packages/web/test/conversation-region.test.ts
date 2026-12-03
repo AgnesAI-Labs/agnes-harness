@@ -396,6 +396,7 @@ describe('rendered conversation region', () => {
 
       await vi.waitFor(() => {
         expect(prepareComposerSession).toHaveBeenCalledTimes(1)
+        expect(prepareComposerSession).toHaveBeenCalledWith({ carryDraft: true })
         expect(channelCall).toHaveBeenCalledWith(
           'channels.sessionBind',
           expect.objectContaining({
@@ -415,5 +416,175 @@ describe('rendered conversation region', () => {
     } finally {
       window.removeEventListener(CHANNELS_CHANGED, changed)
     }
+  })
+
+  it('recovers from Create & start syncing now bind failure without submitComposer and clears bindError on live attach', async () => {
+    document.documentElement.lang = 'en'
+    const targetId = 'c'.repeat(32)
+    let bindFail = true
+    let bound = false
+    const submitComposer = vi.fn()
+    const prepareComposerSession = vi.fn(async (_opts?: { carryDraft?: boolean }) => {
+      runtime?.session.setSession('created-now-fail-1')
+      return { id: 'created-now-fail-1' }
+    })
+    const provider = {
+      extension: 'plugin/feishu',
+      packageId: '@test/feishu',
+      rowId: 'feishu',
+      bindingAvailable: true,
+      configSchema: {},
+      manifest: {
+        id: 'feishu',
+        displayName: 'Feishu',
+        credentials: { required: [], optional: [] },
+      },
+    }
+    const channelCall = vi.fn(async (method: string) => {
+      if (method === 'channels.availability') {
+        return {
+          providers: [provider],
+          installedChannels: [{ packageId: '@test/feishu', state: 'active', displayName: 'Feishu' }],
+        }
+      }
+      if (method === 'channels.overview') {
+        return {
+          sessions: [],
+          channels: [
+            {
+              provider,
+              instances: [
+                {
+                  id: 'bot-feishu-draft',
+                  label: 'Team Bot',
+                  mode: 'shared',
+                  version: 2,
+                  connection: { channel: 'connected', daemon: 'connected' },
+                  credentialRefs: {},
+                  allowFrom: [],
+                  requireMention: true,
+                  bindings: [],
+                  unavailable: false,
+                  targets: [{ id: targetId, label: 'Ops Room', confirmed: true, unavailable: false }],
+                },
+              ],
+            },
+          ],
+        }
+      }
+      if (method === 'channels.sessionList') {
+        return {
+          channels: [
+            {
+              extension: 'plugin/feishu',
+              providerId: 'feishu',
+              instances: [
+                {
+                  id: 'bot-feishu-draft',
+                  label: 'Team Bot',
+                  version: 2,
+                  connection: { channel: 'connected', daemon: 'connected' },
+                  targets: [{ id: targetId, label: 'Ops Room', confirmed: true, unavailable: false }],
+                  bindings: bound
+                    ? [{ targetId, label: 'Ops Room', mode: 'sync', verbosity: 'concise', state: 'active' }]
+                    : [],
+                },
+              ],
+            },
+          ],
+        }
+      }
+      if (method === 'channels.sessionBind') {
+        if (bindFail) throw new Error('Temporary bind outage')
+        bound = true
+        return { version: 3, bindings: [] }
+      }
+      throw new Error(`unexpected ${method}`)
+    })
+
+    draftChannelState.setWorkspace('/work/project')
+    registerDraftChannelBridge({
+      channelCall: channelCall as unknown as ChannelCaller,
+      prepareComposerSession,
+      submitComposer,
+    })
+    runtime = await mountRenderedIndex()
+
+    const capsule = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>('[data-testid="session-channel-capsule"]')
+      expect(node).toBeTruthy()
+      return node!
+    }, committed)
+    await act(async () => capsule.click())
+    const targetBtn = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>(
+        `[data-testid="channel-draft-target-${targetId}"]`,
+      )
+      expect(node).toBeTruthy()
+      return node!
+    }, committed)
+    await act(async () => targetBtn.click())
+    const startNow = document.querySelector<HTMLButtonElement>('[data-testid="channel-draft-create-now"]')!
+    await act(async () => startNow.click())
+
+    // Bind fails on create-now: banner shows create-now actions (Retry / Dismiss, NO Send locally only / message was not sent).
+    await vi.waitFor(() => {
+      const banner = document.querySelector('[data-testid="draft-channel-bind-error"]')
+      expect(banner).not.toBeNull()
+      expect(banner?.textContent).not.toContain('message was not sent')
+    }, committed)
+    expect(prepareComposerSession).toHaveBeenCalledWith({ carryDraft: true })
+    expect(document.querySelector('[data-testid="draft-channel-send-local"]')).toBeNull()
+
+    // Clicking Retry invokes bindPendingDraftChannel directly WITHOUT calling submitComposer.
+    bindFail = false
+    const retryBtn = document.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')!
+    await act(async () => retryBtn.click())
+    await vi.waitFor(
+      () => expect(document.querySelector('[data-testid="draft-channel-bind-error"]')).toBeNull(),
+      committed,
+    )
+    expect(submitComposer).not.toHaveBeenCalled()
+    expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
+    expect(draftChannelState.getSnapshot().selection).toBeUndefined()
+
+    // Live handleAttach also clears any stuck bindError for the current session immediately.
+    bound = false
+    await act(async () => {
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-feishu-draft',
+        targetId,
+        targetLabel: 'Ops Room',
+        mode: 'sync',
+        verbosity: 'concise',
+      })
+      draftChannelState.setBindError({
+        message: 'Previous bind failed',
+        sessionId: 'created-now-fail-1',
+        commandId: 'cmd-stuck',
+        mode: 'create-now',
+      })
+    })
+    await vi.waitFor(
+      () => expect(document.querySelector('[data-testid="draft-channel-bind-error"]')).not.toBeNull(),
+      committed,
+    )
+    const liveCapsule = document.querySelector<HTMLButtonElement>('[data-testid="session-channel-capsule"]')!
+    await act(async () => liveCapsule.click())
+    const liveTarget = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>(
+        `[data-testid="channel-live-target-${targetId}"]`,
+      )
+      expect(node).toBeTruthy()
+      return node!
+    }, committed)
+    await act(async () => liveTarget.click())
+    const attachBtn = document.querySelector<HTMLButtonElement>('[data-testid="channel-live-attach"]')!
+    await act(async () => attachBtn.click())
+    await vi.waitFor(() => {
+      expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
+      expect(document.querySelector('[data-testid="draft-channel-bind-error"]')).toBeNull()
+    }, committed)
   })
 })

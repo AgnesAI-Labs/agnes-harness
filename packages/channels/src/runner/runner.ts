@@ -27,7 +27,7 @@ import {
   cancelled,
   createSentEchoTracker,
   isDaemonNotice,
-  nodeHasSlotAction,
+  matchingSlotSessionId,
   remaining,
   sessionIdOf,
   settlePromises,
@@ -104,6 +104,7 @@ export type Runner = {
   unlink(key: string): Promise<void>
   baseline(sessionId: string): Promise<number>
   activate(key: string, target: ChatTarget): Promise<void>
+  updateTarget(key: string, target: ChatTarget): void
   watchManaged(
     key: string,
     sessionId: string,
@@ -182,7 +183,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       return target !== undefined && inbound.refuseHistory(key, target, error)
     },
   })
-  const targets = new Map<string, { chatId: string; threadId?: string }>()
+  const targets = new Map<string, ChatTarget>()
   const requesters = new Map<string, string>()
   const approval = new Approval({
     adapter: dependencies.adapter,
@@ -190,6 +191,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     cfg: dependencies.cfg,
     log: dependencies.log,
     signal: abort.signal,
+    assertSendable: () => transport.assertSendable(),
     ...(dependencies.now === undefined ? {} : { clock: dependencies.now }),
     validateSlotAction: async (sessionKey, event, requestSeq, actionId) => {
       if (event.kind !== 'cardAction') return false
@@ -197,18 +199,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       if (session === undefined) return false
       const timeline = await session.projectUI(undefined, { surface: 'channel' })
       if (cache.current(sessionKey) !== session) return false
-      for (const node of timeline.nodes) {
-        if (!nodeHasSlotAction(node, requestSeq, actionId)) continue
-        const delivered = refs.getState(sessionKey, node.id, session.id)
-        if (
-          delivered?.complete === true &&
-          delivered.parts.some(
-            ({ ref }) => ref.chatId === event.chat.id && (ref.cardBizId ?? ref.messageId) === event.cardBizId,
-          )
-        )
-          return session.id
-      }
-      return false
+      return matchingSlotSessionId(timeline, refs, sessionKey, session.id, event, requestSeq, actionId)
     },
   })
   const degraded = new Map<string, Set<string>>()
@@ -230,6 +221,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   }
   let participantSupported = false
   const attachOutbound = (key: string, session: BoundSession, target: ChatTarget): void => {
+    if (transport.isAuthExpired()) return
     const resolved = dependencies.bindings?.resolve(key)
     if (!resolved) {
       outbound.attach(key, session, target)
@@ -255,13 +247,14 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     cache,
     config: dependencies.cfg,
     signal: abort.signal,
+    assertSendable: () => transport.assertSendable(),
     maxPendingLanes: maxTrackedSessions,
     log: dependencies.log,
     handleText: (key, session, event) => approval.handleText(key, session, event),
     onNewSession: async (key) => {
-      if (abort.signal.aborted) return
+      if (abort.signal.aborted || transport.isAuthExpired()) return
       const session = await cache.renew(key)
-      if (abort.signal.aborted || !cache.owns(key, session)) {
+      if (abort.signal.aborted || transport.isAuthExpired() || !cache.owns(key, session)) {
         await cache.evict(key, session)
         return
       }
@@ -278,7 +271,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       void cache.evict(key).catch(() => safeWarn('channel refused session detach failed'))
     },
     onSession: (key, session, target, requesterUserId) => {
-      if (abort.signal.aborted || !cache.owns(key, session)) return
+      if (abort.signal.aborted || transport.isAuthExpired() || !cache.owns(key, session)) return
       requesters.set(key, requesterUserId)
       targets.delete(key)
       targets.set(key, target)
@@ -347,10 +340,19 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         return
       }
       const { session } = await cache.get(key)
+      if (transport.isAuthExpired()) {
+        await cache.evict(key, session).catch(() => undefined)
+        transport.assertSendable()
+      }
+      if (abort.signal.aborted || !cache.owns(key, session)) return
       targets.set(key, target)
       attachOutbound(key, session, target)
       inbound.resume(key)
       await outbound.flush(key)
+    },
+    updateTarget(key, target) {
+      if (targets.has(key)) targets.set(key, target)
+      outbound.updateTarget(key, target)
     },
 
     async watchManaged(key, sessionId, target, assertCurrent) {
@@ -358,6 +360,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       const pending = managedActivations.get(key)
       if (pending) {
         await pending
+        transport.assertSendable()
         return () => {}
       }
       if (managed.has(key)) return () => {}
@@ -367,19 +370,23 @@ export function createRunner(dependencies: RunnerDeps): Runner {
           session = await dependencies.client.session.attach(sessionId, { filter: { acpUpdates: false } })
         } catch (error) {
           if (!(error instanceof JsonRpcError) || error.code !== AGNES_ERRORS.SESSION_NOT_FOUND) throw error
+          transport.assertSendable()
           // A task session may be closed after a daemon restart while its native question stays open
           // in the ledger. The attach feed only serves loaded sessions, so open it once before retrying.
           await dependencies.client.session.load(sessionId, { history: 'none' })
+          transport.assertSendable()
           session = await dependencies.client.session.attach(sessionId, { filter: { acpUpdates: false } })
         }
-        if (abort.signal.aborted) {
+        if (abort.signal.aborted || transport.isAuthExpired()) {
           await session.detach()
+          transport.assertSendable()
           throw new Error('channel stopped')
         }
         managed.set(key, session)
         outbound.attach(key, session, target, undefined, true, assertCurrent)
         try {
           await outbound.flush(key)
+          transport.assertSendable()
         } catch (error) {
           if (managed.get(key) === session) {
             managed.delete(key)
@@ -515,6 +522,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     let task: Promise<void>
     task = Promise.resolve()
       .then(async () => {
+        if (abort.signal.aborted || transport.isAuthExpired()) return
         if (unboundTask) {
           await unboundTask()
           return
@@ -610,16 +618,6 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       unsubscribers.push(
         dependencies.client.on('notice', (payload) => {
           if (abort.signal.aborted || transport.isAuthExpired() || !isDaemonNotice(payload)) return
-          // Profile invalidations are consumed by the Web client. They deliberately carry
-          // profile scope instead of a session id, so channel routing must ignore them before
-          // narrowing to the session-scoped notice variants below.
-          if (
-            payload.kind === 'packages_changed' ||
-            payload.kind === 'tree_changed' ||
-            payload.kind === 'decisions_changed' ||
-            payload.kind === 'credential_deleted'
-          )
-            return
           const text = noticeText(payload)
           if (text === null) return
           const matching = [...targets].filter(
@@ -750,11 +748,8 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     }
   }
 
-  function watchApproval(
-    key: string,
-    session: BoundSession,
-    target: { chatId: string; threadId?: string },
-  ): void {
+  function watchApproval(key: string, session: BoundSession, target: ChatTarget): void {
+    if (abort.signal.aborted || transport.isAuthExpired()) return
     const current = approvalWatches.get(key)
     if (current?.session === session) return
     current?.dispose()

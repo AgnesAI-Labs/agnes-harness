@@ -1259,7 +1259,7 @@ it('preserves bindings on default workspace/agent edits, suspends on allowedWork
   const viewAfterNarrow = (await runtime.session!(sessionA)) as { instances: { id: string }[] }
   expect(viewAfterNarrow.instances.map((row) => row.id)).toEqual(['second'])
   await expect(
-    runtime.binding!('unbind', { instanceId: 'first', expectedVersion: 0 }, sessionA),
+    runtime.binding!('update', { instanceId: 'first', mode: 'sync', expectedVersion: 0 }, sessionA),
   ).rejects.toThrow('workspace')
   expect(await runtime.session!(sessionB)).toMatchObject({
     instances: [{ id: 'first', bindings: [{ state: 'active' }] }],
@@ -2308,6 +2308,20 @@ it('persists bounded per-instance checkpoints across supervised restarts, enforc
   cyclic.self = cyclic
   await expect(cpA1!.set(cyclic as never)).rejects.toThrow()
   await expect(cpA1!.set({ bad: undefined } as never)).rejects.toThrow()
+  // TOCTOU getter bypass: validateCheckpointPayload must evaluate each property once on a fresh clone.
+  let getterReads = 0
+  const toctouPayload: Record<string, unknown> = {}
+  Object.defineProperty(toctouPayload, 'cursor', {
+    enumerable: true,
+    get() {
+      getterReads++
+      return getterReads === 1 ? 'ok' : nest(100)
+    },
+  })
+  await cpA1!.set(toctouPayload as never)
+  expect(getterReads).toBe(1)
+  expect(await cpA1!.get()).toEqual({ cursor: 'ok' })
+  await cpA1!.set({ cursor: 'abc', seq: 42 })
   expect(await cpA1!.get()).toEqual({ cursor: 'abc', seq: 42 })
 
   // Depth === 8 is allowed, then restore cursor payload for restart check.
@@ -2706,7 +2720,7 @@ it('persists per-binding capabilities (fail-closed), exposes adapterCapabilities
   )
   await vi.waitFor(() => expect(inboundCount()).toBe(promptsBefore + 1))
 
-  // Unbind immediately invalidates sessionAttachments and retained post closure
+  // Unbind immediately invalidates sessionAttachments and retained post closure with CHANNEL_UNAVAILABLE
   await runtime.binding!(
     'unbind',
     {
@@ -2717,5 +2731,512 @@ it('persists per-binding capabilities (fail-closed), exposes adapterCapabilities
     session,
   )
   expect(runtime.sessionAttachments?.(session.id)).toEqual([])
-  await expect(syncedAttachment.post('Late post', 'tool:late-1')).rejects.toThrow(/unavailable/i)
+  await expect(syncedAttachment.post('Late post', 'tool:late-1')).rejects.toMatchObject({
+    message: expect.stringMatching(/unavailable/i),
+    data: { code: 'CHANNEL_UNAVAILABLE' },
+  })
+})
+
+it('uses connected onStateChange accountId for listChats, avoids leaking row.key on provisional targets, and upgrades live lanes on observe() or subsequent discovery', async () => {
+  // Part A: onStateChange({ status: 'connected', accountId: 'bot-real' }) supplies real accountId to discoverRowChats.
+  {
+    const f = await fixture()
+    const approvalCalls: unknown[] = []
+    const interactions: NonNullable<
+      import('../src/bridge-instance.js').ChannelBridgeOptions['interactions']
+    > = {
+      surface: async () => ({ seq: 1, revision: 1, commandId: 'c', digest: '0'.repeat(64) }) as never,
+      approval: async (params, cred) => {
+        approvalCalls.push({ params, cred })
+        return { seq: 2, revision: 2, commandId: params.commandId, digest: '0'.repeat(64) }
+      },
+    }
+    const provider: ChannelProvider = {
+      ...f.provider,
+      create() {
+        const adapter = new FakeChannel()
+        const origConnect = adapter.connect.bind(adapter)
+        adapter.connect = async (options) => {
+          await origConnect(options)
+          options.onStateChange?.({ status: 'connected', accountId: 'bot-real' })
+        }
+        adapter.capabilities = () => ({ ...FAKE_MANIFEST.capabilities, read: { chats: true } })
+        Object.assign(adapter, {
+          listChats: async () => ({ chats: [{ id: 'grp-real', name: 'Real Group', chatType: 'group' }] }),
+        })
+        f.adapters.push(adapter)
+        return adapter
+      },
+    }
+    const inst: ChannelInstance = {
+      id: 'state-acct',
+      mode: 'shared',
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime = await startChannelBridge(provider, f.init, { ...f.options, interactions })
+    cleanups.push(f.stop)
+    const session = { id: 'sess-real-acct', workspace: f.root }
+    f.clients[0]!.setTimeline(session.id, {
+      sessionId: session.id,
+      upto: 0,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+    const view = (await runtime.session!(session)) as {
+      instances: { version: number; targets: { id: string; label: string }[] }[]
+    }
+    await runtime.binding!(
+      'bind',
+      {
+        instanceId: 'state-acct',
+        targetId: view.instances[0]!.targets[0]!.id,
+        capabilities: { postMessage: true },
+        expectedVersion: view.instances[0]!.version,
+      },
+      session,
+    )
+    expect(runtime.sessionAttachments?.(session.id)?.[0]?.accountId).toBe('bot-real')
+
+    // Send an approval card and click it with event.accountId = 'bot-real' -> interactions.ts must match!
+    f.clients[0]!.setTimeline(session.id, {
+      sessionId: session.id,
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [
+        {
+          kind: 'approval',
+          id: 'ap-real',
+          seq: 1,
+          state: 'pending',
+          summary: 'deploy',
+          risk: 'destructive',
+          options: ['allow_once', 'reject_once'],
+          decisionRef: { sessionId: session.id, id: 'ap-1', revision: 1 },
+        },
+      ],
+    })
+    f.clients[0]!.pushEvent(session.id, {
+      seq: 1,
+      ts: '2026-12-03T00:00:00Z',
+      id: 'ev-real-1',
+      type: 'turn/end',
+      data: {},
+      actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+      origin: 'principal',
+      trust: 'trusted',
+      _meta: { promptTurnId: '1', eventSequence: 1, generation: 1, lane: 'main', phase: 'event' },
+    } as never)
+    await vi.waitFor(() => expect(f.adapters[0]!.sent).toHaveLength(1))
+    expect(f.adapters[0]!.sent[0]!.target.accountId).toBe('bot-real')
+    f.adapters[0]!.emit(
+      click(`appr:${session.id}/ap-1/1:allow_once`, {
+        eventId: 'click-real',
+        accountId: 'bot-real',
+        chat: { id: 'grp-real', type: 'group' },
+        cardBizId: f.adapters[0]!.sent[0]!.ref.messageId,
+      }),
+    )
+    await vi.waitFor(() => expect(approvalCalls).toHaveLength(1))
+    await f.stop()
+  }
+
+  // Part B: Provisional discovery never leaks row.key; observe() and subsequent discovery upgrade binding.targetId + live outbound lane.
+  {
+    const f = await fixture()
+    const approvalCalls: unknown[] = []
+    const interactions: NonNullable<
+      import('../src/bridge-instance.js').ChannelBridgeOptions['interactions']
+    > = {
+      surface: async () => ({ seq: 1, revision: 1, commandId: 'c', digest: '0'.repeat(64) }) as never,
+      approval: async (params, cred) => {
+        approvalCalls.push({ params, cred })
+        return { seq: 2, revision: 2, commandId: params.commandId, digest: '0'.repeat(64) }
+      },
+    }
+    let reportState: import('../src/adapter.js').ConnectOptions['onStateChange']
+    const provider: ChannelProvider = {
+      ...f.provider,
+      create() {
+        const adapter = new FakeChannel()
+        const origConnect = adapter.connect.bind(adapter)
+        adapter.connect = async (options) => {
+          reportState = options.onStateChange
+          await origConnect(options)
+        }
+        adapter.capabilities = () => ({ ...FAKE_MANIFEST.capabilities, read: { chats: true } })
+        Object.assign(adapter, {
+          listChats: async () => ({
+            chats: [
+              { id: 'grp-obs', name: 'Observed Group', chatType: 'group' },
+              { id: 'grp-disc', name: 'Discovered Group', chatType: 'group' },
+            ],
+          }),
+        })
+        f.adapters.push(adapter)
+        return adapter
+      },
+    }
+    const inst: ChannelInstance = {
+      id: 'prov',
+      mode: 'shared',
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime = await startChannelBridge(provider, f.init, { ...f.options, interactions })
+    cleanups.push(f.stop)
+    const adapter = f.adapters[0]!
+    const client = f.clients[0]!
+    const sessObs = { id: 'sess-obs', workspace: f.root }
+    const sessDisc = { id: 'sess-disc', workspace: f.root }
+    for (const s of [sessObs, sessDisc]) {
+      client.setTimeline(s.id, {
+        sessionId: s.id,
+        upto: 0,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [],
+      })
+    }
+
+    const view1 = (await runtime.session!(sessObs)) as {
+      instances: { version: number; targets: { id: string; label: string }[] }[]
+    }
+    const obsProvId = view1.instances[0]!.targets.find((t) => t.label === 'Observed Group')!.id
+    const discProvId = view1.instances[0]!.targets.find((t) => t.label === 'Discovered Group')!.id
+
+    const boundObs = (await runtime.binding!(
+      'bind',
+      {
+        instanceId: 'prov',
+        targetId: obsProvId,
+        capabilities: { postMessage: true },
+        expectedVersion: view1.instances[0]!.version,
+      },
+      sessObs,
+    )) as { version: number }
+    await runtime.binding!(
+      'bind',
+      {
+        instanceId: 'prov',
+        targetId: discProvId,
+        capabilities: { postMessage: true },
+        expectedVersion: boundObs.version,
+      },
+      sessDisc,
+    )
+
+    // While provisional, accountId MUST NOT leak synthetic row.key in sessionAttachments or outbound sends!
+    expect(runtime.sessionAttachments?.(sessObs.id)?.[0]?.accountId).toBeUndefined()
+    await runtime.sessionAttachments?.(sessObs.id)?.[0]?.post('provisional post', 'dk-prov-1')
+    expect(adapter.sent.at(-1)?.target.accountId).toBeUndefined()
+
+    // Upgrade grp-obs via observe(): binding.targetId AND live outbound lane accountId must update immediately.
+    adapter.emit({
+      kind: 'message',
+      eventId: 'obs-upgrade-1',
+      messageId: 'obs-upgrade-1',
+      accountId: 'bot-upgraded',
+      text: '@bot hello',
+      attachments: [],
+      at: '2026-12-03T00:01:00Z',
+      chat: { id: 'grp-obs', type: 'group' },
+      sender: { userId: 'alice', raw: {} },
+      mentions: { bot: true, replyToBot: false, quoteBot: false },
+    })
+    await vi.waitFor(() =>
+      expect(runtime.sessionAttachments?.(sessObs.id)?.[0]?.accountId).toBe('bot-upgraded'),
+    )
+    expect(runtime.sessionAttachments?.(sessObs.id)?.[0]?.targetId).not.toBe(obsProvId)
+
+    // Subsequent approval card sent on the ALREADY-ATTACHED live lane must carry accountId = 'bot-upgraded' and match cardAction!
+    client.setTimeline(sessObs.id, {
+      sessionId: sessObs.id,
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [
+        {
+          kind: 'approval',
+          id: 'ap-obs',
+          seq: 1,
+          state: 'pending',
+          summary: 'approve obs',
+          risk: 'destructive',
+          options: ['allow_once', 'reject_once'],
+          decisionRef: { sessionId: sessObs.id, id: 'ap-obs-1', revision: 1 },
+        },
+      ],
+    })
+    client.pushEvent(sessObs.id, {
+      seq: 1,
+      ts: '2026-12-03T00:01:01Z',
+      id: 'ev-obs-1',
+      type: 'turn/end',
+      data: {},
+      actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+      origin: 'principal',
+      trust: 'trusted',
+      _meta: { promptTurnId: '1', eventSequence: 1, generation: 1, lane: 'main', phase: 'event' },
+    } as never)
+    await vi.waitFor(() =>
+      expect(adapter.sent.some((row) => row.msg.blocks.some((b) => b.kind === 'approval'))).toBe(true),
+    )
+    const obsCard = adapter.sent.find((row) => row.msg.blocks.some((b) => b.kind === 'approval'))!
+    expect(obsCard.target.accountId).toBe('bot-upgraded')
+    adapter.emit(
+      click(`appr:${sessObs.id}/ap-obs-1/1:allow_once`, {
+        eventId: 'click-obs-upgraded',
+        accountId: 'bot-upgraded',
+        chat: { id: 'grp-obs', type: 'group' },
+        cardBizId: obsCard.ref.messageId,
+      }),
+    )
+    await vi.waitFor(() => expect(approvalCalls).toHaveLength(1))
+
+    // Upgrade grp-disc via subsequent discovery (mergeDiscoveredChats) using onStateChange / knownAccountId.
+    reportState?.({ status: 'connected', accountId: 'bot-upgraded' })
+    await runtime.session!(sessDisc)
+    const discAttachment = runtime.sessionAttachments?.(sessDisc.id)?.[0]
+    expect(discAttachment?.accountId).toBe('bot-upgraded')
+    expect(discAttachment?.targetId).not.toBe(discProvId)
+
+    // Subsequent assistant message on grp-disc's ALREADY-ATTACHED live lane must carry accountId = 'bot-upgraded'.
+    client.setTimeline(sessDisc.id, {
+      sessionId: sessDisc.id,
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [{ kind: 'assistant', id: 'a-disc-1', seq: 1, text: 'hello disc' }],
+    })
+    client.pushEvent(sessDisc.id, {
+      seq: 1,
+      ts: '2026-12-03T00:01:02Z',
+      id: 'ev-disc-1',
+      type: 'turn/end',
+      data: {},
+      actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+      origin: 'principal',
+      trust: 'trusted',
+      _meta: { promptTurnId: '1', eventSequence: 1, generation: 1, lane: 'main', phase: 'event' },
+    } as never)
+    await vi.waitFor(() =>
+      expect(
+        adapter.sent.some(
+          (row) => row.target.chatId === 'grp-disc' && row.target.accountId === 'bot-upgraded',
+        ),
+      ).toBe(true),
+    )
+  }
+})
+
+it('validates allowFrom bounds/entries and refuses prototype-property credentialRefs bypass', async () => {
+  for (const allowFrom of [
+    [''],
+    [123 as unknown as string],
+    ['x'.repeat(257)],
+    Array.from({ length: 1025 }, (_, i) => `u-${i}`),
+  ]) {
+    const f = await fixture()
+    Object.assign(f.init, {
+      config: { instances: [{ ...f.instance, allowFrom }] },
+    })
+    await expect(startChannelBridge(f.provider, f.init, f.options)).rejects.toThrow(/Invalid/i)
+  }
+
+  const fProto = await fixture()
+  fProto.provider = {
+    ...fProto.provider,
+    manifest: {
+      ...FAKE_MANIFEST,
+      credentials: { required: ['toString'], optional: [], exposes: [] },
+    },
+  }
+  Object.assign(fProto.init, {
+    config: { instances: [{ ...fProto.instance, credentialRefs: {} }] },
+  })
+  await expect(startChannelBridge(fProto.provider, fProto.init, fProto.options)).rejects.toThrow(
+    /declared secret references/i,
+  )
+})
+
+it('allows unbind when workspace is deleted, excluded by allowedWorkspaces, switched to dedicated, or instance is in recovery mode, and emits CHANNEL_UNAVAILABLE on stopped/revoked post', async () => {
+  const f = await fixture()
+  const deletedWs = await mkdtemp(join(tmpdir(), 'agh-deleted-ws-'))
+  cleanups.push(() => rm(deletedWs, { recursive: true, force: true }))
+  const otherWs = await mkdtemp(join(tmpdir(), 'agh-other-ws-'))
+  cleanups.push(() => rm(otherWs, { recursive: true, force: true }))
+
+  const instA: ChannelInstance = {
+    id: 'inst-a',
+    mode: 'shared',
+    credentialRefs: {},
+    allowFrom: [],
+    requireMention: true,
+  }
+  const instB: ChannelInstance = {
+    id: 'inst-b',
+    mode: 'shared',
+    credentialRefs: {},
+    allowFrom: [],
+    requireMention: true,
+    config: { canFail: true },
+  }
+  let failInstB = false
+  const provider: ChannelProvider = {
+    ...f.provider,
+    create({ config }) {
+      const adapter = new FakeChannel()
+      if (failInstB && (config as { canFail?: boolean })?.canFail) {
+        adapter.connect = async () => {
+          throw new Error('offline')
+        }
+      }
+      f.adapters.push(adapter)
+      return adapter
+    },
+  }
+  Object.assign(f.init, { config: { instances: [instA, instB] } })
+  const runtime = await startChannelBridge(provider, f.init, f.options)
+  cleanups.push(f.stop)
+
+  const sessDeleted = { id: 'sess-deleted-ws', workspace: deletedWs }
+  const sessNarrow = { id: 'sess-narrow-ws', workspace: f.root }
+  const sessDedicated = { id: 'sess-dedicated', workspace: f.root }
+  const sessRecovery = { id: 'sess-recovery', workspace: f.root }
+  for (const s of [sessDeleted, sessNarrow, sessDedicated, sessRecovery]) {
+    for (const c of f.clients) {
+      c.setTimeline(s.id, {
+        sessionId: s.id,
+        upto: 0,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [],
+      })
+    }
+  }
+
+  // Seed chats on inst-a and inst-b.
+  f.adapters[0]!.emit(dm('c1', { eventId: 'ub-1', chat: { id: 'c-del', type: 'dm' } }))
+  f.adapters[0]!.emit(dm('c2', { eventId: 'ub-2', chat: { id: 'c-narrow', type: 'dm' } }))
+  f.adapters[0]!.emit(dm('c3', { eventId: 'ub-3', chat: { id: 'c-ded', type: 'dm' } }))
+  f.adapters[1]!.emit(dm('c4', { eventId: 'ub-4', chat: { id: 'c-rec', type: 'dm' } }))
+
+  const viewA = (await runtime.session!(sessDeleted)) as {
+    instances: { id: string; version: number; targets: { id: string; label: string }[] }[]
+  }
+  const rowA = viewA.instances.find((r) => r.id === 'inst-a')!
+  const rowB = viewA.instances.find((r) => r.id === 'inst-b')!
+  const [tDel, tNarrow, tDed] = rowA.targets.map((t) => t.id) as [string, string, string]
+  const tRec = rowB.targets[0]!.id
+
+  const b1 = (await runtime.binding!(
+    'bind',
+    { instanceId: 'inst-a', targetId: tDel, expectedVersion: rowA.version },
+    sessDeleted,
+  )) as { version: number }
+  const b2 = (await runtime.binding!(
+    'bind',
+    {
+      instanceId: 'inst-a',
+      targetId: tNarrow,
+      capabilities: { postMessage: true },
+      expectedVersion: b1.version,
+    },
+    sessNarrow,
+  )) as { version: number }
+  const b3 = (await runtime.binding!(
+    'bind',
+    { instanceId: 'inst-a', targetId: tDed, expectedVersion: b2.version },
+    sessDedicated,
+  )) as { version: number }
+  await runtime.binding!(
+    'bind',
+    { instanceId: 'inst-b', targetId: tRec, expectedVersion: rowB.version },
+    sessRecovery,
+  )
+
+  // Retain an attachment before revoking postMessage capability -> post() must throw CHANNEL_UNAVAILABLE.
+  const narrowAttachment = runtime.sessionAttachments?.(sessNarrow.id)?.[0]
+  expect(narrowAttachment).toBeDefined()
+
+  // (a) Delete workspace directory from disk -> unbind still succeeds!
+  await rm(deletedWs, { recursive: true, force: true })
+  // Foreign session must NOT be able to unbind sessDeleted's binding!
+  await expect(
+    runtime.binding!(
+      'unbind',
+      { instanceId: 'inst-a', targetId: tDel, expectedVersion: b3.version },
+      { id: 'foreign-session', workspace: deletedWs },
+    ),
+  ).rejects.toThrow()
+  const afterDel = (await runtime.binding!(
+    'unbind',
+    { instanceId: 'inst-a', targetId: tDel, expectedVersion: b3.version },
+    sessDeleted,
+  )) as { version: number; bindings: unknown[] }
+  expect(afterDel.bindings).toEqual([])
+
+  // (b) Narrow allowedWorkspaces to exclude f.root -> post() throws CHANNEL_UNAVAILABLE and unbind succeeds!
+  await runtime.reconfigure!({
+    instances: [{ ...instA, allowedWorkspaces: [otherWs] }, instB],
+  })
+  await expect(narrowAttachment!.post('blocked', 'dk-blocked-1')).rejects.toMatchObject({
+    data: { code: 'CHANNEL_UNAVAILABLE' },
+  })
+  const afterNarrow = (await runtime.binding!(
+    'unbind',
+    { instanceId: 'inst-a', targetId: tNarrow, expectedVersion: afterDel.version },
+    sessNarrow,
+  )) as { version: number; bindings: unknown[] }
+  expect(afterNarrow.bindings).toEqual([])
+
+  // (b2) Switch inst-a to mode: 'dedicated' -> unbind succeeds!
+  await runtime.reconfigure!({
+    instances: [{ ...instA, mode: 'dedicated' }, instB],
+  })
+  const statusDedicated = runtime.status() as {
+    instances: { id: string; version: number; bindings: { sessionId: string }[] }[]
+  }
+  const instAVersion = statusDedicated.instances.find((r) => r.id === 'inst-a')!.version
+  const afterDedicated = (await runtime.binding!(
+    'unbind',
+    { instanceId: 'inst-a', targetId: tDed, expectedVersion: instAVersion },
+    sessDedicated,
+  )) as { bindings: unknown[] }
+  expect(afterDedicated.bindings).toEqual([])
+
+  // (c) Restart bridge with inst-b failing into recovery mode (!runner) while inst-a is healthy -> unbind on inst-b succeeds!
+  await f.stop()
+  failInstB = true
+  const recovered = await startChannelBridge(provider, f.init, f.options)
+  const recoveryStatus = recovered.status() as {
+    instances: { id: string; recovery?: boolean; version: number; bindings: { sessionId: string }[] }[]
+  }
+  const failedRow = recoveryStatus.instances.find((r) => r.id === 'inst-b')!
+  expect(failedRow.recovery).toBe(true)
+  expect(failedRow.bindings).toHaveLength(1)
+  const afterRecoveryUnbind = (await recovered.binding!(
+    'unbind',
+    { instanceId: 'inst-b', targetId: tRec, expectedVersion: failedRow.version },
+    sessRecovery,
+  )) as { bindings: unknown[] }
+  expect(afterRecoveryUnbind.bindings).toEqual([])
+  expect(
+    (recovered.status() as { instances: { id: string; bindings: unknown[] }[] }).instances.find(
+      (r) => r.id === 'inst-b',
+    )?.bindings,
+  ).toEqual([])
 })

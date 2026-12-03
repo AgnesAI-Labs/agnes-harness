@@ -307,6 +307,11 @@ export async function startChannelBridge(
       },
       async binding(action, input, session) {
         assertCurrent()
+        if (action === 'unbind') {
+          const row = liveRows().find((row) => row.id === input.instanceId)
+          if (!row) throw new Error('Channel workspace differs from session')
+          return await row.bindings.change(action, input, session.id)
+        }
         const workspace = await realpath(session.workspace)
         const row = liveRows().find((row) => row.id === input.instanceId && workspaceAllowed(row, workspace))
         if (!row) throw new Error('Channel workspace differs from session')
@@ -434,13 +439,17 @@ function buildSessionAttachments(
           return reads
         },
         async post(text, deliveryKey) {
-          assertCurrent()
           if (isStopped() || row.rowStopping || row.rowEnded || row.failed || !row.active)
-            throw new Error('Channel instance is unavailable')
+            throw channelUnavailableError('Channel instance is unavailable')
+          try {
+            assertCurrent()
+          } catch {
+            throw channelUnavailableError('Channel instance is unavailable')
+          }
           const live = row.bindings
             .activeForSession(sessionId)
             .find((item) => item.targetId === binding.targetId && item.capabilities.postMessage)
-          if (!live) throw new Error('Channel binding is unavailable')
+          if (!live) throw channelUnavailableError('Channel binding is unavailable')
           const target: ChatTarget = {
             chatId: live.chatId,
             ...(live.accountId ? { accountId: live.accountId } : {}),
@@ -458,4 +467,8 @@ function buildSessionAttachments(
     }
   }
   return out
+}
+
+function channelUnavailableError(message: string): Error & { data: { code: 'CHANNEL_UNAVAILABLE' } } {
+  return Object.assign(new Error(message), { data: { code: 'CHANNEL_UNAVAILABLE' as const } })
 }

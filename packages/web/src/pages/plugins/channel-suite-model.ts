@@ -144,6 +144,21 @@ export function resolveChannelSuites({
   return suites
 }
 
+function waitForPoll(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export async function pollPackageOperation(
   api: PluginAdminApi,
   operationId: string,
@@ -153,8 +168,9 @@ export async function pollPackageOperation(
   const deadline = Date.now() + POLL_TIMEOUT_MS
   while (!signal.aborted && Date.now() < deadline) {
     const operation = await api.operation(operationId)
+    signal.throwIfAborted()
     if (terminal(operation)) return operation
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+    await waitForPoll(POLL_INTERVAL_MS, signal)
   }
   signal.throwIfAborted()
   throw new Error(timeoutMessage)
@@ -254,31 +270,34 @@ export async function installSuiteMember(
   permissions: Readonly<{ canTrust: boolean; canActivate: boolean }>,
   signal: AbortSignal,
   t: Text,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true } | { ok: false; installed: boolean; error: string }> {
   const timeout = t('market.channelSuite.error.timeout')
   const fallback = t('market.channelSuite.error.installFailed')
+  let installed = false
   try {
     signal.throwIfAborted()
     const installedReceipt = await api.install(preview.source, preview.integrity)
     const installedOp = await pollPackageOperation(api, installedReceipt.operationId, signal, timeout)
     if (installedOp.state !== 'completed')
-      return { ok: false, error: installedOp.error?.safeMessage ?? fallback }
+      return { ok: false, installed: false, error: installedOp.error?.safeMessage ?? fallback }
+    installed = true
 
     if (preview.capabilityHash && permissions.canTrust) {
       const trustReceipt = await api.trust(preview.id, preview.integrity, preview.capabilityHash)
       const trustOp = await pollPackageOperation(api, trustReceipt.operationId, signal, timeout)
-      if (trustOp.state !== 'completed') return { ok: false, error: trustOp.error?.safeMessage ?? fallback }
+      if (trustOp.state !== 'completed')
+        return { ok: false, installed: true, error: trustOp.error?.safeMessage ?? fallback }
 
       if (permissions.canActivate) {
         const enableReceipt = await api.enable(preview.id)
         const enableOp = await pollPackageOperation(api, enableReceipt.operationId, signal, timeout)
         if (enableOp.state !== 'completed')
-          return { ok: false, error: enableOp.error?.safeMessage ?? fallback }
+          return { ok: false, installed: true, error: enableOp.error?.safeMessage ?? fallback }
       }
     }
     return { ok: true }
   } catch (error) {
     if (signal.aborted) throw error
-    return { ok: false, error: errorText(error, fallback) }
+    return { ok: false, installed, error: errorText(error, fallback) }
   }
 }

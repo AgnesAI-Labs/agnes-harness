@@ -1384,4 +1384,45 @@ describe('Outbound', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('invokes onSent for deliverNode, recoverIntent, and sendNotice so echoes are tracked', async () => {
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+    const { session } = await cache.get('k')
+    const refs = new RefStore(':memory:')
+    const sentRefs: MessageRef[] = []
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: FAKE_MANIFEST.limits,
+      log,
+      rates: { sessionPerSec: 10_000 },
+      onSent: (ref) => sentRefs.push(ref),
+    })
+    refs.putIntent('k', session.id, {
+      nodeId: 'recovered-1',
+      hash: 'h-rec',
+      index: 0,
+      pieceHash: 'p-rec',
+      piece: { blocks: [{ kind: 'text', markdown: 'recovered text' }] },
+      target: { chatId: 'chat-1', deliveryKey: 'dk-rec' },
+      parts: [],
+      isUpdate: false,
+    })
+    outbound.attach('k', session, { chatId: 'chat-1' })
+    client.setTimeline('k', timeline([{ kind: 'assistant', id: 'a-1', seq: 1, text: 'assistant reply' }], 1))
+    try {
+      await outbound.flush('k')
+      await outbound.sendNotice('k', { blocks: [{ kind: 'text', markdown: 'notice text' }] }, 'dk-notice')
+      expect(adapter.sent).toHaveLength(3)
+      expect(sentRefs.map((ref) => ref.messageId)).toEqual(adapter.sent.map((row) => row.ref.messageId))
+    } finally {
+      await outbound.stop()
+      refs.close()
+    }
+  })
 })

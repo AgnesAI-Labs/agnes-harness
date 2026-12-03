@@ -113,8 +113,9 @@ export function createChannelAdapter(input: {
     manifest,
 
     async connect(options: ConnectOptions): Promise<void> {
+      const startEpoch = epoch
       await detach()
-      if (options.signal.aborted) return
+      if (epoch !== startEpoch + 1 || options.signal.aborted) return
       const myEpoch = ++epoch
       const controller = new AbortController()
       const handleAbort = () => {
@@ -125,7 +126,7 @@ export function createChannelAdapter(input: {
       connectionAbort = controller
       options.signal.addEventListener('abort', handleAbort, { once: true })
 
-      connection = await gateway.connect({
+      const opened = await gateway.connect({
         credentials: options.credentials,
         config,
         signal: controller.signal,
@@ -135,6 +136,11 @@ export function createChannelAdapter(input: {
           options.onEvent(event)
         },
       })
+      if (myEpoch !== epoch || controller.signal.aborted || options.signal.aborted) {
+        await opened.close()
+        return
+      }
+      connection = opened
       options.log.info('channel adapter connected', { channel: manifest.id })
     },
 

@@ -1,11 +1,14 @@
 /** @vitest-environment happy-dom */
 
+import { Context } from '@agnes/cordis'
 import { attachmentLink, userImagePolicy } from '@agnes/protocol'
 import type { Session } from '@agnes/sdk/browser'
+import { SessionService } from '@agnes/web-client'
 import { Composer, type ComposerDependencies, type ComposerHandle, type ComposerView } from '@agnes/web-units'
 import { act, createElement, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createSessionController } from '../src/app/session-controller.js'
 import { SessionBindingOwner } from '../src/app/session-owner.js'
 import { createSubmissionController } from '../src/app/submission-controller.js'
 import { SubmissionOwner } from '../src/app/submission-owner.js'
@@ -301,7 +304,10 @@ it('clears stale draft channel selection when workspace switches', () => {
 
 it('aborts first draft submission fail-closed when channels.sessionBind fails, preserves draft, and supports Retry / Send locally / Cancel', async () => {
   document.documentElement.lang = 'en'
-  const createHarness = (bindBehavior: () => Promise<unknown>) => {
+  const createHarness = (
+    bindBehavior: () => Promise<unknown>,
+    sessionListBehavior?: () => Promise<unknown>,
+  ) => {
     const binding = new SessionBindingOwner()
     const submissions = new SubmissionOwner(binding)
     const prompt = vi.fn(async () => ({ reason: 'completed' }))
@@ -315,10 +321,35 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
     const sessionNew = vi.fn(async () => created)
     const channelCall = vi.fn(async (method: string, _params: unknown) => {
       if (method === 'channels.sessionBind') return bindBehavior()
+      if (method === 'channels.sessionList') {
+        return sessionListBehavior
+          ? sessionListBehavior()
+          : {
+              channels: [
+                {
+                  extension: 'plugin/feishu',
+                  providerId: 'feishu',
+                  instances: [
+                    {
+                      id: 'bot-feishu-1',
+                      label: 'Release Bot',
+                      version: 3,
+                      connection: { channel: 'connected', daemon: 'connected' },
+                      targets: [
+                        { id: 'd'.repeat(32), label: 'Release Chat', confirmed: true, unavailable: false },
+                      ],
+                      bindings: [],
+                    },
+                  ],
+                },
+              ],
+            }
+      }
       throw new Error(`unexpected ${method}`)
     })
     let draft = 'Ship the release notes'
     const showError = vi.fn()
+    const openCalls: Record<string, unknown>[] = []
     const context = {
       submissions,
       client: { session: { new: sessionNew } },
@@ -352,7 +383,8 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
       loopCatalogPending: false,
       modelSelectionSeq: 0,
       notice: { setText: vi.fn(), setKind: vi.fn() },
-      open: async (_id: string, _options: Record<string, unknown>) => {
+      open: async (_id: string, options: Record<string, unknown>) => {
+        openCalls.push(options)
         context.draftingNew = false
         context.sessionYoloEnabled = false
         binding.attach(binding.capture(), { session: created })
@@ -396,13 +428,14 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
       controller,
       sessionNew,
       channelCall,
+      openCalls,
       prompt,
       showError,
       getDraft: () => draft,
     }
   }
 
-  // Case 1: Fail-closed on bind rejection, then Retry reuses created sessionId & stable commandId.
+  // Case 1: Fail-closed on bind rejection, then Retry reuses created sessionId & stable commandId when version is unchanged.
   let shouldFail = true
   const h1 = createHarness(async () => {
     if (shouldFail) throw new Error('Channel target already bound')
@@ -438,11 +471,12 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
     const firstBindParams = h1.channelCall.mock.calls[0]?.[1] as {
       sessionId: string
       commandId: string
+      expectedVersion: number
     }
     expect(firstBindParams.sessionId).toBe('draft-session-1')
     expect(firstBindParams.commandId).toBeTruthy()
 
-    // Retry bind & send: reuses the SAME created sessionId and stable commandId.
+    // Retry bind & send: reuses the SAME created sessionId and stable commandId when version is still 3.
     shouldFail = false
     const retryBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')
     expect(retryBtn).not.toBeNull()
@@ -450,8 +484,9 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
 
     await vi.waitFor(() => expect(h1.prompt).toHaveBeenCalledTimes(1))
     expect(h1.sessionNew).toHaveBeenCalledTimes(1)
-    expect(h1.channelCall).toHaveBeenCalledTimes(2)
-    expect(h1.channelCall.mock.calls[1]?.[1]).toEqual(firstBindParams)
+    const bindCalls1 = h1.channelCall.mock.calls.filter(([method]) => method === 'channels.sessionBind')
+    expect(bindCalls1).toHaveLength(2)
+    expect(bindCalls1[1]?.[1]).toEqual(firstBindParams)
     expect(draftChannelState.getSnapshot().selection).toBeUndefined()
     expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
     expect(changed).toHaveBeenCalled()
@@ -485,7 +520,7 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
   await act(async () => localBtn!.click())
   await vi.waitFor(() => expect(h2.prompt).toHaveBeenCalledTimes(1))
   expect(h2.sessionNew).toHaveBeenCalledTimes(1)
-  expect(h2.channelCall).toHaveBeenCalledTimes(1)
+  expect(h2.channelCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(1)
   expect(draftChannelState.getSnapshot().selection).toBeUndefined()
 
   // Case 3: Cancel dismisses the error and preserves draft text without sending.
@@ -513,4 +548,180 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
   expect(draftChannelState.getSnapshot().selection).toBeUndefined()
   expect(h3.prompt).not.toHaveBeenCalled()
   expect(h3.getDraft()).toBe('Ship the release notes')
+
+  // Case 4 (Finding 1): When attachment/reference opens session BEFORE first Send, first Send STILL runs fail-closed bind!
+  await act(async () => resetDraftChannelRuntime())
+  let preOpenFail = true
+  const h4 = createHarness(async () => {
+    if (preOpenFail) throw new Error('Bind failed after attachment open')
+    return { version: 4, bindings: [] }
+  })
+  draftChannelState.setWorkspace('/work/release')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-feishu-1',
+    targetId: 'd'.repeat(32),
+    targetLabel: 'Release Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 3,
+  })
+  await expect(h4.controller.prepareAttachmentSession()).resolves.toBe('draft-session-1')
+  expect(h4.openCalls[0]).toMatchObject({ preserveDraftChannel: true, carryDraft: true })
+  expect(draftChannelState.getSnapshot().pendingSessionId).toBe('draft-session-1')
+  await act(async () => h4.controller.submitComposer())
+  await vi.waitFor(() => expect(draftChannelState.getSnapshot().bindError).toBeDefined())
+  expect(h4.prompt).not.toHaveBeenCalled()
+  expect(h4.getDraft()).toBe('Ship the release notes')
+  preOpenFail = false
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.click())
+  await vi.waitFor(() => expect(h4.prompt).toHaveBeenCalledTimes(1))
+
+  // Case 5 (Finding 9): Retry refreshes stale expectedVersion via channels.sessionList and mints a fresh commandId;
+  // if target became unavailable, Retry fails closed without calling channels.sessionBind.
+  await act(async () => resetDraftChannelRuntime())
+  let serverVersion = 5
+  let targetUnavailable = false
+  let conflictOnce = true
+  const h5 = createHarness(
+    async () => {
+      if (conflictOnce) {
+        conflictOnce = false
+        throw new Error('VERSION_CONFLICT')
+      }
+      return { version: serverVersion + 1, bindings: [] }
+    },
+    async () => ({
+      channels: [
+        {
+          extension: 'plugin/feishu',
+          providerId: 'feishu',
+          instances: [
+            {
+              id: 'bot-feishu-1',
+              label: 'Release Bot',
+              version: serverVersion,
+              connection: { channel: 'connected', daemon: 'connected' },
+              targets: [
+                {
+                  id: 'd'.repeat(32),
+                  label: 'Release Chat',
+                  confirmed: true,
+                  unavailable: targetUnavailable,
+                },
+              ],
+              bindings: [],
+            },
+          ],
+        },
+      ],
+    }),
+  )
+  draftChannelState.setWorkspace('/work/release')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-feishu-1',
+    targetId: 'd'.repeat(32),
+    targetLabel: 'Release Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 3,
+  })
+  await act(async () => h5.controller.submitComposer())
+  await vi.waitFor(() => expect(draftChannelState.getSnapshot().bindError).toBeDefined())
+  const staleBindParams = h5.channelCall.mock.calls.find(([m]) => m === 'channels.sessionBind')?.[1] as {
+    expectedVersion: number
+    commandId: string
+  }
+  expect(staleBindParams.expectedVersion).toBe(3)
+
+  // First retry sees target unavailable -> fails closed without calling sessionBind a second time.
+  targetUnavailable = true
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.click())
+  await vi.waitFor(() =>
+    expect(h5.channelCall).toHaveBeenCalledWith('channels.sessionList', { sessionId: 'draft-session-1' }),
+  )
+  expect(h5.channelCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(1)
+  expect(h5.prompt).not.toHaveBeenCalled()
+
+  // Next retry sees target available at version 5 -> updates expectedVersion to 5 and mints a NEW commandId.
+  targetUnavailable = false
+  serverVersion = 5
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.click())
+  await vi.waitFor(() => expect(h5.prompt).toHaveBeenCalledTimes(1))
+  const refreshedBindCalls = h5.channelCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')
+  expect(refreshedBindCalls).toHaveLength(2)
+  const secondBindParams = refreshedBindCalls[1]?.[1] as { expectedVersion: number; commandId: string }
+  expect(secondBindParams.expectedVersion).toBe(5)
+  expect(secondBindParams.commandId).not.toBe(staleBindParams.commandId)
+})
+
+it('clears draft channel state on forked open without preserveDraftChannel and gates DraftChannelBindBanner to active sessionId', async () => {
+  document.documentElement.lang = 'en'
+  const sessionService = new SessionService(new Context())
+  sessionService.setSession('session-s1')
+
+  draftChannelState.setWorkspace('/work/release')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-feishu-1',
+    targetId: 'd'.repeat(32),
+    targetLabel: 'Release Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+  })
+  draftChannelState.setBindError({
+    message: 'Target busy',
+    sessionId: 'session-s1',
+    commandId: 'cmd-s1',
+    mode: 'submit',
+  })
+
+  await act(async () => root.render(createElement(DraftChannelBindBanner, { session: sessionService })))
+  expect(host.querySelector('[data-testid="draft-channel-bind-error"]')).not.toBeNull()
+
+  // Switching active session to a forked/other session hides the banner even before state is cleared.
+  await act(async () => sessionService.setSession('session-forked-2'))
+  expect(host.querySelector('[data-testid="draft-channel-bind-error"]')).toBeNull()
+
+  // Opening a forked session (created without preserveDraftChannel) clears draftChannelState.
+  const binding = new SessionBindingOwner()
+  const forked = {
+    id: 'session-forked-2',
+    onPermissionRequest: () => () => {},
+    detach: async () => {},
+  } as unknown as Session
+  const sessionController = createSessionController(
+    {
+      sessionBinding: binding,
+      get current() {
+        return binding.session
+      },
+      clientModules: {
+        session: sessionService,
+        reconciler: { reconcileNow: async () => {} },
+      },
+      client: { session: { runtime: async () => ({}), list: async () => ({ items: [] }) } },
+      submissions: {},
+      references: { clear() {} },
+      selectComposerDraft() {},
+      topbarRuntime: { setStatus() {} },
+      approvalRuntime: { render() {} },
+      readOnlyController: { clear() {}, clearPreview() {}, preview: async () => {}, verify() {} },
+      clearSessionRecovery() {},
+      render() {},
+      renderControls() {},
+      renderer: { reset() {} },
+      sessionRows: [],
+      workspaceRows: [],
+      sessionTitles: new Map(),
+      receipts: new Map(),
+      t: (key: string) => key,
+    } as never,
+    binding,
+  )
+  // open() clears draftChannelState synchronously before awaiting live projection.
+  void sessionController.open('session-forked-2', { created: forked }).catch(() => undefined)
+  expect(draftChannelState.getSnapshot().selection).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
 })

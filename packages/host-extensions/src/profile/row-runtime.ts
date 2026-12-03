@@ -193,7 +193,8 @@ export function installProfileRuntime(
             ...capability,
             async handler(input, context) {
               row.assert()
-              if (!context.session || context.actor.role === 'agent') throw rpcError('CAPABILITY_DENIED')
+              if (!context.session || context.actor.role === 'agent' || context.actor.role === 'extension')
+                throw rpcError('CAPABILITY_DENIED')
               const runtime = await deps.managed.currentValue<import('@agnes/extension-api').ChannelRuntime>(
                 row.owner,
                 'channel',

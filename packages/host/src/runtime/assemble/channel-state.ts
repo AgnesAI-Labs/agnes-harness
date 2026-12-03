@@ -27,6 +27,61 @@ import type { ProcessServices } from './process-services.js'
 import type { RowHosts } from './row-hosts.js'
 import { createSessionChannels } from './session-channels.js'
 
+/**
+ * Scrubs persisted channel bindings for `sessionId` across all indexed channel packages in `profile`.
+ * Preserves credential fingerprints (`bindings:cred:*`), checkpoints, targets, and other sessions' bindings.
+ */
+export function detachPersistedSessionChannels(
+  metadata: PersistenceMetadataPort,
+  profile: string,
+  sessionId: string,
+): number {
+  const index = metadata.namespace('host:channels', `profile:${profile}`)
+  const seenOwners = new Set<string>()
+  let removed = 0
+  for (const { value } of index.entries()) {
+    if (!Array.isArray(value)) continue
+    for (const owner of value) {
+      if (typeof owner !== 'string' || seenOwners.has(owner)) continue
+      seenOwners.add(owner)
+      const store = metadata.namespace(owner, `profile:${profile}:managed:channel`)
+      store.transaction(() => {
+        for (const { key, value: entry } of store.entries()) {
+          if (
+            !key.startsWith('bindings:') ||
+            key.startsWith('bindings:cred:') ||
+            !entry ||
+            typeof entry !== 'object' ||
+            Array.isArray(entry)
+          )
+            continue
+          const state = entry as { version?: unknown; bindings?: unknown }
+          if (!Array.isArray(state.bindings)) continue
+          const kept = state.bindings.filter(
+            (binding) =>
+              !(
+                binding &&
+                typeof binding === 'object' &&
+                !Array.isArray(binding) &&
+                (binding as { sessionId?: unknown }).sessionId === sessionId
+              ),
+          )
+          if (kept.length === state.bindings.length) continue
+          removed += state.bindings.length - kept.length
+          const nextVersion =
+            typeof state.version === 'number' && Number.isSafeInteger(state.version) ? state.version + 1 : 1
+          store.set(key, {
+            ...(state as Record<string, JsonValue>),
+            version: nextVersion,
+            bindings: kept as JsonValue[],
+          })
+        }
+      })
+    }
+  }
+  return removed
+}
+
 /** Host-owned index: package removal must not erase credentials or unrelated plugin stores. */
 export function channelState(metadata: PersistenceMetadataPort, profile: string) {
   const index = metadata.namespace('host:channels', `profile:${profile}`)
@@ -265,7 +320,7 @@ export function channelControls(
     profilePackages: () => ctx.profile.packages,
   }
   return {
-    ...createSessionChannels({ proc, kernel, seams: tree.seams, log }),
+    ...createSessionChannels({ proc, kernel, seams: tree.seams, log, profile }),
     channelAuth: proc.channelAuth,
     channelCatalog: () => {
       const providers = [...proc.channelDirectory].flatMap(([extension, read]) => {

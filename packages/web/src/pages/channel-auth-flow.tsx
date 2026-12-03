@@ -74,6 +74,7 @@ export function defaultAuthMode(provider: Provider, hasExisting: boolean): Chann
 function ChannelAuthStepView({
   step,
   loading,
+  cancelled,
   errorText,
   remaining,
   disabled,
@@ -89,6 +90,7 @@ function ChannelAuthStepView({
 }: {
   step?: ChannelAuthStepResult | undefined
   loading: boolean
+  cancelled: boolean
   errorText: string
   remaining?: number | undefined
   disabled?: boolean | undefined
@@ -216,6 +218,21 @@ function ChannelAuthStepView({
           </Banner>
         </div>
       )}
+      {cancelled && (
+        <div className="channel-auth-cancelled" data-testid="channel-auth-cancelled">
+          <Banner tone="info">{t('channel.auth.cancelled')}</Banner>
+          <div className="channel-auth-actions">
+            <Button
+              appearance="secondary"
+              data-testid="channel-auth-retry"
+              disabled={isDisabled}
+              onClick={onRetry}
+            >
+              {t('channel.auth.retry')}
+            </Button>
+          </div>
+        </div>
+      )}
       {(step?.state === 'expired' || step?.state === 'failed' || errorText) && (
         <div className="channel-auth-error" data-testid="channel-auth-error">
           <Banner tone={step?.state === 'expired' ? 'warning' : 'error'}>
@@ -264,6 +281,7 @@ export function ChannelAuthFlow({
   const codeInputId = useId()
   const [step, setStep] = useState<ChannelAuthStepResult>()
   const [loading, setLoading] = useState(false)
+  const [cancelled, setCancelled] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [codeValue, setCodeValue] = useState('')
   const [codeError, setCodeError] = useState('')
@@ -276,6 +294,8 @@ export function ChannelAuthFlow({
   const attemptIdRef = useRef<string>()
   const terminalRef = useRef(false)
   const completedAttemptRef = useRef<string>()
+  const runIdRef = useRef(0)
+  const submittingRef = useRef(false)
   const onCompletedRef = useRef(onCompleted)
   onCompletedRef.current = onCompleted
   const configRef = useRef(config)
@@ -300,6 +320,7 @@ export function ChannelAuthFlow({
     attemptIdRef.current = next.attemptId
     terminalRef.current = isTerminalState(next.state)
     setStep(next)
+    setCancelled(false)
     setErrorText('')
     if (next.state === 'completed' && completedAttemptRef.current !== next.attemptId) {
       completedAttemptRef.current = next.attemptId
@@ -311,18 +332,39 @@ export function ChannelAuthFlow({
   }, [])
 
   const schedulePoll = useCallback(
-    (attemptId: string) => {
+    (attemptId: string, runId: number) => {
       clearPoll()
       pollTimerRef.current = setTimeout(() => {
-        if (!aliveRef.current || terminalRef.current || attemptIdRef.current !== attemptId) return
+        if (
+          runIdRef.current !== runId ||
+          !aliveRef.current ||
+          terminalRef.current ||
+          attemptIdRef.current !== attemptId
+        ) {
+          return
+        }
         void call<ChannelAuthStepResult>('channels.auth.poll', { attemptId })
           .then((next) => {
-            if (!aliveRef.current || attemptIdRef.current !== attemptId) return
+            if (
+              runIdRef.current !== runId ||
+              !aliveRef.current ||
+              terminalRef.current ||
+              attemptIdRef.current !== attemptId
+            ) {
+              return
+            }
             applyStep(next)
-            if (shouldPollState(next.state)) schedulePoll(next.attemptId)
+            if (shouldPollState(next.state)) schedulePoll(next.attemptId, runId)
           })
           .catch(() => {
-            if (!aliveRef.current) return
+            if (
+              runIdRef.current !== runId ||
+              !aliveRef.current ||
+              terminalRef.current ||
+              attemptIdRef.current !== attemptId
+            ) {
+              return
+            }
             terminalRef.current = true
             setErrorText(t('channel.auth.failed'))
           })
@@ -333,43 +375,48 @@ export function ChannelAuthFlow({
 
   useEffect(() => {
     if (disabled || runNonce < 0) return
+    const runId = ++runIdRef.current
     aliveRef.current = true
     terminalRef.current = false
     attemptIdRef.current = undefined
+    submittingRef.current = false
     clearPoll()
     setStep(undefined)
+    setCancelled(false)
+    setSubmitting(false)
     setCodeValue('')
     setCodeError('')
     setErrorText('')
     setLoading(true)
 
-    let current = true
     void call<ChannelAuthStepResult>('channels.auth.start', {
       extension,
       mode,
       ...(configRef.current !== undefined ? { config: configRef.current } : {}),
     })
       .then((initial) => {
-        if (!current || !aliveRef.current) {
+        if (runIdRef.current !== runId || !aliveRef.current || terminalRef.current) {
           if (!isTerminalState(initial.state)) cancelAttempt(initial.attemptId)
           return
         }
         setLoading(false)
         applyStep(initial)
-        if (shouldPollState(initial.state)) schedulePoll(initial.attemptId)
+        if (shouldPollState(initial.state)) schedulePoll(initial.attemptId, runId)
       })
       .catch(() => {
-        if (!current || !aliveRef.current) return
+        if (runIdRef.current !== runId || !aliveRef.current || terminalRef.current) return
         setLoading(false)
         terminalRef.current = true
         setErrorText(t('channel.auth.failed'))
       })
 
     return () => {
-      current = false
+      runIdRef.current++
       aliveRef.current = false
+      submittingRef.current = false
       clearPoll()
       const currentId = attemptIdRef.current
+      attemptIdRef.current = undefined
       if (currentId && !terminalRef.current) {
         terminalRef.current = true
         cancelAttempt(currentId)
@@ -390,7 +437,7 @@ export function ChannelAuthFlow({
   }, [expiresAt])
 
   const submitVerifyCode = async () => {
-    if (!step || step.state !== 'verify-code') return
+    if (submittingRef.current || !step || step.state !== 'verify-code') return
     const trimmed = codeValue.trim()
     const min = step.minLength ?? 4
     const max = step.maxLength ?? 12
@@ -398,36 +445,70 @@ export function ChannelAuthFlow({
       setCodeError(t('channel.auth.verifyInvalid', { min, max }))
       return
     }
+    const runId = runIdRef.current
+    const attemptId = step.attemptId
+    submittingRef.current = true
     setCodeError('')
     setSubmitting(true)
     try {
       const next = await call<ChannelAuthStepResult>('channels.auth.submitCode', {
-        attemptId: step.attemptId,
+        attemptId,
         code: trimmed,
       })
-      if (!aliveRef.current) return
+      if (
+        runIdRef.current !== runId ||
+        !aliveRef.current ||
+        terminalRef.current ||
+        attemptIdRef.current !== attemptId
+      ) {
+        return
+      }
       applyStep(next)
       setCodeValue('')
-      if (shouldPollState(next.state)) schedulePoll(next.attemptId)
+      if (shouldPollState(next.state)) schedulePoll(next.attemptId, runId)
     } catch {
-      if (aliveRef.current) setCodeError(t('channel.auth.failed'))
+      if (
+        runIdRef.current !== runId ||
+        !aliveRef.current ||
+        terminalRef.current ||
+        attemptIdRef.current !== attemptId
+      ) {
+        return
+      }
+      setCodeError(t('channel.auth.failed'))
     } finally {
-      if (aliveRef.current) setSubmitting(false)
+      if (runIdRef.current === runId) {
+        submittingRef.current = false
+        if (aliveRef.current) setSubmitting(false)
+      }
     }
   }
 
   const handleCancel = () => {
+    runIdRef.current++
     clearPoll()
+    submittingRef.current = false
+    setSubmitting(false)
+    setLoading(false)
     const id = attemptIdRef.current
+    attemptIdRef.current = undefined
     if (id && !terminalRef.current) {
       terminalRef.current = true
       cancelAttempt(id)
+    } else {
+      terminalRef.current = true
     }
+    setStep(undefined)
+    setErrorText('')
+    setCodeError('')
+    setCancelled(true)
     onCancel?.()
   }
 
   const handleRetry = () => {
+    runIdRef.current++
     completedAttemptRef.current = undefined
+    setCancelled(false)
     setRunNonce((n) => n + 1)
   }
 
@@ -435,6 +516,7 @@ export function ChannelAuthFlow({
     <ChannelAuthStepView
       step={step}
       loading={loading}
+      cancelled={cancelled}
       errorText={errorText}
       remaining={secondsUntil(expiresAt, nowMs)}
       disabled={disabled}

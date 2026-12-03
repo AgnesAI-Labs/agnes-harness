@@ -3,8 +3,10 @@ import type { ToolContext } from '@agnes/extension-api'
 import type { ChannelCapabilities, MessageEvent } from '@agnes/extension-api/channel-contract'
 import { validateAgainst } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
+import { collectChannelPages } from '../src/profile/channel-read-helpers.js'
 import {
   channelPostDeliveryKey,
+  MAX_POST_TEXT,
   type SessionChannelAttachmentRecord,
   SessionChannelHub,
 } from '../src/profile/session-channel-hub.js'
@@ -301,19 +303,73 @@ describe('SessionChannelHub', () => {
       replay: 'idempotent',
       outward: true,
     })
+    // Dynamic tool description exposes the active postable attachmentId and [platform] chatLabel
+    expect(postTool.description).toContain(item.record.attachmentId)
+    expect(postTool.description).toContain('[DingTalk] Release War Room')
 
-    // Schema rejects chatId / targetId / extension / instanceId
+    // Schema requires BOTH attachmentId and text, rejects oversized text > MAX_POST_TEXT,
+    // and rejects chatId / targetId / extension / instanceId
     for (const bad of [
-      { text: 'hi', chatId: 'other' },
-      { text: 'hi', targetId: 'other' },
-      { text: 'hi', extension: 'other' },
-      { text: 'hi', instanceId: 'other' },
+      { text: 'hi' },
+      { attachmentId: item.record.attachmentId, text: 'x'.repeat(MAX_POST_TEXT + 1) },
+      { attachmentId: item.record.attachmentId, text: 'hi', chatId: 'other' },
+      { attachmentId: item.record.attachmentId, text: 'hi', targetId: 'other' },
+      { attachmentId: item.record.attachmentId, text: 'hi', extension: 'other' },
+      { attachmentId: item.record.attachmentId, text: 'hi', instanceId: 'other' },
     ]) {
       expect(validateAgainst(postTool.parameters, bad).ok).toBe(false)
     }
+    expect(
+      validateAgainst(postTool.parameters, {
+        attachmentId: item.record.attachmentId,
+        text: 'x'.repeat(MAX_POST_TEXT),
+      }).ok,
+    ).toBe(true)
 
-    // Approval formatting includes [platform] <chatLabel> and full body
-    const preview = hub.formatPostApproval('sess-post', { text: 'Deploy v2.4 completed cleanly.' })
+    // Pre-approval validation refuses omitted attachmentId, detached attachmentId, and oversized text
+    expect(hub.validatePostCall('sess-post', { text: 'Deploy v2.4' }).ok).toBe(false)
+    expect(
+      hub.validatePostCall('sess-post', {
+        attachmentId: item.record.attachmentId,
+        text: 'x'.repeat(MAX_POST_TEXT + 1),
+      }).ok,
+    ).toBe(false)
+    expect(
+      hub.validatePostCall('sess-post', {
+        attachmentId: 'unknown:attachment',
+        text: 'Deploy v2.4',
+      }).ok,
+    ).toBe(false)
+    expect(
+      hub.validatePostCall('sess-post', {
+        attachmentId: item.record.attachmentId,
+        text: 'Deploy v2.4 completed cleanly.',
+      }),
+    ).toEqual({ ok: true })
+
+    // Approval formatting requires attachmentId, never truncates body, and fits inside 4096 chars
+    expect(hub.formatPostApproval('sess-post', { text: 'Deploy v2.4 completed cleanly.' })).toBeUndefined()
+    expect(
+      hub.formatPostApproval('sess-post', {
+        attachmentId: item.record.attachmentId,
+        text: 'x'.repeat(MAX_POST_TEXT + 1),
+      }),
+    ).toBeUndefined()
+    const maxBody = 'a'.repeat(MAX_POST_TEXT)
+    const maxPreview = hub.formatPostApproval('sess-post', {
+      attachmentId: item.record.attachmentId,
+      text: maxBody,
+    })
+    expect(maxPreview).toBeDefined()
+    expect(maxPreview!.context.length).toBeLessThanOrEqual(4096)
+    expect(maxPreview!.summary.length).toBeLessThanOrEqual(4096)
+    expect(maxPreview!.context).toContain(maxBody)
+    expect(maxPreview!.summary).toContain(maxBody)
+
+    const preview = hub.formatPostApproval('sess-post', {
+      attachmentId: item.record.attachmentId,
+      text: 'Deploy v2.4 completed cleanly.',
+    })
     expect(preview).toBeDefined()
     expect(preview?.risk).toBe('always')
     expect(preview?.summary).toContain('[DingTalk] Release War Room')
@@ -324,7 +380,7 @@ describe('SessionChannelHub', () => {
     // Delivery uses deterministic deliveryKey derived from (sessionId, toolUseId) and dedupes retries
     const expectedKey = channelPostDeliveryKey('sess-post', 'call-post-7')
     const first = await postTool.execute(
-      { text: 'Deploy v2.4 completed cleanly.' },
+      { attachmentId: item.record.attachmentId, text: 'Deploy v2.4 completed cleanly.' },
       makeToolContext('sess-post', 'call-post-7'),
     )
     expect(first.isError).not.toBe(true)
@@ -338,12 +394,26 @@ describe('SessionChannelHub', () => {
 
     // Replaying the same toolUseId returns cached receipt without double-sending
     const replay = await postTool.execute(
-      { text: 'Deploy v2.4 completed cleanly.' },
+      { attachmentId: item.record.attachmentId, text: 'Deploy v2.4 completed cleanly.' },
       makeToolContext('sess-post', 'call-post-7'),
     )
     expect(replay.isError).not.toBe(true)
     expect(item.posts).toHaveLength(1)
     expect(replay.structured).toEqual(first.structured)
+
+    // Omitting attachmentId or exceeding MAX_POST_TEXT at runtime returns INVALID_PARAMS
+    const missingId = await postTool.execute(
+      { text: 'Should fail without attachmentId' },
+      makeToolContext('sess-post', 'call-post-missing'),
+    )
+    expect(missingId.isError).toBe(true)
+    expect(missingId.structured).toMatchObject({ code: 'INVALID_PARAMS' })
+    const tooLong = await postTool.execute(
+      { attachmentId: item.record.attachmentId, text: 'x'.repeat(MAX_POST_TEXT + 1) },
+      makeToolContext('sess-post', 'call-post-long'),
+    )
+    expect(tooLong.isError).toBe(true)
+    expect(tooLong.structured).toMatchObject({ code: 'INVALID_PARAMS' })
   })
 
   it('requires disambiguation across multiple attachments and rejects foreign attachmentId with CHANNEL_UNAVAILABLE', async () => {
@@ -447,11 +517,90 @@ describe('SessionChannelHub', () => {
     expect(afterRead.structured).toMatchObject({ code: 'CHANNEL_UNAVAILABLE' })
 
     const afterPost = await postTool.execute(
-      { text: 'Should not send' },
+      { attachmentId: item.record.attachmentId, text: 'Should not send' },
       makeToolContext('sess-detach', 'call-after-post'),
     )
     expect(afterPost.isError).toBe(true)
     expect(afterPost.structured).toMatchObject({ code: 'CHANNEL_UNAVAILABLE' })
     expect(item.post).not.toHaveBeenCalled()
+  })
+
+  it('returns structured CHANNEL_UNAVAILABLE to concurrent duplicate post calls when in-flight post fails with CHANNEL_UNAVAILABLE', async () => {
+    const attachments = new Map<string, SessionChannelAttachmentRecord[]>()
+    const hub = new SessionChannelHub((sessionId) => attachments.get(sessionId) ?? [])
+    const base = new ToolRegistry()
+    const item = makeAttachment({
+      chatId: 'chat-race',
+      capabilities: { readHistory: false, postMessage: true },
+    })
+    let rejectPost!: (error: Error) => void
+    item.post.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectPost = reject
+        }),
+    )
+    attachments.set('sess-race', [item.record])
+    const postTool = hub.sessionTools(base, 'sess-race').resolve('channel_post_message')!
+
+    const p1 = postTool.execute(
+      { attachmentId: item.record.attachmentId, text: 'Concurrent send' },
+      makeToolContext('sess-race', 'call-dup-1'),
+    )
+    const p2 = postTool.execute(
+      { attachmentId: item.record.attachmentId, text: 'Concurrent send' },
+      makeToolContext('sess-race', 'call-dup-1'),
+    )
+    await Promise.resolve()
+    rejectPost(Object.assign(new Error('detached mid-send'), { data: { code: 'CHANNEL_UNAVAILABLE' } }))
+
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1.isError).toBe(true)
+    expect(r1.structured).toMatchObject({ code: 'CHANNEL_UNAVAILABLE' })
+    expect(r2.isError).toBe(true)
+    expect(r2.structured).toMatchObject({ code: 'CHANNEL_UNAVAILABLE' })
+  })
+
+  it('handles oversized 200k-item adapter pages without stack overflow and rejects invalid end timestamps with INVALID_PARAMS', async () => {
+    const attachments = new Map<string, SessionChannelAttachmentRecord[]>()
+    const hub = new SessionChannelHub((sessionId) => attachments.get(sessionId) ?? [])
+    const base = new ToolRegistry()
+    const item = makeAttachment({
+      chatId: 'chat-huge',
+      capabilities: { readHistory: true, postMessage: false },
+      readCaps: { history: true },
+    })
+    attachments.set('sess-huge', [item.record])
+    const readHistory = hub.sessionTools(base, 'sess-huge').resolve('channel_read_history')!
+
+    // Invalid `end` with omitted `start` must return INVALID_PARAMS rather than RangeError -> CHANNEL_UNAVAILABLE.
+    const badEnd = await readHistory.execute(
+      { end: 'not-a-date' },
+      makeToolContext('sess-huge', 'call-bad-end'),
+    )
+    expect(badEnd.isError).toBe(true)
+    expect(badEnd.structured).toMatchObject({ code: 'INVALID_PARAMS' })
+    expect(item.reads.listHistory).not.toHaveBeenCalled()
+
+    // Huge 200,000-item mock page must NOT overflow call stack via spread push.
+    const hugeEvents = Array.from({ length: 200_000 }, (_, i) => makeMessage(`h${i}`, 'chat-huge'))
+    item.reads.listHistory.mockImplementationOnce(async () => ({ events: hugeEvents }))
+    const hugeRes = await readHistory.execute({}, makeToolContext('sess-huge', 'call-huge-page'))
+    expect(hugeRes.isError).not.toBe(true)
+    expect(hugeRes.structured).toMatchObject({
+      tainted: true,
+      hasMore: true,
+      truncated: true,
+    })
+    expect((hugeRes.structured as { messages: unknown[] }).messages).toHaveLength(50)
+
+    // collectChannelPages must also copy huge pages without spread stack overflow.
+    const collected = await collectChannelPages<number>(
+      async () => ({ items: Array.from({ length: 200_000 }, (_, i) => i) }),
+      { limit: 25, maxPages: 2 },
+    )
+    expect(collected).toHaveLength(25)
+    expect(collected[0]).toBe(0)
+    expect(collected[24]).toBe(24)
   })
 })

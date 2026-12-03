@@ -1,6 +1,15 @@
 import type { CallContext, Handler, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
+import { MemoryJournal } from '@agnes/daemon-foundation/local/ports'
+import { CommandQueue } from '@agnes/daemon-rpc/local/command-queue'
+import { createExtensionActivationBarrier } from '@agnes/host'
 import { attachmentLink, type EventEnvelope, rpcError, sessionArtifactRoots } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
+import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
+import {
+  detachArchivedSessionChannels,
+  PendingChannelDetaches,
+  registerSessionMethods,
+} from '../src/supervisor/session-methods.js'
 import { artifactHistoryReader, registerWorkerSessionReads } from '../src/supervisor/session-reads.js'
 
 const stored = { sessionId: 's-1', readOnly: true, lastSeq: 3, source: 'stored' }
@@ -240,5 +249,125 @@ describe('recorded artifact history', () => {
       return Array.from({ length: 100 }, (_, i) => artifactRow((query.fromSeq ?? 1) + i))
     })
     await expect(reader.read('recorded', 'main', ac.signal)).rejects.toThrow()
+  })
+})
+
+describe('session channels resilient unbind and offline archive detach', () => {
+  it('allows session.channels.unbind and list when workspace directory was deleted while still rejecting bind/update', async () => {
+    const handlers = new Map<string, Handler>()
+    const endpoint = {
+      register: (method: string, handler: Handler) => {
+        handlers.set(method, handler)
+      },
+    } as unknown as LocalEndpoint
+    const workerCommand = vi.fn(async (method: string) =>
+      method === 'channels.session.list' ? { channels: [] } : { version: 3, bindings: [] },
+    )
+    const pool = {
+      acquireSharedWorker: vi.fn(async () => ({ alive: true, command: workerCommand })),
+    }
+    registerSessionMethods(endpoint, pool as never, {
+      registry: {} as never,
+      sessionOwnership: { resolve: () => ({ principalId: 'local' }) } as never,
+      workspaces: {
+        restoreBinding: vi.fn(async () => {
+          throw new Error('WORKSPACE_STALE')
+        }),
+        sessionPath: vi.fn(() => '/deleted/workspace'),
+      } as never,
+      activationBarrier: createExtensionActivationBarrier(),
+      journal: new MemoryJournal(() => 100),
+      commandQueue: new CommandQueue(),
+      auth: { config: { transport: 'unix' } } as never,
+    })
+    const call = {
+      signal: new AbortController().signal,
+      conn: {
+        authKind: 'local',
+        credentialKind: 'local',
+        principalId: 'local',
+        clientId: 'cli-1',
+      },
+    } as unknown as CallContext
+
+    // unbind succeeds with fallback workspace path from sessionPath()
+    const unbindRes = await handlers.get('_agnes/v1/session.channels.unbind')!(
+      {
+        sessionId: 'sess-deleted-ws',
+        extension: 'plugin/chat',
+        instanceId: 'bot-1',
+        expectedVersion: 2,
+        commandId: 'unbind-deleted-ws-1',
+      },
+      call,
+    )
+    expect(unbindRes).toEqual({ version: 3, bindings: [] })
+    expect(workerCommand).toHaveBeenCalledWith(
+      'channels.session.unbind',
+      expect.objectContaining({ workspace: '/deleted/workspace' }),
+    )
+
+    // list also falls back cleanly instead of throwing E_WORKSPACE_REQUIRED
+    const listRes = await handlers.get('_agnes/v1/session.channels.list')!(
+      { sessionId: 'sess-deleted-ws' },
+      call,
+    )
+    expect(listRes).toEqual({ channels: [] })
+
+    // bind still fails closed with E_WORKSPACE_REQUIRED when workspace is missing
+    await expect(
+      handlers.get('_agnes/v1/session.channels.bind')!(
+        {
+          sessionId: 'sess-deleted-ws',
+          extension: 'plugin/chat',
+          instanceId: 'bot-1',
+          targetId: 'a'.repeat(32),
+          expectedVersion: 0,
+          commandId: 'bind-deleted-ws-1',
+        },
+        call,
+      ),
+    ).rejects.toMatchObject({ data: { code: 'E_WORKSPACE_REQUIRED' } })
+  })
+
+  it('scrubs persisted channel bindings and queues durable pending detaches when archiving while business worker is stopped', async () => {
+    const tables = sqliteTables()
+    try {
+      const pending = new PendingChannelDetaches(tables.table('pending_channel_detaches'))
+      const scrubbed: string[] = []
+      const stoppedPool = { businessWorker: () => undefined }
+
+      await detachArchivedSessionChannels(stoppedPool, 'sess-offline-1', '/work/gone', undefined, {
+        detachPersistedChannels: (id) => {
+          scrubbed.push(id)
+        },
+        pendingDetaches: pending,
+      })
+      expect(scrubbed).toEqual(['sess-offline-1'])
+      expect(pending.list()).toEqual([{ sessionId: 'sess-offline-1', workspace: '/work/gone' }])
+
+      // Reopening the durable store after supervisor restart preserves the pending detach until drained.
+      const reopened = new PendingChannelDetaches(tables.table('pending_channel_detaches'))
+      expect(reopened.list()).toEqual([{ sessionId: 'sess-offline-1', workspace: '/work/gone' }])
+
+      const commands: Array<{ method: string; params: Record<string, unknown> }> = []
+      const liveLink = {
+        alive: true,
+        command: vi.fn(async (method: string, params: Record<string, unknown>) => {
+          commands.push({ method, params })
+          return {}
+        }),
+      }
+      await reopened.drain(liveLink as never)
+      expect(commands).toEqual([
+        {
+          method: 'channels.detachSession',
+          params: { sessionId: 'sess-offline-1', workspace: '/work/gone' },
+        },
+      ])
+      expect(reopened.list()).toEqual([])
+    } finally {
+      await tables.close()
+    }
   })
 })
