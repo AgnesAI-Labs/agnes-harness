@@ -49,6 +49,25 @@ describe('MCP connections a package requires', () => {
     ])
   })
 
+  it("applies an operator's admin-layer list after the preset layer and before the agent bundle", () => {
+    const bundles = {
+      base: { profile: { mcp: ['career-map'] } },
+      // The preset layer writes the list; the operator's admin layer writes after it and wins.
+      hiring: { presets: { hire: { name: 'hire', bundles: [`${id}#base`] } }, ...launch('hire') },
+      // The agent bundle writes its own list after the admin layer and keeps it.
+      own: { profile: { mcp: ['jobs'] }, ...launch() },
+    }
+    expect(bundleRequiredMcp(id, bundles)).toEqual([
+      { id: 'career-map', bundles: [`${id}#hiring`] },
+      { id: 'jobs', bundles: [`${id}#own`] },
+    ])
+    expect(bundleRequiredMcp(id, bundles, false, [])).toEqual([{ id: 'jobs', bundles: [`${id}#own`] }])
+    expect(bundleRequiredMcp(id, bundles, false, ['github'])).toEqual([
+      { id: 'github', bundles: [`${id}#hiring`] },
+      { id: 'jobs', bundles: [`${id}#own`] },
+    ])
+  })
+
   it("follows an agent's launch preset: its bundles and composition apply first, at the preset layer", () => {
     expect(
       bundleRequiredMcp(id, {

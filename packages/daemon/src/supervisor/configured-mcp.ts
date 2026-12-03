@@ -1,3 +1,4 @@
+import { expandBundles, type ResolvedProfile } from '@agnes/host'
 import type { McpServerDescriptor } from '@agnes/protocol'
 import type { ResourceAuthority, ResourceControlService } from '@agnes/resource-control-store'
 
@@ -31,4 +32,23 @@ export function configuredMcpReader(service: ResourceControlService) {
     } while (cursor)
     return enabled
   }
+}
+
+/**
+ * The `profile.mcp` list the deployment's admin-layer bundles write last, for plugin status and the
+ * agent-launch check. The Host applies it between an agent's preset and its own bundle. Admin bundles
+ * are a deployment choice that waits for a restart, so the boot profile answers for this daemon's
+ * life. Undefined when none writes a list, they cannot be expanded, or another profile is asked.
+ */
+export function adminMcpReader(profile: Pick<ResolvedProfile, 'name' | 'adminBundles' | 'bundleCatalog'>) {
+  let list: readonly unknown[] | undefined
+  try {
+    for (const entry of expandBundles(profile.adminBundles ?? [], profile.bundleCatalog ?? {})) {
+      const mcp = entry.document.profile?.mcp
+      if (Array.isArray(mcp)) list = mcp
+    }
+  } catch {
+    list = undefined
+  }
+  return (name: string): readonly unknown[] | undefined => (name === profile.name ? list : undefined)
 }

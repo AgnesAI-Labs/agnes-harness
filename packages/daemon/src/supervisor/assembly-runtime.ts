@@ -35,7 +35,7 @@ import type { AssemblyBase } from './assembly-options.js'
 import { secretsDirectory } from './assembly-secrets.js'
 import type { StoresState } from './assembly-stores.js'
 import type { WorkersState } from './assembly-workers.js'
-import { configuredMcpReader } from './configured-mcp.js'
+import { adminMcpReader, configuredMcpReader } from './configured-mcp.js'
 import { describeGenerationSessions } from './generation-sessions.js'
 import { readRunningGenerationStatus } from './generation-status-read.js'
 import { quietGrantPruner, releaseManagedSessions } from './managed-workspace-grants.js'
@@ -124,6 +124,7 @@ export async function initializeRuntime(
               ...(compositeActivation ? { activation: compositeActivation } : {}),
               ...(compositePins ? { runtimePins: compositePins } : {}),
               configuredMcp: configuredMcpReader(state.resourceControl.service),
+              adminMcp: adminMcpReader(o.profile),
               ...(runtimeStore ? { pluginTree: runtimeStore } : {}),
               ...(pluginTreePublisher ? { pluginTreePublisher } : {}),
               ...(pinCoordinator ? { revokeRuntimePackage: pinCoordinator.revokePackage } : {}),

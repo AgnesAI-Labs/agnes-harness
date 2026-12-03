@@ -8,7 +8,7 @@ import {
   type ResourceAuthority,
 } from '@agnes/resource-control-store'
 import { afterEach, expect, it } from 'vitest'
-import { configuredMcpReader } from '../src/supervisor/configured-mcp.js'
+import { adminMcpReader, configuredMcpReader } from '../src/supervisor/configured-mcp.js'
 
 const profile = 'local-dev'
 const owner: ResourceAuthority = {
@@ -84,4 +84,26 @@ it('reads the enabled, trusted MCP connections with its own read-only authority,
   // Trust revoked while enabled.
   await set('trust.set', { trust: 'rejected' })
   expect(await read(profile)).toEqual(new Set())
+})
+
+it('reads the MCP list the admin-layer bundles write last, for this profile only', () => {
+  const entry = (id: string, document: Record<string, unknown>) => ({
+    id,
+    sourcePackage: '@ops/deploy',
+    document,
+  })
+  const bundleCatalog = {
+    '@ops/deploy#base': entry('@ops/deploy#base', { profile: { mcp: ['old-crm'] } }),
+    '@ops/deploy#site': entry('@ops/deploy#site', { extends: ['@ops/deploy#base'], profile: { mcp: [] } }),
+    '@ops/deploy#tools': entry('@ops/deploy#tools', { profile: { tools: ['read'] } }),
+  } as never
+  const read = (adminBundles?: string[]) =>
+    adminMcpReader({ name: profile, bundleCatalog, ...(adminBundles ? { adminBundles } : {}) })
+  expect(read(['@ops/deploy#site'])(profile)).toEqual([])
+  expect(read(['@ops/deploy#site'])('other')).toBeUndefined()
+  expect(read(['@ops/deploy#base', '@ops/deploy#tools'])(profile)).toEqual(['old-crm'])
+  expect(read(['@ops/deploy#tools'])(profile)).toBeUndefined()
+  expect(read()(profile)).toBeUndefined()
+  // A bundle that cannot be expanded leaves each package's own reading.
+  expect(read(['@ops/deploy#missing'])(profile)).toBeUndefined()
 })
