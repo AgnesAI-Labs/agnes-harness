@@ -132,4 +132,31 @@ describe.skipIf(process.platform === 'win32')('Host interactive processes', () =
     },
     10_000,
   )
+  // A closed read end killed a daemon that logged after the drain (SIGPIPE; EPIPE in Node).
+  it('keeps a detached daemon that logs after the drain alive, and forwards none of it', async () => {
+    const daemon = `perl -e 'use POSIX; $| = 1; if (my $pid = fork) { print "daemon:$pid\\n"; exit 0 } POSIX::setsid(); for (1..150) { print STDERR "tick\\n"; select(undef, undef, undef, 0.2) }'`
+    const handle = await openLocalProcess({ argv: ['/bin/sh', '-c', daemon], cwd: tmpdir() })
+    let output = ''
+    handle.onOutput((chunk) => {
+      output += chunk.text
+    })
+    let pid = 0
+    try {
+      expect(await handle.exited).toMatchObject({ code: 0, detachedOutput: true })
+      pid = Number(/daemon:(\d+)/.exec(output)?.[1])
+      expect(pid).toBeGreaterThan(0)
+      await handle.close()
+      const forwarded = output
+      await new Promise((r) => setTimeout(r, 2_000))
+      expect(() => process.kill(pid, 0)).not.toThrow()
+      expect(output).toBe(forwarded)
+    } finally {
+      try {
+        if (pid) process.kill(pid, 'SIGKILL')
+      } catch {
+        /* Already gone. */
+      }
+      await handle.close()
+    }
+  }, 10_000)
 })

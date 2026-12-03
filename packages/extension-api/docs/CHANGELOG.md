@@ -4,11 +4,13 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ## Unreleased
 
-- `ProcessExit` may carry `detachedOutput: true`. The Host's process port now stops reading a
+- `ProcessExit` may carry `detachedOutput: true`. The Host's process port now stops capturing a
   non-PTY process's output about a second after the process exits when something outside the
   process tree it stopped (such as a daemon that moved to its own session) still holds the pipes,
   so `exited` and `close()` settle instead of waiting for that process's end of file. The flag says
-  this happened and that the process was left running.
+  this happened and that the process was left running; its later output is not captured. The pipes
+  are still read and dropped until that process lets go of them, so it is not killed by a closed
+  pipe (SIGPIPE, EPIPE) when it writes.
 - `SearchProvider` may implement `ready()`. When it answers false, the official `agnes/tools-web`
   extension does not register `web_search`, so the model is not offered a tool that can only fail;
   readiness is checked again at session start and at each turn end. A provider without `ready()` is

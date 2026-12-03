@@ -58,44 +58,64 @@ export async function openLocalProcess(
   }
   const stdout = new StringDecoder('utf8'),
     stderr = new StringDecoder('utf8')
-  child.stdout!.on('data', (bytes: Buffer) => emit({ stream: 'stdout', text: stdout.write(bytes) }))
-  child.stderr!.on('data', (bytes: Buffer) => emit({ stream: 'stderr', text: stderr.write(bytes) }))
   let ended = false
   let stoppedProcesses: number | undefined, cleanupError: Error | undefined
   let drain: ReturnType<typeof setTimeout> | undefined,
     detachedOutput = false
-  child.once('exit', () => {
+  // Once let go, output is still read but dropped: see the exit handler.
+  child.stdout!.on('data', (bytes: Buffer) => {
+    if (!detachedOutput) emit({ stream: 'stdout', text: stdout.write(bytes) })
+  })
+  child.stderr!.on('data', (bytes: Buffer) => {
+    if (!detachedOutput) emit({ stream: 'stderr', text: stderr.write(bytes) })
+  })
+  let settle!: (exit: import('@agnes/extension-api').ProcessExit) => void
+  const exited = new Promise<import('@agnes/extension-api').ProcessExit>((resolve) => {
+    settle = resolve
+  })
+  const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+    ended = true
+    emit({ stream: 'stdout', text: stdout.end() })
+    emit({ stream: 'stderr', text: stderr.end() })
+    settle({
+      code,
+      ...(signal ? { signal } : {}),
+      ...(cleanupError ? { error: cleanupError } : {}),
+      ...(stoppedProcesses === undefined ? {} : { stoppedProcesses }),
+      ...(detachedOutput ? { detachedOutput: true as const } : {}),
+    })
+  }
+  child.once('exit', (code, signal) => {
     request.onExit?.()
+    if (!windows && !request.pty && child.pid)
+      try {
+        stoppedProcesses = stopProcessGroup(child.pid)
+      } catch (error) {
+        cleanupError = error as Error
+      }
     // Node reports 'close' only once every holder of the pipes has let go. Stopping the process
     // group does not reach a process that moved to its own session (a daemon such as nginx), which
-    // can keep stderr open for good: after a moment for the rest of the output, stop reading it.
-    if (!request.pty)
-      drain = setTimeout(() => {
-        detachedOutput = true
-        child.stdout?.destroy()
-        child.stderr?.destroy()
-      }, OUTPUT_DRAIN_MS)
-    if (windows || request.pty || !child.pid) return
-    try {
-      stoppedProcesses = stopProcessGroup(child.pid)
-    } catch (error) {
-      cleanupError = error as Error
-    }
+    // can keep the output open for good: after a moment for the rest of it, the process is reported
+    // ended and its output is no longer forwarded. The pipes are still read, and dropped: a closed
+    // read end would kill that process (SIGPIPE, EPIPE) the next time it writes a log line. They
+    // close when it lets go of them, and no longer keep the Host's event loop alive meanwhile. The
+    // drain is armed after the group cleanup above, which can itself take a while.
+    if (request.pty || (child.stdout!.readableEnded && child.stderr!.readableEnded)) return
+    drain = setTimeout(
+      // After any I/O already pending, so a stalled event loop does not take a closed pipe for a held one.
+      () =>
+        setImmediate(() => {
+          if (ended) return
+          detachedOutput = true
+          for (const stream of [child.stdout, child.stderr]) (stream as { unref?(): void } | null)?.unref?.()
+          finish(code, signal)
+        }),
+      OUTPUT_DRAIN_MS,
+    )
   })
-  const exited = new Promise<import('@agnes/extension-api').ProcessExit>((resolve) => {
-    child.once('close', (code, signal) => {
-      ended = true
-      clearTimeout(drain)
-      emit({ stream: 'stdout', text: stdout.end() })
-      emit({ stream: 'stderr', text: stderr.end() })
-      resolve({
-        code,
-        ...(signal ? { signal } : {}),
-        ...(cleanupError ? { error: cleanupError } : {}),
-        ...(stoppedProcesses === undefined ? {} : { stoppedProcesses }),
-        ...(detachedOutput ? { detachedOutput: true as const } : {}),
-      })
-    })
+  child.once('close', (code, signal) => {
+    clearTimeout(drain)
+    if (!ended) finish(code, signal)
   })
   await new Promise<void>((resolve, reject) => {
     child.once('spawn', resolve)
