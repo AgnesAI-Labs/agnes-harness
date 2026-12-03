@@ -73,6 +73,26 @@ describe('createMcpCatalogHub', () => {
     expect(() => hub.upsert('beta', [row('a')])).not.toThrow()
   })
 
+  it('lists servers that are not ready by name, and only the reporting row instance drops one', () => {
+    const hub = createMcpCatalogHub(new MemFts())
+    const first = {}
+    const second = {}
+    hub.readiness('wiki', first, { name: 'Wiki', state: 'connecting' })
+    hub.readiness('db', first, { name: 'Database', state: 'failed' })
+    hub.readiness('gh', first, { name: 'GitHub', state: 'ready' })
+    expect(hub.unready()).toEqual([
+      { name: 'Database', state: 'failed' },
+      { name: 'Wiki', state: 'connecting' },
+    ])
+    // A replacement row reports under the same server id; the old row's late disposal leaves it.
+    hub.readiness('wiki', second, { name: 'Wiki', state: 'connecting' })
+    hub.readiness('wiki', first)
+    expect(hub.unready().map((server) => server.name)).toEqual(['Database', 'Wiki'])
+    hub.readiness('wiki', second)
+    hub.clear()
+    expect(hub.unready()).toEqual([])
+  })
+
   it('get reads through to the wrapped index, with no ownership check', () => {
     const index = new MemFts()
     const hub = createMcpCatalogHub(index)

@@ -1,6 +1,6 @@
-import type { Disposer } from '@agnes/extension-api'
+import type { Disposer, HookReturnMap } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
-import type { McpCatalogHub } from '../../mcp-server/src/catalog-hub.js'
+import type { McpCatalogHub, McpServerReadiness } from '../../mcp-server/src/catalog-hub.js'
 import type { SkillRuntimeDiscovery } from '../../skills/src/runtime.js'
 import { toolDescribeTool, toolSearchTool } from './search-tools.js'
 
@@ -22,11 +22,12 @@ export type McpSearchExtensionDeps = Readonly<{
  */
 export function mcpSearchExtension(deps: McpSearchExtensionDeps) {
   return defineAgnesPlugin({
-    inject: ['tools'],
+    inject: ['tools', 'hooks'],
     apply(ctx: Context) {
       const disposers: Disposer[] = [
         ctx.tools.register(toolSearchTool(deps.catalogHub, deps.skillDiscovery)),
         ctx.tools.register(toolDescribeTool(deps.catalogHub)),
+        ctx.hooks.register('context', async () => mcpReadinessContext(deps.catalogHub.unready())),
       ]
       let disposed = false
       return () => {
@@ -36,4 +37,36 @@ export function mcpSearchExtension(deps: McpSearchExtensionDeps) {
       }
     },
   })
+}
+
+/**
+ * The model's note on configured MCP servers whose tools are missing from this request: still
+ * connecting after the turn's bounded wait, or failed. Without it a missing tool reads as one that
+ * does not exist. A live note: sent when the set changes, and cleared once every server is ready.
+ */
+export function mcpReadinessContext(unready: readonly McpServerReadiness[]): HookReturnMap['context'] {
+  const connecting = unready.filter((server) => server.state === 'connecting').map((server) => server.name)
+  const failed = unready.filter((server) => server.state === 'failed').map((server) => server.name)
+  const lines = [
+    ...(connecting.length
+      ? [
+          `MCP servers still connecting: ${connecting.join(', ')}. Their tools are not available yet; they are offered from a later turn once the server connects.`,
+        ]
+      : []),
+    ...(failed.length
+      ? [
+          `MCP servers that failed to connect: ${failed.join(', ')}. Their tools are not available in this run; do not wait for them, use other tools.`,
+        ]
+      : []),
+  ]
+  return {
+    refreshOnRequest: true,
+    ...(lines.length
+      ? {
+          sections: [
+            { id: 'mcp:readiness', order: 118, content: lines.join('\n'), delivery: 'live-note' as const },
+          ],
+        }
+      : {}),
+  }
 }

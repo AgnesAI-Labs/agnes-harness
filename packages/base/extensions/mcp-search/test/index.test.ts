@@ -4,20 +4,26 @@ import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import { describe, expect, it } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import type { McpCatalogHub } from '../../mcp-server/src/catalog-hub.js'
-import { mcpSearchExtension } from '../src/index.js'
+import { mcpReadinessContext, mcpSearchExtension } from '../src/index.js'
 
 function fakeApi() {
   const tools: ToolDef[] = []
   const disposed: string[] = []
+  const hooks: string[] = []
   return {
     api: {
       registerTool: (tool: ToolDef) => {
         tools.push(tool)
         return () => disposed.push(tool.name)
       },
+      registerHook: (event: string) => {
+        hooks.push(event)
+        return () => undefined
+      },
       ctx: { log: { debug() {}, info() {}, warn() {}, error() {} } },
     } as unknown as ExtensionAPI,
     disposed,
+    hooks,
     tools,
   }
 }
@@ -29,6 +35,8 @@ function fakeCatalogHub(rows: Record<string, { description: string; schema: stri
     upsert() {},
     remove() {},
     clear() {},
+    readiness() {},
+    unready: () => [],
     search(query) {
       const q = query.toLocaleLowerCase()
       return Object.keys(rows)
@@ -43,13 +51,14 @@ function fakeCatalogHub(rows: Record<string, { description: string; schema: stri
 }
 
 describe('mcpSearchExtension', () => {
-  it('registers exactly tool_search and tool_describe', () => {
-    const { api, tools } = fakeApi()
+  it('registers exactly tool_search and tool_describe, and the MCP readiness note', () => {
+    const { api, tools, hooks } = fakeApi()
     const factory = mcpSearchExtension({ catalogHub: fakeCatalogHub({}) })
 
     extensionFactoryOf(factory)(api)
 
     expect(tools.map((tool) => tool.name)).toEqual(['tool_search', 'tool_describe'])
+    expect(hooks).toEqual(['context'])
   })
 
   it('tool_search reads through the given catalog hub, not some other index', async () => {
@@ -88,5 +97,30 @@ describe('mcpSearchExtension', () => {
     dispose()
 
     expect(disposed).toEqual(['tool_describe', 'tool_search'])
+  })
+})
+
+describe('mcpReadinessContext', () => {
+  it('names servers still connecting and servers that failed, and says nothing when all are ready', () => {
+    expect(
+      mcpReadinessContext([
+        { name: 'Database', state: 'failed' },
+        { name: 'Tracker', state: 'connecting' },
+        { name: 'Wiki', state: 'connecting' },
+      ]),
+    ).toEqual({
+      refreshOnRequest: true,
+      sections: [
+        {
+          id: 'mcp:readiness',
+          order: 118,
+          delivery: 'live-note',
+          content:
+            'MCP servers still connecting: Tracker, Wiki. Their tools are not available yet; they are offered from a later turn once the server connects.\n' +
+            'MCP servers that failed to connect: Database. Their tools are not available in this run; do not wait for them, use other tools.',
+        },
+      ],
+    })
+    expect(mcpReadinessContext([])).toEqual({ refreshOnRequest: true })
   })
 })
