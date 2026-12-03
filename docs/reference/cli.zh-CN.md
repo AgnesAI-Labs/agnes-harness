@@ -97,7 +97,7 @@ Computer Use：`status`、`install [--upgrade]`、`restart`、`operation [ID]`�
 
 | 语法 | 用途 |
 | --- | --- |
-| `agh --new -p PROMPT` | 使用当前插件的新会话；普通打印模式可能复用工作区会话 |
+| `agh --new -p PROMPT` | 与 `agh -p PROMPT` 相同：每次打印运行本来就新建会话；仍接受 `--new`，但不改变行为 |
 | `agh tools [--session KEY] [--json]` | 查看准入工具及能力来源 |
 | `agh plugins add SOURCE [--yes]` / `pack FOLDER [OUTPUT]` | 审阅后获取；不执行代码地打包分发 |
 | `agh dev FOLDER` / `plugins reload [ID]` | 授权本地开发 / 向新会话发布修改后的本地代码 |

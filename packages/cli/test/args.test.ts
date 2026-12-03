@@ -301,6 +301,15 @@ describe('parseArgs: subcommands', () => {
     expect(promptWords(parseArgs(['-p', '--prompt', '- x']))).toEqual(['- x'])
     expect(promptWords(parseArgs(['-p', '--prompt', '--json', 'more']))).toEqual(['--json', 'more'])
     expect(promptWords(parseArgs(['resume', 'abc', '-p', '--prompt', '-x']))).toEqual(['-x'])
+    // The new-session pre-pass leaves --prompt's value alone too.
+    for (const flag of ['--worktree', '--worktree=x', '--add-dir']) {
+      const parsed = parseArgs(['-p', '--prompt', flag])
+      expect(promptWords(parsed)).toEqual([flag])
+      expect(parsed).not.toHaveProperty('worktree')
+      expect(parsed).not.toHaveProperty('addDir')
+    }
+    // Words after `--` join the prompt in order, after the ones before it.
+    expect(promptWords(parseArgs(['-p', 'a', '--', '-b']))).toEqual(['a', '-b'])
     expect(parseArgs(['-p', 'hi', '--append-system-prompt', '- Be brief.']).appendSystemPrompt).toBe(
       '- Be brief.',
     )

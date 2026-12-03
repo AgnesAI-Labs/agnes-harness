@@ -293,6 +293,8 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
       io.registerForcedResult?.((code) => {
         if (resultWritten) return
         resultWritten = true
+        // The result line is last: no event the collector receives after it is written.
+        streaming = false
         const lastSeq = Math.max(session.lastServerSeq, events.at(-1)?.seq ?? 0)
         io.stdout.write(cliResultLine({ sessionId: session.id, reason: 'aborted', exitCode: code, lastSeq }))
       })

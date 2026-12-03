@@ -105,7 +105,7 @@ Authoritative syntax: [args/usage](../../packages/cli/src/args.ts), [package](..
 
 | Syntax | Purpose |
 | --- | --- |
-| `agh --new -p PROMPT` | Fresh session with current plugins; ordinary print mode may reuse the workspace session |
+| `agh --new -p PROMPT` | Same as `agh -p PROMPT`: every print run already starts a fresh session; `--new` is accepted and changes nothing |
 | `agh tools [--session KEY] [--json]` | Inspect admitted tools and capability provenance |
 | `agh plugins add SOURCE [--yes]` / `pack FOLDER [OUTPUT]` | Reviewed acquisition; pack a distributable without executing its code |
 | `agh dev FOLDER` / `plugins reload [ID]` | Authorize local development / publish changed local code for new sessions |
