@@ -1097,6 +1097,32 @@ describe('shell when a sandboxed command reports a permission error', () => {
       expect(textOf(await run('', 'touch: x: Operation not permitted\n', 1, 'none'))).not.toContain(NOTE)
       expect(textOf(await run('Permission denied is a phrase\n', '', 0))).not.toContain(NOTE)
       expect(textOf(await run('', 'make: *** [all] Error 2\n', 2))).not.toContain(NOTE)
+      // ssh and login refusals say "Permission denied" too, about credentials, not files.
+      expect(textOf(await run('', 'git@github.com: Permission denied (publickey).\n', 128))).not.toContain(
+        NOTE,
+      )
+      expect(textOf(await run('', 'Permission denied, please try again.\n', 255))).not.toContain(NOTE)
     },
   )
+
+  it('asks for access only when someone can be asked', async () => {
+    const line = 'bash: /etc/hosts: Permission denied\n'
+    const unattended = textOf(await viaExec('', line, 1))
+    expect(unattended).toContain('report that the sandbox blocks it')
+    expect(unattended).not.toContain('ask the user')
+    const base = sandboxed(fakeToolContext({ exec: () => ({ code: 1, stdout: '', stderr: line }) }))
+    const attended = {
+      ...base,
+      tools: {
+        ...base.tools,
+        availability: (name: string) =>
+          name === 'ask_user_question'
+            ? { status: 'offered' as const, message: 'offered' }
+            : { status: 'unavailable' as const, message: 'no' },
+      },
+    }
+    expect(textOf(await shellTool.execute({ command: 'touch ~/x' }, attended))).toContain(
+      'ask the user to allow access to it',
+    )
+  })
 })

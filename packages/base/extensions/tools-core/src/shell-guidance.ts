@@ -35,11 +35,14 @@ export async function shellSetupFailure(ctx: ToolContext, error: unknown): Promi
 
 /** The POSIX sandboxes' own denial wording: Seatbelt (EPERM), Landlock (EACCES) and a read-only bind (EROFS). */
 const SANDBOX_DENIAL = /operation not permitted|permission denied|read-only file system/i
+/** An ssh or login refusal ("Permission denied (publickey)", "Permission denied, please try again") is not a file denial. */
+const AUTH_DENIAL = /permission denied(?: \([^)]*\)|, please try again)/i
 
 /**
  * A command that ran under AGH's file sandbox, exited non-zero and printed a permission error may
  * have been stopped by the sandbox rather than by the files' own permissions. The output alone
- * cannot tell which, so the note says "may". Windows reports through its own setup failures.
+ * cannot tell which, so the note says "may". Windows reports through its own setup failures. Only a
+ * turn that offers ask_user_question has someone to ask for access.
  */
 export function sandboxDenialNote(
   ctx: ToolContext,
@@ -50,8 +53,15 @@ export function sandboxDenialNote(
   const enforcement = ctx.sandbox.enforcement()
   if (exitCode <= 0 || enforcement.level === 'none' || !enforcement.scope.includes('file')) return undefined
   if (enforcement.boundary) return undefined
-  if (!SANDBOX_DENIAL.test(`${stdout}\n${stderr}`)) return undefined
-  return "[the command reported a permission error while running inside AGH's sandbox, which may have blocked a path outside the folders this session may read or write. Prefer a path inside the workspace; if the command needs that path, ask the user to allow access to it instead of retrying it unchanged.]"
+  const denied = `${stdout}\n${stderr}`
+    .split('\n')
+    .some((line) => SANDBOX_DENIAL.test(line) && !AUTH_DENIAL.test(line))
+  if (!denied) return undefined
+  const attended = ctx.tools?.availability?.('ask_user_question').status === 'offered'
+  const next = attended
+    ? 'if the command needs that path, ask the user to allow access to it'
+    : 'if the command needs that path, report that the sandbox blocks it'
+  return `[the command reported a permission error while running inside AGH's sandbox, which may have blocked a path outside the folders this session may read or write. Prefer a path inside the workspace; ${next} instead of retrying it unchanged.]`
 }
 
 /** The notes a finished command's output earns, in the order they are shown. */

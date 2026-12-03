@@ -93,6 +93,11 @@ export async function unknownOutcomeRows(
       rows: [marker, ...domainDecisionEvents(s, snapshot, decision.source)],
       answer: snapshot.result.response.option.startsWith('allowed') ? 'happened' : 'not-happened',
     }
+  // Refused because nobody attends the turn and it does not park for approval: the turn goes on with
+  // the outcome still unknown. Nothing runs again: an uncertain call is never replayed, and the
+  // model's result says to inspect the state before retrying.
+  if (snapshot.result?.reason === 'unavailable' && snapshot.result.code === 'unattended-refused')
+    return { rows: [marker] }
   // Still open, or closed without an answer (deadline, no approver): the turn stops on the question.
   return { rows: [marker, ...(decision.park ? [decision.park] : [])], park: marker }
 }

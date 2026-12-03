@@ -85,7 +85,9 @@ export function recordToolArgumentCheck(
   const failures = error ? (previous?.failures ?? 0) + 1 : 0
   // A read-only tool is never disabled: a bad search pattern costs nothing but the failed call, and
   // losing grep or read for the rest of a turn (all of a `-p` run) costs the task. The model gets the
-  // field-specific error each time and may retry, as with any other failed call.
+  // field-specific error each time and may retry, as with any other failed call. This trusts the
+  // tool's own read-only claim (an MCP readOnlyHint too), which is safe: an invalid call never
+  // executes, and the turn's step cap still bounds a model that keeps retrying.
   const sticky = def.meta.isReadOnly !== true
   const row = { name: def.name, failures, limit, disabled: sticky && failures >= limit }
   state.set(def.name, row)
