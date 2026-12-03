@@ -531,10 +531,32 @@ describe('independent core web-unit implementations', () => {
         icon: 'globe',
         order: 35,
       },
+      {
+        id: 'diagnostics',
+        group: 'advanced',
+        titleKey: 'settings-shell.page.diagnostics',
+        groupTitleKey: 'settings-shell.advanced',
+        icon: 'diagnostics',
+        order: 80,
+      },
+      {
+        id: 'background-jobs',
+        group: 'advanced',
+        titleKey: 'settings-shell.jobs',
+        groupTitleKey: 'settings-shell.advanced',
+        icon: 'terminal',
+        order: 82,
+      },
     ]
+    const localeLabels: Record<string, string> = {
+      'settings-shell.railTitle': 'Settings',
+      'settings-shell.page.diagnostics': 'Advanced & diagnostics',
+      'settings-shell.advanced': 'Advanced & diagnostics',
+      'settings-shell.jobs': 'Jobs',
+    }
     const options = {
       sections: { entries: () => entries, subscribe: () => () => undefined },
-      translate: (key: string) => (key === 'settings-shell.railTitle' ? 'Settings' : key),
+      translate: (key: string) => localeLabels[key] ?? key,
     }
     flushSync(() => root.render(createElement(SettingsBuiltin, { ref: region, options })))
     for (const pane of ['model', 'appearance'] as const) {
@@ -728,6 +750,48 @@ describe('independent core web-unit implementations', () => {
         for (const cb of [...queued.values()]) cb(96)
         expect(document.activeElement).toBe(remountedMobileManage)
         remountedMobileManage.remove()
+
+        // Fix 3: Mobile Jobs (background-jobs) displays "Jobs", distinct from parent Diagnostics ("Advanced & diagnostics"),
+        // and Security shares one unified title across locales.
+        form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'diagnostics', bubbles: true }))
+        expect(host.querySelector('#settings-content-slots > .agh-push-crumbs h2')?.textContent).toBe(
+          'Advanced & diagnostics',
+        )
+        form.dispatchEvent(
+          new CustomEvent('agnes:settings-route', { detail: 'background-jobs', bubbles: true }),
+        )
+        expect(host.querySelector('#settings-content-slots > .agh-push-crumbs h2')?.textContent).toBe('Jobs')
+        const { settingsShellLocaleCatalog } = await import('../src/locales/settings-shell.js')
+        expect(settingsShellLocaleCatalog.en['settings-shell.page.security']).toBe(
+          settingsShellLocaleCatalog.en['settings-shell.group.security'],
+        )
+        expect(settingsShellLocaleCatalog['zh-CN']?.['settings-shell.page.security']).toBe(
+          settingsShellLocaleCatalog['zh-CN']?.['settings-shell.group.security'],
+        )
+        expect(settingsShellLocaleCatalog.en['settings-shell.jobs']).toBe('Jobs')
+        expect(settingsShellLocaleCatalog['zh-CN']?.['settings-shell.jobs']).toBe('作业')
+
+        // Fix 2: Same-row pointer/touch return on mobile focuses #settings-back with data-pointer-focus="true",
+        // while keyboard navigation clears it so the crisp solid keyboard focus ring appears.
+        form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'security', bubbles: true }))
+        const securityRail = host.querySelector<HTMLButtonElement>('[data-testid="settings-nav-security"]')
+        expect(backBtn).not.toBeNull()
+        expect(securityRail).not.toBeNull()
+        backBtn?.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        backBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+        expect(document.activeElement).toBe(securityRail)
+        securityRail?.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        securityRail?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+        expect(document.activeElement).toBe(backBtn)
+        expect(backBtn?.dataset.pointerFocus).toBe('true')
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+        expect(backBtn?.dataset.pointerFocus).toBeUndefined()
+        // Keyboard Back -> keyboard Enter on the same row preserves keyboard modality (no pointer suppression).
+        backBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }))
+        expect(document.activeElement).toBe(securityRail)
+        securityRail?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }))
+        expect(document.activeElement).toBe(backBtn)
+        expect(backBtn?.dataset.pointerFocus).toBeUndefined()
       } finally {
         window.matchMedia = origMatchMedia
       }

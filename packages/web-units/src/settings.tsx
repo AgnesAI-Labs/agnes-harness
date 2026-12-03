@@ -199,6 +199,41 @@ function SettingsBuiltinImpl(
       const returnFocusMap = new Map<string, ReturnFocusTarget>()
       let pendingFocusRestore: (() => void) | undefined
       let lastContentClick: { el: HTMLElement; at: number } | undefined
+      let lastInputModality: 'pointer' | 'keyboard' = 'keyboard'
+      const onPointerModality = () => {
+        lastInputModality = 'pointer'
+      }
+      const onKeyboardModality = (event: KeyboardEvent) => {
+        if (event.metaKey || event.ctrlKey || event.altKey) return
+        lastInputModality = 'keyboard'
+        for (const el of root.querySelectorAll<HTMLElement>('[data-pointer-focus="true"]')) {
+          delete el.dataset.pointerFocus
+        }
+      }
+      const focusWithModality = (el: HTMLElement | null | undefined, modality: 'pointer' | 'keyboard') => {
+        if (!el) return
+        if (modality === 'pointer') {
+          // Clear any prior keyboard :focus-visible chain in Blink before pointer-initiated programmatic focus.
+          if (document.activeElement instanceof HTMLElement && root.contains(document.activeElement)) {
+            document.activeElement.blur()
+          }
+          el.dataset.pointerFocus = 'true'
+          el.addEventListener(
+            'blur',
+            () => {
+              delete el.dataset.pointerFocus
+            },
+            { once: true },
+          )
+        } else {
+          delete el.dataset.pointerFocus
+        }
+        try {
+          el.focus({ preventScroll: true, focusVisible: modality === 'keyboard' } as FocusOptions)
+        } catch {
+          el.focus({ preventScroll: true })
+        }
+      }
       const onCaptureClick = (event: Event) => {
         const clicked = (event.target as Element | null)?.closest<HTMLElement>('button, a[href]')
         if (!clicked || !root.contains(clicked)) return
@@ -208,8 +243,18 @@ function SettingsBuiltinImpl(
         }
         lastContentClick = { el: clicked, at: Date.now() }
       }
+      root.addEventListener('pointerdown', onPointerModality, true)
+      root.addEventListener('mousedown', onPointerModality, true)
+      root.addEventListener('touchstart', onPointerModality, true)
+      window.addEventListener('keydown', onKeyboardModality, true)
       root.addEventListener('click', onCaptureClick, true)
-      listeners.push(() => root.removeEventListener('click', onCaptureClick, true))
+      listeners.push(() => {
+        root.removeEventListener('pointerdown', onPointerModality, true)
+        root.removeEventListener('mousedown', onPointerModality, true)
+        root.removeEventListener('touchstart', onPointerModality, true)
+        window.removeEventListener('keydown', onKeyboardModality, true)
+        root.removeEventListener('click', onCaptureClick, true)
+      })
       const cssEscape = (value: string) =>
         typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
           ? CSS.escape(value)
@@ -355,7 +400,12 @@ function SettingsBuiltinImpl(
           begin()
         }
       }
-      const navigate = (requested: string, notify = true, preserveRoute = false) => {
+      const navigate = (
+        requested: string,
+        notify = true,
+        preserveRoute = false,
+        inputModality?: 'pointer' | 'keyboard',
+      ) => {
         pendingNav?.()
         pendingNav = undefined
         pendingFocusRestore?.()
@@ -515,9 +565,10 @@ function SettingsBuiltinImpl(
         const isMobile = window.matchMedia('(max-width: 767px)').matches
         if (notify && !tabFocused && isMobile) {
           const destRouteKey = searchParamRoute('settings').read().join('/')
+          const modality = inputModality ?? lastInputModality
           const focusBack = () => {
             const backBtn = root.querySelector<HTMLButtonElement>('#settings-back')
-            if (backBtn && !backBtn.closest('[hidden]')) backBtn.focus({ preventScroll: true })
+            if (backBtn && !backBtn.closest('[hidden]')) focusWithModality(backBtn, modality)
             else focusHeadingFallback(panel)
           }
           if (!route.anchor && (returnFocusMap.has(destRouteKey) || returnFocusMap.has(id))) {
@@ -540,15 +591,18 @@ function SettingsBuiltinImpl(
       }
       navigateRef.current = navigate
       const back = root.querySelector<HTMLButtonElement>('#settings-back')
-      const onBack = () => {
+      const onBack = (event: Event) => {
         pendingNav?.()
         pendingNav = undefined
         cancelPendingNavUpdate()
         const shell = form()
         if (shell) shell.dataset.settingsView = 'list'
-        root
-          .querySelector<HTMLButtonElement>('.settings-nav-group [aria-current="page"]')
-          ?.focus({ preventScroll: true })
+        const modality: 'pointer' | 'keyboard' =
+          event instanceof MouseEvent && event.detail > 0 ? 'pointer' : lastInputModality
+        focusWithModality(
+          root.querySelector<HTMLButtonElement>('.settings-nav-group [aria-current="page"]'),
+          modality,
+        )
       }
       back?.addEventListener('click', onBack)
       listeners.push(() => {
@@ -576,6 +630,7 @@ function SettingsBuiltinImpl(
           pendingNav?.()
           pendingNav = undefined
           const pointer = event instanceof MouseEvent && event.detail > 0
+          const clickModality: 'pointer' | 'keyboard' = pointer ? 'pointer' : lastInputModality
           const nativeBrowser =
             typeof requestAnimationFrame === 'function' &&
             typeof navigator === 'object' &&
@@ -585,11 +640,11 @@ function SettingsBuiltinImpl(
             // Paint the press before switching panes so the click frame stays under 16ms.
             const frame = requestAnimationFrame(() => {
               pendingNav = undefined
-              navigate(section)
+              navigate(section, true, false, clickModality)
             })
             pendingNav = () => cancelAnimationFrame(frame)
           } else {
-            navigate(section)
+            navigate(section, true, false, clickModality)
           }
           return
         }

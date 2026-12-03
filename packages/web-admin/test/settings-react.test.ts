@@ -215,6 +215,12 @@ it('operates the React settings pane and account dialog without losing native fo
               api: 'openai-completions',
               baseUrl: 'https://api.openai.com/v1',
             },
+            {
+              id: 'openai-compatible',
+              label: 'OpenAI-compatible',
+              api: 'openai-completions',
+              baseUrl: '',
+            },
           ],
         }),
       },
@@ -368,6 +374,14 @@ it('operates the React settings pane and account dialog without losing native fo
       expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(false)
       dialog.querySelector<HTMLButtonElement>('#config-account-keep')?.click()
       expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(true)
+      // Edit name and Advanced Base URL alongside the key; Back -> Forward restores every field and keeps Advanced open.
+      const nameInput = dialog.querySelector<HTMLInputElement>('#config-account-name')
+      const advancedBox = dialog.querySelector<HTMLElement>('#config-account-advanced')
+      if (!nameInput || !advancedBox) throw new Error('missing account name or advanced disclosure')
+      nameInput.value = 'Independent audit workspace'
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      baseUrl.value = 'https://example.invalid/audit/v1'
+      baseUrl.dispatchEvent(new Event('input', { bubbles: true }))
       // Back leaves the page and returns the form to #account-dialog while keeping the draft in memory only.
       dialog.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click()
       await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
@@ -375,7 +389,7 @@ it('operates the React settings pane and account dialog without losing native fo
       expect(location.href).not.toContain('sk-unsaved-draft')
       expect(JSON.stringify({ ...localStorage })).not.toContain('sk-unsaved-draft')
       expect(JSON.stringify({ ...sessionStorage })).not.toContain('sk-unsaved-draft')
-      // Forward / re-entering the add-account route restores the unsaved draft in memory without storage leaks.
+      // Forward / re-entering the add-account route restores key, name, Base URL and Advanced open state without storage leaks.
       const addDrill = dialog.querySelector<HTMLButtonElement>('[data-settings-drill="add-account"]')
       expect(addDrill).not.toBeNull()
       addDrill?.click()
@@ -386,10 +400,57 @@ it('operates the React settings pane and account dialog without losing native fo
         ),
       )
       await vi.waitFor(() => expect(apiKeyInput.value).toBe('sk-unsaved-draft'))
+      expect(nameInput.value).toBe('Independent audit workspace')
+      expect(baseUrl.value).toBe('https://example.invalid/audit/v1')
+      expect(advancedBox.getAttribute('data-open')).toBe('true')
       expect(location.href).not.toContain('sk-unsaved-draft')
       expect(JSON.stringify({ ...localStorage })).not.toContain('sk-unsaved-draft')
       expect(JSON.stringify({ ...sessionStorage })).not.toContain('sk-unsaved-draft')
-      // Confirming Discard after clicking Settings × closes the whole Settings dialog and clears the key.
+      // Round-trip #2: edited name + Base URL WITHOUT any API key still restores connection step and edits on Back -> Forward.
+      apiKeyInput.value = ''
+      apiKeyInput.dispatchEvent(new Event('input', { bubbles: true }))
+      dialog.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
+      dialog.querySelector<HTMLButtonElement>('[data-settings-drill="add-account"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
+      await vi.waitFor(() => expect(nameInput.value).toBe('Independent audit workspace'))
+      expect(dialog.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe(
+        'connection',
+      )
+      expect(baseUrl.value).toBe('https://example.invalid/audit/v1')
+      expect(apiKeyInput.value).toBe('')
+      expect(advancedBox.getAttribute('data-open')).toBe('true')
+      // Discard clears the draft; Round-trip #3: openai-compatible custom Base URL WITHOUT key survives Back -> Forward.
+      dialog.querySelector<HTMLButtonElement>('#config-account-cancel')?.click()
+      expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(false)
+      dialog.querySelector<HTMLButtonElement>('#config-account-discard-confirm')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
+      dialog.querySelector<HTMLButtonElement>('#config-add-account')?.click()
+      await vi.waitFor(() =>
+        expect(
+          dialog.querySelector('#config-provider-choices [data-provider="openai-compatible"]'),
+        ).not.toBeNull(),
+      )
+      dialog
+        .querySelector<HTMLButtonElement>('#config-provider-choices [data-provider="openai-compatible"]')
+        ?.click()
+      await vi.waitFor(() =>
+        expect(dialog.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe(
+          'connection',
+        ),
+      )
+      baseUrl.value = 'https://custom-proxy.example.invalid/v1'
+      baseUrl.dispatchEvent(new Event('input', { bubbles: true }))
+      dialog.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
+      dialog.querySelector<HTMLButtonElement>('[data-settings-drill="add-account"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
+      await vi.waitFor(() => expect(baseUrl.value).toBe('https://custom-proxy.example.invalid/v1'))
+      expect(dialog.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe(
+        'connection',
+      )
+      expect(dialog.querySelector<HTMLSelectElement>('#config-provider')?.value).toBe('openai-compatible')
+      // Confirming Discard after clicking Settings × closes the whole Settings dialog and clears the draft.
       dialog.querySelector<HTMLButtonElement>('#config-close')?.click()
       expect(dialog.open).toBe(true)
       expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(false)

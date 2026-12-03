@@ -28,7 +28,6 @@ import {
   bindAccountDialogControls,
   bindSettingsDialogShellEvents,
   buildAccountRequest,
-  buildDraftSignature,
   buildModelDraftKey,
   buildOAuthStartInput,
   createAccountListRenderer,
@@ -44,6 +43,7 @@ import {
   bindAccountPage,
   createAccountDraftGuard,
   linkedAccountRestorer,
+  type PreservedConnectionSnapshot,
   showAccountDiscard,
 } from './settings/account-page.js'
 import { accountRelayGuide } from './settings/account-relay-guide.js'
@@ -114,14 +114,13 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   const accountName = dlg.optionalElement('config-account-name', 'input')
   const accountBody = accountDialog?.querySelector<HTMLElement>('.account-dialog-body')
   const chatAccounts = () => configuration?.accounts?.filter((row) => !isSideProvider(row.providerId))
-  const draftGuard = createAccountDraftGuard()
   const accountRestore = linkedAccountRestorer(
     ui.dialog,
     () => open(),
     chatAccounts,
     (id) => {
-      const choice = !id ? draftGuard.restoreChoice() : undefined
-      editAccount(id, Boolean(choice), choice)
+      const target = !id ? draftGuard.restoreTarget() : undefined
+      editAccount(id, Boolean(target), target?.choice, target?.snapshot)
     },
   )
   const accountPage = bindAccountPage(
@@ -162,15 +161,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     if (!keyAuth.allowed()) return
     if (compatibleEndpointValid()) void test(true)
   })
-  let draftBaseline = ''
   let accountFocusReturn: HTMLElement | null = null
-  const draftSignature = () =>
-    buildDraftSignature({
-      ui,
-      accountName: accountName?.value,
-      compatibleModelIds: isCompatible() ? compatible.models().map((model) => model.id) : [],
-      modelInputsSignature: modelInputs.signature(),
-    })
   let editingId: string | undefined
   let draftExpectedRevision: number | undefined
   let removingId: string | undefined
@@ -207,6 +198,25 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   const providerId = () => ui.provider.value.split(':')[0] ?? ''
   const isCompatible = () => providerId() === COMPATIBLE_PROVIDER
   const keyAuth = smart.createKeyTargetAuth(providerId, () => activePresetKey, ui, isCompatible)
+  const draftGuard = createAccountDraftGuard({
+    ui,
+    accountName,
+    advanced,
+    networkFields,
+    keyAuth,
+    state: () => ({
+      hasSelectedAccount: Boolean(selectedAccount()),
+      providerId: providerId(),
+      providers,
+      presetKey: activePresetKey,
+      suggestedAccountLabel,
+      compatibleModelIds: isCompatible() ? compatible.models().map((model) => model.id) : [],
+      modelInputsSignature: modelInputs.signature(),
+      isCompatible: isCompatible(),
+      isOAuth: isOAuth(),
+      onConnectionStep: accountStep === 'connection',
+    }),
+  })
   // An OpenAI-compatible account declares its models: listed ones picked, others typed by hand.
   const compatible = compatibleModelsPanel(
     dlg.optionalElement('config-compatible-models', 'div'),
@@ -687,9 +697,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     setPreserving,
     renderKeyHint,
     updateButtons,
-    resetDraftBaseline: (hasKeptKey) => {
-      draftBaseline = hasKeptKey ? '' : draftSignature()
-    },
+    resetDraftBaseline: draftGuard.resetBaseline,
     say,
     runAutoTest: () => void test(true),
     tr,
@@ -700,6 +708,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   )
   const renderProviderChoices = () =>
     providerChoices.render(providers, tr, (id, preset) => {
+      draftGuard.clearSnapshot()
       draftGuard.setPreset(preset)
       selectProvider(id, preset)
     })
@@ -708,6 +717,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     id?: string,
     keepPreservedDraft = false,
     initialChoice?: WelcomeProviderChoice,
+    restored?: PreservedConnectionSnapshot,
   ): void => {
     if (savePending || testPending) return
     if (
@@ -726,8 +736,9 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     draftGuard.clearPendingClose()
     if (!keepPreservedDraft || id) {
       preferredModelHint = undefined
-      draftGuard.setDraft(undefined)
+      draftGuard.clearAll()
     } else if (initialChoice && !kept?.key) preferredModelHint = undefined
+    if (restored) draftGuard.clearSnapshot()
     draftGuard.setPreset(initialChoice?.preset)
     activePresetKey = presetKey
     keyAuth.reset()
@@ -737,7 +748,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     suggestedAccountLabel = undefined
     removingId = undefined
     if (accountName) accountName.value = selectedAccount()?.label ?? ''
-    renderProviders(initialChoice?.id)
+    renderProviders(draftGuard.providerFor(initialChoice, restored))
     const keptKey = initialChoice ? selection.applyInitialWelcomeChoice(initialChoice, kept, presetKey) : ''
     compatible.reset(selectedAccount()?.models ?? [])
     if (accountName && !id) {
@@ -746,13 +757,15 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     }
     accountStep = id || inlineHost || initialChoice ? 'connection' : 'provider'
     if (advanced) setDisclosureOpen(advanced, false)
+    if (restored && draftGuard.applyRestored(restored, kept, keptKey, presetKey, initialChoice).customLabel)
+      suggestedAccountLabel = undefined
     if (accountStep === 'provider') renderProviderChoices()
     if (!inlineHost) openAccountDialog()
     resetTest()
     if (!initialChoice) say('')
     syncAccountDialogCopy(accountDialogTitle, accountDialogContext, Boolean(id), tr)
     showAccountDiscard(false)
-    draftBaseline = keptKey ? '' : draftSignature()
+    draftGuard.resetBaseline(Boolean(keptKey || restored?.dirty))
     if (initialChoice) selection.finishProviderPick(kept, keptKey, presetKey, Boolean(initialChoice.preset))
   }
 
@@ -854,18 +867,9 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       tr,
     })
   }
-  const captureDraftOnLeave = () => {
-    const saved = draftGuard.capture({
-      hasSelectedAccount: Boolean(selectedAccount()),
-      rawKey: ui.apiKey.value,
-      providerId: providerId(),
-      presetKey: activePresetKey,
-      baseUrl: ui.baseUrl.value,
-      isCompatible: isCompatible(),
-      keyAuthorized: keyAuth.allowed(),
-      onConnectionStep: accountStep === 'connection',
-    })
-    if (saved?.key && !preferredModelHint) preferredModelHint = smart.modelHintForProvider(providerId())
+  const captureDraftOnLeave = (captureSnapshot = true) => {
+    if (draftGuard.capture(captureSnapshot)?.key && !preferredModelHint)
+      preferredModelHint = smart.modelHintForProvider(providerId())
   }
   const clearAccountChrome = (keepDraft: boolean) => {
     if (keepDraft) captureDraftOnLeave()
@@ -889,14 +893,14 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     accountDialog,
     onKeep: () => draftGuard.keepEditing(accountStep === 'connection', ui.apiKey),
     onDiscard: () => draftGuard.confirmDiscard(discardAccount, close),
-    onRequestClose: () => draftGuard.requestCloseAccount(draftSignature() !== draftBaseline, discardAccount),
+    onRequestClose: () => draftGuard.requestCloseAccount(discardAccount),
     onBack: () => {
       if (savePending) return
       autoTest.cancel()
       revision += 1
       testGeneration += 1
       testPending = false
-      captureDraftOnLeave()
+      captureDraftOnLeave(false)
       accountStep = 'provider'
       renderProviderChoices()
       updateButtons()
@@ -980,13 +984,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         ui.apiKey.focus()
       } else void verifyAndSave()
     },
-    onClose: () =>
-      draftGuard.requestCloseSettings(
-        ui.dialog.hasAttribute('data-closing'),
-        editorVisible(),
-        draftSignature() !== draftBaseline,
-        close,
-      ),
+    onClose: () => draftGuard.requestCloseSettings(ui.dialog, editorVisible(), close),
     onAddAccount: () => editAccount(undefined, true),
     onRetry: () => {
       if ((!ui.dialog.open && !inlineHost) || opening || !connected) return

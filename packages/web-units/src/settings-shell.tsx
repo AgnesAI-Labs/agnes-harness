@@ -137,6 +137,17 @@ function SettingsRegistryNavigation({
  * A narrow screen shows one settings page at a time; its way back to the list is the same breadcrumb
  * as every page: 「‹ Settings › Current page」. The settings controller listens on `#settings-back`.
  */
+/** Shared visible page title key for a Settings entry across desktop and compact headers. */
+export function settingsPageTitleKey(
+  entries: readonly SettingsNavigationEntry[],
+  current: SettingsNavigationEntry | undefined,
+): string {
+  if (!current) return ''
+  const groupKey = settingsTabGroup(current)
+  const peers = entries.filter((entry) => settingsTabGroup(entry) === groupKey)
+  return peers.length > 1 ? current.groupTitleKey : current.titleKey
+}
+
 function SettingsBackCrumbs({
   store,
   translate,
@@ -147,7 +158,8 @@ function SettingsBackCrumbs({
   const { entries, selected } = useSyncExternalStore(store.subscribe, store.snapshot)
   const t = translate ?? ((key: string) => key)
   const current = entries.find((entry) => entry.id === selected)
-  const title = current ? (current.id === 'jobs' ? t(current.titleKey) : t(current.groupTitleKey)) : ''
+  const titleKey = settingsPageTitleKey(entries, current)
+  const title = titleKey ? t(titleKey) : ''
   return (
     <PushCrumbs
       title={title}

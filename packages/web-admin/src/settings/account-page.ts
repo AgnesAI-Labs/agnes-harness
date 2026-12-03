@@ -1,14 +1,22 @@
-import type { ConfigAccount } from '@agnes/protocol'
+import type { ConfigAccount, ConfigProvider } from '@agnes/protocol'
 import {
   ACCOUNT_PAGE_IDS,
+  isDisclosureOpen,
   preserveRouteParams,
   SUBPAGE_CLOSE_EVENT,
+  setDisclosureOpen,
   setSettingsAccountPage,
 } from '@agnes/web-ui'
+import { buildDraftSignature } from './account-controller-helpers.js'
 import type { WelcomeProviderChoice } from './account-selection.js'
-import { capturePreservedDraft, type PreservedAccountDraft } from './account-smart-defaults.js'
+import {
+  capturePreservedDraft,
+  isSameDraftOrigin,
+  normalizeBaseUrl,
+  type PreservedAccountDraft,
+} from './account-smart-defaults.js'
 import type { RelayPreset } from './account-tiles.js'
-import { optionalElement } from './dialog.js'
+import { optionalElement, type SettingsElements } from './dialog.js'
 
 /**
  * The account form as a page of the settings dialog. Adding opens 「Add account」 and editing opens the
@@ -137,17 +145,118 @@ export function showAccountDiscard(show: boolean): void {
   if (show) optionalElement('config-account-keep', 'button')?.focus()
 }
 
+/** Full in-memory snapshot of a dirty Add-account connection step for browser Back → Forward. */
+export type PreservedConnectionSnapshot = Readonly<{
+  choice: WelcomeProviderChoice
+  authMethod: string
+  baseUrl: string
+  accountName: string
+  customLabel: boolean
+  networkTimeouts: Readonly<Record<string, number>>
+  advancedOpen: boolean
+  dirty: boolean
+}>
+
+/** Applies a restored connection snapshot onto the form before probing or baseline capture. */
+export function applyRestoredConnection(params: {
+  restored: PreservedConnectionSnapshot
+  kept: PreservedAccountDraft | undefined
+  keptKey: string
+  presetKey: string
+  providerId: string
+  providers: readonly ConfigProvider[]
+  initialChoice: WelcomeProviderChoice | undefined
+  isCompatible: boolean
+  isOAuth: boolean
+  baseUrlInput: HTMLInputElement
+  accountNameInput: HTMLInputElement | undefined
+  advancedEl: HTMLElement | undefined
+  loadNetworkTimeouts(account: ConfigAccount | undefined): void
+  markCarried(sameOrigin: boolean, hasKey: boolean): void
+}): { customLabel: boolean } {
+  const { restored } = params
+  params.baseUrlInput.value = restored.baseUrl
+  if (params.accountNameInput) params.accountNameInput.value = restored.accountName
+  const hasTimeoutEdit = Object.keys(restored.networkTimeouts).length > 0
+  if (hasTimeoutEdit)
+    params.loadNetworkTimeouts({ networkTimeouts: restored.networkTimeouts } as ConfigAccount)
+  if (params.keptKey && !params.isOAuth) {
+    const sameOrigin = isSameDraftOrigin(
+      params.kept,
+      params.providerId,
+      params.baseUrlInput.value,
+      params.presetKey,
+    )
+    params.markCarried(sameOrigin, true)
+  }
+  const defaultBaseUrl =
+    params.initialChoice?.preset?.baseUrl ??
+    params.providers.find((p) => p.id === params.providerId)?.baseUrl ??
+    ''
+  const baseUrlChanged =
+    !params.isCompatible && normalizeBaseUrl(restored.baseUrl) !== normalizeBaseUrl(defaultBaseUrl)
+  if (params.advancedEl) {
+    setDisclosureOpen(
+      params.advancedEl,
+      restored.advancedOpen || restored.customLabel || hasTimeoutEdit || baseUrlChanged,
+    )
+  }
+  return { customLabel: restored.customLabel }
+}
+
 /** In-memory guard for unsaved account drafts across Settings close and Back/Forward navigation. */
-export function createAccountDraftGuard() {
+export function createAccountDraftGuard(ctx: {
+  ui: Pick<
+    SettingsElements,
+    'provider' | 'authMethod' | 'baseUrl' | 'apiKey' | 'models' | 'thinking' | 'contextWindow'
+  >
+  accountName: HTMLInputElement | undefined
+  advanced: HTMLElement | undefined
+  networkFields: {
+    load(account: ConfigAccount | undefined): void
+    values(): Readonly<Record<string, number>>
+  }
+  keyAuth: { allowed(): boolean; markCarried(sameOrigin: boolean, hasKey: boolean): void }
+  state(): {
+    hasSelectedAccount: boolean
+    providerId: string
+    providers: readonly ConfigProvider[]
+    presetKey: string
+    suggestedAccountLabel: string | undefined
+    compatibleModelIds: readonly string[]
+    modelInputsSignature: string
+    isCompatible: boolean
+    isOAuth: boolean
+    onConnectionStep: boolean
+  }
+}) {
   let draft: PreservedAccountDraft | undefined
   let choice: WelcomeProviderChoice | undefined
+  let snapshot: PreservedConnectionSnapshot | undefined
   let preset: RelayPreset | undefined
   let pendingClose = false
+  let baseline = ''
+  const signature = () => {
+    const s = ctx.state()
+    return `${buildDraftSignature({
+      ui: ctx.ui,
+      accountName: ctx.accountName?.value,
+      compatibleModelIds: s.compatibleModelIds,
+      modelInputsSignature: s.modelInputsSignature,
+    })}|${JSON.stringify(ctx.networkFields.values())}`
+  }
+  const isDirty = () => signature() !== baseline
   return {
     draft: () => draft,
+    resetBaseline(forceDirty = false): void {
+      baseline = forceDirty ? '' : signature()
+    },
     setDraft(next: PreservedAccountDraft | undefined): void {
       draft = next
       if (!next) choice = undefined
+    },
+    clearSnapshot(): void {
+      snapshot = undefined
     },
     setPreset(next: RelayPreset | undefined): void {
       preset = next
@@ -155,6 +264,7 @@ export function createAccountDraftGuard() {
     clearAll(): void {
       draft = undefined
       choice = undefined
+      snapshot = undefined
       preset = undefined
       pendingClose = false
     },
@@ -162,6 +272,7 @@ export function createAccountDraftGuard() {
       if (!keepDraft) {
         draft = undefined
         choice = undefined
+        snapshot = undefined
       }
       preset = undefined
       pendingClose = false
@@ -173,36 +284,87 @@ export function createAccountDraftGuard() {
       draft = undefined
       choice = undefined
     },
-    restoreChoice(): WelcomeProviderChoice | undefined {
+    restoreTarget(): { choice: WelcomeProviderChoice; snapshot?: PreservedConnectionSnapshot } | undefined {
+      if (snapshot) return { choice: snapshot.choice, snapshot }
       if (!draft?.key) return undefined
-      return choice ?? (draft.originProviderId ? { id: draft.originProviderId } : undefined)
+      const fallbackChoice = choice ?? (draft.originProviderId ? { id: draft.originProviderId } : undefined)
+      return fallbackChoice ? { choice: fallbackChoice } : undefined
     },
-    capture(params: {
-      hasSelectedAccount: boolean
-      rawKey: string
-      providerId: string
-      presetKey: string
-      baseUrl: string
-      isCompatible: boolean
-      keyAuthorized: boolean
-      onConnectionStep: boolean
-    }): PreservedAccountDraft | undefined {
-      draft = capturePreservedDraft({ ...params, previous: draft })
+    providerFor(
+      choice: WelcomeProviderChoice | undefined,
+      restored: PreservedConnectionSnapshot | undefined,
+    ): string | undefined {
+      return restored?.authMethod === 'oauth' && choice?.id && !choice.id.includes(':')
+        ? `${choice.id}:oauth`
+        : choice?.id
+    },
+    applyRestored(
+      restored: PreservedConnectionSnapshot,
+      kept: PreservedAccountDraft | undefined,
+      keptKey: string,
+      presetKey: string,
+      initialChoice: WelcomeProviderChoice | undefined,
+    ): { customLabel: boolean } {
+      const s = ctx.state()
+      return applyRestoredConnection({
+        restored,
+        kept,
+        keptKey,
+        presetKey,
+        providerId: s.providerId,
+        providers: s.providers,
+        initialChoice,
+        isCompatible: s.isCompatible,
+        isOAuth: s.isOAuth,
+        baseUrlInput: ctx.ui.baseUrl,
+        accountNameInput: ctx.accountName,
+        advancedEl: ctx.advanced,
+        loadNetworkTimeouts: ctx.networkFields.load,
+        markCarried: ctx.keyAuth.markCarried,
+      })
+    },
+    capture(captureSnapshot = true): PreservedAccountDraft | undefined {
+      const s = ctx.state()
+      draft = capturePreservedDraft({
+        hasSelectedAccount: s.hasSelectedAccount,
+        rawKey: ctx.ui.apiKey.value,
+        providerId: s.providerId,
+        presetKey: s.presetKey,
+        baseUrl: ctx.ui.baseUrl.value,
+        isCompatible: s.isCompatible,
+        keyAuthorized: ctx.keyAuth.allowed(),
+        previous: draft,
+      })
       if (draft?.key) {
-        if (params.onConnectionStep && params.providerId) choice = { id: params.providerId, preset }
+        if (s.onConnectionStep && s.providerId) choice = { id: s.providerId, preset }
       } else {
         choice = undefined
       }
+      const dirty = isDirty() || Boolean(draft?.key)
+      if (!s.hasSelectedAccount && captureSnapshot && s.onConnectionStep && s.providerId && dirty) {
+        snapshot = {
+          choice: { id: s.providerId, preset },
+          authMethod: ctx.ui.authMethod.value,
+          baseUrl: ctx.ui.baseUrl.value,
+          accountName: ctx.accountName?.value ?? '',
+          customLabel: Boolean(ctx.accountName && ctx.accountName.value !== s.suggestedAccountLabel),
+          networkTimeouts: { ...ctx.networkFields.values() },
+          advancedOpen: isDisclosureOpen(ctx.advanced),
+          dirty: true,
+        }
+      } else if (!captureSnapshot || s.hasSelectedAccount || !dirty) {
+        snapshot = undefined
+      }
       return draft
     },
-    requestCloseAccount(dirty: boolean, discard: () => void): void {
+    requestCloseAccount(discard: () => void): void {
       pendingClose = false
-      if (dirty) showAccountDiscard(true)
+      if (isDirty()) showAccountDiscard(true)
       else discard()
     },
-    requestCloseSettings(closing: boolean, visible: boolean, dirty: boolean, closeShell: () => void): void {
-      if (closing) return
-      if (visible && dirty) {
+    requestCloseSettings(dialog: HTMLDialogElement, visible: boolean, closeShell: () => void): void {
+      if (dialog.hasAttribute('data-closing')) return
+      if (visible && isDirty()) {
         pendingClose = true
         showAccountDiscard(true)
         return

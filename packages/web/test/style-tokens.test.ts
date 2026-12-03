@@ -598,11 +598,14 @@ it('keeps sidebar action menus neutral on hover/focus and reveals project action
   expect(css).toMatch(
     /\.workspace-heading-row:hover \.workspace-row-actions,[^}]+\.workspace-heading-row:has\(:focus-visible\) \.workspace-row-actions[^}]+opacity: 1/,
   )
-  // Mobile Settings Back & push-crumb keyboard focus must use solid >= 3:1 palette focus ink, never soft alpha.
+  // Mobile Settings Back & push-crumb keyboard focus must use solid >= 3:1 palette focus ink, never soft alpha,
+  // and suppress keyboard outline when focus moved via pointer/touch navigation.
   expect(css).toMatch(
-    /\.settings-shell #settings-back:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--agnes-brand-focus-ring\)/,
+    /\.settings-shell #settings-back:focus-visible:not\(\[data-pointer-focus="true"\]\)\s*\{[^}]*outline:\s*2px solid var\(--agnes-brand-focus-ring\)/,
   )
-  expect(css).toMatch(/\.settings-shell #settings-back:focus:not\(:focus-visible\)\s*\{[^}]*outline:\s*none/)
+  expect(css).toMatch(
+    /\.settings-shell #settings-back:focus:not\(:focus-visible\),\s*\.settings-shell #settings-back\[data-pointer-focus="true"\]:focus\s*\{[^}]*outline:\s*none/,
+  )
   const componentsCss = readUiCss(resolve(packageDirectory, '../web-ui/src/components.css'))
   expect(componentsCss).toMatch(
     /\.agh-push-crumb:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--agnes-brand-focus-ring\)/,

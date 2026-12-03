@@ -106,7 +106,7 @@ export const settingsShellLocaleCatalog: LocaleCatalog = {
     'settings-shell.page.credentials': 'Credentials',
     'settings-shell.page.schedules': 'Schedules',
     'settings-shell.page.terminal': 'Terminal',
-    'settings-shell.page.security': 'Permissions & security',
+    'settings-shell.page.security': 'Permissions & credentials',
     'settings-shell.page.history': 'Search history',
     'settings-shell.page.feedback': 'Feedback',
 
