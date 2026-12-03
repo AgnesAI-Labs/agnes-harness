@@ -119,11 +119,24 @@ describe('mcpReadinessContext', () => {
           delivery: 'live-note',
           content:
             'MCP servers still connecting: Tracker, Wiki. Their tools are not available yet; they are offered from a later turn once the server connects.\n' +
-            'MCP servers that failed to connect: Database. Their tools are not available in this run; do not wait for them, use other tools.',
+            'MCP servers not connected now: Database. Their tools are not available now; do not wait for them, use other tools.',
         },
       ],
     })
     expect(mcpReadinessContext([])).toEqual({ refreshOnRequest: true })
+  })
+
+  it('puts each server name on one bounded line and caps how many servers it names', () => {
+    const names = ['Docs\n\tTools', ...['B', 'C', 'D', 'E', 'F'], 'x'.repeat(150)]
+    const note = mcpReadinessContext(names.map((name) => ({ name, state: 'connecting' as const })))
+    const content = note.sections?.[0]?.content ?? ''
+    expect(content).toMatch(/^MCP servers still connecting: Docs Tools, B, C, D, and 3 more\. /)
+    expect(content).not.toContain('\t')
+    expect(content.split('\n')).toHaveLength(1)
+    const long =
+      mcpReadinessContext([{ name: 'y'.repeat(150), state: 'failed' }]).sections?.[0]?.content ?? ''
+    expect(long).toContain(`${'y'.repeat(100)}. `)
+    expect(long).not.toContain('y'.repeat(101))
   })
 
   it('names skipped and renamed tools with a reason, repeats only plain remote names, and stays bounded', () => {

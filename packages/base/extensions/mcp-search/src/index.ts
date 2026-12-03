@@ -50,6 +50,23 @@ const PLAIN_NAME = /^[A-Za-z0-9_.:-]{1,64}$/
 const MAX_LISTED = 8
 const MAX_SERVERS = 4
 
+/** A configured display name on one line and bounded, as the deferred-tool listing shows it. */
+function serverName(name: string): string {
+  return (
+    name
+      .replace(/[\t\r\n]+/gu, ' ')
+      .trim()
+      .slice(0, 100) || 'unnamed'
+  )
+}
+
+/** At most MAX_SERVERS names, then how many more. */
+function servers(names: readonly string[]): string {
+  const shown = names.slice(0, MAX_SERVERS).map(serverName)
+  const more = names.length - shown.length
+  return `${shown.join(', ')}${more > 0 ? `, and ${more} more` : ''}`
+}
+
 function listed(items: readonly string[], unnamed = 0): string {
   const shown = items.slice(0, MAX_LISTED)
   const more = items.length - shown.length + unnamed
@@ -80,7 +97,7 @@ function adjustmentLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
           ]
         : []),
     ]
-    return `MCP server ${server.name} tools ${parts.join('; ')}.`
+    return `MCP server ${serverName(server.name)} tools ${parts.join('; ')}.`
   })
   const rest = adjusted.length - MAX_SERVERS
   return rest > 0 ? [...lines, `${rest} more MCP servers also skipped or renamed tools.`] : lines
@@ -88,7 +105,7 @@ function adjustmentLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
 
 /**
  * The model's note on configured MCP servers whose tools are missing from this request: still
- * connecting after the turn's bounded wait, or failed; and tools a connected server lists that are
+ * connecting after the turn's bounded wait, or not connected after failing (the row may retry); and tools a connected server lists that are
  * not offered (with the reason) or are offered under a changed name. Without it a missing tool reads
  * as one that does not exist. A live note: sent when it changes, and cleared once nothing is left.
  */
@@ -101,12 +118,12 @@ export function mcpReadinessContext(
   const lines = [
     ...(connecting.length
       ? [
-          `MCP servers still connecting: ${connecting.join(', ')}. Their tools are not available yet; they are offered from a later turn once the server connects.`,
+          `MCP servers still connecting: ${servers(connecting)}. Their tools are not available yet; they are offered from a later turn once the server connects.`,
         ]
       : []),
     ...(failed.length
       ? [
-          `MCP servers that failed to connect: ${failed.join(', ')}. Their tools are not available in this run; do not wait for them, use other tools.`,
+          `MCP servers not connected now: ${servers(failed)}. Their tools are not available now; do not wait for them, use other tools.`,
         ]
       : []),
     ...adjustmentLines(adjusted),
