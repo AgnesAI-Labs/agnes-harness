@@ -160,7 +160,7 @@
     "includes": [
       "workerKind === 'session' ? { mcpRows: true }",
       "createMcpRowRuntime({",
-      "await mcpRows.apply(bootResources.mcpEntries)"
+      "await mcpRows.apply(bootResources.mcpEntries, { settleCatalogs: false })"
     ]
   },
   {
@@ -172,6 +172,7 @@
     "includes": [
       "mcpServerRowsFromDefinitions(mounting",
       "await deps.host.extensionRows.apply([...others, ...prepared])",
+      "if (options?.settleCatalogs !== false) await settledWithin(started, cap)",
       "FIRST_ATTEMPT_TIMEOUT_MS = 10_000"
     ]
   },
