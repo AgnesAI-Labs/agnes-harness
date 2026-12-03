@@ -177,12 +177,29 @@ it('masks escaped quoted reference bindings and Markdown or sentence path delimi
     paths: { workspaceRoot: '/work/project', extraRoots: [String.raw`C:\data\project`] },
   }
   for (const depth of [1, 2, 3]) {
+    let numeric = JSON.stringify({ 'secret://pin': 12345, public: true })
+    for (let i = 0; i < depth; i++) numeric = JSON.stringify(numeric)
+    let redacted = redactText(numeric, rules).text
+    for (let i = 0; i < depth; i++) redacted = JSON.parse(redacted)
+    expect(JSON.parse(redacted)).toEqual({ 'secret://pin': '[REDACTED:secret]', public: true })
     let source = JSON.stringify({ 'secret://ref': 'private "quoted" value', public: 'visible' })
     for (let i = 0; i < depth; i++) source = JSON.stringify(source)
     let masked = redactText(source, rules).text
     for (let i = 0; i < depth; i++) masked = JSON.parse(masked)
     expect(JSON.parse(masked)).toEqual({ 'secret://ref': '[REDACTED:secret]', public: 'visible' })
   }
+  for (const [url, expected] of [
+    ['manual#intro', 'manual#[REDACTED:url]'],
+    ['page?k=v', 'page?k=[REDACTED:url]'],
+    ['page?token=v', 'page?token=[REDACTED:url]'],
+    ['a(b)?k=(v)', 'a(b)?k=[REDACTED:url]'],
+  ])
+    expect(redactText('[guide](https://example.org/' + url + ').', rules).text).toBe(
+      '[guide](https://example.org/' + expected + ').',
+    )
+  expect(redactText('[x](https://x.org/#one)[y](https://y.org/#two)', rules).text).toBe(
+    '[x](https://x.org/#[REDACTED:url])[y](https://y.org/#[REDACTED:url])',
+  )
   const nested = 'log "secret://ref": {"v":["first",{"q":"}"}],"other":"last"}; public'
   expect(redactText(nested, rules).text).toBe('log "secret://ref": "[REDACTED:secret]"; public')
   const begin = '-----BEGIN ' + 'RSA PRIVATE KEY-----\n'

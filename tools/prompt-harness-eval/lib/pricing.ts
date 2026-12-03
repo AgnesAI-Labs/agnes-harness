@@ -36,8 +36,9 @@ const PRICING_BY_MODEL: Record<string, { uncachedInput: number; cachedInput: num
  * Flagged explicitly as pricesAssumed=true in config-snapshot.json and report;
  * raw token breakdowns (prompt, cached, completion, reasoning) are exact gateway measurements.
  */
-export function getAssumedPricing(model = 'deepseek-v4.1-flash-1017'): ModelPricingSpec {
-  const rates = PRICING_BY_MODEL[model] ?? PRICING_BY_MODEL['deepseek-v4.1-flash-1017']!
+export function getAssumedPricing(model = 'deepseek-v4.1-flash-1017'): ModelPricingSpec | null {
+  if (!Object.hasOwn(PRICING_BY_MODEL, model)) return null
+  const rates = PRICING_BY_MODEL[model]!
   return {
     pricesAssumed: true,
     currency: 'USD',
@@ -48,13 +49,26 @@ export function getAssumedPricing(model = 'deepseek-v4.1-flash-1017'): ModelPric
   }
 }
 
+// ModelRecord requires numeric rates. The proxy calculates report costs independently from measured usage.
+export function modelRecordCost(model: string) {
+  const rates = getAssumedPricing(model)?.perMillionTokensUsd
+  return {
+    input: rates?.uncachedInput ?? 0,
+    output: rates?.output ?? 0,
+    cacheRead: rates?.cachedInput ?? 0,
+    cacheWrite: 0,
+  }
+}
+
 export const ASSUMED_PRICING = getAssumedPricing('deepseek-v4.1-flash-1017')
 
 export function estimateCostUsd(
   u: Omit<UsageAmounts, 'reasoningTokens'>,
   model = 'deepseek-v4.1-flash-1017',
-): number {
-  const { uncachedInput, cachedInput, output } = getAssumedPricing(model).perMillionTokensUsd
+): number | null {
+  const pricing = getAssumedPricing(model)
+  if (!pricing) return null
+  const { uncachedInput, cachedInput, output } = pricing.perMillionTokensUsd
   const cached = Math.max(0, Math.min(u.cachedTokens, u.promptTokens))
   const uncached = Math.max(0, u.promptTokens - cached)
   const usd =

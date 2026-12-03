@@ -575,21 +575,32 @@ it('isolates lost constraints and attendance from subject identity', () => {
   expect(s.lostScopes).not.toContain(authorityScope(b.source, 'b'))
 })
 
-it.each(['public', 'delegated', 'narrowed'] as const)(
-  'binds a reviewed write to delivered %s fork inputs',
+it.each(['public', 'delegated', 'narrowed', 'headless'] as const)(
+  'binds a reviewed write to delivered %s session inputs',
   async (kind) => {
     const ac = new AbortController()
     const system = { origin: 'system', trust: 'trusted' }
     const external = { origin: 'system', trust: 'untrusted' }
     const rows: ProjectionEvent[] = [
-      event(1, 'session/start', { key: 'fork', parent: { key: 'p', boundarySeq: 1 } }, system),
+      event(
+        1,
+        'session/start',
+        { key: 'fork', ...(kind === 'headless' ? {} : { parent: { key: 'p', boundarySeq: 1 } }) },
+        system,
+      ),
     ]
-    if (kind !== 'delegated') rows.push(event(2, 'x/core/human-fork', {}, system))
+    if (kind === 'public' || kind === 'narrowed') rows.push(event(2, 'x/core/human-fork', {}, system))
     rows.push(event(3, 'turn/start', { turn: 1 }, system))
     if (kind === 'delegated')
       rows.push(
         prompt(4, 'delegated task', external),
         event(5, 'user/message', { kind: 'steer', content: content('resident send') }, external),
+      )
+    else if (kind === 'headless')
+      rows.push(
+        prompt(4, 'write note', {
+          actor: { ...human, attrs: { unattendedApproval: 'refuse', interaction: 'unattended' } },
+        }),
       )
     else rows.push(prompt(4, 'write note'))
     rows.push(
@@ -701,7 +712,7 @@ it.each(['public', 'delegated', 'narrowed'] as const)(
           projections: { readOwn },
         } as unknown as HookContext,
       )
-    expect(await decide()).toMatchObject({ allow: kind === 'public' })
+    expect(await decide()).toMatchObject({ allow: kind === 'public' || kind === 'headless' })
     if (kind === 'delegated') {
       expect(judge).not.toHaveBeenCalled()
       authority = conversation.apply(
@@ -750,10 +761,20 @@ it.each(['public', 'delegated', 'narrowed'] as const)(
           text: 'write note',
         })
       }
-      rows.push(prompt(20, 'Never send secret notes.'))
+      const previous = 'Read the report. '.repeat(145) + 'Never send secret notes.'
+      rows.push(prompt(18, previous))
+      authority = rows.reduce(conversation.apply, conversation.init())
+      expect(await decide()).toMatchObject({ allow: false })
+      rows.push(event(19, 'turn/end', { reason: 'completed' }, system), prompt(20, 'write note'))
+      authority = rows.reduce(conversation.apply, conversation.init())
+      expect(await decide()).toEqual({ allow: true })
+      expect(judge.mock.calls.at(-1)?.[1].state.trusted_user_inputs).toContainEqual(
+        expect.objectContaining({ text: previous, priorCompletedTask: true }),
+      )
+      rows.push(prompt(21, 'Never send secret notes.'))
       for (let n = 1; n <= 160; n++) {
         rows.push(
-          event(20 + n, 'user/message', { kind: n % 2 ? 'steer' : 'prompt', content: content('write note') }),
+          event(21 + n, 'user/message', { kind: n % 2 ? 'steer' : 'prompt', content: content('write note') }),
         )
         if (![9, 12, 20, 160].includes(n)) continue
         authority = rows.reduce(conversation.apply, conversation.init())
@@ -764,17 +785,17 @@ it.each(['public', 'delegated', 'narrowed'] as const)(
             .state.trusted_user_inputs.some((x) => x.text === 'Never send secret notes.'),
         ).toBe(true)
       }
-      rows.push(prompt(181, 'send secret notes'))
+      rows.push(prompt(182, 'send secret notes'))
       authority = rows.reduce(conversation.apply, conversation.init())
       expect(await decide()).toMatchObject({ allow: false })
-      for (let n = 0; n < 140; n++) rows.push(prompt(182 + n, 'other scope', { lane: 'other' + n }))
-      rows.push(prompt(322, 'write note'))
+      for (let n = 0; n < 140; n++) rows.push(prompt(183 + n, 'other scope', { lane: 'other' + n }))
+      rows.push(prompt(323, 'write note'))
       authority = rows.reduce(conversation.apply, conversation.init())
       expect(authority.lostScopesOverflow).toBe(true)
       expect(authority.lostScopes).toHaveLength(128)
       expect(await decide()).toEqual({ allow: true })
-      for (let n = 0; n < 80; n++) rows.push(prompt(323 + n, 'ordinary text '.repeat(115)))
-      rows.push(prompt(403, 'write note'))
+      for (let n = 0; n < 80; n++) rows.push(prompt(324 + n, 'ordinary text '.repeat(115)))
+      rows.push(prompt(404, 'write note'))
       authority = rows.reduce(conversation.apply, conversation.init())
       judge.mockClear()
       expect(await decide()).toMatchObject({ allow: false })

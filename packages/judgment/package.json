@@ -18,7 +18,7 @@
         "id": "ext:agnes.judgment/main",
         "runtime": "in-process",
         "configReload": "next-session",
-        "apiRange": "^5.26.0",
+        "apiRange": "^5.28.0",
         "inject": [
           "hooks",
           "projections",

@@ -1,6 +1,6 @@
 {
   "name": "@agnes/judgment",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Optional detection of replies that promise to act but end early.",
   "type": "module",
   "license": "Apache-2.0",
@@ -23,7 +23,7 @@
         "id": "ext:agnes.judgment/main",
         "runtime": "in-process",
         "configReload": "next-session",
-        "apiRange": "^5.26.0",
+        "apiRange": "^5.28.0",
         "inject": [
           "hooks",
           "projections",
@@ -557,7 +557,7 @@
       }
     },
     "hostProvidedExternals": {
-      "@agnes/extension-api": "^5.26.0"
+      "@agnes/extension-api": "^5.28.0"
     },
     "clientDescriptors": [
       {

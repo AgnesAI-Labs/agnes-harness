@@ -33,7 +33,7 @@ even through wrappers. Workspace and memory adapters propagate this capability.
 `supportsBoundCreate(fs)` recognizes the four-parameter 5.27 method
 on older hosts. Three-parameter create methods receive the lexical name.
 `redactionEdits` and `redactionEditSteps` accept an optional scan limit and raise a
-`RangeError` when their redaction index exceeds it.
+`RangeError` when their redaction index exceeds it. For page indexing, pass `{ secretsOnly: true }` as the third argument to `redactionEdits` to retain secret spans in original text coordinates. ANSI formatting consumes no secret spans. `checkToolDef` accepts up to 32 top-level string fields annotated with `x-agnes-authentication`, with names up to 64 UTF-16 code units. `session.readImages` accepts an optional `max_edge` of 8 through 1456 pixels for each requested rendition.
 
 ## 5.27.0
 

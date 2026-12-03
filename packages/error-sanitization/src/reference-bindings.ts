@@ -58,7 +58,17 @@ export function redactReferenceBindings(text: string, placeholder = '[REDACTED:s
       while (end < text.length && !/[\s"'\],;}]/.test(text[end]!)) end++
     }
     if (end === start) continue
-    pieces.push(text.slice(cut, start), match[0][0] === '"' ? JSON.stringify(placeholder) : placeholder)
+    let opening = match.index
+    while (opening > 0 && text[opening - 1] === '\\') opening--
+    const delimiter = text.slice(opening, match.index) + '"'
+    pieces.push(
+      text.slice(cut, start),
+      match[0].startsWith('"')
+        ? opening === match.index
+          ? JSON.stringify(placeholder)
+          : delimiter + placeholder + delimiter
+        : placeholder,
+    )
     count++
     cut = end
     referenceBinding.lastIndex = end

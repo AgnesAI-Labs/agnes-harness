@@ -73,9 +73,21 @@ export function rulesGate(
       if (history.at(-1)?.attachmentOnly) return deny
       const trusted = history.filter((x) => !x.attachmentOnly)
       if (!trusted.length) return refusal('Judgment has no authorization from this principal in this lane.')
+      const trigger = trusted.at(-1)!
       if (
-        trusted.at(-1)?.triggerIncomplete ||
-        trusted.some((x) => x.complete !== true || !x.text.trim()) ||
+        trigger.triggerIncomplete ||
+        trigger.complete !== true ||
+        trusted.some(
+          (x) =>
+            (x.complete !== true &&
+              !(
+                x.completed === true &&
+                x.fullHistoricalText === true &&
+                !trigger.completed &&
+                !trigger.automatedTrigger
+              )) ||
+            !x.text.trim(),
+        ) ||
         JSON.stringify(call.args).length > 2000
       )
         return refusal('Judgment requires complete user authorization and tool arguments.')
@@ -108,7 +120,6 @@ export function rulesGate(
         )
           return refusal('Judgment could not resolve the tool destination.')
       }
-      const trigger = trusted.at(-1)
       const automated = trigger?.automatedTrigger === true
       const judge = await within(
         runtime.judge({ ...ctx, signal: scope.signal }, { nativeOnly: true }),

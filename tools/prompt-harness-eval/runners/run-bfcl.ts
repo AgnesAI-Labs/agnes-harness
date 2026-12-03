@@ -19,7 +19,7 @@ import type {
 } from '../../../packages/protocol/src/index.js'
 import { gatewayResult } from '../lib/gateway-result.js'
 import { python } from '../lib/paths.js'
-import { getAssumedPricing } from '../lib/pricing.js'
+import { modelRecordCost } from '../lib/pricing.js'
 import { type EvalApiProtocol, type EvalReasoningEffort, startEvalProxy } from '../lib/proxy.js'
 import { runnerArgs } from '../lib/runner-args.js'
 import { readFrozenBfcl } from '../lib/version-gate.js'
@@ -82,7 +82,6 @@ async function runSingleBfclItem(
   modelCfg: { model: string; api: EvalApiProtocol; reasoningEffort: EvalReasoningEffort },
 ): Promise<Record<string, unknown>> {
   const t0 = Date.now()
-  const pricing = getAssumedPricing(modelCfg.model).perMillionTokensUsd
   const modelRec: ModelRecord = {
     id: modelCfg.model,
     name: modelCfg.model,
@@ -92,12 +91,7 @@ async function runSingleBfclItem(
     reasoning: true,
     thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high', max: 'max' },
     input: ['text'],
-    cost: {
-      input: pricing.uncachedInput,
-      output: pricing.output,
-      cacheRead: pricing.cachedInput,
-      cacheWrite: 0,
-    },
+    cost: modelRecordCost(modelCfg.model),
     contextWindow: modelCfg.model.startsWith('doubao') ? 256_000 : 1_000_000,
     maxTokens: 16_384,
     toolCallFormats: ['native'],

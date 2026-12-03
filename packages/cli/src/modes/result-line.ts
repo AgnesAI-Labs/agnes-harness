@@ -22,6 +22,37 @@ export function cliResultLine(o: CliResult): string {
   return `${JSON.stringify({ v: RESULT_V, ...o })}\n`
 }
 
+/** Keep only the current answer and the candidate needed if completion review is interrupted. */
+export function collectPrintAnswer() {
+  let latest = '',
+    nonempty = '',
+    completed = ''
+  let interruptedLane: string | undefined
+  let continuationLane: string | undefined
+  return {
+    observe(event: EventEnvelope) {
+      const lane = event.lane ?? 'main'
+      if (
+        event.type === 'x/core/output-continuation' &&
+        event.origin === 'system' &&
+        event.trust === 'trusted' &&
+        lane === interruptedLane
+      )
+        continuationLane = lane
+      if (event.type !== 'assistant/message') return
+      const message = event.data as { stopReason?: string }
+      latest = (continuationLane === lane ? latest : '') + lastAssistantText([event])
+      continuationLane = undefined
+      interruptedLane = message.stopReason === 'max_tokens' ? lane : undefined
+      if (latest) {
+        nonempty = latest
+        if (message.stopReason === 'end_turn') completed = latest
+      }
+    },
+    text: (review: boolean) => (review ? completed || nonempty : latest),
+  }
+}
+
 export const EVENT_V = 'agnes-cli-event/v1' as const
 
 /** One session event per line, as it arrives: what `--mode stream-json` writes before the result line. */

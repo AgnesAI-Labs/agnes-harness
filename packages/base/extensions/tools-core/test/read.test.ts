@@ -201,6 +201,30 @@ describe('read', () => {
     expect(page.details).toMatchObject({ pageEvidence: [{ kind: 'sk', count: 1 }] })
   })
 
+  it('retains assignment evidence when the value begins a wrapped row', async () => {
+    const ctx = ctxOf()
+    const bytes = Buffer.from(' '.repeat(2048 - 'password='.length) + 'password=opaque-fixture rest')
+    const page = await readTool.execute({ path: spillLocator(await ctx.artifacts.put(bytes)) }, ctx)
+    expect(textOf(page)).toContain('2\t[REDACTED] rest')
+    expect(page.details).toMatchObject({ pageEvidence: [{ kind: 'assigned', count: 1 }] })
+  })
+  it('bounds the first page index of an uploaded text attachment', async () => {
+    const base = ctxOf()
+    const bytes = Buffer.from('password=fixture '.repeat(9000))
+    const page = await readTool.execute(
+      { path: 'session-file://2/1' },
+      {
+        ...base,
+        session: {
+          ...base.session,
+          readAttachment: async () => ({ bytes, name: 'log', mimeType: 'text/plain' }),
+        },
+      },
+    )
+    expect(page.isError).toBe(true)
+    expect(textOf(page)).not.toContain('password=fixture')
+  })
+
   it('has a complete definition', () => {
     expect(checkToolDef(readTool)).toEqual({ ok: true })
     expect(readTool.name).toBe('read')
@@ -603,6 +627,25 @@ it('copies authorized originals with the writing policy and verifies the actual 
   expect(copied.isError).not.toBe(true)
   expect(copied.details).toMatchObject({ size: bytes.length, sha256: sha256Hex(bytes) })
   expect([...files.values()]).toEqual([bytes])
+  const windows = {
+    ...ctx,
+    cwd: 'C:/Work',
+    platform: { ...base.platform, fs: { caseSensitive: false, pathSep: '\\' as const } },
+    fs: { ...ctx.fs, resolveResource: async () => 'c:\\work\\copies\\original.bin' },
+  }
+  expect((await readTool.execute(args, windows)).isError).not.toBe(true)
+  const unc = {
+    ...windows,
+    cwd: '\\\\server\\share\\work',
+    fs: { ...ctx.fs, resolveResource: async () => '\\\\server\\share\\work\\copies\\original.bin' },
+  }
+  expect((await readTool.execute(args, unc)).isError).not.toBe(true)
+  const alias = {
+    ...windows,
+    fs: { ...ctx.fs, resolveResource: async () => 'C:\\Work\\other\\original.bin' },
+  }
+  expect((await readTool.execute(args, alias)).isError).toBe(true)
+  expect(files.size).toBe(3)
   expect((await readTool.execute(args, ctx)).isError).toBe(true)
   expect(
     (

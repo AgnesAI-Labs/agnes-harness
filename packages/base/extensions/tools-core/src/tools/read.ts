@@ -7,7 +7,7 @@ import { declaredReference, normalizeWorkspacePath } from '../paths.js'
 import { artifactCursorPage } from './artifact-cursor-page.js'
 import { utf8Boundary } from './artifact-utf8.js'
 import { localImageMime, readLocalImage } from './local-image.js'
-import { continuationRows, type PageEvidence, sourcePageEvidence } from './read-page-evidence.js'
+import { type PageEvidence, pageRows, sourcePageEvidence } from './read-page-evidence.js'
 import { saveAttachment } from './save-attachment.js'
 import { ReadParams } from './schemas.js'
 
@@ -51,8 +51,7 @@ function toLines(text: string): string[] {
 }
 
 /** Uploaded files can be mostly newlines. Keep only one line in memory while paging them. */
-function* attachmentLines(text: string, offset?: number, evidence?: PageEvidence): Generator<string> {
-  const render = continuationRows(text, offset, evidence)
+function* attachmentLines(text: string, render: (line: string, start: number) => string): Generator<string> {
   let start = 0
   for (;;) {
     const end = text.indexOf('\n', start)
@@ -145,7 +144,9 @@ export async function loadSpilledLines(
   const logical = toLines(text)
   const lines: string[] = []
   const starts: number[] = []
-  const render = continuationRows(text, offset, evidence)
+  const index = pageRows(text, offset, evidence)
+  if (!index.ok) return index
+  const { render } = index
   let cursor = 0
   for (let i = 0; i < logical.length; i++) {
     const line = logical[i]!
@@ -301,7 +302,9 @@ export const readTool = defineTool({
           failure = 'binary content in decoded text; use a format-aware tool or request a text export'
           throw new Error('Binary content cannot be read as text.')
         }
-        const lines = attachmentLines(text, args.offset, evidence)
+        const index = pageRows(text, args.offset, evidence)
+        if (!index.ok) return toolFailure(ctx, 'FS_ATTACHMENT_READ', index.message)
+        const lines = attachmentLines(text, index.render)
         return pageOfLines(
           ctx.outputMaxBytes,
           { lines, notes: '' },
@@ -430,7 +433,9 @@ export const readTool = defineTool({
     // than wrapped into extra numbers; a shell command reaches the rest of it.
     const revision = await ctx.fs.revision?.(target)
     if (revision) notes = `[Memory revision: ${revision}]\n${notes}`
-    const render = continuationRows(text, args.offset, evidence)
+    const index = pageRows(text, args.offset, evidence)
+    if (!index.ok) return toolFailure(ctx, 'FS_READ', index.message)
+    const { render } = index
     let cursor = 0
     const lines = toLines(text).map((line) => {
       const safe = clipLine(line, (part) => render(part, cursor))

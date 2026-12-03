@@ -68,6 +68,11 @@ it('masks nested textual credential values while retaining public siblings', asy
     public: true,
   })
   for (const depth of [1, 2, 3]) {
+    let numeric = JSON.stringify({ 'secret://pin': 12345, public: true })
+    for (let i = 0; i < depth; i++) numeric = JSON.stringify(numeric)
+    let redacted = api.redactSecrets(numeric)
+    for (let i = 0; i < depth; i++) redacted = JSON.parse(redacted)
+    expect(JSON.parse(redacted)).toEqual({ 'secret://pin': '[REDACTED:secret]', public: true })
     let source = JSON.stringify({ 'secret://ref': 'private "quoted" value', public: 'visible' })
     for (let i = 0; i < depth; i++) source = JSON.stringify(source)
     let masked = api.redactSecrets(source)
@@ -80,6 +85,15 @@ it('masks nested textual credential values while retaining public siblings', asy
   expect(
     JSON.parse(api.redactSecrets(JSON.stringify({ clientSecret: ['SYNTHETIC_C'], public: 'visible' }))),
   ).toEqual({ clientSecret: '[REDACTED]', public: 'visible' })
+  for (const key of ['password', 'token', 'secret']) {
+    const input = JSON.stringify(
+      JSON.stringify(JSON.stringify({ [key]: 'a "quoted" fixture', public: true })),
+    )
+    expect(JSON.parse(JSON.parse(JSON.parse(api.redactSecrets(input))))).toEqual({
+      [key]: '[REDACTED]',
+      public: true,
+    })
+  }
   const embedded = JSON.stringify(
     JSON.stringify({ password: ['} quoted', 'SYNTHETIC_C'], public: 'visible' }),
   )

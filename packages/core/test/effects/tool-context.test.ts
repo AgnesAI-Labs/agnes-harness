@@ -516,6 +516,10 @@ it('indexes a dynamic conditional create checkpoint under both spellings', async
     },
   })
   await dynamic.context.fs.writeVersioned!('new.txt', new Uint8Array(), null)
+  await expect(
+    dynamic.context.fs.writeVersioned!('/workspace/other', new Uint8Array(), null, 'new.txt'),
+  ).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+  expect(dynamic.context.fs.checkpointOf?.('/workspace/other')).toBeUndefined()
   const canonical = dynamic.context.fs.checkpointOf?.('/workspace/parent/new.txt')
   expect(canonical).toEqual(expect.any(String))
   expect(dynamic.context.fs.checkpointOf?.('new.txt')).toBe(canonical)

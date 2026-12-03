@@ -26,7 +26,7 @@ import { parseTimeoutMs, parseTurnCaps, requireTurnCaps, timeLimitCap } from '..
 import type { Booted, ParsedArgs } from '../types.js'
 import { resolveAppendSystemPrompt, verifyAppendApplied } from './append-system-prompt.js'
 import { readPromptInput } from './prompt-input.js'
-import { cliEventLine, cliResultLine, findParkedTicket, lastAssistantText } from './result-line.js'
+import { cliEventLine, cliResultLine, collectPrintAnswer, findParkedTicket } from './result-line.js'
 import { applyToolFilter } from './tool-filter.js'
 
 export type Breadcrumb = {
@@ -354,9 +354,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     const pendingTools = new Map<string, string>()
     let ended: EventEnvelope | undefined
     const openTickets = new Set<string>()
-    let latestText = '',
-      latestNonempty = '',
-      completedText = ''
+    const answer = collectPrintAnswer()
     let sawToken = false
     let writing: Promise<void> | undefined
     const ledger = session.events()[Symbol.asyncIterator]()
@@ -368,13 +366,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
           timingMark('first-token')
         }
         if (e.type === 'turn/end') ended = e
-        if (e.type === 'assistant/message') {
-          latestText = lastAssistantText([e])
-          if (latestText) {
-            latestNonempty = latestText
-            if ((e.data as { stopReason?: string }).stopReason === 'end_turn') completedText = latestText
-          }
-        }
+        answer.observe(e)
         if (e.type === 'decision/state') {
           const id = (e.data as { handle?: { id?: string } })?.handle?.id
           if (id) {
@@ -521,7 +513,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     const closeCode = (turnError as { closeError?: { code?: unknown } } | undefined)?.closeError?.code
     const safeCloseCode =
       typeof closeCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(closeCode) ? closeCode : undefined
-    const text = reviewCode === undefined ? latestText : completedText || latestNonempty
+    const text = answer.text(reviewCode !== undefined)
     // Only a turn that completed is checked; any other ending keeps its own code and prints as before.
     const structured =
       outputSchema && exitCode === ExitCode.OK ? checkStructured(text, outputSchema) : undefined

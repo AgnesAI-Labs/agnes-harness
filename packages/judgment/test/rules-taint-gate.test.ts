@@ -102,6 +102,18 @@ it('keeps only masked evidence from credentials split between result blocks', ()
     ),
   )
   expect(state.lanes[digest('main')]!.evidence[0]?.excerpt).toBe('prefix [REDACTED:sk]\n suffix')
+  const parts = ['prefix', 'ghp_' + 'a'.repeat(12), 'b'.repeat(24) + ' suffix']
+  state = p.apply(
+    state,
+    row(
+      'tool/result',
+      { toolUseId: 'next', content: parts.map((text) => ({ type: 'text', text })) },
+      'untrusted',
+    ),
+  )
+  const excerpt = state.lanes[digest('main')]!.evidence.at(-1)?.excerpt
+  expect(excerpt).toContain('[REDACTED:github]')
+  expect(excerpt).not.toContain('ghp_')
 })
 
 it.each([

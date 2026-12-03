@@ -44,5 +44,5 @@ export type ExtensionFactory = (agnes: ExtensionAPI) => void | Disposer | Promis
 
 export { evaluateSemverRange } from './api-range.js'
 export { sanitize } from './sanitize.js'
-
 export { estimateRequestTokens } from './tokens.js'
+export { toolAuthentication } from './tool-authentication.js'

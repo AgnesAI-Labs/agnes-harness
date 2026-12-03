@@ -303,6 +303,19 @@ it('masks declared result arguments and credentials spanning text blocks', async
   })
 })
 
+it.each([
+  ['github', ['prefix', 'ghp_' + 'a'.repeat(12), 'b'.repeat(24)]],
+  ['github', ['key=prefix', 'ghp_' + 'a'.repeat(36), ' end']],
+  ['bearer', ['key="prefix', 'Bearer ' + 'a'.repeat(24), '"']],
+] as const)('keeps %s evidence across block boundaries', async (kind, parts) => {
+  const f = fixture()
+  f.payload.result.content = parts.map((text) => ({ type: 'text', text }))
+  await f.run()
+  const state = vi.mocked(f.judge.judge).mock.calls[0]![1].state
+  expect(state).toMatchObject({ redaction: { count: 1, kinds: [kind] } })
+  expect(JSON.stringify(state)).not.toMatch(/ghp_|a{24}/)
+})
+
 it('includes catalogue lookup and judging in the total rules deadline', async () => {
   vi.useFakeTimers()
   try {

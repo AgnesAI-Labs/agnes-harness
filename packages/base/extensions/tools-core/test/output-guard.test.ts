@@ -131,6 +131,11 @@ describe('guardOutput', () => {
 
   it('refuses cursor pages whose redaction index exceeds its span budget', async () => {
     const ctx = ctxOf()
+    const colored = Buffer.from('public\n' + '\x1b[31mx\x1b[0m'.repeat(8400))
+    const coloredUri = spillLocator(await ctx.artifacts.put(colored))
+    const first = await readTool.execute({ path: coloredUri + '&cursor=0' }, ctx)
+    expect(first.content[0]).toMatchObject({ text: expect.stringContaining('public') })
+    expect(first.isError).not.toBe(true)
     for (const value of ['password=fixture ', '\u200b']) {
       const bytes = new TextEncoder().encode(value.repeat(20_000))
       const uri = spillLocator(await ctx.artifacts.put(bytes))

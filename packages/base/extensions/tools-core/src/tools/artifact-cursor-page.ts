@@ -1,6 +1,6 @@
-import { type ArtifactRef, redactionEdits, redactionFeatures } from '@agnes/extension-api'
+import { type ArtifactRef, redactionFeatures } from '@agnes/extension-api'
 import { decodeArtifact, plainPage, sourceLength, utf8Boundary } from './artifact-utf8.js'
-import { type PageEvidence, sourcePageEvidence } from './read-page-evidence.js'
+import { type PageEvidence, secretPageEdits, sourcePageEvidence } from './read-page-evidence.js'
 
 type Span = {
   start: number
@@ -13,8 +13,7 @@ type Span = {
 
 // Only the mask locations and non-secret evidence survive the read. Access to the bytes is
 // checked by the artifact store on every page, including cache hits.
-// At most three complete indices, each with this many fixed-size span/evidence records.
-const MAX_SPANS = 8192
+// Keep at most three complete indices of bounded span/evidence records.
 const indices = new Map<string, Span[]>()
 function spansFor(ref: ArtifactRef, bytes: Uint8Array): Span[] {
   const key = ref.sha256 + '/' + ref.size
@@ -24,9 +23,8 @@ function spansFor(ref: ArtifactRef, bytes: Uint8Array): Span[] {
   const spans: Span[] = []
   let char = 0
   let byte = 0
-  for (const edit of redactionEdits(text, MAX_SPANS)) {
-    if (edit.kind === 'syntax' || edit.from === edit.to) continue
-    if (edit.replacement.length > 128) throw new RangeError('Redaction span budget exceeded')
+  for (const edit of secretPageEdits(text)) {
+    if (edit.from === edit.to) continue
     const start = byte + sourceLength(bytes, byte, text.slice(char, edit.from))
     const value = text.slice(edit.from, edit.to)
     byte = start + sourceLength(bytes, start, value)

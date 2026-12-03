@@ -1126,6 +1126,24 @@ describe('runPrint with --output-schema', () => {
     expect(o.err()).toBe(`Session: ${FAKE_SESSION_ID}\n`)
   })
 
+  it.each(['system', 'model'] as const)(
+    'validates and writes text joined by a %s continuation',
+    async (origin) => {
+      const o = setup()
+      const ep = scriptedEndpoint({
+        reply: '{"n":',
+        replyStopReason: 'max_tokens',
+        continuationOrigin: origin,
+        trailingAssistantText: '4}',
+        trailingAssistantStopReason: 'end_turn',
+      })
+      const code = await run(o, ['--output-file', 'answer'], ep)
+      expect(code).toBe(origin === 'system' ? 0 : 6)
+      expect(readFileSync(join(o.cwd, 'answer'), 'utf8')).toBe(origin === 'system' ? '{"n":4}\n' : '4}\n')
+      expect(o.out()).toContain(origin === 'system' ? '{"n":4}' : '4}')
+    },
+  )
+
   it('appends the instruction and the schema to the prompt, in the locale', async () => {
     const o = setup()
     const ep = scriptedEndpoint({ reply: '{"n":1}' })

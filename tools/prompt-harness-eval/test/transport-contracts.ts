@@ -45,7 +45,9 @@ describe('proxy transport without sockets', () => {
           started.resolve()
           await gate.promise
         }
-        return Response.json({ usage: { input_tokens: 8, input_tokens_details: { cached_tokens: 4 } } })
+        return Response.json({
+          usage: { input_tokens: 8, output_tokens: 3, input_tokens_details: { cached_tokens: 4 } },
+        })
       },
       () => clock,
     )
@@ -60,7 +62,8 @@ describe('proxy transport without sockets', () => {
     expect(bodies).toEqual([aux, aux])
     expect(rt.rows.map((r) => r.latencyMs)).toEqual([70, 0])
     expect(rt.rows[0]?.reasoningEffort).toBe('unset')
-    expect(cacheRatio(rt.rows).ratio).toBe(0.5)
+    expect(rt.rows[0]).toMatchObject({ promptTokens: 8, cachedTokens: 4, completionTokens: 3, costUsd: null })
+    expect(cacheRatio(rt.rows)).toMatchObject({ ratio: 0.5, inputTokens: 16, costMeasured: 0, costUsd: null })
   })
   it('captures effective controls for the first registered control task regardless of arrival order', async () => {
     const rt = runtime(

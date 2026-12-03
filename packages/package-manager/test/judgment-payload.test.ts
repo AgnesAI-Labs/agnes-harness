@@ -20,7 +20,7 @@ import { buildJudgmentPayload } from '../tools/build-judgment-payload.mjs'
 import { ensureJudgmentPayload } from '../tools/ensure-judgment-payload.mjs'
 
 const payload = new URL('../bundled-plugins/judgment/', import.meta.url)
-it('mirrors the source row with API 5.26 and exports the real plugin', async () => {
+it('mirrors the source row with API 5.28 and exports the real plugin', async () => {
   const source = JSON.parse(readFileSync(new URL('../../judgment/package.json', import.meta.url), 'utf8'))
   expect(readFileSync(new URL('README.md', payload), 'utf8')).toContain(
     'Extension API ' + source.agnes.plugins[0].apiRange.slice(1),
@@ -38,11 +38,11 @@ it('mirrors the source row with API 5.26 and exports the real plugin', async () 
   expect(row).toMatchObject({
     export: 'judgmentPlugin',
     id: 'ext:agnes.judgment/main',
-    apiRange: '^5.26.0',
+    apiRange: '^5.28.0',
     configReload: 'next-session',
     inject: ['hooks', 'projections', 'eventLog', 'sideCall', 'services', 'self', 'tools', 'sessionWork'],
   })
-  expect(satisfiesApiRange(row.apiRange, '5.25.0')).toBe(false)
+  expect(satisfiesApiRange(row.apiRange, '5.27.0')).toBe(false)
   expect(row.capabilities.tools).toEqual({ prefix: '', names: ['find_relevant', 'judge_batch'] })
   expect(row.capabilities.filesystem).toEqual({ read: ['**'] })
   expect(row.capabilities.projections).toContainEqual({

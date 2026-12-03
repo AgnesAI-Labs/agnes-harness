@@ -18,6 +18,7 @@ export type ConversationState = {
     messageId?: string
     attachmentOnly?: boolean
     completed?: boolean
+    fullHistoricalText?: boolean
     automatedTrigger?: boolean
     triggerIncomplete?: boolean
     triggerText?: string
@@ -77,6 +78,7 @@ export function authorizationSource(actor: unknown): string | null {
   if (!object(actor)) return null
   const attrs = object(actor.attrs) ? { ...actor.attrs } : {}
   delete attrs.surface
+  delete attrs.unattendedApproval
   delete attrs.interaction
   return humanSource({ ...actor, attrs }, 'principal', 'trusted', 'prompt')
 }
@@ -153,7 +155,7 @@ export function createConversationProjection(
   const marker = `x/${owner}/stop.continued`
   const projection: PluginProjectionDef<ConversationState> = {
     name: history ? AUTHORIZATION_HISTORY : CONVERSATION,
-    stateVersion: 11,
+    stateVersion: 12,
     inputEventTypes: [
       'session/start',
       'user/message',
@@ -402,6 +404,19 @@ export function createConversationProjection(
             return { ...item, delivered: true }
           })
           .filter((item) => item.present || !item.delivered)
+        // Keep the entire clean historical task, including restrictions beyond the live gate window.
+        const intact =
+          text.trim().length > 0 &&
+          text.length <= 96 * 1024 &&
+          redactSecrets(text) === text &&
+          Array.isArray(data.content) &&
+          data.content.every(
+            (b) =>
+              object(b) &&
+              (b.type === 'text'
+                ? b.reference === undefined
+                : ['image', 'file', 'resource_link'].includes(String(b.type))),
+          )
         const duplicate = state.trusted_user_inputs.some((x) => x.seq === event.seq)
         return retainUnchanged(state, {
           ...state,
@@ -418,24 +433,14 @@ export function createConversationProjection(
                   )
                     ? { attachmentOnly: true }
                     : {}),
-                  complete:
-                    text.trim().length > 0 &&
-                    text.length <= 2000 &&
-                    redactSecrets(text) === text &&
-                    Array.isArray(data.content) &&
-                    data.content.every(
-                      (b) =>
-                        object(b) &&
-                        (b.type === 'text'
-                          ? b.reference === undefined
-                          : ['image', 'file', 'resource_link'].includes(String(b.type))),
-                    ),
+                  complete: intact && text.length <= 2000,
+                  ...(intact && text.length > 2000 ? { fullHistoricalText: true } : {}),
                   seq: event.seq,
                   messageId: event.id,
                   source: authorizationSource(event.actor)!,
                   lane: event.lane ?? 'main',
                   kind: String(data.kind ?? 'prompt'),
-                  text: redactedWindow(text, 2000, 'first'),
+                  text: intact ? text : redactedWindow(text, 2000, 'first'),
                 },
               ],
           goalSources: consumed ? state.goalSources : goal(state.goalSources, source, text.trim()),
@@ -471,21 +476,19 @@ const encodedBytes = new WeakMap<Input, number>()
 // discussions can retain hundreds of messages; every evicted scope is explicitly incomplete.
 function boundHistory(state: ConversationState, history: boolean): ConversationState {
   const inputs = state.trusted_user_inputs
-  let first = Math.max(0, inputs.length - 8)
-  if (history) {
-    first = inputs.length
-    let bytes = 2
-    while (first > 0) {
-      const row = inputs[first - 1]!
-      let size = encodedBytes.get(row)
-      if (size === undefined) {
-        size = Buffer.byteLength(JSON.stringify(row)) + 1
-        encodedBytes.set(row, size)
-      }
-      if (bytes + size > 96 * 1024) break
-      bytes += size
-      first--
+  const minimum = history ? 0 : Math.max(0, inputs.length - 8)
+  let first = inputs.length
+  let bytes = 2
+  while (first > minimum) {
+    const row = inputs[first - 1]!
+    let size = encodedBytes.get(row)
+    if (size === undefined) {
+      size = Buffer.byteLength(JSON.stringify(row)) + 1
+      encodedBytes.set(row, size)
     }
+    if (bytes + size > 96 * 1024) break
+    bytes += size
+    first--
   }
   if (!first) return state
   const scopes = new Set(state.lostScopes)

@@ -18,7 +18,7 @@ export type RulesState = { sessionHash: string; lanes: Record<string, Lane> }
 export function createRulesProjection(): PluginProjectionDef<RulesState> {
   return {
     name: RULES,
-    stateVersion: 4,
+    stateVersion: 5,
     maxStateBytes: 150000,
     inputEventTypes: ['session/start', 'turn/start', 'turn/end', 'tool/result', 'x/core/tool-reminder'],
     stateSchema: {

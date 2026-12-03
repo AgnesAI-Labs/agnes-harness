@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { win32 } from 'node:path'
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { withFileLock } from '../guards/mutation-queue.js'
 import { normalizeWorkspacePath } from '../paths.js'
@@ -59,10 +60,16 @@ export async function saveAttachment(path: string, saveTo: string, ctx: ToolCont
       )
     if (original.bytes.length > SAVE_ATTACHMENT_MAX_BYTES)
       return fail('The original exceeds 100 MiB. Download it through bounded client windows instead.')
-    const destination = (await ctx.fs.resolveResource?.(saveTo)) ?? target.abs
-    if (destination !== target.abs)
+    const lexical = ctx.platform.fs.pathSep === '\\' ? win32.join(ctx.cwd, saveTo) : target.abs
+    const destination = (await ctx.fs.resolveResource?.(saveTo)) ?? lexical
+    const pathKey = (path: string) => {
+      if (ctx.platform.fs.pathSep !== '\\') return path
+      const native = path.replaceAll('\\', '/').replace(/^[a-z]:/i, (drive) => drive.toUpperCase())
+      return ctx.platform.fs.caseSensitive ? native : native.toLowerCase()
+    }
+    if (pathKey(destination) !== pathKey(lexical))
       return fail('save_to requires a direct destination without a symbolic link or alias.')
-    return await withFileLock(destination, async () => {
+    return await withFileLock(pathKey(destination), async () => {
       ctx.signal.throwIfAborted()
       const expected = createHash('sha256').update(original.bytes).digest('hex')
       const written = await ctx.fs.create!(destination, original.bytes)

@@ -1,5 +1,6 @@
 import { quotedValueEnd } from './reference-bindings.js'
 import { VENDOR_CREDENTIALS, VENDOR_SHAPE } from './secret-shapes.js'
+import { markdownDestinations, redactUrlQueries } from './url-redaction.js'
 
 // Anchored branches require an exact key match, `token$` / `credentials?$` a key suffix
 // (`NPM_TOKEN`, `githubToken`, `awsCredentials`); the rest match anywhere in the key name. Kept
@@ -127,35 +128,15 @@ function* privateKeyRanges(text: string) {
 
 const fieldPatterns = EXTRA.map((rule) => new RegExp(rule.pattern, (rule.flags ?? '') + 'g'))
 
-const redactQueryPair = (pair: string, placeholder: string): string =>
-  pair.includes('=') ? `${pair.slice(0, pair.indexOf('=') + 1)}${placeholder}` : pair && placeholder
-
-function stripUrlSecrets(match: string, offset: number, text: string, placeholder: string): string {
-  // In mixed console text, an escaped quote terminating a serialized URL can border the match.
-  // Keep its escape sequence outside the query and fragment rewrite.
-  let end = match.length
-  if (text[offset + end] === '"' || text[offset + end] === "'") while (match[end - 1] === '\\') end--
-  const escapedQuote = match.slice(end)
-  const hashIndex = match.indexOf('#')
-  const url = match.slice(0, hashIndex < 0 ? end : hashIndex)
-  const queryIndex = url.indexOf('?')
-  const [path, query] = queryIndex < 0 ? [url] : [url.slice(0, queryIndex), url.slice(queryIndex + 1)]
-  const kept =
-    query === undefined
-      ? path
-      : `${path}?${query
-          .split('&')
-          .map((pair) => redactQueryPair(pair, placeholder))
-          .join('&')}`
-  return (hashIndex < 0 ? kept : `${kept}#${placeholder}`) + escapedQuote
-}
-
 /** Match on display text, then merge the ranges before replacing whole source spans. */
 export function scanCredentials(source: string, placeholder?: string) {
   const text = source.replace(CONTROLS, '')
   const ranges: Range[] = []
+  const destinations = markdownDestinations(text)
   function collect(kind: string, pattern: RegExp) {
-    for (const m of text.matchAll(pattern)) {
+    const clip = destinations()
+    const active = new RegExp(pattern)
+    for (let m = active.exec(text); m; m = active.exec(text)) {
       const token = m[1] ?? m[0]
       // The backslash before a JSON-escaped quote is a delimiter. The decoded
       // field and its quoted content are scanned separately.
@@ -171,7 +152,10 @@ export function scanCredentials(source: string, placeholder?: string) {
         continue
       if (token === '***REDACTED***' || token === (placeholder ?? '[REDACTED:' + kind + ']')) continue
       const end = m.index + m[0].length
-      ranges.push({ start: end - token.length, end, kind })
+      const start = end - token.length
+      const clipped = clip(start, end)
+      ranges.push({ start, end: clipped, kind })
+      active.lastIndex = clipped
     }
   }
   const quotedField = new RegExp(String.raw`\b${PREFIX}(?:${NAMES})["']?\s{0,16}[:=]\s{0,16}(["'])`, 'gi')
@@ -230,11 +214,9 @@ export function scanCredentials(source: string, placeholder?: string) {
   }
   let safe = output.join('') + text.slice(cursor)
   if (safe.includes('?') || safe.includes('#')) {
-    safe = safe.replace(/(?:https?|wss?|ssh|git):\/\/[^\s"'<>]+/gi, (url, offset, input) => {
-      const replacement = stripUrlSecrets(url, offset, input, placeholder ?? '[REDACTED:url]')
-      if (replacement !== url) hits.secret = (hits.secret ?? 0) + 1
-      return replacement
-    })
+    const urls = redactUrlQueries(safe, placeholder ?? '[REDACTED:url]')
+    safe = urls.text
+    if (urls.count) hits.secret = (hits.secret ?? 0) + urls.count
   }
   return { text: safe, hits }
 }

@@ -11,10 +11,10 @@ import type {
   LoopEventReturnMap,
   ToolResult,
 } from '@agnes/extension-api'
+import { toolAuthentication } from '@agnes/extension-api/host'
 import { automaticPermissionDecision, inspectJsonData } from '@agnes/protocol'
 import { preflightDeclaredPaths } from '../execution/turn/preflight-paths.js'
 import { authorHookReturn } from '../hooks/returns.js'
-import { toolAuthentication } from '../registry/tool-authentication.js'
 import { resolveValidatedToolCallPolicy } from '../registry/tool-policy.js'
 import type { DeriveOutput } from '../request/derive.js'
 import { applyBeforeRequestPatches } from '../request/transforms.js'

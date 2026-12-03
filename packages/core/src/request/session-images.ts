@@ -17,13 +17,16 @@ const result = (text: string, isError = false): ToolResult => ({
 /** The log is already session-bound; callers cannot supply a session key or another lane. */
 export async function readSessionImages(
   session: SessionImpl,
-  input: { path: string; offset?: number; limit?: number },
+  input: { path: string; offset?: number; limit?: number; max_edge?: number },
   signal: AbortSignal,
 ): Promise<ToolResult> {
   const abort = () => {
     if (signal.aborted) throw new Error('image read cancelled')
   }
   abort()
+  const edge = input.max_edge
+  if (edge !== undefined && (!Number.isSafeInteger(edge) || edge < 8 || edge > 1456))
+    return result('max_edge must be an integer between 8 and 1456.', true)
   if (input.path === 'session-image://list') {
     const offset = input.offset ?? 1
     const limit = Math.min(input.limit ?? 20, 100)
@@ -110,6 +113,8 @@ export async function readSessionImages(
         original,
         {
           ...policy,
+          maxWidth: Math.min(policy.maxWidth, edge ?? Infinity),
+          maxHeight: Math.min(policy.maxHeight, edge ?? Infinity),
           maxPixels: Math.min(policy.maxPixels, remainingPixels),
           maxBytes: Math.min(policy.maxBytes, remainingBytes),
         },

@@ -640,7 +640,15 @@ it('scales verified inline originals before checking model delivery dimensions',
       maxSelectedBytes: emitted.ref.size,
     },
   }
-  const both = await readSessionImages(session, { path: `${path},${duplicate.seq}/1` }, session.ac.signal)
+  f.provider.models = () => records
+  const rendition = vi.spyOn(f.attachments, 'imageVersion')
+  const both = await readSessionImages(
+    session,
+    { path: `${path},${duplicate.seq}/1`, max_edge: 8 },
+    session.ac.signal,
+  )
+  expect(rendition.mock.calls.at(-1)?.[2]).toMatchObject({ maxWidth: 8, maxHeight: 8 })
+  expect((await readSessionImages(session, { path, max_edge: 7 }, session.ac.signal)).isError).toBe(true)
   expect(both.isError).not.toBe(true)
   expect(both.content.filter((b) => b.type === 'image')).toHaveLength(1)
   const read = vi.spyOn(session.d.runtime, 'artifactGet')

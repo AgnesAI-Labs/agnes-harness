@@ -41,6 +41,13 @@ import { verifySciFact } from '../runners/run-scifact.js'
 import { checkChineseTask, type ZhTask } from '../runners/run-zh20.js'
 import { scratch } from './proxy-fixture.js'
 
+it('reports unavailable prices for unmapped model usage', async () => {
+  const { estimateCostUsd, getAssumedPricing } = await import('../lib/pricing.js')
+  for (const model of ['custom-model', 'constructor']) {
+    expect(getAssumedPricing(model)).toBeNull()
+    expect(estimateCostUsd({ promptTokens: 30, cachedTokens: 5, completionTokens: 8 }, model)).toBeNull()
+  }
+})
 const cell = { arm: 'a', model: 'm', benchmark: 'ifeval', taskId: '1', rep: 1 }
 const row = {
   ...cell,

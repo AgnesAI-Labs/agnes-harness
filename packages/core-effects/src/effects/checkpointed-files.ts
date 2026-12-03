@@ -117,16 +117,15 @@ export function checkpointedFiles(d: ToolContextDeps, effects: ToolEffectScope, 
   ) => {
     if (expected !== null) return files.writeVersioned!(d.boundResources?.get(path) ?? path, data, expected)
     const named = lexicalPath ?? path
-    const bound = d.boundResources?.get(named)
-    if (lexicalPath !== undefined && bound !== undefined && bound !== path)
+    const lexical = d.lexicalPaths?.get(named) ?? named
+    const target = d.boundResources?.get(named) ?? (await files.resolveResource?.(lexical))
+    if (lexicalPath !== undefined && (target ?? lexical) !== path)
       effects.reject({
         code: 'FS_STALE_VERSION',
-        message: 'Create destination differs from its preflight binding',
+        message: 'Create destination differs from its resolved binding',
         path: named,
       })
-    const target = bound ?? (lexicalPath === undefined ? await files.resolveResource?.(path) : path)
     if (target === undefined) return files.writeVersioned!(path, data, null)
-    const lexical = d.lexicalPaths?.get(named) ?? named
     if (!memory) return files.writeVersioned!(target, data, null, lexical)
     const binding = { target, lexical }
     pending.add(binding)

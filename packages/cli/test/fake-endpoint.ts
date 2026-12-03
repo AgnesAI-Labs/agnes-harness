@@ -189,6 +189,7 @@ export function scriptedEndpoint(
     /** The `error` a failed turn's turn/end row carries. */
     turnEndError?: { code: string; message: string }
     /** A review may end after an assistant message containing only tool calls. */
+    continuationOrigin?: 'system' | 'model'
     trailingEmptyAssistant?: boolean
     /** A review tool request may carry progress text after the earlier candidate. */
     trailingAssistantText?: string
@@ -306,6 +307,16 @@ export function scriptedEndpoint(
           }),
           meta('responseBoundary'),
         )
+        if (opts.continuationOrigin)
+          ep.pushEvent(
+            FAKE_SESSION_ID,
+            {
+              ...ev('x/core/output-continuation', { step: 1, thinkingOnly: false }),
+              ignorable: true,
+              origin: opts.continuationOrigin,
+            },
+            meta('event'),
+          )
         if (opts.trailingEmptyAssistant || opts.trailingAssistantText !== undefined) {
           ep.pushEvent(
             FAKE_SESSION_ID,

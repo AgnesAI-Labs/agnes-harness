@@ -1,5 +1,12 @@
 import { redactionEdits, redactionFeatures } from '@agnes/extension-api'
 
+export function secretPageEdits(text: string): ReturnType<typeof redactionEdits> {
+  const edits = redactionEdits(text, 8192, { secretsOnly: true })
+  if (edits.some((edit) => edit.replacement.length > 128))
+    throw new RangeError('Redaction span budget exceeded')
+  return edits
+}
+
 export type PageEvidence = Map<
   number,
   { first: number; last: number; shape: ReturnType<typeof redactionFeatures> }
@@ -18,8 +25,17 @@ export function sourcePageEvidence(evidence: PageEvidence, start: number, end: n
 
 // The page indexes original rows, including wrapped lines. A continuation row can intersect a
 // credential whose opener is on a previous page. Render that row in original coordinates.
-export function continuationRows(text: string, offset = 1, evidence?: PageEvidence) {
-  const edits = redactionEdits(text).filter((e) => e.kind !== 'syntax')
+export function pageRows(text: string, offset?: number, evidence?: PageEvidence) {
+  try {
+    return { ok: true as const, render: continuationRows(text, offset, evidence) }
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error
+    return { ok: false as const, message: 'Text exceeds the redaction span budget.' }
+  }
+}
+
+function continuationRows(text: string, offset = 1, evidence?: PageEvidence) {
+  const edits = secretPageEdits(text)
   let index = 0
   let row = 0
   return (line: string, start: number) => {
@@ -33,7 +49,7 @@ export function continuationRows(text: string, offset = 1, evidence?: PageEviden
       const edit = edits[i]!
       if (
         (offset <= 1 || (edit.kind === 'assigned' && !edit.credentialField && !edit.evidenceKind)) &&
-        edit.from >= start &&
+        (edit.matchFrom ?? edit.from) >= start &&
         edit.to <= end
       )
         continue

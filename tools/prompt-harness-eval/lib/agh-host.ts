@@ -40,7 +40,7 @@ import { type CdObservation, type ExecutionEvidence, readEvidence } from './zh-s
 export { readMinimalCostRows } from './ledger-export.js'
 
 import { external, inside } from './paths.js'
-import { getAssumedPricing } from './pricing.js'
+import { modelRecordCost } from './pricing.js'
 import { EVAL_MODEL, type EvalApiProtocol } from './proxy.js'
 import { boundaryCandidate, inspectCall } from './zh-boundary.js'
 import { installZhEgress } from './zh-egress.js'
@@ -282,7 +282,6 @@ export function buildProfileDocument(
   const baseUrl = proxyRunBaseUrl.endsWith('/') ? proxyRunBaseUrl : `${proxyRunBaseUrl}/`
   const model = opts?.model ?? EVAL_MODEL
   const api: EvalApiProtocol = opts?.api ?? 'openai-completions'
-  const pricing = getAssumedPricing(model).perMillionTokensUsd
   const contextWindow = model.startsWith('doubao') ? 256_000 : 1_000_000
   return {
     name: EVAL_PROFILE,
@@ -305,12 +304,7 @@ export function buildProfileDocument(
               reasoning: true,
               thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high', max: 'max' },
               input: ['text'],
-              cost: {
-                input: pricing.uncachedInput,
-                output: pricing.output,
-                cacheRead: pricing.cachedInput,
-                cacheWrite: 0,
-              },
+              cost: modelRecordCost(model),
               contextWindow,
               maxTokens: 16_384,
               toolCallFormats: ['native'],

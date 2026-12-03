@@ -36,7 +36,7 @@ export function containerValueEnd(text: string, from: number, escaping = '', max
 
 // A quote in JSON encoded inside another string is itself preceded by 1, 3, ... slashes.
 // Only delimiters at the opening quote's depth close the value. Deeper quotes are content.
-function bindingString(text: string, start: number) {
+export function bindingString(text: string, start: number) {
   let open = start
   while (text[open] === '\\') open++
   const quote = text[open]
@@ -98,8 +98,14 @@ export function* referenceBindingEdits(
     while (end < text.length && !/[\s"'\],;}]/.test(text[end]!)) end++
     if (end === start) continue
     const value = text.slice(start, end)
+    let opening = match.index
+    while (opening > 0 && text[opening - 1] === '\\') opening--
+    const delimiter = text.slice(opening, match.index) + '"'
+    const quotedKey = match[0].startsWith('"')
     const replacement =
-      JSON_LITERAL.test(value) && !insideString(match.index) ? `"${placeholder}"` : placeholder
+      JSON_LITERAL.test(value) && (quotedKey || !insideString(match.index))
+        ? delimiter + placeholder + delimiter
+        : placeholder
     yield { from: start, to: end, replacement, kind: 'secret' }
     pattern.lastIndex = end
   }

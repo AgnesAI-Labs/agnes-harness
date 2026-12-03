@@ -1,5 +1,6 @@
+import { ANSI_ESCAPE, ansiPageEdits } from './redaction-ansi.js'
 import { checkSpanBudget } from './redaction-budget.js'
-import { containerValueEnd, referenceBindingEdits } from './reference-bindings.js'
+import { bindingString, containerValueEnd, referenceBindingEdits } from './reference-bindings.js'
 import { sanitizationSteps } from './sanitize.js'
 
 // The narrow credential shapes, after `@agnes/error-sanitization`'s secret rules (copied: Core does
@@ -14,19 +15,20 @@ import { sanitizationSteps } from './sanitize.js'
 
 // A `secret://` reference names a secret and stays; the value bound to it is masked. These run
 // first, as in the original (which binds with `=`; `:` is accepted too).
-const TOKENS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/(?:\b|(?<=_))(?:AKIA|ASIA)[0-9A-Z]{12,}/g, '[REDACTED:aws]'],
-  [/(?:\b|(?<=_))(?:github_pat_[A-Za-z0-9_]{10,}|gh[pousr]_[A-Za-z0-9]{36,})/g, '[REDACTED:github]'],
-  [/(?:\b|(?<=_))(?:sk|rk|pk)_(?:live|test|proj)_[A-Za-z0-9]{16,}/g, '[REDACTED:sk]'],
-  [/(?:\b|(?<=_))sk-[A-Za-z0-9_-]{16,}/g, '[REDACTED:sk]'],
+const VENDOR_TOKENS: ReadonlyArray<readonly [RegExp, string, string]> = [
+  [/(?:AKIA|ASIA)[0-9A-Z]{12,}/, '[REDACTED:aws]', 'aws'],
+  [/(?:github_pat_[A-Za-z0-9_]{10,}|gh[pousr]_[A-Za-z0-9]{36,})/, '[REDACTED:github]', 'github'],
+  [/(?:sk|rk|pk)_(?:live|test|proj)_[A-Za-z0-9]{16,}/, '[REDACTED:sk]', 'sk'],
+  [/sk-[A-Za-z0-9_-]{16,}/, '[REDACTED:sk]', 'sk'],
+  [/(?:(?:sk|rk|pk)[-_][A-Za-z0-9][A-Za-z0-9_-]{2,}|sk-[A-Za-z0-9_-]{16,})/, '[REDACTED]', 'sk'],
+  [
+    /(?:(?:ark-|sk-ant-|xox[baprs]-|agh_sk_)[\w-]+|xoxe-[\w-]{10,}|AIza[\w-]{20,}|(?:hf|npm)_[A-Za-z0-9]{20,}|glpat-[\w-]{16,})/,
+    '[REDACTED]',
+    'vendor',
+  ],
 ]
-const SK_FAMILY = /(?:\b|(?<=_))(?:(?:sk|rk|pk)[-_][A-Za-z0-9][A-Za-z0-9_-]{2,}|sk-[A-Za-z0-9_-]{16,})/g
-const VENDOR_EXTRA =
-  /(?:\b|(?<=_))(?:(?:ark-|sk-ant-|xox[baprs]-|agh_sk_)[\w-]+|xoxe-[\w-]{10,}|AIza[\w-]{20,}|(?:hf|npm)_[A-Za-z0-9]{20,}|glpat-[\w-]{16,})/g
 const URL_CREDENTIALS = /(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^/\s@"'<>]+@/gi
 const URL_WITH_QUERY = /\b(?:https?|wss?|ssh|git):\/\/[^\s"'<>]+/gi
-// biome-ignore lint/suspicious/noControlCharactersInRegex: Remove ANSI escape sequences before matching credentials.
-const ANSI_ESCAPE = /\x1b\[[0-?]*[ -/]*[@-~]/g
 const PREPROCESS_STEPS = [[ANSI_ESCAPE, ''], ...sanitizationSteps] as const
 const BEARER = /\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi
 /** `Basic` only after an authorization name: the word alone is ordinary prose. */
@@ -44,13 +46,7 @@ const NAME = String.raw`\b(?:[A-Za-z0-9]{1,64}[_-]){0,6}(?:api[_-]?key|apikey|ke
  * closing quote across lines, or to the end of the text. A bare value stops at a separator, and at
  * `{` or `[`, which start a structure whose values the argument walk masks on its own.
  */
-const ESCAPED = String.raw`\\+"(?:[^"\\]|\\[^"])*(?:\\*"|\\*$)`
-const DOUBLE = String.raw`"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)`
-const SINGLE = String.raw`'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)`
-const ASSIGNED = new RegExp(
-  String.raw`(${NAME}(?:\\?["'])?\s*(?::=|=>|[:=])\s*)(${ESCAPED}|${DOUBLE}|${SINGLE}|[^\s,;}&"'\\{\[]+)`,
-  'gi',
-)
+const ASSIGNED = new RegExp(String.raw`(${NAME}(?:(\\*)["'])?\s*(?::=|=>|[:=])\s*)`, 'gi')
 const MASK = '[REDACTED]'
 /** A bare JSON value: masked as a quoted string, so a JSON document stays JSON. */
 const JSON_LITERAL = /^(?:-?\d[\d.eE+-]*|true|false|null)$/
@@ -64,6 +60,7 @@ export interface RedactionEdit {
   evidenceKind?: string
   evidenceFrom?: number
   evidenceTo?: number
+  matchFrom?: number
   credentialField?: boolean
 }
 
@@ -163,35 +160,60 @@ function* matches(
   pattern: RegExp,
   replacement: string,
   kind: string,
-  assigned = false,
 ): Generator<RedactionEdit> {
   for (const m of text.matchAll(pattern)) {
-    const prefix = m[1] ?? ''
-    let from = m.index! + prefix.length
-    let to = m.index! + m[0].length
-    let mark = replacement
-    if (assigned) {
-      const value = m[2]!
-      const quote = value.startsWith('\\"') ? '\\"' : /^["']/.test(value) ? value[0]! : ''
-      from += quote.length
-      to = from + value.length - quote.length
-      if (quote && value.endsWith(quote) && value.length > quote.length) to -= quote.length
-      else if (quote) mark += quote
-      else if (JSON_LITERAL.test(value)) mark = '"' + mark + '"'
-    }
     yield {
-      from,
-      to,
-      replacement: mark,
+      from: m.index + (m[1]?.length ?? 0),
+      to: m.index + m[0].length,
+      ...(m[1] ? { matchFrom: m.index } : {}),
+      replacement,
       kind,
-      ...(kind === 'assigned'
-        ? {
-            credentialField:
-              /(?:^|[_-])(?:api[_-]?key|token|secret|password|passwd|private[_-]key)(?=[_-]|\b)/i.test(
-                prefix,
-              ),
-          }
-        : {}),
+    }
+  }
+}
+
+/** A content block may start a word even when its predecessor ends in a word character. */
+function* boundaryTokens(
+  text: string,
+  starts: readonly number[],
+  pattern: RegExp,
+  replacement: string,
+  kind: string,
+): Generator<RedactionEdit> {
+  const token = new RegExp(pattern.source, 'y')
+  let end = 0
+  for (const from of starts) {
+    if (from < end || !from || !/\w/.test(text[from - 1]!)) continue
+    token.lastIndex = from
+    if (!token.test(text)) continue
+    end = token.lastIndex
+    yield { from, to: end, replacement, kind }
+  }
+}
+
+function* assignedValues(text: string): Generator<RedactionEdit> {
+  const pattern = new RegExp(ASSIGNED)
+  const bare = /[^\s,;}&"'\\{[]+/y
+  for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
+    const start = pattern.lastIndex
+    const string = bindingString(text, start)
+    bare.lastIndex = start
+    const scalar = string ? undefined : bare.exec(text)?.[0]
+    if (!string && !scalar) continue
+    pattern.lastIndex = string?.next ?? start + scalar!.length
+    const delimiter = (m[2] ?? '') + '"'
+    yield {
+      matchFrom: m.index,
+      from: string?.from ?? start,
+      to: string?.to ?? pattern.lastIndex,
+      replacement: string
+        ? MASK + string.suffix
+        : JSON_LITERAL.test(scalar!)
+          ? delimiter + MASK + delimiter
+          : MASK,
+      kind: 'assigned',
+      credentialField:
+        /(?:^|[_-])(?:api[_-]?key|token|secret|password|passwd|private[_-]key)(?=[_-]|\b)/i.test(m[1]!),
     }
   }
 }
@@ -230,7 +252,7 @@ function* containers(text: string, maxSpans: number): Generator<RedactionEdit> {
     const to = containerValueEnd(text, from, escaping, maxSpans)
     pattern.lastIndex = to
     const wrapper = escaping + '"'
-    yield { from, to, replacement: wrapper + MASK + wrapper, kind: 'container' }
+    yield { from, to, matchFrom: match.index, replacement: wrapper + MASK + wrapper, kind: 'container' }
   }
 }
 
@@ -270,6 +292,8 @@ function* merge(streams: Iterable<RedactionEdit>[], maxSpans: number): Generator
       current.evidenceFrom = winner.evidenceFrom ?? winner.from
       current.evidenceTo = winner.evidenceTo ?? winner.to
       current.evidenceKind = evidenceKind
+      if (next.matchFrom !== undefined)
+        current.matchFrom = Math.min(current.matchFrom ?? current.from, next.matchFrom)
       if (next.credentialField) current.credentialField = true
       if (
         next.to > current.to ||
@@ -285,11 +309,25 @@ function* merge(streams: Iterable<RedactionEdit>[], maxSpans: number): Generator
 }
 
 /** Ordered, disjoint UTF-16 source ranges and their safe replacement text. */
-export function* redactionEditSteps(original: string, maxSpans = Infinity): Generator<void, RedactionEdit[]> {
+export function* redactionEditSteps(
+  original: string,
+  maxSpans = Infinity,
+  blockStarts: readonly number[] = [],
+): Generator<void, RedactionEdit[]> {
+  return yield* scan(original, maxSpans, blockStarts, false)
+}
+
+function* scan(
+  original: string,
+  maxSpans: number,
+  blockStarts: readonly number[],
+  secretsOnly: boolean,
+): Generator<void, RedactionEdit[]> {
   let text = original
   type Run = { at: number; end: number; from: number; to: number }
   const layers: Run[][] = []
   const streams: Iterable<RedactionEdit>[] = []
+  let starts = blockStarts
   function pointMapper() {
     const cursors = layers.map(() => [0, 0])
     const point = (pos: number, right: boolean) => {
@@ -312,16 +350,18 @@ export function* redactionEditSteps(original: string, maxSpans = Infinity): Gene
   function sourceMap() {
     const point = pointMapper()
     const evidence = pointMapper()
+    const context = pointMapper()
     return (e: RedactionEdit) => ({
       ...e,
       from: point(e.from, false),
+      ...(e.matchFrom === undefined ? {} : { matchFrom: context(e.matchFrom, false) }),
       to: point(e.to, true),
       ...(e.evidenceFrom === undefined || e.evidenceTo === undefined
         ? {}
         : { evidenceFrom: evidence(e.evidenceFrom, false), evidenceTo: evidence(e.evidenceTo, true) }),
     })
   }
-  for (const [pattern, replacement] of PREPROCESS_STEPS) {
+  for (const [pattern, replacement] of secretsOnly ? sanitizationSteps : PREPROCESS_STEPS) {
     const map = sourceMap()
     const runs: Run[] = []
     const edits: RedactionEdit[] = []
@@ -330,14 +370,23 @@ export function* redactionEditSteps(original: string, maxSpans = Infinity): Gene
       if (runs.length % 512 === 0) yield
       const from = m.index!,
         to = from + m[0].length
-      checkSpanBudget(runs.length, maxSpans)
-      edits.push(map({ from, to, replacement, kind: 'syntax' }))
+      // Page scans stream ANSI separately. Bound the remaining invisible/framing transforms
+      // independently of the number of secret spans.
+      checkSpanBudget(runs.length, secretsOnly ? 8192 : maxSpans)
+      if (!secretsOnly) edits.push(map({ from, to, replacement, kind: 'syntax' }))
       const at = from + offset
       runs.push({ at, end: at + replacement.length, from, to })
       offset += replacement.length - (to - from)
     }
     if (!runs.length) continue
-    streams.push(edits)
+    let index = 0
+    starts = starts.map((pos) => {
+      while (index < runs.length && runs[index]!.to <= pos) index++
+      const run = runs[index]
+      if (run && run.from < pos) return run.at
+      return pos + (index ? runs[index - 1]!.end - runs[index - 1]!.to : 0)
+    })
+    if (!secretsOnly) streams.push(edits)
     layers.push(runs)
     text = text.replace(pattern, replacement)
   }
@@ -345,10 +394,15 @@ export function* redactionEditSteps(original: string, maxSpans = Infinity): Gene
   const masks = yield* merge(
     [
       privateKeyEdits(text, maxSpans),
-      ...TOKENS.map(([p, mark]) => matches(text, p, mark, mark.slice(10, -1))),
-      // Keep typed markers for exact known tokens, and cover the full vendor token on a longer match.
-      matches(text, SK_FAMILY, MASK, 'sk'),
-      matches(text, VENDOR_EXTRA, MASK, 'vendor'),
+      ...VENDOR_TOKENS.flatMap(([body, replacement, kind]) => {
+        const ordinary = matches(
+          text,
+          new RegExp(String.raw`(?:\b|(?<=_))` + body.source, 'g'),
+          replacement,
+          kind,
+        )
+        return starts.length ? [ordinary, boundaryTokens(text, starts, body, replacement, kind)] : [ordinary]
+      }),
       urlCredentialEdits(text),
       urlQueryEdits(text),
       jwtEdits(text),
@@ -356,15 +410,24 @@ export function* redactionEditSteps(original: string, maxSpans = Infinity): Gene
       referenceBindingEdits(text, undefined, maxSpans),
       matches(text, BASIC, MASK, 'basic'),
       matches(text, BEARER, MASK, 'bearer'),
-      matches(text, ASSIGNED, MASK, 'assigned', true),
+      assignedValues(text),
     ],
     maxSpans,
   )
-  return streams.length ? yield* merge([masks.map(sourceMap()), ...streams], maxSpans) : masks
+  const mapped = layers.length ? masks.map(sourceMap()) : masks
+  return streams.length ? yield* merge([mapped, ...streams], maxSpans) : mapped
 }
 
-export function redactionEdits(text: string, maxSpans = Infinity): RedactionEdit[] {
-  const steps = redactionEditSteps(text, maxSpans)
+export function redactionEdits(
+  text: string,
+  maxSpans = Infinity,
+  options?: { secretsOnly?: boolean },
+): RedactionEdit[] {
+  if (options?.secretsOnly) return ansiPageEdits(text, (plain) => collect(scan(plain, maxSpans, [], true)))
+  return collect(redactionEditSteps(text, maxSpans))
+}
+
+function collect(steps: Generator<void, RedactionEdit[]>) {
   for (;;) {
     const next = steps.next()
     if (next.done) return next.value
