@@ -74,7 +74,7 @@ it.each(['json', 'stream-json'])(
     // The cancelled run finishing afterwards, its turn/end included, writes nothing after that line.
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(results()).toHaveLength(1)
-  expect(lines().at(-1)?.v).toBe('agnes-cli-result/v1')
+    expect(lines().at(-1)?.v).toBe('agnes-cli-result/v1')
   },
   30_000,
 )
