@@ -47,6 +47,32 @@ it('reuses one transport data URL when the same asset is referenced twice', asyn
   expect(content.split(`data:image/svg+xml;base64,${btoa(svg)}`)).toHaveLength(3)
 })
 
+it('keeps each fragment of one svg and accepts an empty stylesheet', async () => {
+  const cssRef = { sha256: 'c'.repeat(64), size: 0, mime: 'text/css' }
+  const read = vi.fn(async (ref: ArtifactRef) =>
+    ref.sha256 === cssRef.sha256 ? { bytes: new ArrayBuffer(0) } : { base64: btoa(svg) },
+  )
+  const content = await prepareHtmlPreview(
+    '<img src="animation.svg#small"><img src="animation.svg#large"><link rel="stylesheet" href="empty.css">',
+    htmlRef,
+    async () =>
+      detail(['demo/page.html', 'demo/animation.svg', 'demo/empty.css'], [htmlRef, svgRef, cssRef]) as never,
+    read,
+  )
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(content).toContain(`data:image/svg+xml;base64,${btoa(svg)}#small`)
+  expect(content).toContain(`data:image/svg+xml;base64,${btoa(svg)}#large`)
+  expect(content).toContain('<style></style>')
+  await expect(
+    prepareHtmlPreview(
+      '<link rel="stylesheet" href="empty.css">',
+      htmlRef,
+      async () => detail(['demo/page.html', 'demo/empty.css'], [htmlRef, cssRef]) as never,
+      async () => ({}),
+    ),
+  ).rejects.toMatchObject({ code: 'HTML_PREVIEW_RESOURCE_UNAVAILABLE' })
+})
+
 it.each(['missing.svg', '../animation.svg', '/admin/credentials', '%2e%2e/animation.svg'])(
   'refuses an unregistered or outside-directory dependency: %s',
   async (url) => {
