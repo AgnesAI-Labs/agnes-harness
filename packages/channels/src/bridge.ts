@@ -202,6 +202,7 @@ export async function startChannelBridge(
       }
     }
 
+    const deferredById = new Map<string, { key: string; scopeFp: string; legacyFp: string }>()
     for (const instance of nextConfig.instances) {
       if (currentById.has(instance.id)) continue
       const key = instanceStorageKey(options.owner, instance.id)
@@ -209,16 +210,13 @@ export async function startChannelBridge(
       assertCurrent()
       if (stopped) throw new Error('Channel resource is stopping')
       const deferLegacyMigration = instance.workspace !== undefined && legacyWorkspace === undefined
-      loadStableBindings(
-        init.store,
-        key,
-        bindingScopeFingerprint(instance),
-        legacyInstanceFingerprint(instance),
-        {
-          ...(legacyWorkspace !== undefined ? { legacyWorkspace } : {}),
-          ...(deferLegacyMigration ? { deferLegacyMigration: true } : {}),
-        },
-      )
+      const scopeFp = bindingScopeFingerprint(instance)
+      const legacyFp = legacyInstanceFingerprint(instance)
+      const loaded = loadStableBindings(init.store, key, scopeFp, legacyFp, {
+        ...(legacyWorkspace !== undefined ? { legacyWorkspace } : {}),
+        ...(deferLegacyMigration ? { deferLegacyMigration: true } : {}),
+      })
+      if (loaded.deferred) deferredById.set(instance.id, { key, scopeFp, legacyFp })
     }
     options.targets?.retain(
       nextConfig.instances.map((instance) => ({
@@ -236,6 +234,7 @@ export async function startChannelBridge(
       }
       assertCurrent()
       if (stopped) throw new Error('Channel resource is stopping')
+      const deferred = deferredById.get(instance.id)
       const started = await startInstanceRow({
         provider,
         instance,
@@ -246,6 +245,15 @@ export async function startChannelBridge(
         inFlight,
         ensurePrivateDirectory: privateDirectory,
         onUnconfirmedShutdown: (row) => unconfirmed.add(row),
+        ...(deferred
+          ? {
+              onWorkspaceResolved: (resolvedWorkspace) => {
+                loadStableBindings(init.store, deferred.key, deferred.scopeFp, deferred.legacyFp, {
+                  legacyWorkspace: resolvedWorkspace,
+                })
+              },
+            }
+          : {}),
       })
       running.push(started)
       ordered.push(started)
@@ -260,6 +268,10 @@ export async function startChannelBridge(
     stage = 'binding-store'
     const activeKeys = new Set<string>()
     const deferredLegacyKeys = new Set<string>()
+    const deferredById = new Map<
+      string,
+      { key: string; scopeFp: string; legacyFp: string; legacyKey: string }
+    >()
     for (const instance of config.instances) {
       assertCurrent()
       const key = instanceStorageKey(options.owner, instance.id)
@@ -267,12 +279,17 @@ export async function startChannelBridge(
       const legacyWorkspace = await resolveLegacyWorkspace(instance)
       assertCurrent()
       const deferLegacyMigration = instance.workspace !== undefined && legacyWorkspace === undefined
+      const scopeFp = bindingScopeFingerprint(instance)
       const legacyFp = legacyInstanceFingerprint(instance)
-      const loaded = loadStableBindings(init.store, key, bindingScopeFingerprint(instance), legacyFp, {
+      const loaded = loadStableBindings(init.store, key, scopeFp, legacyFp, {
         ...(legacyWorkspace !== undefined ? { legacyWorkspace } : {}),
         ...(deferLegacyMigration ? { deferLegacyMigration: true } : {}),
       })
-      if (loaded.deferred) deferredLegacyKeys.add(legacyBindingKey(key, legacyFp))
+      if (loaded.deferred) {
+        const legacyKey = legacyBindingKey(key, legacyFp)
+        deferredLegacyKeys.add(legacyKey)
+        deferredById.set(instance.id, { key, scopeFp, legacyFp, legacyKey })
+      }
     }
     // Removed connections must never resurrect an earlier session binding.
     pruneOrphanedBindings(init.store, activeKeys, assertCurrent, deferredLegacyKeys)
@@ -284,6 +301,7 @@ export async function startChannelBridge(
     )
     for (const instance of config.instances) {
       assertCurrent()
+      const deferred = deferredById.get(instance.id)
       const row = await startInstanceRow({
         provider,
         instance,
@@ -294,6 +312,16 @@ export async function startChannelBridge(
         inFlight,
         ensurePrivateDirectory: privateDirectory,
         onUnconfirmedShutdown: (failed) => unconfirmed.add(failed),
+        ...(deferred
+          ? {
+              onWorkspaceResolved: (resolvedWorkspace) => {
+                loadStableBindings(init.store, deferred.key, deferred.scopeFp, deferred.legacyFp, {
+                  legacyWorkspace: resolvedWorkspace,
+                })
+                deferredLegacyKeys.delete(deferred.legacyKey)
+              },
+            }
+          : {}),
       })
       running.push(row)
       assertCurrent()

@@ -2695,6 +2695,183 @@ describe('createRunner', () => {
       expect(adapter.sent).toHaveLength(sentBefore)
       await runner.stop()
     }
+
+    // Part D: approval.handleText() suspended in session.projectUI() when abort.abort() fires
+    // during runner.stop() (before cache.stop()) MUST NOT call client.approval.decide or leak
+    // an unhandled rejection; lazy bounded() also prevents RPC dispatch on pre-aborted signals.
+    {
+      const unhandled: unknown[] = []
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason)
+      }
+      process.on('unhandledRejection', onUnhandled)
+      try {
+        const client = createFakeClient()
+        const decideSpy = vi.fn(() => Promise.reject(new Error('daemon closing')))
+        client.approval.decide = decideSpy
+        client.setTimeline('sess-1', {
+          sessionId: 'sess-1',
+          upto: 1,
+          generation: 1,
+          opState: null,
+          turns: [],
+          nodes: [
+            {
+              kind: 'approval',
+              id: 'appr-text-stop',
+              seq: 1,
+              state: 'pending',
+              summary: 'run tool',
+              options: ['allow_once', 'reject_once'],
+              decisionRef: { sessionId: 'sess-1', id: 'abcdef12', revision: 1 },
+            } as never,
+          ],
+        })
+        const adapter = new FakeChannel()
+        const runner = createRunner({
+          adapter,
+          cfg: config,
+          secrets: {},
+          client,
+          log: logger(),
+          inboundSettleMs: 5,
+          bindings: {
+            resolve: (route) =>
+              route === key1 ? { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' } : undefined,
+            observe() {},
+          },
+        })
+        await runner.start()
+        await runner.activate(key1, { chatId: 'dm-1' })
+
+        const session = runner.cache.current(key1)!
+        const origProjectUI = session.projectUI.bind(session)
+        let projectCallCount = 0
+        let markHandleTextProject!: () => void
+        let releaseHandleTextProject!: () => void
+        let markFlushProject!: () => void
+        let releaseFlushProject!: () => void
+        const handleTextProjectEntered = new Promise<void>((resolve) => {
+          markHandleTextProject = resolve
+        })
+        const flushProjectEntered = new Promise<void>((resolve) => {
+          markFlushProject = resolve
+        })
+        session.projectUI = async (cursor, options) => {
+          projectCallCount++
+          if (projectCallCount === 1) {
+            markHandleTextProject()
+            await new Promise<void>((resolve) => {
+              releaseHandleTextProject = resolve
+            })
+            return origProjectUI(cursor, options)
+          }
+          if (projectCallCount === 2) {
+            markFlushProject()
+            await new Promise<void>((resolve) => {
+              releaseFlushProject = resolve
+            })
+          }
+          return origProjectUI(cursor, options)
+        }
+
+        // Emit via adapter so receive() tracks pendingInbound for runner.stop().
+        adapter.emit(dmEvent('dm-1', '同意 abcdef12', 'ev-handletext-stop'))
+        await handleTextProjectEntered
+
+        // Start runner.stop(): inbound grace expires -> abort.abort() fires BEFORE outbound.flush() and cache.stop().
+        const stopping = runner.stop()
+        // Wait until outbound.flush() enters projectUI (strictly after abort.abort() and strictly before cache.stop()).
+        await flushProjectEntered
+        expect(runner.cache.current(key1)).toBe(session)
+
+        // Release handleText's suspended projectUI while cache.current(key1) is still live and abort.signal is aborted.
+        releaseHandleTextProject()
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        releaseFlushProject()
+        await stopping
+        await new Promise((resolve) => setTimeout(resolve, 10))
+
+        expect(decideSpy).not.toHaveBeenCalled()
+        expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+        expect(unhandled).toEqual([])
+
+        // Direct Approval check: pre-aborted signal MUST NOT invoke client.approval.decide or client.call
+        // or leak unhandled rejections from their lazy factories.
+        const abortedController = new AbortController()
+        abortedController.abort()
+        const directDecide = vi.fn(() => Promise.reject(new Error('should not dispatch decide')))
+        const directCall = vi.fn(() => Promise.reject(new Error('should not dispatch slot')))
+        const directApproval = new Approval({
+          adapter: new FakeChannel(),
+          client: {
+            approval: { decide: directDecide },
+            claim: { once: vi.fn(async () => true) },
+            call: directCall as unknown as Client['call'],
+          },
+          cfg: { allowFrom: [] },
+          log: logger(),
+          signal: abortedController.signal,
+          validateSlotAction: vi.fn(async () => 'sess-1'),
+        })
+        expect(
+          await directApproval.handleText(
+            key1,
+            {
+              projectUI: async () =>
+                ({
+                  upto: 1,
+                  generation: 1,
+                  opState: null,
+                  turns: [],
+                  nodes: [
+                    {
+                      kind: 'approval',
+                      id: 'a',
+                      seq: 1,
+                      state: 'pending',
+                      summary: 'x',
+                      options: ['allow_once'],
+                      decisionRef: { sessionId: 'sess-1', id: 'abcdef12', revision: 1 },
+                    },
+                  ],
+                }) as never,
+            },
+            dmEvent('dm-1', '同意 abcdef12', 'ev-direct-text-aborted'),
+          ),
+        ).toBe(true)
+        await expect(
+          directApproval.handleAction({
+            kind: 'cardAction',
+            eventId: 'ev-direct-action-aborted',
+            accountId: 'account',
+            at: '2026-09-11T00:00:00.000Z',
+            chat: { id: 'dm-1', type: 'dm' },
+            sender: { userId: 'user-1', raw: {} },
+            cardBizId: 'card-1',
+            value: 'appr:sess-1/abcdef12/1:allow_once',
+          }),
+        ).rejects.toThrow('channel action cancelled')
+        await expect(
+          directApproval.handleSlotAction(key1, {
+            kind: 'cardAction',
+            eventId: 'ev-direct-slot-aborted',
+            accountId: 'account',
+            at: '2026-09-11T00:00:00.000Z',
+            chat: { id: 'dm-1', type: 'dm' },
+            sender: { userId: 'user-1', raw: {} },
+            cardBizId: 'card-1',
+            value: 'slot:7:export',
+          }),
+        ).rejects.toThrow('channel action cancelled')
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        expect(directDecide).not.toHaveBeenCalled()
+        expect(directCall).not.toHaveBeenCalled()
+        expect(unhandled).toEqual([])
+      } finally {
+        process.off('unhandledRejection', onUnhandled)
+      }
+    }
   })
 
   it('re-checks bindings.resolve before admitting cardAction interactions, approvals, and slot actions across revoked, context-only, and rebound states', async () => {

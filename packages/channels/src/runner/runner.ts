@@ -267,7 +267,8 @@ export function createRunner(dependencies: RunnerDeps): Runner {
             bindingAllowsInbound(resolveBinding, key, session),
         }
       : {}),
-    handleText: (key, session, event, isRouteLive) => approval.handleText(key, session, event, isRouteLive),
+    handleText: (key, session, event, isRouteLive) =>
+      approval.handleText(key, session, event, () => isLive() && isRouteLive()),
     onNewSession: async (key) => {
       if (abort.signal.aborted || transport.isAuthExpired()) return
       const session = await cache.renew(key)

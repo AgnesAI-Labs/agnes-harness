@@ -33,6 +33,7 @@ import {
 } from '../src/supervisor/session-methods.js'
 import { artifactHistoryReader, registerWorkerSessionReads } from '../src/supervisor/session-reads.js'
 import { WorkerPool } from '../src/supervisor/worker-pool.js'
+import { waitForWorkerExit } from '../src/supervisor/worker-process-exit.js'
 
 const stored = { sessionId: 's-1', readOnly: true, lastSeq: 3, source: 'stored' }
 const hosted = { sessionId: 's-1', readOnly: true, lastSeq: 3, source: 'worker' }
@@ -1114,6 +1115,70 @@ describe('session channels resilient unbind and offline archive detach', () => {
         retryPoolSide.destroy()
         retryWorkerSide.destroy()
       }
+
+      // Direct waitForWorkerExit() unit assertions: unspawned child (pid === undefined) settles on
+      // async 'error' with full listener cleanup; live-pid child (pid !== undefined) ignores 'error'
+      // and cleans up both 'exit' and 'error' listeners on timeout and subsequent 'exit' paths.
+      const unspawnedExitChild = Object.assign(new EventEmitter(), {
+        pid: undefined as number | undefined,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+      }) as unknown as ChildProcess & EventEmitter
+      const unspawnedExitPromise = waitForWorkerExit(unspawnedExitChild)
+      expect(unspawnedExitChild.listenerCount('exit')).toBe(1)
+      expect(unspawnedExitChild.listenerCount('error')).toBe(1)
+      process.nextTick(() =>
+        unspawnedExitChild.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })),
+      )
+      await expect(unspawnedExitPromise).resolves.toBe(true)
+      expect(unspawnedExitChild.listenerCount('exit')).toBe(0)
+      expect(unspawnedExitChild.listenerCount('error')).toBe(0)
+
+      // pid !== undefined + timeout path: 'error' does not resolve early; timeout resolves false and cleans up listeners.
+      const livePidTimeoutChild = Object.assign(new EventEmitter(), {
+        pid: 99999,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+      }) as unknown as ChildProcess &
+        EventEmitter & { pid: number; exitCode: number | null; signalCode: NodeJS.Signals | null }
+      let livePidTimeoutSettled = false
+      const livePidTimeoutPromise = waitForWorkerExit(livePidTimeoutChild, 60)
+      void livePidTimeoutPromise.then(() => {
+        livePidTimeoutSettled = true
+      })
+      livePidTimeoutChild.emit('error', new Error('EPIPE ipc error'))
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(livePidTimeoutSettled).toBe(false)
+      expect(livePidTimeoutChild.listenerCount('exit')).toBe(1)
+      expect(livePidTimeoutChild.listenerCount('error')).toBe(1)
+      await expect(livePidTimeoutPromise).resolves.toBe(false)
+      expect(livePidTimeoutChild.listenerCount('exit')).toBe(0)
+      expect(livePidTimeoutChild.listenerCount('error')).toBe(0)
+
+      // pid !== undefined + subsequent 'exit' path: 'error' does not resolve early; 'exit' resolves true and cleans up listeners.
+      const livePidExitChild = Object.assign(new EventEmitter(), {
+        pid: 99999,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+      }) as unknown as ChildProcess &
+        EventEmitter & { pid: number; exitCode: number | null; signalCode: NodeJS.Signals | null }
+      let livePidExitSettled = false
+      const livePidExitPromise = waitForWorkerExit(livePidExitChild, 60)
+      void livePidExitPromise.then(() => {
+        livePidExitSettled = true
+      })
+      livePidExitChild.emit('error', new Error('EPIPE ipc error'))
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(livePidExitSettled).toBe(false)
+      expect(livePidExitChild.listenerCount('exit')).toBe(1)
+      expect(livePidExitChild.listenerCount('error')).toBe(1)
+      livePidExitChild.exitCode = 0
+      livePidExitChild.emit('exit', 0, null)
+      await expect(livePidExitPromise).resolves.toBe(true)
+      expect(livePidExitChild.listenerCount('exit')).toBe(0)
+      expect(livePidExitChild.listenerCount('error')).toBe(0)
     } finally {
       await tables.close()
     }

@@ -5103,6 +5103,139 @@ it('avoids v1->v2 reconfigure split-brain, marks allowed context-only bindings f
     expect(f4.init.store.get(oldLegacyKey4)).toBeUndefined()
     expect(differentWsRuntime.sessionAttachments!('sess-unmounted')).toEqual([])
     await f4.stop()
+
+    // Two-loop TOCTOU: [inst1, inst2] where unmountedWs is created while inst1 is starting (between Loop 1
+    // deferred loadStableBindings and Loop 2 startInstanceRow) MUST complete v1->v2 migration BEFORE
+    // inst2 constructs ChannelBindings (both on initial startup and on applyReconfigure).
+    {
+      const f5 = await fixture()
+      const mountParent5 = await mkdtemp(join(tmpdir(), 'agnes-chan-toctou-'))
+      cleanups.push(() => rm(mountParent5, { recursive: true, force: true }))
+      const unmountedWs5 = join(mountParent5, 'late-ws')
+      const inst1: ChannelInstance = {
+        id: 'first',
+        workspace: wsA,
+        agent: '@example/agent#main',
+        credentialRefs: {},
+        allowFrom: [],
+        requireMention: true,
+      }
+      const inst2: ChannelInstance = {
+        id: 'second',
+        workspace: unmountedWs5,
+        agent: '@example/agent#main',
+        credentialRefs: {},
+        allowFrom: [],
+        requireMention: true,
+      }
+      const key5 = createHash('sha256').update(`${f5.options.owner}\0${inst2.id}`).digest('hex').slice(0, 32)
+      const legacyFp5 = createHash('sha256').update(JSON.stringify(inst2)).digest('hex')
+      const legacyKey5 = `bindings:${key5}:${legacyFp5}`
+      const route5 = `agnes:${key5}:default:fake:dm:dm-toctou`
+      const targetId5 = createHash('sha256').update(`account\0${route5}`).digest('hex').slice(0, 32)
+      f5.init.store.set(legacyKey5, {
+        version: 2,
+        targets: [
+          {
+            id: targetId5,
+            key: route5,
+            accountId: 'account',
+            chatType: 'dm',
+            chatId: 'dm-toctou',
+            label: 'Toctou',
+          },
+        ],
+        bindings: [{ sessionId: 'sess-toctou', targetId: targetId5, afterSeq: 0, state: 'active' }],
+      })
+
+      let createCount = 0
+      const toctouProvider: ChannelProvider = {
+        ...f5.provider,
+        async create() {
+          createCount++
+          // Simulate unmountedWs becoming available while inst1 starts (between Loop 1 and Loop 2).
+          if (createCount === 1) await mkdir(unmountedWs5, { recursive: true })
+          const a = new FakeChannel()
+          f5.adapters.push(a)
+          return a
+        },
+      }
+      Object.assign(f5.init, { config: { instances: [inst1, inst2] } })
+      const runtime5 = await startChannelBridge(toctouProvider, f5.init, f5.options)
+      cleanups.push(f5.stop)
+
+      const realLateWs5 = await realpath(unmountedWs5)
+      expect(f5.init.store.get(legacyKey5)).toBeUndefined()
+      expect(f5.init.store.get(`bindings:${key5}`)).toMatchObject({
+        bindings: [{ sessionId: 'sess-toctou', targetId: targetId5, workspace: realLateWs5 }],
+      })
+      expect(runtime5.sessionAttachments!('sess-toctou')).toMatchObject([
+        { instanceId: 'second', targetId: targetId5 },
+      ])
+      expect(await runtime5.session!({ id: 'sess-toctou', workspace: unmountedWs5 })).toMatchObject({
+        instances: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'second',
+            bindings: [expect.objectContaining({ targetId: targetId5, state: 'active' })],
+          }),
+        ]),
+      })
+
+      // Same TOCTOU during applyReconfigure(): unmountedWs6 is created while sibling inst3 starts in Loop 2.
+      const unmountedWs6 = join(mountParent5, 'late-ws-reconf')
+      const inst3: ChannelInstance = {
+        id: 'third',
+        workspace: wsB,
+        agent: '@example/agent#main',
+        credentialRefs: {},
+        allowFrom: [],
+        requireMention: true,
+      }
+      const inst4: ChannelInstance = {
+        id: 'fourth',
+        workspace: unmountedWs6,
+        agent: '@example/agent#main',
+        credentialRefs: {},
+        allowFrom: [],
+        requireMention: true,
+      }
+      const key6 = createHash('sha256').update(`${f5.options.owner}\0${inst4.id}`).digest('hex').slice(0, 32)
+      const legacyFp6 = createHash('sha256').update(JSON.stringify(inst4)).digest('hex')
+      const legacyKey6 = `bindings:${key6}:${legacyFp6}`
+      const route6 = `agnes:${key6}:default:fake:dm:dm-toctou-reconf`
+      const targetId6 = createHash('sha256').update(`account\0${route6}`).digest('hex').slice(0, 32)
+      f5.init.store.set(legacyKey6, {
+        version: 2,
+        targets: [
+          {
+            id: targetId6,
+            key: route6,
+            accountId: 'account',
+            chatType: 'dm',
+            chatId: 'dm-toctou-reconf',
+            label: 'ToctouReconf',
+          },
+        ],
+        bindings: [{ sessionId: 'sess-toctou-reconf', targetId: targetId6, afterSeq: 0, state: 'active' }],
+      })
+      // createCount === 3 is inst3 starting during reconfigure Loop 2.
+      const prevCreate = toctouProvider.create
+      toctouProvider.create = async (input) => {
+        if (createCount === 2) await mkdir(unmountedWs6, { recursive: true })
+        return prevCreate(input)
+      }
+      await runtime5.reconfigure!({ instances: [inst1, inst2, inst3, inst4] })
+
+      const realLateWs6 = await realpath(unmountedWs6)
+      expect(f5.init.store.get(legacyKey6)).toBeUndefined()
+      expect(f5.init.store.get(`bindings:${key6}`)).toMatchObject({
+        bindings: [{ sessionId: 'sess-toctou-reconf', targetId: targetId6, workspace: realLateWs6 }],
+      })
+      expect(runtime5.sessionAttachments!('sess-toctou-reconf')).toMatchObject([
+        { instanceId: 'fourth', targetId: targetId6 },
+      ])
+      await f5.stop()
+    }
   }
 
   // Part D (Cross-Package Prerequisite #6): runtime.status().reconfiguring is true synchronously on reconfigure(),

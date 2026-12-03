@@ -315,6 +315,7 @@ export async function startInstanceRow(input: {
   inFlight: Set<RunningInstanceRow>
   ensurePrivateDirectory: (path: string) => void
   onUnconfirmedShutdown: (row: RunningInstanceRow) => void
+  onWorkspaceResolved?: (workspace: string) => void
 }): Promise<RunningInstanceRow> {
   const {
     provider,
@@ -340,25 +341,29 @@ export async function startInstanceRow(input: {
     if (isStopped() || row?.rowStopping || row?.rowEnded || rowAbort.signal.aborted)
       throw new Error('Channel instance is stopping')
   }
-  const bindings = new ChannelBindings(
-    init.store,
-    stableBindingKey(key),
-    assertRowCurrent,
-    (id) => targets?.paired(instance.id, id) ?? false,
-    (chat) => subscriptions?.claimsChat(chat) ?? false,
-    (bindingWorkspace) => (row ? workspaceAllowed(row, bindingWorkspace) : false),
-  )
   let stage = 'workspace'
   let workspace: string | undefined = instance.workspace
   let allowedWorkspaces: string[] | undefined = instance.allowedWorkspaces
   try {
     assertRowCurrent()
-    if (instance.workspace !== undefined) workspace = await realpath(instance.workspace)
+    if (instance.workspace !== undefined) {
+      workspace = await realpath(instance.workspace)
+      assertRowCurrent()
+      input.onWorkspaceResolved?.(workspace)
+    }
     assertRowCurrent()
     if (instance.allowedWorkspaces !== undefined) {
       allowedWorkspaces = await Promise.all(instance.allowedWorkspaces.map((entry) => realpath(entry)))
     }
     assertRowCurrent()
+    const bindings = new ChannelBindings(
+      init.store,
+      stableBindingKey(key),
+      assertRowCurrent,
+      (id) => targets?.paired(instance.id, id) ?? false,
+      (chat) => subscriptions?.claimsChat(chat) ?? false,
+      (bindingWorkspace) => (row ? workspaceAllowed(row, bindingWorkspace) : false),
+    )
     const state = join(options.stateDirectory, key)
     stage = 'state-directory'
     ensurePrivateDirectory(state)
@@ -542,8 +547,8 @@ export async function startInstanceRow(input: {
       } catch {
         cleanupFailed = true
       }
+      delete row.bindings.runner
     }
-    delete bindings.runner
     if (cleanupFailed) {
       if (row) onUnconfirmedShutdown(row)
       throw new Error('channel shutdown could not be confirmed')

@@ -211,7 +211,7 @@ export class Approval {
     if (!match) return false
     const prefix = match[2] as string
     const timeline = await session.projectUI(undefined, { surface: 'channel' })
-    if (isRouteLive && !isRouteLive()) return true
+    if (this.dependencies.signal?.aborted || (isRouteLive && !isRouteLive())) return true
     const decisionKeys = new Set<string>()
     for (const node of timeline.nodes) {
       if (node.kind === 'approval' && node.state === 'pending' && node.decisionRef?.id.startsWith(prefix)) {
@@ -277,16 +277,17 @@ export class Approval {
     }
     const timeoutMs = this.dependencies.slotActionTimeoutMs ?? 10_000
     const work = this.bounded(
-      call(
-        '_agnes/v1/ext.ui.response',
-        {
-          sessionId: validatedSessionId,
-          requestSeq: action.requestSeq,
-          action: 'accept',
-          data: { id: action.actionId },
-        },
-        { timeoutMs },
-      ),
+      () =>
+        call(
+          '_agnes/v1/ext.ui.response',
+          {
+            sessionId: validatedSessionId,
+            requestSeq: action.requestSeq,
+            action: 'accept',
+            data: { id: action.actionId },
+          },
+          { timeoutMs },
+        ),
       timeoutMs,
     ).then(() => undefined)
     const tracked: RecentAction = { at: now, pending: true, work }
@@ -362,10 +363,11 @@ export class Approval {
   ): Promise<void> {
     try {
       await this.bounded(
-        this.dependencies.client.approval.decide(
-          { ...decisionRef(decisionKey)!, commandId: claimKey, response: { option: verdict, value: null } },
-          { sourceCredential: credential },
-        ),
+        () =>
+          this.dependencies.client.approval.decide(
+            { ...decisionRef(decisionKey)!, commandId: claimKey, response: { option: verdict, value: null } },
+            { sourceCredential: credential },
+          ),
         this.dependencies.slotActionTimeoutMs ?? 10_000,
       )
       await this.dependencies.client.claim
@@ -543,7 +545,7 @@ export class Approval {
     }
   }
 
-  private bounded<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  private bounded<T>(work: () => Promise<T>, timeoutMs: number): Promise<T> {
     const signal = this.dependencies.signal
     if (signal?.aborted) return Promise.reject(new Error('channel action cancelled'))
     return new Promise<T>((resolve, reject) => {
@@ -556,10 +558,14 @@ export class Approval {
         settle()
       }
       signal?.addEventListener('abort', onAbort, { once: true })
-      work.then(
-        (value) => finish(() => resolve(value)),
-        (error) => finish(() => reject(error)),
-      )
+      try {
+        work().then(
+          (value) => finish(() => resolve(value)),
+          (error) => finish(() => reject(error)),
+        )
+      } catch (error) {
+        finish(() => reject(error))
+      }
     })
   }
 
