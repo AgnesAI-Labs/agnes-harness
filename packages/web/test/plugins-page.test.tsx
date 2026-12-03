@@ -45,6 +45,7 @@ import {
 } from '../src/pages/plugins/route.js'
 import { SkillFolders } from '../src/pages/plugins/skill-folders.js'
 import { SkillInstallDialog, skillImportReason } from '../src/pages/plugins/skill-import.js'
+import { skillImportDiagnostics } from '../src/pages/plugins/skill-import-diagnostics.js'
 
 afterEach(() => document.body.replaceChildren())
 
@@ -69,6 +70,65 @@ it('names the refused attachment and the description limit in the import reason'
     skillImportReason(t, 'SKILL_DOCUMENT_PROFILE_UNSUPPORTED', { file: 'SKILL.md', field: 'allowed-tools' }),
   ).toContain('allowed-tools')
   expect(skillImportReason((key) => key, 'SKILL_FILE_REFUSED')).toBe('skill.import.failed')
+  expect(
+    skillImportReason(t, 'SKILL_SIZE_LIMIT', { file: 'nested/layer', actual: 16, limit: 15, unit: 'depth' }),
+  ).toContain('skill.import.measure.depth')
+  expect(
+    skillImportReason(t, 'SKILL_PATH_INVALID', { file: 'notes/a..b.bin', actual: 519, limit: 512 }),
+  ).toContain('notes/a..b.bin')
+})
+
+it.each([
+  {
+    label: 'depth',
+    message: 'SKILL_SIZE_LIMIT',
+    diagnostic: { file: 'nested/layer', actual: 16, limit: 15, unit: 'depth' as const },
+    text: 'nested/layer is 16 directories deep. The limit is 15.',
+  },
+  {
+    label: 'path',
+    message: 'SKILL_PATH_INVALID',
+    diagnostic: { file: 'notes/a..b.bin', actual: 519, limit: 512, unit: 'path' as const },
+    text: 'notes/a..b.bin is 519 characters. The limit is 512.',
+  },
+])('renders the $label measure through the skill check poll', async ({ message, diagnostic, text }) => {
+  vi.useFakeTimers()
+  const skillImport = vi
+    .fn()
+    .mockResolvedValueOnce({ state: 'running', proposalId: 'skill-measure', phase: 'validating' })
+    .mockResolvedValueOnce({ state: 'failed', phase: 'validating', message, diagnostic })
+  const view = { api: { skillImport } } as unknown as PluginView
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const catalog = skillImportDiagnostics.en
+  const t = (key: string, vars?: Readonly<Record<string, string | number>>) => {
+    const template = catalog[key as keyof typeof catalog] ?? key
+    if (!vars) return template
+    return Object.entries(vars).reduce(
+      (line, [name, value]) => line.replaceAll(`{${name}}`, String(value)),
+      template,
+    )
+  }
+  try {
+    flushSync(() =>
+      root.render(
+        createElement(SkillInstallDialog, {
+          view,
+          initialSource: 'git:https://github.com/owner/repository.git',
+          t,
+          onClose: vi.fn(),
+        }),
+      ),
+    )
+    await act(async () => undefined)
+    await act(async () => vi.advanceTimersByTimeAsync(300))
+    expect(host.textContent).toContain(text)
+    expect(host.textContent).not.toContain('/Users/')
+    expect(host.textContent).not.toContain('\\')
+  } finally {
+    flushSync(() => root.unmount())
+    vi.useRealTimers()
+  }
 })
 
 it('confirms instance deletion, requests native approval and retries the same uncertain operation', async () => {

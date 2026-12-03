@@ -389,6 +389,49 @@ it('accepts portable attachments and reports the document or file that failed', 
     message: 'SKILL_SIZE_LIMIT',
     diagnostic: { file: 'SKILL.md', actual: 256 * 1024 + 1, limit: 256 * 1024 },
   })
+  const deep = join(s.source, 'deep')
+  mkdirSync(deep)
+  writeFileSync(join(deep, 'SKILL.md'), '---\nname: deep\ndescription: Deep fixture\n---\nbody\n')
+  let directory = deep
+  for (let depth = 1; depth <= 16; depth += 1) {
+    directory = join(directory, `d${depth}`)
+    mkdirSync(directory)
+  }
+  const deepResult = await s.request({ action: 'prepare', source, subdirectory: 'deep' })
+  expect(deepResult).toMatchObject({
+    state: 'failed',
+    message: 'SKILL_SIZE_LIMIT',
+    diagnostic: {
+      file: Array.from({ length: 16 }, (_, index) => `d${index + 1}`).join('/'),
+      actual: 16,
+      limit: 15,
+      unit: 'depth',
+    },
+  })
+  expect(
+    deepResult.diagnostic && 'file' in deepResult.diagnostic ? deepResult.diagnostic.file : '',
+  ).not.toContain(s.source)
+  const dotted = join(s.source, 'dotted')
+  mkdirSync(dotted)
+  writeFileSync(join(dotted, 'SKILL.md'), '---\nname: dotted\ndescription: Dotted fixture\n---\nbody\n')
+  writeFileSync(join(dotted, 'a..b.bin'), 'no')
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'dotted' })).toMatchObject({
+    state: 'failed',
+    message: 'SKILL_FILE_REFUSED',
+    diagnostic: { file: 'a..b.bin' },
+  })
+  const paths = join(s.source, 'paths')
+  mkdirSync(paths)
+  writeFileSync(join(paths, 'SKILL.md'), '---\nname: paths\ndescription: Path fixture\n---\nbody\n')
+  const segments = Array.from({ length: 4 }, () => 'p'.repeat(100))
+  const file = `${'f'.repeat(111)}.txt`
+  mkdirSync(join(paths, ...segments), { recursive: true })
+  writeFileSync(join(paths, ...segments, file), 'x')
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'paths' })).toMatchObject({
+    state: 'failed',
+    message: 'SKILL_PATH_INVALID',
+    diagnostic: { file: [...segments, file].join('/'), actual: 519, limit: 512, unit: 'path' },
+  })
 })
 
 it('keeps status available and admits a new prepare after settled commands fill the history', async () => {
