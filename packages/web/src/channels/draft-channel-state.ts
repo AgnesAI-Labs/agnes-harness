@@ -31,7 +31,7 @@ export type DraftChannelSelection = {
 export type DraftChannelBindError = {
   message: string
   sessionId?: string
-  commandId: string
+  commandId?: string
   mode: DraftChannelBindMode
 }
 
@@ -40,6 +40,7 @@ export type DraftChannelSnapshot = Readonly<{
   selection?: DraftChannelSelection
   pendingSessionId?: string
   bindError?: DraftChannelBindError
+  bindInFlight?: boolean
 }>
 
 export type DraftChannelBridge = Readonly<{
@@ -85,6 +86,32 @@ function createSimpleStore<T>(initial: T) {
   }
 }
 
+const DETERMINISTIC_BIND_REFUSALS = new Set([
+  'SEMANTIC_REJECTED',
+  'ID_CONFLICT',
+  'CAPABILITY_DENIED',
+  'INVALID_REQUEST',
+])
+
+function errorRefusalCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const direct = (error as { code?: unknown }).code
+  if (typeof direct === 'string') return direct
+  const nested = (error as { data?: { code?: unknown } }).data?.code
+  return typeof nested === 'string' ? nested : undefined
+}
+
+function setBindInFlight(inFlight: boolean): void {
+  const current = draftStore.getSnapshot()
+  if (Boolean(current.bindInFlight) === inFlight) return
+  if (inFlight) {
+    draftStore.set({ ...current, bindInFlight: true })
+  } else {
+    const { bindInFlight: _ignored, ...rest } = current
+    draftStore.set(rest)
+  }
+}
+
 const draftStore = createSimpleStore<DraftChannelSnapshot>({})
 let draftEpoch = 0
 let inflightBind:
@@ -125,13 +152,37 @@ export const draftChannelState = {
   ): void {
     const current = draftStore.getSnapshot()
     if (!current.selection) return
-    const changed = (Object.entries(patch) as Array<[keyof typeof patch, unknown]>).some(
-      ([key, value]) => value !== undefined && current.selection?.[key] !== value,
-    )
-    if (!changed) return
+    const modeChanged = patch.mode !== undefined && patch.mode !== current.selection.mode
+    const verbosityChanged = patch.verbosity !== undefined && patch.verbosity !== current.selection.verbosity
+    const versionChanged =
+      patch.expectedVersion !== undefined && patch.expectedVersion !== current.selection.expectedVersion
+    const commandIdChanged = patch.commandId !== undefined && patch.commandId !== current.selection.commandId
+    if (!(modeChanged || verbosityChanged || versionChanged || commandIdChanged)) return
+    const nextSelection: DraftChannelSelection = { ...current.selection }
+    if (patch.mode !== undefined) nextSelection.mode = patch.mode
+    if (patch.verbosity !== undefined) nextSelection.verbosity = patch.verbosity
+    if (patch.expectedVersion !== undefined) nextSelection.expectedVersion = patch.expectedVersion
+    if (patch.commandId !== undefined) nextSelection.commandId = patch.commandId
+    const paramsChanged = modeChanged || verbosityChanged || versionChanged
+    let nextBindError = current.bindError
+    if (paramsChanged) {
+      if (patch.commandId === undefined) {
+        delete nextSelection.commandId
+        if (nextBindError?.commandId !== undefined) {
+          const { commandId: _stale, ...rest } = nextBindError
+          nextBindError = rest
+        }
+      } else if (nextBindError) {
+        nextBindError = { ...nextBindError, commandId: patch.commandId }
+      }
+    }
+    const userEdited = modeChanged || verbosityChanged
+    if (userEdited) draftEpoch++
+    const base = userEdited ? (({ bindInFlight: _ignored, ...rest }) => rest)(current) : current
     draftStore.set({
-      ...current,
-      selection: { ...current.selection, ...patch },
+      ...base,
+      selection: nextSelection,
+      ...(nextBindError ? { bindError: nextBindError } : {}),
     })
   },
   attachPendingSession(sessionId: string): void {
@@ -141,7 +192,16 @@ export const draftChannelState = {
   },
   setBindError(bindError: DraftChannelBindError): void {
     const current = draftStore.getSnapshot()
-    draftStore.set({ ...current, bindError })
+    let nextSelection = current.selection
+    if (bindError.commandId === undefined && nextSelection?.commandId !== undefined) {
+      const { commandId: _refused, ...rest } = nextSelection
+      nextSelection = rest
+    }
+    draftStore.set({
+      ...current,
+      ...(nextSelection ? { selection: nextSelection } : {}),
+      bindError,
+    })
   },
   clear(): void {
     draftEpoch++
@@ -182,7 +242,8 @@ export function registerDraftChannelBridge(partial: DraftChannelBridge): () => v
 }
 
 export function retryDraftChannelBindAndSend(): void {
-  const { bindError } = draftChannelState.getSnapshot()
+  const { bindError, bindInFlight } = draftChannelState.getSnapshot()
+  if (bindInFlight) return
   if (bindError?.mode === 'create-now' && bindError.sessionId) {
     void bindPendingDraftChannel({
       sessionId: bindError.sessionId,
@@ -291,6 +352,7 @@ export async function bindPendingDraftChannel(input: {
     epoch: startEpoch,
     promise: undefined as unknown as Promise<boolean>,
   }
+  setBindInFlight(true)
   const promise = (async (): Promise<boolean> => {
     try {
       if (bindError) {
@@ -307,7 +369,9 @@ export async function bindPendingDraftChannel(input: {
           channelsChanged()
           return true
         }
-        if (draftChannelState.epoch() !== startEpoch) return false
+        if (draftChannelState.epoch() !== startEpoch) {
+          throw new Error('Draft channel binding cancelled')
+        }
         expectedVersion = refreshed.expectedVersion
         commandId = refreshed.commandId
       }
@@ -327,16 +391,28 @@ export async function bindPendingDraftChannel(input: {
     } catch (error) {
       if (draftChannelState.epoch() === startEpoch) {
         const message = error instanceof Error && error.message ? error.message : String(error)
-        draftChannelState.setBindError({ message, sessionId: input.sessionId, commandId, mode })
+        const code = errorRefusalCode(error)
+        if (code && DETERMINISTIC_BIND_REFUSALS.has(code)) {
+          draftChannelState.setBindError({ message, sessionId: input.sessionId, mode })
+        } else {
+          draftChannelState.setBindError({ message, sessionId: input.sessionId, commandId, mode })
+        }
       }
       throw error
     } finally {
       settled = true
-      if (inflightBind === entry) inflightBind = undefined
+      if (inflightBind === entry) {
+        inflightBind = undefined
+        setBindInFlight(false)
+      }
     }
   })()
   entry.promise = promise
-  if (!settled) inflightBind = entry
+  if (!settled) {
+    inflightBind = entry
+  } else if (!inflightBind) {
+    setBindInFlight(false)
+  }
   return promise
 }
 

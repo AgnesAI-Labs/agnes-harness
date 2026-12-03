@@ -5,6 +5,7 @@ export {
   type ReadChannelArtifactResult,
   sanitizeAttachmentName,
 } from './artifact-delivery.js'
+export type { ChannelBridgeOptions } from './bridge-instance.js'
 export * from './degrade.js'
 export * from './errors.js'
 export * from './manifest.js'

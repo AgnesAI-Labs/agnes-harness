@@ -36,6 +36,7 @@ const runChannelRuntime: NonNullable<HostOptions['channelRuntime']> = (provider,
   })
   return startChannelBridge(provider, init, {
     ...context,
+    ...(context.preSendUnavailable ? { preSendUnavailable: context.preSendUnavailable } : {}),
     readArtifact,
     createClient(_config, stateDirectory) {
       return backendClient({

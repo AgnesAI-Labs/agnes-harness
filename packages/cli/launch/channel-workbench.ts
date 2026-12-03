@@ -253,11 +253,14 @@ export function channelWorkbench(client: Client, profile: string) {
         : typeof params.replaceId === 'string' && params.replaceId.length > 0
           ? params.replaceId
           : refuse()
-    const check = await scoped<{ output: { instances: Health[] } }>(extension, 'check')
-    const old = configuration.output.instances.find((instance) => instance.id === replaceId)
-    if (replaceId && !old) refuse()
-    const owned = new Set((await sessions()).map((item) => item.sessionId))
     if (replaceId) {
+      const old = configuration.output.instances.find((instance) => instance.id === replaceId)
+      if (!old) refuse()
+      const [check, ownedSessions] = await Promise.all([
+        scoped<{ output: { instances: Health[] } }>(extension, 'check'),
+        sessions(),
+      ])
+      const owned = new Set(ownedSessions.map((item) => item.sessionId))
       const health = check.output.instances.find((item) => item.id === replaceId)
       if (
         !health ||
@@ -266,7 +269,11 @@ export function channelWorkbench(client: Client, profile: string) {
       )
         refuse()
     }
-    if (!replaceId && configuration.output.instances.some((instance) => instance.id === identity.instanceId))
+    if (
+      configuration.output.instances.some(
+        (instance) => instance.id === identity.instanceId && instance.id !== replaceId,
+      )
+    )
       refuse()
     const provider = (await catalog()).find((item) => item.extension === extension)
     if (!provider) refuse()

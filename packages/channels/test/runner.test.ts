@@ -1703,4 +1703,276 @@ describe('createRunner', () => {
       expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(callsBefore)
     }
   })
+
+  it('never falls back to unmanaged outbound when managed binding disappears during activate or onSession, and disconnects on start auth-expired microtask race', async () => {
+    const key = 'agnes:tenant:agent:fake:group:chat-1'
+
+    // Part A: Binding becomes undefined while activate() is suspended in cache.get() -> ZERO pre-binding history flushed, cache evicted.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      let resolved:
+        | { sessionId: string; afterSeq: number; mode?: 'sync' | 'notify-approve' | 'context-only' }
+        | undefined = { sessionId: 'sess-bound', afterSeq: 10, mode: 'sync' }
+      client.setTimeline('sess-bound', {
+        sessionId: 'sess-bound',
+        upto: 10,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [{ kind: 'assistant', id: 'pre-1', seq: 1, text: 'secret pre-binding history' }],
+      })
+      let releaseAttach!: () => void
+      let markEntered!: () => void
+      const attachEntered = new Promise<void>((resolve) => {
+        markEntered = resolve
+      })
+      const origAttach = client.session.attach.bind(client.session)
+      client.session.attach = async (id, opts) => {
+        markEntered()
+        await new Promise<void>((resolve) => {
+          releaseAttach = resolve
+        })
+        return origAttach(id, opts)
+      }
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) => (route === key ? resolved : undefined),
+          observe() {},
+        },
+      })
+      await runner.start()
+
+      const activating = runner.activate(key, { chatId: 'chat-1' })
+      await attachEntered
+      // Binding becomes disallowed / pending while activate() is awaiting cache.get().
+      resolved = undefined
+      releaseAttach()
+      await activating
+
+      expect(adapter.sent).toHaveLength(0)
+      expect(runner.cache.current(key)).toBeUndefined()
+      // Pushing a subsequent turn/end must also produce ZERO sends (no unmanaged outbound lane attached).
+      client.setTimeline('sess-bound', {
+        sessionId: 'sess-bound',
+        upto: 11,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [
+          { kind: 'assistant', id: 'pre-1', seq: 1, text: 'secret pre-binding history' },
+          { kind: 'assistant', id: 'post-11', seq: 11, text: 'post event' },
+        ],
+      })
+      client.pushEvent('sess-bound', ledgerEvent(11, 'turn/end'))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(adapter.sent).toHaveLength(0)
+      await runner.stop()
+    }
+
+    // Part B: Binding becomes undefined before onSession() runs after inbound cache.get() -> ZERO unmanaged outbound attached.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      let resolved:
+        | { sessionId: string; afterSeq: number; mode?: 'sync' | 'notify-approve' | 'context-only' }
+        | undefined = { sessionId: 'sess-inb', afterSeq: 10, mode: 'sync' }
+      client.setTimeline('sess-inb', {
+        sessionId: 'sess-inb',
+        upto: 10,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [{ kind: 'assistant', id: 'pre-inb', seq: 1, text: 'secret pre-binding inbound history' }],
+      })
+      const origAttach = client.session.attach.bind(client.session)
+      client.session.attach = async (id, opts) => {
+        const session = await origAttach(id, opts)
+        // Binding disappears right as cache.get() completes, before onSession() runs.
+        resolved = undefined
+        return session
+      }
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) => (route === key ? resolved : undefined),
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-onsession-race',
+        messageId: 'msg-onsession-race',
+      })
+      client.pushEvent('sess-inb', ledgerEvent(10, 'turn/end'))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(adapter.sent).toHaveLength(0)
+      await runner.stop()
+    }
+
+    // Part C: 1-microtask race where auth-expired fires right as connectAdapterWithRetry resolves before phase = 'running'.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      let onState: import('../src/adapter.js').ConnectOptions['onStateChange']
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = vi.fn(async (options) => {
+        onState = options.onStateChange
+        await origConnect(options)
+      })
+      const disconnectSpy = vi.spyOn(adapter, 'disconnect')
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: () => undefined,
+          observe() {},
+          restore: async () => {
+            // Queue auth-expired so it fires in the microtask between connectAdapterWithRetry() returning
+            // (after handle.finishAttempt()) and startRunner() resuming at phase = 'running'.
+            queueMicrotask(() => {
+              onState?.({ status: 'auth-expired', code: 'microtask-revoked' })
+            })
+          },
+        },
+      })
+      await runner.start()
+      await vi.waitFor(() => expect(disconnectSpy).toHaveBeenCalled())
+      expect(runner.status()).toMatchObject({ channel: 'auth-expired', reasonCode: 'microtask-revoked' })
+      await runner.stop()
+    }
+  })
+
+  it('re-checks paused state after claim.once() and cache.get() so /cancel and text approval do not run during unbind', async () => {
+    const key = 'agnes:tenant:agent:fake:group:chat-1'
+
+    // Part A: Pause while /cancel is suspended inside claim.once().
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      let releaseClaim!: (v: boolean) => void
+      let markClaimEntered!: () => void
+      const claimEntered = new Promise<void>((resolve) => {
+        markClaimEntered = resolve
+      })
+      client.claim.once = async () => {
+        markClaimEntered()
+        return await new Promise<boolean>((resolve) => {
+          releaseClaim = resolve
+        })
+      }
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        log: logger(),
+      })
+      const handling = inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-cancel-claim-pause',
+        messageId: 'msg-cancel-claim-pause',
+        text: '@bot /cancel',
+      })
+      await claimEntered
+      const pausing = inbound.pause(key)
+      releaseClaim(true)
+      await Promise.all([handling, pausing])
+      expect(client.calls.filter((call) => call.method === 'cancel')).toHaveLength(0)
+      expect(adapter.sent).toHaveLength(0)
+    }
+
+    // Part B: Pause while text approval ('同意 abcdef12') is suspended inside claim.once().
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      const handleText = vi.fn(async () => true)
+      let releaseClaim!: (v: boolean) => void
+      let markClaimEntered!: () => void
+      const claimEntered = new Promise<void>((resolve) => {
+        markClaimEntered = resolve
+      })
+      client.claim.once = async () => {
+        markClaimEntered()
+        return await new Promise<boolean>((resolve) => {
+          releaseClaim = resolve
+        })
+      }
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        log: logger(),
+        handleText,
+      })
+      const handling = inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-approve-claim-pause',
+        messageId: 'msg-approve-claim-pause',
+        mentions: { bot: false, replyToBot: false, quoteBot: false },
+        text: '同意 abcdef12',
+      })
+      await claimEntered
+      const pausing = inbound.pause(key)
+      releaseClaim(true)
+      await Promise.all([handling, pausing])
+      expect(handleText).not.toHaveBeenCalled()
+      expect(adapter.sent).toHaveLength(0)
+    }
+
+    // Part C: Pause while /cancel is suspended inside cache.get().
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      let releaseAttach!: () => void
+      let markAttachEntered!: () => void
+      const attachEntered = new Promise<void>((resolve) => {
+        markAttachEntered = resolve
+      })
+      const origAttach = client.session.attach.bind(client.session)
+      client.session.attach = async (id, opts) => {
+        markAttachEntered()
+        await new Promise<void>((resolve) => {
+          releaseAttach = resolve
+        })
+        return origAttach(id, opts)
+      }
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        log: logger(),
+      })
+      const handling = inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-cancel-cache-pause',
+        messageId: 'msg-cancel-cache-pause',
+        text: '@bot /cancel',
+      })
+      await attachEntered
+      const pausing = inbound.pause(key)
+      releaseAttach()
+      await Promise.all([handling, pausing])
+      expect(client.calls.filter((call) => call.method === 'cancel')).toHaveLength(0)
+      expect(adapter.sent).toHaveLength(0)
+    }
+  })
 })

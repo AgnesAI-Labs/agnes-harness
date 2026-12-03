@@ -155,13 +155,13 @@ export class Inbound {
     } catch {
       this.safeWarn('channel event claim unavailable; treating event as already processed')
     }
-    if (!fresh) return
+    if (!fresh || this.paused.has(intent.sessionKey)) return
 
     if (this.refused.has(intent.sessionKey)) {
       if (this.dependencies.onNewSession === undefined) return
-      if (this.isStopped() || !this.canSendAdapter()) return
+      if (this.isStopped() || !this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
       await this.dependencies.onNewSession(intent.sessionKey)
-      if (this.isStopped() || !this.canSendAdapter()) return
+      if (this.isStopped() || !this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
       this.refused.delete(intent.sessionKey)
       const ref = await this.dependencies.adapter.send(chatTarget(event), {
         blocks: [{ kind: 'text', markdown: '已开始新会话' }],
@@ -181,11 +181,11 @@ export class Inbound {
         event.mentions.bot || event.mentions.replyToBot || event.mentions.quoteBot,
       )
     ) {
-      this.acknowledge(event)
+      this.acknowledge(event, intent.sessionKey)
     }
 
     const { session, created } = await this.dependencies.cache.get(intent.sessionKey)
-    if (this.refused.has(intent.sessionKey)) return
+    if (this.paused.has(intent.sessionKey) || this.refused.has(intent.sessionKey)) return
     if (
       possibleApproval &&
       event.kind === 'message' &&
@@ -193,6 +193,7 @@ export class Inbound {
     ) {
       return
     }
+    if (this.paused.has(intent.sessionKey)) return
     if (attention !== 'respond') return
     if (created) this.dependencies.onCreated?.(intent.sessionKey, session)
     const credential = whitelistCredential(
@@ -222,6 +223,7 @@ export class Inbound {
         this.safeWarn('channel participant join failed', { sessionKey: intent.sessionKey })
       }
     }
+    if (this.paused.has(intent.sessionKey)) return
 
     if (intent.kind === 'command' && intent.command !== undefined) {
       const command = parseCommand(`/${intent.command.name} ${intent.command.args.join(' ')}`)
@@ -232,7 +234,7 @@ export class Inbound {
             await this.dependencies.onNewSession?.(intent.sessionKey)
           },
         })
-        if (!this.canSendAdapter()) return
+        if (!this.canSendAdapter() || this.paused.has(intent.sessionKey)) return
         const ref = await this.dependencies.adapter.send(
           {
             chatId: event.chat.id,
@@ -311,12 +313,13 @@ export class Inbound {
     }
   }
 
-  private acknowledge(event: Extract<ChannelEvent, { kind: 'message' }>): void {
+  private acknowledge(event: Extract<ChannelEvent, { kind: 'message' }>, sessionKey: string): void {
     const reaction = this.dependencies.adapter.react
-    if (reaction === undefined || this.isStopped() || !this.canSendAdapter()) return
+    if (reaction === undefined || this.isStopped() || !this.canSendAdapter() || this.paused.has(sessionKey))
+      return
     void settleReaction(
       Promise.resolve().then(() => {
-        if (this.isStopped() || !this.canSendAdapter()) return
+        if (this.isStopped() || !this.canSendAdapter() || this.paused.has(sessionKey)) return
         return reaction.call(
           this.dependencies.adapter,
           { chatId: event.chat.id, messageId: event.messageId },

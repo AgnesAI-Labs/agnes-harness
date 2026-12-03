@@ -22,6 +22,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChannelDialogHost } from '../src/pages/channel-dialog.js'
 import { closeChannelDialog } from '../src/pages/channel-dialog-state.js'
+import { CHANNELS_CHANGED } from '../src/pages/channel-model.js'
 import { ChannelPairings } from '../src/pages/channel-pairing.js'
 import { RemoveConnection } from '../src/pages/channel-remove.js'
 import { SessionBindings } from '../src/pages/channel-session.js'
@@ -356,6 +357,7 @@ it('guards ConnectionCard unbind against double-clicks, clears deterministic ref
   let deferUnbind = false
   let resolveUnbind!: () => void
   let unbindError: Error | undefined
+  let includeFirstBinding = true
   const call = vi.fn(async (method: string, _params?: unknown) => {
     if (method === 'channels.overview') {
       return {
@@ -373,13 +375,17 @@ it('guards ConnectionCard unbind against double-clicks, clears deterministic ref
                 connection: { channel: 'connected', daemon: 'connected' },
                 recovery: false,
                 bindings: [
-                  {
-                    sessionId: 'sess-1',
-                    sessionTitle: 'First Session',
-                    targetId: 'target-1',
-                    label: 'Room 1',
-                    state: 'active',
-                  },
+                  ...(includeFirstBinding
+                    ? [
+                        {
+                          sessionId: 'sess-1',
+                          sessionTitle: 'First Session',
+                          targetId: 'target-1',
+                          label: 'Room 1',
+                          state: 'active',
+                        },
+                      ]
+                    : []),
                   {
                     sessionId: 'sess-2',
                     sessionTitle: 'Second Session',
@@ -481,6 +487,20 @@ it('guards ConnectionCard unbind against double-clicks, clears deterministic ref
     expect(host.querySelectorAll<HTMLButtonElement>('.channel-binding-detail button')[1]?.disabled).toBe(
       false,
     )
+
+    // 4. Round 3 Finding 5: if an overview poll removes the binding (clearing pending.current) while sessionUnbind
+    // is still in flight and then sessionUnbind rejects with a network error, do NOT show a stale unconfirmed alert!
+    deferUnbind = true
+    unbindError = new Error('network timeout after already unbound')
+    await act(async () =>
+      host.querySelectorAll<HTMLButtonElement>('.channel-binding-detail button')[0]!.click(),
+    )
+    expect(unbindAttempts()).toHaveLength(4)
+    includeFirstBinding = false
+    await act(async () => window.dispatchEvent(new Event(CHANNELS_CHANGED)))
+    await vi.waitFor(() => expect(host.querySelectorAll('.channel-binding-detail')).toHaveLength(1))
+    await act(async () => resolveUnbind())
+    expect(host.querySelector('.channel-connection-error')).toBeNull()
   } finally {
     await act(async () => root.unmount())
     host.remove()

@@ -15,7 +15,7 @@ import type {
   JsonValue,
   PluginCapabilities,
 } from '@agnes/protocol'
-import { inspectJsonData, rpcError } from '@agnes/protocol'
+import { inspectJsonData, rpcError as protocolRpcError } from '@agnes/protocol'
 
 export const CHANNEL_AUTH_MAX_CONCURRENT = 8
 export const CHANNEL_AUTH_TTL_MS = 300_000
@@ -104,13 +104,14 @@ function validIsoDateTime(value: unknown): value is string {
 
 function requireBoundedText(value: unknown, min: number, max: number): string {
   if (typeof value !== 'string' || value.length < min || value.length > max || hasControl(value))
-    throw rpcError('INVALID_PARAMS')
+    throw hostRpcError('INVALID_PARAMS')
   return value
 }
 
 function optionalBoundedText(value: unknown, max = MAX_TEXT_CHARS): string | undefined {
   if (value === undefined) return undefined
-  if (typeof value !== 'string' || value.length > max || hasControl(value)) throw rpcError('INVALID_PARAMS')
+  if (typeof value !== 'string' || value.length > max || hasControl(value))
+    throw hostRpcError('INVALID_PARAMS')
   return value
 }
 
@@ -119,14 +120,16 @@ function optionalRedactedBoundedText(value: unknown, max = MAX_TEXT_CHARS): stri
   return raw === undefined ? undefined : redactSecrets(raw).slice(0, max)
 }
 
-function isRpcError(value: unknown): boolean {
-  return (
-    isPlainObject(value) &&
-    typeof value.code === 'number' &&
-    typeof value.message === 'string' &&
-    isPlainObject(value.data) &&
-    typeof value.data.code === 'string'
-  )
+const hostRpcErrors = new WeakSet<object>()
+
+function hostRpcError(...args: Parameters<typeof protocolRpcError>): ReturnType<typeof protocolRpcError> {
+  const error = protocolRpcError(...args)
+  hostRpcErrors.add(error)
+  return error
+}
+
+function isHostRpcError(value: unknown): boolean {
+  return Boolean(value && typeof value === 'object' && hostRpcErrors.has(value))
 }
 
 function grantMatchesRef(grants: readonly string[], ref: string): boolean {
@@ -153,15 +156,15 @@ function resolveAuthorizedSecretNamespace(
 
 function validateVerificationUrl(raw: unknown, allowedHosts: readonly string[] | undefined): string {
   if (typeof raw !== 'string' || raw.length < 8 || raw.length > MAX_URL_CHARS || hasControl(raw))
-    throw rpcError('INVALID_PARAMS')
-  if (raw !== raw.trim()) throw rpcError('INVALID_PARAMS')
+    throw hostRpcError('INVALID_PARAMS')
+  if (raw !== raw.trim()) throw hostRpcError('INVALID_PARAMS')
   let parsed: URL
   try {
     parsed = new URL(raw)
   } catch {
-    throw rpcError('INVALID_PARAMS')
+    throw hostRpcError('INVALID_PARAMS')
   }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw rpcError('INVALID_PARAMS')
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw hostRpcError('INVALID_PARAMS')
   const host = parsed.hostname.toLowerCase()
   const port = parsed.port || '443'
   const allowed = (allowedHosts ?? []).some((entry) => {
@@ -169,15 +172,15 @@ function validateVerificationUrl(raw: unknown, allowedHosts: readonly string[] |
     if (!normalized) return false
     return (port === '443' && normalized === host) || normalized === `${host}:${port}`
   })
-  if (!allowed) throw rpcError('CAPABILITY_DENIED')
+  if (!allowed) throw hostRpcError('CAPABILITY_DENIED')
   return parsed.href
 }
 
 function parseAccountMeta(raw: unknown): ChannelAuthAccountMeta | undefined {
   if (raw === undefined) return undefined
-  if (!isPlainObject(raw)) throw rpcError('INVALID_PARAMS')
+  if (!isPlainObject(raw)) throw hostRpcError('INVALID_PARAMS')
   for (const key of Object.keys(raw)) {
-    if (key !== 'accountId' && key !== 'displayName') throw rpcError('INVALID_PARAMS')
+    if (key !== 'accountId' && key !== 'displayName') throw hostRpcError('INVALID_PARAMS')
   }
   const accountId = raw.accountId !== undefined ? requireBoundedText(raw.accountId, 1, 256) : undefined
   const displayName = raw.displayName !== undefined ? requireBoundedText(raw.displayName, 1, 128) : undefined
@@ -199,7 +202,7 @@ function makeCredentialSlug(providerId: string, nonce: string, key: string): str
   const suffix = `-${keyHash}`
   const body = `ch-${providerId}-${nonce}-${keySlug}`.slice(0, 128 - suffix.length).replace(/-+$/, '')
   const slug = `${body}${suffix}`
-  if (!SAFE_SLUG.test(slug) || slug.includes('..')) throw rpcError('CAPABILITY_DENIED')
+  if (!SAFE_SLUG.test(slug) || slug.includes('..')) throw hostRpcError('CAPABILITY_DENIED')
   return slug
 }
 
@@ -230,9 +233,9 @@ function assertAttemptWriteActive(attempt: AuthAttempt): void {
   try {
     attempt.assertCurrent()
   } catch {
-    throw rpcError('CAPABILITY_DENIED')
+    throw hostRpcError('CAPABILITY_DENIED')
   }
-  if (attempt.closed || attempt.abort.signal.aborted) throw rpcError('CAPABILITY_DENIED')
+  if (attempt.closed || attempt.abort.signal.aborted) throw hostRpcError('CAPABILITY_DENIED')
 }
 
 function createAuthLog(log: Logger | undefined, extension: string, provider: string): ChannelAdapterLog {
@@ -282,18 +285,18 @@ async function persistCompletedStep(
   secrets: SecretWriterDeps,
   closeAttempt: (attempt: AuthAttempt, reason: string) => Promise<void>,
 ): Promise<ChannelAuthStepResult> {
-  if (!isPlainObject(step.credentials)) throw rpcError('INVALID_PARAMS')
+  if (!isPlainObject(step.credentials)) throw hostRpcError('INVALID_PARAMS')
   const declaredKeys = new Set(attempt.manifest.auth?.credentialKeys ?? [])
-  if (declaredKeys.size === 0) throw rpcError('CAPABILITY_DENIED')
+  if (declaredKeys.size === 0) throw hostRpcError('CAPABILITY_DENIED')
   const entries = Object.entries(step.credentials)
   try {
-    if (entries.length === 0 || entries.length > 32) throw rpcError('INVALID_PARAMS')
+    if (entries.length === 0 || entries.length > 32) throw hostRpcError('INVALID_PARAMS')
     for (const [key] of entries) {
-      if (!declaredKeys.has(key)) throw rpcError('CAPABILITY_DENIED')
+      if (!declaredKeys.has(key)) throw hostRpcError('CAPABILITY_DENIED')
     }
     for (const requiredKey of attempt.manifest.credentials.required) {
       if (declaredKeys.has(requiredKey) && !Object.hasOwn(step.credentials, requiredKey))
-        throw rpcError('INVALID_PARAMS')
+        throw hostRpcError('INVALID_PARAMS')
     }
     for (const [, rawValue] of entries) {
       if (
@@ -302,20 +305,21 @@ async function persistCompletedStep(
         rawValue.length > MAX_SECRET_CHARS ||
         hasControl(rawValue)
       )
-        throw rpcError('INVALID_PARAMS')
+        throw hostRpcError('INVALID_PARAMS')
     }
     const grants = attempt.capabilities?.secrets ?? []
     const namespace = resolveAuthorizedSecretNamespace(attempt.manifest.id, grants)
-    if (!namespace || !secrets.writeSecret) throw rpcError('CAPABILITY_DENIED')
+    if (!namespace || !secrets.writeSecret) throw hostRpcError('CAPABILITY_DENIED')
     const accountMeta = parseAccountMeta(step.accountMeta)
     const nonce = randomBytes(8).toString('hex')
     const planned = entries.map(([key, value]) => {
       const slug = makeCredentialSlug(attempt.manifest.id, nonce, key)
       const ref = `secret://${namespace}/${slug}`
-      if (!SECRET_REF.test(ref) || !grantMatchesRef(grants, ref)) throw rpcError('CAPABILITY_DENIED')
+      if (!SECRET_REF.test(ref) || !grantMatchesRef(grants, ref)) throw hostRpcError('CAPABILITY_DENIED')
       return { key, ref, value }
     })
-    if (new Set(planned.map((item) => item.ref)).size !== planned.length) throw rpcError('CAPABILITY_DENIED')
+    if (new Set(planned.map((item) => item.ref)).size !== planned.length)
+      throw hostRpcError('CAPABILITY_DENIED')
     assertAttemptWriteActive(attempt)
     const written: string[] = []
     try {
@@ -333,8 +337,8 @@ async function persistCompletedStep(
           // Best-effort rollback of partial credential writes.
         }
       }
-      if (isRpcError(error)) throw error
-      throw rpcError('INTERNAL_ERROR')
+      if (isHostRpcError(error)) throw error
+      throw hostRpcError('INTERNAL_ERROR')
     }
     const credentialRefs: Record<string, string> = {}
     for (const item of planned) credentialRefs[item.key] = item.ref
@@ -360,13 +364,13 @@ async function validateAndProcessStep(
   secrets: SecretWriterDeps,
   closeAttempt: (attempt: AuthAttempt, reason: string) => Promise<void>,
 ): Promise<ChannelAuthStepResult> {
-  if (!isPlainObject(rawStep) || typeof rawStep.state !== 'string') throw rpcError('INVALID_PARAMS')
+  if (!isPlainObject(rawStep) || typeof rawStep.state !== 'string') throw hostRpcError('INVALID_PARAMS')
   const step = rawStep as ChannelAuthStep
   delete attempt.lastVerifyBounds
   switch (step.state) {
     case 'qr': {
       const qrPayload = requireBoundedText(step.qrPayload, 1, MAX_QR_PAYLOAD_CHARS)
-      if (!validIsoDateTime(step.expiresAt)) throw rpcError('INVALID_PARAMS')
+      if (!validIsoDateTime(step.expiresAt)) throw hostRpcError('INVALID_PARAMS')
       const hint = optionalRedactedBoundedText(step.hint)
       return {
         attemptId: attempt.attemptId,
@@ -379,7 +383,7 @@ async function validateAndProcessStep(
     case 'device-code': {
       const userCode = requireBoundedText(step.userCode, 1, 64)
       const verificationUrl = validateVerificationUrl(step.verificationUrl, attempt.capabilities?.network)
-      if (!validIsoDateTime(step.expiresAt)) throw rpcError('INVALID_PARAMS')
+      if (!validIsoDateTime(step.expiresAt)) throw hostRpcError('INVALID_PARAMS')
       const hint = optionalRedactedBoundedText(step.hint)
       return {
         attemptId: attempt.attemptId,
@@ -405,8 +409,9 @@ async function validateAndProcessStep(
         maxLength > 32 ||
         minLength > maxLength
       )
-        throw rpcError('INVALID_PARAMS')
-      if (step.expiresAt !== undefined && !validIsoDateTime(step.expiresAt)) throw rpcError('INVALID_PARAMS')
+        throw hostRpcError('INVALID_PARAMS')
+      if (step.expiresAt !== undefined && !validIsoDateTime(step.expiresAt))
+        throw hostRpcError('INVALID_PARAMS')
       attempt.lastVerifyBounds = { minLength, maxLength }
       return {
         attemptId: attempt.attemptId,
@@ -440,7 +445,7 @@ async function validateAndProcessStep(
       }
     }
     default:
-      throw rpcError('INVALID_PARAMS')
+      throw hostRpcError('INVALID_PARAMS')
   }
 }
 
@@ -475,7 +480,16 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
       try {
         attempt.assertCurrent()
       } catch {
-        throw rpcError('CAPABILITY_DENIED')
+        throw hostRpcError('CAPABILITY_DENIED')
+      }
+      if (managerClosed || attempt.closed || attempt.abort.signal.aborted || stepSignal.signal.aborted) {
+        const reason = attempt.abort.signal.aborted
+          ? attempt.abort.signal.reason
+          : stepSignal.signal.aborted
+            ? stepSignal.signal.reason
+            : undefined
+        if (reason === 'timeout' || reason === 'step-timeout') throw hostRpcError('REQUEST_TIMEOUT')
+        throw hostRpcError('CAPABILITY_DENIED')
       }
       return await validateAndProcessStep(attempt, step, deps, closeAttempt)
     } catch (error) {
@@ -486,14 +500,22 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
         current = false
       }
       const abortReason = attempt.abort.signal.aborted ? attempt.abort.signal.reason : undefined
+      const stepReason = stepSignal.signal.aborted ? stepSignal.signal.reason : undefined
       const unloadedOrClosed =
-        !current || managerClosed || abortReason === 'unloaded' || abortReason === 'shutdown'
-      const timedOutOrAborted = stepSignal.signal.aborted || attempt.abort.signal.aborted
-      await closeAttempt(attempt, unloadedOrClosed ? 'unloaded' : 'error')
-      if (isRpcError(error)) throw error
-      if (unloadedOrClosed) throw rpcError('CAPABILITY_DENIED')
-      if (timedOutOrAborted) throw rpcError('REQUEST_TIMEOUT')
-      throw rpcError('INTERNAL_ERROR')
+        !current ||
+        managerClosed ||
+        abortReason === 'unloaded' ||
+        abortReason === 'shutdown' ||
+        abortReason === 'cancelled'
+      const timedOut = abortReason === 'timeout' || stepReason === 'timeout' || stepReason === 'step-timeout'
+      await closeAttempt(
+        attempt,
+        unloadedOrClosed ? (abortReason === 'cancelled' ? 'cancelled' : 'unloaded') : 'error',
+      )
+      if (unloadedOrClosed) throw hostRpcError('CAPABILITY_DENIED')
+      if (isHostRpcError(error)) throw error
+      if (timedOut) throw hostRpcError('REQUEST_TIMEOUT')
+      throw hostRpcError('INTERNAL_ERROR')
     } finally {
       stepSignal.dispose()
       attempt.busy = false
@@ -502,42 +524,43 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
 
   const requireAttempt = (attemptId: string): AuthAttempt => {
     const attempt = attempts.get(attemptId)
-    if (!attempt || attempt.closed) throw rpcError('SEMANTIC_REJECTED', { reason: 'CHANNEL_AUTH_NOT_FOUND' })
+    if (!attempt || attempt.closed)
+      throw hostRpcError('SEMANTIC_REJECTED', { reason: 'CHANNEL_AUTH_NOT_FOUND' })
     try {
       attempt.assertCurrent()
     } catch {
       void closeAttempt(attempt, 'unloaded')
-      throw rpcError('CAPABILITY_DENIED')
+      throw hostRpcError('CAPABILITY_DENIED')
     }
-    if (attempt.busy) throw rpcError('SEMANTIC_REJECTED', { reason: 'CHANNEL_AUTH_BUSY' })
+    if (attempt.busy) throw hostRpcError('SEMANTIC_REJECTED', { reason: 'CHANNEL_AUTH_BUSY' })
     return attempt
   }
 
   return {
     async start(params) {
-      if (managerClosed) throw rpcError('CAPABILITY_DENIED')
+      if (managerClosed) throw hostRpcError('CAPABILITY_DENIED')
       if (attempts.size + pendingStarts.size >= maxConcurrent)
-        throw rpcError('OVERLOADED', { reason: 'CHANNEL_AUTH_LIMIT' })
+        throw hostRpcError('OVERLOADED', { reason: 'CHANNEL_AUTH_LIMIT' })
       const readProvider = deps.providers.get(params.extension)
-      if (!readProvider) throw rpcError('CAPABILITY_DENIED')
+      if (!readProvider) throw hostRpcError('CAPABILITY_DENIED')
       let entry: ChannelAuthProviderEntry
       try {
         entry = readProvider()
         entry.assertCurrent()
       } catch {
-        throw rpcError('CAPABILITY_DENIED')
+        throw hostRpcError('CAPABILITY_DENIED')
       }
       if (
         (params.mode !== 'qr' && params.mode !== 'device-code') ||
         !entry.manifest.auth?.modes.includes(params.mode) ||
         typeof entry.startAuth !== 'function'
       )
-        throw rpcError('CAPABILITY_DENIED')
+        throw hostRpcError('CAPABILITY_DENIED')
       const configChecked =
         params.config === undefined
           ? { ok: true as const, value: {} as JsonValue }
           : inspectJsonData(params.config)
-      if (!configChecked.ok) throw rpcError('INVALID_PARAMS')
+      if (!configChecked.ok) throw hostRpcError('INVALID_PARAMS')
 
       const attemptId = randomBytes(16).toString('hex')
       const abort = new AbortController()
@@ -574,16 +597,16 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
           .catch(() => undefined)
         const flow = await raceWithSignal(startPromise, abort.signal)
         producedFlow = flow
-        if (!flow || typeof flow.next !== 'function') throw rpcError('INTERNAL_ERROR')
+        if (!flow || typeof flow.next !== 'function') throw hostRpcError('INTERNAL_ERROR')
         try {
           entry.assertCurrent()
         } catch {
-          throw rpcError('CAPABILITY_DENIED')
+          throw hostRpcError('CAPABILITY_DENIED')
         }
         if (managerClosed || abort.signal.aborted) {
           const reason = abort.signal.aborted ? abort.signal.reason : undefined
-          if (reason === 'start-timeout' || reason === 'timeout') throw rpcError('REQUEST_TIMEOUT')
-          throw rpcError('CAPABILITY_DENIED')
+          if (reason === 'start-timeout' || reason === 'timeout') throw hostRpcError('REQUEST_TIMEOUT')
+          throw hostRpcError('CAPABILITY_DENIED')
         }
         attempt = {
           attemptId,
@@ -600,14 +623,22 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
         attempts.set(attemptId, attempt)
       } catch (error) {
         clearTimeout(timer)
+        let current = true
+        try {
+          entry.assertCurrent()
+        } catch {
+          current = false
+        }
         const abortReason = abort.signal.aborted ? abort.signal.reason : undefined
+        const unloadedOrClosed =
+          !current || managerClosed || abortReason === 'unloaded' || abortReason === 'shutdown'
         if (!abort.signal.aborted) abort.abort('start-failed')
         if (!attempt && producedFlow) await cancelFlowOnce(producedFlow, stepTimeoutMs)
-        if (isRpcError(error)) throw error
-        if (abortReason === 'start-timeout' || abortReason === 'timeout') throw rpcError('REQUEST_TIMEOUT')
-        if (managerClosed || abortReason === 'unloaded' || abortReason === 'shutdown')
-          throw rpcError('CAPABILITY_DENIED')
-        throw rpcError('INTERNAL_ERROR')
+        if (unloadedOrClosed) throw hostRpcError('CAPABILITY_DENIED')
+        if (isHostRpcError(error)) throw error
+        if (abortReason === 'start-timeout' || abortReason === 'timeout')
+          throw hostRpcError('REQUEST_TIMEOUT')
+        throw hostRpcError('INTERNAL_ERROR')
       } finally {
         clearTimeout(startTimer)
         pendingStarts.delete(pendingEntry)
@@ -622,12 +653,12 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
 
     async submitCode(params) {
       const attempt = requireAttempt(params.attemptId)
-      if (typeof attempt.flow.submitCode !== 'function') throw rpcError('CAPABILITY_DENIED')
-      if (typeof params.code !== 'string' || hasControl(params.code)) throw rpcError('INVALID_PARAMS')
+      if (typeof attempt.flow.submitCode !== 'function') throw hostRpcError('CAPABILITY_DENIED')
+      if (typeof params.code !== 'string' || hasControl(params.code)) throw hostRpcError('INVALID_PARAMS')
       const trimmed = params.code.trim()
       const minLength = attempt.lastVerifyBounds?.minLength ?? 4
       const maxLength = attempt.lastVerifyBounds?.maxLength ?? 12
-      if (trimmed.length < minLength || trimmed.length > maxLength) throw rpcError('INVALID_PARAMS')
+      if (trimmed.length < minLength || trimmed.length > maxLength) throw hostRpcError('INVALID_PARAMS')
       return runFlowCall(attempt, (signal) => attempt.flow.submitCode!(trimmed, signal))
     },
 

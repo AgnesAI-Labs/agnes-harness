@@ -848,4 +848,130 @@ describe('createChannelAuthManager', () => {
       process.off('unhandledRejection', onUnhandled)
     }
   })
+
+  it('rejects untrusted plugin rpcError spoofing without leaking secrets and enforces post-await closed/aborted check in runFlowCall', async () => {
+    const spoofedLeak = () => ({
+      code: -32603,
+      message: ['Bearer ', 'secret-leak-token-99999'].join(''),
+      data: { code: 'CUSTOM', rawSecret: ['sk-', 'leak-99999'].join('') },
+    })
+
+    // 1a. Spoofed RPC error thrown from startAuth() -> sanitized INTERNAL_ERROR with zero leak
+    const { manager: mStartSpoof } = makeFixture({
+      startAuth: async () => {
+        throw spoofedLeak()
+      },
+    })
+    const startErr = await mStartSpoof.start({ extension: 'plugin/wechat', mode: 'qr' }).catch((err) => err)
+    expect(startErr).toMatchObject({ data: { code: 'INTERNAL_ERROR' } })
+    expect(JSON.stringify(startErr)).not.toContain('secret-leak-token-99999')
+    expect(JSON.stringify(startErr)).not.toContain('sk-leak-99999')
+    expect(JSON.stringify(startErr)).not.toContain('CUSTOM')
+
+    // 1b. Spoofed RPC error thrown from flow.next() during unload -> CAPABILITY_DENIED with zero leak
+    let loaded = true
+    let nextCall = 0
+    const { manager: mUnloadSpoof } = makeFixture({
+      assertCurrent: () => {
+        if (!loaded) throw new Error('unloaded')
+      },
+      startAuth: async () => ({
+        async next() {
+          nextCall++
+          if (nextCall === 1)
+            return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+          loaded = false
+          throw spoofedLeak()
+        },
+      }),
+    })
+    const startedUnload = await mUnloadSpoof.start({ extension: 'plugin/wechat', mode: 'qr' })
+    const unloadErr = await mUnloadSpoof.poll({ attemptId: startedUnload.attemptId }).catch((err) => err)
+    expect(unloadErr).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    expect(JSON.stringify(unloadErr)).not.toContain('secret-leak-token-99999')
+    expect(JSON.stringify(unloadErr)).not.toContain('CUSTOM')
+
+    // 1c. Spoofed RPC error thrown from flow.next() while loaded -> sanitized INTERNAL_ERROR with zero leak
+    let pollCall = 0
+    const { manager: mPollSpoof } = makeFixture({
+      startAuth: async () => ({
+        async next() {
+          pollCall++
+          if (pollCall === 1)
+            return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+          throw spoofedLeak()
+        },
+      }),
+    })
+    const startedPollSpoof = await mPollSpoof.start({ extension: 'plugin/wechat', mode: 'qr' })
+    const pollSpoofErr = await mPollSpoof.poll({ attemptId: startedPollSpoof.attemptId }).catch((err) => err)
+    expect(pollSpoofErr).toMatchObject({ data: { code: 'INTERNAL_ERROR' } })
+    expect(JSON.stringify(pollSpoofErr)).not.toContain('secret-leak-token-99999')
+    expect(JSON.stringify(pollSpoofErr)).not.toContain('CUSTOM')
+
+    // 2a. manager.close() occurring in the microtask right AFTER raceWithSignal resolves with verify-code ->
+    //     hits post-await closed/aborted check in runFlowCall, throws CAPABILITY_DENIED, and does NOT return a live step
+    let resolveCloseRace!: (step: ChannelAuthStep) => void
+    let closeStepIdx = 0
+    let closeAssertCalls = 0
+    const { manager: mCloseRace } = makeFixture({
+      assertCurrent: () => {
+        closeAssertCalls++
+      },
+      startAuth: async () => ({
+        async next() {
+          closeStepIdx++
+          if (closeStepIdx === 1)
+            return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+          return new Promise<ChannelAuthStep>((resolve) => {
+            resolveCloseRace = resolve
+          })
+        },
+        cancel: async () => {},
+      }),
+    })
+    const sClose = await mCloseRace.start({ extension: 'plugin/wechat', mode: 'qr' })
+    const closeRacePoll = mCloseRace.poll({ attemptId: sClose.attemptId }).catch((err) => err)
+    await Promise.resolve()
+    const assertsBeforeResolve = closeAssertCalls
+    // Resolve next() and flush the 2 microtasks so raceWithSignal resolves with the step, then close() before runFlowCall resumes!
+    resolveCloseRace({ state: 'verify-code', prompt: 'Code', minLength: 8, maxLength: 8 })
+    await Promise.resolve()
+    await Promise.resolve()
+    const closeDone = mCloseRace.close()
+    const [closeRaceErr] = await Promise.all([closeRacePoll, closeDone])
+    expect(closeRaceErr).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    expect(closeAssertCalls).toBeGreaterThan(assertsBeforeResolve)
+
+    // 2b. manager.cancel() occurring right after raceWithSignal resolves with completed ->
+    //     hits post-await closed/aborted check in runFlowCall, throws CAPABILITY_DENIED, and NEVER calls validateAndProcessStep/writeSecret!
+    let resolveCancelRace!: (step: ChannelAuthStep) => void
+    let cancelStepIdx = 0
+    const { manager: mCancelRace, writeSecret: cancelWriteSecret } = makeFixture({
+      startAuth: async () => ({
+        async next() {
+          cancelStepIdx++
+          if (cancelStepIdx === 1)
+            return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+          return new Promise<ChannelAuthStep>((resolve) => {
+            resolveCancelRace = resolve
+          })
+        },
+        cancel: async () => {},
+      }),
+    })
+    const sCancel = await mCancelRace.start({ extension: 'plugin/wechat', mode: 'qr' })
+    const cancelRacePoll = mCancelRace.poll({ attemptId: sCancel.attemptId }).catch((err) => err)
+    await Promise.resolve()
+    resolveCancelRace({
+      state: 'completed',
+      credentials: { botToken: 'secret-must-not-write' },
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    const cancelDone = mCancelRace.cancel({ attemptId: sCancel.attemptId })
+    const [cancelRaceErr] = await Promise.all([cancelRacePoll, cancelDone])
+    expect(cancelRaceErr).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    expect(cancelWriteSecret).not.toHaveBeenCalled()
+  })
 })

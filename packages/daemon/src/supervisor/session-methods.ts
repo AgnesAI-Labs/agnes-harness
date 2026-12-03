@@ -20,7 +20,15 @@ type ArchiveAudit = (event: { kind: string; sessionKey: string; level: string; m
  */
 export class PendingChannelDetaches {
   private readonly memory = new Map<string, string | undefined>()
-  private draining: Promise<void> | undefined
+  private readonly seq = new Map<string, number>()
+  private nextSeq = 1
+  private draining:
+    | {
+        promise: Promise<void>
+        link: Pick<WorkerLink, 'alive' | 'command'>
+        attemptedSeq: Map<string, number>
+      }
+    | undefined
 
   constructor(private readonly table?: TableHandle) {
     table?.exec(
@@ -31,7 +39,12 @@ export class PendingChannelDetaches {
     )
   }
 
+  private seqOf(sessionId: string): number {
+    return this.seq.get(sessionId) ?? 0
+  }
+
   add(sessionId: string, workspace?: string): void {
+    this.seq.set(sessionId, this.nextSeq++)
     if (this.table) {
       this.table.exec(
         `INSERT INTO pending_channel_detaches (session_key, workspace) VALUES (?, ?)
@@ -44,6 +57,7 @@ export class PendingChannelDetaches {
   }
 
   remove(sessionId: string): void {
+    this.seq.delete(sessionId)
     if (this.table) {
       this.table.exec('DELETE FROM pending_channel_detaches WHERE session_key = ?', [sessionId])
       return
@@ -87,57 +101,84 @@ export class PendingChannelDetaches {
     audit?: ArchiveAudit,
     options?: Readonly<{ isArchived?: (sessionId: string) => boolean }>,
   ): Promise<void> {
-    if (this.draining) return this.draining
-    if (!link.alive || this.list().length === 0) return
-    const run = (async () => {
-      const attempted = new Set<string>()
-      while (link.alive) {
-        const batch = this.list().filter((entry) => !attempted.has(entry.sessionId))
-        if (batch.length === 0) break
-        for (const entry of batch) {
-          if (!link.alive) break
-          attempted.add(entry.sessionId)
-          if (!this.has(entry.sessionId)) continue
-          if (options?.isArchived && !options.isArchived(entry.sessionId)) {
-            this.remove(entry.sessionId)
-            continue
-          }
-          try {
-            await link.command(
-              'channels.detachSession',
-              { sessionId: entry.sessionId, ...(entry.workspace ? { workspace: entry.workspace } : {}) },
-              { timeoutMs: 10_000 },
-            )
-            this.remove(entry.sessionId)
-          } catch (error) {
-            audit?.({
-              kind: 'worker.log',
-              sessionKey: entry.sessionId,
-              level: 'warn',
-              message: `failed to drain pending channel detach: ${error instanceof Error ? error.message : String(error)}`,
-            })
+    while (link.alive) {
+      if (this.draining) {
+        const active = this.draining
+        await active.promise
+        if (!link.alive) return
+        if (
+          active.link === link &&
+          !this.list().some(
+            (entry) => active.attemptedSeq.get(entry.sessionId) !== this.seqOf(entry.sessionId),
+          )
+        )
+          return
+        continue
+      }
+      if (this.list().length === 0) return
+      const attemptedSeq = new Map<string, number>()
+      let finish!: () => void
+      const promise = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const active = { link, attemptedSeq, promise }
+      this.draining = active
+      try {
+        while (link.alive) {
+          const batch = this.list().filter(
+            (entry) => attemptedSeq.get(entry.sessionId) !== this.seqOf(entry.sessionId),
+          )
+          if (batch.length === 0) break
+          for (const entry of batch) {
+            if (!link.alive) break
+            const seenSeq = this.seqOf(entry.sessionId)
+            attemptedSeq.set(entry.sessionId, seenSeq)
+            if (!this.has(entry.sessionId)) continue
+            if (options?.isArchived && !options.isArchived(entry.sessionId)) {
+              if (this.seqOf(entry.sessionId) === seenSeq) this.remove(entry.sessionId)
+              continue
+            }
+            try {
+              await link.command(
+                'channels.detachSession',
+                { sessionId: entry.sessionId, ...(entry.workspace ? { workspace: entry.workspace } : {}) },
+                { timeoutMs: 10_000 },
+              )
+              if (this.has(entry.sessionId) && this.seqOf(entry.sessionId) === seenSeq) {
+                this.remove(entry.sessionId)
+              }
+            } catch (error) {
+              audit?.({
+                kind: 'worker.log',
+                sessionKey: entry.sessionId,
+                level: 'warn',
+                message: `failed to drain pending channel detach: ${error instanceof Error ? error.message : String(error)}`,
+              })
+            }
           }
         }
+      } finally {
+        if (this.draining === active) this.draining = undefined
+        finish()
       }
-    })().finally(() => {
-      if (this.draining === run) this.draining = undefined
-    })
-    this.draining = run
-    return run
+      return
+    }
   }
 }
 
 /** Best-effort detach of active channel bindings when a session is archived, with offline durable fallback. */
 export async function detachArchivedSessionChannels(
-  pool: Pick<WorkerPool, 'businessWorker'>,
+  pool: Pick<WorkerPool, 'businessWorker'> & Partial<Pick<WorkerPool, 'hasHostActivity'>>,
   sessionId: string,
   workspace?: string,
   audit?: ArchiveAudit,
   offline?: Readonly<{
     detachPersistedChannels?: ((sessionId: string) => void) | undefined
     pendingDetaches?: PendingChannelDetaches | undefined
+    isArchived?: ((sessionId: string) => boolean) | undefined
   }>,
 ): Promise<void> {
+  if (offline?.isArchived && !offline.isArchived(sessionId)) return
   const worker = pool.businessWorker()
   if (worker?.link.alive) {
     try {
@@ -157,7 +198,8 @@ export async function detachArchivedSessionChannels(
       })
     }
   }
-  if (!pool.businessWorker()?.link.alive) {
+  if (offline?.isArchived && !offline.isArchived(sessionId)) return
+  if (!pool.hasHostActivity?.('@shared') && !pool.businessWorker()?.link.alive) {
     try {
       offline?.detachPersistedChannels?.(sessionId)
     } catch (error) {

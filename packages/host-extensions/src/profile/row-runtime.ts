@@ -18,6 +18,7 @@ import type { ChannelTargets } from './channel-targets.js'
 import type { ProfileManagedResources } from './managed.js'
 import { registerManagedServices } from './managed-services.js'
 import { ownedStore } from './owned-store.js'
+import { markPreSendUnavailable } from './session-channel-hub.js'
 import type { ProfileStreams } from './streams.js'
 
 export function installProfileRuntime(
@@ -134,6 +135,10 @@ export function installProfileRuntime(
               return deps.resolveSecret!(ref)
             },
             log: deps.channelLog!,
+            preSendUnavailable: (message) =>
+              markPreSendUnavailable(
+                Object.assign(new Error(message), { data: { code: 'CHANNEL_UNAVAILABLE' } }),
+              ),
             ...(deps.channelInteractions
               ? {
                   interactions: deps.channelInteractions({

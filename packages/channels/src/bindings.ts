@@ -206,8 +206,7 @@ export class ChannelBindings {
         realTarget ??
         this.state.targets.find(
           (target) => target.key === route && (target.provisionalAccount || !target.accountId),
-        ) ??
-        this.state.targets.find((target) => target.key === route)
+        )
       if (existing) {
         if (trimmedName && existing.label !== trimmedName) {
           existing.label = trimmedName
@@ -337,12 +336,18 @@ export class ChannelBindings {
       }
     | undefined {
     this.assertCurrent()
-    const target = this.state.targets.find((t) => t.key === key && this.fresh.has(t.id))
+    const freshTargetIds = new Set(
+      this.state.targets.filter((t) => t.key === key && this.fresh.has(t.id)).map((t) => t.id),
+    )
     const binding =
-      target &&
-      this.state.bindings.find(
-        (b) => b.targetId === target.id && b.state === 'active' && this.bindingWorkspaceAllowed(b.workspace),
-      )
+      freshTargetIds.size > 0
+        ? this.state.bindings.find(
+            (b) =>
+              freshTargetIds.has(b.targetId) &&
+              b.state === 'active' &&
+              this.bindingWorkspaceAllowed(b.workspace),
+          )
+        : undefined
     return binding
       ? {
           sessionId: binding.sessionId,
@@ -654,9 +659,17 @@ export class ChannelBindings {
     }
   }
   private liveChatTarget(key: string, fallback: Target): ChatTarget {
+    if (!fallback.provisionalAccount && fallback.accountId && this.state.targets.includes(fallback)) {
+      return this.chatTargetOf(fallback)
+    }
+    const realFresh = this.state.targets.filter(
+      (item) => item.key === key && this.fresh.has(item.id) && !item.provisionalAccount && item.accountId,
+    )
     const current =
-      this.state.targets.find((item) => item.key === key && !item.provisionalAccount && item.accountId) ??
-      this.state.targets.find((item) => item.key === key) ??
+      realFresh.find((item) =>
+        this.state.bindings.some((b) => b.targetId === item.id && b.state === 'active'),
+      ) ??
+      (!this.state.targets.includes(fallback) ? realFresh[0] : undefined) ??
       fallback
     return this.chatTargetOf(current)
   }
@@ -686,9 +699,7 @@ export class ChannelBindings {
     }
     return merged
   }
-  private shouldActivate(target: Target): boolean {
-    if (!this.runner || !this.fresh.has(target.id)) return false
-    if (this.runner.cache.current(target.key)) return false
+  private hasActiveBinding(target: Target): boolean {
     return this.state.bindings.some(
       (binding) =>
         binding.targetId === target.id &&
@@ -698,8 +709,15 @@ export class ChannelBindings {
         this.bindingWorkspaceAllowed(binding.workspace),
     )
   }
+  private shouldActivate(target: Target): boolean {
+    if (!this.runner || !this.fresh.has(target.id)) return false
+    if (this.runner.cache.current(target.key)) return false
+    return this.hasActiveBinding(target)
+  }
   private ensureLiveTarget(target: Target, upgraded: boolean): void {
-    if (upgraded) this.syncLiveTarget(target)
+    if (upgraded && this.fresh.has(target.id) && this.hasActiveBinding(target)) {
+      this.syncLiveTarget(target)
+    }
     if (!this.shouldActivate(target)) return
     const routeKey = target.key
     if (this.activatingKeys.has(routeKey)) return
@@ -707,11 +725,15 @@ export class ChannelBindings {
     void this.serial(async () => {
       try {
         this.assertCurrent()
+        const activeTargets = this.state.targets.filter(
+          (item) => item.key === routeKey && this.fresh.has(item.id) && this.hasActiveBinding(item),
+        )
         const current =
-          this.state.targets.find(
-            (item) =>
-              item.key === routeKey && this.fresh.has(item.id) && !item.provisionalAccount && item.accountId,
-          ) ?? this.state.targets.find((item) => item.key === routeKey && this.fresh.has(item.id))
+          (this.state.targets.includes(target) && this.fresh.has(target.id) && this.hasActiveBinding(target)
+            ? target
+            : undefined) ??
+          activeTargets.find((item) => !item.provisionalAccount && item.accountId) ??
+          activeTargets[0]
         if (!current) return
         if (this.runner?.cache.current(current.key)) {
           this.syncLiveTarget(current)

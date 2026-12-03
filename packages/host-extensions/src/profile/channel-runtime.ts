@@ -35,6 +35,8 @@ export type ChannelRuntimeFactory = ((
     /** Bundled-app claims of this channel row's group chats, and its adapters for the app's reads. */
     subscriptions?: BundledAppChannelBridge
     interactions?: ChannelInteractionPort
+    /** Host-owned constructor for strictly pre-send unavailable errors on session attachments. */
+    preSendUnavailable?: (message: string) => Error
   },
 ) => Promise<ChannelRuntime>) & {
   /** Backend-only, read-only metadata recovery. Never starts or resumes a transport. */

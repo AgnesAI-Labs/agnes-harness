@@ -98,7 +98,7 @@ export function fenceCheckpointPort(
   }
 }
 
-export function createTransportController(hooks: { onAuthExpired: () => void }) {
+export function createTransportController(hooks: { onAuthExpired: (reasonCode?: string) => void }) {
   let channel: RunnerChannelState = 'stopped'
   let reasonCode: string | undefined
   let authExpiredReason: string | undefined
@@ -151,7 +151,7 @@ export function createTransportController(hooks: { onAuthExpired: () => void }) 
           epoch++
           if (attemptAbort === controller) attemptAbort = undefined
           controller.abort('auth-expired')
-          hooks.onAuthExpired()
+          hooks.onAuthExpired(authExpiredReason)
         }
       }
       return {

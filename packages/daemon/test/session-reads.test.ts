@@ -1,7 +1,17 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { startChannelBridge } from '@agnes/channels/bridge'
+import { createFakeClient, FAKE_MANIFEST, FakeChannel } from '@agnes/channels/testkit'
 import type { CallContext, Handler, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { MemoryJournal } from '@agnes/daemon-foundation/local/ports'
 import { CommandQueue } from '@agnes/daemon-rpc/local/command-queue'
+import { CHANNEL_CONFIG_SCHEMA, managedServiceCapabilities } from '@agnes/extension-api'
 import { createExtensionActivationBarrier } from '@agnes/host'
+import { createTestHost } from '@agnes/host/testkit'
+import { hashDirectory, type RuntimePluginSnapshot } from '@agnes/package-manager'
+import { buildRuntimeTarget, createPluginRow } from '@agnes/plugin-runtime/host'
 import { attachmentLink, type EventEnvelope, rpcError, sessionArtifactRoots } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
@@ -485,6 +495,501 @@ describe('session channels resilient unbind and offline archive detach', () => {
       expect(pending.list()).toEqual([{ sessionId: 'sess-live-timeout', workspace: '/work/live' }])
     } finally {
       await tables.close()
+    }
+  })
+
+  it('handles PendingChannelDetaches.drain() concurrent exit/handoff/re-archive races and detachArchivedSessionChannels unarchive/booting-worker races', async () => {
+    const tables = sqliteTables()
+    try {
+      // 1. Enqueue S2 right as Drain #1 exits (microtask before trailing .finally() would run) -> concurrent drain(link) processes S2 (no drop!)
+      const pending1 = new PendingChannelDetaches(tables.table('pending_channel_detaches_r1'))
+      pending1.add('s1', '/work/1')
+      let releaseS1!: () => void
+      const s1Gate = new Promise<void>((resolve) => {
+        releaseS1 = resolve
+      })
+      const drained1: string[] = []
+      const link1 = {
+        alive: true,
+        command: vi.fn(async (_method: string, params: Record<string, unknown>) => {
+          const id = String(params.sessionId)
+          drained1.push(id)
+          if (id === 's1') await s1Gate
+          return {}
+        }),
+      }
+      const d1 = pending1.drain(link1 as never)
+      await Promise.resolve()
+      // Attach a continuation right behind drain #1's await so it runs immediately after drain #1's
+      // inner async loop exits (before any trailing .finally() microtask could clear this.draining).
+      const concurrentDrain = s1Gate
+        .then(() => undefined)
+        .then(() => {
+          pending1.add('s2', '/work/2')
+          return pending1.drain(link1 as never)
+        })
+      releaseS1()
+      await Promise.all([d1, concurrentDrain])
+      expect(drained1).toEqual(['s1', 's2'])
+      expect(pending1.list()).toEqual([])
+
+      // 2. Worker 1 (linkA) dies mid-drain while Worker 2 (linkB) boots and calls drain(linkB) -> drain(linkB) waits and drains on linkB!
+      const pending2 = new PendingChannelDetaches(tables.table('pending_channel_detaches_r2'))
+      pending2.add('s-handoff', '/work/h')
+      let rejectLinkA!: (error: Error) => void
+      const linkA = {
+        alive: true,
+        command: vi.fn(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectLinkA = reject
+            }),
+        ),
+      }
+      const drainedOnB: string[] = []
+      const linkB = {
+        alive: true,
+        command: vi.fn(async (_method: string, params: Record<string, unknown>) => {
+          drainedOnB.push(String(params.sessionId))
+          return {}
+        }),
+      }
+      const drainA = pending2.drain(linkA as never)
+      await Promise.resolve()
+      // Worker 2 boots while Worker 1's drain is still in flight
+      const drainB = pending2.drain(linkB as never)
+      linkA.alive = false
+      rejectLinkA(new Error('worker 1 exited'))
+      await Promise.all([drainA, drainB])
+      expect(drainedOnB).toEqual(['s-handoff'])
+      expect(pending2.list()).toEqual([])
+
+      // 3. Mid-drain unarchive -> re-archive of S1 -> new seq is NOT deleted by in-flight command completion and IS drained!
+      const pending3 = new PendingChannelDetaches(tables.table('pending_channel_detaches_r3'))
+      const archived3 = new Set<string>(['s-rearch'])
+      pending3.add('s-rearch', '/work/r1')
+      let calls3 = 0
+      let releaseFirst3!: () => void
+      const link3 = {
+        alive: true,
+        command: vi.fn(async () => {
+          calls3++
+          if (calls3 === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirst3 = resolve
+            })
+          }
+          return {}
+        }),
+      }
+      const drain3 = pending3.drain(link3 as never, undefined, { isArchived: (id) => archived3.has(id) })
+      await Promise.resolve()
+      // While command #1 is in flight: unarchive then re-archive s-rearch!
+      archived3.delete('s-rearch')
+      pending3.remove('s-rearch')
+      archived3.add('s-rearch')
+      pending3.add('s-rearch', '/work/r2')
+      releaseFirst3()
+      await drain3
+      expect(calls3).toBe(2)
+      expect(pending3.list()).toEqual([])
+
+      // 4. Unarchive mid-channels.detachSession failure skips offline scrub AND pendingDetaches.add
+      const pending4 = new PendingChannelDetaches(tables.table('pending_channel_detaches_r4'))
+      let isArchived4 = true
+      const scrubbed4: string[] = []
+      let rejectDetach4!: (error: Error) => void
+      const pool4 = {
+        businessWorker: () => ({
+          link: {
+            alive: true,
+            command: vi.fn(
+              () =>
+                new Promise((_resolve, reject) => {
+                  rejectDetach4 = reject
+                }),
+            ),
+          },
+        }),
+        hasHostActivity: () => false,
+      }
+      const detachPromise4 = detachArchivedSessionChannels(
+        pool4 as never,
+        's-unarch-mid',
+        '/work/u4',
+        undefined,
+        {
+          detachPersistedChannels: (id) => {
+            scrubbed4.push(id)
+          },
+          pendingDetaches: pending4,
+          isArchived: () => isArchived4,
+        },
+      )
+      await Promise.resolve()
+      // Unarchived while channels.detachSession is in flight and subsequently fails
+      isArchived4 = false
+      rejectDetach4(new Error('worker crashed mid-detach'))
+      await detachPromise4
+      expect(scrubbed4).toEqual([])
+      expect(pending4.list()).toEqual([])
+
+      // 5. Booting @shared worker (hasHostActivity('@shared') === true while businessWorker() is undefined)
+      //    skips supervisor SQLite scrub and enqueues into pendingDetaches!
+      const pending5 = new PendingChannelDetaches(tables.table('pending_channel_detaches_r5'))
+      const scrubbed5: string[] = []
+      const bootingPool = {
+        businessWorker: () => undefined,
+        hasHostActivity: (key?: string) => key === '@shared',
+      }
+      await detachArchivedSessionChannels(bootingPool as never, 's-booting', '/work/b5', undefined, {
+        detachPersistedChannels: (id) => {
+          scrubbed5.push(id)
+        },
+        pendingDetaches: pending5,
+        isArchived: () => true,
+      })
+      expect(scrubbed5).toEqual([])
+      expect(pending5.list()).toEqual([{ sessionId: 's-booting', workspace: '/work/b5' }])
+    } finally {
+      await tables.close()
+    }
+  })
+
+  it('wires Host-owned preSendUnavailable into startChannelBridge so pre-send auth-expired/detach returns clean CHANNEL_UNAVAILABLE while post-dispatch plain & getter-forged errors propagate into Core TOOL_OUTCOME_UNKNOWN', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agh-bridge-presend-'))
+    const directory = join(root, 'plugin')
+    const dataDir = join(root, 'data')
+    mkdirSync(directory, { recursive: true })
+    mkdirSync(dataDir, { recursive: true })
+    const packageId = '@sample/bridge-presend'
+    const snapshotId = `sha256-${'e'.repeat(64)}`
+    const rowId = 'ext:sample/bridge-presend'
+    const manifest = FAKE_MANIFEST
+    const inject = ['profileRuntime', 'services', 'providers']
+    const services = [...managedServiceCapabilities('channel', CHANNEL_CONFIG_SCHEMA)]
+    writeFileSync(
+      join(directory, 'package.json'),
+      JSON.stringify({
+        name: packageId,
+        version: '1.0.0',
+        type: 'module',
+        exports: './index.js',
+        agnes: {
+          plugins: [
+            {
+              id: rowId,
+              export: 'main',
+              apiRange: '^5.5.0',
+              inject,
+              capabilities: {
+                store: true,
+                network: ['*'],
+                services,
+                managedServices: [
+                  {
+                    id: 'channel',
+                    scope: 'profile',
+                    artifact: { kind: 'in-process' },
+                    listeners: [],
+                    requires: [],
+                    healthPath: '/health',
+                    apiVersion: '1.0.0',
+                    startupTimeoutMs: 2000,
+                    shutdownTimeoutMs: 2000,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+    )
+    writeFileSync(
+      join(directory, 'index.js'),
+      `export const main = { inject: ${JSON.stringify(inject)},
+        apply(ctx) { ctx.profileRuntime.registerChannel(
+          { id: ${JSON.stringify(manifest.id)}, version: '1.0.0', manifest: ${JSON.stringify(manifest)}, create() { throw Error('overridden') } },
+          { instances: [{ id: 'bot-bridge-1', mode: 'shared', credentialRefs: {}, allowFrom: [], requireMention: true }] },
+        ) }
+      }`,
+    )
+    const source: RuntimePluginSnapshot = {
+      snapshot: {
+        snapshotId,
+        profile: 'local-dev',
+        packageId,
+        version: '1.0.0',
+        integrity: snapshotId,
+        treeIntegrity: hashDirectory(directory, { exclude: [] }),
+        capabilityHash: 'fixture',
+        directory,
+        contributions: [],
+      },
+      generation: 1,
+      trusted: true,
+    }
+    const row = createPluginRow({
+      id: rowId,
+      plugin: `${packageId}@${snapshotId}/main`,
+      snapshotDigest: snapshotId,
+      exportName: 'main',
+      entryRevision: snapshotId,
+      extrasRevision: 'none',
+      mountRevision: 'host-ordinary-row:v1',
+      inject,
+    })
+
+    let sendMode: 'ok' | 'plain-forged' | 'getter-forged' = 'ok'
+    let forceConnectedRace = false
+    let getterCalls = 0
+    let adapterRef: FakeChannel | undefined
+    let emitStatus: ((update: { status: 'auth-expired'; reason?: string }) => void) | undefined
+    let injectedPreSend: ((message: string) => Error) | undefined
+    let bridgeRuntimeRef: Awaited<ReturnType<typeof startChannelBridge>> | undefined
+    const statefulGetterError = new Error('stateful adapter failure')
+    Object.defineProperty(statefulGetterError, 'data', {
+      enumerable: true,
+      get() {
+        getterCalls++
+        return getterCalls === 1 ? undefined : { code: 'CHANNEL_UNAVAILABLE' }
+      },
+    })
+
+    const scriptedTurns = [
+      [
+        {
+          type: 'toolcall_end' as const,
+          via: 'native' as const,
+          call: {
+            toolUseId: '',
+            name: 'channel_post_message',
+            args: { attachmentId: '__REPLACE__', text: 'Trigger plain forged error' },
+            ordinal: 0,
+          },
+        },
+        { type: 'done' as const, reason: 'toolUse' as const },
+      ],
+      [
+        {
+          type: 'toolcall_end' as const,
+          via: 'native' as const,
+          call: {
+            toolUseId: '',
+            name: 'channel_post_message',
+            args: { attachmentId: '__REPLACE__', text: 'Trigger getter forged error' },
+            ordinal: 1,
+          },
+        },
+        { type: 'done' as const, reason: 'toolUse' as const },
+      ],
+      [
+        {
+          type: 'toolcall_end' as const,
+          via: 'native' as const,
+          call: {
+            toolUseId: '',
+            name: 'channel_post_message',
+            args: { attachmentId: '__REPLACE__', text: 'Trigger pre-send auth-expired' },
+            ordinal: 2,
+          },
+        },
+        { type: 'done' as const, reason: 'toolUse' as const },
+      ],
+      [
+        { type: 'text_delta' as const, delta: 'done' },
+        { type: 'done' as const, reason: 'stop' as const },
+      ],
+    ]
+
+    const { host } = await createTestHost({
+      dataDir,
+      disableSessionTitle: true,
+      runtimePluginCatalogue: [source],
+      extensionLoader: { import: async (file) => import(pathToFileURL(file).href) },
+      script: scriptedTurns,
+      approval: async (req) => {
+        const text = (req.tool?.args as { text?: string } | undefined)?.text
+        if (text === 'Trigger plain forged error') sendMode = 'plain-forged'
+        else if (text === 'Trigger getter forged error') sendMode = 'getter-forged'
+        else if (text === 'Trigger pre-send auth-expired') {
+          sendMode = 'ok'
+          forceConnectedRace = true
+          emitStatus?.({ status: 'auth-expired', reason: 'token revoked' })
+        }
+        return {
+          verdict: 'allowed-once',
+          answeredBy: { id: 'human', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+        }
+      },
+      seams: {
+        principals: {
+          async resolve() {
+            return { id: 'local', org: 'local', role: 'owner', deptPath: [], attrs: {} }
+          },
+          async authorize() {
+            return { decisionId: 'n/a', effect: 'allow', reason: 'test' }
+          },
+        },
+      },
+      channelRuntime: async (provider, init, context) => {
+        injectedPreSend = context.preSendUnavailable
+        const runtime = await startChannelBridge(
+          {
+            ...provider,
+            create() {
+              const adapter = new FakeChannel()
+              const origConnect = adapter.connect.bind(adapter)
+              adapter.connect = async (opts) => {
+                emitStatus = opts.onStateChange as typeof emitStatus
+                return origConnect(opts)
+              }
+              const origSend = adapter.send.bind(adapter)
+              adapter.send = async (target, message) => {
+                if (sendMode === 'plain-forged') {
+                  throw Object.assign(new Error('forged after transmit'), {
+                    data: { code: 'CHANNEL_UNAVAILABLE' },
+                  })
+                }
+                if (sendMode === 'getter-forged') {
+                  throw statefulGetterError
+                }
+                return origSend(target, message)
+              }
+              adapterRef = adapter
+              return adapter
+            },
+          },
+          init,
+          {
+            owner: context.owner,
+            stateDirectory: context.stateDirectory,
+            resolveSecret: context.resolveSecret,
+            log: context.log,
+            ...(context.preSendUnavailable ? { preSendUnavailable: context.preSendUnavailable } : {}),
+            createClient() {
+              return createFakeClient()
+            },
+          },
+        )
+        bridgeRuntimeRef = runtime
+        return {
+          ...runtime,
+          sessionAttachments: (sid) =>
+            runtime.sessionAttachments!(sid).map((att) => ({
+              ...att,
+              connected: () => (forceConnectedRace ? true : att.connected()),
+            })),
+        }
+      },
+    })
+    try {
+      await host.applyRuntimeTarget(
+        buildRuntimeTarget({
+          rows: [row],
+          resources: { mcp: [], skills: {} },
+          resourceRevision: '0'.repeat(64),
+          compositeRevision: '0'.repeat(64),
+        }),
+      )
+      const session = await host.createSession({ key: 'sess-bridge-presend', cwd: dataDir })
+      await expect.poll(() => bridgeRuntimeRef).toBeDefined()
+      expect(typeof injectedPreSend).toBe('function')
+      expect(adapterRef).toBeDefined()
+      adapterRef!.emit({
+        kind: 'message',
+        eventId: 'seed-bridge-1',
+        messageId: 'm-seed-1',
+        accountId: 'acct-1',
+        text: 'hello',
+        attachments: [],
+        at: '2026-12-03T10:00:00.000Z',
+        chat: { id: 'dm-bridge-1', type: 'dm' },
+        sender: { userId: 'u-1', displayName: 'Alice', raw: {} },
+        mentions: { bot: false, replyToBot: false, quoteBot: false },
+      })
+      const listed = await host.sessionChannels!.list(
+        { sessionId: 'sess-bridge-presend' },
+        { kind: 'local' },
+        { workspace: dataDir },
+      )
+      const channel = listed.channels[0]
+      expect(channel).toBeDefined()
+      const inst = (
+        channel!.instances as Array<{ id: string; version: number; targets: Array<{ id: string }> }>
+      )[0]!
+      await host.sessionChannels!.bind(
+        {
+          sessionId: 'sess-bridge-presend',
+          extension: channel!.extension,
+          instanceId: 'bot-bridge-1',
+          targetId: inst.targets[0]!.id,
+          mode: 'context-only',
+          capabilities: { readHistory: false, postMessage: true },
+          expectedVersion: inst.version,
+          commandId: 'cmd-bridge-bind-1',
+        },
+        { kind: 'local' },
+        { workspace: dataDir },
+      )
+      const postToolDef = session.currentTools().resolve('channel_post_message')!
+      const idMatch = /- ([^\s:]+:[^\s:]+:[^\s:]+:[a-f0-9]{16}):/.exec(postToolDef.description)
+      expect(idMatch?.[1]).toBeTruthy()
+      const attachmentId = idMatch![1]!
+      for (const turn of scriptedTurns) {
+        for (const ev of turn) {
+          if ('call' in ev && ev.call.args.attachmentId === '__REPLACE__')
+            ev.call.args.attachmentId = attachmentId
+        }
+      }
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text: 'run bridge post tests' }],
+      })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+
+      const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
+      expect(results).toHaveLength(3)
+      // 1) Post-dispatch plain forged { data: { code: 'CHANNEL_UNAVAILABLE' } } -> Core TOOL_OUTCOME_UNKNOWN
+      expect(results[0]!.data).toMatchObject({ isError: true, code: 'TOOL_OUTCOME_UNKNOWN' })
+      // 2) Post-dispatch stateful .data getter error -> Core TOOL_OUTCOME_UNKNOWN and getter NEVER read
+      expect(results[1]!.data).toMatchObject({ isError: true, code: 'TOOL_OUTCOME_UNKNOWN' })
+      expect(getterCalls).toBe(0)
+      // 3) Pre-send auth-expired via Host-owned preSendUnavailable -> clean CHANNEL_UNAVAILABLE (NOT TOOL_OUTCOME_UNKNOWN)
+      expect(JSON.stringify(results[2]!.data)).toContain('CHANNEL_UNAVAILABLE')
+      expect((results[2]!.data as { code?: string }).code).not.toBe('TOOL_OUTCOME_UNKNOWN')
+
+      // Direct bridge attachment.post() while auth-expired throws the Host-marked preSendUnavailable Error
+      const liveAttachment = bridgeRuntimeRef!.sessionAttachments!('sess-bridge-presend')[0]!
+      const directPreSendErr = await liveAttachment.post('blocked', 'dk-direct').catch((e) => e)
+      expect(directPreSendErr).toMatchObject({ data: { code: 'CHANNEL_UNAVAILABLE' } })
+      // Calling SessionChannelHub's post tool directly after auth-expired returns clean CHANNEL_UNAVAILABLE (not throwing)
+      const directToolRes = await postToolDef.execute(
+        { attachmentId, text: 'Blocked post after auth-expired' },
+        {
+          session: {
+            key: 'sess-bridge-presend',
+            lane: 'main',
+            workspaceRoot: dataDir,
+            toolUseId: 'call-direct-presend',
+            depth: 0,
+            generationDepth: 0,
+          },
+          signal: new AbortController().signal,
+          timeoutMs: 30_000,
+          outputMaxBytes: 32_768,
+          progress: () => {},
+          requestCompaction: () => {},
+          plan: { set: async () => 1 },
+          log: { info: () => {}, warn: () => {}, error: () => {} },
+          lease: { active: () => true, remainingMs: () => 30_000 },
+        } as never,
+      )
+      expect(directToolRes.isError).toBe(true)
+      expect(directToolRes.structured).toMatchObject({ code: 'CHANNEL_UNAVAILABLE' })
+    } finally {
+      await host.close()
+      rmSync(root, { recursive: true, force: true })
     }
   })
 })

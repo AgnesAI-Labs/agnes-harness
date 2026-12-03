@@ -246,6 +246,7 @@ export interface SessionChannelPopoverProps {
   mode: 'live' | 'draft'
   instances: readonly SessionChannelInstance[]
   draftSelection?: DraftChannelSelection | undefined
+  hasBindError?: boolean | undefined
   loading: boolean
   busy: boolean
   error: string
@@ -282,6 +283,7 @@ export function SessionChannelPopoverContent({
   mode,
   instances,
   draftSelection,
+  hasBindError = false,
   loading,
   busy,
   error,
@@ -321,14 +323,14 @@ export function SessionChannelPopoverContent({
   }, [instances, selectedKey])
 
   useEffect(() => {
-    if (!draftSelection) return
+    if (!draftSelection || hasBindError) return
     const matched = instances.find(
       (item) => item.extension === draftSelection.extension && item.id === draftSelection.instanceId,
     )
     if (matched && matched.version !== draftSelection.expectedVersion) {
       onUpdateDraft({ expectedVersion: matched.version })
     }
-  }, [instances, draftSelection, onUpdateDraft])
+  }, [instances, draftSelection, hasBindError, onUpdateDraft])
 
   const selectedInstance =
     instances.find((item) => instanceKey(item.extension, item.id) === selectedKey) ?? instances[0]

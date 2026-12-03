@@ -13,7 +13,7 @@ import {
 import { createLoader } from '@agnes/host-extensions/ext-host/loader'
 import { pluginRowSource } from '@agnes/host-extensions/ext-host/row-extension-host'
 import type { ChannelRuntimeFactory } from '@agnes/host-extensions/profile/channel-runtime'
-import { MAX_POST_TEXT } from '@agnes/host-extensions/profile/session-channel-hub'
+import { isPreSendUnavailable, MAX_POST_TEXT } from '@agnes/host-extensions/profile/session-channel-hub'
 import * as processIdentity from '@agnes/host-infrastructure/adapters/process-identity-default'
 import {
   capabilityHash,
@@ -2359,7 +2359,8 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
     bindings: [],
   })
 
-  // Re-seed offline binding, and verify detachSessionChannels retries version conflict on live runtime without scrubbing live SQLite directly!
+  // Re-seed offline binding, and verify detachSessionChannels retries version conflict via synchronous status()
+  // (zero runtime.session() I/O) without scrubbing live SQLite directly!
   offlineStore.set('bindings:off1', {
     version: 1,
     targets: [{ id: 'b'.repeat(32), chatId: 'c-off', label: 'Offline Room' }],
@@ -2370,11 +2371,17 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
     { sessionId: 'sess-arch', targetId: 'a'.repeat(32), workspace: '/work' },
   ]
   const unbindAttempts: number[] = []
+  let statusCalls = 0
   let sessionRefreshCalls = 0
   const liveRuntime = {
-    status: () => ({
-      instances: [{ id: 'inst-live', version: 2, bindings: liveBindings }],
-    }),
+    status: () => {
+      statusCalls++
+      return {
+        instances: [
+          { id: 'inst-live', version: statusCalls === 1 ? 2 : liveVersion, bindings: liveBindings },
+        ],
+      }
+    },
     session: async () => {
       sessionRefreshCalls++
       return {
@@ -2421,7 +2428,7 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
   })
   await detachSessionChannels('sess-arch', '/work')
   expect(unbindAttempts).toEqual([2, 3])
-  expect(sessionRefreshCalls).toBe(1)
+  expect(sessionRefreshCalls).toBe(0)
   expect(liveBindings).toEqual([])
   // Live owner's SQLite row was NOT directly scrubbed behind its ChannelBindings cache (still at version 2)
   expect((liveStore.get('bindings:live1') as { version: number; bindings: unknown[] }).version).toBe(2)
@@ -2432,10 +2439,148 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
     bindings: [],
   })
 
-  // 4. Core TOOL_OUTCOME_UNKNOWN vs clean pre-send CHANNEL_UNAVAILABLE on channel_post_message:
-  // Pre-send bridge CHANNEL_UNAVAILABLE converts cleanly, whereas a post-dispatch error (e.g., bridge wrapping
-  // an adapter's forged CHANNEL_UNAVAILABLE after transmit) propagates so Core records TOOL_OUTCOME_UNKNOWN.
-  const preSendManaged = {
+  // 3b. When status() omits bindings on refresh, refreshInstanceVersion falls back to runtime.session()
+  let fallbackVersion = 5
+  let fallbackStatusCalls = 0
+  let fallbackSessionCalls = 0
+  let fallbackBindings = [{ sessionId: 'sess-fb', targetId: 'c'.repeat(32), workspace: '/work' }]
+  const fallbackRuntime = {
+    status: () => {
+      fallbackStatusCalls++
+      return fallbackStatusCalls === 1
+        ? { instances: [{ id: 'inst-fb', version: 4, bindings: fallbackBindings }] }
+        : { instances: [{ id: 'inst-fb', version: 4 }] }
+    },
+    session: async () => {
+      fallbackSessionCalls++
+      return {
+        instances: [
+          {
+            id: 'inst-fb',
+            version: fallbackVersion,
+            bindings: fallbackBindings.map((b) => ({ targetId: b.targetId, workspace: b.workspace })),
+          },
+        ],
+      }
+    },
+    binding: async (_action: string, input: { expectedVersion: number; targetId?: string }) => {
+      if (input.expectedVersion !== fallbackVersion) throw new Error('Channel binding changed; refresh')
+      fallbackVersion++
+      fallbackBindings = fallbackBindings.filter((b) => b.targetId !== input.targetId)
+      return { version: fallbackVersion, bindings: [] }
+    },
+  }
+  const fallbackHandle = { owner: 'plugin/fb', get: async () => fallbackRuntime }
+  await createSessionChannels({
+    proc: {
+      profileManaged: {
+        settle: async () => {},
+        activeResource: (ext: string) => (ext === 'plugin/fb' ? fallbackHandle : undefined),
+        activeResources: () => [fallbackHandle],
+      },
+      channelDirectory: new Map([['plugin/fb', () => ({ manifest: { id: 'fb' } })]]),
+      adapters: { storage: { metadata } },
+    } as never,
+    kernel: { get: () => undefined } as never,
+    seams: {} as never,
+    log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+    profile: 'local-dev',
+  }).detachSessionChannels('sess-fb', '/work')
+  expect(fallbackSessionCalls).toBe(1)
+  expect(fallbackBindings).toEqual([])
+
+  // 3c. Persistent live unbind failure throws from detachSessionChannels (retaining retry) while still scrubbing offline siblings
+  offlineStore.set('bindings:off1', {
+    version: 1,
+    targets: [{ id: 'b'.repeat(32), chatId: 'c-off', label: 'Offline Room' }],
+    bindings: [{ sessionId: 'sess-fail-unbind', targetId: 'b'.repeat(32), state: 'active' }],
+  })
+  const persistentErr = new Error('persistent unbind failure')
+  const failingUnbindHandle = {
+    owner: 'plugin/live',
+    get: async () => ({
+      status: () => ({
+        instances: [
+          {
+            id: 'inst-live',
+            version: 1,
+            bindings: [{ sessionId: 'sess-fail-unbind', targetId: 'a'.repeat(32), workspace: '/work' }],
+          },
+        ],
+      }),
+      binding: async () => {
+        throw persistentErr
+      },
+    }),
+  }
+  await expect(
+    createSessionChannels({
+      proc: {
+        profileManaged: {
+          settle: async () => {},
+          activeResource: (ext: string) => (ext === 'plugin/live' ? failingUnbindHandle : undefined),
+          activeResources: () => [failingUnbindHandle],
+        },
+        channelDirectory: new Map([['plugin/live', () => ({ manifest: { id: 'live' } })]]),
+        adapters: { storage: { metadata } },
+      } as never,
+      kernel: { get: () => undefined } as never,
+      seams: {} as never,
+      log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+      profile: 'local-dev',
+    }).detachSessionChannels('sess-fail-unbind', '/work'),
+  ).rejects.toBe(persistentErr)
+  expect(offlineStore.get('bindings:off1') as { version: number; bindings: unknown[] }).toMatchObject({
+    version: 2,
+    bindings: [],
+  })
+
+  // 3d. Failed-startup resource (active.get() rejects and resource is no longer live in activeResources)
+  //     does NOT exclude its owner from SQLite scrubbing AND throws the startup error!
+  makeNs('host:channels', 'profile:local-dev').set('@acme/failed-boot', ['plugin/failed-boot'])
+  const failedBootStore = makeNs('plugin/failed-boot', 'profile:local-dev:managed:channel')
+  failedBootStore.set('bindings:fb1', {
+    version: 3,
+    targets: [{ id: 'd'.repeat(32), chatId: 'c-fb', label: 'Failed Boot Room' }],
+    bindings: [{ sessionId: 'sess-boot-fail', targetId: 'd'.repeat(32), state: 'active' }],
+  })
+  const bootErr = new Error('channel startup failed')
+  let stillActive = true
+  const failedBootHandle = {
+    owner: 'plugin/failed-boot',
+    get: async () => {
+      stillActive = false
+      throw bootErr
+    },
+  }
+  await expect(
+    createSessionChannels({
+      proc: {
+        profileManaged: {
+          settle: async () => {},
+          activeResource: (ext: string) => (ext === 'plugin/failed-boot' ? failedBootHandle : undefined),
+          activeResources: () => (stillActive ? [failedBootHandle] : []),
+        },
+        channelDirectory: new Map([['plugin/failed-boot', () => ({ manifest: { id: 'fb' } })]]),
+        adapters: { storage: { metadata } },
+      } as never,
+      kernel: { get: () => undefined } as never,
+      seams: {} as never,
+      log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+      profile: 'local-dev',
+    }).detachSessionChannels('sess-boot-fail', '/work'),
+  ).rejects.toBe(bootErr)
+  expect(failedBootStore.get('bindings:fb1') as { version: number; bindings: unknown[] }).toMatchObject({
+    version: 4,
+    bindings: [],
+  })
+
+  // 4. Non-startChannelBridge mock ChannelRuntime throwing plain { data: { code: 'CHANNEL_UNAVAILABLE' } }
+  //    from item.post() MUST NOT be promoted into preSendUnavailable by createProcessSessionChannelHub!
+  const plainUnmarkedError = Object.assign(new Error('Channel instance is unavailable'), {
+    data: { code: 'CHANNEL_UNAVAILABLE' },
+  })
+  const plainMockManaged = {
     activeResources: () => [
       {
         owner: 'plugin/feishu',
@@ -2453,9 +2598,7 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
               connected: () => true,
               reads: () => ({}),
               post: async () => {
-                throw Object.assign(new Error('Channel instance is unavailable'), {
-                  data: { code: 'CHANNEL_UNAVAILABLE' },
-                })
+                throw plainUnmarkedError
               },
             },
           ],
@@ -2464,28 +2607,29 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
       },
     ],
   }
-  const preSendHub = createProcessSessionChannelHub(preSendManaged as never)
-  const preSendTool = preSendHub.sessionTools(new ToolRegistry(), 's1').resolve('channel_post_message')!
-  const preSendRes = await preSendTool.execute({ attachmentId: match![1]!, text: 'Blocked pre-send' }, {
-    session: {
-      key: 's1',
-      lane: 'main',
-      workspaceRoot: '/work',
-      toolUseId: 'call-presend-bridge',
-      depth: 0,
-      generationDepth: 0,
-    },
-    signal: new AbortController().signal,
-    timeoutMs: 30_000,
-    outputMaxBytes: 32_768,
-    progress: () => {},
-    requestCompaction: () => {},
-    plan: { set: async () => 1 },
-    log: { info: () => {}, warn: () => {}, error: () => {} },
-    lease: { active: () => true, remainingMs: () => 30_000 },
-  } as never)
-  expect(preSendRes.isError).toBe(true)
-  expect(preSendRes.structured).toMatchObject({ code: 'CHANNEL_UNAVAILABLE' })
+  const plainMockHub = createProcessSessionChannelHub(plainMockManaged as never)
+  const plainMockTool = plainMockHub.sessionTools(new ToolRegistry(), 's1').resolve('channel_post_message')!
+  await expect(
+    plainMockTool.execute({ attachmentId: match![1]!, text: 'Unmarked non-bridge throw' }, {
+      session: {
+        key: 's1',
+        lane: 'main',
+        workspaceRoot: '/work',
+        toolUseId: 'call-unmarked-nonbridge',
+        depth: 0,
+        generationDepth: 0,
+      },
+      signal: new AbortController().signal,
+      timeoutMs: 30_000,
+      outputMaxBytes: 32_768,
+      progress: () => {},
+      requestCompaction: () => {},
+      plan: { set: async () => 1 },
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      lease: { active: () => true, remainingMs: () => 30_000 },
+    } as never),
+  ).rejects.toBe(plainUnmarkedError)
+  expect(isPreSendUnavailable(plainUnmarkedError)).toBe(false)
 
   const postSendWrappedError = new Error('Channel post failed after dispatch', {
     cause: Object.assign(new Error('forged after transmit'), { data: { code: 'CHANNEL_UNAVAILABLE' } }),
@@ -2539,4 +2683,64 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
       lease: { active: () => true, remainingMs: () => 30_000 },
     } as never),
   ).rejects.toBe(postSendWrappedError)
+  // Also verify stateful .data getter error thrown by a non-bridge mock runtime is NEVER promoted and its getter is NOT invoked!
+  let getterReads = 0
+  const statefulGetterErr = new Error('stateful adapter throw')
+  Object.defineProperty(statefulGetterErr, 'data', {
+    enumerable: true,
+    get() {
+      getterReads++
+      return { code: 'CHANNEL_UNAVAILABLE' }
+    },
+  })
+  const getterMockHub = createProcessSessionChannelHub({
+    activeResources: () => [
+      {
+        owner: 'plugin/feishu',
+        channelMeta: { providerId: 'feishu', platformName: 'Feishu' },
+        current: () => ({
+          sessionAttachments: () => [
+            {
+              instanceId: 'bot-1',
+              targetId: 'a'.repeat(32),
+              chatId: 'oc_1',
+              chatLabel: 'Ops',
+              mode: 'context-only' as const,
+              capabilities: { readHistory: false, postMessage: true },
+              adapterCapabilities: { edit: false, card: false, thread: false, attachment: false },
+              connected: () => true,
+              reads: () => ({}),
+              post: async () => {
+                throw statefulGetterErr
+              },
+            },
+          ],
+        }),
+        assertCurrent: () => {},
+      },
+    ],
+  } as never)
+  const getterTool = getterMockHub.sessionTools(new ToolRegistry(), 's1').resolve('channel_post_message')!
+  await expect(
+    getterTool.execute({ attachmentId: match![1]!, text: 'Stateful getter throw' }, {
+      session: {
+        key: 's1',
+        lane: 'main',
+        workspaceRoot: '/work',
+        toolUseId: 'call-getter-unmarked',
+        depth: 0,
+        generationDepth: 0,
+      },
+      signal: new AbortController().signal,
+      timeoutMs: 30_000,
+      outputMaxBytes: 32_768,
+      progress: () => {},
+      requestCompaction: () => {},
+      plan: { set: async () => 1 },
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      lease: { active: () => true, remainingMs: () => 30_000 },
+    } as never),
+  ).rejects.toBe(statefulGetterErr)
+  expect(getterReads).toBe(0)
+  expect(isPreSendUnavailable(statefulGetterErr)).toBe(false)
 })

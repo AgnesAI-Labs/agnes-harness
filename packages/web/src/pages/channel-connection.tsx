@@ -112,7 +112,7 @@ export function ConnectionCard({
               : 'Unbind could not be applied because connection state changed or the request was refused. State refreshed; review and try again.',
           )
         }
-      } else if (alive.current) {
+      } else if (alive.current && pending.current) {
         setMessage(
           zh
             ? '解绑未确认，请重试以核对同一次操作。'

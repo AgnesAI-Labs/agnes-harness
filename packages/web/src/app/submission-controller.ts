@@ -83,7 +83,9 @@ export function createSubmissionController(
     | 'titleRefresh'
   >,
 ) {
-  let openingSession: { promise: Promise<Session>; requestCarryDraft(): void } | undefined
+  let openingSession:
+    | { promise: Promise<Session>; isCurrent(): boolean; requestCarryDraft(): void }
+    | undefined
 
   function imageSubmissionFrameBytes(
     sessionId: string,
@@ -150,7 +152,7 @@ export function createSubmissionController(
 
   async function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Session> {
     if (context.current) return context.current
-    if (openingSession) {
+    if (openingSession?.isCurrent()) {
       if (options?.carryDraft) openingSession.requestCarryDraft()
       return openingSession.promise
     }
@@ -162,6 +164,7 @@ export function createSubmissionController(
     )
       throw new Error(context.t('app.session.createFailed'))
     const epoch = context.sessionBinding.capture()
+    let openedBinding: ReturnType<typeof context.sessionBinding.capture> | undefined
     let carryDraft = Boolean(options?.carryDraft)
     context.sessionPending = true
     context.renderControls()
@@ -193,7 +196,7 @@ export function createSubmissionController(
         ...(workspace ? { workspace } : {}),
         ...(draftModel ? { initialModel: draftModel } : {}),
       })
-      const openedBinding = context.sessionBinding.capture()
+      openedBinding = context.sessionBinding.capture()
       await opening
       if (!context.sessionBinding.isCurrent(openedBinding, created))
         throw new Error(context.t('app.session.selectionChanged'))
@@ -202,6 +205,10 @@ export function createSubmissionController(
     })()
     const entry = {
       promise,
+      isCurrent: () =>
+        openedBinding
+          ? context.sessionBinding.isCurrent(openedBinding)
+          : context.sessionBinding.isCurrent(epoch),
       requestCarryDraft: () => {
         carryDraft = true
       },

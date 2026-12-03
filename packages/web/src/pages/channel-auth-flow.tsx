@@ -58,6 +58,14 @@ function shouldPollState(state: ChannelAuthStepResult['state']): boolean {
   return state === 'qr' || state === 'device-code' || state === 'scanned'
 }
 
+function errorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const direct = (error as { code?: unknown }).code
+  if (typeof direct === 'string') return direct
+  const nested = (error as { data?: { code?: unknown } }).data?.code
+  return typeof nested === 'string' ? nested : undefined
+}
+
 export function interactiveAuthModes(provider: Provider): ChannelAuthMode[] {
   const modes = provider.manifest.auth?.modes
   if (!modes?.length) return []
@@ -378,7 +386,11 @@ export function ChannelAuthFlow({
   )
 
   useEffect(() => {
-    if (disabled || runNonce < 0) return
+    if (disabled || runNonce < 0) {
+      setStep(undefined)
+      setLoading(false)
+      return
+    }
     const runId = ++runIdRef.current
     aliveRef.current = true
     terminalRef.current = false
@@ -470,7 +482,7 @@ export function ChannelAuthFlow({
       applyStep(next)
       setCodeValue('')
       if (shouldPollState(next.state)) schedulePoll(next.attemptId, runId)
-    } catch {
+    } catch (error) {
       if (
         runIdRef.current !== runId ||
         !aliveRef.current ||
@@ -479,7 +491,18 @@ export function ChannelAuthFlow({
       ) {
         return
       }
-      setCodeError(t('channel.auth.failed'))
+      if (errorCode(error) === 'INVALID_REQUEST') {
+        setCodeError(t('channel.auth.failed'))
+        return
+      }
+      const failedId = attemptIdRef.current
+      attemptIdRef.current = undefined
+      terminalRef.current = true
+      clearPoll()
+      cancelAttempt(failedId)
+      setStep(undefined)
+      setCodeError('')
+      setErrorText(t('channel.auth.failed'))
     } finally {
       if (runIdRef.current === runId) {
         submittingRef.current = false

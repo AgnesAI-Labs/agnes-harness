@@ -315,6 +315,7 @@ export function SessionChannelCapsule({
           mode={isDraft ? 'draft' : 'live'}
           instances={instances}
           draftSelection={hasPendingDraft ? draft.selection : undefined}
+          hasBindError={hasBindError}
           loading={loading}
           busy={busy}
           error={error}
@@ -388,7 +389,7 @@ export function DraftChannelBindBanner(props: {
     session ? session.subscribe : NO_SUBSCRIBE,
     session ? session.getSnapshot : NO_SESSION,
   )
-  const { selection, bindError } = useSyncExternalStore(
+  const { selection, bindError, bindInFlight } = useSyncExternalStore(
     draftChannelState.subscribe,
     draftChannelState.getSnapshot,
   )
@@ -411,9 +412,11 @@ export function DraftChannelBindBanner(props: {
 
   const target = selection?.targetLabel ?? selection?.targetId ?? ''
   const isCreateNow = bindError.mode === 'create-now'
+  const isRetrying = retrying || Boolean(bindInFlight)
   const handleRetry = () => {
+    if (isRetrying || retryingRef.current) return
     if (isCreateNow) {
-      if (retryingRef.current || !bindError.sessionId) return
+      if (!bindError.sessionId) return
       retryingRef.current = true
       setRetrying(true)
       void bindPendingDraftChannel({
@@ -442,8 +445,8 @@ export function DraftChannelBindBanner(props: {
             size="small"
             appearance="primary"
             data-testid="draft-channel-retry"
-            loading={retrying}
-            disabled={retrying}
+            loading={isRetrying}
+            disabled={isRetrying}
             onClick={handleRetry}
           >
             {channelText(
@@ -453,7 +456,12 @@ export function DraftChannelBindBanner(props: {
             )}
           </Button>
           {!isCreateNow && (
-            <Button size="small" data-testid="draft-channel-send-local" onClick={sendDraftLocallyOnly}>
+            <Button
+              size="small"
+              data-testid="draft-channel-send-local"
+              disabled={isRetrying}
+              onClick={sendDraftLocallyOnly}
+            >
               {channelText('channel.bindError.sendLocal', undefined, lang)}
             </Button>
           )}
@@ -461,7 +469,7 @@ export function DraftChannelBindBanner(props: {
             size="small"
             appearance="ghost"
             data-testid="draft-channel-cancel"
-            disabled={retrying}
+            disabled={isRetrying}
             onClick={cancelDraftChannelBindError}
           >
             {channelText(

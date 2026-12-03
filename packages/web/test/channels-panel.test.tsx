@@ -1894,3 +1894,110 @@ it('clears stale queuedResume on error exits, resets authMode/authCompletedMeta 
     document.documentElement.lang = language
   }
 })
+
+it('keeps verify-code open on INVALID_REQUEST, cancels and shows retryable error on fatal submitCode failure, and clears mounted QR step when disabled flips true', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  let startCount = 0
+  let submitBehavior: () => Promise<unknown> = async () => {
+    throw Object.assign(new Error('bad code format'), { code: 'INVALID_REQUEST' })
+  }
+  const call = vi.fn((method: string, _params?: unknown) => {
+    if (method === 'channels.auth.start') {
+      startCount++
+      if (startCount === 1) {
+        return Promise.resolve({
+          attemptId: 'attempt-verify-1',
+          state: 'verify-code',
+          prompt: 'Enter SMS code',
+          minLength: 4,
+          maxLength: 8,
+          expiresAt: '2099-01-01T00:00:00.000Z',
+        })
+      }
+      return Promise.resolve({
+        attemptId: `attempt-qr-${startCount}`,
+        state: 'qr',
+        qrPayload: 'https://auth.example.com/qr/disable-check',
+        expiresAt: '2099-01-01T00:00:00.000Z',
+      })
+    }
+    if (method === 'channels.auth.submitCode') return submitBehavior()
+    if (method === 'channels.auth.poll') return new Promise(() => undefined)
+    if (method === 'channels.auth.cancel') return Promise.resolve({ cancelled: true })
+    throw new Error(`unexpected ${method}`)
+  })
+  const provider = {
+    extension: 'plugin/wechat',
+    packageId: '@acme/wechat',
+    rowId: 'wechat',
+    bindingAvailable: true,
+    configSchema: {},
+    manifest: {
+      id: 'wechat',
+      displayName: 'WeChat',
+      credentials: { required: ['token'], optional: [] },
+      auth: { modes: ['qr', 'credentials'] as const, default: 'qr' as const, credentialKeys: ['token'] },
+    },
+  }
+  const renderSection = (disabled: boolean) =>
+    createElement(ChannelAuthSection, {
+      call: call as never,
+      provider: provider as never,
+      authMode: 'qr',
+      zh: false,
+      disabled,
+      onAuthModeChange: vi.fn(),
+      onCompleted: vi.fn(),
+      onRestart: vi.fn(),
+    })
+
+  try {
+    await act(async () => root.render(renderSection(false)))
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="channel-auth-verify"]')).not.toBeNull())
+
+    const codeInput = host.querySelector<HTMLInputElement>('[data-testid="channel-auth-code-input"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(codeInput, '123456')
+      codeInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    // 1. INVALID_REQUEST keeps verify-code open with inline code error and does NOT cancel the live attempt.
+    await act(async () => getByRole(host, 'button', { name: 'Verify' }).click())
+    await vi.waitFor(() =>
+      expect(host.querySelector('[data-testid="channel-auth-verify"] [role="alert"]')).not.toBeNull(),
+    )
+    expect(host.querySelector('[data-testid="channel-auth-verify"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="channel-auth-error"]')).toBeNull()
+    expect(call.mock.calls.filter(([m]) => m === 'channels.auth.cancel')).toHaveLength(0)
+
+    // 2. Non-INVALID_REQUEST (e.g. INTERNAL_ERROR) cancels attempt, unmounts verify-code, and renders retryable error banner.
+    submitBehavior = async () => {
+      throw Object.assign(new Error('upstream crash'), { code: 'INTERNAL_ERROR' })
+    }
+    await act(async () => getByRole(host, 'button', { name: /Verify/ }).click())
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="channel-auth-error"]')).not.toBeNull())
+    expect(host.querySelector('[data-testid="channel-auth-verify"]')).toBeNull()
+    expect(call).toHaveBeenCalledWith('channels.auth.cancel', { attemptId: 'attempt-verify-1' })
+
+    // 3. Clicking Retry starts attempt-qr-2; toggling disabled from false -> true cancels attempt AND unmounts dead QR card!
+    await act(async () => getByRole(host, 'button', { name: 'Try again' }).click())
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="channel-auth-qr"]')).not.toBeNull())
+
+    await act(async () => root.render(renderSection(true)))
+    expect(host.querySelector('[data-testid="channel-auth-qr"]')).toBeNull()
+    expect(call).toHaveBeenCalledWith('channels.auth.cancel', { attemptId: 'attempt-qr-2' })
+    expect(
+      call.mock.calls.filter(
+        ([m, p]) =>
+          m === 'channels.auth.cancel' && (p as { attemptId?: string })?.attemptId === 'attempt-verify-1',
+      ),
+    ).toHaveLength(1)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    document.documentElement.lang = language
+  }
+})

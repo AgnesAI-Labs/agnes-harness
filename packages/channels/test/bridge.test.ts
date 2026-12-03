@@ -1253,12 +1253,21 @@ it('preserves bindings on default workspace/agent edits, suspends on allowedWork
   )
   await vi.waitFor(() => expect(f.clients[0]!.calls.some((call) => call.method === 'followUp')).toBe(true))
 
-  // Narrowing allowedWorkspaces on `first` to [wsB] suspends/blocks sessionA while keeping sessionB and sibling `second` active.
+  // Narrowing allowedWorkspaces on `first` to [wsB] suspends/blocks sessionA (keeping its existing binding visible with targets: [] for unbind) while hiding `first` from unbound wsA sessions and keeping sessionB + sibling `second` active.
   await runtime.reconfigure!({
     instances: [{ ...first, allowedWorkspaces: [wsB], workspace: wsB, agent: 'default' }, second],
   })
-  const viewAfterNarrow = (await runtime.session!(sessionA)) as { instances: { id: string }[] }
-  expect(viewAfterNarrow.instances.map((row) => row.id)).toEqual(['second'])
+  const viewAfterNarrow = (await runtime.session!(sessionA)) as {
+    instances: { id: string; targets: unknown[]; bindings: { state: string }[] }[]
+  }
+  expect(viewAfterNarrow.instances).toMatchObject([
+    { id: 'first', targets: [], bindings: [{ state: 'waiting' }] },
+    { id: 'second', bindings: [{ state: 'active' }] },
+  ])
+  const unboundViewA = (await runtime.session!({ id: 'session-a-unbound', workspace: wsA })) as {
+    instances: { id: string }[]
+  }
+  expect(unboundViewA.instances.map((row) => row.id)).toEqual(['second'])
   await expect(
     runtime.binding!('update', { instanceId: 'first', mode: 'sync', expectedVersion: 0 }, sessionA),
   ).rejects.toThrow('workspace')
@@ -3738,4 +3747,522 @@ it('enforces auth-expired across attachment reads, guarded proxy, discoverRowCha
     data: { code: 'CHANNEL_UNAVAILABLE' },
   })
   expect(f.adapters[0]!.sent).toHaveLength(sentBefore)
+})
+
+it('handles same-route multi-account target selection (mergeDiscoveredChats, liveChatTarget, ensureLiveTarget) and blocks unmanaged activate fallback', async () => {
+  // Part A: Same-route multi-account T_A (bot-A) + T_B (bot-B) in ChannelBindings.
+  {
+    const stored = new Map<string, import('@agnes/protocol').JsonValue>()
+    const store = {
+      scan: () => ({ rows: [] }),
+      delete: (k: string) => stored.delete(k),
+      transaction: <T>(work: () => T) => work(),
+      get: (k: string) => stored.get(k),
+      set: (k: string, v: import('@agnes/protocol').JsonValue) => stored.set(k, structuredClone(v)),
+    }
+    const route = 'agnes:t:default:fake:group:shared-grp'
+    const idA = chatTargetId('bot-A', route)
+    const idB = chatTargetId('bot-B', route)
+    stored.set('bindings:multi-acct', {
+      version: 1,
+      targets: [
+        {
+          id: idA,
+          key: route,
+          accountId: 'bot-A',
+          chatType: 'group',
+          chatId: 'shared-grp',
+          label: 'Group under Bot A',
+        },
+      ],
+      bindings: [],
+    })
+    const bindings = new ChannelBindings(store as never, 'bindings:multi-acct', () => {})
+
+    // 1) mergeDiscoveredChats under 'bot-B' must NOT overwrite or confirm T_A ('bot-A')!
+    bindings.mergeDiscoveredChats(
+      'bot-B',
+      [{ id: 'shared-grp', name: 'Group under Bot B', chatType: 'group' }],
+      (chat) => `agnes:t:default:fake:${chat.type}:${chat.id}`,
+    )
+    const viewAfterDiscover = bindings.view('sess-b')
+    expect(viewAfterDiscover.targets).toHaveLength(2)
+    expect(viewAfterDiscover.targets.find((t) => t.id === idA)).toMatchObject({
+      label: 'Group under Bot A',
+      confirmed: false,
+    })
+    expect(viewAfterDiscover.targets.find((t) => t.id === idB)).toMatchObject({
+      label: 'Group under Bot B',
+      confirmed: true,
+    })
+
+    // 2) Bind sess-b to T_B (while T_A is earlier in targets), verify liveChatTarget & ensureLiveTarget select bot-B!
+    const activatedTargets: Array<import('../src/adapter.js').ChatTarget> = []
+    const updatedTargets: Array<import('../src/adapter.js').ChatTarget> = []
+    let cachedSession: { id: string } | undefined
+    bindings.runner = {
+      cache: { current: () => cachedSession },
+      unlink: async () => {},
+      baseline: async () => 5,
+      activate: async (
+        _key: string,
+        target: import('../src/adapter.js').ChatTarget | (() => import('../src/adapter.js').ChatTarget),
+      ) => {
+        const resolvedTarget = typeof target === 'function' ? target() : target
+        activatedTargets.push(resolvedTarget)
+        cachedSession = { id: 'sess-b' }
+      },
+      updateTarget: (_key: string, target: import('../src/adapter.js').ChatTarget) => {
+        updatedTargets.push(target)
+      },
+    } as never
+
+    await bindings.change(
+      'bind',
+      { targetId: idB, expectedVersion: viewAfterDiscover.version },
+      'sess-b',
+      '/ws',
+    )
+    expect(activatedTargets).toHaveLength(1)
+    expect(activatedTargets[0]).toMatchObject({ chatId: 'shared-grp', accountId: 'bot-B' })
+    expect(updatedTargets.at(-1)).toMatchObject({ chatId: 'shared-grp', accountId: 'bot-B' })
+
+    // 3) Simulate restart where T_A becomes fresh & unbound BEFORE T_B is confirmed -> ensureLiveTarget on T_B MUST activate T_B (bot-B), NEVER pick unbound T_A!
+    const bindings2 = new ChannelBindings(store as never, 'bindings:multi-acct', () => {})
+    const activated2: Array<import('../src/adapter.js').ChatTarget> = []
+    const updated2: Array<import('../src/adapter.js').ChatTarget> = []
+    let cached2: { id: string } | undefined
+    bindings2.runner = {
+      cache: { current: () => cached2 },
+      unlink: async () => {},
+      baseline: async () => 5,
+      activate: async (
+        _key: string,
+        target: import('../src/adapter.js').ChatTarget | (() => import('../src/adapter.js').ChatTarget),
+      ) => {
+        const resolvedTarget = typeof target === 'function' ? target() : target
+        activated2.push(resolvedTarget)
+        cached2 = { id: 'sess-b' }
+      },
+      updateTarget: (_key: string, target: import('../src/adapter.js').ChatTarget) => {
+        updated2.push(target)
+      },
+    } as never
+
+    // Confirm unbound T_A first (so T_A is fresh and earlier in targets[]).
+    bindings2.mergeDiscoveredChats(
+      'bot-A',
+      [{ id: 'shared-grp', name: 'Group under Bot A', chatType: 'group' }],
+      (chat) => `agnes:t:default:fake:${chat.type}:${chat.id}`,
+    )
+    await bindings2.serial(async () => {})
+    expect(activated2).toHaveLength(0)
+
+    // Now confirm bound T_B -> ensureLiveTarget + liveChatTarget + resolve MUST pick T_B ('bot-B')!
+    bindings2.mergeDiscoveredChats(
+      'bot-B',
+      [{ id: 'shared-grp', name: 'Group under Bot B', chatType: 'group' }],
+      (chat) => `agnes:t:default:fake:${chat.type}:${chat.id}`,
+    )
+    await bindings2.serial(async () => {})
+    expect(bindings2.resolve(route)).toMatchObject({ sessionId: 'sess-b', afterSeq: 5 })
+    expect(activated2).toHaveLength(1)
+    expect(activated2[0]).toMatchObject({ chatId: 'shared-grp', accountId: 'bot-B' })
+    expect(updated2.at(-1)).toMatchObject({ chatId: 'shared-grp', accountId: 'bot-B' })
+  }
+
+  // Part B: Bridge-level activate() suspended in cache.get() while binding workspace becomes disallowed flushes ZERO pre-binding history.
+  {
+    const f = await fixture()
+    const wsOther = await mkdtemp(join(tmpdir(), 'agnes-chan-other-'))
+    cleanups.push(() => rm(wsOther, { recursive: true, force: true }))
+    const inst: ChannelInstance = {
+      id: 'activate-race',
+      mode: 'shared',
+      allowedWorkspaces: [f.root],
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime = await startChannelBridge(f.provider, f.init, f.options)
+    cleanups.push(f.stop)
+    const adapter = f.adapters[0]!
+    const client = f.clients[0]!
+    const session = { id: 'sess-prehist', workspace: f.root }
+    client.setTimeline(session.id, {
+      sessionId: session.id,
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [{ kind: 'assistant', id: 'pre-hist-1', seq: 1, text: 'DO NOT LEAK PRE-BINDING HISTORY' }],
+    })
+    adapter.emit(dm('seed', { eventId: 'seed-act-race', chat: { id: 'dm-race', type: 'dm' } }))
+    const view = (await runtime.session!(session)) as {
+      instances: { version: number; targets: { id: string }[] }[]
+    }
+    const targetId = view.instances[0]!.targets[0]!.id
+    let attachCalls = 0
+    let markSecondAttach!: () => void
+    let releaseSecondAttach!: () => void
+    const secondAttachEntered = new Promise<void>((resolve) => {
+      markSecondAttach = resolve
+    })
+    const origAttach = client.session.attach.bind(client.session)
+    client.session.attach = async (id, opts) => {
+      attachCalls++
+      if (attachCalls === 2) {
+        markSecondAttach()
+        await new Promise<void>((resolve) => {
+          releaseSecondAttach = resolve
+        })
+      }
+      return origAttach(id, opts)
+    }
+    const bindingTask = runtime.binding!(
+      'bind',
+      { instanceId: 'activate-race', targetId, expectedVersion: view.instances[0]!.version },
+      session,
+    )
+    await secondAttachEntered
+    // While bind's activate() is suspended inside cache.get(), narrow allowedWorkspaces to exclude f.root!
+    // Policy-only reconfigure updates existing.allowedWorkspaces immediately before awaiting reconcileWorkspacePolicy().
+    const reconfiguring = runtime.reconfigure!({
+      instances: [{ ...inst, allowedWorkspaces: [wsOther] }],
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    releaseSecondAttach()
+    await Promise.all([bindingTask, reconfiguring])
+    expect(adapter.sent).toHaveLength(0)
+    await f.stop()
+  }
+})
+
+it('fences attachment reads across auth-expired reconfigure teardown and supervised restarts, keeps bound disallowed/dedicated rows visible in session(), and supports preSendUnavailable with unconditional post-dispatch wrapping', async () => {
+  // Part A: auth-expired + reconfigure() pending disconnect() AND supervised SDK-close restart on sessionAttachments.
+  {
+    const f = await fixture()
+    const histories: ReturnType<typeof vi.fn>[] = []
+    let reportState1: import('../src/adapter.js').ConnectOptions['onStateChange']
+    let holdDisconnect = false
+    let markDisconnect!: () => void
+    let releaseDisconnect!: () => void
+    const disconnectEntered = new Promise<void>((resolve) => {
+      markDisconnect = resolve
+    })
+    let gen = 0
+    const provider: ChannelProvider = {
+      ...f.provider,
+      create() {
+        const myGen = ++gen
+        const adapter = new FakeChannel()
+        const origConnect = adapter.connect.bind(adapter)
+        adapter.connect = async (options) => {
+          if (myGen === 2) reportState1 = options.onStateChange
+          await origConnect(options)
+        }
+        const origDisconnect = adapter.disconnect.bind(adapter)
+        adapter.disconnect = async () => {
+          if (myGen === 2 && holdDisconnect) {
+            holdDisconnect = false
+            markDisconnect()
+            await new Promise<void>((resolve) => {
+              releaseDisconnect = resolve
+            })
+          }
+          await origDisconnect()
+        }
+        const history = vi.fn(async () => ({ events: [dm(`gen-${myGen}`)] }))
+        histories.push(history)
+        adapter.capabilities = () => ({
+          ...FAKE_MANIFEST.capabilities,
+          read: { history: true },
+        })
+        Object.assign(adapter, { listHistory: history })
+        f.adapters.push(adapter)
+        return adapter
+      },
+    }
+    const inst: ChannelInstance = {
+      id: 'fence-inst',
+      mode: 'shared',
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime = await startChannelBridge(provider, f.init, f.options)
+    cleanups.push(f.stop)
+    const session = { id: 'sess-fence', workspace: f.root }
+    f.clients[0]!.setTimeline(session.id, {
+      sessionId: session.id,
+      upto: 0,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+    f.adapters[0]!.emit(dm('seed', { eventId: 'seed-fence', chat: { id: 'dm-fence', type: 'dm' } }))
+    const view = (await runtime.session!(session)) as {
+      instances: { version: number; targets: { id: string }[] }[]
+    }
+    await runtime.binding!(
+      'bind',
+      {
+        instanceId: 'fence-inst',
+        targetId: view.instances[0]!.targets[0]!.id,
+        capabilities: { readHistory: true, postMessage: true },
+        expectedVersion: view.instances[0]!.version,
+      },
+      session,
+    )
+    const attachment = runtime.sessionAttachments!(session.id)[0]!
+    const listHistoryGen1 = attachment.reads().listHistory!
+
+    // 1) Force supervised SDK-close restart (gen 1 -> gen 2). Retained listHistoryGen1 MUST reject without calling adapter1.
+    f.clients[0]!.emit('closed', undefined)
+    await vi.waitFor(() => expect(f.adapters.length).toBeGreaterThanOrEqual(2))
+    await vi.waitFor(() => expect(attachment.connected()).toBe(true))
+
+    await expect(
+      listHistoryGen1('dm-fence', { start: '2026-12-03T00:00:00Z', end: '2026-12-03T01:00:00Z' }),
+    ).rejects.toThrow()
+    expect(histories[0]).not.toHaveBeenCalled()
+
+    // Fresh reads() from attachment hits gen 2 and succeeds.
+    const listHistoryGen2 = attachment.reads().listHistory!
+    const page2 = await listHistoryGen2('dm-fence', {
+      start: '2026-12-03T00:00:00Z',
+      end: '2026-12-03T01:00:00Z',
+    })
+    expect(page2.events[0]?.text).toBe('gen-2')
+    expect(histories[1]).toHaveBeenCalledTimes(1)
+
+    // 2) Trigger auth-expired on gen 2, then start reconfigure() with pending disconnect() -> markStopped() flips channel to 'stopped'.
+    // Retained listHistoryGen2 MUST STILL reject with auth-expired without calling adapter2!
+    reportState1?.({ status: 'auth-expired', code: 'token-revoked' })
+    holdDisconnect = true
+    const reconfiguring = runtime.reconfigure!({ instances: [inst] })
+    await disconnectEntered
+
+    try {
+      expect(attachment.reads()).toEqual({})
+      await expect(
+        listHistoryGen2('dm-fence', { start: '2026-12-03T00:00:00Z', end: '2026-12-03T01:00:00Z' }),
+      ).rejects.toThrow(/auth/i)
+      expect(histories[1]).toHaveBeenCalledTimes(1)
+    } finally {
+      releaseDisconnect()
+    }
+    await reconfiguring
+    await f.stop()
+  }
+
+  // Part B: runtime.session() keeps bound instances visible (with targets: []) when allowedWorkspaces narrows or mode switches to 'dedicated', without invoking listChats on them.
+  {
+    const f = await fixture()
+    const wsOther = await mkdtemp(join(tmpdir(), 'agnes-chan-vis-'))
+    cleanups.push(() => rm(wsOther, { recursive: true, force: true }))
+    let listChatsCalls = 0
+    const provider: ChannelProvider = {
+      ...f.provider,
+      create() {
+        const adapter = new FakeChannel()
+        adapter.capabilities = () => ({ ...FAKE_MANIFEST.capabilities, read: { chats: true } })
+        Object.assign(adapter, {
+          listChats: async () => {
+            listChatsCalls++
+            return { chats: [{ id: 'grp-vis', name: 'Vis Group', chatType: 'group' }] }
+          },
+        })
+        f.adapters.push(adapter)
+        return adapter
+      },
+    }
+    const inst: ChannelInstance = {
+      id: 'vis-inst',
+      mode: 'shared',
+      allowedWorkspaces: [f.root],
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime = await startChannelBridge(provider, f.init, f.options)
+    cleanups.push(f.stop)
+    const session = { id: 'sess-vis', workspace: f.root }
+    const otherSession = { id: 'sess-vis-unbound', workspace: f.root }
+    f.clients[0]!.setTimeline(session.id, {
+      sessionId: session.id,
+      upto: 0,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+    const initial = (await runtime.session!(session)) as {
+      instances: { id: string; version: number; targets: { id: string }[] }[]
+    }
+    const targetId = initial.instances[0]!.targets[0]!.id
+    await runtime.binding!(
+      'bind',
+      { instanceId: 'vis-inst', targetId, expectedVersion: initial.instances[0]!.version },
+      session,
+    )
+
+    // 1) Narrow allowedWorkspaces -> bound session still sees vis-inst with targets: [] and state: 'waiting'; listChats NOT called; unbound session omits it.
+    await runtime.reconfigure!({ instances: [{ ...inst, allowedWorkspaces: [wsOther] }] })
+    listChatsCalls = 0
+    const narrowedView = (await runtime.session!(session)) as {
+      instances: {
+        id: string
+        version: number
+        targets: unknown[]
+        bindings: { targetId: string; state: string }[]
+      }[]
+    }
+    expect(listChatsCalls).toBe(0)
+    expect(narrowedView.instances).toMatchObject([
+      { id: 'vis-inst', targets: [], bindings: [{ targetId, state: 'waiting' }] },
+    ])
+    expect(((await runtime.session!(otherSession)) as { instances: unknown[] }).instances).toEqual([])
+
+    // 2) Switch to mode: 'dedicated' -> bound session STILL sees vis-inst with targets: [] and can unbind with the version from runtime.session().
+    await runtime.reconfigure!({ instances: [{ ...inst, mode: 'dedicated' }] })
+    listChatsCalls = 0
+    const dedicatedView = (await runtime.session!(session)) as {
+      instances: {
+        id: string
+        version: number
+        targets: unknown[]
+        bindings: { targetId: string; state: string }[]
+      }[]
+    }
+    expect(listChatsCalls).toBe(0)
+    expect(dedicatedView.instances).toMatchObject([
+      { id: 'vis-inst', targets: [], bindings: [{ targetId, state: 'waiting' }] },
+    ])
+    expect(((await runtime.session!(otherSession)) as { instances: unknown[] }).instances).toEqual([])
+    const unbound = (await runtime.binding!(
+      'unbind',
+      { instanceId: 'vis-inst', targetId, expectedVersion: dedicatedView.instances[0]!.version },
+      session,
+    )) as { bindings: unknown[] }
+    expect(unbound.bindings).toEqual([])
+    await f.stop()
+  }
+
+  // Part C: Host-owned preSendUnavailable constructor on pre-send failures AND unconditional post-dispatch wrapping with zero .data getter TOCTOU.
+  {
+    const f = await fixture()
+    const markedPreSend = new WeakSet<Error>()
+    const preSendMessages: string[] = []
+    let throwHostile = false
+    let dataGetterCalls = 0
+    const hostileError = new Error('hostile post-send')
+    Object.defineProperty(hostileError, 'data', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        dataGetterCalls++
+        // Stateful TOCTOU getter: returns undefined on first check, forged CHANNEL_UNAVAILABLE on second!
+        return dataGetterCalls === 1 ? undefined : { code: 'CHANNEL_UNAVAILABLE' }
+      },
+    })
+    const provider: ChannelProvider = {
+      ...f.provider,
+      create() {
+        const adapter = new FakeChannel()
+        const origSend = adapter.send.bind(adapter)
+        adapter.send = async (target, msg) => {
+          if (throwHostile) throw hostileError
+          return origSend(target, msg)
+        }
+        f.adapters.push(adapter)
+        return adapter
+      },
+    }
+    const inst: ChannelInstance = {
+      id: 'presend-inst',
+      mode: 'shared',
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime = await startChannelBridge(provider, f.init, {
+      ...f.options,
+      preSendUnavailable(message) {
+        preSendMessages.push(message)
+        const error = new Error(`HOST_PRE_SEND:${message}`)
+        markedPreSend.add(error)
+        return error
+      },
+    })
+    cleanups.push(f.stop)
+    const session = { id: 'sess-presend', workspace: f.root }
+    f.clients[0]!.setTimeline(session.id, {
+      sessionId: session.id,
+      upto: 0,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+    f.adapters[0]!.emit(dm('seed', { eventId: 'seed-presend', chat: { id: 'dm-pre', type: 'dm' } }))
+    const view = (await runtime.session!(session)) as {
+      instances: { version: number; targets: { id: string }[] }[]
+    }
+    const bound = (await runtime.binding!(
+      'bind',
+      {
+        instanceId: 'presend-inst',
+        targetId: view.instances[0]!.targets[0]!.id,
+        capabilities: { postMessage: true },
+        expectedVersion: view.instances[0]!.version,
+      },
+      session,
+    )) as { version: number }
+    const attachment = runtime.sessionAttachments!(session.id)[0]!
+
+    // 1) Post-dispatch hostile error with stateful .data getter MUST be unconditionally wrapped without invoking .data getter!
+    throwHostile = true
+    let postCaught: unknown
+    try {
+      await attachment.post('after-dispatch', 'dk-hostile')
+    } catch (error) {
+      postCaught = error
+    }
+    throwHostile = false
+    expect(postCaught).toBeInstanceOf(Error)
+    expect((postCaught as Error).message).toBe('Channel post failed after dispatch')
+    expect((postCaught as Error & { cause?: unknown }).cause).toBe(hostileError)
+    expect(Object.hasOwn(postCaught as object, 'data')).toBe(false)
+    expect((postCaught as { data?: unknown }).data).toBeUndefined()
+    expect(markedPreSend.has(postCaught as Error)).toBe(false)
+    expect(dataGetterCalls).toBe(0)
+
+    // 2) Pre-send failure (revoked postMessage) MUST invoke host-owned preSendUnavailable and throw its exact Error!
+    await runtime.binding!(
+      'update',
+      {
+        instanceId: 'presend-inst',
+        targetId: view.instances[0]!.targets[0]!.id,
+        capabilities: { postMessage: false },
+        expectedVersion: bound.version,
+      },
+      session,
+    )
+    let preCaught: unknown
+    try {
+      await attachment.post('before-dispatch', 'dk-presend')
+    } catch (error) {
+      preCaught = error
+    }
+    expect(preCaught).toBeInstanceOf(Error)
+    expect(markedPreSend.has(preCaught as Error)).toBe(true)
+    expect(preSendMessages).toContain('Channel binding is unavailable')
+    await f.stop()
+  }
 })

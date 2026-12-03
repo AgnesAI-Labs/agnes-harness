@@ -341,6 +341,7 @@ function registerSessionEndpoints(
     detachArchivedSessionChannels(pool, id, workspaceCatalog.sessionPath(id), (event) => o.audit?.(event), {
       detachPersistedChannels: o.detachPersistedChannels,
       pendingDetaches: state.pendingChannelDetaches,
+      isArchived: (sessionId) => preferences.get(sessionId).archived,
     })
   sessionPrefs.registerSessionPreferences(ep, lister, preferences, {
     onArchived: detachArchived,

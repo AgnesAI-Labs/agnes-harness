@@ -211,14 +211,19 @@ async function detachAllSessionChannels(
 ): Promise<void> {
   await proc.profileManaged.settle().catch(() => undefined)
   const fallbackWorkspace = kernel.get(sessionId)?.workspaceRoot ?? explicitWorkspace ?? ''
-  const liveOwners = new Set<string>()
+  let firstError: unknown
+  const recordError = (error: unknown) => {
+    if (firstError === undefined) firstError = error
+  }
   for (const [extension, read] of proc.channelDirectory) {
     try {
       read()
-      const active = proc.profileManaged.activeResource<ChannelRuntime>(extension, 'channel')
-      if (!active) continue
-      liveOwners.add(active.owner)
-      liveOwners.add(extension)
+    } catch {
+      continue
+    }
+    const active = proc.profileManaged.activeResource<ChannelRuntime>(extension, 'channel')
+    if (!active) continue
+    try {
       const runtime = await active.get()
       if (!runtime.binding) continue
       const status = runtime.status() as {
@@ -252,6 +257,7 @@ async function detachAllSessionChannels(
               },
             )
           } catch (error) {
+            recordError(error)
             log.warn('Failed to detach channel binding on session archive', {
               sessionId,
               extension,
@@ -262,6 +268,7 @@ async function detachAllSessionChannels(
         }
       }
     } catch (error) {
+      recordError(error)
       log.warn('Failed to inspect channel bindings on session archive', {
         sessionId,
         extension,
@@ -269,6 +276,7 @@ async function detachAllSessionChannels(
       })
     }
   }
+  const liveOwners = new Set<string>()
   for (const active of proc.profileManaged.activeResources?.<ChannelRuntime>('channel') ?? [])
     liveOwners.add(active.owner)
   try {
@@ -276,11 +284,13 @@ async function detachAllSessionChannels(
       excludeOwners: liveOwners,
     })
   } catch (error) {
+    recordError(error)
     log.warn('Failed to scrub persisted channel bindings on session archive', {
       sessionId,
       error: String(error),
     })
   }
+  if (firstError !== undefined) throw firstError
 }
 
 /** Host-native session channel control plane backed by live profile-managed ChannelRuntimes. */

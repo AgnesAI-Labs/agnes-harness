@@ -29,9 +29,11 @@ import {
   isDaemonNotice,
   matchingSlotSessionId,
   remaining,
+  safeLog,
   sessionIdOf,
   settlePromises,
   settleTasks,
+  uniqueNoticeTargetKeys,
 } from './runner-utils.js'
 import { type BoundSession, SessionCache } from './session-cache.js'
 import {
@@ -79,6 +81,7 @@ export type RunnerDeps = {
   interactions?: InteractionAdmission
   checkpoint?: ChannelCheckpointPort
   readArtifact?: ReadChannelArtifact
+  onAuthExpired?: (reasonCode?: string) => void
   now?: () => number
 }
 
@@ -157,11 +160,12 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   let intake = true
   const approvalWatches = new Map<string, { session: object; dispose(): void }>()
   const transport = createTransportController({
-    onAuthExpired() {
+    onAuthExpired(reasonCode) {
       intake = false
       for (const watch of approvalWatches.values()) watch.dispose()
       approvalWatches.clear()
       outbound.halt()
+      dependencies.onAuthExpired?.(reasonCode)
       if (phase === 'running') void dependencies.adapter.disconnect().catch(() => undefined)
     },
   })
@@ -223,11 +227,12 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   let participantSupported = false
   const attachOutbound = (key: string, session: BoundSession, target: ChatTarget): void => {
     if (transport.isAuthExpired()) return
-    const resolved = dependencies.bindings?.resolve(key)
-    if (!resolved) {
+    if (!dependencies.bindings) {
       outbound.attach(key, session, target)
       return
     }
+    const resolved = dependencies.bindings.resolve(key)
+    if (!resolved || resolved.sessionId !== session.id) return
     const mode = resolved.mode ?? 'sync'
     if (mode === 'context-only') return
     outbound.attach(key, session, target, resolved.afterSeq, mode === 'notify-approve', undefined, {
@@ -274,6 +279,11 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     },
     onSession: (key, session, target, requesterUserId) => {
       if (abort.signal.aborted || transport.isAuthExpired() || !cache.owns(key, session)) return
+      if (dependencies.bindings) {
+        const resolved = dependencies.bindings.resolve(key)
+        if (!resolved || (resolved.mode ?? 'sync') === 'context-only' || resolved.sessionId !== session.id)
+          return
+      }
       requesters.set(key, requesterUserId)
       targets.delete(key)
       targets.set(key, target)
@@ -347,6 +357,13 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         transport.assertSendable()
       }
       if (abort.signal.aborted || !cache.owns(key, session)) return
+      if (dependencies.bindings) {
+        const resolved = dependencies.bindings.resolve(key)
+        if (!resolved || (resolved.mode ?? 'sync') === 'context-only' || resolved.sessionId !== session.id) {
+          await cache.evict(key, session).catch(() => undefined)
+          return
+        }
+      }
       const liveTarget = typeof target === 'function' ? target() : target
       targets.set(key, liveTarget)
       attachOutbound(key, session, liveTarget)
@@ -623,14 +640,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
           if (abort.signal.aborted || transport.isAuthExpired() || !isDaemonNotice(payload)) return
           const text = noticeText(payload)
           if (text === null) return
-          const matching = [...targets].filter(
-            ([key]) => payload.sessionId === undefined || cache.current(key)?.id === payload.sessionId,
-          )
-          const unique = new Map<string, string>()
-          for (const [key, target] of matching) {
-            unique.set(`${target.chatId}\0${target.threadId ?? ''}`, key)
-          }
-          for (const key of unique.values()) {
+          for (const key of uniqueNoticeTargetKeys(targets, payload.sessionId, (k) => cache.current(k)?.id)) {
             void outbound
               .sendNotice(
                 key,
@@ -657,6 +667,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       })
       if (abort.signal.aborted) throw cancelled()
       phase = 'running'
+      if (transport.isAuthExpired()) void dependencies.adapter.disconnect().catch(() => undefined)
     } catch (error) {
       await shutdown()
       throw error
@@ -744,11 +755,10 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   }
 
   function safeWarn(message: string, meta?: Record<string, unknown>): void {
-    try {
-      dependencies.log.warn(message, meta)
-    } catch {
-      // A diagnostic sink cannot affect runner lifecycle.
-    }
+    safeLog(dependencies.log, 'warn', message, meta)
+  }
+  function safeError(message: string, meta?: Record<string, unknown>): void {
+    safeLog(dependencies.log, 'error', message, meta)
   }
 
   function watchApproval(key: string, session: BoundSession, target: ChatTarget): void {
@@ -776,14 +786,6 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       const oldest = degraded.keys().next().value as string | undefined
       if (oldest === undefined) break
       degraded.delete(oldest)
-    }
-  }
-
-  function safeError(message: string, meta?: Record<string, unknown>): void {
-    try {
-      dependencies.log.error(message, meta)
-    } catch {
-      // A diagnostic sink cannot affect runner lifecycle.
     }
   }
 

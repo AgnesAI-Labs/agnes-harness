@@ -304,14 +304,25 @@ export async function startChannelBridge(
         await Promise.all(eligible.map((row) => discoverRowChats(row, provider.id, assertCurrent)))
         assertCurrent()
         return {
-          instances: eligible
-            .filter((row) => !row.rowStopping && !row.rowEnded && workspaceAllowed(row, workspace))
-            .map((row) => projectSessionInstance(row, row.bindings.view(session.id))),
+          instances: liveRows().flatMap((row) => {
+            const view = row.bindings.view(session.id)
+            if (workspaceAllowed(row, workspace)) return [projectSessionInstance(row, view)]
+            if (view.bindings.length === 0) return []
+            return [projectSessionInstance(row, { ...view, targets: [] })]
+          }),
         }
       },
       sessionAttachments(sessionId) {
         assertCurrent()
-        return stopped ? [] : buildSessionAttachments(liveRows(), sessionId, assertCurrent, () => stopped)
+        return stopped
+          ? []
+          : buildSessionAttachments(
+              liveRows(),
+              sessionId,
+              assertCurrent,
+              () => stopped,
+              options.preSendUnavailable,
+            )
       },
       async binding(action, input, session) {
         assertCurrent()
@@ -423,7 +434,10 @@ function buildSessionAttachments(
   sessionId: string,
   assertCurrent: () => void,
   isStopped: () => boolean,
+  preSendUnavailable?: (message: string) => Error,
 ): readonly ChannelSessionAttachment[] {
+  const unavailable = (message: string): Error =>
+    preSendUnavailable ? preSendUnavailable(message) : channelUnavailableError(message)
   const out: ChannelSessionAttachment[] = []
   for (const row of rows) {
     if (row.failed || !row.adapter || !row.active) continue
@@ -451,13 +465,15 @@ function buildSessionAttachments(
           row.active?.status().channel === 'connected',
         reads() {
           const current = row.adapter
+          const channel = row.active?.status().channel
           if (
             !current ||
             isStopped() ||
             row.failed ||
             row.rowStopping ||
             row.rowEnded ||
-            row.active?.status().channel === 'auth-expired'
+            channel === 'auth-expired' ||
+            channel === 'stopped'
           )
             return {}
           const reads: Partial<Pick<ChannelAdapter, (typeof SESSION_READ_METHODS)[number]>> = {}
@@ -468,19 +484,21 @@ function buildSessionAttachments(
           return reads
         },
         async post(text, deliveryKey) {
+          const channel = row.active?.status().channel
           if (
             isStopped() ||
             row.rowStopping ||
             row.rowEnded ||
             row.failed ||
             !row.active ||
-            row.active.status().channel === 'auth-expired'
+            channel === 'auth-expired' ||
+            channel === 'stopped'
           )
-            throw channelUnavailableError('Channel instance is unavailable')
+            throw unavailable('Channel instance is unavailable')
           try {
             assertCurrent()
           } catch {
-            throw channelUnavailableError('Channel instance is unavailable')
+            throw unavailable('Channel instance is unavailable')
           }
           const live = row.bindings
             .activeForSession(sessionId)
@@ -489,7 +507,7 @@ function buildSessionAttachments(
                 (item.targetId === binding.targetId || item.routeKey === binding.routeKey) &&
                 item.capabilities.postMessage,
             )
-          if (!live) throw channelUnavailableError('Channel binding is unavailable')
+          if (!live) throw unavailable('Channel binding is unavailable')
           const target: ChatTarget = {
             chatId: live.chatId,
             ...(live.accountId ? { accountId: live.accountId } : {}),
@@ -504,28 +522,13 @@ function buildSessionAttachments(
               deliveryKey,
             )
           } catch (error) {
-            if (hasChannelUnavailableCode(error)) {
-              throw new Error('Channel post failed after dispatch', { cause: error })
-            }
-            throw error
+            throw new Error('Channel post failed after dispatch', { cause: error })
           }
         },
       })
     }
   }
   return out
-}
-
-function hasChannelUnavailableCode(error: unknown): boolean {
-  try {
-    if (typeof error !== 'object' || error === null) return false
-    const data = (error as { data?: unknown }).data
-    return (
-      typeof data === 'object' && data !== null && (data as { code?: unknown }).code === 'CHANNEL_UNAVAILABLE'
-    )
-  } catch {
-    return true
-  }
 }
 
 function channelUnavailableError(message: string): Error & { data: { code: 'CHANNEL_UNAVAILABLE' } } {

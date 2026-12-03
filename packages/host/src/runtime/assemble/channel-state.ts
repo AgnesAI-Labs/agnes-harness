@@ -104,27 +104,31 @@ async function refreshInstanceVersion(
   targetId: string,
   workspace: string,
 ): Promise<{ version: number; present: boolean } | undefined> {
-  const view =
-    typeof runtime.session === 'function'
-      ? ((await runtime.session({ id: sessionId, workspace })) as { instances?: ChannelStatusInstance[] })
-      : undefined
-  const fromSession = view?.instances?.find((row) => row?.id === instanceId)
-  if (fromSession && typeof fromSession.version === 'number' && Array.isArray(fromSession.bindings)) {
+  const fromStatus = (runtime.status() as { instances?: ChannelStatusInstance[] })?.instances?.find(
+    (row) => row?.id === instanceId,
+  )
+  if (fromStatus && typeof fromStatus.version === 'number' && Array.isArray(fromStatus.bindings)) {
+    return {
+      version: fromStatus.version,
+      present: fromStatus.bindings.some((b) => b?.sessionId === sessionId && b?.targetId === targetId),
+    }
+  }
+  if (typeof runtime.session !== 'function') return undefined
+  try {
+    const view = (await runtime.session({ id: sessionId, workspace })) as {
+      instances?: ChannelStatusInstance[]
+    }
+    const fromSession = view?.instances?.find((row) => row?.id === instanceId)
+    if (!fromSession || typeof fromSession.version !== 'number' || !Array.isArray(fromSession.bindings))
+      return undefined
     return {
       version: fromSession.version,
       present: fromSession.bindings.some(
         (b) => b?.targetId === targetId && (b.sessionId === undefined || b.sessionId === sessionId),
       ),
     }
-  }
-  const fromStatus = (runtime.status() as { instances?: ChannelStatusInstance[] })?.instances?.find(
-    (row) => row?.id === instanceId,
-  )
-  if (!fromStatus || typeof fromStatus.version !== 'number' || !Array.isArray(fromStatus.bindings))
+  } catch {
     return undefined
-  return {
-    version: fromStatus.version,
-    present: fromStatus.bindings.some((b) => b?.sessionId === sessionId && b?.targetId === targetId),
   }
 }
 

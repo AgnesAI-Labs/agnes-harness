@@ -812,3 +812,50 @@ it('forwards authStart, authPoll, authSubmitCode, and authCancel to host-native 
   expect(f.call).toHaveBeenCalledWith('_agnes/v1/channels.auth.submitCode', { attemptId, code: '123456' })
   expect(f.call).toHaveBeenCalledWith('_agnes/v1/channels.auth.cancel', { attemptId })
 })
+
+it('legacy configure() skips channel.check when creating a new instance and rejects duplicate IDs when replaceId targets another instance', async () => {
+  const f = fixture()
+  const context = await f.api.context('plugin/chat', 'owned')
+  const rev0 = (await f.api.overview()).channels[0]!.configurationRevision!
+
+  // 1. Creating a brand-new instance (no replaceId) must succeed without calling channel.check
+  const origCall = f.call.getMockImplementation()!
+  f.call.mockImplementation(async (method, params) => {
+    if (params?.service === 'channel.check') throw new Error('channel.check must not be called on create')
+    return origCall(method, params)
+  })
+  const created = await f.api.configure({
+    extension: 'plugin/chat',
+    sessionId: 'owned',
+    instanceId: context.instanceId,
+    configurationRevision: rev0,
+    operationId: 'legacy-create-no-check',
+    credentialRefs: refs,
+  })
+  expect(created).toMatchObject({ receipt: { state: 'completed' }, instanceId: context.instanceId })
+  expect(f.call.mock.calls.filter(([, p]) => p?.service === 'channel.check')).toHaveLength(1) // only the earlier overview() call
+  f.call.mockImplementation(origCall)
+
+  // 2. replaceId targeting a DIFFERENT existing instance must still reject colliding identity.instanceId
+  const second = await f.api.context('plugin/chat', 'other')
+  f.setConfiguration({
+    instances: [
+      { id: context.instanceId, workspace: 'D:/owned', agent: 'default', credentialRefs: refs },
+      { id: second.instanceId, workspace: 'D:/other', agent: 'default', credentialRefs: refs },
+    ],
+  })
+  const rev1 = (await f.api.overview()).channels[0]!.configurationRevision!
+  const beforeCount = configures(f).length
+  await expect(
+    f.api.configure({
+      extension: 'plugin/chat',
+      sessionId: 'owned',
+      instanceId: context.instanceId,
+      replaceId: second.instanceId,
+      configurationRevision: rev1,
+      operationId: 'legacy-dup-replace',
+      credentialRefs: refs,
+    }),
+  ).rejects.toThrow()
+  expect(configures(f)).toHaveLength(beforeCount)
+})

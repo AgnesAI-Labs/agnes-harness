@@ -23,16 +23,14 @@ import { type ChannelTargetsPort, createTargetRouter, credentialFingerprint } fr
 const LIST_CHATS_TIMEOUT_MS = 5_000
 const LIST_CHATS_MAX_PAGES = 2
 const LIST_CHATS_MAX_ITEMS = 100
-const PLATFORM_IO_METHODS = new Set<PropertyKey>([
-  'send',
-  'update',
-  'react',
+const READ_IO_METHODS = new Set<PropertyKey>([
   'listHistory',
   'fetchMessages',
   'listThread',
   'listMembers',
   'listChats',
 ])
+const PLATFORM_IO_METHODS = new Set<PropertyKey>(['send', 'update', 'react', ...READ_IO_METHODS])
 
 export interface ChannelBridgeOptions {
   owner: string
@@ -47,6 +45,8 @@ export interface ChannelBridgeOptions {
   subscriptions?: ChannelSubscriptionsPort
   /** Authorized session-scoped artifact reader for outbound attachments. */
   readArtifact?: ReadChannelArtifact
+  /** Optional host-owned constructor for strictly pre-send unavailable errors on session attachments. */
+  preSendUnavailable?: (message: string) => Error
   /** Test seam for the retries of a delivery to a paired service. */
   targetBackoff?: { baseMs: number; maxMs: number }
 }
@@ -198,6 +198,7 @@ export async function discoverRowChats(
     !row.adapter ||
     !row.cfg ||
     row.active?.status().channel === 'auth-expired' ||
+    row.active?.status().channel === 'stopped' ||
     row.subscriptions?.claimedInstance()
   )
     return
@@ -212,7 +213,13 @@ export async function discoverRowChats(
         const collected: Array<{ id: string; name?: string; chatType?: 'dm' | 'group' }> = []
         let cursor: string | undefined
         for (let page = 0; page < LIST_CHATS_MAX_PAGES && collected.length < LIST_CHATS_MAX_ITEMS; page++) {
-          if (row.rowStopping || row.rowEnded || row.active?.status().channel === 'auth-expired')
+          const channelState = row.active?.status().channel
+          if (
+            row.rowStopping ||
+            row.rowEnded ||
+            channelState === 'auth-expired' ||
+            channelState === 'stopped'
+          )
             return collected
           const result = await listChats(cursor ? { cursor } : {})
           if (!result || !Array.isArray(result.chats)) break
@@ -242,6 +249,7 @@ export async function discoverRowChats(
       row.rowStopping ||
       row.rowEnded ||
       row.active?.status().channel === 'auth-expired' ||
+      row.active?.status().channel === 'stopped' ||
       chats.length === 0
     )
       return
@@ -430,19 +438,35 @@ export async function startInstanceRow(input: {
           throw new Error('Channel adapter exceeds its declared capabilities')
         stage = 'backend'
         client = options.createClient(cfg, state)
+        let generationAuthExpired = false
+        let generationAuthReason: string | undefined
+        let generationRunner: Runner | undefined
+        let generationAttached = false
         const guarded = new Proxy(adapter, {
           get(target, prop) {
             const value = Reflect.get(target, prop)
             if (typeof value !== 'function') return value
             return (...args: unknown[]) => {
               if (prop !== 'disconnect') {
-                assertCurrent()
-                if (activeRow.rowEnded) throw new Error('Channel instance is stopped')
-                if (PLATFORM_IO_METHODS.has(prop)) {
-                  const status = activeRow.active?.status()
-                  if (status?.channel === 'auth-expired') {
-                    return Promise.reject(authExpiredError(status.reasonCode))
-                  }
+                const isAsyncIo = PLATFORM_IO_METHODS.has(prop) || prop === 'connect'
+                const fail = (error: Error) => {
+                  if (isAsyncIo) return Promise.reject(error)
+                  throw error
+                }
+                try {
+                  assertCurrent()
+                } catch (error) {
+                  return fail(error instanceof Error ? error : new Error(String(error)))
+                }
+                const status = generationRunner?.status()
+                if (isAsyncIo && (generationAuthExpired || status?.channel === 'auth-expired')) {
+                  return Promise.reject(authExpiredError(generationAuthReason ?? status?.reasonCode))
+                }
+                if (activeRow.rowEnded || (generationAttached && activeRow.adapter !== guarded)) {
+                  return fail(new Error('Channel instance is stopped'))
+                }
+                if (READ_IO_METHODS.has(prop) && (activeRow.rowStopping || status?.channel === 'stopped')) {
+                  return Promise.reject(new Error('Channel instance is stopped'))
                 }
               }
               return Reflect.apply(value, target, args)
@@ -458,6 +482,10 @@ export async function startInstanceRow(input: {
           log,
           checkpoint,
           strictShutdown: true,
+          onAuthExpired(reasonCode) {
+            generationAuthExpired = true
+            generationAuthReason = reasonCode
+          },
           ...(options.interactions ? { interactions: options.interactions } : {}),
           ...(options.readArtifact ? { readArtifact: options.readArtifact } : {}),
           bindings: {
@@ -478,11 +506,13 @@ export async function startInstanceRow(input: {
           refsPath: join(state, 'refs.sqlite'),
         })
         assertRowCurrent()
+        generationRunner = runner
         activeRow.active = runner
         current = adapter
         activeRow.detach?.()
         activeRow.detach = activeRow.router?.attach(runner, provider.manifest)
         activeRow.adapter = guarded
+        generationAttached = true
         bindings.runner = runner
         return { client, runner }
       } catch (error) {
@@ -492,8 +522,8 @@ export async function startInstanceRow(input: {
       }
     }, options.log)
     activeRow.unlink = activeRow.subscriptions?.attach({
-      adapter: () => activeRow.adapter,
-      runner: () => activeRow.active,
+      adapter: () => (activeRow.rowStopping || activeRow.rowEnded ? undefined : activeRow.adapter),
+      runner: () => (activeRow.rowStopping || activeRow.rowEnded ? undefined : activeRow.active),
       bound: (chatId) => bindings.boundChat(chatId),
       occupied: () =>
         (options.targets?.pairings(instance.id).length ?? 0) > 0 ||

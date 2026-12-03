@@ -118,6 +118,35 @@ export function remaining(deadline: number): number {
   return Math.max(0, deadline - Date.now())
 }
 
+export function safeLog(
+  log: {
+    warn(message: string, meta?: Record<string, unknown>): void
+    error(message: string, meta?: Record<string, unknown>): void
+  },
+  level: 'warn' | 'error',
+  message: string,
+  meta?: Record<string, unknown>,
+): void {
+  try {
+    log[level](message, meta)
+  } catch {
+    // A diagnostic sink cannot affect runner lifecycle.
+  }
+}
+
+export function uniqueNoticeTargetKeys(
+  targets: Iterable<[string, { chatId: string; threadId?: string }]>,
+  sessionId: string | undefined,
+  currentSessionId: (key: string) => string | undefined,
+): string[] {
+  const unique = new Map<string, string>()
+  for (const [key, target] of targets) {
+    if (sessionId !== undefined && currentSessionId(key) !== sessionId) continue
+    unique.set(`${target.chatId}\0${target.threadId ?? ''}`, key)
+  }
+  return [...unique.values()]
+}
+
 const MAX_SENT_ECHOES = 1024
 
 /** Bounded tracker of recent outbound `(chatId, messageId)` pairs to suppress platform echo loops. */

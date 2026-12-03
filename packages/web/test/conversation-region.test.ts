@@ -746,5 +746,47 @@ describe('rendered conversation region', () => {
     await vi.waitFor(() => expect(bindCalls()).toHaveLength(4), committed)
     expect(bindCalls()[3]!.mode).toBe('notify-approve')
     expect(bindCalls()[3]!.commandId).not.toBe(cmdAfterNetworkFail)
+
+    // Round 3 Finding 1: while bindError is active, popover skips background expectedVersion sync so pending retry
+    // is not raced, while user mode edit in DraftSelectionCard rotates commandId and bumps draftEpoch.
+    serverVersion = 12
+    await act(async () => {
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-feishu-live',
+        targetId,
+        targetLabel: 'Release Room',
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: 7,
+        commandId: 'cmd-retry-pinned',
+      })
+      draftChannelState.attachPendingSession('session-pending-attach')
+      draftChannelState.setBindError({
+        message: 'Temporary outage',
+        sessionId: 'session-pending-attach',
+        commandId: 'cmd-retry-pinned',
+        mode: 'submit',
+      })
+    })
+    const refreshBtn = document.querySelector<HTMLButtonElement>('[data-testid="channel-popover-refresh"]')!
+    await act(async () => refreshBtn.click())
+    await vi.waitFor(
+      () => expect(document.querySelector('[data-testid="channel-draft-selection"]')).not.toBeNull(),
+      committed,
+    )
+    expect(draftChannelState.getSnapshot().selection?.expectedVersion).toBe(7)
+    expect(draftChannelState.getSnapshot().selection?.commandId).toBe('cmd-retry-pinned')
+    expect(draftChannelState.getSnapshot().bindError?.commandId).toBe('cmd-retry-pinned')
+
+    const epochBeforeEdit = draftChannelState.epoch()
+    const draftContextRadio = document.querySelector<HTMLInputElement>(
+      '[data-testid="channel-mode-context-only"]',
+    )!
+    await act(async () => draftContextRadio.click())
+    expect(draftChannelState.getSnapshot().selection?.mode).toBe('context-only')
+    expect(draftChannelState.getSnapshot().selection?.commandId).toBeUndefined()
+    expect(draftChannelState.getSnapshot().bindError?.commandId).toBeUndefined()
+    expect(draftChannelState.epoch()).toBeGreaterThan(epochBeforeEdit)
   })
 })
