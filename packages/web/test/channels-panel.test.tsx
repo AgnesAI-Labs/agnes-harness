@@ -5,11 +5,19 @@ import { getByRole } from '@testing-library/dom'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
+import {
+  type ChannelCaller,
+  registerDraftChannelBridge,
+  resetDraftChannelRuntime,
+} from '../src/channels/draft-channel-state.js'
 import { callChannel } from '../src/pages/channel-api.js'
 import { ChannelDialogHost } from '../src/pages/channel-dialog.js'
 import { closeChannelDialog } from '../src/pages/channel-dialog-state.js'
 import { ChannelsPanel } from '../src/pages/channels.js'
 import type { HomePageData } from '../src/pages/host.js'
+import { createRuntimeDialog } from '../src/session-runtime-dialog.js'
+import { WorkspaceSessions } from '../src/sidebar-session-list.js'
+import { enT } from './helpers/locale.js'
 
 it('previews instances, folds groups without losing open details, and expands all connections on demand', async () => {
   const host = document.body.appendChild(document.createElement('div'))
@@ -374,5 +382,273 @@ it('passes the launcher refusal code and reason to the page', async () => {
     })
   } finally {
     vi.unstubAllGlobals()
+  }
+})
+
+it('renders compact channel badges on bound sidebar session rows only when channel packages are available', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  const channelCall = vi.fn(async (method: string) => {
+    if (method === 'channels.availability') {
+      return {
+        providers: [
+          {
+            extension: 'plugin/feishu',
+            packageId: '@test/feishu',
+            rowId: 'feishu',
+            bindingAvailable: true,
+            configSchema: {},
+            manifest: {
+              id: 'feishu',
+              displayName: 'Feishu',
+              credentials: { required: [], optional: [] },
+            },
+          },
+        ],
+        installedChannels: [{ packageId: '@test/feishu', state: 'active', displayName: 'Feishu' }],
+      }
+    }
+    if (method === 'channels.overview') {
+      return {
+        sessions: [],
+        channels: [
+          {
+            provider: {
+              extension: 'plugin/feishu',
+              manifest: { id: 'feishu', displayName: 'Feishu' },
+              bindingAvailable: true,
+            },
+            instances: [
+              {
+                id: 'bot-feishu-1',
+                label: 'Ops Bot',
+                version: 1,
+                connection: { channel: 'connected', daemon: 'connected' },
+                unavailable: false,
+                bindings: [
+                  {
+                    sessionId: 'session-bound',
+                    sessionTitle: 'Bound Session',
+                    targetId: 'a'.repeat(32),
+                    label: 'Platform Ops',
+                    mode: 'sync',
+                    verbosity: 'concise',
+                    state: 'active',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  registerDraftChannelBridge({ channelCall: channelCall as unknown as ChannelCaller })
+  try {
+    await act(async () =>
+      root.render(
+        createElement(WorkspaceSessions, {
+          t: enT,
+          options: {
+            workspaces: [
+              {
+                workspaceId: 'w-1',
+                name: 'Project',
+                path: '/work/proj',
+                available: true,
+                lastUsedAt: null,
+                sessionCount: 2,
+              },
+            ],
+            sessions: [
+              {
+                sessionId: 'session-bound',
+                title: 'Bound Session',
+                cwd: '/work/proj',
+                createdAt: '2026-12-03T00:00:00Z',
+                lastSeq: 1,
+                generation: 1,
+                preset: null,
+              },
+              {
+                sessionId: 'session-local',
+                title: 'Local Session',
+                cwd: '/work/proj',
+                createdAt: '2026-12-03T00:00:00Z',
+                lastSeq: 1,
+                generation: 1,
+                preset: null,
+              },
+            ],
+            labels: new Map(),
+            open: () => {},
+            newSession: () => {},
+          },
+        }),
+      ),
+    )
+    await vi.waitFor(() => {
+      const boundRow = host.querySelector('[data-session="session-bound"]')
+      const badge = boundRow?.querySelector('[data-testid="session-channel-badge"]')
+      expect(badge).not.toBeNull()
+      expect(badge?.getAttribute('aria-label')).toContain('Platform Ops')
+    })
+    expect(
+      host.querySelector('[data-session="session-local"] [data-testid="session-channel-badge"]'),
+    ).toBeNull()
+  } finally {
+    resetDraftChannelRuntime()
+    await act(async () => root.unmount())
+    host.remove()
+    document.documentElement.lang = language
+  }
+})
+
+it('shows Attached channels section in RuntimeInfo dialog and allows quick detach', async () => {
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  let bound = true
+  const channelCall = vi.fn(async (method: string) => {
+    if (method === 'channels.availability') {
+      return {
+        providers: [
+          {
+            extension: 'plugin/feishu',
+            packageId: '@test/feishu',
+            rowId: 'feishu',
+            bindingAvailable: true,
+            configSchema: {},
+            manifest: {
+              id: 'feishu',
+              displayName: 'Feishu',
+              credentials: { required: [], optional: [] },
+            },
+          },
+        ],
+        installedChannels: [{ packageId: '@test/feishu', state: 'active', displayName: 'Feishu' }],
+      }
+    }
+    if (method === 'channels.sessionList') {
+      return {
+        channels: [
+          {
+            extension: 'plugin/feishu',
+            providerId: 'feishu',
+            instances: [
+              {
+                id: 'bot-feishu-1',
+                label: 'Ops Bot',
+                version: bound ? 3 : 4,
+                connection: { channel: 'connected', daemon: 'connected' },
+                targets: [],
+                bindings: bound
+                  ? [
+                      {
+                        targetId: 'a'.repeat(32),
+                        label: 'Incident Room',
+                        mode: 'notify-approve',
+                        verbosity: 'concise',
+                        state: 'active',
+                      },
+                    ]
+                  : [],
+              },
+            ],
+          },
+        ],
+      }
+    }
+    if (method === 'channels.sessionUnbind') {
+      bound = false
+      return { version: 4, bindings: [] }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const client = {
+    session: {
+      runtime: vi.fn(async () => ({
+        sessionKey: 'runtime-ch-1',
+        loaded: true,
+        generation: { id: 'gen-1', current: true },
+        providers: [],
+        seams: [],
+        restartRequired: [],
+      })),
+      integrity: vi.fn(async () => ({
+        state: 'verified',
+        verifiedThroughSeq: 1,
+        lastSeq: 1,
+        legacyThroughSeq: 0,
+        verifiedAtMs: 1000,
+      })),
+    },
+    approval: { sessionGrants: async () => ({ grants: [] }) },
+    call: async () => ({ items: [], tools: [], resources: [] }),
+  } as unknown as import('@agnes/sdk/browser').Client
+  const trigger = document.body.appendChild(document.createElement('button'))
+  const dialog = createRuntimeDialog({
+    client,
+    translate: enT,
+    error: vi.fn(),
+    channelCall: channelCall as unknown as ChannelCaller,
+  })
+  try {
+    await act(async () => dialog.open('runtime-ch-1', trigger))
+    await vi.waitFor(() => {
+      const section = document.querySelector('[data-testid="session-runtime-channels"]')
+      expect(section).not.toBeNull()
+      expect(section?.textContent).toContain('Attached channels')
+      expect(section?.textContent).toContain('Incident Room')
+      expect(section?.textContent).toContain('Ops Bot')
+    })
+    const detachBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="session-runtime-channel-detach"]',
+    )
+    expect(detachBtn).not.toBeNull()
+    await act(async () => detachBtn!.click())
+    await vi.waitFor(() =>
+      expect(channelCall).toHaveBeenCalledWith(
+        'channels.sessionUnbind',
+        expect.objectContaining({
+          sessionId: 'runtime-ch-1',
+          extension: 'plugin/feishu',
+          instanceId: 'bot-feishu-1',
+          targetId: 'a'.repeat(32),
+          expectedVersion: 3,
+        }),
+      ),
+    )
+
+    // When 0 channel packages are installed, RuntimeInfo hides the Attached channels section without calling sessionList.
+    const emptyChannelCall = vi.fn(async (method: string) => {
+      if (method === 'channels.availability') return { providers: [], installedChannels: [] }
+      throw new Error(`unexpected ${method}`)
+    })
+    const emptyDialog = createRuntimeDialog({
+      client,
+      translate: enT,
+      error: vi.fn(),
+      channelCall: emptyChannelCall as unknown as ChannelCaller,
+    })
+    try {
+      await act(async () => emptyDialog.open('runtime-ch-empty', trigger))
+      await vi.waitFor(() => expect(emptyChannelCall).toHaveBeenCalledWith('channels.availability', {}))
+      expect(
+        [...document.querySelectorAll('.session-runtime-dialog')]
+          .at(-1)
+          ?.querySelector('[data-testid="session-runtime-channels"]'),
+      ).toBeNull()
+      expect(emptyChannelCall.mock.calls.some(([method]) => method === 'channels.sessionList')).toBe(false)
+    } finally {
+      emptyDialog.dispose()
+    }
+  } finally {
+    dialog.dispose()
+    trigger.remove()
+    resetDraftChannelRuntime()
+    document.documentElement.lang = language
   }
 })

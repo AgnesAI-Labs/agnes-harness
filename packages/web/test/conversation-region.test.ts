@@ -1,7 +1,14 @@
 /** @vitest-environment happy-dom */
 
-import { createElement } from 'react'
+import { act, createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  type ChannelCaller,
+  draftChannelState,
+  registerDraftChannelBridge,
+  resetDraftChannelRuntime,
+} from '../src/channels/draft-channel-state.js'
+import { CHANNELS_CHANGED } from '../src/pages/channel-model.js'
 import { CONVERSATION_SLOT } from '../src/region-slots.js'
 import { mountRenderedIndex, resetWebDom } from './web-dom-fixture.js'
 
@@ -13,9 +20,11 @@ describe('rendered conversation region', () => {
   let runtime: Awaited<ReturnType<typeof mountRenderedIndex>> | undefined
 
   afterEach(async () => {
+    resetDraftChannelRuntime()
     await runtime?.dispose()
     runtime = undefined
     resetWebDom()
+    document.documentElement.lang = 'en'
   })
 
   it('renders the outer component boundary with all existing child region mounts', async () => {
@@ -85,5 +94,326 @@ describe('rendered conversation region', () => {
       )
     }, committed)
     remove()
+  })
+
+  it('renders no channel capsule and makes zero sessionList calls when 0 channel packages are installed', async () => {
+    document.documentElement.lang = 'en'
+    const channelCall = vi.fn(async (method: string) => {
+      if (method === 'channels.availability') return { providers: [], installedChannels: [] }
+      throw new Error(`unexpected ${method}`)
+    })
+    registerDraftChannelBridge({ channelCall: channelCall as unknown as ChannelCaller })
+    runtime = await mountRenderedIndex()
+    runtime.session.setSession('session-no-channels')
+
+    await vi.waitFor(() => expect(channelCall).toHaveBeenCalledWith('channels.availability', {}), committed)
+    expect(document.querySelector('[data-testid="session-channel-capsule"]')).toBeNull()
+    expect(channelCall.mock.calls.some(([method]) => method === 'channels.sessionList')).toBe(false)
+  })
+
+  it('shows bound sync capsule in conversation header, switches mode/verbosity, and unbinds in place', async () => {
+    document.documentElement.lang = 'en'
+    let binding: {
+      targetId: string
+      label: string
+      mode: 'sync' | 'notify-approve' | 'context-only'
+      verbosity: 'concise' | 'verbose'
+      state: string
+    } | null = {
+      targetId: 'a'.repeat(32),
+      label: 'Release Room',
+      mode: 'sync',
+      verbosity: 'concise',
+      state: 'active',
+    }
+    let version = 4
+    const channelCall = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === 'channels.availability') {
+        return {
+          providers: [
+            {
+              extension: 'plugin/feishu',
+              packageId: '@test/feishu',
+              rowId: 'feishu',
+              bindingAvailable: true,
+              configSchema: {},
+              manifest: {
+                id: 'feishu',
+                displayName: 'Feishu',
+                credentials: { required: [], optional: [] },
+              },
+            },
+          ],
+          installedChannels: [{ packageId: '@test/feishu', state: 'active', displayName: 'Feishu' }],
+        }
+      }
+      if (method === 'channels.sessionList') {
+        return {
+          channels: [
+            {
+              extension: 'plugin/feishu',
+              providerId: 'feishu',
+              instances: [
+                {
+                  id: 'bot-feishu-1',
+                  label: 'Release Bot',
+                  version,
+                  connection: { channel: 'connected', daemon: 'connected' },
+                  targets: [
+                    { id: 'a'.repeat(32), label: 'Release Room', confirmed: true, unavailable: false },
+                  ],
+                  bindings: binding ? [binding] : [],
+                },
+              ],
+            },
+          ],
+        }
+      }
+      if (method === 'channels.sessionUpdate') {
+        version++
+        if (binding) {
+          binding = {
+            ...binding,
+            mode: (params.mode as typeof binding.mode | undefined) ?? binding.mode,
+            verbosity: (params.verbosity as typeof binding.verbosity | undefined) ?? binding.verbosity,
+          }
+        }
+        return { version, bindings: binding ? [binding] : [] }
+      }
+      if (method === 'channels.sessionUnbind') {
+        version++
+        binding = null
+        return { version, bindings: [] }
+      }
+      if (method === 'channels.overview') return { channels: [], sessions: [] }
+      throw new Error(`unexpected ${method}`)
+    })
+    const changed = vi.fn()
+    window.addEventListener(CHANNELS_CHANGED, changed)
+    try {
+      registerDraftChannelBridge({ channelCall: channelCall as unknown as ChannelCaller })
+      runtime = await mountRenderedIndex()
+      runtime.session.setSession('session-bound-1')
+
+      const capsule = await vi.waitFor(() => {
+        const node = document.querySelector<HTMLButtonElement>('[data-testid="session-channel-capsule"]')
+        expect(node?.textContent).toContain('Release Room')
+        expect(node?.textContent).toContain('Syncing')
+        return node!
+      }, committed)
+
+      // Switching document language updates the capsule copy to zh-CN cleanly.
+      await act(async () => {
+        document.documentElement.lang = 'zh-CN'
+      })
+      await vi.waitFor(() => expect(capsule.textContent).toContain('同步中'), committed)
+      await act(async () => {
+        document.documentElement.lang = 'en'
+      })
+      await vi.waitFor(() => expect(capsule.textContent).toContain('Syncing'), committed)
+
+      await act(async () => capsule.click())
+      await vi.waitFor(
+        () => expect(document.querySelector('[data-testid="session-channel-popover"]')).toBeTruthy(),
+        committed,
+      )
+
+      const verboseRadio = document.querySelector<HTMLInputElement>(
+        '[data-testid="channel-verbosity-verbose"]',
+      )
+      expect(verboseRadio).toBeTruthy()
+      await act(async () => verboseRadio!.click())
+      await vi.waitFor(
+        () =>
+          expect(channelCall).toHaveBeenCalledWith(
+            'channels.sessionUpdate',
+            expect.objectContaining({
+              sessionId: 'session-bound-1',
+              extension: 'plugin/feishu',
+              instanceId: 'bot-feishu-1',
+              targetId: 'a'.repeat(32),
+              verbosity: 'verbose',
+              expectedVersion: 4,
+            }),
+          ),
+        committed,
+      )
+
+      const notifyRadio = document.querySelector<HTMLInputElement>(
+        '[data-testid="channel-mode-notify-approve"]',
+      )
+      expect(notifyRadio).toBeTruthy()
+      await act(async () => notifyRadio!.click())
+      await vi.waitFor(
+        () =>
+          expect(channelCall).toHaveBeenCalledWith(
+            'channels.sessionUpdate',
+            expect.objectContaining({
+              sessionId: 'session-bound-1',
+              mode: 'notify-approve',
+              expectedVersion: 5,
+            }),
+          ),
+        committed,
+      )
+      await vi.waitFor(() => expect(capsule.textContent).toContain('Notify'), committed)
+
+      const unbindBtn = document.querySelector<HTMLButtonElement>('[data-testid="channel-binding-unbind"]')
+      expect(unbindBtn).toBeTruthy()
+      await act(async () => unbindBtn!.click())
+      await vi.waitFor(
+        () =>
+          expect(channelCall).toHaveBeenCalledWith(
+            'channels.sessionUnbind',
+            expect.objectContaining({
+              sessionId: 'session-bound-1',
+              extension: 'plugin/feishu',
+              instanceId: 'bot-feishu-1',
+              targetId: 'a'.repeat(32),
+              expectedVersion: 6,
+            }),
+          ),
+        committed,
+      )
+      expect(changed).toHaveBeenCalled()
+    } finally {
+      window.removeEventListener(CHANNELS_CHANGED, changed)
+    }
+  })
+
+  it('pre-selects a draft channel target without creating a session and supports Create & start syncing now', async () => {
+    document.documentElement.lang = 'en'
+    const targetId = 'b'.repeat(32)
+    const prepareComposerSession = vi.fn(async () => {
+      runtime?.session.setSession('created-now-1')
+      return { id: 'created-now-1' }
+    })
+    const channelCall = vi.fn(async (method: string) => {
+      if (method === 'channels.availability') {
+        return {
+          providers: [
+            {
+              extension: 'plugin/feishu',
+              packageId: '@test/feishu',
+              rowId: 'feishu',
+              bindingAvailable: true,
+              configSchema: {},
+              manifest: {
+                id: 'feishu',
+                displayName: 'Feishu',
+                credentials: { required: [], optional: [] },
+              },
+            },
+          ],
+          installedChannels: [{ packageId: '@test/feishu', state: 'active', displayName: 'Feishu' }],
+        }
+      }
+      if (method === 'channels.overview') {
+        return {
+          sessions: [],
+          channels: [
+            {
+              provider: {
+                extension: 'plugin/feishu',
+                packageId: '@test/feishu',
+                rowId: 'feishu',
+                bindingAvailable: true,
+                configSchema: {},
+                manifest: {
+                  id: 'feishu',
+                  displayName: 'Feishu',
+                  credentials: { required: [], optional: [] },
+                },
+              },
+              instances: [
+                {
+                  id: 'bot-feishu-draft',
+                  label: 'Team Bot',
+                  mode: 'shared',
+                  version: 2,
+                  connection: { channel: 'connected', daemon: 'connected' },
+                  credentialRefs: {},
+                  allowFrom: [],
+                  requireMention: true,
+                  bindings: [],
+                  unavailable: false,
+                  targets: [{ id: targetId, label: 'Design Group', confirmed: true, unavailable: false }],
+                },
+              ],
+            },
+          ],
+        }
+      }
+      if (method === 'channels.sessionBind') return { version: 3, bindings: [] }
+      if (method === 'channels.sessionList') return { channels: [] }
+      throw new Error(`unexpected ${method}`)
+    })
+    const changed = vi.fn()
+    window.addEventListener(CHANNELS_CHANGED, changed)
+    try {
+      draftChannelState.setWorkspace('/work/project')
+      registerDraftChannelBridge({
+        channelCall: channelCall as unknown as ChannelCaller,
+        prepareComposerSession,
+      })
+      runtime = await mountRenderedIndex()
+
+      // New draft (sessionId is undefined): capsule is rendered cleanly when channel package is installed.
+      const capsule = await vi.waitFor(() => {
+        const node = document.querySelector<HTMLButtonElement>('[data-testid="session-channel-capsule"]')
+        expect(node).toBeTruthy()
+        return node!
+      }, committed)
+      await act(async () => capsule.click())
+
+      const targetBtn = await vi.waitFor(() => {
+        const node = document.querySelector<HTMLButtonElement>(
+          `[data-testid="channel-draft-target-${targetId}"]`,
+        )
+        expect(node).toBeTruthy()
+        return node!
+      }, committed)
+      await act(async () => targetBtn.click())
+
+      // Draft selection stored WITHOUT creating a backend session yet.
+      expect(prepareComposerSession).not.toHaveBeenCalled()
+      expect(draftChannelState.getSnapshot().selection).toMatchObject({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-feishu-draft',
+        targetId,
+        targetLabel: 'Design Group',
+        mode: 'sync',
+        verbosity: 'concise',
+      })
+      await vi.waitFor(() => {
+        expect(capsule.textContent).toContain('Design Group')
+        expect(capsule.textContent).toContain('Pending')
+      }, committed)
+
+      const startNow = document.querySelector<HTMLButtonElement>('[data-testid="channel-draft-create-now"]')
+      expect(startNow).toBeTruthy()
+      await act(async () => startNow!.click())
+
+      await vi.waitFor(() => {
+        expect(prepareComposerSession).toHaveBeenCalledTimes(1)
+        expect(channelCall).toHaveBeenCalledWith(
+          'channels.sessionBind',
+          expect.objectContaining({
+            sessionId: 'created-now-1',
+            extension: 'plugin/feishu',
+            instanceId: 'bot-feishu-draft',
+            targetId,
+            mode: 'sync',
+            verbosity: 'concise',
+            expectedVersion: 2,
+            commandId: expect.any(String),
+          }),
+        )
+      }, committed)
+      expect(draftChannelState.getSnapshot().selection).toBeUndefined()
+      expect(changed).toHaveBeenCalled()
+    } finally {
+      window.removeEventListener(CHANNELS_CHANGED, changed)
+    }
   })
 })

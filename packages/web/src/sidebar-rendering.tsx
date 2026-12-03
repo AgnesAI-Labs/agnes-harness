@@ -7,6 +7,7 @@ import {
   untitledSessionLabel,
 } from '@agnes/web-units/shell'
 import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import type { SessionBindingBadge } from './channels/draft-channel-state.js'
 import { navigationHistory } from './navigation-history.js'
 import { SessionMenu } from './session-menu.js'
 import { isLeadingKind, type Row, type SessionGroupView } from './sidebar-groups.js'
@@ -86,6 +87,7 @@ export function SessionRowLabel({
   archived,
   restoring,
   chats,
+  channelBadge,
 }: {
   options: SidebarNavigationOptions
   t: Translate
@@ -103,12 +105,20 @@ export function SessionRowLabel({
   archived: boolean
   restoring: boolean
   chats: boolean
+  /** Active channel sync indicator when at least one channel package is installed. */
+  channelBadge?: SessionBindingBadge | undefined
 }) {
   const waiting = !active && (mark === 'approval' || mark === 'question')
   const unread = !active && !running && (mark === 'completed' || mark === 'ended')
   const activity = row.lastMessageAt ?? row.createdAt
   const time =
     running || waiting ? undefined : relativeTime(activity, t, document.documentElement.lang || 'en')
+  const channelLabel =
+    channelBadge && !archived
+      ? channelBadge.count > 1
+        ? t('nav.channelBadgeMulti', { count: channelBadge.count, target: channelBadge.targetLabel })
+        : t('nav.channelBadge', { target: channelBadge.targetLabel })
+      : undefined
   return (
     <>
       <Button
@@ -126,6 +136,17 @@ export function SessionRowLabel({
         )}
         <span className="session-title">{title}</span>
         {workspaceName && <span className="session-workspace-label">{workspaceName}</span>}
+        {channelLabel && (
+          <span
+            className="session-channel-mark"
+            data-testid="session-channel-badge"
+            role="img"
+            title={channelLabel}
+            aria-label={channelLabel}
+          >
+            <Icon name="message-square" size={16} />
+          </span>
+        )}
         {running ? (
           <span className="session-running" role="img" aria-label={t('nav.running')} />
         ) : waiting && mark ? (

@@ -8,7 +8,16 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SessionBindingOwner } from '../src/app/session-owner.js'
 import { createSubmissionController } from '../src/app/submission-controller.js'
+import { SubmissionOwner } from '../src/app/submission-owner.js'
+import {
+  type ChannelCaller,
+  draftChannelState,
+  registerDraftChannelBridge,
+  resetDraftChannelRuntime,
+} from '../src/channels/draft-channel-state.js'
+import { DraftChannelBindBanner } from '../src/channels/session-channel-capsule.js'
 import { ComposerDrafts } from '../src/composer-drafts.js'
+import { CHANNELS_CHANGED } from '../src/pages/channel-model.js'
 
 let host: HTMLDivElement
 let root: Root
@@ -103,6 +112,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  resetDraftChannelRuntime()
   await act(async () => root.unmount())
   host.remove()
   if (originalCreateObjectURL) Object.defineProperty(URL, 'createObjectURL', originalCreateObjectURL)
@@ -267,4 +277,240 @@ it('asks the attachment session to carry the draft into the new session key', as
   await expect(createSubmissionController(context).prepareAttachmentSession()).resolves.toBe('created')
   // carry 把文字写进新会话 key；preserveSending 同时保留提交快照，两者叠加时 carry 生效。
   expect(opened).toEqual([expect.objectContaining({ carryDraft: true, preserveSending: true })])
+})
+
+it('clears stale draft channel selection when workspace switches', () => {
+  draftChannelState.setWorkspace('/work/alpha')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-1',
+    targetId: 'c'.repeat(32),
+    targetLabel: 'Alpha Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+  })
+  expect(draftChannelState.getSnapshot().selection?.targetLabel).toBe('Alpha Chat')
+  // Same workspace preserves selection.
+  draftChannelState.setWorkspace('/work/alpha')
+  expect(draftChannelState.getSnapshot().selection?.targetLabel).toBe('Alpha Chat')
+  // Switching workspace clears stale draft selection cleanly.
+  draftChannelState.setWorkspace('/work/beta')
+  expect(draftChannelState.getSnapshot().selection).toBeUndefined()
+  expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
+})
+
+it('aborts first draft submission fail-closed when channels.sessionBind fails, preserves draft, and supports Retry / Send locally / Cancel', async () => {
+  document.documentElement.lang = 'en'
+  const createHarness = (bindBehavior: () => Promise<unknown>) => {
+    const binding = new SessionBindingOwner()
+    const submissions = new SubmissionOwner(binding)
+    const prompt = vi.fn(async () => ({ reason: 'completed' }))
+    const created = {
+      id: 'draft-session-1',
+      prompt,
+      pendingCommands: vi.fn(async () => []),
+      setModel: vi.fn(async () => ({ effectiveFromSeq: 1 })),
+      setYolo: vi.fn(async () => ({ effectiveFromSeq: 1 })),
+    } as unknown as Session
+    const sessionNew = vi.fn(async () => created)
+    const channelCall = vi.fn(async (method: string, _params: unknown) => {
+      if (method === 'channels.sessionBind') return bindBehavior()
+      throw new Error(`unexpected ${method}`)
+    })
+    let draft = 'Ship the release notes'
+    const showError = vi.fn()
+    const context = {
+      submissions,
+      client: { session: { new: sessionNew } },
+      clientModules: { locale: { getSnapshot: () => 'en' } },
+      composerDraftKey: 'draft-key',
+      composerRuntime: {
+        getDraft: () => draft,
+        setDraft: (next: string) => {
+          draft = next
+        },
+        getAttachmentBlocks: () => [],
+        clearImageBlocks: () => {},
+        restoreAttachmentBlocks: () => {},
+        hasPendingImages: () => false,
+      },
+      configured: true,
+      connected: true,
+      get current() {
+        return binding.session
+      },
+      draftBundles: [],
+      draftLoop: undefined,
+      draftLoopAvailable: () => true,
+      draftSessionRequest: () => ({}),
+      draftingNew: true,
+      initialModelPending: undefined,
+      initialPermissionPending: undefined,
+      intentionalClose: false,
+      knownSessionModel: undefined,
+      live: undefined,
+      loopCatalogPending: false,
+      modelSelectionSeq: 0,
+      notice: { setText: vi.fn(), setKind: vi.fn() },
+      open: async (_id: string, _options: Record<string, unknown>) => {
+        context.draftingNew = false
+        context.sessionYoloEnabled = false
+        binding.attach(binding.capture(), { session: created })
+      },
+      pendingSessionKey: undefined as string | undefined,
+      permissionChangePending: false,
+      permissionConnectionEpoch: 0,
+      permissionMode: 'workspace' as const,
+      permissionRefreshPending: false,
+      permissionSelectionSeq: 0,
+      projection: undefined,
+      recoveredReturns: new Set<string>(),
+      references: {
+        getSnapshot: () => [],
+        clear: () => {},
+        restore: () => {},
+      },
+      render: () => {},
+      renderControls: () => {},
+      renderer: { pinToBottom: () => {} },
+      runtimeCatalog: undefined,
+      runtimeModels: [],
+      selectedModelAvailable: () => true,
+      selectedWorkspace: { path: '/work/release', available: true },
+      sessionBinding: binding,
+      sessionControls: undefined,
+      sessionPending: false,
+      sessionTitles: new Map(),
+      sessionYoloEnabled: undefined as boolean | undefined,
+      settingsText: (key: string) => key,
+      showError,
+      stopping: false,
+      t: (key: string) => key,
+      titleRefresh: { start: () => {} },
+    }
+    registerDraftChannelBridge({ channelCall: channelCall as unknown as ChannelCaller })
+    const controller = createSubmissionController(
+      context as unknown as Parameters<typeof createSubmissionController>[0],
+    )
+    return {
+      controller,
+      sessionNew,
+      channelCall,
+      prompt,
+      showError,
+      getDraft: () => draft,
+    }
+  }
+
+  // Case 1: Fail-closed on bind rejection, then Retry reuses created sessionId & stable commandId.
+  let shouldFail = true
+  const h1 = createHarness(async () => {
+    if (shouldFail) throw new Error('Channel target already bound')
+    return { version: 4, bindings: [] }
+  })
+  const changed = vi.fn()
+  window.addEventListener(CHANNELS_CHANGED, changed)
+  try {
+    draftChannelState.setWorkspace('/work/release')
+    draftChannelState.select({
+      extension: 'plugin/feishu',
+      instanceId: 'bot-feishu-1',
+      targetId: 'd'.repeat(32),
+      targetLabel: 'Release Chat',
+      mode: 'sync',
+      verbosity: 'concise',
+      expectedVersion: 3,
+    })
+
+    await act(async () => root.render(createElement(DraftChannelBindBanner)))
+    await act(async () => h1.controller.submitComposer())
+
+    await vi.waitFor(() => {
+      expect(h1.sessionNew).toHaveBeenCalledTimes(1)
+      expect(h1.channelCall).toHaveBeenCalledTimes(1)
+      expect(draftChannelState.getSnapshot().bindError).toBeDefined()
+    })
+    // Fail-closed: prompt was NOT sent and draft text was preserved.
+    expect(h1.prompt).not.toHaveBeenCalled()
+    expect(h1.getDraft()).toBe('Ship the release notes')
+    expect(host.querySelector('[data-testid="draft-channel-bind-error"]')).not.toBeNull()
+
+    const firstBindParams = h1.channelCall.mock.calls[0]?.[1] as {
+      sessionId: string
+      commandId: string
+    }
+    expect(firstBindParams.sessionId).toBe('draft-session-1')
+    expect(firstBindParams.commandId).toBeTruthy()
+
+    // Retry bind & send: reuses the SAME created sessionId and stable commandId.
+    shouldFail = false
+    const retryBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')
+    expect(retryBtn).not.toBeNull()
+    await act(async () => retryBtn!.click())
+
+    await vi.waitFor(() => expect(h1.prompt).toHaveBeenCalledTimes(1))
+    expect(h1.sessionNew).toHaveBeenCalledTimes(1)
+    expect(h1.channelCall).toHaveBeenCalledTimes(2)
+    expect(h1.channelCall.mock.calls[1]?.[1]).toEqual(firstBindParams)
+    expect(draftChannelState.getSnapshot().selection).toBeUndefined()
+    expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
+    expect(changed).toHaveBeenCalled()
+  } finally {
+    window.removeEventListener(CHANNELS_CHANGED, changed)
+  }
+
+  // Case 2: Send locally only clears selection and sends on the created session without re-calling bind.
+  await act(async () => resetDraftChannelRuntime())
+  const h2 = createHarness(async () => {
+    throw new Error('Bot disconnected')
+  })
+  await act(async () => {
+    draftChannelState.setWorkspace('/work/release')
+    draftChannelState.select({
+      extension: 'plugin/feishu',
+      instanceId: 'bot-feishu-1',
+      targetId: 'e'.repeat(32),
+      targetLabel: 'Ops Chat',
+      mode: 'notify-approve',
+      verbosity: 'concise',
+    })
+  })
+  await act(async () => h2.controller.submitComposer())
+  await vi.waitFor(() => expect(draftChannelState.getSnapshot().bindError).toBeDefined())
+  expect(h2.prompt).not.toHaveBeenCalled()
+  expect(h2.getDraft()).toBe('Ship the release notes')
+
+  const localBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-send-local"]')
+  expect(localBtn).not.toBeNull()
+  await act(async () => localBtn!.click())
+  await vi.waitFor(() => expect(h2.prompt).toHaveBeenCalledTimes(1))
+  expect(h2.sessionNew).toHaveBeenCalledTimes(1)
+  expect(h2.channelCall).toHaveBeenCalledTimes(1)
+  expect(draftChannelState.getSnapshot().selection).toBeUndefined()
+
+  // Case 3: Cancel dismisses the error and preserves draft text without sending.
+  await act(async () => resetDraftChannelRuntime())
+  const h3 = createHarness(async () => {
+    throw new Error('Workspace disallowed')
+  })
+  await act(async () => {
+    draftChannelState.setWorkspace('/work/release')
+    draftChannelState.select({
+      extension: 'plugin/feishu',
+      instanceId: 'bot-feishu-1',
+      targetId: 'f'.repeat(32),
+      targetLabel: 'Audit Chat',
+      mode: 'sync',
+      verbosity: 'verbose',
+    })
+  })
+  await act(async () => h3.controller.submitComposer())
+  await vi.waitFor(() => expect(draftChannelState.getSnapshot().bindError).toBeDefined())
+  const cancelBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-cancel"]')
+  expect(cancelBtn).not.toBeNull()
+  await act(async () => cancelBtn!.click())
+  expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
+  expect(draftChannelState.getSnapshot().selection).toBeUndefined()
+  expect(h3.prompt).not.toHaveBeenCalled()
+  expect(h3.getDraft()).toBe('Ship the release notes')
 })

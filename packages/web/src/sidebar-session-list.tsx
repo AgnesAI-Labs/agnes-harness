@@ -14,6 +14,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { channelBindingsStore, type SessionBindingBadge } from './channels/draft-channel-state.js'
 import { navigationHistory } from './navigation-history.js'
 import type { SessionListMode } from './session-inventory.js'
 import { isCollapsed, isExpanded, setCollapsed, setExpanded } from './sidebar-collapse.js'
@@ -70,6 +71,7 @@ function SessionGroupBody({
   listId,
   rowItem,
   preSorted = false,
+  channelBadges,
 }: {
   options: SidebarNavigationOptions
   t: Translate
@@ -81,6 +83,7 @@ function SessionGroupBody({
   rowItem?: ((row: Row) => ConversationItemType) | undefined
   /** The full-list views already ordered rows by activity; do not re-sort them by creation. */
   preSorted?: boolean
+  channelBadges?: Readonly<Record<string, SessionBindingBadge>> | undefined
 }) {
   const { page, rows, id } = view
   const chatsPaths = new Set(
@@ -117,6 +120,7 @@ function SessionGroupBody({
           archived={false}
           restoring={false}
           chats={chatsPaths.has(row.cwd ?? '')}
+          channelBadge={channelBadges?.[row.sessionId]}
         />
       ),
     }
@@ -185,6 +189,7 @@ function SessionGroupSection({
   onKeyDown,
   rowItem,
   preSorted = false,
+  channelBadges,
 }: {
   options: SidebarNavigationOptions
   t: Translate
@@ -195,6 +200,7 @@ function SessionGroupSection({
   onKeyDown?: ((event: ReactKeyboardEvent<HTMLElement>) => void) | undefined
   rowItem?: ((row: Row) => ConversationItemType) | undefined
   preSorted?: boolean
+  channelBadges?: Readonly<Record<string, SessionBindingBadge>> | undefined
 }) {
   const { page, rows, id } = view
   const name = groupName(view, t)
@@ -256,6 +262,7 @@ function SessionGroupSection({
         listId={listId}
         rowItem={rowItem}
         preSorted={preSorted}
+        channelBadges={channelBadges}
       />
     </section>
   )
@@ -283,6 +290,7 @@ function GroupedSections({
   redraw,
   rowItem,
   preSorted = false,
+  channelBadges,
 }: {
   options: SidebarNavigationOptions
   t: Translate
@@ -291,6 +299,7 @@ function GroupedSections({
   redraw(): void
   rowItem?: ((row: Row) => ConversationItemType) | undefined
   preSorted?: boolean
+  channelBadges?: Readonly<Record<string, SessionBindingBadge>> | undefined
 }) {
   const [drag, setDrag] = useState<DragState>()
 
@@ -398,6 +407,7 @@ function GroupedSections({
         redraw={redraw}
         rowItem={rowItem}
         preSorted={preSorted}
+        channelBadges={channelBadges}
         {...(draggable && key
           ? {
               drag: {
@@ -466,6 +476,7 @@ function GroupedSections({
                   listId={`${listId}-rows`}
                   rowItem={rowItem}
                   preSorted={preSorted}
+                  channelBadges={channelBadges}
                 />
               )}
               {section.groups.map(renderProject)}
@@ -486,6 +497,11 @@ function GroupedSections({
 export function WorkspaceSessions({ options, t }: { options: SidebarNavigationOptions; t: Translate }) {
   const [, redraw] = useState(0)
   const snapshot = useSyncExternalStore(sidebarOrder.subscribe, sidebarOrder.getSnapshot)
+  const channelBindings = useSyncExternalStore(
+    channelBindingsStore.subscribe,
+    channelBindingsStore.getSnapshot,
+  )
+  const channelBadges = channelBindings.available ? channelBindings.bySession : undefined
   // One default order for every filter: the daemon's workspace order, reordered by the user.
   const workspaces = orderWorkspaces(options.workspaces, snapshot.workspaces)
   const ordered = workspaces === options.workspaces ? options : { ...options, workspaces }
@@ -515,6 +531,7 @@ export function WorkspaceSessions({ options, t }: { options: SidebarNavigationOp
           views={views}
           workspaces={workspaces}
           redraw={() => redraw((value) => value + 1)}
+          channelBadges={channelBadges}
         />
       </XProvider>
       {count === 0 && (!ordered.paging || (ordered.paging.ready && !ordered.paging.error)) && (
@@ -560,6 +577,11 @@ export function InventorySessions({
   const history = navigationHistory
   const view = useSyncExternalStore(history.subscribe, history.getSnapshot)
   const snapshot = useSyncExternalStore(sidebarOrder.subscribe, sidebarOrder.getSnapshot)
+  const channelBindings = useSyncExternalStore(
+    channelBindingsStore.subscribe,
+    channelBindingsStore.getSnapshot,
+  )
+  const channelBadges = channelBindings.available ? channelBindings.bySession : undefined
   const [query, setQuery] = useState('')
   const [, redraw] = useState(0)
   const { nameOf } = workspaceNames(options, t)
@@ -613,6 +635,7 @@ export function InventorySessions({
           archived={archived}
           restoring={view.restoring.includes(row.sessionId)}
           chats={chatsPaths.has(row.cwd ?? '')}
+          channelBadge={archived ? undefined : channelBadges?.[row.sessionId]}
         />
       ),
     }

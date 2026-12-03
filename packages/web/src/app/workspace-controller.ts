@@ -5,6 +5,7 @@ import type { AppSessionContext } from '../app.js'
 import { requestNewSession } from '../application.js'
 import { isDraftRoute, isSkillsRoute } from '../backends/local-route.js'
 import { localLocationUrl } from '../backends/local-workbench-bus.js'
+import { draftChannelState } from '../channels/draft-channel-state.js'
 import { mountNewSessionDialog } from '../new-session-dialog.js'
 import { sessionInventory } from '../session-inventory.js'
 import { currentChats, requestWorkspacePicker, workspacePickerAvailable } from '../workspace-picker.js'
@@ -78,6 +79,7 @@ export function createWorkspaceController(
   /** Select the draft's workspace and name it in the address. */
   function remember(workspace: WorkspaceEntry | undefined, explicitDraft = false): void {
     context.selectedWorkspace = workspace
+    draftChannelState.setWorkspace(workspace?.path)
     dialog.update({ current: workspace?.path })
     const url = localLocationUrl()
     if (!explicitDraft && isSkillsRoute(url.searchParams) && !isDraftRoute(url.searchParams)) return
@@ -92,7 +94,9 @@ export function createWorkspaceController(
     const legacy =
       workspace?.managedRole === 'legacy' ||
       (!workspace && context.selectedWorkspace?.managedRole === 'legacy')
-    remember(draftWorkspace(context.workspaceRows, context.selectedWorkspace, workspace))
+    const next = draftWorkspace(context.workspaceRows, context.selectedWorkspace, workspace)
+    draftChannelState.resetForWorkspace(next?.path)
+    remember(next)
     if ((legacy || !context.selectedWorkspace) && !currentChats(context.workspaceRows))
       dialog.update({ error: context.t('app.newSession.currentChatsUnavailable') })
   }

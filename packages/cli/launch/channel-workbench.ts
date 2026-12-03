@@ -50,6 +50,13 @@ export type Health = {
   id: string
   version: number
   connection: { channel: string; daemon: string } | null
+  targets?: {
+    id: string
+    label: string
+    chatType?: 'dm' | 'group'
+    confirmed: boolean
+    unavailable: boolean
+  }[]
   bindings?: Binding[]
   pairings?: Pairing[]
   recovery?: boolean
@@ -177,10 +184,18 @@ export function channelWorkbench(client: Client, profile: string) {
             instances: configuration.output.instances.map((instance) => {
               const health = check?.output.instances.find((row) => row.id === instance.id)
               const bindings = health?.bindings ?? []
+              const foreignTargets = new Set(
+                bindings
+                  .filter((binding) => !ownedById.has(binding.sessionId))
+                  .map((binding) => binding.targetId),
+              )
               return {
                 ...instance,
                 connection: health?.connection ?? null,
                 version: health?.version ?? 0,
+                ...(health?.targets
+                  ? { targets: health.targets.filter((target) => !foreignTargets.has(target.id)) }
+                  : {}),
                 bindings: bindings
                   .filter((binding) => ownedById.has(binding.sessionId))
                   .map((binding) => ({

@@ -6,6 +6,7 @@ import { preserveRouteParams, reportSuccess } from '@agnes/web-ui'
 import type { AppSessionContext } from '../app.js'
 import { skillsWorkspaceId } from '../backends/local-route.js'
 import { localLocationUrl } from '../backends/local-workbench-bus.js'
+import { draftChannelState } from '../channels/draft-channel-state.js'
 import { measurePreparation } from '../preparation-timing.js'
 import { forkTitle } from '../session-actions.js'
 import { bindWebSession, loadWebSession } from '../session-binding.js'
@@ -88,6 +89,7 @@ export function createSessionController(
     } = {},
   ): Promise<void> {
     const preserved = options.preserveSending ? context.submissions.currentComposer : undefined
+    if (!options.created) draftChannelState.clear()
     context.selectComposerDraft(id, {
       ...(options.preserveSending ? { preserve: true } : {}),
       ...(options.carryDraft ? { carry: true } : {}),

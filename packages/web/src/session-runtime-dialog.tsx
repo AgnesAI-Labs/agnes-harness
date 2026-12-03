@@ -21,7 +21,17 @@ import {
   useDocumentLanguage,
 } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
+import { type ChannelCaller, getDraftChannelBridge } from './channels/draft-channel-state.js'
+import {
+  flattenBindings,
+  normalizeSessionChannels,
+  type SessionChannelBinding,
+  type SessionChannelsListResponse,
+} from './channels/session-channel-types.js'
+import { SessionChannelList, type SessionRuntimeChannels } from './channels/session-runtime-channels.js'
 import { SessionHeadsUp } from './heads-up-view.js'
+import { channelsChanged } from './pages/channel-model.js'
+import type { ChannelAvailability } from './pages/channel-types.js'
 import {
   grantsFailure,
   orderGrants,
@@ -64,6 +74,9 @@ export function RuntimeInfo({
   tools,
   loopLabel,
   permission: level,
+  channels,
+  detachingChannel,
+  onDetachChannel,
   children,
   t,
 }: {
@@ -72,6 +85,9 @@ export function RuntimeInfo({
   loopLabel?: string | undefined
   /** The permission level the session list reports for this session. */
   permission?: string | undefined
+  channels?: SessionRuntimeChannels
+  detachingChannel?: string | undefined
+  onDetachChannel?: ((binding: SessionChannelBinding) => void) | undefined
   children?: ReactNode
   t: Translate
 }) {
@@ -163,6 +179,14 @@ export function RuntimeInfo({
         </p>
       )}
       {children}
+      {channels !== undefined && (
+        <SessionChannelList
+          channels={channels}
+          detaching={detachingChannel}
+          onDetach={onDetachChannel}
+          t={t}
+        />
+      )}
       <SettingsTechnicalDetails data-testid="session-runtime-technical">
         <SettingsList>
           <ListRow
@@ -268,6 +292,8 @@ export function createRuntimeDialog(options: {
   loopLabel?: ((id: string) => string | undefined) | undefined
   /** The permission level the session list reports for a session. */
   permissionOf?: ((id: string) => string | undefined) | undefined
+  /** Optional channel BFF caller; falls back to the registered workbench channel bridge. */
+  channelCall?: ChannelCaller | undefined
 }) {
   const t = options.translate
   const host = createRegionHost(document.body, 'div')
@@ -282,6 +308,8 @@ export function createRuntimeDialog(options: {
   let toolsBusy = false
   let grants: SessionGrants
   let revoking: string | undefined
+  let channels: SessionRuntimeChannels = 'hidden'
+  let detachingChannel: string | undefined
   let loopLabel: string | undefined
   let opened = false
   let version = 0
@@ -324,6 +352,9 @@ export function createRuntimeDialog(options: {
               tools={tools}
               loopLabel={loopLabel}
               permission={sessionId ? options.permissionOf?.(sessionId) : undefined}
+              channels={channels}
+              detachingChannel={detachingChannel}
+              onDetachChannel={detachChannel}
               t={t}
             >
               <SettingsGroup title={t('session.integrity.title')}>
@@ -460,6 +491,65 @@ export function createRuntimeDialog(options: {
         render()
       })
   }
+  const resolveChannelCall = () => options.channelCall ?? getDraftChannelBridge().channelCall
+  const readChannels = async (mine: number, id: string) => {
+    const call = resolveChannelCall()
+    if (!call) {
+      channels = 'hidden'
+      return
+    }
+    try {
+      const avail = await call<Partial<ChannelAvailability>>('channels.availability', {})
+      if (mine !== version) return
+      const providers = Array.isArray(avail?.providers) ? avail.providers : []
+      const installed = Array.isArray(avail?.installedChannels) ? avail.installedChannels : []
+      if (providers.length === 0 && installed.length === 0) {
+        channels = 'hidden'
+        render()
+        return
+      }
+      channels = undefined
+      render()
+      const list = await call<SessionChannelsListResponse>('channels.sessionList', { sessionId: id })
+      if (mine !== version) return
+      const zh = document.documentElement.lang === 'zh-CN'
+      channels = flattenBindings(normalizeSessionChannels(list, providers, zh))
+    } catch {
+      if (mine !== version) return
+      channels = { failed: true }
+    }
+    render()
+  }
+  const detachChannel = (binding: SessionChannelBinding) => {
+    const id = sessionId
+    const call = resolveChannelCall()
+    const mine = version
+    if (!id || !call || detachingChannel) return
+    const key = `${binding.extension}:${binding.instanceId}:${binding.targetId}`
+    detachingChannel = key
+    render()
+    void call('channels.sessionUnbind', {
+      sessionId: id,
+      extension: binding.extension,
+      instanceId: binding.instanceId,
+      targetId: binding.targetId,
+      expectedVersion: binding.version,
+      commandId: crypto.randomUUID(),
+    })
+      .then(() => {
+        channelsChanged()
+        if (mine === version) return readChannels(mine, id)
+        return undefined
+      })
+      .catch((failure: unknown) => {
+        if (mine === version) options.error(failure)
+      })
+      .finally(() => {
+        if (mine !== version) return
+        detachingChannel = undefined
+        render()
+      })
+  }
   const readIntegrity = async (mine: number, verify = false) => {
     if (!sessionId || mine !== version || !opened) return
     const read = ++integrityRead
@@ -499,6 +589,8 @@ export function createRuntimeDialog(options: {
     toolsBusy = false
     grants = undefined
     revoking = undefined
+    channels = 'hidden'
+    detachingChannel = undefined
     loopLabel = undefined
     opened = true
     render()
@@ -512,6 +604,7 @@ export function createRuntimeDialog(options: {
       if (value.loaded) void readIntegrity(mine)
       void readTools(mine)
       void readGrants(mine, id)
+      void readChannels(mine, id)
     } catch (failure) {
       if (mine !== version) return
       close()

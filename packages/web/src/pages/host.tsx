@@ -20,6 +20,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { backendFrame } from '../backends/frame-context.js'
 import { isDraftRoute, skillsWorkspaceId } from '../backends/local-route.js'
 import { localLocationUrl } from '../backends/local-workbench-bus.js'
+import { registerDraftChannelBridge } from '../channels/draft-channel-state.js'
 import { pluginUiEntries } from '../declarative-ui/entries.js'
 import { PluginUiContent, returnPluginUiFocus } from '../declarative-ui/presentation.js'
 import { ChannelDialogHost } from './channel-dialog.js'
@@ -188,8 +189,12 @@ export function mountHomePages(
     )
   render()
   const stopLocale = options.locale.subscribe(render)
+  const stopChannelBridge = options.data.channelCall
+    ? registerDraftChannelBridge({ channelCall: options.data.channelCall })
+    : undefined
   return {
     dispose() {
+      stopChannelBridge?.()
       dialogRoot.unmount()
       dialogContainer.remove()
       stopLocale()

@@ -28,14 +28,32 @@ export type Instance = {
 }
 export type SessionInstance = {
   id: string
+  label?: string
+  mode?: 'shared' | 'dedicated'
+  unboundPolicy?: 'guide' | 'auto-create' | 'silent'
   version: number
   connection: { channel: string; daemon: string } | null
-  targets: { id: string; label: string; confirmed: boolean; unavailable: boolean }[]
-  bindings: { targetId: string; label: string; state: string }[]
+  recovery?: boolean
+  targets: {
+    id: string
+    label: string
+    chatType?: 'dm' | 'group'
+    confirmed: boolean
+    unavailable: boolean
+  }[]
+  bindings: {
+    targetId: string
+    label: string
+    state: string
+    mode?: 'sync' | 'notify-approve' | 'context-only'
+    verbosity?: 'concise' | 'verbose'
+    workspace?: string
+  }[]
 }
 export type ManagedInstance = Instance & {
   connection: SessionInstance['connection']
   version: number
+  targets?: SessionInstance['targets']
   bindings: (SessionInstance['bindings'][number] & { sessionId: string; sessionTitle: string })[]
   unavailable: boolean
   statusUnavailable?: boolean

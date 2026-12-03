@@ -319,10 +319,24 @@ export class ChannelBindings {
   }
 
   /** Profile administration; the workbench filters session identities by authenticated read access. */
-  summary() {
+  summary(options?: { includeTargets?: boolean }) {
     this.assertCurrent()
     return {
       version: this.state.version,
+      ...(options?.includeTargets
+        ? {
+            targets: this.state.targets.map((target) => ({
+              id: target.id,
+              label: target.label,
+              ...(target.chatType ? { chatType: target.chatType } : {}),
+              confirmed: this.fresh.has(target.id),
+              unavailable:
+                this.paired(target.id) ||
+                this.claimed(target) ||
+                this.state.bindings.some((binding) => binding.targetId === target.id),
+            })),
+          }
+        : {}),
       bindings: this.state.bindings.map((binding) => ({
         sessionId: binding.sessionId,
         targetId: binding.targetId,

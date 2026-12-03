@@ -22,6 +22,7 @@ import {
 import { PlanModeRequestError, submitPlanCommand } from '@agnes/web-conversation/plan-mode'
 import { canSubmitComposer } from '@agnes/web-conversation/presentation'
 import type { AppSessionContext } from '../app.js'
+import { bindPendingDraftChannel, registerDraftChannelBridge } from '../channels/draft-channel-state.js'
 import { showCommandFeedback } from './command-feedback.js'
 import { isRefineCommand, runRefineCommand } from './refine-command.js'
 
@@ -440,11 +441,15 @@ export function createSubmissionController(
     context.renderer.pinToBottom()
     context.renderControls()
     // A prompt can remain pending for the entire run. Controls follow daemon state, not this promise.
+    const createdInThisSubmit = !session
     const work = submission.run(async () => {
       if (!session) {
         session = await prepareComposerSession()
       }
       if (!session) throw new Error(context.t('app.session.createFailed'))
+      await bindPendingDraftChannel({ sessionId: session.id, createdInThisSubmit })
+      if (!context.submissions.isCurrent(submission, session))
+        throw new Error(context.t('app.error.sessionChanged'))
       if (context.initialModelPending) {
         const selectedModel = context.initialModelPending
         const applied = await session.setModel({
@@ -638,6 +643,8 @@ export function createSubmissionController(
     })
     return attachmentSessionOpening
   }
+
+  registerDraftChannelBridge({ prepareComposerSession, submitComposer })
 
   return {
     imageSubmissionFrameBytes,

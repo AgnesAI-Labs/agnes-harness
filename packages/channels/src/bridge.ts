@@ -313,7 +313,7 @@ export async function startChannelBridge(
             unboundPolicy: row.instance.unboundPolicy ?? 'silent',
             connection: row.active?.status() ?? null,
             ...(row.failed ? { recovery: true, failed: row.failed } : {}),
-            ...row.bindings.summary(),
+            ...row.bindings.summary({ includeTargets: !row.failed }),
             pairings: (options.targets?.pairings(row.id) ?? []) as import('@agnes/protocol').JsonValue[],
           })),
         }
