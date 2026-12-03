@@ -45,6 +45,7 @@ describe('author API consistency', () => {
       'persistenceContract',
       'persistenceHostContract',
       'persistenceSqliteContract',
+      'verifyHeldReservationPrefixes',
     ])
     expect(releaseProblems(input)).toEqual([])
   })

@@ -22,12 +22,13 @@ describe('MemoryStorage', () => {
   it('lists only held reservations for literal and nested session prefixes', async () => {
     const s = new MemoryStorage()
     await verifyHeldReservationPrefixes(s)
+    const scope = await s.ensureRootScope('root', 100n)
     const ids = ['preflight:a:1', 'preflight:a:b:1', 'preflight:ab:1', 'other:%_:', 'preflight-u16:abcd:1']
     const permits = []
     for (const effectId of ids) {
       const permit = await s.reserve({
         rootTaskId: 'root',
-        scopeIds: [],
+        scopeIds: [scope.scopeId],
         qMicro: 0n,
         writerGeneration: 1,
         requestHash: 'hash',

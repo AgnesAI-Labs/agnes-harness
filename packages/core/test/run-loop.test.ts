@@ -264,6 +264,12 @@ describe('run loop', () => {
     )
     const provider = Object.assign(fakeProvider([toolTurn('read', {}), textTurn('summary')]), {
       models: () => [modelRecord('default', 'm')],
+      bindPricing: () => 1,
+      count: async (req: import('@agnes/protocol').RequestBody) => ({
+        source: 'provider' as const,
+        tokens: 200,
+        boundHash: req.derivedHash,
+      }),
     })
     const { session, log } = await openSession({
       provider,

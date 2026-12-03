@@ -44,6 +44,7 @@
     "TOOL_PARAMETERS_MAX_DEPTH",
     "TOOL_PATH_REFERENCES",
     "TOOL_POLICY_VERSION_PATTERN",
+    "budgetEffectIdError",
     "bundledExtensionManifest",
     "bundledPackageJson",
     "channelKind",

@@ -1204,7 +1204,11 @@ describe('Inference segment', () => {
       ]
       const provider = fakeProvider([script])
       let now = 1_757_203_200_000
-      if (kind === 'spent hard cap') provider.models = () => [modelRecord('default', 'm')]
+      if (kind === 'spent hard cap') {
+        provider.models = () => [modelRecord('default', 'm')]
+        provider.count = async (req) => ({ source: 'provider', tokens: 100, boundHash: req.derivedHash })
+        provider.bindPricing = () => 1
+      }
       const { session, log } = await openSession({ provider, clock: () => now })
       session.loopEvents.on('after_model_response', () => {
         if (kind === 'expired deadline') now += 60_000
@@ -2593,11 +2597,25 @@ it.each(['primary', 'custom'])(
     header[9] = 6
     const context: number[] = []
     const financial: number[] = []
-    for (const level of [0, 9]) {
+    for (const compressible of [false, true]) {
+      const stride = 256 * 4 + 1
+      const raw = Buffer.alloc(256 * stride)
+      if (!compressible) {
+        let state = 0x12345678
+        for (let y = 0; y < 256; y++) {
+          const row = y * stride
+          for (let i = 1; i < stride; i++) {
+            state ^= state << 13
+            state ^= state >>> 17
+            state ^= state << 5
+            raw[row + i] = state & 0xff
+          }
+        }
+      }
       const image = Buffer.concat([
         Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
         chunk('IHDR', header),
-        chunk('IDAT', deflateSync(Buffer.alloc(256 * (256 * 4 + 1)), { level })),
+        chunk('IDAT', deflateSync(raw, { level: compressible ? 9 : 0 })),
         chunk('IEND', Buffer.alloc(0)),
       ])
       const provider = fakeProvider([toolTurn('computer_use', {}), textTurn('done')])
