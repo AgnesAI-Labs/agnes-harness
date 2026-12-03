@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { McpServerConfig } from '../../../src/mcp/config.js'
 import { mcpPublicToolName, mcpStablePrefix } from '../../../src/mcp/naming.js'
 import type { McpConnection, RemoteToolIndexRow } from '../../../src/mcp/register.js'
-import type { McpCatalogHub, McpServerReadiness } from '../src/catalog-hub.js'
+import type { McpCatalogAdjustment, McpCatalogHub, McpServerReadiness } from '../src/catalog-hub.js'
 import { mcpServerExtension } from '../src/extension.js'
 
 function fakeApi() {
@@ -74,6 +74,7 @@ function fakeCatalogHub(): McpCatalogHub & {
   const removed: string[] = []
   const removedBy: (object | undefined)[] = []
   const states = new Map<string, McpServerReadiness>()
+  const adjusted = new Map<string, McpCatalogAdjustment>()
   return {
     readiness(serverId, _claimant, value) {
       if (value) states.set(serverId, value)
@@ -81,6 +82,13 @@ function fakeCatalogHub(): McpCatalogHub & {
     },
     unready() {
       return [...states.values()].filter((value) => value.state !== 'ready')
+    },
+    adjusted(serverId, _claimant, value) {
+      if (value) adjusted.set(serverId, value)
+      else adjusted.delete(serverId)
+    },
+    adjustments() {
+      return [...adjusted.values()]
     },
     upsert(serverId, rows, claimant) {
       upserts.push({ serverId, rows, ...(claimant ? { claimant } : {}) })

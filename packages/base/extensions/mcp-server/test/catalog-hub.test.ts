@@ -93,6 +93,25 @@ describe('createMcpCatalogHub', () => {
     expect(hub.unready()).toEqual([])
   })
 
+  it('lists servers whose catalog skipped or renamed tools; an empty adjustment or the claimant drops one', () => {
+    const hub = createMcpCatalogHub(new MemFts())
+    const first = {}
+    const wiki = { name: 'Wiki', skipped: [{ code: 'invalid-schema' as const, name: 'bad' }], renamed: [] }
+    hub.adjusted('wiki', first, wiki)
+    hub.adjusted('db', first, {
+      name: 'Database',
+      skipped: [],
+      renamed: [{ name: 'q', as: 'mcp__db__q_1a2b3c4d' }],
+    })
+    hub.adjusted('gh', first, { name: 'GitHub', skipped: [], renamed: [] })
+    expect(hub.adjustments().map((server) => server.name)).toEqual(['Database', 'Wiki'])
+    hub.adjusted('db', {})
+    hub.adjusted('db', first, { name: 'Database', skipped: [], renamed: [] })
+    expect(hub.adjustments()).toEqual([wiki])
+    hub.clear()
+    expect(hub.adjustments()).toEqual([])
+  })
+
   it('get reads through to the wrapped index, with no ownership check', () => {
     const index = new MemFts()
     const hub = createMcpCatalogHub(index)

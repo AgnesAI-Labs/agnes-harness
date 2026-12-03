@@ -4,6 +4,7 @@ import {
   type ToolIndexHit,
   type ToolIndexRow,
 } from '../../../src/mcp/index-table.js'
+import type { McpRenamedTool, McpSkippedTool } from '../../../src/mcp/register.js'
 import type { SeamAdaptersView } from '../../../src/seam-init.js'
 
 /**
@@ -53,6 +54,13 @@ export type McpCatalogHub = Readonly<{
   readiness(serverId: string, claimant: object, value?: McpServerReadiness): void
   /** Mounted servers that are not ready, ordered by name. */
   unready(): readonly McpServerReadiness[]
+  /**
+   * Records which of a server's tools its last catalog skipped or renamed, for the model's note.
+   * `undefined`, or nothing skipped or renamed, drops the server; the same claimant rule applies.
+   */
+  adjusted(serverId: string, claimant: object, value?: McpCatalogAdjustment): void
+  /** Servers whose catalog skipped or renamed tools, ordered by name. */
+  adjustments(): readonly McpCatalogAdjustment[]
   /** Read-through to the wrapped index; see `ToolIndex.search`. */
   search(query: string, limit: number): ToolIndexHit[]
   /** Read-through to the wrapped index; see `ToolIndex.get`. */
@@ -72,8 +80,26 @@ export class McpCatalogNameConflictError extends Error {
 /** A mounted MCP server's connection as the model is told about it: its tools are missing unless `ready`. */
 export type McpServerReadiness = Readonly<{ name: string; state: 'connecting' | 'failed' | 'ready' }>
 
+/** Tools of one mounted server the model is not shown as listed: skipped with a reason, or renamed. */
+export type McpCatalogAdjustment = Readonly<{
+  name: string
+  skipped: readonly McpSkippedTool[]
+  renamed: readonly McpRenamedTool[]
+}>
+
+type Claimed<T> = Map<string, { claimant: object; value: T }>
+
+function claim<T>(map: Claimed<T>, serverId: string, claimant: object, value: T | undefined): void {
+  if (value) map.set(serverId, { claimant, value })
+  else if (map.get(serverId)?.claimant === claimant) map.delete(serverId)
+}
+
+const byName = <T extends { name: string }>(map: Claimed<T>): T[] =>
+  [...map.values()].map((entry) => entry.value).sort((a, b) => a.name.localeCompare(b.name))
+
 export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
-  const readiness = new Map<string, { claimant: object; value: McpServerReadiness }>()
+  const readiness: Claimed<McpServerReadiness> = new Map()
+  const adjustments: Claimed<McpCatalogAdjustment> = new Map()
   /** Tool name -> the one serverId that currently owns it. */
   const owners = new Map<string, string>()
   /** serverId -> whoever made its latest upsert (only when the caller passed a claimant). */
@@ -114,16 +140,21 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
       owners.clear()
       claimants.clear()
       readiness.clear()
+      adjustments.clear()
     },
     readiness(serverId, claimant, value) {
-      if (value) readiness.set(serverId, { claimant, value })
-      else if (readiness.get(serverId)?.claimant === claimant) readiness.delete(serverId)
+      claim(readiness, serverId, claimant, value)
     },
     unready() {
-      return [...readiness.values()]
-        .map((entry) => entry.value)
-        .filter((value) => value.state !== 'ready')
-        .sort((a, b) => a.name.localeCompare(b.name))
+      return byName(readiness).filter((value) => value.state !== 'ready')
+    },
+    adjusted(serverId, claimant, value) {
+      const some = value && (value.skipped.length > 0 || value.renamed.length > 0)
+      if (some) claim(adjustments, serverId, claimant, value)
+      else if (adjustments.get(serverId)?.claimant === claimant) adjustments.delete(serverId)
+    },
+    adjustments() {
+      return byName(adjustments)
     },
     search(query, limit) {
       return index.search(query, limit)

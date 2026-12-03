@@ -88,6 +88,12 @@ export function mcpServerExtension(cfg: McpServerConfig, deps: McpServerExtensio
           sync: (connection, reportCatalog) =>
             registerRemoteToolsStrict(plugin, connection, cfg, {
               onCatalog: (rows) => deps.catalogHub.upsert(cfg.id, rows, claimant),
+              onAdjusted: (skipped, renamed) =>
+                deps.catalogHub.adjusted(cfg.id, claimant, {
+                  name: deps.displayName ?? cfg.id,
+                  skipped,
+                  renamed,
+                }),
               ...(reportCatalog
                 ? { onRemoteCatalog: (remote, skipped) => reportCatalog(catalogInfoOf(remote, skipped)) }
                 : {}),
@@ -123,6 +129,7 @@ export function mcpServerExtension(cfg: McpServerConfig, deps: McpServerExtensio
         disposal = handle.dispose().finally(() => {
           deps.catalogHub.remove(cfg.id, claimant)
           deps.catalogHub.readiness(cfg.id, claimant)
+          deps.catalogHub.adjusted(cfg.id, claimant)
         })
         return disposal
       }
