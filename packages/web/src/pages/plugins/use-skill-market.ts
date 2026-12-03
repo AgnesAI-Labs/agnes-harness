@@ -28,7 +28,7 @@ export type SkillMarketState = Readonly<{
 }>
 
 /** Loads the published Skill feed alongside installed runtime Skills for market matching. */
-export function useSkillMarket(enabled: boolean, workspaceId?: string) {
+export function useSkillMarket(enabled: boolean, workspaceId: string | undefined | null | false) {
   const [state, setState] = useState<SkillMarketState>({
     entries: [],
     feedStatus: 'empty',
@@ -39,6 +39,8 @@ export function useSkillMarket(enabled: boolean, workspaceId?: string) {
 
   const load = useCallback(
     async (force = false) => {
+      // Only a resolved workspace may read skills. An empty workspace list uses the default scope.
+      if (workspaceId === null || workspaceId === false) return
       setState((current) => ({ ...current, loading: true }))
       const [feedResult, contextResult] = await Promise.allSettled([
         ResourceAdminApi.skillFeed({ force }),
