@@ -14,7 +14,7 @@ import {
 import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { inspectJsonData, isHookEvent, type PluginCapabilities } from '@agnes/protocol'
 import { observePluginCapabilities } from '../plugin-capability-observer.js'
-import { refusedForParameters } from '../resources/management-refusal.js'
+import { mcpManageRefusal } from '../resources/management-refusal.js'
 import { hookTimeout } from './hook-options.js'
 import type { Lease } from './lease.js'
 import { pluginManageForCall } from './plugin-manage-binding.js'
@@ -344,7 +344,7 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
                                   },
                                   callSignal,
                                 ),
-                              refusedForParameters('mcp_manage'),
+                              mcpManageRefusal,
                             )
                             assertLive()
                             return result

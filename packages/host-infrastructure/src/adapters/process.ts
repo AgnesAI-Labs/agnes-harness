@@ -15,6 +15,8 @@ export function ptyRelayBinary(): string {
     ? join(here, 'native', 'pty-relay')
     : join(here, '../../dist/native/pty-relay')
 }
+/** How long output may still arrive after the process exits, before a pipe held elsewhere is let go. */
+const OUTPUT_DRAIN_MS = 1_000
 const dimensions = (columns: number, rows: number) => {
   if (![columns, rows].every((n) => Number.isInteger(n) && n >= 1 && n <= 1000))
     throw new Error('terminal dimensions must be integers between 1 and 1000')
@@ -60,8 +62,19 @@ export async function openLocalProcess(
   child.stderr!.on('data', (bytes: Buffer) => emit({ stream: 'stderr', text: stderr.write(bytes) }))
   let ended = false
   let stoppedProcesses: number | undefined, cleanupError: Error | undefined
+  let drain: ReturnType<typeof setTimeout> | undefined,
+    detachedOutput = false
   child.once('exit', () => {
     request.onExit?.()
+    // Node reports 'close' only once every holder of the pipes has let go. Stopping the process
+    // group does not reach a process that moved to its own session (a daemon such as nginx), which
+    // can keep stderr open for good: after a moment for the rest of the output, stop reading it.
+    if (!request.pty)
+      drain = setTimeout(() => {
+        detachedOutput = true
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+      }, OUTPUT_DRAIN_MS)
     if (windows || request.pty || !child.pid) return
     try {
       stoppedProcesses = stopProcessGroup(child.pid)
@@ -72,6 +85,7 @@ export async function openLocalProcess(
   const exited = new Promise<import('@agnes/extension-api').ProcessExit>((resolve) => {
     child.once('close', (code, signal) => {
       ended = true
+      clearTimeout(drain)
       emit({ stream: 'stdout', text: stdout.end() })
       emit({ stream: 'stderr', text: stderr.end() })
       resolve({
@@ -79,6 +93,7 @@ export async function openLocalProcess(
         ...(signal ? { signal } : {}),
         ...(cleanupError ? { error: cleanupError } : {}),
         ...(stoppedProcesses === undefined ? {} : { stoppedProcesses }),
+        ...(detachedOutput ? { detachedOutput: true as const } : {}),
       })
     })
   })

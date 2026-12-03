@@ -150,8 +150,22 @@ function reason(bytes: number, lines: number, limits: OutputLimits): string {
   return over.length === 2 ? `${over.join(' and ')} limits` : `${over[0]} limit`
 }
 
-const collapseNotice = (ref: ArtifactRef) =>
-  `[repeated output collapsed; full output stored at ${spillLocator(ref)}. To read it, call read with that full path, ?size= included]\n`
+/**
+ * How to read a stored full output, naming only the tools this request offers: a subagent may have
+ * neither read nor grep, and a tool named here that is not offered is called and fails. A runtime
+ * that cannot say keeps naming read and grep. A shell cannot open an artifact:// path.
+ */
+function storedOutputHint(ctx: Pick<ToolContext, 'tools'>, what: 'it' | 'the rest', paged: boolean): string {
+  const availability = ctx.tools?.availability
+  const offered = (name: string) => !availability || availability(name).status === 'offered'
+  if (offered('read'))
+    return `To read ${what}, call read with that full path, ?size= included${paged ? `, and an offset/limit${offered('grep') ? ', or grep that full path to search it' : ''}` : ''}`
+  if (offered('grep')) return 'To search it, grep that full path, ?size= included'
+  return 'No tool offered in this request can read it: work from what is shown here, and say what was left out if it matters'
+}
+
+const collapseNotice = (ctx: Pick<ToolContext, 'tools'>, ref: ArtifactRef) =>
+  `[repeated output collapsed; full output stored at ${spillLocator(ref)}. ${storedOutputHint(ctx, 'it', false)}]\n`
 
 export async function guardOutput(
   ctx: ToolContext,
@@ -163,7 +177,7 @@ export async function guardOutput(
   if (opts.collapse && ctx.collapseRepeatedOutput) {
     const collapsed = collapseRepeatedLines(text)
     const locatorSize = byteLength(
-      collapseNotice({ sha256: '0'.repeat(64), size: byteLength(text), mime: 'text/plain' }),
+      collapseNotice(ctx, { sha256: '0'.repeat(64), size: byteLength(text), mime: 'text/plain' }),
     )
     // A recovery locator can outweigh a short run. Never pay more context to announce a saving.
     if (byteLength(collapsed) + locatorSize < byteLength(text)) {
@@ -178,11 +192,11 @@ export async function guardOutput(
   const limits = outputLimits(ctx.outputMaxBytes)
   const lines = text.split('\n').length
   const bytes = byteLength(text)
-  const viewBytes = bytes + (collapseRef ? byteLength(collapseNotice(collapseRef)) : 0)
+  const viewBytes = bytes + (collapseRef ? byteLength(collapseNotice(ctx, collapseRef)) : 0)
   if (viewBytes <= limits.maxBytes && lines <= limits.maxLines) {
     if (!collapseRef) return { text, truncated: false }
     return {
-      text: collapseNotice(collapseRef) + text,
+      text: collapseNotice(ctx, collapseRef) + text,
       ref: collapseRef,
       truncated: false,
     }
@@ -192,7 +206,7 @@ export async function guardOutput(
   let stored: string
   try {
     ref = collapseRef ?? (await ctx.artifacts.put(new TextEncoder().encode(original), { mime }))
-    stored = `full output stored at ${spillLocator(ref)}. To read the rest, call read with that full path, ?size= included, and an offset/limit, or grep that full path to search it`
+    stored = `full output stored at ${spillLocator(ref)}. ${storedOutputHint(ctx, 'the rest', true)}`
   } catch (e) {
     // Truncate anyway. Handing back the untruncated text because the store is unavailable would
     // turn a storage failure into an unbounded context, which is the failure this guard exists to
@@ -308,7 +322,7 @@ export async function guardOutputSet(
   let stored: string
   try {
     ref = await ctx.artifacts.put(new TextEncoder().encode(manifest), { mime: 'application/json' })
-    stored = `full set stored at ${spillLocator(ref)}. To read it, call read with that full path, ?size= included, and an offset/limit, or grep that full path to search it; it is a JSON array with one entry per content block`
+    stored = `full set stored at ${spillLocator(ref)}. ${storedOutputHint(ctx, 'it', true)}; it is a JSON array with one entry per content block`
   } catch (e) {
     // Same failure mode guardOutput guards against: an artifact store outage must not turn into an
     // unbounded result just because the pointer that would have replaced it could not be written.

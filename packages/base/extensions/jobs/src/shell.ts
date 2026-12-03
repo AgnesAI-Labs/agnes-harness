@@ -4,6 +4,7 @@ import { guardedCommandResult } from '../../tools-core/src/guards/output.js'
 import {
   commandNotes,
   DEADLINE_ADVICE,
+  DETACHED_OUTPUT_NOTE,
   deadlineStop,
   deadlineWait,
   deadlineYield,
@@ -100,6 +101,7 @@ export async function runShellJob(
         ? `\n[processes this command started in the background (with & or nohup) keep running as background job ${id}; ${hint}]`
         : ''
     const outputNotes = commandNotes(ctx, job.signal ? -1 : (code ?? -1), job.stdout, job.stderr)
+    if (job.detachedOutput) outputNotes.push(DETACHED_OUTPUT_NOTE)
     return {
       structured: { jobId: id, status: job.status },
       ...(await guardedCommandResult(

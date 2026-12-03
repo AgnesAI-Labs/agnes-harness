@@ -2,7 +2,7 @@ import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extensio
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
 import { guardedCommandResult, guardedResult } from '../../tools-core/src/guards/output.js'
-import { deadlineWait } from '../../tools-core/src/shell-guidance.js'
+import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
 import { createPtyTools } from './pty-tools.js'
 import { type ShellJobs, standaloneShellJobs } from './registry.js'
 
@@ -78,7 +78,7 @@ export function createJobTools(jobs: ShellJobs) {
             structured: { jobId: job.id, status: job.status, cursor: job.cursor, gap: job.gap },
             ...(await guardedCommandResult(
               ctx,
-              `${job.gap ? '[output gap: job buffer discarded unread output]\n' : ''}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}\n[${status}; exit ${job.code ?? 'pending'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+              `${job.gap ? '[output gap: job buffer discarded unread output]\n' : ''}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}\n[${status}; exit ${job.code ?? 'pending'}]${job.truncated ? ' [capture limit reached]' : ''}`,
             )),
             details: { jobId: job.id, status: job.status, code: job.code, truncated: job.truncated },
           }
@@ -98,7 +98,12 @@ export function createJobTools(jobs: ShellJobs) {
           const job = await jobs.kill(ctx, args.jobId)
           jobs.acknowledge(ctx, job.id)
           return {
-            content: [{ type: 'text', text: `${job.id}: ${job.status}` }],
+            content: [
+              {
+                type: 'text',
+                text: `${job.id}: ${job.status}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}`,
+              },
+            ],
             structured: { jobId: job.id, status: job.status },
           }
         } catch (e) {
