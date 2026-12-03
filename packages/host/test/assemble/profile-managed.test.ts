@@ -239,7 +239,10 @@ it('publishes and retires a channel factory through current-profile managed reso
       output: { provider: manifest.id },
     })
     await publish(true)
-    expect(host.channelCatalog?.()).toEqual({ providers: [] })
+    expect(host.channelCatalog?.()).toEqual({
+      providers: [],
+      installedChannels: [{ packageId, state: 'disabled' }],
+    })
     await expect(host.profileServices!.call(check, { kind: 'local' })).rejects.toBeDefined()
     await publish(false)
     await expect(host.profileServices!.call(check, { kind: 'local' })).resolves.toMatchObject({
@@ -1169,6 +1172,394 @@ it('runs host-native session channel control plane across pinned generations, re
         { kind: 'local' },
       ),
     ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+  } finally {
+    await host.close()
+  }
+})
+
+it('reports installedChannels across active, disabled, failed, and untrusted states while omitting uninstalled packages', async () => {
+  const dataDir = scratch()
+  const profileDir = join(dataDir, 'profiles', 'local-dev')
+  mkdirSync(profileDir, { recursive: true })
+  const manifest = JSON.parse(
+    readFileSync(
+      new URL('../../../channels/testkit/fixtures/example-im.channel.json', import.meta.url),
+      'utf8',
+    ),
+  )
+  const managedChannel = {
+    id: 'channel',
+    scope: 'profile' as const,
+    artifact: { kind: 'in-process' as const },
+    listeners: [],
+    requires: [],
+    healthPath: '/health',
+    apiVersion: '1.0.0',
+    startupTimeoutMs: 1000,
+    shutdownTimeoutMs: 1000,
+  }
+  const inject = ['profileRuntime', 'services', 'providers']
+  const services = managedServiceCapabilities('channel', CHANNEL_CONFIG_SCHEMA)
+
+  const makeChannelDir = (
+    pkgId: string,
+    rowId: string,
+    providerId: string,
+    displayName: string,
+    provides: string[],
+    registerChannel = true,
+  ) => {
+    const dir = scratch()
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        name: pkgId,
+        version: '1.0.0',
+        type: 'module',
+        exports: './index.js',
+        agnes: {
+          metadata: {
+            displayName,
+            summary: `${displayName} summary`,
+            description: `${displayName} description`,
+          },
+          provides,
+          plugins: [
+            {
+              id: rowId,
+              export: 'main',
+              apiRange: '^5.5.0',
+              inject,
+              capabilities: {
+                store: true,
+                network: ['*'],
+                services,
+                managedServices: [managedChannel],
+              },
+            },
+          ],
+        },
+      }),
+    )
+    writeFileSync(
+      join(dir, 'index.js'),
+      registerChannel
+        ? `export const main = { inject: ${JSON.stringify(inject)},
+            apply(ctx) { ctx.profileRuntime.registerChannel({ id: ${JSON.stringify(providerId)},
+              version: '1.0.0', manifest: ${JSON.stringify({ ...manifest, id: providerId, displayName })}, create() { throw Error('unused') } }) }
+          }`
+        : `export const main = { inject: ${JSON.stringify(inject)}, apply() {} }`,
+    )
+    return dir
+  }
+
+  const activeId = '@sample/channel-active'
+  const failedId = '@sample/channel-failed'
+  const disabledId = '@sample/channel-disabled'
+  const untrustedId = '@sample/channel-untrusted'
+  const missingManifestId = '@sample/channel-enoent'
+  const activeDir = makeChannelDir(
+    activeId,
+    'ext:sample/channel-active',
+    'example-active',
+    'Active Channel',
+    ['channel'],
+  )
+  const failedDir = makeChannelDir(
+    failedId,
+    'ext:sample/channel-failed',
+    'example-failed',
+    'Failed Channel',
+    ['service'],
+  )
+  const missingDir = join(scratch(), 'missing-snapshot')
+
+  const makeSource = (
+    packageId: string,
+    directory: string,
+    hashChar: string,
+    trusted: boolean,
+    enabled?: boolean,
+  ): RuntimePluginSnapshot => {
+    const snapshotId = `sha256-${hashChar.repeat(64)}`
+    return {
+      snapshot: {
+        snapshotId,
+        profile: 'local-dev',
+        packageId,
+        version: '1.0.0',
+        integrity: snapshotId,
+        treeIntegrity: directory === missingDir ? snapshotId : hashDirectory(directory, { exclude: [] }),
+        capabilityHash: 'fixture',
+        directory,
+        contributions: [],
+      },
+      generation: 1,
+      trusted,
+      ...(enabled !== undefined ? { enabled } : {}),
+    }
+  }
+
+  const activeSource = makeSource(activeId, activeDir, 'a', true, true)
+  const failedSource = makeSource(failedId, failedDir, 'b', true, true)
+  const missingSource = makeSource(missingManifestId, missingDir, 'e', true, false)
+
+  const activeRow = createPluginRow({
+    id: 'ext:sample/channel-active',
+    plugin: `${activeId}@${activeSource.snapshot.snapshotId}/main`,
+    snapshotDigest: activeSource.snapshot.snapshotId,
+    exportName: 'main',
+    entryRevision: activeSource.snapshot.snapshotId,
+    extrasRevision: 'none',
+    mountRevision: 'host-ordinary-row:v1',
+    inject,
+    configReload: 'live',
+  })
+  const failedRow = createPluginRow({
+    id: 'ext:sample/channel-failed',
+    plugin: `${failedId}@${failedSource.snapshot.snapshotId}/main`,
+    snapshotDigest: failedSource.snapshot.snapshotId,
+    exportName: 'main',
+    entryRevision: failedSource.snapshot.snapshotId,
+    extrasRevision: 'none',
+    mountRevision: 'host-ordinary-row:v1',
+    inject,
+    configReload: 'live',
+  })
+
+  const makeLockEntry = (
+    integrityChar: string,
+    opts: {
+      trusted: boolean
+      enabled: boolean
+      displayName?: string
+      declaredProvides?: Array<'channel' | 'service' | 'tool'>
+      channelManaged?: boolean
+    },
+  ) => {
+    const integrity = `sha256-${integrityChar.repeat(64)}`
+    const now = '2026-01-01T00:00:00.000Z'
+    const base = {
+      version: '1.0.0',
+      integrity,
+      source: { type: 'file' as const, ref: `file:./${integrityChar}` },
+      trust: 'trusted' as const,
+      license: 'MIT',
+      state: { installed: now, trusted: opts.trusted ? now : null, enabled: opts.enabled },
+      dependencies: {},
+      previous: null,
+      ...(opts.declaredProvides ? { declaredProvides: opts.declaredProvides } : {}),
+      ...(opts.channelManaged
+        ? { declaredCapabilities: { store: true, managedServices: [managedChannel] } }
+        : {}),
+      ...(opts.displayName
+        ? {
+            metadata: {
+              displayName: opts.displayName,
+              summary: `${opts.displayName} summary`,
+              description: `${opts.displayName} description`,
+            },
+          }
+        : {}),
+    }
+    const trustDecision = opts.trusted
+      ? { integrity, capabilityHash: capabilityHash(base as never), decidedAt: now }
+      : undefined
+    return { ...base, ...(trustDecision ? { trustDecision } : {}) }
+  }
+
+  const lock = {
+    ...emptyLock('local-dev', '0.0.0'),
+    resolvedProfileHash: `sha256-${'0'.repeat(64)}`,
+    seams: {
+      approval: { provider: 'builtin' },
+      checkpoint: { provider: 'builtin' },
+      billing: { provider: 'builtin' },
+      verifier: { provider: 'builtin' },
+      repair: { provider: 'builtin' },
+      artifacts: { provider: 'builtin' },
+      principals: { provider: 'builtin' },
+    },
+    packages: {
+      [activeId]: makeLockEntry('a', {
+        trusted: true,
+        enabled: true,
+        displayName: 'Active Channel',
+        declaredProvides: ['channel'],
+        channelManaged: true,
+      }),
+      [failedId]: makeLockEntry('b', {
+        trusted: true,
+        enabled: true,
+        displayName: 'Failed Channel',
+        declaredProvides: ['service'],
+        channelManaged: true,
+      }),
+      [disabledId]: makeLockEntry('c', {
+        trusted: true,
+        enabled: false,
+        displayName: 'Disabled Channel',
+        declaredProvides: ['channel'],
+      }),
+      [untrustedId]: makeLockEntry('d', {
+        trusted: false,
+        enabled: false,
+        displayName: 'Untrusted Channel',
+        declaredProvides: ['service'],
+        channelManaged: true,
+      }),
+      '@sample/plain-tool': makeLockEntry('f', {
+        trusted: true,
+        enabled: true,
+        displayName: 'Plain Tool',
+        declaredProvides: ['tool'],
+      }),
+    },
+  }
+  writeLock(profileDir, lock as never)
+
+  const failRuntimeFor = new Set<string>([failedId])
+  const { host } = await createTestHost({
+    dataDir,
+    runtimePluginCatalogue: [activeSource, failedSource, missingSource],
+    extensionLoader: createLoader({
+      cacheDir: join(dataDir, 'cache'),
+      hostRoot: activeDir,
+      agnesVersion: '0.1.0',
+    }),
+    channelRuntime: async (provider, init) => {
+      init.onShutdown(async () => ({ state: 'settled' }))
+      if (failRuntimeFor.has(provider.manifest.displayName === 'Failed Channel' ? failedId : activeId))
+        throw Object.assign(new Error('boot failure'), { code: 'channel-credentials' })
+      init.ready()
+      return {
+        status: () => ({ provider: provider.id, instances: [] }),
+        session: async () => ({}),
+        binding: async () => ({}),
+      }
+    },
+    serviceAuthority: {
+      resolve: async () => ({
+        source: 'client-web',
+        subjectCredential: { kind: 'local' },
+        grants: [activeRow, failedRow].flatMap((r) =>
+          services.map((s) => ({ extension: pluginRowSource(r.id), name: s.name, range: '*' })),
+        ),
+      }),
+    },
+  })
+
+  try {
+    await host.applyRuntimeTarget(
+      buildRuntimeTarget({
+        rows: [activeRow, failedRow],
+        resources: { mcp: [], skills: {} },
+        resourceRevision: '0'.repeat(64),
+        compositeRevision: '0'.repeat(64),
+      }),
+    )
+    // Wait for both managed startup attempts (active -> ready, failed -> failed) to finish.
+    await expect(
+      host.profileServices!.call(
+        { extension: pluginRowSource(activeRow.id), service: 'channel.check', input: {} },
+        { kind: 'local' },
+      ),
+    ).resolves.toMatchObject({ output: { provider: 'example-active' } })
+    await expect(
+      host.profileServices!.call(
+        { extension: pluginRowSource(failedRow.id), service: 'channel.check', input: {} },
+        { kind: 'local' },
+      ),
+    ).rejects.toBeDefined()
+    await expect(
+      host.profileServices!.call(
+        { extension: pluginRowSource(failedRow.id), service: 'channel.status', input: {} },
+        { kind: 'local' },
+      ),
+    ).resolves.toMatchObject({ output: { state: 'failed', code: 'channel-credentials' } })
+
+    const catalog = host.channelCatalog?.() as {
+      providers: Array<{ packageId: string }>
+      installedChannels: Array<{ packageId: string; state: string; displayName?: string }>
+    }
+    expect(catalog.providers.map((p) => p.packageId).sort()).toEqual([activeId, failedId])
+    expect(catalog.installedChannels).toEqual([
+      { packageId: activeId, state: 'active', displayName: 'Active Channel' },
+      { packageId: disabledId, state: 'disabled', displayName: 'Disabled Channel' },
+      { packageId: failedId, state: 'failed', displayName: 'Failed Channel' },
+      { packageId: untrustedId, state: 'untrusted', displayName: 'Untrusted Channel' },
+    ])
+
+    // Uninstalling a package removes it from agnes-lock.json and immediately omits it from installedChannels.
+    const { [disabledId]: _disabled, [untrustedId]: _untrusted, ...nextPackages } = lock.packages
+    writeLock(profileDir, { ...lock, packages: nextPackages } as never)
+    const afterUninstall = host.channelCatalog?.() as {
+      installedChannels: Array<{ packageId: string; state: string; displayName?: string }>
+    }
+    expect(afterUninstall.installedChannels.map((c) => c.packageId)).toEqual([activeId, failedId])
+
+    // Without lockfile (catalogue-only mode), missing manifest (ENOENT) is skipped gracefully and untrusted/disabled/failed still classify.
+    const catalogOnlyDataDir = scratch()
+    const untrustedDir = makeChannelDir(
+      untrustedId,
+      'ext:sample/channel-untrusted',
+      'example-untrusted',
+      'Untrusted Dir',
+      ['channel'],
+    )
+    const brokenDir = makeChannelDir(
+      '@sample/channel-broken-apply',
+      'ext:sample/channel-broken',
+      'example-broken',
+      'Broken Apply',
+      ['channel'],
+      false,
+    )
+    let dynamicSources: RuntimePluginSnapshot[] = [
+      makeSource(untrustedId, untrustedDir, '1', false, false),
+      makeSource('@sample/channel-broken-apply', brokenDir, '2', true, true),
+      missingSource,
+    ]
+    const { host: fallbackHost } = await createTestHost({
+      dataDir: catalogOnlyDataDir,
+      runtimePluginCatalogue: dynamicSources,
+      runtimePluginSources: async () => dynamicSources,
+      extensionLoader: createLoader({
+        cacheDir: join(catalogOnlyDataDir, 'cache'),
+        hostRoot: untrustedDir,
+        agnesVersion: '0.1.0',
+      }),
+    })
+    try {
+      const fallbackCatalog = fallbackHost.channelCatalog?.() as {
+        providers: unknown[]
+        installedChannels: Array<{ packageId: string; state: string; displayName?: string }>
+      }
+      expect(fallbackCatalog.providers).toEqual([])
+      expect(fallbackCatalog.installedChannels).toEqual([
+        { packageId: '@sample/channel-broken-apply', state: 'failed', displayName: 'Broken Apply' },
+        { packageId: untrustedId, state: 'untrusted', displayName: 'Untrusted Dir' },
+      ])
+
+      // Removing a package from runtimePluginSources omits it after refresh.
+      dynamicSources = [dynamicSources[0]!]
+      await fallbackHost.applyRuntimeTarget(
+        buildRuntimeTarget({
+          rows: [],
+          resources: { mcp: [], skills: {} },
+          resourceRevision: '1'.repeat(64),
+          compositeRevision: '1'.repeat(64),
+        }),
+      )
+      const afterRemove = fallbackHost.channelCatalog?.() as {
+        installedChannels: Array<{ packageId: string; state: string; displayName?: string }>
+      }
+      expect(afterRemove.installedChannels).toEqual([
+        { packageId: untrustedId, state: 'untrusted', displayName: 'Untrusted Dir' },
+      ])
+    } finally {
+      await fallbackHost.close()
+    }
   } finally {
     await host.close()
   }

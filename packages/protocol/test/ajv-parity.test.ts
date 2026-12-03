@@ -7133,7 +7133,7 @@ const EXTENSION_SAMPLES: Record<string, Sample> = {
     note: 'Reviewed custom UI declarations bound props bytes and require keyboard accessibility',
   },
   PluginProvide: {
-    valid: 'tool',
+    valid: 'channel',
     invalid: ['unknown', '', 1],
     note: 'Declared capabilities are labels, not authority',
   },
@@ -8823,10 +8823,27 @@ const AppSamples: Record<string, Sample> = {
     note: 'App Server boundary shape',
   },
   AdminEmpty: { valid: {}, invalid: [{ extra: 1 }], note: 'App Server boundary shape' },
+  InstalledChannelSummary: {
+    valid: { packageId: '@acme/feishu', state: 'disabled', displayName: 'Feishu' },
+    invalid: [
+      {},
+      { packageId: '', state: 'active' },
+      { packageId: '@acme/feishu', state: 'unknown' },
+      { packageId: '@acme/feishu', state: 'active', extra: true },
+    ],
+    note: 'Installed channel package state summary',
+  },
   ChannelCatalogResult: {
-    valid: { providers: [] },
-    invalid: [{}, { providers: 'invalid' }],
-    note: 'Read-only active channel descriptors',
+    valid: {
+      providers: [],
+      installedChannels: [{ packageId: '@acme/feishu', state: 'active', displayName: 'Feishu' }],
+    },
+    invalid: [
+      {},
+      { providers: 'invalid' },
+      { providers: [], installedChannels: [{ packageId: '@acme/feishu', state: 'unknown' }] },
+    ],
+    note: 'Read-only active channel descriptors and installed channel states',
   },
   ChannelPairingParams: {
     valid: { action: 'revoke', pairingId: 'a'.repeat(32) },

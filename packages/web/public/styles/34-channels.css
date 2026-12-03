@@ -611,4 +611,39 @@
   .channel-selected > .agh-tag {
     margin-inline-start: auto;
   }
+  .channel-package-banners {
+    display: grid;
+    gap: var(--s8);
+  }
+  .channel-package-banner-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s12);
+  }
+  .channel-package-banner-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s8);
+  }
+  .channel-credential-group {
+    display: grid;
+    gap: var(--s8);
+  }
+  .channel-credential-inline {
+    min-width: 0;
+  }
+  .channel-credential-docs {
+    color: var(--agnes-text-secondary);
+    text-decoration: underline;
+    font-size: 0.75rem;
+  }
+  .channel-mode-section {
+    display: grid;
+    gap: var(--s12);
+  }
+  .channel-mode-section > p {
+    margin: 0;
+  }
 }

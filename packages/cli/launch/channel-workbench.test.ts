@@ -4,7 +4,13 @@ import { expect, it, vi } from 'vitest'
 import { ChannelRefusal } from './channel-dedicated.js'
 import { channelWorkbench } from './channel-workbench.js'
 
-function fixture() {
+function fixture(
+  installedChannels?: Array<{
+    packageId: string
+    state: 'active' | 'disabled' | 'failed' | 'untrusted'
+    displayName?: string
+  }>,
+) {
   let approved = true
   let recovery = false
   let configuration = { instances: [] as Record<string, unknown>[] }
@@ -22,6 +28,7 @@ function fixture() {
             manifest: { id: 'chat', credentials: { required: ['appId', 'appSecret'], optional: ['token'] } },
           },
         ],
+        ...(installedChannels !== undefined ? { installedChannels } : {}),
       }
     if (params.service === 'channel.configuration') return { output: structuredClone(configuration) }
     if (params.service === 'channel.check')
@@ -393,14 +400,26 @@ it.each([
 })
 
 it('availability calls only channels.catalog without fanning out session.list or channel.check', async () => {
-  const f = fixture()
+  const installed = [
+    { packageId: '@sample/chat', state: 'active' as const, displayName: 'Chat' },
+    { packageId: '@sample/slack', state: 'disabled' as const },
+  ]
+  const f = fixture(installed)
   const result = await f.api.availability()
   expect(result).toMatchObject({
     providers: [{ extension: 'plugin/chat', manifest: { id: 'chat' } }],
+    installedChannels: installed,
   })
   expect(f.call).toHaveBeenCalledTimes(1)
   expect(f.call).toHaveBeenCalledWith('_agnes/v1/channels.catalog', {})
   expect(f.client.session.list).not.toHaveBeenCalled()
+
+  // Backward compatibility when an older daemon omits installedChannels.
+  const legacy = fixture()
+  expect(await legacy.api.availability()).toMatchObject({
+    providers: [{ extension: 'plugin/chat' }],
+    installedChannels: [],
+  })
 })
 
 it('configureConnection creates standalone bot-* connections, edits bot/s/d connections, and enforces validation', async () => {

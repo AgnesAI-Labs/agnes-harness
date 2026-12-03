@@ -1,4 +1,4 @@
-import type { ChannelManifest, JsonValue, SessionMeta } from '@agnes/protocol'
+import type { ChannelManifest, InstalledChannelSummary, JsonValue, SessionMeta } from '@agnes/protocol'
 
 export type Provider = {
   extension: string
@@ -9,10 +9,18 @@ export type Provider = {
   configSchema: Record<string, unknown>
   bindingAvailable: boolean
 }
+export type ChannelAvailability = {
+  providers: Provider[]
+  installedChannels: InstalledChannelSummary[]
+}
 export type Instance = {
   id: string
-  workspace: string
-  agent: string
+  label?: string
+  mode?: 'shared' | 'dedicated'
+  allowedWorkspaces?: string[]
+  unboundPolicy?: 'guide' | 'auto-create' | 'silent'
+  workspace?: string
+  agent?: string
   credentialRefs: Record<string, string>
   allowFrom: string[]
   requireMention: boolean
@@ -55,7 +63,11 @@ export type ChannelGroup = {
   instances: ManagedInstance[]
   error?: boolean
 }
-export type ChannelOverview = { channels: ChannelGroup[]; sessions: SessionMeta[] }
+export type ChannelOverview = {
+  channels: ChannelGroup[]
+  sessions: SessionMeta[]
+  installedChannels?: InstalledChannelSummary[]
+}
 export type ChannelContext = {
   sessionId: string
   title: string

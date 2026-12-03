@@ -143,11 +143,27 @@
         }
       }
     },
+    "InstalledChannelSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["packageId", "state"],
+      "properties": {
+        "packageId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "state": { "enum": ["active", "disabled", "failed", "untrusted"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 160 }
+      }
+    },
     "ChannelCatalogResult": {
       "type": "object",
       "additionalProperties": false,
       "required": ["providers"],
-      "properties": { "providers": { "type": "array", "items": { "$ref": "#/$defs/JsonValue" } } }
+      "properties": {
+        "providers": { "type": "array", "items": { "$ref": "#/$defs/JsonValue" } },
+        "installedChannels": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/InstalledChannelSummary" }
+        }
+      }
     },
     "ChannelPairingParams": {
       "description": "Channel pairing administration. Minting a pairing code requires a person's approval: the first call returns an approval-required receipt and the call repeated with the same operationId after approval returns the code once.",

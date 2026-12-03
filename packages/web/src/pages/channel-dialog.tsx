@@ -1,13 +1,13 @@
 import { CREDENTIALS_CHANGED, CredentialsApi } from '@agnes/resource-control-web/credentials-api'
 import { Button, ChannelIcon, Dialog, Field, Select, useDocumentLanguage } from '@agnes/web-ui'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { DedicatedSetup } from './channel-dedicated.js'
 import { type ChannelDialogRequest, channelDialogState, closeChannelDialog } from './channel-dialog-state.js'
 import { useChannelOverview } from './channel-model.js'
 import { channelName } from './channel-name.js'
 import { ChannelStatus, channelConnectionState } from './channel-presentation.js'
 import { ChannelSetup } from './channel-setup.js'
 import type { ManagedInstance } from './channel-types.js'
+import { ConnectionWizard } from './channel-wizard.js'
 import type { HomePageData } from './host.js'
 
 export function ChannelDialogHost({ data }: { data: HomePageData }) {
@@ -17,7 +17,7 @@ export function ChannelDialogHost({ data }: { data: HomePageData }) {
 
 function ChannelDialog({ data, request }: { data: HomePageData; request: ChannelDialogRequest }) {
   const zh = useDocumentLanguage() === 'zh-CN'
-  const { overview, error, refresh } = useChannelOverview(data)
+  const { overview, error, refresh } = useChannelOverview(data, true)
   const [step, setStep] = useState(1)
   const [extension, setExtension] = useState(request.extension)
   const [sessionId, setSessionId] = useState(request.sessionId ?? '')
@@ -44,10 +44,9 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
       window.removeEventListener(CREDENTIALS_CHANGED, load)
     }
   }, [api])
-  // A dedicated connection is only configured, never bound, so it needs no session binding service.
-  const dedicated = request.dedicated === true
+  const sessionFlow = Boolean((request.sessionId || request.rebind) && !request.dedicated)
   const usable = (item: { provider: { bindingAvailable: boolean }; error?: boolean }) =>
-    (dedicated || item.provider.bindingAvailable) && !item.error
+    (!sessionFlow || item.provider.bindingAvailable) && !item.error
   const group = overview?.channels.find((item) => item.provider.extension === extension && usable(item))
   const session = overview?.sessions.find((item) => item.sessionId === sessionId)
   const existing = group?.instances.find((item) => item.id === request.instanceId)
@@ -61,17 +60,17 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
       size="md"
       className="channel-dialog"
       title={
-        dedicated
+        editing
           ? zh
-            ? '新建专用连接'
-            : 'Create a dedicated connection'
-          : editing
+            ? '编辑机器人连接'
+            : 'Edit bot connection'
+          : sessionFlow
             ? zh
-              ? '编辑渠道连接'
-              : 'Edit channel connection'
-            : zh
               ? '连接渠道'
               : 'Connect a channel'
+            : zh
+              ? '添加机器人连接'
+              : 'Add bot connection'
       }
       footer={null}
       onCancel={closeChannelDialog}
@@ -81,10 +80,10 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
         {!editing && (
           <ol
             className="channel-steps"
-            aria-label={dedicated ? (zh ? '创建步骤' : 'Creation steps') : zh ? '绑定步骤' : 'Binding steps'}
+            aria-label={sessionFlow ? (zh ? '绑定步骤' : 'Binding steps') : zh ? '配置步骤' : 'Setup steps'}
           >
             {[zh ? '选择渠道' : 'Channel', zh ? '连接机器人' : 'Connection', zh ? '绑定会话' : 'Session']
-              .slice(0, dedicated ? 2 : 3)
+              .slice(0, sessionFlow ? 3 : 2)
               .map((label, index) => (
                 <li key={label} data-active={index === (!group ? 0 : step)}>
                   <span>{index + 1}</span>
@@ -103,13 +102,13 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
         {overview && !group && !editing && (
           <>
             <p className="channel-muted">
-              {dedicated
+              {sessionFlow
                 ? zh
-                  ? '选择要新建专用连接的渠道。'
-                  : 'Choose the channel for the dedicated connection.'
-                : zh
                   ? '将当前会话连接到你使用的聊天工具。'
-                  : 'Continue this session in your chat app.'}
+                  : 'Continue this session in your chat app.'
+                : zh
+                  ? '选择要配置的机器人渠道，无需先创建会话。'
+                  : 'Choose a messaging channel to configure a bot connection.'}
             </p>
             <div className="channel-picker">
               {overview.channels.map((item) => (
@@ -166,17 +165,19 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
                 </Button>
               )}
             </div>
-            {dedicated && (
-              <DedicatedSetup
-                key={group.provider.extension}
+            {!sessionFlow && (
+              <ConnectionWizard
+                key={`${group.provider.extension}:${request.instanceId ?? ''}:${request.dedicated ? 'dedicated' : 'shared'}`}
                 data={data}
                 group={error ? { ...group, error: true } : group}
+                existing={selected}
+                initialMode={request.dedicated ? 'dedicated' : undefined}
                 credentials={credentials}
                 zh={zh}
                 onRefresh={() => void refresh()}
               />
             )}
-            {!dedicated && (!request.sessionId || request.rebind) && (
+            {sessionFlow && (!request.sessionId || request.rebind) && (
               <Field label={zh ? '绑定到会话' : 'Session'}>
                 <Select
                   aria-label={zh ? '绑定到会话' : 'Session'}
@@ -189,19 +190,19 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
                 />
               </Field>
             )}
-            {!dedicated && request.sessionId && !session && (
+            {sessionFlow && request.sessionId && !session && (
               <p role="alert">
                 {zh ? '当前会话不可用，请先发送消息创建会话。' : 'Send a message to create a session first.'}
               </p>
             )}
-            {!dedicated && !sessionId && (
+            {sessionFlow && !sessionId && (
               <p className="channel-muted">
                 {zh
                   ? '选择一个已有会话，或先返回聊天发送第一条消息。'
                   : 'Choose an existing session, or send your first message in chat.'}
               </p>
             )}
-            {!dedicated && session && (
+            {sessionFlow && session && (
               <ChannelSetup
                 key={`${group.provider.extension}:${sessionId}:${request.instanceId ?? ''}`}
                 data={data}

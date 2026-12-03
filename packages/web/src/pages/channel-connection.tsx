@@ -1,5 +1,5 @@
 import { withRemoteFrontend } from '@agnes/protocol'
-import { Button, Disclosure, useDocumentLanguage } from '@agnes/web-ui'
+import { Button, Disclosure, MetaText, useDocumentLanguage } from '@agnes/web-ui'
 import { useEffect, useRef, useState } from 'react'
 import { openChannelDialog } from './channel-dialog-state.js'
 import { channelsChanged } from './channel-model.js'
@@ -65,10 +65,19 @@ export function ConnectionCard({
       setBusy(false)
     }
   }
-  const sessionId = row.bindings[0]?.sessionId ?? row.intendedSession?.sessionId
   const first = row.bindings[0]
   const title =
-    first?.sessionTitle || row.intendedSession?.title || (zh ? '尚未绑定会话' : 'No session bound')
+    row.label ||
+    first?.sessionTitle ||
+    row.intendedSession?.title ||
+    (zh ? '尚未绑定会话' : 'No session bound')
+  const workspaceSummary =
+    row.workspace ||
+    (row.allowedWorkspaces?.length
+      ? row.allowedWorkspaces.join(', ')
+      : zh
+        ? '全部已授权工作区'
+        : 'All authorized workspaces')
   return (
     <article className="channel-connection" data-instance-id={row.id} hidden={hidden}>
       <div className="channel-connection-summary">
@@ -83,6 +92,11 @@ export function ConnectionCard({
               </a>
             ) : (
               <strong title={title}>{title}</strong>
+            )}
+            {row.mode && (
+              <MetaText>
+                {row.mode === 'dedicated' ? (zh ? '专用' : 'Dedicated') : zh ? '共享' : 'Shared'}
+              </MetaText>
             )}
             {row.bindings.length > 1 && (
               <span className="channel-count" title={zh ? '绑定会话数' : 'Bound sessions'}>
@@ -120,12 +134,8 @@ export function ConnectionCard({
         <ChannelStatus state={channelConnectionState(row.connection)} zh={zh} />
         <Button
           size="small"
-          disabled={
-            busy || removing || !!pending.current || row.unavailable || !group.provider.bindingAvailable
-          }
-          onClick={() =>
-            openChannelDialog({ extension: group.provider.extension, instanceId: row.id, sessionId })
-          }
+          disabled={busy || removing || !!pending.current || row.unavailable}
+          onClick={() => openChannelDialog({ extension: group.provider.extension, instanceId: row.id })}
         >
           {zh ? '配置与绑定' : 'Manage connection'}
         </Button>
@@ -149,7 +159,7 @@ export function ConnectionCard({
             </div>
             <div>
               <dt>{zh ? '工作区' : 'Workspace'}</dt>
-              <dd>{row.workspace}</dd>
+              <dd>{workspaceSummary}</dd>
             </div>
           </dl>
           {row.bindings.map((binding) => (

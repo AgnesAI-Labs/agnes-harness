@@ -248,7 +248,7 @@ function publish(
     activationBarrier: ctx.activationBarrier,
     approvalGrants: t.approvalGrantControl.management,
     profileServices,
-    ...channelControls(f.proc, ctx.profile.name, pairing, ctx.deps.log, c.kernelStage.kernel, t.seams),
+    ...channelControls(ctx, f.proc, pairing, c.kernelStage.kernel, t),
     serviceBinding: (names) => e.host.services.binding(names),
     callService: servicesInvocation.call,
     inspectService: servicesInvocation.inspect,

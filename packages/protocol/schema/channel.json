@@ -239,6 +239,40 @@
                 "type": "string",
                 "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
               }
+            },
+            "fields": {
+              "description": "Optional UI metadata per credential slot (localized labels, placeholders, and HTTPS documentation links).",
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+              },
+              "maxProperties": 32,
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "label": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["en"],
+                    "properties": {
+                      "en": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+                      "zh-CN": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" }
+                    }
+                  },
+                  "placeholder": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "docsUrl": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "format": "agnes-plugin-docs-url"
+                  }
+                }
+              }
             }
           }
         },

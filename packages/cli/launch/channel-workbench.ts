@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import {
   type ChannelManifest,
   configurationRevision,
+  type InstalledChannelSummary,
   type JsonValue,
   type ProfileServiceReceipt,
   type SessionMeta,
@@ -91,9 +92,19 @@ function sessionChannelActions(client: Client) {
 
 /** Private loopback workbench contract. Session facts and configuration merges stay server-owned. */
 export function channelWorkbench(client: Client, profile: string) {
-  const catalog = async () =>
-    (await client.call<{ providers: Provider[] }>('_agnes/v1/channels.catalog', {})).providers
-  const availability = async () => ({ providers: await catalog() })
+  const catalogResponse = () =>
+    client.call<{ providers: Provider[]; installedChannels?: InstalledChannelSummary[] }>(
+      '_agnes/v1/channels.catalog',
+      {},
+    )
+  const catalog = async () => (await catalogResponse()).providers
+  const availability = async () => {
+    const response = await catalogResponse()
+    return {
+      providers: response.providers,
+      installedChannels: response.installedChannels ?? [],
+    }
+  }
   const scoped = async <T>(
     extension: string,
     service: string,

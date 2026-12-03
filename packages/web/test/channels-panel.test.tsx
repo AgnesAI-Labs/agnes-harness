@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 
-import { CredentialsApi } from '@agnes/resource-control-web/credentials-api'
+import { CredentialError, CredentialsApi } from '@agnes/resource-control-web/credentials-api'
 import { getByRole } from '@testing-library/dom'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -76,40 +76,58 @@ it('previews instances, folds groups without losing open details, and expands al
   }
 })
 
-it('creates a dedicated connection that binds no session and ends when it exists', async () => {
-  const credentials = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
-  vi.spyOn(CredentialsApi.prototype, 'context').mockRejectedValue(new Error('offline'))
+it('renders a single primary Add bot connection CTA, creates standalone bot-* connections via configureConnection, saves inline secrets to secret://, and auto-resumes pending approval', async () => {
+  const canary = 'SYNTHETIC_INLINE_BOT_SECRET_99142'
+  const writable: Awaited<ReturnType<CredentialsApi['context']>> = {
+    profile: 'local-dev',
+    clientId: 'test',
+    permissions: ['packages.read', 'packages.activate', 'credentials.read', 'credentials.write'],
+    readOnly: false,
+  }
+  const contextSpy = vi.spyOn(CredentialsApi.prototype, 'context').mockResolvedValue(writable)
+  const listSpy = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
+  const createSpy = vi.spyOn(CredentialsApi.prototype, 'create').mockResolvedValue({
+    id: 'secret://generic/feishu-bot-secret',
+    label: 'Feishu App Secret',
+    kind: 'api-key',
+    createdAt: '2026-12-03T00:00:00Z',
+    references: [],
+  })
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   const language = document.documentElement.lang
   document.documentElement.lang = 'en'
   const provider = {
     extension: 'plugin/feishu',
-    bindingAvailable: true,
+    bindingAvailable: false,
     configSchema: { type: 'object', properties: {} },
-    manifest: { id: 'feishu', displayName: 'Feishu', credentials: { required: [], optional: [] } },
-  }
-  const existing = {
-    id: 's-123456abcdef-123456',
-    workspace: 'D:/work',
-    agent: 'default',
-    credentialRefs: {},
-    allowFrom: [],
-    requireMention: true,
-    version: 1,
-    connection: { channel: 'connected', daemon: 'connected' },
-    unavailable: false,
-    bindings: [
-      { sessionId: 'current', sessionTitle: 'Planning', targetId: 'peer', label: 'Team', state: 'active' },
-    ],
+    manifest: {
+      id: 'feishu',
+      displayName: 'Feishu',
+      credentials: {
+        required: ['appSecret'],
+        optional: ['verifyToken'],
+        fields: {
+          appSecret: {
+            label: { en: 'App Secret', 'zh-CN': '应用密钥' },
+            placeholder: 'Paste your Feishu App Secret',
+            docsUrl: 'https://open.feishu.cn/document/app-secret',
+          },
+          verifyToken: {
+            label: { en: 'Verification Token' },
+            docsUrl: 'javascript:alert(1)',
+          },
+        },
+      },
+    },
   }
   let outcome: 'approval-required' | 'completed' | 'conflict' | 'refused' | 'exists' | 'lost' =
     'approval-required'
   const call = vi.fn(async (method: string, _params?: unknown) => {
     if (method === 'channels.overview')
       return {
-        sessions: [{ sessionId: 'current', title: 'Planning', cwd: 'D:/work' }],
-        channels: [{ provider, configurationRevision: 'revision', instances: [existing] }],
+        sessions: [],
+        channels: [{ provider, configurationRevision: 'revision-v2', instances: [] }],
       }
     if (method === 'channels.dedicatedContext')
       return {
@@ -118,21 +136,27 @@ it('creates a dedicated connection that binds no session and ends when it exists
         agentTitle: { en: 'General assistant', 'zh-CN': '通用助手' },
         workspaces: [{ workspaceId: 'w-team', name: 'Team', path: '/work/team' }],
       }
-    if (method === 'channels.configureDedicated' && outcome === 'refused')
+    if (method === 'channels.configureConnection' && outcome === 'refused')
       throw Object.assign(new Error('Channel operation was not confirmed'), { code: 'CHANNEL_REFUSED' })
-    if (method === 'channels.configureDedicated' && outcome === 'exists')
+    if (method === 'channels.configureConnection' && outcome === 'exists')
       throw Object.assign(new Error('Channel operation was not confirmed'), {
         code: 'CHANNEL_REFUSED',
         reason: 'exists',
       })
-    if (method === 'channels.configureDedicated' && outcome === 'lost') throw new Error('lost response')
-    if (method === 'channels.configureDedicated')
+    if (method === 'channels.configureConnection' && outcome === 'lost') throw new Error('lost response')
+    if (method === 'channels.configureConnection')
       return {
         receipt:
           outcome === 'conflict'
             ? { state: 'refused', operationId: 'op', code: 'REVISION_CONFLICT' }
-            : { state: outcome, operationId: 'op' },
-        instanceId: 'd-0123456789ab',
+            : outcome === 'approval-required'
+              ? {
+                  state: 'approval-required',
+                  operationId: 'op',
+                  decision: { id: 'dec-channel-1', revision: 1 },
+                }
+              : { state: outcome, operationId: 'op' },
+        instanceId: 'bot-feishu-1a2b3c',
       }
     throw new Error(`unexpected ${method}`)
   })
@@ -140,7 +164,7 @@ it('creates a dedicated connection that binds no session and ends when it exists
   const data = {
     call,
     requestProfileApproval,
-    sessionId: () => 'current',
+    sessionId: () => undefined,
     openSettings: vi.fn(),
   } as unknown as HomePageData
   const button = (name: string) =>
@@ -151,6 +175,17 @@ it('creates a dedicated connection that binds no session and ends when it exists
     [...document.querySelectorAll<HTMLButtonElement>('.channel-dialog .channel-choice')].find((item) =>
       item.textContent?.includes(name),
     )
+  const setInput = async (input: HTMLInputElement, next: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, next)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  const noCanary = () =>
+    !document.body.innerHTML.includes(canary) &&
+    ![...document.querySelectorAll<HTMLInputElement>('input')].some((input) =>
+      input.value.includes(canary),
+    ) &&
+    !JSON.stringify(call.mock.calls).includes(canary)
   try {
     await act(async () =>
       root.render(
@@ -160,91 +195,150 @@ it('creates a dedicated connection that binds no session and ends when it exists
         ]),
       ),
     )
-    await vi.waitFor(() => expect(button('Add dedicated connection')).toBeTruthy())
-    await act(async () => button('Add dedicated connection')!.click())
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="channel-add-connection"]')).toBeTruthy())
+    // Header has ONE primary CTA and no duplicate dedicated sibling button.
+    const headerActions = host.querySelectorAll<HTMLButtonElement>('.channel-page-actions button')
+    expect(headerActions).toHaveLength(1)
+    expect(headerActions[0]?.textContent?.trim()).toBe('Add bot connection')
+    expect(button('Add dedicated connection')).toBeUndefined()
+
+    await act(async () => headerActions[0]!.click())
     await vi.waitFor(() => expect(document.querySelector('.channel-dialog')).toBeTruthy())
     const steps = () => [...document.querySelectorAll('.channel-steps li')].map((item) => item.textContent)
     expect(steps().join(' ')).not.toContain('Session')
+
+    // Standalone bot creation works even when provider.bindingAvailable === false and sessions === [].
     await act(async () => choose('Feishu')!.click())
-    await vi.waitFor(() => expect(document.body.textContent).toContain('/work/team'))
-    expect(call).toHaveBeenCalledWith('channels.dedicatedContext', { extension: 'plugin/feishu' })
+    const inlineSecret = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLInputElement>(
+        '[data-testid="channel-credential-inline-appSecret"]',
+      )
+      expect(node).not.toBeNull()
+      return node!
+    })
+    expect(inlineSecret.type).toBe('password')
+    expect(inlineSecret.placeholder).toBe('Paste your Feishu App Secret')
+    expect(document.body.textContent).toContain('App Secret')
+    expect(
+      document
+        .querySelector<HTMLAnchorElement>('[data-testid="channel-credential-docs-appSecret"]')
+        ?.getAttribute('href'),
+    ).toBe('https://open.feishu.cn/document/app-secret')
+    expect(document.querySelector('[data-testid="channel-credential-docs-verifyToken"]')).toBeNull()
+
+    // Enter connection label and inline secret (never sent as plaintext to configureConnection).
+    const labelInput = document.querySelector<HTMLInputElement>('[data-testid="channel-connection-label"]')!
+    await setInput(labelInput, 'Engineering Bot')
+    await setInput(inlineSecret, canary)
+
     await act(async () => button('Create connection')!.click())
-    expect(requestProfileApproval).toHaveBeenCalledWith({ state: 'approval-required', operationId: 'op' })
+    await vi.waitFor(() => expect(createSpy).toHaveBeenCalledWith('Feishu App Secret', canary))
+    expect(noCanary()).toBe(true)
+    expect(requestProfileApproval).toHaveBeenCalledTimes(1)
+
+    // An unrelated decision event does NOT replay the pending operation.
+    await act(async () =>
+      window.dispatchEvent(
+        new CustomEvent('agnes:decisions-changed', { detail: { decisionId: 'dec-other' } }),
+      ),
+    )
+    expect(call.mock.calls.filter(([method]) => method === 'channels.configureConnection')).toHaveLength(1)
+
+    // Resolving the decision auto-resumes the EXACT pending operationId without clicking Continue.
     outcome = 'completed'
-    await act(async () => button('Continue creating')!.click())
-    await vi.waitFor(() => expect(document.body.textContent).toContain('Dedicated connection created'))
-    expect(document.body.textContent).toContain('Instance ID: d-0123456789ab')
-    const sent = call.mock.calls.filter(([method]) => method === 'channels.configureDedicated')
+    await act(async () => window.dispatchEvent(new CustomEvent('agnes:decisions-changed')))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('bot-feishu-1a2b3c'))
+
+    const sent = call.mock.calls.filter(([method]) => method === 'channels.configureConnection')
     expect(sent).toHaveLength(2)
     expect(sent[0]![1]).toEqual(sent[1]![1])
     expect(sent[0]![1]).toEqual({
       extension: 'plugin/feishu',
-      workspaceId: 'w-team',
-      instanceId: 'd-0123456789ab',
-      credentialRefs: {},
+      label: 'Engineering Bot',
+      mode: 'shared',
+      unboundPolicy: 'silent',
+      credentialRefs: { appSecret: 'secret://generic/feishu-bot-secret' },
       config: {},
       allowFrom: [],
       requireMention: true,
-      configurationRevision: 'revision',
+      configurationRevision: 'revision-v2',
       operationId: expect.any(String),
     })
-    // The flow ends: no session step, no binding controls, no session or binding call.
-    expect(steps().join(' ')).not.toContain('Session')
-    expect(document.body.textContent).not.toContain('Bind later')
     expect(
       call.mock.calls.some(([method]) => ['channels.context', 'channels.configure'].includes(method)),
     ).toBe(false)
+    expect(noCanary()).toBe(true)
     await act(async () => button('Done')!.click())
     await vi.waitFor(() => expect(document.querySelector('.channel-dialog')).toBeNull())
 
-    // A configuration changed elsewhere is reported as nothing saved; a retry starts over.
+    // Switching to Dedicated mode inside the unified wizard loads workspace & agent and handles conflict/refusal/retry.
     outcome = 'conflict'
-    await act(async () => button('Add dedicated connection')!.click())
+    await act(async () => headerActions[0]!.click())
     await act(async () => choose('Feishu')!.click())
-    await vi.waitFor(() => expect(button('Create connection')).toBeTruthy())
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="channel-mode-dedicated"]')).toBeTruthy(),
+    )
+    await act(async () =>
+      document.querySelector<HTMLInputElement>('[data-testid="channel-mode-dedicated"]')?.click(),
+    )
+    await vi.waitFor(() => expect(document.body.textContent).toContain('/work/team'))
+    expect(call).toHaveBeenCalledWith('channels.dedicatedContext', { extension: 'plugin/feishu' })
+    const secretAgain = document.querySelector<HTMLInputElement>(
+      '[data-testid="channel-credential-inline-appSecret"]',
+    )!
+    await setInput(secretAgain, 'SYNTHETIC_SECOND_SECRET')
     await act(async () => button('Create connection')!.click())
     await vi.waitFor(() => expect(document.body.textContent).toContain('Nothing was saved'))
-    expect(button('Create connection')).toBeTruthy()
-    const retried = call.mock.calls.filter(([method]) => method === 'channels.configureDedicated')
-    expect(retried).toHaveLength(3)
 
-    // A launcher refusal is shown and leaves the form usable with a fresh read, not stuck retrying.
     outcome = 'refused'
     const reads = () => call.mock.calls.filter(([method]) => method === 'channels.overview').length
     const before = reads()
     await act(async () => button('Create connection')!.click())
-    await vi.waitFor(() =>
-      expect(document.body.textContent).toContain('cannot be created with these settings'),
-    )
-    expect(button('Create connection')).toBeTruthy()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('cannot be saved with these settings'))
     expect(reads()).toBeGreaterThan(before)
 
-    // An unconfirmed attempt can be continued, or started over as a new operation after a fresh read.
     outcome = 'lost'
     await act(async () => button('Create connection')!.click())
     await vi.waitFor(() => expect(button('Start over')).toBeTruthy())
-    expect(button('Continue creating')).toBeTruthy()
     await act(async () => button('Start over')!.click())
-    expect(button('Create connection')).toBeTruthy()
-    // The unconfirmed attempt may have created it: a later refusal says so instead of "nothing was saved".
-    for (const next of ['exists', 'conflict'] as const) {
-      outcome = next
-      const seen = reads()
-      await act(async () => button('Create connection')!.click())
-      await vi.waitFor(() =>
-        expect(document.body.textContent).toContain('may already have created this connection'),
-      )
-      expect(document.body.textContent).not.toContain('Nothing was saved')
-      expect(reads()).toBeGreaterThan(seen)
-      expect(button('Create connection')).toBeTruthy()
-    }
     outcome = 'completed'
     await act(async () => button('Create connection')!.click())
-    await vi.waitFor(() => expect(document.body.textContent).toContain('Dedicated connection created'))
-    const attempts = call.mock.calls
-      .filter(([method]) => method === 'channels.configureDedicated')
-      .map(([, params]) => (params as { operationId: string }).operationId)
-    expect(attempts.at(-1)).not.toBe(attempts.at(-2))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('bot-feishu-1a2b3c'))
+    const dedicatedPayload = call.mock.calls
+      .filter(([method]) => method === 'channels.configureConnection')
+      .at(-1)?.[1]
+    expect(dedicatedPayload).toMatchObject({
+      mode: 'dedicated',
+      workspace: '/work/team',
+      agent: 'default',
+    })
+    await act(async () => button('Done')!.click())
+    await vi.waitFor(() => expect(document.querySelector('.channel-dialog')).toBeNull())
+
+    // If inline secret persistence fails, clear the secret immediately and never invoke configureConnection.
+    const callsBeforeError = call.mock.calls.filter(
+      ([method]) => method === 'channels.configureConnection',
+    ).length
+    createSpy.mockRejectedValueOnce(new CredentialError('denied'))
+    await act(async () => headerActions[0]!.click())
+    await act(async () => choose('Feishu')!.click())
+    const secretFail = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLInputElement>(
+        '[data-testid="channel-credential-inline-appSecret"]',
+      )
+      expect(node).not.toBeNull()
+      return node!
+    })
+    await setInput(secretFail, `${canary}-denied`)
+    await act(async () => button('Create connection')!.click())
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="channel-credential-inline-error"]')).not.toBeNull(),
+    )
+    expect(secretFail.value).toBe('')
+    expect(noCanary()).toBe(true)
+    expect(call.mock.calls.filter(([method]) => method === 'channels.configureConnection').length).toBe(
+      callsBeforeError,
+    )
   } finally {
     await act(async () => {
       closeChannelDialog()
@@ -252,7 +346,9 @@ it('creates a dedicated connection that binds no session and ends when it exists
     })
     host.remove()
     document.documentElement.lang = language
-    credentials.mockRestore()
+    contextSpy.mockRestore()
+    listSpy.mockRestore()
+    createSpy.mockRestore()
     vi.restoreAllMocks()
   }
 })

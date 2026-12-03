@@ -2,11 +2,15 @@ import type { ProfileServiceReceipt } from '@agnes/protocol'
 import { Button, Select } from '@agnes/web-ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { closeChannelDialog } from './channel-dialog-state.js'
-import { InstanceForm } from './channel-instance.js'
-import { channelsChanged } from './channel-model.js'
+import { type CredentialResolver, InstanceForm } from './channel-instance.js'
+import { channelsChanged, useApprovalAutoResume } from './channel-model.js'
 import { SessionBindings } from './channel-session.js'
 import type { ChannelContext, ChannelGroup, Instance, ManagedInstance } from './channel-types.js'
 import type { HomePageData } from './host.js'
+
+export { ConnectionWizard } from './channel-wizard.js'
+
+const SECRET_REF = /^secret:\/\/[a-z0-9-]+\/[a-z0-9._-]+$/
 
 export function ChannelSetup({
   data,
@@ -50,8 +54,13 @@ export function ChannelSetup({
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [pending, setPending] = useState<Record<string, unknown>>()
+  const [awaitingApproval, setAwaitingApproval] = useState(false)
+  const [decisionId, setDecisionId] = useState<string>()
   const [bound, setBound] = useState(false)
   const alive = useRef(false)
+  const busyRef = useRef(false)
+  const queuedResume = useRef(false)
+  const resolveCredentials = useRef<CredentialResolver>()
   const call = data.channelCall ?? data.call
   useEffect(() => {
     alive.current = true
@@ -85,69 +94,109 @@ export function ChannelSetup({
     }
   }, [call, group.provider.extension, sessionId, source, zh, onStage])
   const instanceIds = useMemo(() => (context ? [context.instanceId] : []), [context])
-  const save = async () => {
+  const clearPending = () => {
+    setPending(undefined)
+    setAwaitingApproval(false)
+    setDecisionId(undefined)
+    queuedResume.current = false
+  }
+  const save = async (automatic = false) => {
     if (!context || !group.configurationRevision) return
-    if (!pending && group.provider.manifest.credentials.required.some((key) => !value.credentialRefs[key])) {
-      setMessage(zh ? '请选择所有必需的凭据。' : 'Choose every required credential.')
+    if (busyRef.current) {
+      if (automatic) queuedResume.current = true
       return
     }
-    const input = pending ?? {
-      extension: group.provider.extension,
-      sessionId,
-      instanceId: context.instanceId,
-      ...(source ? { replaceId: source.id } : {}),
-      credentialRefs: value.credentialRefs,
-      config: value.config,
-      allowFrom: value.allowFrom,
-      requireMention: value.requireMention,
-      configurationRevision: group.configurationRevision,
-      operationId: crypto.randomUUID(),
-    }
-    setPending(input)
+    busyRef.current = true
     setBusy(true)
-    setMessage('')
+    if (!automatic) setMessage('')
+    let input = pending
     try {
+      if (!input) {
+        const resolvedRefs = resolveCredentials.current
+          ? await resolveCredentials.current()
+          : value.credentialRefs
+        if (!alive.current || !resolvedRefs) return
+        if (
+          group.provider.manifest.credentials.required.some(
+            (key) => !resolvedRefs[key] || !SECRET_REF.test(resolvedRefs[key]),
+          ) ||
+          Object.values(resolvedRefs).some((ref) => !SECRET_REF.test(ref))
+        ) {
+          setMessage(zh ? '请选择所有必需的凭据。' : 'Choose every required credential.')
+          return
+        }
+        input = {
+          extension: group.provider.extension,
+          sessionId,
+          instanceId: context.instanceId,
+          ...(source ? { replaceId: source.id } : {}),
+          credentialRefs: resolvedRefs,
+          config: value.config,
+          allowFrom: value.allowFrom,
+          requireMention: value.requireMention,
+          configurationRevision: group.configurationRevision,
+          operationId: crypto.randomUUID(),
+        }
+        setPending(input)
+      }
       const result = await call<{ receipt: ProfileServiceReceipt; instanceId: string }>(
         'channels.configure',
         input,
       )
       if (!alive.current) return
       if (result.receipt.state === 'completed') {
-        setPending(undefined)
+        clearPending()
         setPhase('bind')
         onStage?.(2)
         channelsChanged()
       } else if (result.receipt.state === 'approval-required') {
-        data.requestProfileApproval?.(result.receipt)
+        setAwaitingApproval(true)
+        setDecisionId(result.receipt.decision?.id)
+        if (!automatic) data.requestProfileApproval?.(result.receipt)
         setMessage(
           zh
-            ? `请完成原生审批，再点击“${existing ? '继续保存' : '继续连接'}”。`
-            : `Confirm the native approval, then ${existing ? 'Continue saving' : 'Continue connecting'}.`,
+            ? `请完成原生审批，批准后将自动继续，也可点击“${existing ? '继续保存' : '继续连接'}”。`
+            : `Confirm the native approval to continue automatically, or ${existing ? 'Continue saving' : 'Continue connecting'}.`,
         )
+        if (queuedResume.current) {
+          queuedResume.current = false
+          busyRef.current = false
+          setBusy(false)
+          void save(true)
+          return
+        }
       } else if (['refused', 'cancelled'].includes(result.receipt.state)) {
-        setPending(undefined)
+        clearPending()
         setMessage(
           zh
             ? '连接未保存，请检查配置及审批结果。'
             : 'Connection was not saved. Check settings and approval.',
         )
-      } else
+      } else {
+        setAwaitingApproval(false)
         setMessage(
           zh
             ? '操作尚未确认，请继续核对同一次操作。'
             : 'Operation unconfirmed. Continue to reconcile this operation.',
         )
+      }
     } catch {
-      if (alive.current)
+      if (alive.current) {
+        setAwaitingApproval(false)
         setMessage(
           zh
             ? '连接未确认。可继续重试；配置被其他页面修改时，请重新打开。'
             : 'Connection unconfirmed. Continue to retry; reopen if configuration changed elsewhere.',
         )
+      }
     } finally {
+      busyRef.current = false
       if (alive.current) setBusy(false)
     }
   }
+  useApprovalAutoResume(awaitingApproval && !!pending, decisionId, () => {
+    void save(true)
+  })
   return (
     <>
       {context && (
@@ -220,16 +269,28 @@ export function ChannelSetup({
             disabled={busy || !!pending || !context || source?.unavailable === true}
             zh={zh}
             onChange={setValue}
+            resolveCredentials={resolveCredentials}
           />
           <div className="channel-dialog-footer">
             <Button appearance="ghost" onClick={() => data.openSettings('security')}>
               {zh ? '管理凭据' : 'Manage credentials'}
             </Button>
+            {pending && !busy && (
+              <Button
+                appearance="ghost"
+                onClick={() => {
+                  clearPending()
+                  setMessage('')
+                }}
+              >
+                {zh ? '取消等待' : 'Cancel'}
+              </Button>
+            )}
             <Button
               appearance="primary"
               disabled={busy || !context || !!group.error || !!source?.unavailable}
               loading={busy}
-              onClick={() => void save()}
+              onClick={() => void save(false)}
             >
               {pending
                 ? existing

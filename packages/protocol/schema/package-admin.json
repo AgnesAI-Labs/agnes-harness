@@ -1167,7 +1167,7 @@
             "$ref": "extension-manifest.json#/$defs/PluginProvide"
           },
           "uniqueItems": true,
-          "maxItems": 8
+          "maxItems": 16
         },
         "application": {
           "$ref": "extension-manifest.json#/$defs/ApplicationTemplate"
@@ -1570,7 +1570,7 @@
             "$ref": "extension-manifest.json#/$defs/PluginProvide"
           },
           "uniqueItems": true,
-          "maxItems": 8
+          "maxItems": 16
         },
         "application": {
           "$ref": "extension-manifest.json#/$defs/ApplicationTemplate"
@@ -1657,7 +1657,7 @@
             "$ref": "extension-manifest.json#/$defs/PluginProvide"
           },
           "uniqueItems": true,
-          "maxItems": 8
+          "maxItems": 16
         },
         "application": {
           "$ref": "extension-manifest.json#/$defs/ApplicationTemplate"
@@ -2202,7 +2202,7 @@
     "PackageCommunityProvides": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 8,
+      "maxItems": 16,
       "uniqueItems": true,
       "items": {
         "$ref": "extension-manifest.json#/$defs/PluginProvide"
@@ -5122,7 +5122,7 @@
                 "$ref": "extension-manifest.json#/$defs/PluginProvide"
               },
               "uniqueItems": true,
-              "maxItems": 8
+              "maxItems": 16
             }
           }
         },

@@ -31,6 +31,7 @@ export function createRowHosts(
   const { deps, say } = ctx
   const { activeRuntimeSources } = pkgs
   const bootCatalogue = deps.runtimePluginCatalogue ?? activeRuntimeSources
+  let latestSources = bootCatalogue
   const channels = channelState(proc.adapters.storage.metadata, ctx.profile.name)
   channels.rememberSources(bootCatalogue)
   const pluginCatalogue = new RuntimePluginCatalogue(bootCatalogue)
@@ -199,11 +200,13 @@ export function createRowHosts(
   // Like a loader importing by name at update time: each target sees what is installed now.
   const refreshPluginCatalogue = async () => {
     if (!deps.runtimePluginSources) return
+    const latest = await deps.runtimePluginSources()
+    latestSources = latest
     const sources = new Map(
       bootCatalogue.map((source) => [`${source.snapshot.packageId}\0${source.snapshot.snapshotId}`, source]),
     )
     // The refreshed record wins: it carries the current trust decision for that snapshot.
-    for (const source of await deps.runtimePluginSources()) {
+    for (const source of latest) {
       sources.set(`${source.snapshot.packageId}\0${source.snapshot.snapshotId}`, source)
     }
     const refreshed = [...sources.values()]
@@ -218,6 +221,7 @@ export function createRowHosts(
       notifySideModels()
     },
     bootCatalogue,
+    currentSources: () => latestSources,
     pluginCatalogue,
     extensionInfo,
     extensionOrder,

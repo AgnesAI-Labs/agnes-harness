@@ -663,6 +663,8 @@ describe('plugins page pushed pages', () => {
       undefined,
     ])
     expect(pluginsRoute({ tab: 'market' })).toEqual({ tab: 'market' })
+    expect(pluginsRoute({ tab: 'market', kind: 'channel' })).toEqual({ tab: 'market', kind: 'channel' })
+    expect(pluginsRoute({ tab: 'market', kind: 'unknown' })).toEqual({ tab: 'market' })
     expect(pluginsRoute({ tab: 'skills', segment: 'installed' })).toEqual({
       tab: 'skills',
       segment: 'installed',
@@ -2139,3 +2141,254 @@ it.each([false, true])(
     }
   },
 )
+
+describe('dynamic channels tab visibility and recovery', () => {
+  const makeChannelPackage = (
+    overrides: Partial<PackageInstalledDescriptor> = {},
+  ): PackageInstalledDescriptor => ({
+    id: '@acme/channel-feishu',
+    version: '1.0.0',
+    source: { type: 'npm', ref: 'npm:@acme/channel-feishu@1.0.0' },
+    integrity: `sha256-${'a'.repeat(64)}`,
+    capabilityHash: 'b'.repeat(64),
+    trusted: true,
+    desired: 'installed-disabled',
+    actual: 'not-running',
+    provides: ['channel'],
+    contributions: [],
+    blockers: [],
+    metadata: { displayName: 'Feishu Channel', summary: 'Connect Feishu bots', description: 'Feishu' },
+    ...overrides,
+  })
+
+  async function mountPluginsPage(options: {
+    selection?: Record<string, unknown>
+    packages?: () => PackageInstalledDescriptor[]
+    availability: () => {
+      providers: unknown[]
+      installedChannels: {
+        packageId: string
+        state: 'active' | 'disabled' | 'failed' | 'untrusted'
+        displayName?: string
+      }[]
+    }
+    overview?: () => unknown
+  }) {
+    const { PluginAdminApi } = await import('@agnes/web-admin/admin/plugins/api')
+    const { homeNavigation } = await import('@agnes/web-client')
+    const { PluginsPage } = await import('../src/pages/plugins-page.js')
+    const adminContext = {
+      profile: 'synthetic',
+      clientId: 'web',
+      permissions: ['packages.read' as const, 'packages.activate' as const, 'packages.trust' as const],
+      readOnly: false,
+    }
+    const readPackages = () => options.packages?.() ?? []
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+    vi.spyOn(PluginAdminApi, 'context').mockResolvedValue(adminContext)
+    vi.spyOn(PluginAdminApi, 'overview').mockImplementation(async () => ({
+      context: adminContext,
+      inventory: { packages: readPackages() },
+    }))
+    vi.spyOn(PluginAdminApi.prototype, 'list').mockImplementation(
+      async () => ({ packages: readPackages() }) as never,
+    )
+    vi.spyOn(PluginAdminApi.prototype, 'treeList').mockResolvedValue({ nodes: [] } as never)
+    vi.spyOn(PluginAdminApi.prototype, 'surfaceLinks').mockResolvedValue({ surfaces: [] })
+    vi.spyOn(PluginAdminApi.prototype, 'runtime').mockRejectedValue(new Error('optional'))
+    vi.spyOn(PluginAdminApi.prototype, 'composition').mockRejectedValue(new Error('optional'))
+    vi.spyOn(PluginAdminApi.prototype, 'catalog').mockResolvedValue({ items: [], nextCursor: null })
+    vi.spyOn(PluginAdminApi.prototype, 'candidatesList').mockResolvedValue({ candidates: [] } as never)
+    const call = vi.fn(async (method: string) => {
+      if (method === 'channels.availability') return options.availability()
+      if (method === 'channels.overview') return options.overview?.() ?? { channels: [], sessions: [] }
+      return {}
+    })
+    for (const id of ['plugin-detail', 'source-dialog', 'plugin-confirm']) {
+      const dialog = document.createElement('dialog')
+      dialog.id = id
+      document.body.append(dialog)
+    }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const render = async (selection = options.selection) => {
+      await act(async () =>
+        root.render(
+          createElement(PluginsPage, {
+            context: {
+              t: (key: string) => key,
+              ...(selection ? { selection } : {}),
+              data: {
+                call,
+                sessionId: () => undefined,
+                openSettings() {},
+                startDraft() {},
+              },
+            },
+          }),
+        ),
+      )
+    }
+    await render()
+    return {
+      host,
+      call,
+      homeNavigation,
+      render,
+      cleanup: async () => {
+        await act(async () => root.unmount())
+        homeNavigation.close()
+        fetcher.mockRestore()
+        vi.restoreAllMocks()
+      },
+    }
+  }
+
+  it('hides the Channels tab when 0 channel packages are installed and guides deep-links to the channel market', async () => {
+    const mounted = await mountPluginsPage({
+      selection: { tab: 'plugins' },
+      availability: () => ({ providers: [], installedChannels: [] }),
+    })
+    try {
+      await vi.waitFor(() =>
+        expect(mounted.call.mock.calls.some(([method]) => method === 'channels.availability')).toBe(true),
+      )
+      expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).toBeNull()
+      expect(mounted.call.mock.calls.some(([method]) => method === 'channels.context')).toBe(false)
+
+      // Direct deep-link to ?page=plugins&tab=channels shows install guidance without crashing.
+      await mounted.render({ tab: 'channels' })
+      await vi.waitFor(() =>
+        expect(mounted.host.querySelector('[data-testid="channels-install-guidance"]')).not.toBeNull(),
+      )
+      expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).toBeNull()
+      const cta = mounted.host.querySelector<HTMLButtonElement>('[data-testid="channels-browse-market"]')
+      expect(cta).not.toBeNull()
+      await act(async () => cta!.click())
+      expect(mounted.homeNavigation.getSnapshot()).toEqual({
+        id: 'plugins',
+        selection: { tab: 'market', kind: 'channel' },
+      })
+    } finally {
+      await mounted.cleanup()
+    }
+  })
+
+  it.each(['disabled', 'failed', 'untrusted'] as const)(
+    'keeps the Channels tab visible and surfaces recovery controls for a %s channel package',
+    async (state) => {
+      const pkg = makeChannelPackage({
+        trusted: state !== 'untrusted',
+        desired: state === 'failed' ? 'enabled' : 'installed-disabled',
+        actual: state === 'failed' ? 'failed' : 'not-running',
+      })
+      const mounted = await mountPluginsPage({
+        selection: { tab: 'channels' },
+        packages: () => [pkg],
+        availability: () => ({
+          providers: [],
+          installedChannels: [{ packageId: pkg.id, state, displayName: 'Feishu Channel' }],
+        }),
+      })
+      try {
+        await vi.waitFor(() =>
+          expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).not.toBeNull(),
+        )
+        await vi.waitFor(() =>
+          expect(
+            mounted.host.querySelector(`[data-testid="channel-package-banner-${state}"]`),
+          ).not.toBeNull(),
+        )
+        expect(mounted.host.textContent).toContain('Feishu Channel')
+        if (state === 'disabled') {
+          expect(mounted.host.querySelector('[data-testid="channel-package-enable"]')).not.toBeNull()
+        } else if (state === 'untrusted') {
+          expect(mounted.host.querySelector('[data-testid="channel-package-review"]')).not.toBeNull()
+        } else {
+          expect(mounted.host.querySelector('[data-testid="channel-package-inspect"]')).not.toBeNull()
+        }
+        // Topbar refresh on the Channels tab dispatches agnes-channels-changed and refreshes availability.
+        const channelEvents = vi.fn()
+        window.addEventListener('agnes-channels-changed', channelEvents)
+        const availBefore = mounted.call.mock.calls.filter(([m]) => m === 'channels.availability').length
+        try {
+          const refreshButton = mounted.host.querySelector<HTMLButtonElement>(
+            '[data-testid="plugins-refresh"]',
+          )
+          expect(refreshButton?.disabled).toBe(false)
+          await act(async () => refreshButton!.click())
+          expect(channelEvents).toHaveBeenCalledTimes(1)
+          await vi.waitFor(() =>
+            expect(
+              mounted.call.mock.calls.filter(([m]) => m === 'channels.availability').length,
+            ).toBeGreaterThan(availBefore),
+          )
+        } finally {
+          window.removeEventListener('agnes-channels-changed', channelEvents)
+        }
+      } finally {
+        await mounted.cleanup()
+      }
+    },
+  )
+
+  it('updates Channels tab visibility immediately on agnes:plugins-invalidated without waiting for a 5s timer', async () => {
+    let installed: {
+      packageId: string
+      state: 'active' | 'disabled' | 'failed' | 'untrusted'
+      displayName?: string
+    }[] = []
+    const mounted = await mountPluginsPage({
+      selection: { tab: 'plugins' },
+      availability: () => ({ providers: [], installedChannels: installed }),
+    })
+    try {
+      await vi.waitFor(() =>
+        expect(mounted.call.mock.calls.some(([method]) => method === 'channels.availability')).toBe(true),
+      )
+      expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).toBeNull()
+
+      installed = [{ packageId: '@acme/channel-feishu', state: 'active', displayName: 'Feishu' }]
+      await act(async () => window.dispatchEvent(new Event('agnes:plugins-invalidated')))
+      await vi.waitFor(() =>
+        expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).not.toBeNull(),
+      )
+
+      installed = []
+      await act(async () => window.dispatchEvent(new Event('agnes:plugins-invalidated')))
+      await vi.waitFor(() =>
+        expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).toBeNull(),
+      )
+    } finally {
+      await mounted.cleanup()
+    }
+  })
+
+  it('does not poll channels.overview while inactive', async () => {
+    vi.useFakeTimers()
+    const { useChannelOverview } = await import('../src/pages/channel-model.js')
+    const call = vi.fn(async () => ({ channels: [], sessions: [] }))
+    const data = { call } as unknown as HomePageData
+    function Probe({ active }: { active: boolean }) {
+      useChannelOverview(data, active)
+      return null
+    }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(createElement(Probe, { active: false })))
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(call).not.toHaveBeenCalled()
+      await act(async () => root.render(createElement(Probe, { active: true })))
+      expect(call).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(call).toHaveBeenCalledTimes(2)
+      await act(async () => root.render(createElement(Probe, { active: false })))
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(call).toHaveBeenCalledTimes(2)
+    } finally {
+      await act(async () => root.unmount())
+      vi.useRealTimers()
+    }
+  })
+})

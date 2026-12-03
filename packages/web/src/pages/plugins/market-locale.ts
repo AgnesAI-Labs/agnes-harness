@@ -28,6 +28,11 @@ export const marketLocaleCatalog: LocaleCatalog = {
     'skill.market.sourceUser': 'User installed',
     'skill.market.sourcePackage': 'Managed by plugin',
     'skill.market.sourceRuntime': 'Built-in',
+    'channels.loading': 'Checking channel plugins…',
+    'channels.empty.title': 'No channel plugins installed',
+    'channels.empty.description':
+      'Install a messaging channel plugin from the Marketplace to connect bots and sync conversations.',
+    'channels.empty.cta': 'Browse channel plugins',
   },
   'zh-CN': {
     'segment.skillMarket': '技能市场',
@@ -56,5 +61,9 @@ export const marketLocaleCatalog: LocaleCatalog = {
     'skill.market.sourceUser': '用户目录',
     'skill.market.sourcePackage': '由插件管理',
     'skill.market.sourceRuntime': '内置',
+    'channels.loading': '正在检查渠道插件…',
+    'channels.empty.title': '尚未安装消息渠道插件',
+    'channels.empty.description': '前往插件市场安装消息渠道插件，即可连接机器人并同步会话。',
+    'channels.empty.cta': '前往市场浏览渠道插件',
   },
 }

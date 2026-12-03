@@ -225,8 +225,11 @@ export function bindHomeRouting(): () => void {
       if (page && PAGE_ID.test(page)) {
         const tab = params.get('tab')
         const segment = params.get('segment')
+        const kind = params.get('kind')
         const selection =
-          tab || segment ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}) } : undefined
+          tab || segment || kind
+            ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}), ...(kind ? { kind } : {}) }
+            : undefined
         const owner = params.get('pagePackage')
         const destination = !owner && Object.hasOwn(LEGACY_PAGES, page) ? (LEGACY_PAGES[page] ?? page) : page
         if (destination !== page) {
@@ -251,9 +254,10 @@ export function bindHomeRouting(): () => void {
     const url = localLocationUrl()
     const before = url.href
     const scopedSkills = skillsWorkspaceId(url.searchParams)
-    const selection = requested?.selection as { tab?: unknown; segment?: unknown } | undefined
+    const selection = requested?.selection as { tab?: unknown; segment?: unknown; kind?: unknown } | undefined
     const tab = selection?.tab
     const segment = selection?.segment
+    const kind = selection?.kind
     // A page opened inside a page (`view=…`) belongs to that page and tab; another one starts at its top.
     if (
       url.searchParams.get('page') !== (requested?.id ?? null) ||
@@ -269,6 +273,8 @@ export function bindHomeRouting(): () => void {
     else url.searchParams.delete('tab')
     if (requested && typeof segment === 'string') url.searchParams.set('segment', segment)
     else url.searchParams.delete('segment')
+    if (requested && typeof kind === 'string') url.searchParams.set('kind', kind)
+    else url.searchParams.delete('kind')
     // A plain tab click neither creates a scoped link nor carries that scope to another page.
     if (!isDraftRoute(url.searchParams) && scopedSkills !== skillsWorkspaceId(url.searchParams))
       url.searchParams.delete('workspaceId')
