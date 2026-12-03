@@ -148,8 +148,12 @@ function fixture() {
   }
   return { cwd, artifact, write, run, generated, native, manifest, rewrite, local }
 }
+// The typescript@7 sync API closes tsgo's pipes and sends SIGTERM in the same tick. A signal that lands
+// after tsgo answered the last request but before its next read ends the loop with the cancelled context,
+// which tsgo (cmd/tsgo/api.go) prints on the stderr it inherited from the helper.
+const tsgoShutdown = /^context canceled\n/gm
 function success(result: ReturnType<typeof spawnSync>) {
-  expect(result.stderr?.toString()).toBe('')
+  expect(result.stderr?.toString().replace(tsgoShutdown, '')).toBe('')
   expect(result.status).toBe(0)
 }
 
