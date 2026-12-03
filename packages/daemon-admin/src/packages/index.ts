@@ -32,7 +32,7 @@ export {
   type RuntimePinsAdapter,
   registerPackageAdmin,
 } from './handler.js'
-export { type ConfiguredMcpReader, missingMcp } from './mcp-requirements.js'
+export { type AdminMcpReader, type ConfiguredMcpReader, missingMcp } from './mcp-requirements.js'
 export {
   FilePackageOperationStore,
   makePackageOperation,

@@ -1,7 +1,15 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { bundleRequiredMcp } from '@agnes/package-manager'
 import type { PackageMcpRequirement, PackagePresentation } from '@agnes/protocol'
 
 /** Ids of the MCP connections this profile has configured, enabled and trusted; undefined when unknown. */
 export type ConfiguredMcpReader = (profile: string) => Promise<ReadonlySet<string> | undefined>
+/**
+ * The `profile.mcp` list this profile's admin-layer bundles write last, or undefined when they write
+ * none. The Host applies it between an agent's preset and its own bundle.
+ */
+export type AdminMcpReader = (profile: string) => readonly unknown[] | undefined
 
 type WithRequirements = { presentation?: PackagePresentation; mcpRequirements?: PackageMcpRequirement[] }
 type Installed = Readonly<{
@@ -20,6 +28,8 @@ export type McpFacts = Readonly<{
   packages: ReadonlySet<string>
   /** Trusted, enabled packages that declare they supply MCP resources, whose ids cannot be read ahead. */
   suppliers: ReadonlySet<string>
+  /** The admin layer's list (`AdminMcpReader`); undefined leaves each package's own reading. */
+  admin?: readonly unknown[]
 }>
 
 /**
@@ -31,8 +41,16 @@ export async function readMcpFacts(
   profile: string,
   installed: readonly Installed[],
   previewed: readonly (PackagePresentation | undefined)[] = [],
+  adminReader?: AdminMcpReader,
 ): Promise<McpFacts> {
+  let admin: readonly unknown[] | undefined
+  try {
+    admin = adminReader?.(profile)
+  } catch {
+    admin = undefined
+  }
   const facts = {
+    ...(admin === undefined ? {} : { admin }),
     packages: new Set(installed.map((row) => row.id)),
     suppliers: new Set(
       installed
@@ -86,6 +104,40 @@ export function withMcpRequirements<T extends WithRequirements>(
         }
       : {}),
   }
+}
+
+/**
+ * A package's requirements once this profile's admin layer is applied: an agent whose preset list
+ * the operator replaced no longer requires the connections that list dropped. It only removes; an id
+ * the package does not require itself is the operator's own choice and is not added. Without an
+ * admin list, an installed directory or a readable manifest, the package's own reading stands.
+ */
+export function withAdminLayer<T extends WithRequirements>(
+  value: T,
+  facts: McpFacts,
+  directory: string | null | undefined,
+): T {
+  const listed = value.presentation?.requiredMcp
+  if (!value.presentation || !listed?.length || facts.admin === undefined || !directory) return value
+  let required: ReturnType<typeof bundleRequiredMcp>
+  try {
+    const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as {
+      name?: unknown
+      agnes?: { bundles?: unknown }
+    }
+    if (typeof manifest.name !== 'string') return value
+    required = bundleRequiredMcp(manifest.name, manifest.agnes?.bundles, false, facts.admin)
+  } catch {
+    return value
+  }
+  const kept = listed.flatMap((row) => {
+    const bundles = required
+      .find(({ id }) => id === row.id)
+      ?.bundles.filter((ref) => row.bundles.includes(ref))
+    return bundles?.length ? [{ ...row, bundles }] : []
+  })
+  const { requiredMcp: _own, ...presentation } = value.presentation
+  return { ...value, presentation: kept.length ? { ...presentation, requiredMcp: kept } : presentation }
 }
 
 /** The ids of required connections that are not configured, enabled and trusted, for the status reason. */
