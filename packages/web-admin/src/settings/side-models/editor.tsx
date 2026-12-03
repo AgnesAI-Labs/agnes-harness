@@ -75,8 +75,17 @@ export function SideModelEditor(props: SideModelEditorProps) {
     setNewValue('')
     setCreating(false)
   }
+  const heading = draft.isNew
+    ? t(voice ? 'side.voiceList.add' : 'side.add')
+    : t('side.editAria', { label: draft.label || t(voice ? 'side.voiceList.title' : 'side.title') })
   return (
     <div className="side-editor" data-testid="side-editor">
+      <div className="side-editor-header">
+        <h4 className="side-editor-title">{heading}</h4>
+        <Button appearance="ghost" size="small" onClick={props.onCancel}>
+          {t('side.cancel')}
+        </Button>
+      </div>
       <SettingsSection
         title={t('side.basics')}
         description={t(voice ? 'side.voice.basicsNote' : 'side.basicsNote')}

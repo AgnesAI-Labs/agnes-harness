@@ -183,7 +183,18 @@ function SettingsBuiltinImpl(
     if (options.sections) {
       const navigationEntries = () => options.sections?.entries() ?? []
       const tabs = root.querySelector<HTMLElement>('#settings-section-tabs')
+      let pendingNav: (() => void) | undefined
+      let pendingNavUpdate: number | undefined
+      const cancelPendingNavUpdate = (): boolean => {
+        if (pendingNavUpdate === undefined) return false
+        cancelAnimationFrame(pendingNavUpdate)
+        pendingNavUpdate = undefined
+        return true
+      }
       const navigate = (requested: string, notify = true, preserveRoute = false) => {
+        pendingNav?.()
+        pendingNav = undefined
+        const hadPendingNavUpdate = cancelPendingNavUpdate()
         const route = settingsRoute(requested)
         const id = route.id
         requestedPage.current = requested
@@ -211,7 +222,8 @@ function SettingsBuiltinImpl(
         }
         const address = searchParamRoute('settings')
         const levels = address.read()
-        const changeAddress = notify && (levels[0] !== id || (!preserveRoute && levels.length > 1))
+        const changeAddress =
+          notify && (levels[0] !== id || ((!preserveRoute || Boolean(route.anchor)) && levels.length > 1))
         if (changeAddress) history.pushState(null, '', address.href([id]))
         const target = settingsEntryPane(selected)
         const pane = target === 'sections' ? activePane.current : target
@@ -249,7 +261,7 @@ function SettingsBuiltinImpl(
         const entriesChanged =
           currentNav.entries.length !== entries.length ||
           currentNav.entries.some((entry, index) => entry !== entries[index])
-        if (entriesChanged || groupChanged) {
+        if (entriesChanged || groupChanged || hadPendingNavUpdate) {
           for (const button of root.querySelectorAll<HTMLElement>(
             '.settings-nav-group button[data-settings-group]',
           )) {
@@ -268,12 +280,15 @@ function SettingsBuiltinImpl(
           /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
         if (tabs) {
           // Flush synchronously only when the visible tab set changes on an active dialog; initial opens and same-group clicks stay async under 16ms.
-          if ((entriesChanged || groupChanged) && (notify || !nativeBrowser))
+          if ((entriesChanged || groupChanged || hadPendingNavUpdate) && (notify || !nativeBrowser))
             flushSync(() => navigation.update({ entries, selected: id }))
-          else if (entriesChanged || groupChanged || currentNav.selected !== id) {
-            if (!notify && nativeBrowser)
-              requestAnimationFrame(() => navigation.update({ entries, selected: id }))
-            else navigation.update({ entries, selected: id })
+          else if (entriesChanged || groupChanged || hadPendingNavUpdate || currentNav.selected !== id) {
+            if (!notify && nativeBrowser) {
+              pendingNavUpdate = requestAnimationFrame(() => {
+                pendingNavUpdate = undefined
+                navigation.update({ entries, selected: id })
+              })
+            } else navigation.update({ entries, selected: id })
           }
         }
         if (notify) {
@@ -338,10 +353,10 @@ function SettingsBuiltinImpl(
       }
       navigateRef.current = navigate
       const back = root.querySelector<HTMLButtonElement>('#settings-back')
-      let pendingNav: (() => void) | undefined
       const onBack = () => {
         pendingNav?.()
         pendingNav = undefined
+        cancelPendingNavUpdate()
         const shell = form()
         if (shell) shell.dataset.settingsView = 'list'
         root
@@ -352,6 +367,7 @@ function SettingsBuiltinImpl(
       listeners.push(() => {
         pendingNav?.()
         pendingNav = undefined
+        cancelPendingNavUpdate()
         back?.removeEventListener('click', onBack)
         navigateRef.current = undefined
         pendingReveal.current?.()
@@ -464,6 +480,7 @@ function SettingsBuiltinImpl(
         document.removeEventListener('keydown', onKeys)
       })
       const syncEntries = () => {
+        cancelPendingNavUpdate()
         const rail = root.querySelector<HTMLElement>('.settings-rail')
         if (!rail) return
         const focused = root.querySelector<HTMLButtonElement>('button[data-settings-section]:focus')

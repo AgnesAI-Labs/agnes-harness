@@ -280,7 +280,7 @@ function ModelsSettingsSection({
       <SettingsGroup>
         <SettingsItem icon="bot" label={t('agentGallery')}>
           <Button appearance="link" onClick={() => c.navigate('examples')}>
-            {t('open')} <Icon name="chevron-right" />
+            {t('browseAgents')} <Icon name="chevron-right" />
           </Button>
         </SettingsItem>
       </SettingsGroup>

@@ -3,6 +3,7 @@ import type { LocaleCatalog } from '@agnes/web-ui'
 export const shellCatalog: LocaleCatalog = {
   en: {
     agentGallery: 'Choose who answers: Agents',
+    browseAgents: 'Browse agents',
     open: 'Open',
     copyId: 'Copy technical ID',
     copiedId: 'ID copied',
@@ -119,6 +120,7 @@ export const shellCatalog: LocaleCatalog = {
     persistenceHelp:
       'Persistence can use SQLite or a complete non-SQL provider. Select it in the profile and restart. Existing files stay with their provider; export and import sessions to move history.',
     generation: 'Runtime generations',
+    generationDetails: 'Published generations & session migration',
     bound: 'Bound sessions',
     openSessions: 'Open sessions',
     generationSessions: 'Sessions',
@@ -155,6 +157,7 @@ export const shellCatalog: LocaleCatalog = {
     publicationApplied: 'Applied',
     publicationFailed: 'Failed',
     local: 'Local plugins',
+    localDetails: 'Watched folders & workspace trust',
     home: 'Home folder',
     workspace: 'Workspace folder',
     localHelp:
@@ -197,6 +200,7 @@ export const shellCatalog: LocaleCatalog = {
   },
   'zh-CN': {
     agentGallery: '选择由谁回答：智能体',
+    browseAgents: '查看智能体',
     open: '打开',
     copyId: '复制技术标识',
     copiedId: '已复制标识',
@@ -310,6 +314,7 @@ export const shellCatalog: LocaleCatalog = {
     persistenceHelp:
       '持久化支持 SQLite 或完整的非 SQL 插件实现。在配置中选择后重启生效。原文件仍归原插件实现；迁移历史请导出并导入会话。',
     generation: '运行代际',
+    generationDetails: '已发布代际与会话迁移',
     bound: '绑定会话数',
     openSessions: '打开的会话数',
     generationSessions: '绑定的会话',
@@ -343,6 +348,7 @@ export const shellCatalog: LocaleCatalog = {
     publicationApplied: '已应用',
     publicationFailed: '失败',
     local: '本地插件',
+    localDetails: '监听目录与工作区信任',
     home: '用户插件目录',
     workspace: '工作区插件目录',
     localHelp:

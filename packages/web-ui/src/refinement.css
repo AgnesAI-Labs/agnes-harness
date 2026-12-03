@@ -244,9 +244,12 @@
     cursor: progress;
   }
   .agnes-ui-switch.ant-switch.ant-switch-checked {
-    --ant-switch-handle-bg: var(--agnes-switch-knob);
-    background: var(--agnes-brand-primary);
+    --ant-switch-handle-bg: var(--agnes-switch-checked-knob);
+    background: var(--agnes-switch-checked-bg);
     box-shadow: none;
+  }
+  .agnes-ui-switch.ant-switch.ant-switch-checked:hover:not(.ant-switch-disabled) {
+    background: var(--agnes-switch-checked-bg);
   }
   .agnes-ui-switch.ant-switch:hover:not(.ant-switch-disabled):not(.ant-switch-checked) {
     background: var(--agnes-switch-track);

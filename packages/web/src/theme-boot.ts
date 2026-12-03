@@ -8,7 +8,10 @@ import {
 import {
   applyFontScale,
   applyTheme,
+  applyThemePalette,
+  PALETTE_STORAGE_KEY,
   readFontScale,
+  readThemePalette,
   readThemePreference,
   resolveTheme,
   safeThemeStorage,
@@ -40,6 +43,7 @@ const paintLocale = (): void => {
 const paint = (): void => {
   const mode = resolveTheme(recovery ? 'system' : readThemePreference(storage), systemPrefersDark(window))
   applyTheme(document.documentElement, mode)
+  applyThemePalette(document.documentElement, readThemePalette(storage))
   // Set font size before the first frame too, avoiding a layout at 100% followed by a jump.
   applyFontScale(document.documentElement, readFontScale(storage))
   paintLocale()
@@ -75,7 +79,7 @@ window.addEventListener('storage', (event) => {
     paintLocale()
     return
   }
-  if (event.key === THEME_STORAGE_KEY) paintAppearance()
+  if (event.key === THEME_STORAGE_KEY || event.key === PALETTE_STORAGE_KEY) paintAppearance()
 })
 
 window.addEventListener('agnes:theme-changed', paintAppearance)

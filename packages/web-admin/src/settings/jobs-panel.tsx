@@ -202,9 +202,21 @@ export function JobsPanel({
           title={t('noSessions')}
           description={t('chooseSession')}
           actions={
-            <Button appearance="primary" href="/?new=1">
-              {t('newSession')}
-            </Button>
+            <>
+              <Button
+                data-testid="jobs-back-diagnostics"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent('agnes:settings-route', { detail: { id: 'diagnostics' } }),
+                  )
+                }
+              >
+                {t('backToDiagnostics')}
+              </Button>
+              <Button appearance="primary" href="/?new=1">
+                {t('newSession')}
+              </Button>
+            </>
           }
         />
       ) : (

@@ -97,18 +97,17 @@ function SettingsRegistryNavigation({
             group.length > 1 && entry.nativePane && !listed
               ? `settings-group-${key}`
               : (entry.navigationId ?? `runtime-settings-${entry.id}`)
+          const isActive = activeKey === (listed ? `listed:${entry.id}` : `group:${key}`)
           return (
             <Button
               key={entry.id}
               appearance="ghost"
-              className="settings-nav-item"
+              className={isActive ? 'settings-nav-item active' : 'settings-nav-item'}
               id={id}
               data-settings-section={entry.id}
               data-testid={`settings-nav-${entry.id}`}
               data-settings-group={key}
-              aria-current={
-                activeKey === (listed ? `listed:${entry.id}` : `group:${key}`) ? 'page' : undefined
-              }
+              aria-current={isActive ? 'page' : undefined}
             >
               <NavigationIcon name={entry.icon} />
               <span>{t(listed ? entry.titleKey : entry.groupTitleKey)}</span>
@@ -187,22 +186,17 @@ function SettingsSectionTabs({
   // Keep native tab buttons at stable positions: resource controllers bind their IDs once.
   return (
     <>
-      {/* A group of pages is named once, above its tabs; the pages do not repeat a title. */}
-      <h2
-        id="settings-group-title"
-        className="agnes-settings-group-title"
-        hidden={!activeGroup || groupKey === 'general'}
-      >
+      {/* Every tabbed group renders its left-aligned 16/600 title on the exact same baseline as standalone sections. */}
+      <h2 id="settings-group-title" className="agnes-settings-group-title" hidden={!activeGroup}>
         {/* The group is named as the navigation names it: by its first page. */}
-        {activeGroup?.[0] && groupKey !== 'general' ? t(activeGroup[0].groupTitleKey) : null}
+        {activeGroup?.[0] ? t(activeGroup[0].groupTitleKey) : null}
       </h2>
       <div
         id="settings-section-tabs"
         className="agnes-settings-section-tabs"
         role="tablist"
         hidden={!activeGroup}
-        aria-labelledby={groupKey === 'general' ? undefined : 'settings-group-title'}
-        aria-label={groupKey === 'general' ? t('settings-shell.group.general') : undefined}
+        aria-labelledby={activeGroup ? 'settings-group-title' : undefined}
       >
         <div ref={indicator} className="agnes-settings-section-tabs-track">
           {tabbed.flat().map((entry) => {

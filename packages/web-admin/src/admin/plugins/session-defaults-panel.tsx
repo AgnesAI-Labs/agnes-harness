@@ -242,98 +242,108 @@ export function SessionDefaultsPanel({
       </SettingsBlock>
     )
   return (
-    <SettingsBlock
-      label={t('defaults.title')}
-      className="plugin-session-defaults"
-      data-testid="session-defaults"
-      aria-busy={busy || choice.busy}
-      failed={choice.failed}
-      onRetry={choice.retry}
-      state={failed ? 'error' : busy && !catalog ? 'loading' : undefined}
-      onReload={read.reload}
-    >
-      {catalog && (
-        <>
-          <SettingsDrill
-            id="session-loop"
-            data-testid="session-default-loop"
-            label={t('defaults.loop')}
-            info={t('defaults.loop-hint')}
-            value={
-              <>
-                {staleLoop && staleTag}
-                {selectedLoop ? loopName(selectedLoop) : follow(resolvedLoop && loopName(resolvedLoop))}
-              </>
-            }
-            description={t('defaults.loop-hint')}
-          >
-            <SettingsGroup
-              role="radiogroup"
-              aria-label={t('defaults.loop')}
-              className="agnes-settings-choices"
+    <div className="agnes-settings-stack" data-testid="session-defaults">
+      <SettingsBlock
+        label={t('defaults.title')}
+        className="plugin-session-defaults"
+        aria-busy={busy || choice.busy}
+        failed={choice.failed}
+        onRetry={choice.retry}
+        state={failed ? 'error' : busy && !catalog ? 'loading' : undefined}
+        onReload={read.reload}
+      >
+        {catalog && (
+          <>
+            <SettingsDrill
+              id="session-loop"
+              data-testid="session-default-loop"
+              label={t('defaults.loop')}
+              info={t('defaults.loop-hint')}
+              value={
+                <>
+                  {staleLoop && staleTag}
+                  {selectedLoop ? loopName(selectedLoop) : follow(resolvedLoop && loopName(resolvedLoop))}
+                </>
+              }
+              description={t('defaults.loop-hint')}
             >
-              <SettingsChoice
-                type="radio"
-                name="session-default-loop"
-                value=""
-                data-testid="session-loop-follow"
-                checked={!value.loop}
-                disabled={locked}
-                onChange={() => set({ loop: '' })}
-                label={follow(resolvedLoop && loopName(resolvedLoop))}
-                hint={source && `${t('defaults.source')}: ${source}`}
-              />
-              {catalog.loops.map((entry) => (
+              <SettingsGroup
+                role="radiogroup"
+                aria-label={t('defaults.loop')}
+                className="agnes-settings-choices"
+              >
                 <SettingsChoice
-                  key={identity(entry)}
                   type="radio"
                   name="session-default-loop"
-                  value={identity(entry)}
-                  data-testid={`session-loop-${entry.id}`}
-                  checked={value.loop === identity(entry)}
+                  value=""
+                  data-testid="session-loop-follow"
+                  checked={!value.loop}
                   disabled={locked}
-                  onChange={() => set({ loop: identity(entry) })}
-                  label={loopName(entry)}
-                  hint={[
-                    t('defaults.loop-from', { name: `${entry.sourcePackage} ${entry.version}` }),
-                    entry.capabilities.length
-                      ? t('defaults.loop-can', { list: entry.capabilities.join('、') })
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
+                  onChange={() => set({ loop: '' })}
+                  label={follow(resolvedLoop && loopName(resolvedLoop))}
+                  hint={source && `${t('defaults.source')}: ${source}`}
                 />
-              ))}
-            </SettingsGroup>
-            {staleLoop && <p className="agnes-settings-note">{t('defaults.stale')}</p>}
-            <p className="agnes-settings-note">
-              {t('defaults.loop-source', {
-                source: value.loop
-                  ? choiceText('choiceSourceAdmin')
-                  : (source ?? choiceText('choiceSourceProfile')),
-              })}
-            </p>
-          </SettingsDrill>
-          <SettingsItem label={t('defaults.model')}>
-            {staleModel && staleTag}
-            <Select<string>
-              aria-label={t('defaults.model')}
-              data-testid="session-default-model"
-              value={selectedAdapter ? value.model || null : ''}
-              disabled={locked || !selectedAdapter}
-              popupMatchSelectWidth={false}
-              onChange={(next) => set({ model: next })}
-              options={
-                selectedAdapter
-                  ? selectedAdapter.models.map((entry) => ({
-                      value: entry.id,
-                      label: entry.label ?? entry.id,
-                    }))
-                  : [{ value: '', label: t('defaults.model-follow') }]
-              }
-            />
-          </SettingsItem>
-          {EVERYDAY_SLOTS.map((kind) => slotRow(kind, false))}
+                {catalog.loops.map((entry) => (
+                  <SettingsChoice
+                    key={identity(entry)}
+                    type="radio"
+                    name="session-default-loop"
+                    value={identity(entry)}
+                    data-testid={`session-loop-${entry.id}`}
+                    checked={value.loop === identity(entry)}
+                    disabled={locked}
+                    onChange={() => set({ loop: identity(entry) })}
+                    label={loopName(entry)}
+                    hint={[
+                      t('defaults.loop-from', { name: `${entry.sourcePackage} ${entry.version}` }),
+                      entry.capabilities.length
+                        ? t('defaults.loop-can', { list: entry.capabilities.join('、') })
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  />
+                ))}
+              </SettingsGroup>
+              {staleLoop && <p className="agnes-settings-note">{t('defaults.stale')}</p>}
+              <p className="agnes-settings-note">
+                {t('defaults.loop-source', {
+                  source: value.loop
+                    ? choiceText('choiceSourceAdmin')
+                    : (source ?? choiceText('choiceSourceProfile')),
+                })}
+              </p>
+            </SettingsDrill>
+            <SettingsItem label={t('defaults.model')}>
+              {staleModel && staleTag}
+              <Select<string>
+                aria-label={t('defaults.model')}
+                data-testid="session-default-model"
+                value={selectedAdapter ? value.model || null : ''}
+                disabled={locked || !selectedAdapter}
+                popupMatchSelectWidth={false}
+                onChange={(next) => set({ model: next })}
+                options={
+                  selectedAdapter
+                    ? selectedAdapter.models.map((entry) => ({
+                        value: entry.id,
+                        label: entry.label ?? entry.id,
+                      }))
+                    : [{ value: '', label: t('defaults.model-follow') }]
+                }
+              />
+            </SettingsItem>
+            {EVERYDAY_SLOTS.map((kind) => slotRow(kind, false))}
+          </>
+        )}
+      </SettingsBlock>
+      {catalog && (
+        <SettingsBlock
+          label={t('defaults.advanced-services')}
+          className="plugin-session-defaults-advanced"
+          data-testid="session-defaults-advanced"
+          aria-busy={busy || choice.busy}
+        >
           <SettingsItem label={t('defaults.adapter')} info={t('defaults.adapter-hint')}>
             {staleAdapter && staleTag}
             <Select<string>
@@ -375,8 +385,8 @@ export function SessionDefaultsPanel({
               <SettingsBlock>{moreSlots.map((kind) => slotRow(kind, true))}</SettingsBlock>
             </SettingsDrill>
           )}
-        </>
+        </SettingsBlock>
       )}
-    </SettingsBlock>
+    </div>
   )
 }

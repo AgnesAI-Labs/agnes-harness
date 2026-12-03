@@ -275,14 +275,13 @@ it('operates the React settings pane and account dialog without losing native fo
     })
     dialog.querySelector<HTMLButtonElement>('#config-save')?.click()
     await vi.waitFor(() => expect(baseUrl.getAttribute('aria-invalid')).toBe('true'))
-    // An address error stays visible in the connection section without opening unrelated advanced fields.
+    // Standard providers tuck optional Base URL under Advanced options; a baseUrl error expands it and focuses the field.
     expect(dialog.querySelector('#config-base-url-error')?.textContent).toBe(
       zhT('settings.config.invalidBaseUrl'),
     )
     expect(baseUrl.getAttribute('aria-describedby')).toContain('config-base-url-error')
-    expect(baseUrl.closest('.account-connection')).not.toBeNull()
-    expect(baseUrl.closest('#config-account-advanced')).toBeNull()
-    expect(dialog.querySelector('#config-account-advanced')?.getAttribute('data-open')).toBe('false')
+    expect(baseUrl.closest('.account-connection-step')).not.toBeNull()
+    expect(dialog.querySelector('#config-account-advanced')?.getAttribute('data-open')).toBe('true')
     expect(dialog.querySelector('#config-error')?.textContent).toBe('')
     dialog.querySelector<HTMLButtonElement>('#config-save')?.click()
     await vi.waitFor(() =>

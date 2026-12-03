@@ -4,7 +4,6 @@ import { fallbackT, type Translate } from './locales/index.js'
 import { SettingsGroup, SettingsState } from './settings-layout.js'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
-import { EmptyState } from './ui/empty-state.js'
 import { Icon } from './ui/icon.js'
 import { Loadable } from './ui/loadable.js'
 import { Menu } from './ui/menu.js'
@@ -105,6 +104,9 @@ export function SettingsAccounts({
   onCancelRemove,
   t = fallbackT,
 }: SettingsAccountsProps) {
+  const hasEnabledDefault = Boolean(
+    defaultAccountId && accounts.some((account) => account.accountId === defaultAccountId && account.enabled),
+  )
   const rows = accounts.map((account) => {
     const isDefault = defaultAccountId === account.accountId
     const canTransferDefault = accounts.some(
@@ -138,7 +140,7 @@ export function SettingsAccounts({
         data-status={status}
         data-enabled={account.enabled}
       >
-        <span className="agnes-settings-logo" data-hue={providerHue(account.providerId)} aria-hidden="true">
+        <span className="agnes-settings-logo" aria-hidden="true">
           {accountMonogram(account)}
         </span>
         <span className="agnes-settings-item-copy">
@@ -177,6 +179,18 @@ export function SettingsAccounts({
               disabled={disabled}
             >
               {t(repairKeyFor(account))}
+            </Button>
+          )}
+          {!hasEnabledDefault && account.enabled && account.credentialConfigured && (
+            <Button
+              size="small"
+              data-testid={`account-make-default-${account.accountId}`}
+              onClick={() => onAction(account, 'default')}
+              disabled={disabled}
+            >
+              {t('accounts.selectDefault') === 'accounts.selectDefault'
+                ? t('accounts.makeDefault')
+                : t('accounts.selectDefault')}
             </Button>
           )}
           {!guarded && (
@@ -242,35 +256,32 @@ export function SettingsAccounts({
     <>
       {phase === 'loading' && <Loadable loading hasData={false} shape="rows" />}
       {phase === 'empty' && (
-        <>
-          <div className="config-accounts-summary" data-state="empty" data-testid="accounts-primary-summary">
-            <span className="config-accounts-summary-icon" aria-hidden="true">
-              <Icon name="sparkles" size={18} />
-            </span>
-            <div className="config-accounts-summary-copy">
-              <span className="config-accounts-summary-eyebrow">
-                <StatusDot tone="neutral" />
-                {t('accounts.summaryLabel')}
-              </span>
-              <strong>{t('accounts.summaryEmpty')}</strong>
-              <p>{t('accounts.summaryEmptyHint')}</p>
+        <SettingsGroup className="config-accounts-welcome" data-state="empty">
+          <div className="config-accounts-empty-row">
+            <div className="config-accounts-empty-copy">
+              <strong>{t('accounts.empty')}</strong>
+              <p>{t('accounts.emptyHelp')}</p>
             </div>
+            <Button
+              id="config-add-account"
+              appearance="primary"
+              data-testid="accounts-add-primary"
+              disabled={disabled}
+              onClick={onAdd}
+            >
+              {t('settings-shell.addAccount')}
+            </Button>
           </div>
-          <SettingsGroup className="config-accounts-welcome">
-            <EmptyState
-              icon={<Icon name="sparkles" size={48} />}
-              title={t('accounts.empty')}
-              description={t('accounts.emptyHelp')}
-            />
-            {providerChoices}
+          {providerChoices}
+          {onDemo && (
             <p className="config-accounts-demo">
               {t('accounts.or')}{' '}
-              <Button type="text" title={t('accounts.demoHelp')} onClick={onDemo}>
+              <Button type="text" size="small" title={t('accounts.demoHelp')} onClick={onDemo}>
                 {t('accounts.demo')}
               </Button>
             </p>
-          </SettingsGroup>
-        </>
+          )}
+        </SettingsGroup>
       )}
       {phase === 'error' && (
         <SettingsState tone="error">
@@ -286,11 +297,7 @@ export function SettingsAccounts({
               data-state={primaryStatus}
               data-testid="accounts-primary-summary"
             >
-              <span
-                className="agnes-settings-logo"
-                data-hue={providerHue(primaryAccount.providerId)}
-                aria-hidden="true"
-              >
+              <span className="agnes-settings-logo" aria-hidden="true">
                 {accountMonogram(primaryAccount)}
               </span>
               <div className="config-accounts-summary-copy">

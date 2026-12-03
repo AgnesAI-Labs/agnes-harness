@@ -92,6 +92,17 @@ function declarationsOf(rule: Rule): Declaration[] {
 
 type Color = { rgb: [number, number, number]; alpha: number }
 type Theme = 'light' | 'dark'
+type Palette = 'graphite' | 'linen' | 'fjord'
+
+const PALETTES: readonly Palette[] = ['graphite', 'linen', 'fjord']
+const PALETTE_ROOT_SELECTORS = new Set<string>([
+  ':root',
+  '.dark',
+  ':root[data-agnes-palette="linen"]',
+  '.dark[data-agnes-palette="linen"]',
+  ':root[data-agnes-palette="fjord"]',
+  '.dark[data-agnes-palette="fjord"]',
+])
 
 const isBaseColor = (name: string): boolean => name.startsWith('--agnes-color-')
 const isThemedToken = (name: string): boolean =>
@@ -99,20 +110,53 @@ const isThemedToken = (name: string): boolean =>
 
 const lightTokens = new Map<string, string>()
 const darkTokens = new Map<string, string>()
+const paletteOverrides: Record<
+  Exclude<Palette, 'graphite'>,
+  { light: Map<string, string>; dark: Map<string, string> }
+> = {
+  linen: { light: new Map(), dark: new Map() },
+  fjord: { light: new Map(), dark: new Map() },
+}
+const paletteTokens: Record<Palette, Record<Theme, Map<string, string>>> = {
+  graphite: { light: new Map(), dark: new Map() },
+  linen: { light: new Map(), dark: new Map() },
+  fjord: { light: new Map(), dark: new Map() },
+}
 
 function collectTokens(): void {
+  lightTokens.clear()
+  darkTokens.clear()
+  for (const name of ['linen', 'fjord'] as const) {
+    paletteOverrides[name].light.clear()
+    paletteOverrides[name].dark.clear()
+  }
   for (const rule of rules) {
     // 媒体查询里的 :root（reduced-motion 的 --transition）不属于主题 token 层。
-    const isLightRoot = rule.selector === ':root' && rule.atContext === null
+    if (rule.atContext !== null) continue
+    const isLightRoot = rule.selector === ':root'
     const isDarkRoot = rule.selector === '.dark'
-    if (!isLightRoot && !isDarkRoot) continue
+    const paletteMatch = rule.selector.match(/^(:root|\.dark)\[data-agnes-palette="(linen|fjord)"\]$/)
+    if (!isLightRoot && !isDarkRoot && !paletteMatch) continue
     for (const { property, value } of declarationsOf(rule)) {
       if (!property.startsWith('--')) continue
-      if (isDarkRoot) darkTokens.set(property, value)
-      else lightTokens.set(property, value)
+      if (paletteMatch) {
+        const [, mode, palette] = paletteMatch
+        const bucket = paletteOverrides[palette as Exclude<Palette, 'graphite'>]
+        ;(mode === '.dark' ? bucket.dark : bucket.light).set(property, value)
+      } else if (isDarkRoot) {
+        darkTokens.set(property, value)
+      } else {
+        lightTokens.set(property, value)
+      }
     }
   }
   for (const [name, value] of lightTokens) if (!darkTokens.has(name)) darkTokens.set(name, value)
+  paletteTokens.graphite.light = new Map(lightTokens)
+  paletteTokens.graphite.dark = new Map(darkTokens)
+  for (const name of ['linen', 'fjord'] as const) {
+    paletteTokens[name].light = new Map([...lightTokens, ...paletteOverrides[name].light])
+    paletteTokens[name].dark = new Map([...darkTokens, ...paletteOverrides[name].dark])
+  }
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -137,15 +181,15 @@ function parseColor(value: string): Color | null {
   }
 }
 
-function resolveColor(name: string, theme: Theme, depth = 0): Color | null {
-  const source = theme === 'dark' ? darkTokens : lightTokens
+function resolveColor(name: string, theme: Theme, palette: Palette = 'graphite', depth = 0): Color | null {
+  const source = paletteTokens[palette][theme]
   const raw = source.get(name)
   if (raw === undefined) return null
   const direct = parseColor(raw)
   if (direct) return direct
   const alias = raw.match(/^var\((--[a-z0-9-]+)\)$/)
   const target = alias?.[1]
-  if (target && depth < 10) return resolveColor(target, theme, depth + 1)
+  if (target && depth < 10) return resolveColor(target, theme, palette, depth + 1)
   return null
 }
 
@@ -170,11 +214,12 @@ function contrast(
   theme: Theme,
   opacity = 1,
   surfaceName = '--agnes-bg-popover',
+  palette: Palette = 'graphite',
 ): number | null {
-  const fg = resolveColor(fgName, theme)
-  const bg = resolveColor(bgName, theme)
+  const fg = resolveColor(fgName, theme, palette)
+  const bg = resolveColor(bgName, theme, palette)
   if (!fg || !bg) return null
-  const surface = resolveColor(surfaceName, theme)
+  const surface = resolveColor(surfaceName, theme, palette)
   if (!surface) return null
   const background = compositeOver(bg, surface)
   const a = luminance(compositeOver({ ...fg, alpha: fg.alpha * opacity }, { rgb: background, alpha: 1 }))
@@ -315,64 +360,86 @@ describe('style.css token 门禁', () => {
     expect(darkTokens.size).toBeGreaterThan(60)
   })
 
-  it('深浅两套主题的正文对比度都不低于 4.5:1', () => {
+  it('三套内置主题（Graphite / Linen / Fjord）深浅正文对比度都不低于 4.5:1', () => {
     const failures: string[] = []
-    for (const [fg, bg] of TEXT_PAIRS) {
-      for (const theme of ['light', 'dark'] as const) {
-        const ratio = contrast(fg, bg, theme)
-        if (ratio === null) {
-          failures.push(`${theme}: ${fg} on ${bg} —— token 解析失败（名字写错或链断了？）`)
-          continue
+    for (const palette of PALETTES) {
+      for (const [fg, bg] of [
+        ...TEXT_PAIRS,
+        ['--agnes-text-inverse', '--agnes-brand-primary'] as [string, string],
+        ['--agnes-status-success-text', '--agnes-status-success-bg'] as [string, string],
+        ['--agnes-status-info-text', '--agnes-status-info-bg'] as [string, string],
+      ]) {
+        for (const theme of ['light', 'dark'] as const) {
+          const ratio = contrast(fg, bg, theme, 1, '--agnes-bg-popover', palette)
+          if (ratio === null) {
+            failures.push(`${palette}/${theme}: ${fg} on ${bg} —— token 解析失败（名字写错或链断了？）`)
+            continue
+          }
+          if (ratio < 4.5) failures.push(`${palette}/${theme}: ${fg} on ${bg} = ${ratio.toFixed(2)}:1`)
         }
-        if (ratio < 4.5) failures.push(`${theme}: ${fg} on ${bg} = ${ratio.toFixed(2)}:1`)
       }
     }
     const timeRule = rules.find((rule) => rule.selector === '.run-status-time')
     expect(timeRule).toBeDefined()
     const opacity = Number(declarationsOf(timeRule as Rule).find((d) => d.property === 'opacity')?.value ?? 1)
-    for (const theme of ['light', 'dark'] as const) {
-      const ratio = contrast('--agnes-status-warning-text', '--agnes-status-warning-bg', theme, opacity)
-      expect(ratio, `${theme} approval elapsed time`).toBeGreaterThanOrEqual(4.5)
-    }
     const terminalRule = rules.find((rule) => rule.selector === '.workbench-terminal-runtime')
     expect(terminalRule).toBeDefined()
     const terminalColor = declarationsOf(terminalRule as Rule)
       .find((d) => d.property === 'color')
       ?.value.match(/var\((--[^)]+)\)/)?.[1]
     expect(terminalColor).toBeDefined()
-    for (const theme of ['light', 'dark'] as const) {
-      expect(
-        contrast(terminalColor!, '--agnes-bg-fill', theme, 1, '--agnes-bg-subtle'),
-        `${theme} terminal runtime`,
-      ).toBeGreaterThanOrEqual(4.5)
-      // Tool trace badge text must stay >= 4.5:1 over both resting page and active/selected trace rows.
-      expect(
-        contrast('--agnes-trace-badge-tool-text', '--agnes-trace-badge-tool-bg', theme, 1, '--agnes-bg-page'),
-        `${theme} tool trace badge on page`,
-      ).toBeGreaterThanOrEqual(4.5)
-      const rowCurrent = resolveColor('--agnes-trace-row-current', theme)
-      const pageBg = resolveColor('--agnes-bg-page', theme)
-      const badgeBg = resolveColor('--agnes-trace-badge-tool-bg', theme)
-      const badgeFg = resolveColor('--agnes-trace-badge-tool-text', theme)
-      if (!rowCurrent || !pageBg || !badgeBg || !badgeFg) {
-        throw new Error(`${theme} tool trace badge tokens missing`)
+    for (const palette of PALETTES) {
+      for (const theme of ['light', 'dark'] as const) {
+        const ratio = contrast(
+          '--agnes-status-warning-text',
+          '--agnes-status-warning-bg',
+          theme,
+          opacity,
+          '--agnes-bg-popover',
+          palette,
+        )
+        expect(ratio, `${palette}/${theme} approval elapsed time`).toBeGreaterThanOrEqual(4.5)
+        expect(
+          contrast(terminalColor!, '--agnes-bg-fill', theme, 1, '--agnes-bg-subtle', palette),
+          `${palette}/${theme} terminal runtime`,
+        ).toBeGreaterThanOrEqual(4.5)
+        // Tool trace badge text must stay >= 4.5:1 over both resting page and active/selected trace rows.
+        expect(
+          contrast(
+            '--agnes-trace-badge-tool-text',
+            '--agnes-trace-badge-tool-bg',
+            theme,
+            1,
+            '--agnes-bg-page',
+            palette,
+          ),
+          `${palette}/${theme} tool trace badge on page`,
+        ).toBeGreaterThanOrEqual(4.5)
+        const rowCurrent = resolveColor('--agnes-trace-row-current', theme, palette)
+        const pageBg = resolveColor('--agnes-bg-page', theme, palette)
+        const badgeBg = resolveColor('--agnes-trace-badge-tool-bg', theme, palette)
+        const badgeFg = resolveColor('--agnes-trace-badge-tool-text', theme, palette)
+        if (!rowCurrent || !pageBg || !badgeBg || !badgeFg) {
+          throw new Error(`${palette}/${theme} tool trace badge tokens missing`)
+        }
+        const rowSurface = compositeOver(rowCurrent, pageBg)
+        const activeBadgeBg = compositeOver(badgeBg, { rgb: rowSurface, alpha: 1 })
+        const activeRatio =
+          (Math.max(luminance(badgeFg.rgb), luminance(activeBadgeBg)) + 0.05) /
+          (Math.min(luminance(badgeFg.rgb), luminance(activeBadgeBg)) + 0.05)
+        expect(activeRatio, `${palette}/${theme} tool trace badge on active row`).toBeGreaterThanOrEqual(4.5)
       }
-      const rowSurface = compositeOver(rowCurrent, pageBg)
-      const activeBadgeBg = compositeOver(badgeBg, { rgb: rowSurface, alpha: 1 })
-      const activeRatio =
-        (Math.max(luminance(badgeFg.rgb), luminance(activeBadgeBg)) + 0.05) /
-        (Math.min(luminance(badgeFg.rgb), luminance(activeBadgeBg)) + 0.05)
-      expect(activeRatio, `${theme} tool trace badge on active row`).toBeGreaterThanOrEqual(4.5)
     }
     expect(failures.join('\n')).toBe('')
   })
 
-  it('控件文本满足 4.5:1 AA、焦点环满足 3:1、且可交互态与禁用态表面层次分明', () => {
+  it('三套内置主题控件文本满足 4.5:1 AA、焦点环与开关滑块满足 3:1、且可交互态与禁用态表面层次分明', () => {
     const focusPairs: Array<[string, string]> = [
       ['--agnes-brand-focus-ring', '--agnes-bg-surface'],
       ['--agnes-brand-focus-ring', '--agnes-bg-page'],
       ['--agnes-input-border-focus', '--agnes-input-surface'],
       ['--agnes-input-border-focus', '--agnes-input-surface-focus'],
+      ['--agnes-switch-checked-knob', '--agnes-switch-checked-bg'],
     ]
     const controlTextPairs: Array<[string, string]> = [
       ['--agnes-text-primary', '--agnes-bg-control'],
@@ -382,48 +449,66 @@ describe('style.css token 门禁', () => {
       ['--agnes-input-content-strong', '--agnes-input-surface'],
       ['--agnes-input-content-strong', '--agnes-input-surface-focus'],
     ]
-    for (const theme of ['light', 'dark'] as const) {
-      for (const [fg, bg] of focusPairs) {
-        const ratio = contrast(fg, bg, theme)
-        expect(ratio, `${theme}: ${fg} on ${bg}`).not.toBeNull()
-        expect(
-          ratio as number,
-          `${theme}: ${fg} on ${bg} = ${(ratio as number).toFixed(2)}:1`,
-        ).toBeGreaterThanOrEqual(3)
+    for (const palette of PALETTES) {
+      for (const theme of ['light', 'dark'] as const) {
+        for (const [fg, bg] of focusPairs) {
+          const ratio = contrast(fg, bg, theme, 1, '--agnes-bg-popover', palette)
+          expect(ratio, `${palette}/${theme}: ${fg} on ${bg}`).not.toBeNull()
+          expect(
+            ratio as number,
+            `${palette}/${theme}: ${fg} on ${bg} = ${(ratio as number).toFixed(2)}:1`,
+          ).toBeGreaterThanOrEqual(3)
+        }
+        for (const [fg, bg] of controlTextPairs) {
+          const ratio = contrast(fg, bg, theme, 1, '--agnes-bg-popover', palette)
+          expect(ratio, `${palette}/${theme}: ${fg} on ${bg}`).not.toBeNull()
+          expect(
+            ratio as number,
+            `${palette}/${theme}: ${fg} on ${bg} = ${(ratio as number).toFixed(2)}:1`,
+          ).toBeGreaterThanOrEqual(4.5)
+        }
+        const enabledBg = resolveColor('--agnes-bg-control', theme, palette)
+        const disabledBg = resolveColor('--agnes-bg-subtle', theme, palette)
+        expect(enabledBg, `${palette}/${theme} --agnes-bg-control`).not.toBeNull()
+        expect(disabledBg, `${palette}/${theme} --agnes-bg-subtle`).not.toBeNull()
+        expect(enabledBg?.rgb).not.toEqual(disabledBg?.rgb)
       }
-      for (const [fg, bg] of controlTextPairs) {
-        const ratio = contrast(fg, bg, theme)
-        expect(ratio, `${theme}: ${fg} on ${bg}`).not.toBeNull()
-        expect(
-          ratio as number,
-          `${theme}: ${fg} on ${bg} = ${(ratio as number).toFixed(2)}:1`,
-        ).toBeGreaterThanOrEqual(4.5)
-      }
-      const enabledBg = resolveColor('--agnes-bg-control', theme)
-      const disabledBg = resolveColor('--agnes-bg-subtle', theme)
-      expect(enabledBg, `${theme} --agnes-bg-control`).not.toBeNull()
-      expect(disabledBg, `${theme} --agnes-bg-subtle`).not.toBeNull()
-      expect(enabledBg?.rgb).not.toEqual(disabledBg?.rgb)
     }
   })
 
   it('占位符比真实值弱、但仍可辨认（区间门禁，不是正文门禁）', () => {
-    for (const theme of ['light', 'dark'] as const) {
-      const placeholder = contrast('--agnes-input-placeholder', '--agnes-input-surface', theme)
-      const value = contrast('--agnes-input-content-strong', '--agnes-input-surface', theme)
-      expect(placeholder).not.toBeNull()
-      expect(value).not.toBeNull()
-      expect(placeholder as number).toBeGreaterThanOrEqual(PLACEHOLDER_FLOOR)
-      expect(placeholder as number).toBeLessThan(value as number)
+    for (const palette of PALETTES) {
+      for (const theme of ['light', 'dark'] as const) {
+        const placeholder = contrast(
+          '--agnes-input-placeholder',
+          '--agnes-input-surface',
+          theme,
+          1,
+          '--agnes-bg-popover',
+          palette,
+        )
+        const value = contrast(
+          '--agnes-input-content-strong',
+          '--agnes-input-surface',
+          theme,
+          1,
+          '--agnes-bg-popover',
+          palette,
+        )
+        expect(placeholder).not.toBeNull()
+        expect(value).not.toBeNull()
+        expect(placeholder as number).toBeGreaterThanOrEqual(PLACEHOLDER_FLOOR)
+        expect(placeholder as number).toBeLessThan(value as number)
+      }
     }
   })
 
-  it('组件层没有裸色值（mask 停靠点是唯一豁免）', () => {
+  it('组件层没有裸色值（mask 停靠点是唯一豁免）且 web-ui tokens 无残留亮蓝', () => {
     const violations: string[] = []
     const exemptions: string[] = []
     const bareColor = /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/
     for (const rule of rules) {
-      if (rule.selector === ':root' || rule.selector === '.dark') continue
+      if (PALETTE_ROOT_SELECTORS.has(rule.selector)) continue
       for (const { property, value } of declarationsOf(rule)) {
         if (!bareColor.test(value)) continue
         const where = `${rule.selector} @${rule.line} { ${property}: ${value} }`
@@ -435,6 +520,8 @@ describe('style.css token 门禁', () => {
     // 豁免必须"正好是"已知的那两条，新增 mask 取巧会在这里变红。
     expect(exemptions).toHaveLength(2)
     for (const entry of exemptions) expect(entry).toContain('#000 50%')
+    const uiTokens = readUiTokenLayer(resolve(packageDirectory, '../web-ui/src/tokens.css'))
+    expect(uiTokens).not.toMatch(/#0071e3|#4b9bff/i)
   })
 
   it('最弱一档文字色只用在登记过的装饰性标签上', () => {
@@ -470,15 +557,21 @@ describe('style.css token 门禁', () => {
     expect([...dangling].sort().join('\n')).toBe('')
   })
 
-  it('深浅两套的主题 token 名字成对', () => {
+  it('深浅两套的主题 token 及 Linen / Fjord 覆盖名字成对', () => {
     const light = [...lightTokens.keys()].filter(isThemedToken).sort()
     const dark = [...darkTokens.keys()].filter(isThemedToken).sort()
     expect(dark).toEqual(light)
+    for (const name of ['linen', 'fjord'] as const) {
+      const pLight = [...paletteOverrides[name].light.keys()].sort()
+      const pDark = [...paletteOverrides[name].dark.keys()].sort()
+      expect(pDark, `${name} light/dark override parity`).toEqual(pLight)
+      for (const token of pLight) expect(lightTokens.has(token), `${name} unknown token ${token}`).toBe(true)
+    }
   })
 
   it('组件规则不直接引用基础色层', () => {
     const violations = rules
-      .filter((rule) => rule.selector !== ':root' && rule.selector !== '.dark')
+      .filter((rule) => !PALETTE_ROOT_SELECTORS.has(rule.selector))
       .filter((rule) => rule.body.includes('var(--agnes-color-'))
       .map((rule) => `${rule.selector} @${rule.line}`)
     expect(violations.join('\n')).toBe('')

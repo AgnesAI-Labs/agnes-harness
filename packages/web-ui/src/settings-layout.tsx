@@ -568,6 +568,15 @@ export function SchemeThumbnail({ scheme }: { scheme: 'system' | 'light' | 'dark
   )
 }
 
+/** A miniature surface + emphasis swatch previewing one of the three built-in restrained palettes. */
+export function PaletteThumbnail({ palette }: { palette: 'graphite' | 'linen' | 'fjord' }) {
+  return (
+    <span className="agh-palette-thumbnail" data-palette={palette} aria-hidden="true">
+      <span className="agh-palette-thumbnail-swatch" />
+    </span>
+  )
+}
+
 /**
  * Read-only code or prompt text. It scrolls inside a fixed height, stays keyboard scrollable, and
  * with `copy` carries a copy button in its corner.

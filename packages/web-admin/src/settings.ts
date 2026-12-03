@@ -966,7 +966,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       } else void verifyAndSave()
     },
     onClose: () => close(),
-    onAddAccount: () => editAccount(),
+    onAddAccount: () => editAccount(undefined, true),
     onRetry: () => {
       if ((!ui.dialog.open && !inlineHost) || opening || !connected) return
       const pending = loadForInline(++lifecycle).finally(() => {

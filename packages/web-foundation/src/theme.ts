@@ -124,6 +124,42 @@ export function applyTheme(root: ThemeRoot, theme: ResolvedTheme): void {
   root.classList.toggle('dark', theme === 'dark')
 }
 
+// ── Theme palette ──────────────────────────────────────────────────────
+// Three restrained built-in palettes; Graphite is the default. Applied pre-paint via `data-agnes-palette`.
+
+export type ThemePalette = 'graphite' | 'linen' | 'fjord'
+
+export const PALETTE_STORAGE_KEY = 'agnes-palette'
+export const DEFAULT_PALETTE: ThemePalette = 'graphite'
+export const THEME_PALETTES: readonly ThemePalette[] = ['graphite', 'linen', 'fjord']
+
+export type PaletteRoot = { dataset: { agnesPalette?: string } }
+
+export function isThemePalette(value: unknown): value is ThemePalette {
+  return typeof value === 'string' && THEME_PALETTES.includes(value as ThemePalette)
+}
+
+export function readThemePalette(storage: Pick<Storage, 'getItem'>): ThemePalette {
+  try {
+    const raw = storage.getItem(PALETTE_STORAGE_KEY)
+    return isThemePalette(raw) ? raw : DEFAULT_PALETTE
+  } catch {
+    return DEFAULT_PALETTE
+  }
+}
+
+export function writeThemePalette(storage: Pick<Storage, 'setItem'>, value: ThemePalette): void {
+  try {
+    storage.setItem(PALETTE_STORAGE_KEY, value)
+  } catch {
+    // Write failures only lose persistence; the active palette stays applied.
+  }
+}
+
+export function applyThemePalette(root: Partial<PaletteRoot>, palette: ThemePalette): void {
+  if (root.dataset) root.dataset.agnesPalette = palette
+}
+
 /** Check whether the system prefers dark mode; assume light if `matchMedia` is unavailable. */
 export function systemPrefersDark(target: { matchMedia?: unknown } = globalThis): boolean {
   if (typeof target.matchMedia !== 'function') return false

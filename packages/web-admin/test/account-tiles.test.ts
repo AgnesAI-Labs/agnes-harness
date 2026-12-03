@@ -130,3 +130,42 @@ it('names a new account after its provider and numbers a second one', () => {
   expect(defaultAccountLabel('DeepSeek', ['DeepSeek', 'DeepSeek 2'])).toBe('DeepSeek 3')
   expect(defaultAccountLabel('', ['x'])).toBe('')
 })
+
+it('filters providers across direct, relay, and folded groups via live search', async () => {
+  const all = [
+    'agnes-ai',
+    'deepseek',
+    'openai',
+    'openai-compatible',
+    'xai',
+    'minimax',
+    'kimi-coding',
+    'groq',
+  ].map((id) => provider(id))
+  const select = vi.fn()
+  const host = document.createElement('div')
+  document.body.append(host)
+  dispose.push(
+    mountRegion(
+      host,
+      providerTiles(all, (key) => key, select),
+    ),
+  )
+  const search = host.querySelector<HTMLInputElement>('[data-testid="provider-search"] input')
+  expect(search).not.toBeNull()
+  if (!search) return
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+  setValue?.call(search, 'groq')
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  await vi.waitFor(() => {
+    expect(host.querySelector('[data-testid="account-search-results"] [data-provider="groq"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="account-gateways"]')).toBeNull()
+  })
+  host.querySelector<HTMLButtonElement>('[data-provider="groq"]')?.click()
+  expect(select).toHaveBeenCalledWith('groq')
+  setValue?.call(search, 'does-not-exist')
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  await vi.waitFor(() => {
+    expect(host.querySelector('.account-provider-empty')?.getAttribute('role')).toBe('status')
+  })
+})

@@ -129,8 +129,7 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
               </fieldset>
               <div id="config-provider-choices" />
               <div className="account-connection-step">
-                <p className="field-hint">{t('accounts.connectNext')}</p>
-                {/* The provider being connected; Choose another provider goes back to the tiles. */}
+                {/* Single compact provider identity row; Choose another provider goes back to the searchable list. */}
                 <div className="account-provider-card" id="config-provider-card">
                   <span className="agnes-settings-logo" id="config-provider-logo" aria-hidden="true" />
                   <span className="account-provider-card-copy">
@@ -141,36 +140,37 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
                     {t('accounts.changeProvider')}
                   </Button>
                 </div>
+                <p className="field-hint account-connect-hint">{t('accounts.connectNext')}</p>
+                {/* Required endpoint sits at the top only for OpenAI-compatible; optional Base URL folds with Advanced options. */}
+                <div className="account-field form-field-wide account-endpoint">
+                  <div className="account-field-head">
+                    <Field
+                      className="form-field"
+                      label={t('accounts.baseUrlLabel')}
+                      htmlFor="config-base-url"
+                    />
+                    <Button
+                      id="config-base-url-reset"
+                      appearance="link"
+                      size="small"
+                      htmlType="button"
+                      hidden
+                    >
+                      {t('accounts.resetBaseUrl')}
+                    </Button>
+                  </div>
+                  <SettingsInput
+                    id="config-base-url"
+                    className="account-mono"
+                    autoComplete="url"
+                    aria-describedby="config-base-url-hint"
+                  />
+                  <p id="config-base-url-hint" className="field-hint" />
+                  <p id="config-base-url-error" className="account-field-error" />
+                </div>
                 <fieldset className="config-section account-connection">
                   <legend>{t('accounts.connectionLegend')}</legend>
-                  {/* The address comes first: a compatible account has to say where it talks to. */}
-                  <div className="account-field form-field-wide account-endpoint">
-                    <div className="account-field-head">
-                      <Field
-                        className="form-field"
-                        label={t('accounts.baseUrlLabel')}
-                        htmlFor="config-base-url"
-                      />
-                      <Button
-                        id="config-base-url-reset"
-                        appearance="link"
-                        size="small"
-                        htmlType="button"
-                        hidden
-                      >
-                        {t('accounts.resetBaseUrl')}
-                      </Button>
-                    </div>
-                    <SettingsInput
-                      id="config-base-url"
-                      className="account-mono"
-                      autoComplete="url"
-                      aria-describedby="config-base-url-hint"
-                    />
-                    <p id="config-base-url-hint" className="field-hint" />
-                    <p id="config-base-url-error" className="account-field-error" />
-                  </div>
-                  {/* The select holds the choice; the controller shows it as two segments. */}
+                  {/* Auth method / API Key come FIRST. */}
                   <div id="config-auth-method-field" className="account-auth-method">
                     <span hidden>
                       <SettingsOptionSelect id="config-auth-method" />

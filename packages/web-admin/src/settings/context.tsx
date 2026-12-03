@@ -310,7 +310,20 @@ function ContextSettings({ canSave }: { canSave: boolean }) {
                   setCwd(next)
                   void readRules(next)
                 }}
-                options={workspaces.map((entry) => ({ value: entry.path, label: entry.path }))}
+                options={workspaces.map((entry) => {
+                  const parts = entry.path
+                    .replace(/[\\/]+$/, '')
+                    .split(/[\\/]/)
+                    .filter(Boolean)
+                  const base = parts.at(-1) || entry.path
+                  const parent =
+                    parts.length > 2 ? `…/${parts.slice(-2, -1)[0]}` : parts.slice(0, -1).join('/')
+                  return {
+                    value: entry.path,
+                    title: entry.path,
+                    label: parent ? `${base} · ${parent}` : base,
+                  }
+                })}
               />
             </SettingsItem>
           </SettingsBlock>

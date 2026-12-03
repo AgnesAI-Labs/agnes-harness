@@ -13,7 +13,7 @@ import {
   UI_LOCALES,
   type UiLocale,
 } from '../src/locale-preference.js'
-import { FONT_SCALE_STORAGE_KEY, THEME_STORAGE_KEY } from '../src/theme.js'
+import { FONT_SCALE_STORAGE_KEY, PALETTE_STORAGE_KEY, THEME_STORAGE_KEY } from '../src/theme.js'
 
 // i18n: these suites assert zh-CN catalog output; pin the translator before imports run.
 setLocaleTranslator(zhT)
@@ -552,5 +552,33 @@ describe('bindAppearance language picker', () => {
     appearance.sync()
     expect(select.value).toBe('zh-CN')
     unmount()
+  })
+})
+
+describe('bindAppearance 主题色组', () => {
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <fieldset>
+        <label><input type="radio" name="agnes-palette" value="graphite" /></label>
+        <label><input type="radio" name="agnes-palette" value="linen" /></label>
+        <label><input type="radio" name="agnes-palette" value="fjord" /></label>
+      </fieldset>
+    `
+    delete document.documentElement.dataset.agnesPalette
+  })
+
+  it('默认回填 graphite，切换 linen / fjord 立即写存储并同步 data-agnes-palette', () => {
+    const storage = fakeStorage()
+    const controller = bindAppearance({ scope: document, root: document.documentElement, storage })
+    const paletteRadio = (value: string) =>
+      document.querySelector<HTMLInputElement>(`input[name="agnes-palette"][value="${value}"]`)!
+    expect(paletteRadio('graphite').checked).toBe(true)
+    paletteRadio('linen').checked = true
+    paletteRadio('linen').dispatchEvent(new Event('change'))
+    expect(storage.read(PALETTE_STORAGE_KEY)).toBe('linen')
+    expect(document.documentElement.dataset.agnesPalette).toBe('linen')
+    storage.setItem(PALETTE_STORAGE_KEY, 'fjord')
+    controller.sync()
+    expect(paletteRadio('fjord').checked).toBe(true)
   })
 })

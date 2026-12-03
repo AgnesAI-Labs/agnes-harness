@@ -971,14 +971,18 @@
     border-radius: var(--radius-control);
     box-shadow: 0 0 0 1px var(--agnes-line-primary);
   }
-  .appearance-thumbs .appearance-option:has(input:checked) .agh-scheme-thumbnail {
+  .appearance-thumbs
+    .appearance-option:has(input:checked)
+    :is(.agh-scheme-thumbnail, .agh-palette-thumbnail) {
     box-shadow: 0 0 0 2px var(--agnes-brand-primary);
   }
   .appearance-thumbs .appearance-option:has(input:focus-visible) {
     outline: 0;
     box-shadow: none;
   }
-  .appearance-thumbs .appearance-option:has(input:focus-visible) .agh-scheme-thumbnail {
+  .appearance-thumbs
+    .appearance-option:has(input:focus-visible)
+    :is(.agh-scheme-thumbnail, .agh-palette-thumbnail) {
     box-shadow:
       0 0 0 2px var(--agnes-brand-primary),
       var(--focus-line);
@@ -1123,8 +1127,8 @@
     box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
   .config-accounts-summary[data-state="empty"] {
-    border-color: color-mix(in srgb, var(--agnes-brand-primary) 24%, var(--agnes-line-primary));
-    background: var(--agnes-bg-surface-tinted);
+    border-color: var(--agnes-line-primary);
+    background: var(--agnes-bg-surface);
   }
   .config-accounts-summary[data-state="missing"] {
     border-color: var(--agnes-status-danger-border);
@@ -1327,67 +1331,76 @@
     min-height: 11rem;
   }
   .config-accounts-welcome {
-    padding: var(--s16) var(--s20);
+    padding: 0;
+    overflow: hidden;
     contain: layout style;
   }
-  .config-accounts-welcome .agh-empty-state {
-    padding: var(--s8) var(--s8) var(--s16);
-    gap: var(--s8);
+  .config-accounts-empty-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--s12) var(--s16);
+    padding: var(--s16) var(--s20);
   }
-  .config-accounts-welcome .account-provider-choices {
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
+  .config-accounts-empty-copy {
+    flex: 1 1 14rem;
+    min-width: 0;
+    display: grid;
+    gap: var(--s2);
   }
-  .config-accounts-welcome .account-provider-choices--featured {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  .config-accounts-empty-copy strong {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-semibold);
+    line-height: 1.4;
   }
-  @container settings-content (max-width: 640px) {
-    .config-accounts-welcome .account-provider-choices,
-    .config-accounts-welcome .account-provider-choices--featured,
-    .account-provider-choices,
-    .account-provider-choices--featured {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-  @container settings-content (max-width: 420px) {
-    .config-accounts-welcome .account-provider-choices,
-    .config-accounts-welcome .account-provider-choices--featured,
-    .account-provider-choices,
-    .account-provider-choices--featured {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-  @media (max-width: 767px) {
-    .config-accounts-welcome .account-provider-choices,
-    .config-accounts-welcome .account-provider-choices--featured,
-    .account-provider-choices,
-    .account-provider-choices--featured {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-  @media (max-width: 420px) {
-    .config-accounts-welcome .account-provider-choices,
-    .config-accounts-welcome .account-provider-choices--featured,
-    .account-provider-choices,
-    .account-provider-choices--featured {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-  .config-accounts-demo {
-    margin: 16px 0 0;
-    text-align: center;
+  .config-accounts-empty-copy p {
+    margin: 0;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .config-accounts-demo {
+    margin: 0;
+    padding: var(--s8) var(--s20);
+    border-top: 1px solid var(--agnes-line-subtle);
+    text-align: start;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+  .config-accounts-demo .agnes-ui-button {
+    height: auto;
+    padding: 0 var(--s4);
+    font-size: inherit;
   }
   .config-auxiliary-disabled {
     opacity: 0.55;
   }
   .account-provider-groups {
     display: grid;
+    gap: var(--s16);
+  }
+  .account-provider-search {
+    width: 100%;
+  }
+  .account-provider-sections {
+    display: grid;
     gap: var(--s20);
+  }
+  .account-provider-empty {
+    margin: 0;
+    padding: var(--s24);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    text-align: center;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
   }
   .account-provider-section {
     display: grid;
-    gap: var(--s10);
+    gap: var(--s8);
   }
   .account-provider-section-head {
     display: flex;
@@ -1395,28 +1408,27 @@
     align-items: baseline;
     justify-content: space-between;
     gap: var(--s4) var(--s12);
+    padding-inline: var(--s4);
   }
   .account-provider-choices {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
-    gap: var(--s10);
-  }
-  .account-provider-choices--featured {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
   }
   .account-provider-relays {
     display: grid;
-    gap: var(--s10);
+    gap: var(--s8);
   }
   .account-provider-group-label {
     margin: 0;
-    color: var(--agnes-text-primary);
-    font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-semibold);
-  }
-  .account-provider-group-desc {
-    color: var(--agnes-text-tertiary);
+    color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
   }
   /* A relay can list hundreds of models: the picked list scrolls instead of pushing the form away. */
   .account-compatible-models .agnes-settings-chips {
@@ -1433,105 +1445,86 @@
     flex: 0 1 16rem;
   }
   .account-provider-choices > button {
+    position: relative;
     white-space: normal;
+    width: 100%;
     height: auto;
-    min-height: 4.25rem;
+    min-height: 3rem;
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: center;
-    gap: 0.375rem;
-    padding: var(--s12);
-    border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-card);
-    background: var(--agnes-bg-surface);
-    box-shadow: var(--agnes-card-highlight), var(--shadow-hairline);
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--s12);
+    padding: var(--s10) var(--s16);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
     text-align: start;
-    transition:
-      border-color var(--transition-fast),
-      background-color var(--transition-fast),
-      box-shadow var(--transition-fast);
+    transition: background-color var(--transition-fast);
+  }
+  .account-provider-choices > button + button::before {
+    content: "";
+    position: absolute;
+    inset: 0 var(--s16) auto;
+    border-top: 1px solid var(--agnes-line-subtle);
+    pointer-events: none;
   }
   .account-provider-choices > button:hover:not(:disabled) {
-    border-color: var(--agnes-line-emphasis);
-    background: var(--agnes-bg-surface-elevated);
-    box-shadow: var(--shadow-card-hover);
+    background: var(--agnes-bg-hover);
   }
-  .account-provider-choices > button[data-featured="true"] {
-    border-color: color-mix(in srgb, var(--agnes-brand-primary) 26%, var(--agnes-line-primary));
-    background: var(--agnes-bg-surface-tinted);
-  }
-  .account-provider-choices > button[data-featured="true"]:hover:not(:disabled) {
-    border-color: var(--agnes-brand-primary);
-    box-shadow: var(--shadow-card-hover);
-  }
-  .account-provider-tile-head {
-    display: flex;
-    align-items: center;
-    gap: var(--s8);
+  .account-provider-row-copy {
+    flex: 1 1 auto;
     min-width: 0;
-    width: 100%;
+    display: grid;
+    gap: 1px;
   }
   .account-provider-badge {
     flex: 0 0 auto;
-    min-width: 1.5rem;
-    height: 1.5rem;
+    min-width: 1.75rem;
+    height: 1.75rem;
     padding: 0 0.25rem;
     display: inline-grid;
     place-items: center;
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-sm);
-    color: var(--agnes-text-inverse);
-    background: var(--agnes-brand-primary);
+    color: var(--agnes-text-secondary);
+    background: var(--agnes-bg-fill);
     font-size: 0.6875rem;
     font-weight: var(--font-weight-semibold);
     line-height: 1;
     letter-spacing: 0.01em;
   }
-  .account-provider-badge[data-hue="1"] {
-    background: var(--agnes-status-info-solid);
+  .account-provider-chevron {
+    flex: 0 0 auto;
+    width: 0.875rem;
+    height: 0.875rem;
+    color: var(--agnes-icon-secondary);
+    opacity: 0.7;
   }
-  .account-provider-badge[data-hue="2"] {
-    background: var(--agnes-status-success-solid);
-  }
-  .account-provider-badge[data-hue="3"] {
-    background: var(--agnes-status-warning-solid);
-  }
-  .account-provider-badge[data-hue="4"] {
-    background: var(--agnes-status-danger-solid);
-  }
-  .account-provider-badge[data-hue="5"] {
-    background: var(--agnes-text-secondary);
-  }
-  /* In the dialog the tiles choose the provider and the title names it; the select stays for the
-   first-run guide, which shows no tiles. */
+  /* In the dialog the rows choose the provider and the title names it; the select stays for the
+   first-run guide, which shows no rows. */
   :is(#account-dialog, .account-page-host) .account-provider-step {
     display: none;
   }
-  /* A provider tile: its name, and under it how it connects. */
+  /* A provider row: its name, and under it how it connects. */
   .account-provider-choices > button strong {
     color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-semibold);
-    line-height: 1.3;
+    font-weight: var(--font-weight-medium);
+    line-height: 1.35;
   }
   .account-provider-choices > button small {
-    display: grid;
-    gap: 0.125rem;
+    display: block;
     min-width: 0;
     width: 100%;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
     font-weight: var(--font-weight-regular);
-    line-height: 1.45;
+    line-height: 1.4;
   }
   .account-provider-tagline {
     text-wrap: pretty;
-  }
-  .account-provider-domain {
-    color: var(--agnes-text-tertiary);
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    overflow-wrap: break-word;
   }
   /* Two steps, named once above the form; the step on screen is the emphasised one. */
   .account-steps {
@@ -1886,12 +1879,57 @@
     padding-top: 0;
     border-top: 0;
   }
+  .account-dialog-body[data-page] .account-steps,
+  .account-dialog-body[data-page] .account-connect-hint,
+  .account-dialog-body[data-page] .account-connection > legend {
+    display: none;
+  }
+  #config-provider-host:empty,
+  #config-model-fields[hidden] {
+    display: none;
+  }
   :where(#account-dialog, .account-page-host) .account-connection-step {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     gap: var(--s16);
     min-width: 0;
     max-width: 100%;
+  }
+  .account-connection-step > .account-provider-card {
+    order: 0;
+  }
+  .account-connection-step > .account-connect-hint {
+    order: 1;
+    margin: 0;
+  }
+  .account-connection-step > .account-endpoint {
+    order: 2;
+  }
+  .account-connection-step > .account-connection {
+    order: 3;
+  }
+  .account-connection-step > #config-model-fields {
+    order: 4;
+  }
+  .account-connection-step > #config-account-advanced {
+    order: 5;
+  }
+  .account-connection-step > #config-account-guard {
+    order: 7;
+  }
+  /* Optional Base URL stays tucked with Advanced options for direct/gateway providers; OAuth hides it entirely. */
+  .account-dialog-body[data-oauth="true"] .account-endpoint,
+  .account-dialog-body:not([data-compatible="true"])
+    .account-connection-step:has(#config-account-advanced[data-open="false"])
+    > .account-endpoint {
+    display: none;
+  }
+  .account-dialog-body:not([data-compatible="true"]) .account-connection-step > .account-endpoint {
+    order: 6;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-md);
+    background: var(--agnes-bg-surface);
   }
   :is(#account-dialog, .account-page-host) .account-dialog-body,
   :is(#account-dialog, .account-page-host) .config-detail-grid {
@@ -2016,13 +2054,28 @@
     background: var(--agnes-bg-surface);
     box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
+  .side-editor-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s12);
+    padding-bottom: var(--s12);
+    border-bottom: 1px solid var(--agnes-line-subtle);
+  }
+  .side-editor-title {
+    margin: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-semibold);
+    line-height: 1.35;
+  }
   .side-models .side-editor > .agnes-settings-section {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s12);
     padding: var(--s16) 0;
   }
-  .side-models .side-editor > .agnes-settings-section:first-child {
-    padding-top: 0;
+  .side-models .side-editor > .side-editor-header + .agnes-settings-section {
+    padding-top: var(--s16);
   }
   .side-models .side-editor > .side-editor-footer {
     position: static;

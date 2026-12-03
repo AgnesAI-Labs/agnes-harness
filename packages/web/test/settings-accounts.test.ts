@@ -744,8 +744,8 @@ it('updates the empty state after saving the first account and removing the last
   expect(h.doc.getElementById('config-accounts')?.getAttribute('data-state')).toBe('empty')
   h.config.save.mockResolvedValue({ ...(await h.config.get()), revision: 5, accounts: [account('work')] })
   expect(h.doc.querySelector('.agnes-settings-page-header #config-add-account')).toBeNull()
-  expect(h.doc.getElementById('config-add-account')).toBeNull()
-  // Auxiliary models load independently; the account's empty state owns the connection guidance.
+  expect(h.doc.querySelector('.config-accounts-welcome #config-add-account')).not.toBeNull()
+  // Auxiliary models load independently; the account's empty state owns the calm single-CTA guidance.
   expect(h.doc.querySelector('.config-accounts-welcome')?.textContent).toContain(zhT('accounts.empty'))
   const newSession = h.doc.createElement('button')
   newSession.id = 'new'
@@ -755,9 +755,11 @@ it('updates the empty state after saving the first account and removing the last
   await h.click('.config-accounts-demo button')
   expect(begin).toHaveBeenCalledOnce()
   await h.controller.open()
-  await h.click('.config-accounts-welcome [data-provider="openai"]')
+  await h.click('#config-add-account')
+  await h.click('#config-provider-choices [data-provider="openai"]')
   expect(h.input('config-provider').value).toBe('openai')
   expect(h.doc.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe('connection')
+  expect(h.doc.getElementById('config-model-fields')?.hasAttribute('hidden')).toBe(true)
   expect(h.doc.querySelector('.config-accounts-welcome [data-provider="more"]')).toBeNull()
   await h.click('#config-provider-change')
   expect(h.doc.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe('provider')
@@ -959,12 +961,14 @@ it('preserves draft key across back-to-provider, resets password visibility, ski
     },
   ]
   const h = await setup([], providers)
-  // 0-account welcome wall shows the full 3-tier provider grid including custom compatible endpoint.
-  expect(h.doc.querySelector('[data-provider="agnes-ai"]')).not.toBeNull()
-  expect(h.doc.querySelector('[data-provider="deepseek"]')).not.toBeNull()
-  expect(h.doc.querySelector('[data-provider="openai-compatible"]')).not.toBeNull()
+  // 0-account welcome stays calm with one Add Account button; clicking it opens the searchable provider catalog.
+  expect(h.doc.querySelector('.config-accounts-welcome [data-provider]')).toBeNull()
+  await h.click('#config-add-account')
+  expect(h.doc.querySelector('#config-provider-choices [data-provider="agnes-ai"]')).not.toBeNull()
+  expect(h.doc.querySelector('#config-provider-choices [data-provider="deepseek"]')).not.toBeNull()
+  expect(h.doc.querySelector('#config-provider-choices [data-provider="openai-compatible"]')).not.toBeNull()
 
-  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  await h.click('#config-provider-choices [data-provider="deepseek"]')
   const syntheticRelay = ['sk-', 'TestRelayKey0123456789abcdefghijklmnopqrstuvwxyzABCD'].join('')
   h.input('config-api-key').value = syntheticRelay
   h.input('config-api-key').dispatchEvent(
@@ -1063,7 +1067,8 @@ it('resets compatible model metadata and input-type overrides when baseUrl switc
     },
   ]
   const h = await setup([], providers)
-  await h.click('.config-accounts-welcome [data-provider="openai-compatible"]')
+  await h.click('#config-add-account')
+  await h.click('#config-provider-choices [data-provider="openai-compatible"]')
   const baseUrl = h.input('config-base-url')
   const emitInput = () =>
     baseUrl.dispatchEvent(new (window as Window).Event('input', { bubbles: true }) as unknown as Event)
@@ -1133,8 +1138,9 @@ it('preserves draft key across breadcrumb leave without auto-probing new baseUrl
   const h = await setup([], providers)
   const syntheticRelay = ['sk-', 'TestRelayKey0123456789abcdefghijklmnopqrstuvwxyzABCD'].join('')
 
-  // 1. Breadcrumb "返回到 模型与账号" from DeepSeek -> welcome wall custom compatible keeps key & never auto-probes on Base URL input.
-  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  // 1. Breadcrumb "返回到 模型与账号" from DeepSeek -> Add account -> custom compatible keeps key & never auto-probes on Base URL input.
+  await h.click('#config-add-account')
+  await h.click('#config-provider-choices [data-provider="deepseek"]')
   await vi.waitFor(() => expect(h.doc.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
   h.input('config-api-key').value = syntheticRelay
   h.input('config-api-key').dispatchEvent(
@@ -1148,12 +1154,11 @@ it('preserves draft key across breadcrumb leave without auto-probing new baseUrl
   await settle()
   expect(h.input('config-api-key').value).toBe('')
   await vi.waitFor(() =>
-    expect(
-      h.doc.querySelector('.config-accounts-welcome [data-provider="openai-compatible"]'),
-    ).not.toBeNull(),
+    expect(h.doc.querySelector('.config-accounts-welcome #config-add-account')).not.toBeNull(),
   )
   const callsBeforeBreadcrumbSwitch = h.config.test.mock.calls.length
-  await h.click('.config-accounts-welcome [data-provider="openai-compatible"]')
+  await h.click('#config-add-account')
+  await h.click('#config-provider-choices [data-provider="openai-compatible"]')
   expect(h.input('config-api-key').value).toBe(syntheticRelay)
   expect(h.doc.getElementById('config-state')?.textContent).toContain('已保留')
 
@@ -1207,7 +1212,8 @@ it('preserves draft key across breadcrumb leave without auto-probing new baseUrl
   if (discardConfirm && !h.doc.getElementById('config-account-discard')?.hasAttribute('hidden'))
     discardConfirm.click()
   await settle()
-  await h.click('.config-accounts-welcome [data-provider="openai-compatible"]')
+  await h.click('#config-add-account')
+  await h.click('#config-provider-choices [data-provider="openai-compatible"]')
   expect(h.input('config-api-key').value).toBe('')
   h.controller.close()
 })
@@ -1316,7 +1322,8 @@ it('binds cross-origin key authorization to the exact endpoint tuple so editing 
   ]
   const h = await setup([], providers)
   const syntheticRelay = ['sk-', 'TestRelayKey0123456789abcdefghijklmnopqrstuvwxyzABCD'].join('')
-  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  await h.click('#config-add-account')
+  await h.click('#config-provider-choices [data-provider="deepseek"]')
   h.input('config-api-key').value = syntheticRelay
   h.input('config-api-key').dispatchEvent(
     new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
@@ -1406,7 +1413,8 @@ it('preserves an active draft during a warm-open silent background refresh for b
       }),
   )
   const warmOpenUnchanged = h.controller.open()
-  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  await h.click('#config-add-account')
+  await h.click('#config-provider-choices [data-provider="deepseek"]')
   h.input('config-api-key').value = syntheticRelay
   h.input('config-api-key').dispatchEvent(
     new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
@@ -1437,7 +1445,8 @@ it('preserves an active draft during a warm-open silent background refresh for b
       }),
   )
   const warmOpenChanged = h.controller.open()
-  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  await h.click('#config-add-account')
+  await h.click('#config-provider-choices [data-provider="deepseek"]')
   h.input('config-api-key').value = syntheticRelay
   h.input('config-api-key').dispatchEvent(
     new (window as Window).Event('input', { bubbles: true }) as unknown as Event,
@@ -1562,7 +1571,7 @@ it('pins expectedRevision for an open existing-account draft across warm-open si
   h.controller.close()
 })
 
-it('opens welcome-wall provider tiles in a single pass without mounting hidden provider choices until needed', async () => {
+it('lazily mounts provider choices only when Add account is clicked and enters the selected provider cleanly', async () => {
   const providers = [
     { id: 'agnes-ai', label: 'Agnes AI', api: 'openai-completions', baseUrl: 'https://api.agnes-ai.cn/v1' },
     { id: 'deepseek', label: 'DeepSeek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com' },
@@ -1574,14 +1583,20 @@ it('opens welcome-wall provider tiles in a single pass without mounting hidden p
     },
   ]
   const h = await setup([], providers)
-  await h.click('.config-accounts-welcome [data-provider="deepseek"]')
+  // Hidden provider choices must NOT be mounted on the calm empty first screen until Add account is clicked.
+  expect(h.doc.getElementById('config-provider-choices')?.childElementCount).toBe(0)
+
+  await h.click('#config-add-account')
+  await vi.waitFor(() =>
+    expect(h.doc.querySelector('#config-provider-choices [data-provider="deepseek"]')).not.toBeNull(),
+  )
+  await h.click('#config-provider-choices [data-provider="deepseek"]')
   expect(h.input('config-provider').value).toBe('deepseek')
   expect(h.input('config-base-url').value).toBe('https://api.deepseek.com')
   expect(h.input('config-account-name').value).toBe('DeepSeek')
-  // Hidden provider wall must NOT be mounted on direct welcome-wall tile entry.
-  expect(h.doc.getElementById('config-provider-choices')?.childElementCount).toBe(0)
+  expect(h.doc.getElementById('config-model-fields')?.hasAttribute('hidden')).toBe(true)
 
-  // Clicking "换一个服务商" lazily mounts the provider choices on demand.
+  // Clicking "换一个服务商" returns to the mounted provider list.
   await h.click('#config-provider-change')
   await vi.waitFor(() =>
     expect(h.doc.querySelector('#config-provider-choices [data-provider="agnes-ai"]')).not.toBeNull(),

@@ -121,6 +121,7 @@ export {
 export * from './settings-control-templates.js'
 export { SettingsIcon, settingsIconName } from './settings-icon.js'
 export {
+  PaletteThumbnail,
   SchemeThumbnail,
   SettingsAdvanced,
   SettingsCard,

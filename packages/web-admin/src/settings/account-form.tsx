@@ -11,7 +11,6 @@ import {
   formatTokens,
   modelThinkingOptions,
   parseContextBudget,
-  providerHue,
   renderRegion,
   Segmented,
   SettingsTag,
@@ -152,7 +151,11 @@ export function accountForm(ui: SettingsElements) {
         describedBy(control, slotId, true)
         // A select is operated through its picker; the picker's trigger is what can take focus.
         const target = byId(`${control.id}-trigger`) ?? control
-        if (advanced?.contains(target)) setDisclosureOpen(advanced, true)
+        if (
+          advanced &&
+          (advanced.contains(target) || (field === 'baseUrl' && provider?.id !== COMPATIBLE_PROVIDER))
+        )
+          setDisclosureOpen(advanced, true)
         target.focus()
       }
       return slotId === 'config-error'
@@ -171,11 +174,13 @@ export function accountForm(ui: SettingsElements) {
         displayLabel,
         tr,
       )
-      const logo = byId('config-provider-logo')
-      if (logo) {
-        logo.textContent = (displayLabel.trim()[0] ?? '').toUpperCase()
-        logo.dataset.hue = String(providerHue(provider?.id ?? ''))
+      const body = ui.apiKey.closest<HTMLElement>('.account-dialog-body')
+      if (body) {
+        body.dataset.compatible = String(compatible)
+        body.dataset.oauth = String(state.oauth)
       }
+      const logo = byId('config-provider-logo')
+      if (logo) logo.textContent = (displayLabel.trim()[0] ?? '').toUpperCase()
       const title = byId('config-provider-name')
       if (title) title.textContent = displayLabel
       const host = byId('config-provider-host')
@@ -213,7 +218,11 @@ export function accountForm(ui: SettingsElements) {
       )
       const locked = !state.tested?.models.length || (!state.oauth && !state.tested.verified)
       const group = byId('config-model-fields')
-      if (group) group.dataset.locked = String(locked)
+      if (group) {
+        group.dataset.locked = String(locked)
+        // Hide the disabled placeholder model card on new accounts until connection verification succeeds.
+        group.hidden = locked && !state.editing
+      }
       const lock = byId('config-model-lock')
       if (lock) lock.hidden = !locked || !!state.relayGuideActive
       const baseUrlHasError = Boolean(byId('config-base-url-error')?.textContent)

@@ -429,11 +429,11 @@
   }
   .switch[aria-checked="true"],
   .switch[aria-checked="true"]:hover:not(:disabled) {
-    background: var(--agnes-brand-primary);
+    background: var(--agnes-switch-checked-bg);
     box-shadow: none;
   }
   .switch[aria-checked="true"] .switch-knob {
-    background: var(--agnes-switch-knob);
+    background: var(--agnes-switch-checked-knob);
     transform: translate(calc(var(--switch-width) - var(--switch-height)), -50%);
   }
   .switch:focus-visible {

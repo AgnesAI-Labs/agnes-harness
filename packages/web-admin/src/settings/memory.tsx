@@ -171,11 +171,25 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
             }}
           >
             {!cwd && <option value="">{t('choose')}</option>}
-            {workspaces.map((workspace) => (
-              <option key={workspace.path} value={workspace.path} disabled={!workspace.available}>
-                {workspace.path}
-              </option>
-            ))}
+            {workspaces.map((workspace) => {
+              const parts = workspace.path
+                .replace(/[\\/]+$/, '')
+                .split(/[\\/]/)
+                .filter(Boolean)
+              const base = parts.at(-1) || workspace.path
+              const parent = parts.length > 2 ? `…/${parts.slice(-2, -1)[0]}` : parts.slice(0, -1).join('/')
+              const label = parent ? `${base} · ${parent}` : base
+              return (
+                <option
+                  key={workspace.path}
+                  value={workspace.path}
+                  title={workspace.path}
+                  disabled={!workspace.available}
+                >
+                  {label}
+                </option>
+              )
+            })}
           </SettingsPickerSelect>
         </SettingsItem>
       )}

@@ -947,7 +947,7 @@ onPageHide(installCloudConnectionSettings(clientModules.locale, client))
 const openSettingsSection = async (section: string, fromWorkbench = false) => {
   if (!fromWorkbench && requestDiagnosticBackend(section)) return
   const routeNeeded = needsSettingsSectionRoute(settingsRegion.form(), section)
-  if (section !== 'model') settingsRegion.open('model')
+  if (!settings.isOpen() && section !== 'model') settingsRegion.open('model')
   const loading = settings.open(section)
   if (settings.isOpen() && routeNeeded) settingsRegion.route(applySettingsSectionRoute(section))
   await loading
@@ -1294,8 +1294,9 @@ const restoreSettingsLocation = () => {
   if (!settings.isOpen()) {
     settingsRegion.open('model')
     run(async () => {
-      await settings.open(resolved.id)
+      const loading = settings.open(resolved.id)
       if (settings.isOpen()) settingsRegion.route(resolved.target)
+      await loading
     })
     return
   }

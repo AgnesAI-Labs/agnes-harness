@@ -181,10 +181,10 @@
   :is(#config-form, .runtime-settings) .agnes-settings-group-title {
     margin: 0;
     color: var(--agnes-text-primary);
-    font-size: 0.9375rem;
+    font-size: var(--font-size-md);
     font-weight: var(--font-weight-semibold);
-    line-height: 1.35rem;
-    letter-spacing: -0.015em;
+    line-height: var(--line-md);
+    letter-spacing: 0;
   }
   /* The header line's title: the breadcrumb's current level, at the line's size. */
   :is(#config-form, .runtime-settings) .agnes-settings-page-heading .agh-push-crumb-current h2 {
@@ -225,6 +225,7 @@
     box-sizing: border-box;
     width: 100%;
     max-width: none;
+    height: var(--settings-header-height);
     min-height: var(--settings-header-height);
     padding: 0 var(--settings-header-end) 0 var(--settings-gutter);
     background: color-mix(in srgb, var(--agnes-bg-page) 90%, transparent);
@@ -252,15 +253,6 @@
     border-bottom: 1px solid var(--agnes-line-subtle);
     background: var(--agnes-bg-page);
   }
-  .settings-shell #settings-group-title[hidden] + #settings-section-tabs {
-    display: flex;
-    align-items: center;
-    min-height: var(--settings-header-height);
-    padding: 0 var(--settings-header-end) 0 var(--settings-gutter);
-    background: color-mix(in srgb, var(--agnes-bg-page) 90%, transparent);
-    -webkit-backdrop-filter: blur(18px) saturate(140%);
-    backdrop-filter: blur(18px) saturate(140%);
-  }
   .runtime-settings .agnes-settings-section-tabs {
     position: sticky;
     top: 0;
@@ -287,6 +279,7 @@
     @container settings-content (min-width: 580px) {
       .settings-shell #settings-group-title:not([hidden]) {
         border-bottom: 1px solid var(--agnes-line-subtle);
+        padding-inline-end: calc(var(--settings-header-end) + 12rem);
       }
       .settings-shell #settings-group-title:not([hidden]) + #settings-section-tabs:not([hidden]) {
         position: absolute;
@@ -295,13 +288,35 @@
         z-index: 3;
         display: flex;
         align-items: center;
+        justify-content: flex-end;
         width: auto;
         height: var(--settings-header-height);
         padding: 0;
         border-bottom: 0;
         background: transparent;
       }
+      .settings-shell
+        #settings-group-title:not([hidden])
+        + #settings-section-tabs:not([hidden])
+        .agnes-settings-section-tabs-track {
+        min-width: 10rem;
+      }
+      .settings-shell
+        #settings-group-title:not([hidden])
+        + #settings-section-tabs:not([hidden])
+        button[role="tab"] {
+        flex: 1 1 auto;
+        justify-content: center;
+      }
     }
+  }
+  /* When an active pane pushes a subpage, collapse the outer group title & tab strip so the
+   subpage's 52px breadcrumb bar occupies the exact same single top toolbar beside #config-close. */
+  #settings-content-slots:has(
+    :is(#model-settings-pane, #appearance-settings-pane, #settings-sections-pane):not([hidden])
+      .agnes-settings-subpage-frame[data-subpage]
+  ) > :is(#settings-group-title, #settings-section-tabs) {
+    display: none;
   }
   /* The tab strip names a tabbed page, so its own heading line folds away. A subpage keeps its
    header line: its crumb is the only way back and its title names the page. */

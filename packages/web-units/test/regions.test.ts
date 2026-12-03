@@ -463,4 +463,161 @@ describe('independent core web-unit implementations', () => {
     root.unmount()
     expect(disposed).toBe(1)
   })
+
+  it('keeps rail, header, tabs, URL, and pane atomic across Cloud -> Manage Local Credentials and tabbed general header', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    roots.push(root)
+    const region = createRef<import('../src/index.js').SettingsRegionHandle>()
+    const entries: SettingsNavigationEntry[] = [
+      {
+        id: 'general',
+        group: 'general',
+        titleKey: 'Appearance & preferences',
+        groupTitleKey: 'General',
+        icon: 'general',
+        order: 0,
+        nativePane: 'appearance',
+        navigationId: 'appearance-settings',
+      },
+      {
+        id: 'voice',
+        group: 'general',
+        titleKey: 'Voice',
+        groupTitleKey: 'General',
+        icon: 'general',
+        order: 1,
+      },
+      {
+        id: 'model',
+        group: 'accounts',
+        titleKey: 'Accounts & models',
+        groupTitleKey: 'Models & accounts',
+        icon: 'accounts',
+        order: 10,
+        nativePane: 'model',
+        navigationId: 'model-settings',
+      },
+      {
+        id: 'models',
+        group: 'accounts',
+        titleKey: 'Run configuration',
+        groupTitleKey: 'Models & accounts',
+        icon: 'agent',
+        order: 11,
+      },
+      {
+        id: 'security',
+        group: 'security',
+        titleKey: 'Permissions & credentials',
+        groupTitleKey: 'Permissions & credentials',
+        icon: 'security',
+        order: 20,
+      },
+      {
+        id: 'cloud-connection',
+        group: 'cloud-connection',
+        titleKey: 'Cloud connection',
+        groupTitleKey: 'Cloud connection',
+        icon: 'globe',
+        order: 35,
+      },
+    ]
+    const options = {
+      sections: { entries: () => entries, subscribe: () => () => undefined },
+      translate: (key: string) => key,
+    }
+    flushSync(() => root.render(createElement(SettingsBuiltin, { ref: region, options })))
+    for (const pane of ['model', 'appearance'] as const) {
+      const slot = host.querySelector<HTMLElement>(`#settings-pane-slot-${pane}`)
+      if (!slot) throw new Error('Missing settings pane slot')
+      const paneRoot = createRoot(slot)
+      roots.push(paneRoot)
+      flushSync(() => paneRoot.render(createElement(SettingsPaneBuiltin, { pane })))
+    }
+    const form = host.querySelector<HTMLFormElement>('#config-form')!
+    const tabs = host.querySelector<HTMLElement>('#settings-section-tabs')!
+    const title = host.querySelector<HTMLElement>('#settings-group-title')!
+    const sectionsPane = host.querySelector<HTMLElement>('#settings-sections-pane')!
+
+    // General keeps #settings-group-title visible (never hidden) and labels #settings-section-tabs.
+    form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'general', bubbles: true }))
+    expect(title.hidden).toBe(false)
+    expect(title.textContent).toBe('General')
+    expect(tabs.hidden).toBe(false)
+    expect(tabs.getAttribute('aria-labelledby')).toBe('settings-group-title')
+
+    // Simulate real Chromium rAF + userAgent so a deferred open('model') rAF would previously clobber security.
+    const uaDescriptor = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 Chrome/130.0.0.0',
+      configurable: true,
+    })
+    const queued: Map<number, FrameRequestCallback> = new Map()
+    let nextId = 1
+    const fakeRaf = Object.assign(
+      (cb: FrameRequestCallback) => {
+        const id = nextId++
+        queued.set(id, cb)
+        return id
+      },
+      { toString: () => 'function requestAnimationFrame() { [native code] }' },
+    )
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancel = globalThis.cancelAnimationFrame
+    globalThis.requestAnimationFrame = fakeRaf as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = (id: number) => {
+      queued.delete(id)
+    }
+    try {
+      // Navigate to Cloud connection first.
+      form.dispatchEvent(
+        new CustomEvent('agnes:settings-route', { detail: 'cloud-connection', bubbles: true }),
+      )
+      expect(
+        host.querySelector('[data-testid="settings-nav-cloud-connection"]')?.getAttribute('aria-current'),
+      ).toBe('page')
+      expect(tabs.hidden).toBe(true)
+
+      // Trigger Cloud -> Manage Local Credentials even if open('model') fires right before routing.
+      region.current?.open('model')
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'credentials', bubbles: true }))
+      for (const cb of [...queued.values()]) cb(16)
+
+      const snapshot = () => ({
+        url: new URL(location.href).searchParams.get('settings'),
+        section: form.dataset.settingsSection,
+        railSecurity: host
+          .querySelector('[data-testid="settings-nav-security"]')
+          ?.getAttribute('aria-current'),
+        railModel: host.querySelector('[data-testid="settings-nav-model"]')?.getAttribute('aria-current'),
+        titleHidden: title.hidden,
+        tabsHidden: tabs.hidden,
+        sectionsHidden: sectionsPane.hidden,
+        modelHidden: host.querySelector<HTMLElement>('#model-settings-pane')?.hidden,
+      })
+      const viaCloud = snapshot()
+      expect(viaCloud).toEqual({
+        url: 'security',
+        section: 'security',
+        railSecurity: 'page',
+        railModel: null,
+        titleHidden: true,
+        tabsHidden: true,
+        sectionsHidden: false,
+        modelHidden: true,
+      })
+
+      // Direct navigation to security produces the exact same state.
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'model', bubbles: true }))
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'security', bubbles: true }))
+      for (const cb of [...queued.values()]) cb(32)
+      expect(snapshot()).toEqual(viaCloud)
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancel
+      if (uaDescriptor) Object.defineProperty(navigator, 'userAgent', uaDescriptor)
+    }
+  })
 })

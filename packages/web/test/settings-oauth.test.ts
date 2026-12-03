@@ -110,8 +110,9 @@ async function setup(
   if (options.snapshot) must(doc.querySelector<HappyButton>('.config-account-select')).click()
   else {
     const initialProvider = options.providers?.[0] ?? provider
+    must(doc.querySelector<HappyButton>('#config-add-account')).click()
     must(
-      doc.querySelector<HappyButton>(`.config-accounts-welcome [data-provider="${initialProvider.id}"]`),
+      doc.querySelector<HappyButton>(`#config-provider-choices [data-provider="${initialProvider.id}"]`),
     ).click()
   }
   expect((doc.getElementById('config-provider') as unknown as HTMLSelectElement).value).not.toBe('')

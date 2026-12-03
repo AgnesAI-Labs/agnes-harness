@@ -787,40 +787,17 @@
     background: var(--agnes-bg-group);
     box-shadow: var(--shadow-card);
   }
-  /* Icon tile: satin macOS Sequoia squircle with optional category tint. */
+  /* Icon tile: ultra-restrained monochrome squircle on calm neutral surface. */
   .agh-icon-tile {
     flex: 0 0 auto;
     display: grid;
     place-items: center;
     width: 30px;
     height: 30px;
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-tile);
     color: var(--agnes-icon-secondary);
     background: var(--agnes-bg-fill);
-  }
-  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="azure"] {
-    background: var(--agnes-tile-azure-bg);
-    color: var(--agnes-tile-azure-fg);
-  }
-  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="indigo"] {
-    background: var(--agnes-tile-indigo-bg);
-    color: var(--agnes-tile-indigo-fg);
-  }
-  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="emerald"] {
-    background: var(--agnes-tile-emerald-bg);
-    color: var(--agnes-tile-emerald-fg);
-  }
-  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="amber"] {
-    background: var(--agnes-tile-amber-bg);
-    color: var(--agnes-tile-amber-fg);
-  }
-  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="violet"] {
-    background: var(--agnes-tile-violet-bg);
-    color: var(--agnes-tile-violet-fg);
-  }
-  :is(.agh-icon-tile, .agh-list-row-icon)[data-tile-tone="slate"] {
-    background: var(--agnes-tile-slate-bg);
-    color: var(--agnes-tile-slate-fg);
   }
   .agnes-settings-page[data-layout] {
     width: 100%;
@@ -1124,6 +1101,7 @@
   }
   .agh-dialog .ant-modal-container,
   .agh-dialog .ant-modal-content {
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-modal);
     box-shadow: var(--elevation-2);
     max-height: var(--dialog-max-height);
@@ -3143,10 +3121,8 @@
   }
   .agnes-settings-modes > div:has(input:checked) {
     border-color: var(--agnes-brand-primary);
-    box-shadow:
-      0 0 0 2.5px var(--agnes-focus-ring-soft),
-      var(--shadow-card);
-    background: var(--agnes-bg-surface-tinted);
+    box-shadow: var(--shadow-card);
+    background: var(--agnes-bg-surface);
   }
   /* Only the full-access card grows while its five exceptions are open. */
   fieldset.agnes-settings-modes:has(.agh-disclosure[data-open="true"]) {
@@ -3164,8 +3140,8 @@
     outline-offset: 2px;
   }
   .agnes-settings-modes > div:has(input:checked) .agh-icon-tile {
-    color: var(--agnes-brand-primary);
-    background: var(--agnes-brand-emphasis-soft);
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-selected);
   }
   /* The bottom line of a card: what happens to commands, and full access's five exceptions. */
   .agnes-settings-mode-foot {
@@ -3254,33 +3230,19 @@
     text-align: end;
   }
 
-  /* A provider's logo tile: its initial on one of six stable colours. */
+  /* A provider's logo tile: restrained monochrome neutral monogram, never ID-hashed rainbow squares. */
   .agnes-settings-logo {
     display: grid;
     flex: 0 0 auto;
     place-items: center;
     width: 30px;
     height: 30px;
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-control);
-    color: var(--agnes-text-inverse);
-    background: var(--agnes-brand-primary);
-    font-size: var(--font-size-sm);
+    color: var(--agnes-text-secondary);
+    background: var(--agnes-bg-fill);
+    font-size: var(--font-size-xs);
     font-weight: var(--font-weight-semibold);
-  }
-  .agnes-settings-logo[data-hue="1"] {
-    background: var(--agnes-status-info-solid);
-  }
-  .agnes-settings-logo[data-hue="2"] {
-    background: var(--agnes-status-success-solid);
-  }
-  .agnes-settings-logo[data-hue="3"] {
-    background: var(--agnes-status-warning-solid);
-  }
-  .agnes-settings-logo[data-hue="4"] {
-    background: var(--agnes-status-danger-solid);
-  }
-  .agnes-settings-logo[data-hue="5"] {
-    background: var(--agnes-text-secondary);
   }
 
   /* A drill row stays one line at any width: the value gives way, the chevron stays at the end. */
@@ -3606,6 +3568,42 @@
     font-size: var(--font-size-xs);
     line-height: 1.5;
   }
+  .agh-palette-thumbnail {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    width: 3.875rem;
+    height: 2.25rem;
+    border-radius: var(--radius-control);
+    box-shadow: 0 0 0 1px var(--agnes-line-primary);
+    transition: box-shadow var(--transition-fast);
+  }
+  .agh-palette-thumbnail-swatch {
+    width: 1rem;
+    height: 1rem;
+    border-radius: var(--radius-full);
+    box-shadow: inset 0 0 0 1px var(--agnes-line-subtle);
+  }
+  .agh-palette-thumbnail[data-palette="graphite"] {
+    background: var(--agnes-palette-graphite-surface);
+  }
+  .agh-palette-thumbnail[data-palette="graphite"] .agh-palette-thumbnail-swatch {
+    background: var(--agnes-palette-graphite-accent);
+  }
+  .agh-palette-thumbnail[data-palette="linen"] {
+    background: var(--agnes-palette-linen-surface);
+  }
+  .agh-palette-thumbnail[data-palette="linen"] .agh-palette-thumbnail-swatch {
+    background: var(--agnes-palette-linen-accent);
+  }
+  .agh-palette-thumbnail[data-palette="fjord"] {
+    background: var(--agnes-palette-fjord-surface);
+  }
+  .agh-palette-thumbnail[data-palette="fjord"] .agh-palette-thumbnail-swatch {
+    background: var(--agnes-palette-fjord-accent);
+  }
+
   /* Apple-style toggle switch built directly on the native checkbox input so contracts stay intact. */
   input[type="checkbox"].plugin-schema-switch {
     position: relative;
@@ -3637,11 +3635,11 @@
     transition: transform var(--motion-base) var(--ease-fluid-spring);
   }
   input[type="checkbox"].plugin-schema-switch:checked {
-    background: var(--agnes-brand-primary);
+    background: var(--agnes-switch-checked-bg);
     box-shadow: none;
   }
   input[type="checkbox"].plugin-schema-switch:checked::after {
-    background: var(--agnes-button-primary-content);
+    background: var(--agnes-switch-checked-knob);
     transform: translateX(
       calc(var(--switch-width) - var(--switch-knob) - (var(--switch-height) - var(--switch-knob)))
     );

@@ -175,41 +175,57 @@
     break-inside: avoid;
     margin: 0 0 var(--s12);
   }
+  /* When only one agent is shown, render a calm full-width horizontal row instead of a narrow corner stub. */
+  .agent-feed[data-single="true"] {
+    columns: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-feed[data-single="true"] > .agent-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--s24);
+    row-gap: var(--s8);
+    align-items: center;
+    padding: var(--s20);
+  }
+  .agent-feed[data-single="true"] > .agent-card > :not(footer) {
+    grid-column: 1;
+  }
+  .agent-feed[data-single="true"] > .agent-card > footer {
+    grid-column: 2;
+    grid-row: 1 / span 4;
+    margin-top: 0;
+    padding-top: 0;
+    align-self: center;
+    justify-content: flex-end;
+  }
+  @media (max-width: 640px) {
+    .agent-feed[data-single="true"] > .agent-card {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .agent-feed[data-single="true"] > .agent-card > footer {
+      grid-column: 1;
+      grid-row: auto;
+      padding-top: var(--s8);
+      justify-content: flex-start;
+    }
+  }
 
-  /* The letter tile: one fixed tint per agent, the same in both themes, white text at AA. */
+  /* Restrained monochrome letter tile matching settings icon tiles. */
   .agent-tile {
     flex: 0 0 auto;
     width: 2.125rem;
     height: 2.125rem;
     display: grid;
     place-items: center;
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-md);
-    color: var(--agnes-agent-tile-fg);
-    background: var(--agnes-agent-tile-tint-0);
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-fill);
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-semibold);
     line-height: 1;
-  }
-  .agent-tile[data-tint="1"] {
-    background: var(--agnes-agent-tile-tint-1);
-  }
-  .agent-tile[data-tint="2"] {
-    background: var(--agnes-agent-tile-tint-2);
-  }
-  .agent-tile[data-tint="3"] {
-    background: var(--agnes-agent-tile-tint-3);
-  }
-  .agent-tile[data-tint="4"] {
-    background: var(--agnes-agent-tile-tint-4);
-  }
-  .agent-tile[data-tint="5"] {
-    background: var(--agnes-agent-tile-tint-5);
-  }
-  .agent-tile[data-tint="6"] {
-    background: var(--agnes-agent-tile-tint-6);
-  }
-  .agent-tile[data-tint="7"] {
-    background: var(--agnes-agent-tile-tint-7);
   }
 
   /* ── One-click start dialog ─────────────────────────────────────────────── */
@@ -533,9 +549,11 @@
     background: var(--agnes-bg-surface);
     box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
+  /* Align the schedule form header, cards, and footer actions on one shared column width. */
+  .home-page-push:has(> .agh-push-body:not([hidden]) > .schedule-form) > .agh-push-header-host:not([hidden]),
   .schedule-form,
   .schedule-form ~ .home-push-actions {
-    width: min(100%, 40rem);
+    width: min(100%, 44rem);
   }
   .schedule-form .agh-field {
     max-inline-size: none;

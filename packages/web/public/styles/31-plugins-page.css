@@ -512,7 +512,7 @@
     flex: 1 1 auto;
     min-width: 6.5rem;
   }
-  /* Apple App Store soft-tinted action pill: whisper tint at rest, crisp System Sapphire on hover. */
+  /* Restrained soft-tinted action pill: whisper tint at rest, theme-coordinated solid primary on hover. */
   .plugins-page-install-pill.agh-btn {
     flex: 0 0 auto;
     height: 1.75rem;

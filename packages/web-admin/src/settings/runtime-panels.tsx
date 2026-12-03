@@ -210,7 +210,7 @@ export function GenerationsPanel({
   return (
     <SettingsDetails
       data-testid="plugin-generations"
-      title={t('generation')}
+      title={t('generationDetails')}
       summary={
         status?.generations.length ? t('generationCount', { count: status.generations.length }) : undefined
       }
@@ -527,7 +527,7 @@ export function LocalPluginsPanel({
     }
   }
   return (
-    <SettingsDetails data-testid="local-plugins" title={t('local')}>
+    <SettingsDetails data-testid="local-plugins" title={t('localDetails')}>
       <SettingsSection description={t('localHelp')}>
         <FactList
           flat
