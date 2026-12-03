@@ -259,6 +259,7 @@ export type ToolContextDeps = {
   listTools(): ToolDef[]
   toolAvailability?: ToolContext['tools']['availability']
   discloseTool?(name: string, signal: AbortSignal): Promise<void>
+  admitMcpCatalog?(serverId: string, signal: AbortSignal): Promise<void>
   appendPlan(items: PlanItem[]): Promise<Seq>
   requestCompaction(instructions?: string): void
   readImages?: ToolContext['session']['readImages']
@@ -492,6 +493,9 @@ export function buildToolContext(
       list: () => d.listTools(),
       ...(d.toolAvailability ? { availability: d.toolAvailability } : {}),
       ...(d.discloseTool ? { disclose: (name: string) => d.discloseTool!(name, call.signal) } : {}),
+      ...(d.admitMcpCatalog
+        ? { admitMcpCatalog: (serverId: string) => d.admitMcpCatalog!(serverId, call.signal) }
+        : {}),
     },
     artifacts: {
       put: async (bytes, meta) => {

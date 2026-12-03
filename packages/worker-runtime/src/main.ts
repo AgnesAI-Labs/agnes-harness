@@ -16,6 +16,7 @@ import { bestEffort } from './best-effort.js'
 import { reportWorkerBootFailure } from './boot-failure.js'
 import { requestPluginManage } from './plugin-manage.js'
 import { profileSessionPorts } from './profile-session-producer.js'
+import { createMcpInitialCatalogs } from './mcp-initial-catalogs.js'
 import { generationExtensionRestorer } from './runtime-generation-restore.js'
 import { scanWorkspaceSkillRequest } from './skill-scan.js'
 import { runtimeSkillView } from './skill-view.js'
@@ -392,6 +393,13 @@ export async function runWorker(
     env.AGNES_RUNTIME_BOOT_SOURCE,
     !!bootResources?.mcpEntries.length,
   )
+  const initialMcpCatalogs = createMcpInitialCatalogs()
+  const restoreGenerationExtension = generationExtensionRestorer(
+    workerResourcesInput,
+    sharedMcpOpener,
+    initialMcpCatalogs,
+  )
+  const settleRecoveryTools = (signal?: AbortSignal) => initialMcpCatalogs.settle(signal)
   const hostCandidate: Promise<WorkerHostLike | undefined> = resourceLifecycleWorker
     ? Promise.resolve(undefined)
     : deps.buildHost
@@ -399,7 +407,8 @@ export async function runWorker(
           ...(deps.channelRuntime ? { channelRuntime: deps.channelRuntime } : {}),
           ...(deps.bundledAppClient ? { bundledAppClient: deps.bundledAppClient } : {}),
           decisionsChanged: (detail) => send({ kind: 'decisionsChanged', detail }),
-          restoreGenerationExtension: generationExtensionRestorer(workerResourcesInput, sharedMcpOpener),
+          restoreGenerationExtension,
+          settleRecoveryTools,
           ...profilePorts,
           scheduling,
           skillInstall,
@@ -436,7 +445,8 @@ export async function runWorker(
             ...(deps.channelRuntime ? { channelRuntime: deps.channelRuntime } : {}),
             ...(deps.bundledAppClient ? { bundledAppClient: deps.bundledAppClient } : {}),
             decisionsChanged: (detail) => send({ kind: 'decisionsChanged', detail }),
-            restoreGenerationExtension: generationExtensionRestorer(workerResourcesInput, sharedMcpOpener),
+            restoreGenerationExtension,
+            settleRecoveryTools,
             dataDir: profile.dataDir,
             profileDir,
             workspaceRoot: cwd,
@@ -489,6 +499,7 @@ export async function runWorker(
     const mcpRows = createMcpRowRuntime({
       host,
       opener: sharedMcpOpener,
+      initialCatalogs: initialMcpCatalogs,
       beforeApply: (entries) =>
         syncManagedMcpExecutableAllowlist(
           entries,

@@ -4,6 +4,7 @@ import type { McpServerDefinitionInput } from '@agnes/protocol'
 import * as workerResources from '@agnes/resource-control-worker'
 import { describe, expect, it, vi } from 'vitest'
 import { withMcpCatalogReadScope } from '../src/mcp-catalog-scope.js'
+import { createMcpInitialCatalogs } from '../src/mcp-initial-catalogs.js'
 import { leaseMcpConnection } from '../src/mcp-connection-pool.js'
 import { type McpServerSnapshotEntry, mcpServerRowsFromDefinitions } from '../src/mcp-server-rows.js'
 import { generationExtensionRestorer } from '../src/runtime-generation-restore.js'
@@ -176,13 +177,18 @@ it('reconstructs a cold generation MCP factory from SecretRefs and refuses unkno
   const entry = stdioEntry('pinned', 'original-revision')
   const row = mcpServerRowsFromDefinitions([entry], fakeOpener).rows[0]
   if (!row?.generation) throw new Error('missing MCP resource factory metadata')
-  const restore = generationExtensionRestorer({
-    env: {},
-    profile: { name: 'local-dev', dataDir: '/synthetic-resource-data' },
-    createSecrets: () => {
-      throw new Error('SecretRefs must be resolved only when connecting')
-    },
-  } as unknown as Parameters<typeof generationExtensionRestorer>[0])
+  const catalogs = createMcpInitialCatalogs()
+  const restore = generationExtensionRestorer(
+    {
+      env: {},
+      profile: { name: 'local-dev', dataDir: '/synthetic-resource-data' },
+      createSecrets: () => {
+        throw new Error('SecretRefs must be resolved only when connecting')
+      },
+    } as unknown as Parameters<typeof generationExtensionRestorer>[0],
+    undefined,
+    catalogs,
+  )
   const rebuilt = await restore(structuredClone(row.generation))
   expect(rebuilt.spec).toEqual(row.spec)
   expect(rebuilt.generation).toEqual(row.generation)
@@ -246,9 +252,20 @@ it('reconstructs a cold generation MCP factory from SecretRefs and refuses unkno
       const dispose = await activation
       await dispose?.()
     }
+    await vi.waitFor(() => expect(activated).toBe(true))
     await vi.waitFor(() => expect(listing).toBe(true))
-    expect(activated).toBe(false)
+    expect(tools.size).toBe(0)
+    await catalogs.settle(undefined, () => ['other_tool'])
+    expect(tools.size).toBe(0)
+    let joined = false
+    const joining = catalogs.settle().then(() => {
+      joined = true
+    })
+    await Promise.resolve()
+    expect(joined).toBe(false)
     release()
+    await joining
+    expect(joined).toBe(true)
     const dispose = await activation
     expect([...tools]).toEqual([mcpPublicToolName('pinned', 'ping')])
     await dispose?.()
@@ -604,4 +621,34 @@ it('refuses a lease and cleans up when internal catalog listener setup fails', a
   ).rejects.toThrow('listener failed')
   expect(stopped).toBe(1)
   expect(closed).toBe(1)
+})
+
+describe('createMcpInitialCatalogs', () => {
+  it('joins only a named background server and returns when the caller aborts or the deadline is already gone', async () => {
+    const catalogs = createMcpInitialCatalogs()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    catalogs.track(held, 10_000, 'other')
+    catalogs.track(held, 10_000, 'lookup')
+    await catalogs.settle(undefined, () => ['unrelated_tool'])
+    let joined = false
+    const joining = catalogs
+      .settle(undefined, () => [`${mcpStablePrefix('lookup')}ping`])
+      .then(() => {
+        joined = true
+      })
+    await Promise.resolve()
+    expect(joined).toBe(false)
+    const aborted = new AbortController()
+    aborted.abort()
+    await catalogs.settle(aborted.signal)
+    expect(joined).toBe(false)
+    release()
+    await joining
+    expect(joined).toBe(true)
+    catalogs.track(new Promise(() => undefined), 0)
+    await catalogs.settle()
+  })
 })

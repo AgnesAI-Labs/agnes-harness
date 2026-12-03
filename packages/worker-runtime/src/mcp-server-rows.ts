@@ -86,6 +86,8 @@ export function mcpServerRowsFromDefinitions(
     /** This row's live connection status as it changes over its whole lifetime, not just the first
      *  attempt (design §3.2). Same "only a (re)mounted row starts" caveat as `onFirstAttempt`. */
     onStatus?(serverId: string, event: ConnectionStatusEvent): void
+    /** When set, tool discovery can join this row's already-started catalog attempt. */
+    startupCatalogWaitMs?: number
   }> = {},
 ): McpServerRowsResult {
   const rows: DynamicExtension[] = []
@@ -139,6 +141,14 @@ export function mcpServerRowsFromDefinitions(
               displayName: definition.displayName,
               connect: (_cfg: McpServerConfig, signal: AbortSignal) =>
                 leaseMcpConnection(opener, `${serverId}\0${revision}`, definition, signal),
+              ...(options.startupCatalogWaitMs === undefined
+                ? {}
+                : {
+                    discovery: {
+                      label: definition.displayName.replace(/\s+/gu, ' ').trim().slice(0, 120),
+                      startupWaitMs: options.startupCatalogWaitMs,
+                    },
+                  }),
               ...(options.onFirstAttempt
                 ? { onFirstAttempt: (ready) => options.onFirstAttempt?.(definition.serverId, ready) }
                 : {}),

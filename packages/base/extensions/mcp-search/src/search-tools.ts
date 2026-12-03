@@ -1,6 +1,8 @@
 import { defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
 import { scoreToolIndexRows, type ToolIndexReader } from '../../../src/mcp/index-table.js'
+import { mcpStablePrefix } from '../../../src/mcp/naming.js'
+import type { McpCatalogHub, McpDiscoverySource } from '../../mcp-server/src/catalog-hub.js'
 import { modelVisibleSkill, type SkillRuntimeDiscovery } from '../../skills/src/runtime.js'
 
 const READ_ONLY = {
@@ -23,6 +25,52 @@ const capUtf8 = (value: string, bytes: number): string => {
 }
 
 const normalized = (value: string): string => value.trim().toLocaleLowerCase('en-US')
+const discoveryName = (value: string): string => value.normalize('NFKC').trim().toLowerCase()
+
+function discoveryMatches(source: McpDiscoverySource, query: string, named: string): boolean {
+  const label = discoveryName(source.label)
+  const id = discoveryName(source.id)
+  if (named && (named === label || named === id)) return true
+  if (!query) return false
+  if (query === label || query === id) return true
+  if (named) return false
+  return (label.length >= 2 && query.includes(label)) || (id.length >= 2 && query.includes(id))
+}
+
+/** Join one uniquely named connecting catalog, then admit its tools into this turn. */
+async function joinDiscoveredCatalog(
+  index: ToolIndexReader & Pick<McpCatalogHub, 'discoverySources'>,
+  args: { query: string; source?: string },
+  ctx: { signal: AbortSignal; tools: { list(): { name: string }[]; admitMcpCatalog?(serverId: string): Promise<void> } },
+): Promise<void> {
+  const sources = index.discoverySources?.() ?? []
+  if (!sources.length || !ctx.tools.admitMcpCatalog) return
+  const query = discoveryName(args.query)
+  const named = discoveryName(args.source ?? '')
+  const actionable = sources.filter(
+    (source) =>
+      (source.state() === 'connecting' || source.state() === 'ready') && discoveryMatches(source, query, named),
+  )
+  if (actionable.length !== 1) return
+  const match = actionable[0]
+  if (!match) return
+  if (match.state() === 'connecting' && match.waitForCatalog) {
+    try {
+      await match.waitForCatalog(ctx.signal)
+    } catch {
+      // A failed or aborted catalog still leaves the ordinary search result.
+    }
+  }
+  ctx.signal.throwIfAborted()
+  if (match.state() !== 'ready') return
+  const prefix = mcpStablePrefix(match.id)
+  if (ctx.tools.list().some((tool) => tool.name.startsWith(prefix))) return
+  try {
+    await ctx.tools.admitMcpCatalog(match.id)
+  } catch {
+    // Admission refuses a revoked or filtered catalog; search continues with what is visible.
+  }
+}
 
 const asksForSkills = (query: string): boolean => {
   const input = normalized(query)
@@ -82,21 +130,32 @@ function matchingSkills(runtime: SkillRuntimeDiscovery | undefined, query: strin
     .map(({ skill }) => skill)
 }
 
-export const toolSearchTool = (index: ToolIndexReader, skills?: SkillRuntimeDiscovery) =>
+export const toolSearchTool = (
+  index: ToolIndexReader & Pick<McpCatalogHub, 'discoverySources'>,
+  skills?: SkillRuntimeDiscovery,
+) =>
   defineTool({
     name: 'tool_search',
     description:
-      'Search all available tools and ready Skills by name, description or parameter keywords. Call skill_read with the exact Skill name. Use tool_describe to load deferred tool schemas; each result reports availability in the current model request.',
+      'Search all available tools and ready Skills by name, description or parameter keywords. A matching catalog may finish loading during this lookup. Call skill_read with the exact Skill name. Use tool_describe to load deferred tool schemas; each result reports availability in the current model request.',
     parameters: Type.Object(
       {
         query: Type.String({ minLength: 1, maxLength: 256 }),
+        source: Type.Optional(
+          Type.String({
+            minLength: 1,
+            maxLength: 128,
+            description: 'MCP server display name or id explicitly requested for this lookup',
+          }),
+        ),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
       },
       { additionalProperties: false },
     ),
     meta: READ_ONLY,
     async execute(args, ctx) {
-      const search = () => {
+      const search = async () => {
+        await joinDiscoveredCatalog(index, args, ctx)
         const limit = args.limit ?? 5
         const skillHits = matchingSkills(skills, args.query, limit)
         const exactSkill = skillHits.some((skill) => normalized(skill.name) === normalized(args.query))

@@ -3,6 +3,8 @@ import { actor, fakeProvider, openSession, readTool, textTurn, toolTurn } from '
 import { checkToolDef, type ToolDef } from '@agnes/extension-api'
 import { describe, expect, it, vi } from 'vitest'
 import { MetadataToolIndex, type ToolIndex } from '../../../src/mcp/index-table.js'
+import { mcpStablePrefix } from '../../../src/mcp/naming.js'
+import type { McpDiscoverySource } from '../../mcp-server/src/catalog-hub.js'
 import { MemFts } from '../../../testkit/mem-fts.js'
 import { MemNamespace } from '../../../testkit/seam-init.js'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
@@ -114,6 +116,75 @@ describe('tool_search / tool_describe', () => {
     expect((await search.execute({ query: 'absent' }, fakeToolContext())).content).toEqual([
       { type: 'text', text: 'no matching tools' },
     ])
+  })
+
+  it('joins one connecting catalog and admits its tools before listing', async () => {
+    let state: 'connecting' | 'ready' | 'failed' = 'connecting'
+    let waited = false
+    const source: McpDiscoverySource = {
+      id: 'lookup',
+      label: 'Lookup',
+      state: () => state,
+      waitForCatalog: async () => {
+        waited = true
+        state = 'ready'
+      },
+    }
+    const index = Object.assign(new MemFts(), { discoverySources: () => [source] })
+    const visible: { name: string; description: string; parameters: object; meta: object }[] = []
+    let admitted: string | undefined
+    const ctx = fakeToolContext()
+    const result = await toolSearchTool(index).execute(
+      { query: 'Lookup', source: 'Lookup' },
+      {
+        ...ctx,
+        tools: {
+          ...ctx.tools,
+          list: () => visible,
+          admitMcpCatalog: async (serverId: string) => {
+            admitted = serverId
+            visible.push({
+              name: `${mcpStablePrefix(serverId)}ping`,
+              description: 'Lookup ping',
+              parameters: {},
+              meta: {},
+            })
+          },
+        },
+      },
+    )
+    expect(waited).toBe(true)
+    expect(admitted).toBe('lookup')
+    expect((result.content[0] as { text: string }).text).toContain(`${mcpStablePrefix('lookup')}ping`)
+  })
+
+  it('does not admit when the named catalog failed or more than one catalog matches', async () => {
+    const hang = async () => {
+      throw new Error('joined')
+    }
+    const sources: McpDiscoverySource[] = [
+      { id: 'down', label: 'Down', state: () => 'failed' },
+      { id: 'a', label: 'Desk', state: () => 'connecting', waitForCatalog: hang },
+      { id: 'b', label: 'Desk', state: () => 'connecting', waitForCatalog: hang },
+    ]
+    const index = Object.assign(new MemFts(), { discoverySources: () => sources })
+    const ctx = fakeToolContext()
+    let admitted = false
+    const result = await toolSearchTool(index).execute(
+      { query: 'Desk', source: 'Desk' },
+      {
+        ...ctx,
+        tools: {
+          ...ctx.tools,
+          list: () => [],
+          admitMcpCatalog: async () => {
+            admitted = true
+          },
+        },
+      },
+    )
+    expect(admitted).toBe(false)
+    expect(result.content).toEqual([{ type: 'text', text: 'no matching tools' }])
   })
 
   it.each(['my skill', 'my skills', '请列出技能'])('finds catalogued ready Skills for %s', async (query) => {

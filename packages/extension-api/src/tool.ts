@@ -416,6 +416,8 @@ export interface ToolContext {
     availability?(name: string): ToolRequestAvailability
     /** Include an available tool's schema in later model requests. Grants no execution permission. */
     disclose?(name: string): Promise<void>
+    /** Admit one already-authorized MCP server into the current turn. Builtin discovery only. */
+    admitMcpCatalog?(serverId: string): Promise<void>
   }
   readonly codeRuntime?: {
     state: 'persistent' | 'stateless'

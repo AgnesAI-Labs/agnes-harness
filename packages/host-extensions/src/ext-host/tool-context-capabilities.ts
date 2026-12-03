@@ -52,6 +52,10 @@ export function capabilityToolContext(manifest: ExtensionManifest, context: Tool
         ? { availability: (name: string) => context.tools.availability!(name) }
         : {}),
       ...(context.tools?.disclose ? { disclose: (name: string) => context.tools.disclose!(name) } : {}),
+      // Core hands out this port only for the attested built-in discovery tool.
+      ...(context.tools?.admitMcpCatalog
+        ? { admitMcpCatalog: (serverId: string) => context.tools.admitMcpCatalog!(serverId) }
+        : {}),
       invoke(name, args, opts) {
         if (caps['tools.invoke'] !== true) refuse(id, 'tools.invoke')
         return context.tools.invoke(name, args, opts)

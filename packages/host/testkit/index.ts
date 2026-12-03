@@ -216,6 +216,7 @@ export type TestHostOptions = {
   runtimePluginSources?: HostOptions['runtimePluginSources']
   deferInitialGeneration?: HostOptions['deferInitialGeneration']
   restoreGenerationExtension?: HostOptions['restoreGenerationExtension']
+  settleRecoveryTools?: HostOptions['settleRecoveryTools']
   ordinaryStartTimeoutMs?: HostOptions['ordinaryStartTimeoutMs']
   extensionLoader?: HostOptions['extensionLoader']
   // Per-extension isolation policy and the services that stand in for the sandbox runtime.
@@ -457,6 +458,7 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
     ...(o.skillResources ? { skillResources: o.skillResources } : {}),
     ...(o.skillContribution ? { skillContribution: o.skillContribution } : {}),
     ...(o.restoreGenerationExtension ? { restoreGenerationExtension: o.restoreGenerationExtension } : {}),
+    ...(o.settleRecoveryTools ? { settleRecoveryTools: o.settleRecoveryTools } : {}),
     ...(o.trajectoryFetch ? { trajectoryFetch: o.trajectoryFetch } : {}),
     ...(o.trajectoryResolver ? { trajectoryResolver: o.trajectoryResolver } : {}),
     ...(o.disableSessionTitle ? { disableSessionTitle: true } : {}),

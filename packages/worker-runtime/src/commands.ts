@@ -300,6 +300,19 @@ export async function prepareIdleResources(
  * are separate frames dispatched concurrently, and `run` stays awaited for the whole turn, so a
  * per-command copy written back afterwards would revert whatever the overlapping notification wrote.
  */
+/** Tools a turn already named. Cold catalogs for other servers stay in the background. */
+function explicitTurnTools(session: HostSession, host: Host): string[] {
+  const selected = host.sessionCapabilities?.(session.key)?.tools ?? []
+  return [
+    ...(session.preset?.tools?.allow ?? []),
+    ...(session.toolFilter?.allow ?? []),
+    ...(session.roleAuthority?.tools.ids ?? []),
+    ...selected.flatMap(({ id, reasons }) =>
+      reasons.some((reason) => reason.rule === 'tool-unavailable') ? [id] : [],
+    ),
+  ]
+}
+
 export async function handleCommand(
   session: HostSession,
   cmd: SessionCommandInvocation,
@@ -467,7 +480,7 @@ export async function handleCommand(
       let releaseResources: (() => void) | undefined
       try {
         releaseResources = await admitResourceRun(o, ac.signal)
-        await o.resources?.mcpRows?.prepareTurn?.(ac.signal)
+        await o.resources?.mcpRows?.prepareTurn?.(ac.signal, () => explicitTurnTools(session, o.host))
         await noticeConnectingMcp(session, o.resources?.mcpRows)
         // A run cancelled while it waited for admission still reaches the core, with its signal
         // already aborted: the prompt it was sent for is queued, and the core ends that turn as

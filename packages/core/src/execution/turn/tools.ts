@@ -50,6 +50,7 @@ import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
 import { deferredMarker } from './deferred-marker.js'
+import { admitTurnMcpCatalog } from './mcp-catalog.js'
 import { resolveModel } from './inference.js'
 import { toolMemoryPort } from './memory-approval.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
@@ -1214,6 +1215,12 @@ export async function approveAndExecute(
             log: s.d.logger,
             invoke: invokeNested,
             discloseTool: (name, signal) => discloseTool(s, name, signal),
+            ...(call.name === 'tool_search' &&
+            def.source.trust === 'builtin' &&
+            def.source.source === 'agnes/mcp-search' &&
+            def.packageIdentity === '@agnes/base'
+              ? { admitMcpCatalog: (serverId: string, signal: AbortSignal) => admitTurnMcpCatalog(s, serverId, signal) }
+              : {}),
             toolAvailability: (name) => toolAvailability(s, name),
             listTools: () =>
               t.snapshot.defs.filter((definition) => modelVisibleTool(definition, computerUseAllowed)),
