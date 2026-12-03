@@ -1,4 +1,5 @@
 import { ARTIFACT_READ_RPC_MAX_BYTES, type ArtifactReadResult, type ArtifactRef } from '@agnes/protocol'
+import { DownloadSha256 } from './artifact-sha256.js'
 import type { HostAgnesClient } from './services.js'
 
 type ArtifactClient = Pick<HostAgnesClient, 'call'>
@@ -133,7 +134,7 @@ async function blobFromChunks(
   return new Blob([chunk], { type: mime })
 }
 
-/** Bounded ranges fill one buffer. The native digest runs once, after the last range. */
+/** Each bounded range is hashed and pulled into the Blob, then dropped. */
 async function blobFromRanges(
   client: ArtifactClient,
   sessionId: string,
@@ -142,19 +143,33 @@ async function blobFromRanges(
   mime: string,
   signal?: AbortSignal,
 ): Promise<Blob> {
-  const assembled = new Uint8Array(artifact.size)
-  let offset = 0
-  await consumeArtifactChunks(
-    client,
-    sessionId,
-    laneId,
-    artifact,
-    (chunk) => {
-      assembled.set(chunk, offset)
-      offset += chunk.byteLength
-    },
-    signal,
+  const stream = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>(
+    {},
+    { highWaterMark: 0 },
+    { highWaterMark: 0 },
   )
-  await verifyDigest(assembled.buffer, artifact.sha256)
-  return new Blob([assembled], { type: mime })
+  const writer = stream.writable.getWriter()
+  const ready = new Response(stream.readable, { headers: { 'content-type': mime } }).blob()
+  void ready.catch(() => undefined)
+  const hash = new DownloadSha256()
+  try {
+    await consumeArtifactChunks(
+      client,
+      sessionId,
+      laneId,
+      artifact,
+      async (chunk) => {
+        hash.update(chunk)
+        await writer.write(chunk)
+      },
+      signal,
+    )
+    if (hash.digest() !== artifact.sha256) throw new Error('deliverable digest mismatch')
+    await writer.close()
+    const streamed = await ready
+    return streamed.type === mime ? streamed : new Blob([streamed], { type: mime })
+  } catch (error) {
+    await writer.abort(error).catch(() => undefined)
+    throw error
+  }
 }
