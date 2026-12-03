@@ -247,6 +247,44 @@ describe('runPrint in text mode', () => {
       expect(o.out()).toBe(`parked ticket=tk-7 session=${FAKE_SESSION_ID}\n`)
     })
 
+    it('a forced exit writes one aborted result line, and the run then writes no second one', async () => {
+      const o = io()
+      const forced: Array<(code: number) => void> = []
+      const code = await runPrint(
+        await booted(scriptedEndpoint({ rowsAfterReply })),
+        parseArgs(['-p', 'q', '--mode', 'json']),
+        {
+          ...o,
+          registerForcedResult: (write) => {
+            forced.push(write)
+            write(143)
+            write(143)
+          },
+        },
+      )
+      expect(code).toBe(0)
+      expect(forced).toHaveLength(1)
+      const lines = o.out().trimEnd().split('\n')
+      expect(lines).toHaveLength(1)
+      expect(JSON.parse(lines[0] as string)).toEqual({
+        v: 'agnes-cli-result/v1',
+        sessionId: FAKE_SESSION_ID,
+        reason: 'aborted',
+        exitCode: 143,
+        lastSeq: expect.any(Number),
+      })
+    })
+
+    it('text mode registers no forced result line', async () => {
+      const o = io()
+      const registered = vi.fn()
+      await runPrint(await booted(scriptedEndpoint({ rowsAfterReply })), parseArgs(['-p', 'q']), {
+        ...o,
+        registerForcedResult: registered,
+      })
+      expect(registered).not.toHaveBeenCalled()
+    })
+
     it('the json result line carries the same reason, exit code and position', async () => {
       const o = io()
       const ep = scriptedEndpoint({ reason: 'blocked', reply: 'nope', rowsAfterReply })
