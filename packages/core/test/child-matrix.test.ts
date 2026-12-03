@@ -793,7 +793,16 @@ describe('a child of an unattended turn', () => {
     )
     expect(trigger?.actor?.attrs?.unattendedApproval).toBe(unattended ? 'refuse' : undefined)
     expect(trigger?.actor?.attrs?.interaction).toBe(unattended ? 'unattended' : undefined)
-    expect(JSON.stringify(provider.requests[0]?.messages).includes('This run is unattended')).toBe(unattended)
+    const notes = provider.requests[0]?.messages
+      .filter((message) => message.role === 'user')
+      .flatMap((message) => message.content)
+      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+      .filter((text) => /^\[live context [a-f0-9]{64}\]\ncore:unattended-run\n/.test(text))
+    if (unattended) {
+      expect(notes).toEqual([expect.stringContaining('safe read-only inspection')])
+    } else {
+      expect(notes).toEqual([])
+    }
     await k.close()
   })
 })

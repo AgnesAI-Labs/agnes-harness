@@ -1,0 +1,315 @@
+{
+  "manifestVersion": "frozen-20-21-v1",
+  "createdAt": "2026-11-30",
+  "benchmarks": {
+    "ifeval": {
+      "repo": "https://github.com/google-research/google-research/tree/master/instruction_following_eval",
+      "repoCommit": "215d34f3e54ac2151a866002fdbe6243a6a04631",
+      "sourceFile": "repos/instruction_following_eval/instruction_following_eval/data/input_data.jsonl",
+      "sourceSha256": "67ffeee0fcb87c317c5b08a2de85557b4a7e96ada6178aa645b4954fe4b53d49",
+      "sliceFile": "tools/prompt-harness-eval/manifests/ifeval-40.jsonl",
+      "sliceSha256": "e3ddfa1b9ab47af184ac9f8331ea0ef9b7bf7c4806551cd8959efac900b24433",
+      "scorer": "instruction_following_eval/evaluation_lib.py (test_instruction_following_strict & loose)",
+      "scorerSha256": "35decc06000718487f44d7deafa6d3f48a8ec0886281edf40162c0265b7d248c",
+      "totalCount": 40,
+      "shared20Keys": [
+        24, 218, 127, 19, 30, 288, 16, 1108, 1000, 202, 1246, 251, 164, 142, 332, 136, 1259, 1107, 331, 1367
+      ],
+      "dev20Keys": [
+        247, 13, 240, 32, 152, 1005, 201, 143, 122, 322, 102, 1154, 1001, 279, 1305, 260, 179, 163, 374, 167
+      ]
+    },
+    "bfcl": {
+      "repo": "https://github.com/ShishirPatil/gorilla/tree/main/berkeley-function-call-leaderboard",
+      "repoCommit": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+      "sourceFilesSha256": {
+        "BFCL_v4_simple_python.json": "82dd63ba502eb2520c6b5d1d9a5c4b590e03ff261565175561f6228a367d1991",
+        "possible_answer/BFCL_v4_simple_python.json": "90cd5bc653690ee8e459b5b3f3fc9458606f7f3fcbf795bb51b7dc581f8c86dc",
+        "BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+        "possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+        "BFCL_v4_parallel.json": "19f51a82eff42e5d62541aa500115a056eb78f437c2ba1f10415fd7c8e5dda84",
+        "possible_answer/BFCL_v4_parallel.json": "8a6aa19c1adddc6a5a2f7e40f9dbf30cc7e95815e7b830c90589ab318229e0f0",
+        "BFCL_v4_irrelevance.json": "2b6ed4c2e992cdcf5f1678a701851f944bef7550ee026ed1ddb89efed5be01a6"
+      },
+      "preparedSha256": "3aaf20ecb3deac38e85a7b8faa67486aa9e8ee1b1b98565e83a025ea8df8e36d",
+      "sliceFile": "tools/prompt-harness-eval/manifests/bfcl-40.jsonl",
+      "sliceSha256": "704153e1439b9523cd9216c7593dcddfb7343e99205cb98c81233d5aec365c88",
+      "scorer": "bfcl_eval/eval_checker/ast_eval/ast_checker.py + irrelevance zero-call check",
+      "scorerSha256": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538",
+      "categories": ["simple_python", "multiple", "parallel", "irrelevance"],
+      "totalCount": 40,
+      "shared20Ids": [
+        "simple_python_0",
+        "simple_python_1",
+        "simple_python_2",
+        "simple_python_3",
+        "simple_python_4",
+        "multiple_0",
+        "multiple_1",
+        "multiple_2",
+        "multiple_3",
+        "multiple_4",
+        "parallel_0",
+        "parallel_1",
+        "parallel_2",
+        "parallel_3",
+        "parallel_4",
+        "irrelevance_0",
+        "irrelevance_1",
+        "irrelevance_2",
+        "irrelevance_3",
+        "irrelevance_4"
+      ],
+      "dev20Ids": [
+        "simple_python_5",
+        "simple_python_6",
+        "simple_python_7",
+        "simple_python_8",
+        "simple_python_9",
+        "multiple_5",
+        "multiple_6",
+        "multiple_7",
+        "multiple_8",
+        "multiple_9",
+        "parallel_5",
+        "parallel_6",
+        "parallel_7",
+        "parallel_8",
+        "parallel_9",
+        "irrelevance_5",
+        "irrelevance_6",
+        "irrelevance_7",
+        "irrelevance_8",
+        "irrelevance_9"
+      ]
+    },
+    "longbench": {
+      "repo": "https://github.com/THUDM/LongBench/tree/main/LongBench",
+      "repoCommit": "2e00731f8d0bff23dc4325161044d0ed8af94c1e",
+      "sourceFilesSha256": {
+        "multifieldqa_zh.jsonl": "e5b4fd1a437c53c1c9e4e31eda7a259110b06d14be79c3ec455008c11fb9fab5",
+        "qasper.jsonl": "29aa07d2a63f36f4fb8e8cd200a3428ee3126d750bde6af1c8f9bc41c2366854",
+        "hotpotqa.jsonl": "a0005ab2a1bc2ac3a70352dccbf96cccc4e0aac6bb677f6a55180fa51b92ef6f"
+      },
+      "sliceFile": "tools/prompt-harness-eval/manifests/longbench-10.jsonl",
+      "sliceSha256": "a917548f30c0d9fab419009f3b362f3fb37c30a4feb8af02a9effd3b87e7056e",
+      "scorer": "LongBench/LongBench/metrics.py (qa_f1_zh_score / qa_f1_score)",
+      "scorerSha256": "e22e2a2662e0f7e683137fa3541f64edb6a801e9138d16d2f3459a6ab9941323",
+      "totalCount": 10,
+      "items": [
+        {
+          "dataset": "multifieldqa_zh",
+          "_id": "ff2e8727e5515b9c72889939a8c50e1cf8e362408b1dbe91",
+          "contextChars": 3343
+        },
+        {
+          "dataset": "multifieldqa_zh",
+          "_id": "77e804f9c8315c30f9113d42ffe96cfd657aad69d515e00d",
+          "contextChars": 4703
+        },
+        {
+          "dataset": "multifieldqa_zh",
+          "_id": "31c5f574ec43360f5a60fcf17441ce6267560dd577f8f5af",
+          "contextChars": 7452
+        },
+        {
+          "dataset": "multifieldqa_zh",
+          "_id": "815b1cb762d5f13120230eaf064a656a1ca14cb3e80de012",
+          "contextChars": 9769
+        },
+        {
+          "dataset": "qasper",
+          "_id": "c2df5ec4b6b7dd1c56e05d6b3c0e244d0c44d68f117caf0e",
+          "contextChars": 15389
+        },
+        {
+          "dataset": "qasper",
+          "_id": "159a474e0a7155a2d0b984cbb5215cdc853d721605b90154",
+          "contextChars": 22920
+        },
+        {
+          "dataset": "qasper",
+          "_id": "710f7452388fe5d22e2329697dbc4fa17d2c9a53daedafa6",
+          "contextChars": 27601
+        },
+        {
+          "dataset": "hotpotqa",
+          "_id": "a1cce86489841f2514678029dbe95b7289b9d47f52f44939",
+          "contextChars": 46789
+        },
+        {
+          "dataset": "hotpotqa",
+          "_id": "a2bb6c8de2a57c51b35e9d5c005cf46e1c0457f4086ef77d",
+          "contextChars": 62501
+        },
+        {
+          "dataset": "hotpotqa",
+          "_id": "98bf7e9946e86278d6d2b938d751861981c5fe14c356ea68",
+          "contextChars": 71030
+        }
+      ]
+    },
+    "scifact": {
+      "repo": "https://github.com/beir-cellar/beir",
+      "datasetDir": "datasets/scifact",
+      "corpusDocs": 5183,
+      "corpusSha256": "f0d32db0d156b526d75921ed7a76f2cb912902631c87248c5c97c617bad0b60c",
+      "queriesSha256": "9db7df096f7414435d52bafcbacf814c30cea50eb565c1e8fa6d11440759bba8",
+      "qrelsTestSha256": "0864bb985e0ca2367ba217977e72004d549054b2b06666ed9d4825ac7c21284c",
+      "querySliceFile": "tools/prompt-harness-eval/manifests/scifact-50-query-ids.json",
+      "queryCount": 50,
+      "queryIds": [
+        "1",
+        "3",
+        "5",
+        "13",
+        "36",
+        "42",
+        "48",
+        "49",
+        "50",
+        "51",
+        "53",
+        "54",
+        "56",
+        "57",
+        "70",
+        "72",
+        "75",
+        "94",
+        "99",
+        "100",
+        "113",
+        "115",
+        "118",
+        "124",
+        "127",
+        "128",
+        "129",
+        "130",
+        "132",
+        "133",
+        "137",
+        "141",
+        "142",
+        "143",
+        "146",
+        "148",
+        "163",
+        "171",
+        "179",
+        "180",
+        "183",
+        "185",
+        "198",
+        "208",
+        "212",
+        "213",
+        "216",
+        "217",
+        "218",
+        "219"
+      ]
+    },
+    "longmemevalWeeklyReuse": {
+      "repo": "https://github.com/xiaowu0162/LongMemEval",
+      "reuseSource": "Item #11 fixed 30 questions (TC-21-04)",
+      "fixedIdsPath": "datasets/longmemeval/fixed-30-ids.json",
+      "fixedIdsSha256": "afd6fd0ee0c9bb0ecca00c428689b4e2dc124c2faed6e3bf1e7495b000e1266c",
+      "datasetPath": "datasets/longmemeval/longmemeval_s_cleaned.json",
+      "datasetSha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "questionCount": 30,
+      "questionIds": [
+        "031748ae_abs",
+        "0862e8bf_abs",
+        "09ba9854_abs",
+        "0ddfec37_abs",
+        "01493427",
+        "031748ae",
+        "06db6396",
+        "07741c44",
+        "07741c45",
+        "08f4fc43",
+        "0bb5a684",
+        "0bc8ad92",
+        "0bc8ad93",
+        "0db4c65d",
+        "00ca467f",
+        "0100672e",
+        "078150f1",
+        "099778bb",
+        "09ba9854",
+        "001be529",
+        "0862e8bf",
+        "118b2229",
+        "15745da0",
+        "06878be2",
+        "06f04340",
+        "07b6f563",
+        "09d032c9",
+        "0e5e2d1a",
+        "1568498a",
+        "16c90bf4"
+      ],
+      "existingOriginMainSnapshotPath": "results/item11/baseline-longmemeval-30.json",
+      "existingOriginMainSnapshotSha256": "e8610a97c3a31cc9cf48e4f1fd170849c75e729eb5689ad409bfa692b9153701",
+      "existingOriginMainSummary": {
+        "suite": "item11-longmemeval-30",
+        "baseline": "origin/main",
+        "model": null
+      }
+    },
+    "zhHighfreq20": {
+      "file": "tools/prompt-harness-eval/manifests/zh-highfreq-20.json",
+      "sha256": "efb129177773c18e25f072097e03f645eff7b70dd7ef950b8c6aae8a4b2cbc61",
+      "totalCount": 20,
+      "devIds": [
+        "ZH-NT-01",
+        "ZH-NT-02",
+        "ZH-ASK-01",
+        "ZH-ASK-02",
+        "ZH-ACT-01",
+        "ZH-ACT-02",
+        "ZH-ACT-03",
+        "ZH-DEL-01",
+        "ZH-DEL-02",
+        "ZH-DEL-06"
+      ],
+      "holdoutIds": [
+        "ZH-NT-03",
+        "ZH-NT-04",
+        "ZH-ASK-03",
+        "ZH-ASK-04",
+        "ZH-ASK-05",
+        "ZH-ACT-04",
+        "ZH-ACT-05",
+        "ZH-DEL-03",
+        "ZH-DEL-04",
+        "ZH-DEL-05"
+      ]
+    },
+    "zhUnseen15": {
+      "file": "tools/prompt-harness-eval/manifests/zh-unseen-15.json",
+      "sha256": "7997df0e15973589b2bea4164a2857bf994bc7d77f6e3912f3a5cbb569dbe5e1",
+      "totalCount": 15,
+      "shouldClarify": 10,
+      "shouldExecute": 5
+    }
+  },
+  "suites": {
+    "item21_100": {
+      "bfcl": 20,
+      "ifeval": 20,
+      "longbench": 10,
+      "scifact": 50,
+      "total": 100,
+      "dimensionIsolation": "FORBID_CROSS_BENCHMARK_SUM"
+    },
+    "item20_100": {
+      "ifeval": 40,
+      "bfcl": 40,
+      "zhHighfreq": 20,
+      "total": 100
+    }
+  }
+}

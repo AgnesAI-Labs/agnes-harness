@@ -79,7 +79,7 @@ import { experienceCommitCheck } from '../../request/experience-dispatch.js'
 import { experienceForRequest } from '../../request/experience-room.js'
 import { inlineImageMediaSurface, toolImageBudget } from '../../request/inline-images.js'
 import { originalToolNode } from '../../request/legacy-image-surface.js'
-import { promptLanguage, withNoteLanguage } from '../../request/note-language.js'
+import { promptLanguage } from '../../request/note-language.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import {
   attemptProviderCount,
@@ -109,17 +109,10 @@ import { progressCheckNote } from './progress-check.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
 import { loadedToolNames, restoreToolDisclosure } from './tool-disclosure.js'
 import { turnLimitSection, turnTimeNote } from './turn-limits.js'
+import { unattendedNote } from './unattended-policy.js'
 import { closingRequest, prepareClosingRequest, settleClosing } from './wrap-up.js'
 
-/**
- * What the model is told in a turn whose input declared that nobody attends it. The first line is
- * the title an attended turn's tombstone keeps, so clearing the note does not repeat its body.
- */
-export const unattendedNote = (language?: string): string =>
-  withNoteLanguage(
-    'Unattended run\nThis run is unattended: nobody can answer questions, review a plan or look at a UI surface before it ends, and your final reply is all that is returned. Do not ask the user or wait for input. Finish the task end to end on your own best judgment: where it is ambiguous, choose the least destructive reasonable interpretation, make reversible changes, and state assumptions and any further steps in the final reply. Do not take irreversible actions the user did not explicitly request (rewriting or pruning version-control history, gc or reflog expiry, force-pushing, or deleting unnamed data).',
-    language,
-  )
+export { unattendedNote } from './unattended-policy.js'
 
 /** Truncation reasons already reported per session in this process: one diagnostic row each. */
 const reportedMediaWindows = new WeakMap<object, Set<RequestMediaScanTruncation['reason']>>()
