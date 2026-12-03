@@ -2,14 +2,37 @@ import {
   AGNES_SYS1_WIRE_API,
   AgnesSys1Adapter,
   API_KEY_PROVIDER_REGISTRY,
+  callChatModalitiesImage,
+  callOpenAiImages,
+  DEFAULT_VIDEO_TIMEOUT_MS,
+  generateOpenAiVideo,
   getApiKeyProvider,
   JEV_WIRE_API,
   JevAdapter,
+  KNOWN_IMAGE_MODELS,
+  KNOWN_VIDEO_MODELS,
+  MEDIA_IMAGE_WIRE_API,
+  MediaImageWireError,
+  MediaVideoWireError,
   OPENAI_AUDIO_WIRE_API,
   probeOpenAiAudioEndpoint,
   type WireEvent,
 } from '@agnes/ai'
+
+export {
+  callChatModalitiesImage,
+  callOpenAiImages,
+  DEFAULT_VIDEO_TIMEOUT_MS,
+  generateOpenAiVideo,
+  KNOWN_IMAGE_MODELS,
+  KNOWN_VIDEO_MODELS,
+  MEDIA_IMAGE_WIRE_API,
+  MediaImageWireError,
+  MediaVideoWireError,
+}
+
 import type {
+  AuxiliaryModelSlots,
   ConfigModel,
   ConfigSaveInput,
   ConfigTestResult,
@@ -32,13 +55,46 @@ export const isPayloadOnlyEntry = (entry: { api: string; capabilities?: PayloadO
 
 /** A payload-only account binds an existing daemon-managed generic credential, never a raw key. */
 export const GENERIC_CREDENTIAL_REF = /^secret:\/\/generic\/[a-f0-9-]{36}$/
+/** Dedicated media accounts may also bind an existing account's API key via `account://<accountId>`. */
+export const ACCOUNT_CREDENTIAL_REF = /^account:\/\/[a-zA-Z0-9._-]{1,64}$/
 
 const MAX_MODELS = 4096
 
-export function parsePayloadOnlyCredentialRef(value: unknown): string {
-  if (typeof value !== 'string' || !GENERIC_CREDENTIAL_REF.test(value))
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+export function parsePayloadOnlyCredentialRef(value: unknown, api?: string): string {
+  const ok =
+    typeof value === 'string' &&
+    (GENERIC_CREDENTIAL_REF.test(value) ||
+      (api === MEDIA_IMAGE_WIRE_API && ACCOUNT_CREDENTIAL_REF.test(value)))
+  if (!ok) throw new ConfigurationError('CONFIG_INVALID_INPUT')
   return value
+}
+
+/** Resolves an `account://<accountId>` credential reference against saved accounts without allowing chains. */
+export function resolveLinkedCredentialRef(
+  ref: string,
+  accounts: readonly Readonly<{ accountId: string; credentialRef: string }>[] | undefined,
+): string | undefined {
+  if (!ref.startsWith('account://')) return ref
+  const source = accounts?.find((a) => a.accountId === ref.slice('account://'.length))
+  return source && !source.credentialRef.startsWith('account://') ? source.credentialRef : undefined
+}
+
+/** Clears fast/verifier/image/video slots bound to a removed account (or to a media account sharing its credential). */
+export function pruneRemovedAccountSlots(
+  slots: AuxiliaryModelSlots | undefined,
+  removedId: string,
+  removedRoute: string,
+  accounts: readonly Readonly<{ route: string; credentialRef: string }>[],
+): void {
+  if (!slots) return
+  const deadRoutes = new Set([
+    removedRoute,
+    ...accounts.filter((a) => a.credentialRef === `account://${removedId}`).map((a) => a.route),
+  ])
+  if (slots.fast && deadRoutes.has(slots.fast.route)) delete slots.fast
+  if (slots.verifier && deadRoutes.has(slots.verifier.route)) slots.verifier = null
+  if (slots.image && deadRoutes.has(slots.image.route)) delete slots.image
+  if (slots.video && deadRoutes.has(slots.video.route)) delete slots.video
 }
 
 /**
@@ -115,13 +171,14 @@ export function payloadOnlyAccountRow(args: {
     input.defaultSettings !== undefined
   )
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  const models = parsePayloadOnlyModels(parsed.models, getApiKeyProvider(args.entryId)?.api ?? '')
+  const entryApi = getApiKeyProvider(args.entryId)?.api ?? ''
+  const models = parsePayloadOnlyModels(parsed.models, entryApi)
   if (!models.some((model) => model.id === parsed.model))
     throw new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
   const credentialRef =
     parsed.credentialRef === undefined
       ? existing?.credentialRef
-      : parsePayloadOnlyCredentialRef(parsed.credentialRef)
+      : parsePayloadOnlyCredentialRef(parsed.credentialRef, entryApi)
   if (credentialRef === undefined) throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
   const networkTimeouts =
     input.networkTimeouts === undefined ? existing?.networkTimeouts : input.networkTimeouts
@@ -166,6 +223,8 @@ export function payloadOnlyModelRecord(
     thinkingReplay: 'drop',
     contract_id: null,
     ...(model.audioRole ? { audioRole: model.audioRole } : {}),
+    ...(model.mediaCapabilities ? { mediaCapabilities: [...model.mediaCapabilities] } : {}),
+    ...(model.mediaWire ? { mediaWire: model.mediaWire } : {}),
   }
 }
 
@@ -284,7 +343,8 @@ async function probePayloadOnlyRoute(
  */
 export async function probePayloadRoute(api: string, args: PayloadProbeArgs): Promise<PayloadProbeOutcome> {
   if (api === JEV_WIRE_API || api === AGNES_SYS1_WIRE_API) return probePayloadOnlyRoute(api, args)
-  if (api !== OPENAI_AUDIO_WIRE_API) throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  if (api !== OPENAI_AUDIO_WIRE_API && api !== MEDIA_IMAGE_WIRE_API)
+    throw new ConfigurationError('CONFIG_INVALID_INPUT')
   // The caller's signal may never abort, so the voice probe carries its own deadline like Jev's.
   const limit = new AbortController()
   const abort = () => limit.abort()
@@ -315,6 +375,7 @@ export async function testPayloadOnlyAccount(
     api: string
     baseUrl: string
     model: string | undefined
+    apiKey?: string | undefined
     credentialRef: string | undefined
     row: Readonly<{ model: string; models: ConfigModel[]; credentialRef: string }> | undefined
   },
@@ -322,18 +383,49 @@ export async function testPayloadOnlyAccount(
     request: typeof globalThis.fetch
     signal: AbortSignal
     readCredential: (ref: string) => Promise<{ kind: string; provider: string; value?: string } | null>
+    list?: (
+      api: string,
+      baseUrl: string,
+      credential: string | undefined,
+    ) => Promise<
+      | Readonly<{ ids: readonly string[] }>
+      | Readonly<{ failure: NonNullable<ConfigTestResult['catalogueError']> }>
+    >
   },
 ): Promise<ConfigTestResult> {
   const models = args.row?.models.map((model) => structuredClone(model)) ?? []
-  const ref = args.credentialRef ?? args.row?.credentialRef
-  const stored = ref === undefined ? null : await deps.readCredential(ref)
-  const key =
-    stored?.kind === 'api-key' &&
-    stored.provider === 'generic' &&
-    typeof stored.value === 'string' &&
-    /\P{C}/u.test(stored.value.trim())
-      ? stored.value
-      : undefined
+  let key: string | undefined
+  if (args.api === MEDIA_IMAGE_WIRE_API && args.apiKey !== undefined) {
+    key = /\P{C}/u.test(args.apiKey.trim()) ? args.apiKey : undefined
+  } else {
+    const ref = args.credentialRef ?? args.row?.credentialRef
+    const stored = ref === undefined ? null : await deps.readCredential(ref)
+    key =
+      stored?.kind === 'api-key' &&
+      (args.api === MEDIA_IMAGE_WIRE_API || stored.provider === 'generic') &&
+      typeof stored.value === 'string' &&
+      /\P{C}/u.test(stored.value.trim())
+        ? stored.value
+        : undefined
+  }
+  if (args.api === MEDIA_IMAGE_WIRE_API && deps.list) {
+    if (key === undefined) return { models, verified: false }
+    const listing = await deps.list(args.api, args.baseUrl, key)
+    if ('failure' in listing) return { models, verified: false, catalogueError: listing.failure }
+    const savedById = new Map(models.map((model) => [model.id, model]))
+    return {
+      models: listing.ids.map(
+        (id) =>
+          savedById.get(id) ?? {
+            id,
+            name: id,
+            contextWindow: 128_000,
+            maxTokens: 8_192,
+          },
+      ),
+      verified: true,
+    }
+  }
   const model = args.model ?? args.row?.model
   if (key === undefined || model === undefined) return { models, verified: false }
   const outcome = await probePayloadRoute(args.api, {

@@ -1,12 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  hashDirectory,
-  type InstalledInventory,
-  type InstalledPackage,
-  type PackageManager,
-} from '@agnes/package-manager'
+import { setImmediate } from 'node:timers/promises'
+import type { InstalledInventory, InstalledPackage, PackageManager } from '@agnes/package-manager'
+import * as packageManager from '@agnes/package-manager'
 import {
   type ClientContribution,
   type PluginUiEntryDeclaration,
@@ -15,9 +12,9 @@ import {
   validatePackageAdminData,
 } from '@agnes/protocol'
 import { UI_COMPONENT_MODULE_BYTES } from '@agnes/protocol/intelligent-ui'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { admissionDigest } from '../src/packages/client-admission.js'
-import { createClientModuleRegistry } from '../src/packages/client-modules.js'
+import { type ClientModulesChanged, createClientModuleRegistry } from '../src/packages/client-modules.js'
 import { createPackageAdminService } from '../src/packages/handler.js'
 import { FilePackageOperationStore } from '../src/packages/operations.js'
 import { scopedPackageProfileDirectory } from '../src/packages/project.js'
@@ -26,6 +23,14 @@ const roots: string[] = []
 afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
+
+function deferred() {
+  let resolve = () => {}
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
 
 async function fixture(
   clients: ClientContribution[],
@@ -46,7 +51,7 @@ async function fixture(
   }))
     await writeFile(join(directory, name), source)
   const id = '@acme/panel'
-  const integrity = hashDirectory(directory, { exclude: [] })
+  const integrity = packageManager.hashDirectory(directory, { exclude: [] })
   const row: InstalledPackage = {
     id,
     directory,
@@ -109,6 +114,10 @@ it('serves only the consented client closure, and accepts renderer source only a
   ])
   const registry = createClientModuleRegistry({ snapshotDirectory: () => join(root, 'snapshots') })
   let consent = false
+  let revokeDuringFinalCheck = false
+  let presentationChecks = 0
+  let authorityFailure: 'initial' | 'recheck' | undefined
+  const authorityError = new Error('Private authority read failure')
   const input = {
     profile: inventory.profile,
     profileDirectory: root,
@@ -116,6 +125,7 @@ it('serves only the consented client closure, and accepts renderer source only a
     actual: async () => undefined,
     refreshInventory: async () => inventory,
     presentation: async () => {
+      if (authorityFailure === 'initial') throw authorityError
       const saved = consent
       return {
         revision: saved ? 7 : 8,
@@ -132,7 +142,11 @@ it('serves only the consented client closure, and accepts renderer source only a
               },
             ]
           : [],
-        current: async () => consent === saved,
+        current: async () => {
+          if (authorityFailure === 'recheck') throw authorityError
+          if (revokeDuringFinalCheck && ++presentationChecks === 2) consent = false
+          return consent === saved
+        },
       }
     },
   }
@@ -140,6 +154,7 @@ it('serves only the consented client closure, and accepts renderer source only a
     registry.read({ ...input, path: `/plugins/${row.id}/${row.entry.integrity}/${leaf}`, purpose })
   try {
     const blocked = await registry.list(input)
+    expect(blocked).not.toHaveProperty('presentationAuthority')
     expect(blocked.modules).toEqual([])
     expect(blocked.statuses).toContainEqual(expect.objectContaining({ reason: 'native-ui-not-admitted' }))
     expect(await asset('entry.js')).toEqual({ found: false })
@@ -173,9 +188,401 @@ it('serves only the consented client closure, and accepts renderer source only a
       found: true,
       base64: Buffer.from('export function render() {}').toString('base64'),
     })
-    consent = false
+    const notices: ClientModulesChanged[] = []
+    registry.subscribe((event) => notices.push(event))
+    for (const phase of ['initial', 'recheck'] as const) {
+      authorityFailure = phase
+      expect(await asset('entry.js')).toEqual({ found: false })
+      const beforeList = notices.length
+      const unavailable = await registry.list(input)
+      expect(unavailable).toMatchObject({ presentationAuthority: 'unavailable', modules: [] })
+      expect(unavailable.rows).toEqual([
+        expect.objectContaining({
+          rendererDataUrl: expect.stringContaining('/renderer.js?agnes_ui_source=1'),
+        }),
+      ])
+      expect(unavailable.revision).not.toBe(blocked.revision)
+      expect(unavailable.revision).not.toBe(admitted.revision)
+      const projected = projectClientModuleRows(unavailable)
+      expect(projected.presentationAuthority).toBe('unavailable')
+      expect(JSON.stringify(projected)).not.toContain(authorityError.message)
+      expect(validatePackageAdminCall('_agnes/v1/clientModules.list', 'result', projected).ok).toBe(true)
+      expect(notices).toHaveLength(beforeList)
+      expect(await asset('style.css')).toEqual({ found: false })
+      expect(await asset('renderer.js', 'isolated-component')).toEqual({
+        found: true,
+        base64: Buffer.from('export function render() {}').toString('base64'),
+      })
+      const beforeRecovery = notices.length
+
+      authorityFailure = undefined
+      const recovered = await registry.list(input)
+      expect(recovered).not.toHaveProperty('presentationAuthority')
+      expect(recovered.revision).toBe(admitted.revision)
+      expect(projectClientModuleRows(recovered).rows?.find((item) => item.clientId === 'approved')).toEqual(
+        approvedRow,
+      )
+      expect(notices).toHaveLength(beforeRecovery)
+    }
+    notices.length = 0
+    authorityFailure = 'initial'
+    const refreshed = await registry.refresh(input, 'trust', row.id)
+    expect(refreshed.presentationAuthority).toBe('unavailable')
+    expect(notices.splice(0)).toEqual([
+      { profile: inventory.profile, revision: refreshed.revision, reason: 'trust', packageId: row.id },
+    ])
+    authorityFailure = undefined
+
+    revokeDuringFinalCheck = true
+    expect(
+      await Promise.all([asset('entry.js'), asset('style.css'), asset('renderer.js', 'isolated-component')]),
+    ).toEqual([
+      { found: false },
+      { found: false },
+      { found: true, base64: Buffer.from('export function render() {}').toString('base64') },
+    ])
+    const withdrawn = await registry.list(input)
+    expect(withdrawn).not.toHaveProperty('presentationAuthority')
+    expect(withdrawn.modules).toEqual([])
+    expect(withdrawn.revision).toBe(blocked.revision)
+    expect(notices).toEqual([
+      { profile: inventory.profile, revision: withdrawn.revision, reason: 'inventory' },
+    ])
     expect(await asset('entry.js')).toEqual({ found: false })
-    expect((await registry.list(input)).modules).toEqual([])
+  } finally {
+    registry.close()
+  }
+})
+
+it.each([
+  'grants',
+  'inventory',
+  'inventory-mismatch',
+  'activation',
+  'composition',
+  'other-composition',
+  'close',
+] as const)('checks published document bytes when the final observation changes: %s', async (change) => {
+  const client: ClientContribution = { id: 'approved', lifetime: 'profile', entry: 'entry.js' }
+  const { root, row, inventory } = await fixture([client])
+  const rowId = `web:${row.id}`
+  let visible = true
+  let otherModule = false
+  let grantsAvailable = true
+  let activation = 1
+  const registry = createClientModuleRegistry({
+    snapshotDirectory: (_profile, directory) => join(directory, 'snapshots'),
+    activationEpoch: () => activation,
+    composition: () => ({
+      shell: {
+        modules: visible ? [rowId, ...(otherModule ? ['web:another/panel'] : [])] : ['web:another/panel'],
+      },
+    }),
+  })
+  const input = {
+    profile: inventory.profile,
+    profileDirectory: root,
+    inventory,
+    actual: async () => undefined,
+    refreshInventory: async () => inventory,
+    presentation: async () => ({
+      revision: 7,
+      grants: grantsAvailable
+        ? [
+            {
+              rowId,
+              packageId: row.id,
+              clientId: 'approved',
+              declarationDigest: admissionDigest(client),
+              consent: 'reviewed',
+              roles: [],
+              pages: ['home'],
+            },
+          ]
+        : [],
+      // An unavailable reviewed dependency can remove grants without rewriting persisted consent.
+      current: async () => true,
+    }),
+  }
+  const atFreshInventory = deferred()
+  const finishFreshInventory = deferred()
+  try {
+    const path = `/plugins/${row.id}/${row.entry.integrity}/entry.js`
+    const asset = { ...input, path, purpose: 'document' as const }
+    const bytes = {
+      found: true,
+      base64: Buffer.from('export { shared } from "./shared.js"').toString('base64'),
+    }
+    const admitted = await registry.list(input)
+    expect(admitted.rows?.[0]?.entryUrl).toBe(path)
+    expect(await registry.read(asset)).toEqual(bytes)
+    expect(await registry.read({ ...asset, inventory: { ...inventory } })).toEqual(bytes)
+    const notices: unknown[] = []
+    registry.subscribe((event) => notices.push(event))
+    const pending = registry.read({
+      ...asset,
+      refreshInventory: async () => {
+        atFreshInventory.resolve()
+        await finishFreshInventory.promise
+        if (change === 'inventory') throw new Error('An installed package failed integrity verification')
+        if (change === 'inventory-mismatch') return { ...inventory, hash: 'changed' }
+        return inventory
+      },
+    })
+    await Promise.race([
+      atFreshInventory.promise,
+      pending.then(() => {
+        throw new Error('Published bytes settled without a fresh inventory observation')
+      }),
+    ])
+    if (change === 'grants') grantsAvailable = false
+    if (change === 'activation') activation++
+    if (change === 'composition') visible = false
+    if (change === 'other-composition') otherModule = true
+    if (change === 'close') registry.close()
+    finishFreshInventory.resolve()
+    expect(await pending).toEqual(change === 'other-composition' ? bytes : { found: false })
+    if (change === 'inventory' || change === 'inventory-mismatch' || change === 'grants')
+      expect(notices).toContainEqual({
+        profile: inventory.profile,
+        revision: expect.stringMatching(/^sha256-[a-f0-9]{64}$/),
+        reason: 'resources',
+      })
+    if (change === 'other-composition' || change === 'close')
+      expect(notices).not.toContainEqual(expect.objectContaining({ reason: 'resources' }))
+  } finally {
+    finishFreshInventory.resolve()
+    registry.close()
+  }
+})
+
+it('uses each request’s approval adapter when adjacent reads have different authority', async () => {
+  const client: ClientContribution = { id: 'approved', lifetime: 'profile', entry: 'entry.js' }
+  const { root, row, inventory } = await fixture([client])
+  const registry = createClientModuleRegistry({ snapshotDirectory: () => join(root, 'snapshots') })
+  const input = {
+    profile: inventory.profile,
+    profileDirectory: root,
+    inventory,
+    actual: async () => undefined,
+    refreshInventory: async () => inventory,
+    presentation: async () => ({
+      revision: 7,
+      grants: [
+        {
+          rowId: `web:${row.id}`,
+          packageId: row.id,
+          clientId: 'approved',
+          declarationDigest: admissionDigest(client),
+          consent: 'reviewed',
+          roles: [],
+          pages: ['home'],
+        },
+      ],
+      current: async () => true,
+    }),
+  }
+  try {
+    const path = (await registry.list(input)).rows?.[0]?.entryUrl
+    if (!path) throw new Error('Expected a published document')
+    const asset = { ...input, path, purpose: 'document' as const }
+    const results = await Promise.all([
+      registry.read(asset),
+      registry.read({
+        ...asset,
+        presentation: async () => ({ revision: 7, grants: [], current: async () => true }),
+      }),
+    ])
+    expect(results).toEqual([
+      { found: true, base64: Buffer.from('export { shared } from "./shared.js"').toString('base64') },
+      { found: false },
+    ])
+  } finally {
+    registry.close()
+  }
+})
+
+it.each([0, 1])(
+  'drains published source checks before falling back when tree %i changes',
+  async (damaged) => {
+    const client: ClientContribution = { id: 'approved', lifetime: 'profile', entry: 'entry.js' }
+    const first = await fixture([client])
+    const second = await fixture([client])
+    const sibling = { ...second.row, id: '@acme/sibling' }
+    const third = await fixture([client])
+    const packages = [first.row, sibling, { ...third.row, id: '@acme/third' }]
+    const inventory = { ...first.inventory, packages }
+    const started: string[] = []
+    let siblingFinished = false
+    let crossedBeforeDrain = false
+    const observeDeliveryBoundary = () => {
+      if (started.length && !siblingFinished) crossedBeforeDrain = true
+    }
+    const registry = createClientModuleRegistry({
+      snapshotDirectory: () => {
+        observeDeliveryBoundary()
+        return join(first.root, 'snapshots')
+      },
+    })
+    const changes: string[] = []
+    const input = {
+      profile: inventory.profile,
+      profileDirectory: first.root,
+      inventory,
+      actual: async () => undefined,
+      refreshInventory: async () => {
+        observeDeliveryBoundary()
+        return inventory
+      },
+      presentation: async () => ({
+        revision: 7,
+        grants: packages.map(({ id }) => ({
+          rowId: `web:${id}`,
+          packageId: id,
+          clientId: 'approved',
+          declarationDigest: admissionDigest(client),
+          consent: 'reviewed',
+          roles: [],
+          pages: ['home'],
+        })),
+        current: async () => true,
+      }),
+    }
+    try {
+      const roster = await registry.list(input)
+      expect(roster.rows).toHaveLength(3)
+      const read = ({ id, entry }: InstalledPackage) =>
+        registry.read({
+          ...input,
+          path: `/plugins/${id}/${entry.integrity}/entry.js`,
+          purpose: 'document',
+        })
+      const original = {
+        found: true,
+        base64: Buffer.from('export { shared } from "./shared.js"').toString('base64'),
+      }
+      expect(await Promise.all(packages.map(read))).toEqual([original, original, original])
+      registry.subscribe(({ revision }) => changes.push(revision))
+      const directory = packages[damaged]?.directory
+      if (!directory) throw new Error('Missing installed fixture')
+      // Mutate an unserved leaf without changing file size or the observed inventory.
+      const path = join(directory, 'other.js')
+      const { atime, mtime } = await stat(path)
+      await writeFile(path, 'export const sibling = null')
+      await utimes(path, atime, mtime)
+      const atProof = deferred()
+      const finishDamaged = deferred()
+      const damagedChecked = deferred()
+      const finishSibling = deferred()
+      const hashDirectoryAsync = packageManager.hashDirectoryAsync
+      const proof = vi
+        .spyOn(packageManager, 'hashDirectoryAsync')
+        .mockImplementation(async (dir, options) => {
+          if (options?.verifyFiles?.size !== 0) return hashDirectoryAsync(dir, options)
+          started.push(dir)
+          atProof.resolve()
+          await (dir === directory ? finishDamaged.promise : finishSibling.promise)
+          try {
+            return await hashDirectoryAsync(dir, options)
+          } finally {
+            if (dir === directory) damagedChecked.resolve()
+            else if (dir !== third.row.directory) siblingFinished = true
+          }
+        })
+      // One batch serves both packages, so both of their source trees are checked concurrently.
+      const pending = Promise.all([read(first.row), read(sibling)])
+      const firstTwo = [first.row.directory, sibling.directory]
+      try {
+        await Promise.race([
+          atProof.promise,
+          pending.then(() => {
+            throw new Error('Published read settled without checking source trees')
+          }),
+        ])
+        await setImmediate()
+        expect(started).toEqual(firstTwo)
+        finishDamaged.resolve()
+        await damagedChecked.promise
+        await setImmediate()
+        expect(crossedBeforeDrain).toBe(false)
+        finishSibling.resolve()
+        expect(await pending).toEqual(
+          damaged === 0 ? [{ found: false }, original] : [original, { found: false }],
+        )
+        expect(crossedBeforeDrain).toBe(false)
+        expect(started).toEqual(firstTwo)
+      } finally {
+        finishDamaged.resolve()
+        finishSibling.resolve()
+        await pending
+        proof.mockRestore()
+      }
+      expect(changes[0]).toBeDefined()
+      expect(changes[0]).not.toBe(roster.revision)
+      expect(await read(sibling)).toEqual(damaged === 1 ? { found: false } : original)
+    } finally {
+      registry.close()
+    }
+  },
+)
+
+it('checks only the read package source tree on a lone published read', async () => {
+  const client: ClientContribution = { id: 'approved', lifetime: 'profile', entry: 'entry.js' }
+  const first = await fixture([client])
+  const second = await fixture([client])
+  const other = { ...second.row, id: '@acme/other' }
+  const packages = [first.row, other]
+  const inventory = { ...first.inventory, packages }
+  const registry = createClientModuleRegistry({ snapshotDirectory: () => join(first.root, 'snapshots') })
+  const input = {
+    profile: inventory.profile,
+    profileDirectory: first.root,
+    inventory,
+    actual: async () => undefined,
+    refreshInventory: async () => inventory,
+    presentation: async () => ({
+      revision: 7,
+      grants: packages.map(({ id }) => ({
+        rowId: `web:${id}`,
+        packageId: id,
+        clientId: 'approved',
+        declarationDigest: admissionDigest(client),
+        consent: 'reviewed',
+        roles: [],
+        pages: ['home'],
+      })),
+      current: async () => true,
+    }),
+  }
+  const read = ({ id, entry }: InstalledPackage) =>
+    registry.read({ ...input, path: `/plugins/${id}/${entry.integrity}/entry.js`, purpose: 'document' })
+  const original = {
+    found: true,
+    base64: Buffer.from('export { shared } from "./shared.js"').toString('base64'),
+  }
+  try {
+    await registry.list(input)
+    expect(await Promise.all(packages.map(read))).toEqual([original, original])
+    // Change an unserved leaf of the other package without changing its size or the inventory.
+    if (!other.directory) throw new Error('Missing installed fixture')
+    const path = join(other.directory, 'other.js')
+    const { atime, mtime } = await stat(path)
+    await writeFile(path, 'export const sibling = null')
+    await utimes(path, atime, mtime)
+    const checked: string[] = []
+    const hashDirectoryAsync = packageManager.hashDirectoryAsync
+    const proof = vi.spyOn(packageManager, 'hashDirectoryAsync').mockImplementation(async (dir, options) => {
+      if (options?.verifyFiles?.size === 0) checked.push(dir)
+      return hashDirectoryAsync(dir, options)
+    })
+    try {
+      expect(await read(first.row)).toEqual(original)
+      expect(checked).toEqual([first.row.directory])
+    } finally {
+      proof.mockRestore()
+    }
+    // Reading the changed package itself still checks its tree and refuses it.
+    expect(await read(other)).toEqual({ found: false })
   } finally {
     registry.close()
   }

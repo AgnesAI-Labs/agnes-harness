@@ -1,5 +1,9 @@
-import { admitFanOut, inheritAncestorScopeIds } from '@agnes/core-child-control/child/admission'
-import { addMicro, fitsCap } from '@agnes/core-child-control/child/credits'
+import {
+  admitFanOut,
+  checkReservationScopes,
+  inheritAncestorScopeIds,
+} from '@agnes/core-child-control/child/admission'
+import { addMicro } from '@agnes/core-child-control/child/credits'
 import type { ChildControlStore } from '@agnes/core-child-control/child/store'
 import {
   type BeginChildAttemptInput,
@@ -22,6 +26,7 @@ import {
   type TreeUsage,
 } from '@agnes/core-child-control/child/types'
 import { type Clock, CoreError, type Event, type Seq, type SessionKey } from '@agnes/core-common/types'
+import { assertMemoryCreationCas, checkAncestorBudget, memoryChildEventPort } from './memory-child-events.js'
 import { lostChildPort, transitionMemoryChild } from './memory-child-state.js'
 import { MemoryStorageBase } from './memory-storage-base.js'
 import {
@@ -426,7 +431,7 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
       row.deferredFact.creationId === input.creationId
     )
       return row.deferredFact
-    this.assertCreationCas(row, input, 'creating')
+    assertMemoryCreationCas(row, input, 'creating')
     const fact = Object.freeze({
       childKey: input.childKey,
       creationId: input.creationId,
@@ -449,7 +454,7 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     )
       return true
     try {
-      this.assertCreationCas(row, input, 'creating')
+      assertMemoryCreationCas(row, input, 'creating')
     } catch (error) {
       if (error instanceof CoreError && error.code === 'E_CAS') return false
       throw error
@@ -467,7 +472,7 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
       row.cancelledFact.creationId === input.creationId
     )
       return row.cancelledFact
-    this.assertCreationCas(row, input, 'creating')
+    assertMemoryCreationCas(row, input, 'creating')
     const fact = Object.freeze({
       childKey: input.childKey,
       creationId: input.creationId,
@@ -486,26 +491,6 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     return fact
   }
 
-  private assertCreationCas(
-    row: ChildTaskRecord | undefined,
-    input: ChildCreationCasInput,
-    expectedPhase: ChildTaskRecord['creationPhase'],
-  ): asserts row is ChildTaskRecord {
-    if (
-      !row ||
-      row.creationId !== input.creationId ||
-      row.attemptId !== input.attemptId ||
-      row.creationRevision !== input.expectedRevision ||
-      row.creationPhase !== expectedPhase
-    )
-      throw new CoreError('E_CAS', 'child creation attempt changed', {
-        childKey: input.childKey,
-        creationId: input.creationId,
-        attemptId: input.attemptId,
-        expectedRevision: input.expectedRevision,
-      })
-  }
-
   async casState(
     childKey: SessionKey,
     expectedRevision: number,
@@ -517,8 +502,14 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
 
   private readonly writerLive = (key: SessionKey) => (this.books.get(key)?.lease?.until ?? -1) >= this.clock()
   private readonly lost = lostChildPort(this.childTasks, this.writerLive)
+  private readonly childEvents = memoryChildEventPort(this.childTasks)
   readonly listLostChildren = this.lost.listLostChildren
   readonly settleLostChild = this.lost.settleLostChild
+  readonly appendChildEvent = this.childEvents.appendChildEvent
+  readonly scanChildEvents = this.childEvents.scanChildEvents
+  readonly upsertChildLease = this.childEvents.upsertChildLease
+  readonly lookupChildLease = this.childEvents.lookupChildLease
+  readonly listChildLeasesByParent = this.childEvents.listChildLeasesByParent
   private readonly slot = this.lost.takesSlot
 
   async nextOrdinal(parentKey: SessionKey, effectId: string): Promise<number> {
@@ -568,31 +559,45 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     }
     const parentActive = [...this.childTasks.values()].filter(
       (row) => row.parentKey === input.parentKey && this.slot(row),
-    ).length
+    )
     const rootActive = [...this.childTasks.values()].filter(
       (row) => row.rootTaskId === input.rootTaskId && this.slot(row),
-    ).length
-    const fan = admitFanOut(parentActive, rootActive, input.maxFanOut)
-    if (!fan.ok) return { status: 'refused', reason: 'fan_out', message: fan.message }
+    )
+    const fan = admitFanOut(parentActive.length, rootActive.length, input.maxFanOut)
+    if (!fan.ok) {
+      const active = parentActive.length >= input.maxFanOut ? parentActive : rootActive
+      return {
+        status: 'refused',
+        reason: 'fan_out',
+        message: fan.message,
+        fanOut: {
+          limit: input.maxFanOut,
+          active: active.length,
+          activeChildKeys: active.map((row) => row.childKey).sort(),
+        },
+      }
+    }
 
     const root = this.scopes.get(`root:${input.rootTaskId}`)
     if (!root) return { status: 'refused', reason: 'budget', message: 'tree budget scope is missing' }
     const parentTask = this.childTasks.get(input.parentKey) ?? null
     const ancestorScopeIds = inheritAncestorScopeIds(parentTask, root.scopeId)
-    for (const id of ancestorScopeIds) {
-      const scope = this.scopes.get(id)
-      if (!scope) return { status: 'refused', reason: 'budget', message: `unknown ancestor scope ${id}` }
-      if (
-        input.childCapMicro !== null &&
-        input.childCapMicro > scope.capMicro - scope.settledMicro - scope.heldMicro
-      )
-        return { status: 'refused', reason: 'budget', message: 'child budget exceeds remaining ancestor cap' }
-    }
+    const budgetCheck = checkAncestorBudget(
+      this.scopes,
+      this.childTasks,
+      input.rootTaskId,
+      ancestorScopeIds,
+      input.childCapMicro,
+      input.maxFanOut,
+    )
+    if (!budgetCheck.ok) return { status: 'refused', reason: 'budget', message: budgetCheck.message }
 
     const parent = this.books.get(input.parentKey)
     if (!parent) throw new CoreError('E_STORAGE_FAULT', 'parent session missing', { parent: input.parentKey })
     if (this.books.has(input.childKey))
       throw new CoreError('E_STORAGE_FAULT', 'child key exists', { childKey: input.childKey })
+    if (this.workspaces.has(input.workspaceId))
+      throw new CoreError('E_STORAGE_FAULT', 'child workspace exists', { workspaceId: input.workspaceId })
     this.books.set(input.childKey, {
       events: [],
       integrity: new Map(),
@@ -641,6 +646,9 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
       stateRevision: 1,
       controlFormat: CHILD_CONTROL_FORMAT,
     }
+    const floor = budgetCheck.grantedFloorMicro
+    if (floor !== undefined)
+      Object.defineProperty(record, 'unboundedFloorMicro', { value: floor, enumerable: true })
     this.childTasks.set(input.childKey, record)
     this.creationIndex.set(input.creationId, input.childKey)
     this.workspaces.set(input.workspaceId, {
@@ -745,17 +753,9 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
         }
       return { ok: true, permitId: prior.permitId, status: prior.status, existing: true }
     }
-    const scopes: BudgetScopeRecord[] = []
-    for (const id of req.scopeIds) {
-      const scope = this.scopes.get(id)
-      if (!scope) return { ok: false, reason: 'invalid', message: `unknown budget scope ${id}` }
-      scopes.push(scope)
-    }
-    for (const scope of scopes) {
-      if (!fitsCap(scope.settledMicro, scope.heldMicro, req.qMicro, scope.capMicro))
-        return { ok: false, reason: 'cap', message: `reservation exceeds cap on ${scope.scopeId}` }
-    }
-    for (const scope of scopes) scope.heldMicro = addMicro(scope.heldMicro, req.qMicro)
+    const check = checkReservationScopes(req, (id) => this.scopes.get(id))
+    if (!check.ok) return check
+    for (const scope of check.scopes) scope.heldMicro = addMicro(scope.heldMicro, req.qMicro)
     const permitId = `p${++this.permitSeq}`
     this.reservations.set(permitId, {
       permitId,
@@ -771,6 +771,8 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
   }
 
   async settleOrigin(req: SettleRequest): Promise<void> {
+    if (req.actualMicro !== null && req.actualMicro < 0n)
+      throw new CoreError('E_BUDGET', 'negative settlement')
     const reservation = this.reservations.get(req.permitId)
     if (!reservation) throw new CoreError('E_BUDGET', 'unknown reservation', { permitId: req.permitId })
     const currentGen = this.writerGens.get(reservation.rootTaskId) ?? 1

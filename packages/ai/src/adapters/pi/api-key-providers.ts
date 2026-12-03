@@ -10,6 +10,7 @@ import { isUsableCredential } from '../../credentials.js'
 import { nativeToolCallFormats } from '../../decode/prose-calls.js'
 import { AGNES_SYS1_BASE_URL, AGNES_SYS1_WIRE_API } from '../agnes-sys1/index.js'
 import { JEV_WIRE_API } from '../jev/index.js'
+import { MEDIA_IMAGE_WIRE_API } from '../media/wire-image.js'
 import { OPENAI_AUDIO_WIRE_API } from '../openai-audio/wire.js'
 import type { ManualRoute } from './index.js'
 import { PiAdapter, type PiStream } from './index.js'
@@ -38,6 +39,7 @@ export type ApiKeyProviderId =
   | 'typesafe-systemone'
   | 'agnes-sys1'
   | 'openai-audio'
+  | 'agnes-media-image'
   | 'openai-compatible'
 
 export type ApiKeyProviderErrorCode =
@@ -458,6 +460,20 @@ const OPENAI_AUDIO_PROVIDER: ApiKeyProviderRegistryEntry = Object.freeze({
   createAdapter: () => Promise.reject(new ApiKeyProviderError('PROVIDER_CONTRACT')),
 })
 
+/** Dedicated image generation side accounts (OpenRouter / OpenAI Images / compatible endpoints). */
+const MEDIA_IMAGE_PROVIDER: ApiKeyProviderRegistryEntry = Object.freeze({
+  id: 'agnes-media-image',
+  displayName: 'Image Generation',
+  availability: 'available',
+  route: 'agnes-media-image',
+  api: MEDIA_IMAGE_WIRE_API,
+  baseUrl: 'https://openrouter.ai/api/v1',
+  credentialRef: 'secret://agnes-media-image/default',
+  sourceProviderId: 'agnes-media-image',
+  capabilities: { payloadOnly: true },
+  createAdapter: () => Promise.reject(new ApiKeyProviderError('PROVIDER_CONTRACT')),
+})
+
 /**
  * Any server that speaks OpenAI chat completions at an address the person gives: relays,
  * aggregators, self-hosted gateways. Nothing is pinned, so there is no default address (the
@@ -500,6 +516,7 @@ export const API_KEY_PROVIDER_REGISTRY: readonly ApiKeyProviderRegistryEntry[] =
   JEV_PROVIDER,
   AGNES_SYS1_PROVIDER,
   OPENAI_AUDIO_PROVIDER,
+  MEDIA_IMAGE_PROVIDER,
   OPENAI_COMPATIBLE_PROVIDER,
 ])
 

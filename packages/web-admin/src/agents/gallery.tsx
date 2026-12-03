@@ -21,6 +21,7 @@ import { PluginAdminApi } from '../admin/plugins/api.js'
 import type { AdminContext } from '../admin/plugins/types.js'
 import { AGENTS_NAMESPACE, agentsCatalog } from './agents-locale.js'
 import {
+  agentMissingMcp,
   type BusinessAgent,
   type BusinessAgentState,
   businessAgentState,
@@ -167,11 +168,14 @@ function AgentCard({
   state,
   focused,
   disabledReason,
+  missingMcp = [],
   onStart,
 }: {
   agent: BusinessAgent
   state: BusinessAgentState
   focused: boolean
+  /** Connections this agent's bundle needs that are not set up; it can still be started. */
+  missingMcp?: readonly string[]
   /** Set when the user may not change packages; a ready agent can still open a session. */
   disabledReason: string | undefined
   onStart(): void
@@ -200,6 +204,11 @@ function AgentCard({
         <p className="agent-card-sample" data-testid="business-agent-sample">
           <span>{t('try', { prompt: agent.samplePrompt })}</span>
         </p>
+      )}
+      {missingMcp.length > 0 && (
+        <MetaText className="agent-card-needs-mcp" data-testid="business-agent-needs-mcp">
+          {t('needsMcp', { ids: missingMcp.join(', ') })}
+        </MetaText>
       )}
       <footer>
         {ready ? (
@@ -381,6 +390,10 @@ export function BusinessAgentGallery({
                   state={state}
                   focused={focus?.id === agent.entry.id && (!focus.ref || focus.ref === agent.ref)}
                   disabledReason={disabledReason}
+                  missingMcp={agentMissingMcp(
+                    data.installed.find((item) => item.id === agent.entry.id),
+                    agent.ref,
+                  )}
                   onStart={() => starter.start(agent, { quiet: state === 'ready' })}
                 />
               )

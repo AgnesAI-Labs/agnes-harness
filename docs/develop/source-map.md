@@ -48,7 +48,7 @@ Production, tests and shared testkits use separate TypeScript projects in the ru
 
 Local RPC authenticates and dispatches settings operations through `@agnes/daemon-admin/app-server`; daemon-admin owns composition, context, plan-mode and history implementations. Runtime doctor composition lives in `@agnes/daemon-admin/runtime-doctor`; local RPC retains authentication and dispatch. The RPC factory export remains compatible. The only Base import allowed in local RPC is the named `ScheduleRejected` public refusal marker. MCP names use the portable `sha256Hex` export from protocol: UTF-8 encoding (including replacement of unpaired surrogates) and existing suffixes remain unchanged.
 
-Learned preferences: `packages/memory-file` owns the official file provider; `packages/extension-api/src/memory.ts` owns its public SPI, `packages/web-admin/src/settings/memory.tsx` its editor, and `packages/base/src/memory` the remembering Skill.
+Learned preferences: `packages/memory-file` owns the official file provider; `packages/lexical-search` owns the shared bilingual lexical search core; `packages/extension-api/src/memory.ts` owns its public SPI, `packages/web-admin/src/settings/memory.tsx` its editor, and `packages/base/src/memory` the remembering Skill.
 
 MCP transport health: [implementation](../../packages/base/src/mcp/transport-health.ts) · [tests](../../packages/base/test/mcp/transport-health.test.ts)
 
@@ -75,6 +75,8 @@ CSS fragments remain in their original cascade order, including later overrides 
 `RemoteTransport` is a pure author contract in [extension-api](../../packages/extension-api/src/remote-transport.ts); Core re-exports the same type. Ledger test helpers live in [core-ledger/testkit](../../packages/core-ledger/testkit).
 
 Cold plugin publication uses the existing cooperative file verifier. [Generation archives](../../packages/package-manager/src/runtime-snapshots-generations.ts) keep synchronous creation for existing callers and offer cooperative creation for Host publication, driven by the same validation steps. Every independent cloned/copied tree is freshly verified and flushed before its record is published; creation read-back validates the record and resources, while independent reads fully verify package bytes. An unfinished archive remains protected by its live creator; failures remove it. Local source acquisition still verifies the source before and after copying and verifies the destination, and rechecks destination occupancy after yielding.
+
+The [client module registry](../../packages/daemon-admin/src/packages/client-modules.ts) owns the roster and published assets. [Published asset reads](../../packages/daemon-admin/src/packages/client-asset-reads.ts) reuse exact path and file records, not approval. They still verify source trees and snapshots, then check current inventory and approval before returning bytes.
 
 The asynchronous directory verifier scans sibling directories through the existing bounded metadata pool: up to four directories, each with up to four entry checks. File reading remains limited to four handles and 1 MiB of scratch memory per traversal. Every file retains its integrity, containment, link and mutation checks; failure and cancellation wait for all started reads to settle before returning.
 

@@ -5,6 +5,8 @@ const titles: Record<string, readonly [string, string]> = {
   shell: ['Run command', '运行命令'],
   bash: ['Run command', '运行命令'],
   read: ['Read', '读取'],
+  memory_delete: ['Delete memory topic', '删除记忆主题'],
+  memory_recall: ['Search memory', '搜索记忆'],
   write: ['Write', '写入'],
   edit: ['Edit', '编辑'],
   lsp_diagnostics: ['Read diagnostics', '读取诊断'],
@@ -51,6 +53,7 @@ const titles: Record<string, readonly [string, string]> = {
   list_mcp_resources: ['List resources', '列出资源'],
   list_mcp_resource_templates: ['List resource templates', '列出资源模板'],
   read_mcp_resource: ['Read resource', '读取资源'],
+  session_recall: ['Recall session events', '召回会话事件'],
   session_search: ['Find sessions', '查找会话'],
   session_event_search: ['Search session events', '搜索会话事件'],
   session_trace: ['Read session trace', '查看会话轨迹'],
@@ -63,6 +66,10 @@ const titles: Record<string, readonly [string, string]> = {
   subagent_list: ['List subagents', '列出子代理'],
   subagent_send_message: ['Send subagent message', '发送子代理消息'],
   subagent_interrupt: ['Interrupt subagent', '中断子代理'],
+  subagent_pause: ['Pause subagent', '暂停子代理'],
+  subagent_resume: ['Resume subagent', '恢复子代理'],
+  subagent_close: ['Close subagent', '关闭子代理'],
+  subagent_recap: ['Recap subagents', '回顾子代理结果'],
   list_subagent_models: ['List subagent models', '列出子代理模型'],
   plugin_creator_guide: ['Read plugin author guide', '读取插件编写指南'],
   plugin_scaffold: ['Create plugin files', '创建插件文件'],
@@ -74,6 +81,8 @@ const titles: Record<string, readonly [string, string]> = {
   harness_refine: ['Review task experience', '总结任务经验'],
   harness_inspect: ['Read task experience', '查看任务经验'],
   computer_use: ['Use computer', '操作电脑'],
+  generate_image: ['Generate image', '生成图像'],
+  generate_video: ['Generate video', '生成视频'],
 }
 
 export const baseToolCatalog: LocaleCatalog = {
@@ -92,6 +101,9 @@ export const baseToolCatalog: LocaleCatalog = {
     'tool.child.failed': 'failed',
     'tool.child.cancelled': 'cancelled',
     'tool.child.interrupted': 'interrupted',
+    'tool.child.paused': 'paused',
+    'tool.child.disconnected': 'disconnected',
+    'tool.child.waiting_approval': 'waiting approval',
   },
   'zh-CN': {
     ...Object.fromEntries(Object.entries(titles).map(([name, text]) => [`baseTool.${name}`, text[1]])),
@@ -108,5 +120,8 @@ export const baseToolCatalog: LocaleCatalog = {
     'tool.child.failed': '失败',
     'tool.child.cancelled': '已取消',
     'tool.child.interrupted': '已中断',
+    'tool.child.paused': '已暂停',
+    'tool.child.disconnected': '已断开',
+    'tool.child.waiting_approval': '等待审批',
   },
 }

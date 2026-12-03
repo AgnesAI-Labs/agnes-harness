@@ -91,6 +91,7 @@ export interface SessionTasks {
 export type SeamInitContext = {
   sessionTasks?: SessionTasks
   searchProvider?: import('@agnes/extension-api').SearchProvider
+  mediaProvider?: import('@agnes/extension-api').MediaGenerationPort
   /** Deployment grants, supplied only to the exact bundled hooks-runner factory. */
   trustedHookCommands?: Readonly<{
     allowsUnconfined(source: 'data' | 'workspace', configDigest: string, workspaceRoot?: string): boolean
@@ -273,6 +274,7 @@ export type PackageModule = {
   sandboxProvider?: SandboxProvider
   /** Package-owned backend compiler; Host supplies and retains the only raw probe capability. */
   sandboxWorkspaceProbe?: SandboxWorkspaceProbeFactory
+  isMemoryPreEffectRefusal?: import('@agnes/core').SessionDeps['memoryPreEffectProof']
   sandboxImplementation?: (platform: string) => 'implemented' | 'unimplemented' | 'unknown'
   id: string
   /** Host-private Cordis exports declared by this package's unique static plugin manifest. */

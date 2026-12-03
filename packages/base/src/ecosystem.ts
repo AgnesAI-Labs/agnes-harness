@@ -25,6 +25,7 @@ import { createLspExtension, lspFor } from '../extensions/lsp/src/index.js'
 import mcpResourcesExtension from '../extensions/mcp-resources/src/index.js'
 import { mcpSearchExtension } from '../extensions/mcp-search/src/index.js'
 import { mcpCatalogHubFor } from '../extensions/mcp-server/src/catalog-hub.js'
+import { createMediaGenExtension } from '../extensions/media-gen/src/index.js'
 import planModeExtension from '../extensions/plan-mode/src/index.js'
 import pluginCreatorExtension from '../extensions/plugin-creator/src/index.js'
 import { createPrivacyExtension, sessionEgressAuthority } from '../extensions/privacy/src/index.js'
@@ -190,6 +191,7 @@ const bundled = {
     createGoalExtension(init.provideTaskScope ? { provideTaskScope: init.provideTaskScope } : {}),
   'agnes/interaction': (): BundledPlugin => interactionExtension,
   'agnes/deliverables': (): BundledPlugin => deliverablesExtension,
+  'agnes/media-gen': (init: SeamInitContext): BundledPlugin => createMediaGenExtension(init.mediaProvider),
   'agnes/plugin-creator': (): BundledPlugin => pluginCreatorExtension,
   'agnes/tools-core': (init: SeamInitContext): BundledPlugin =>
     createToolsCoreExtension(shellJobsFor(init.signal), lspFor(init.signal), init.profile.preset),

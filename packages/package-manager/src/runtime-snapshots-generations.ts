@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import {
   decodeRuntimeTargetArtifact,
   encodeRuntimeTargetArtifact,
@@ -12,6 +12,7 @@ import {
   publishFileDurablySync,
   removeFileDurablySync,
   renameWriteThrough,
+  replacePublishedFileSync,
   syncDirectorySync,
   syncTreeBatchedSync,
 } from '@agnes/system-node'
@@ -271,7 +272,11 @@ export class RuntimeGenerationSnapshotStore {
       this.#adopt(id)
       return snapshot
     } catch (error) {
-      rmSync(directory, { recursive: true, force: true })
+      try {
+        rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      } catch {
+        // Preserve the primary creation error if Windows briefly holds a handle inside the failed directory.
+      }
       throw error
     }
   }
@@ -602,24 +607,32 @@ export class RuntimeGenerationSnapshotStore {
     )
     mkdirDurablySync(join(directory, '..'), this.directory(pin.generationId))
     const temporary = `${directory}.${randomUUID()}.tmp`
+    let result: RuntimeGenerationResourceSnapshot
     try {
       const resourcesDigest = writeGenerationResources(temporary, resources)
-      return this.#lockedPin(key, () => {
+      result = this.#lockedPin(key, () => {
         const current = this.session(key)
         if (!current) throw new Error('E_GENERATION_PIN_MISSING: session is not bound')
         // Another worker may have pinned resources, or migrated the session, while ours were written.
         if (current.generationId !== pin.generationId)
           throw new Error('E_GENERATION_BINDING_CONFLICT: session pin changed before resources were pinned')
         if (current.resourcesDigest) return this.sessionResources(key) as RuntimeGenerationResourceSnapshot
-        rmSync(directory, { recursive: true, force: true })
-        renameSync(temporary, directory)
+        rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+        replacePublishedFileSync(temporary, directory, sep === '\\')
         syncDirectorySync(join(directory, '..'))
         this.#replacePin({ ...current, resourcesDigest })
         return this.sessionResources(key) as RuntimeGenerationResourceSnapshot
       })
-    } finally {
-      rmSync(temporary, { recursive: true, force: true })
+    } catch (error) {
+      try {
+        rmSync(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      } catch {
+        // Preserve the primary error if Windows still briefly holds a handle on the temp dir.
+      }
+      throw error
     }
+    rmSync(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    return result
   }
 
   /** Call only after the session has been deleted, never on close or hibernation. */
@@ -894,7 +907,7 @@ export class RuntimeGenerationSnapshotStore {
       }
       return
     }
-    rmSync(claim, { recursive: true, force: true })
+    rmSync(claim, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     removed.push(id)
     this.#created.delete(id)
   }

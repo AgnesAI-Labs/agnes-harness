@@ -83,7 +83,9 @@ if (!config.resume)
       budget: 1,
       itemBudget: 0.5,
       concurrency: 1,
-      itemTimeoutMs: 60_000,
+      // Above the test's 120 s wait for the first model request, which includes the shared worker's cold start:
+      // an item deadline that ends first marks the item unknown before the request is ever sent.
+      itemTimeoutMs: 180_000,
       maxRepairs: 0,
       failureLimit: 5,
     },

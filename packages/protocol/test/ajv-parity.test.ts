@@ -750,6 +750,13 @@ const AGNES_DEFS: Record<string, TSchema> = {
   SessionVoiceTranscribeResult: AgnesGen.SessionVoiceTranscribeResult,
   SessionVoiceSpeakParams: AgnesGen.SessionVoiceSpeakParams,
   SessionVoiceSpeakResult: AgnesGen.SessionVoiceSpeakResult,
+  MediaKind: AgnesGen.MediaKind,
+  MediaWire: AgnesGen.MediaWire,
+  MediaCandidateSource: AgnesGen.MediaCandidateSource,
+  MediaCandidate: AgnesGen.MediaCandidate,
+  MediaSlotSelection: AgnesGen.MediaSlotSelection,
+  MediaCatalogResult: AgnesGen.MediaCatalogResult,
+  MediaReferenceImage: AgnesGen.MediaReferenceImage,
   SessionPreferences: AgnesGen.SessionPreferences,
   SessionRenameParams: AgnesGen.SessionRenameParams,
   SessionArchiveParams: AgnesGen.SessionArchiveParams,
@@ -4858,6 +4865,51 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     ],
     note: 'read-aloud result: base64 mp3 and its fixed mime type',
   },
+  MediaKind: {
+    valid: 'image',
+    invalid: ['audio', ''],
+    note: 'media generation kind enum',
+  },
+  MediaWire: {
+    valid: 'openrouter-images',
+    invalid: ['unknown'],
+    note: 'media wire protocol enum',
+  },
+  MediaCandidateSource: {
+    valid: 'existing-auto',
+    invalid: ['other'],
+    note: 'media candidate origin enum',
+  },
+  MediaCandidate: {
+    valid: {
+      route: 'account-or',
+      model: 'google/gemini-2.5-flash-image',
+      label: 'Gemini Image',
+      accountId: 'or',
+      accountLabel: 'OpenRouter',
+      source: 'existing-auto',
+      mediaKind: 'image',
+      wire: 'openrouter-images',
+      supportsReferenceImage: true,
+    },
+    invalid: [{ route: 'r' }],
+    note: 'resolved media candidate entry',
+  },
+  MediaSlotSelection: {
+    valid: { route: 'account-or', model: 'google/gemini-2.5-flash-image', automatic: true },
+    invalid: [{ route: '' }],
+    note: 'selected default media slot target',
+  },
+  MediaCatalogResult: {
+    valid: { candidates: [], imageReason: 'unconfigured' },
+    invalid: [{}],
+    note: 'media catalog response',
+  },
+  MediaReferenceImage: {
+    valid: { data: 'AAAA', mimeType: 'image/png' },
+    invalid: [{ data: '', mimeType: 'image/gif' }],
+    note: 'reference image for image-to-image',
+  },
   WorkspaceEntry: {
     valid: {
       path: '/workspace/project',
@@ -7804,6 +7856,26 @@ PackageAdminSamples.ContributionBinding = {
   invalid: [{ lifetime: 'profile', availability: 'active' }],
   note: 'Current roster authority binding',
 }
+Object.assign(PackageAdminSamples, {
+  PackageMcpId: {
+    valid: 'career-map',
+    invalid: ['Career Map', 'mcp/career-map', ''],
+    note: 'MCP connection id',
+  },
+  PackageRequiredMcp: {
+    valid: { id: 'career-map', bundles: ['@fixture/career#workflow'] },
+    invalid: [{ id: 'career-map', bundles: [] }, { id: 'career-map' }],
+    note: 'Required MCP connection and the bundles that need it',
+  },
+  PackageMcpRequirement: {
+    valid: { id: 'career-map', bundles: ['@fixture/career#workflow'], configured: false },
+    invalid: [
+      { id: 'career-map', bundles: ['@fixture/career#workflow'] },
+      { id: 'career-map', configured: true },
+    ],
+    note: 'Required MCP connection and whether it is configured, enabled and trusted',
+  },
+})
 const communityRelease = {
   version: '1.0.0',
   source: { type: 'git', ref: `git:https://github.com/acme/reports.git#${'a'.repeat(40)}` },
@@ -8218,6 +8290,86 @@ const webhookRuleSample = {
 }
 const webhookConfigSample = { enabled: false, path: '/hooks/events', maxPayloadBytes: 262144 }
 const AppSamples: Record<string, Sample> = {
+  RuntimeVersionEmpty: {
+    valid: {},
+    invalid: [null, { extra: true }],
+    note: 'Read-only runtime version boundary',
+  },
+  RuntimeBuildInfo: {
+    valid: {
+      schemaVersion: 1,
+      version: '0.1.0',
+      buildId: null,
+      commit: null,
+      builtAt: null,
+      distribution: 'unknown',
+    },
+    invalid: [null, { extra: true }],
+    note: 'Read-only runtime version boundary',
+  },
+  RuntimeUpdateCheck: {
+    valid: {
+      checkId: 'fixture',
+      checkedAt: '2026-12-01T00:00:00Z',
+      runningSha: null,
+      targetSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      status: 'unknown',
+    },
+    invalid: [
+      null,
+      { extra: true },
+      {
+        checkId: 'fixture',
+        checkedAt: '2026-12-01T00:00:00Z',
+        runningSha: null,
+        targetSha: 'short',
+        status: 'unknown',
+      },
+    ],
+    note: 'Read-only runtime version boundary',
+  },
+  RuntimeVersionSnapshot: {
+    valid: {
+      build: {
+        schemaVersion: 1,
+        version: '0.1.0',
+        buildId: null,
+        commit: null,
+        builtAt: null,
+        distribution: 'unknown',
+      },
+      node: 'v24.20.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      canCheck: true,
+      canInstall: false,
+      lastCheck: null,
+      lastError: null,
+    },
+    invalid: [
+      null,
+      { extra: true },
+      {
+        build: {
+          schemaVersion: 1,
+          version: '0.1.0',
+          buildId: null,
+          commit: null,
+          builtAt: null,
+          distribution: 'unknown',
+        },
+        node: 'v24.20.0',
+        platform: 'darwin',
+        arch: 'arm64',
+        canCheck: true,
+        canInstall: 'invalid',
+        lastCheck: null,
+        lastError: null,
+      },
+    ],
+    note: 'Read-only runtime version boundary',
+  },
+
   ManagedWorkspaceGrantsListParams: {
     note: 'Owner workspace grants, optionally for one package.',
     valid: { packageId: '@example/companion' },
@@ -8814,7 +8966,31 @@ const AppSamples: Record<string, Sample> = {
     invalid: [null],
     note: 'Exporter settings and health',
   },
-  AdminMemoryParams: { valid: { cwd: '/tmp' }, invalid: [null], note: 'File memory boundary shape' },
+  AdminMemoryParams: {
+    valid: { cwd: '/tmp', deleteFile: { path: 'prefs.md', baseHash: 'e'.repeat(64) } },
+    invalid: [
+      null,
+      ...['settings', 'saved', 'file', 'content', 'baseHash'].map((field) => ({
+        cwd: '/tmp',
+        deleteFile: { path: 'prefs.md', baseHash: 'e'.repeat(64) },
+        [field]: (
+          {
+            settings: {},
+            saved: { action: 'list' },
+            file: 'prefs.md',
+            content: '',
+            baseHash: 'e'.repeat(64),
+          } as Record<string, unknown>
+        )[field],
+      })),
+      ...[
+        { path: '../prefs.md', baseHash: 'e'.repeat(64) },
+        { path: 'prefs.md', baseHash: 'invalid' },
+        { path: 'prefs.md', baseHash: 'e'.repeat(64), cascade: true },
+      ].map((deleteFile) => ({ cwd: '/tmp', deleteFile })),
+    ],
+    note: 'Deletion requires one flat topic and one exact revision, exclusively.',
+  },
   AdminMemoryResult: {
     valid: {
       workspaces: [],
@@ -9087,6 +9263,9 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     PresentationRoleSelections: PackageAdminGen.PresentationRoleSelections,
     PresentationRoleState: PackageAdminGen.PresentationRoleState,
 
+    PackageMcpId: PackageAdminGen.PackageMcpId,
+    PackageMcpRequirement: PackageAdminGen.PackageMcpRequirement,
+    PackageRequiredMcp: PackageAdminGen.PackageRequiredMcp,
     PackagePresentation: PackageAdminGen.PackagePresentation,
     PluginConfigAudit: PackageAdminGen.PluginConfigAudit,
     PluginConfigEntry: PackageAdminGen.PluginConfigEntry,
@@ -9385,6 +9564,17 @@ describe('McpServerDescriptor: authorizationStatus field', () => {
 type MethodDefRef = { fileId: string; params: string; result?: string }
 
 const METHOD_DEF: Record<MethodName, MethodDefRef> = {
+  '_agnes/v1/runtime.version.get': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'RuntimeVersionEmpty',
+    result: 'RuntimeVersionSnapshot',
+  },
+  '_agnes/v1/runtime.update.check': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'RuntimeVersionEmpty',
+    result: 'RuntimeUpdateCheck',
+  },
+
   '_agnes/v1/admin.cloud.authorize': {
     fileId: 'https://agnes.ai/schema/app-server-v1',
     params: 'AdminCloudAuthorize',
@@ -10507,6 +10697,20 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
 }
 
 const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
+  '_agnes/v1/runtime.version.get': {
+    valid: {},
+    invalid: [{ repository: 'elsewhere' }],
+    note: 'Local runtime facts only',
+  },
+  '_agnes/v1/runtime.update.check': {
+    valid: {},
+    invalid: [
+      { ref: 'develop' },
+      { token: 'secret' },
+      { credentialRef: 'secret://generic/11111111-1111-1111-1111-111111111111' },
+    ],
+    note: 'Anonymous fixed official main only; no credentials or arbitrary targets',
+  },
   '_agnes/v1/admin.cloud.authorize': {
     valid: {
       origin: 'http://cloud.fixture:8443',
@@ -11581,6 +11785,8 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
 }
 
 const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
+  '_agnes/v1/runtime.version.get': AppSamples.RuntimeVersionSnapshot as Sample,
+  '_agnes/v1/runtime.update.check': AppSamples.RuntimeUpdateCheck as Sample,
   '_agnes/v1/admin.cloud.authorize': AppSamples.AdminCloudAuthorization!,
   '_agnes/v1/channels.catalog': {
     valid: { providers: [] },

@@ -7,6 +7,7 @@ import { childLifecycle } from '../child/lifecycle.js'
 import type { DecisionSource } from './decisions.js'
 import { runCoreReplacement } from './reentry.js'
 import type { SessionImpl } from './session.js'
+import { refusesUnanswered } from './turn-restore.js'
 
 export async function askApprovalAnswer(
   s: SessionImpl,
@@ -138,7 +139,10 @@ export async function deliverDecision(
               limit: 1,
             })
           : []
-        if (input?.origin === 'system' && input.actor.attrs.unattendedApproval === 'refuse') {
+        if (
+          (input?.origin === 'system' && input.actor.attrs.unattendedApproval === 'refuse') ||
+          refusesUnanswered(s)
+        ) {
           const refused = await s.decisions.withdraw(current.handle, source, 'unattended-refused')
           await s.d.log.append([
             s.ev('x/core/unattended-refused', { handle: current.handle }, { ignorable: true }),

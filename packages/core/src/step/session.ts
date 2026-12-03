@@ -32,7 +32,7 @@ import { ToolPolicyRegistry, ToolRuntimeRegistry } from '@agnes/core-effects/eff
 import type { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
-import type { SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
+import type { AppendOptions, SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
 import { SCAN_PAGE_MAX, type ScanQuery } from '@agnes/core-ledger/log/storage'
 import {
   type ChildTrace,
@@ -122,10 +122,11 @@ import { roleAuthority, rolePermissionContext } from '../child/role-authority.js
 import { type ChildRolePort, type RoleDelegation, roleToolSnapshot } from '../child/roles.js'
 import { unbindChildFactory } from '../child/sessions.js'
 import { runDeferred } from '../execution/turn/deferred.js'
+import type { SessionMemoryDeps } from '../execution/turn/memory-approval.js'
 import { restoreToolDisclosure } from '../execution/turn/tool-disclosure.js'
 import { turnWaitEvent } from '../execution/turn-wait.js'
 // A type-only import, erased at compile time, so it is not a runtime cycle back to the kernel.
-import type { CoreDiagName } from '../kernel.js'
+import type { CoreDiagName, SessionOptions } from '../kernel.js'
 import { Listeners } from '../listeners.js'
 import { LoopChildren } from '../loop/children.js'
 import { SessionControls } from '../loop/controls.js'
@@ -170,6 +171,7 @@ import {
   type AbortResult,
   abortSession,
   cancelSessionRuntimes,
+  collectCloseFailures,
   drainClosingWork,
   finishAborted,
 } from './control.js'
@@ -220,7 +222,7 @@ import { effectiveToolPolicy, sessionFloor } from './tool-policy.js'
 import { runToolsPhase } from './tools.js'
 import { inboxBudget, rehydratedBudget } from './turn-budget.js'
 import { notifyCommittedTurnHook, notifyLoopTurnEnd } from './turn-observers.js'
-import { attend, attendRecovered, rehydratedCallState } from './turn-restore.js'
+import { attend, attendRecovered, refusesUnanswered, rehydratedCallState } from './turn-restore.js'
 
 /**
  * One phase edge of a chain committed as a single append. `nextSeq` is the seq this step's first row
@@ -430,11 +432,10 @@ export type TurnEndReason =
   | 'interrupted'
 export type TurnOutcome = { reason: TurnEndReason; lastSeq: Seq; error?: RunError }
 
-export type SessionDeps = Pick<import('../kernel.js').SessionOptions, 'outwardCommandRules'> & {
+export interface SessionDeps extends Pick<SessionOptions, 'outwardCommandRules'>, SessionMemoryDeps {
   roleDelegation?: RoleDelegation
   childRoles?: ChildRolePort
   commandPathScope?: import('../command-table/floor.js').CommandPathScope
-  memory?: import('@agnes/extension-api').MemorySession
   systemPrompt?: PinnedSystemPrompt
   bindLoopChildren?: (
     parent: import('@agnes/extension-api').ChildAgentParentScope,
@@ -822,6 +823,9 @@ export class SessionImpl {
       },
       get refuseApprovals() {
         return session.d.roleDelegation !== undefined
+      },
+      get refuseUnanswered() {
+        return refusesUnanswered(session)
       },
       get delegatedFullAccess() {
         return session.d.roleDelegation?.delegatedFullAccess === true
@@ -1277,7 +1281,7 @@ export class SessionImpl {
   transition(
     events: EventInput[] | ((nextSeq: Seq) => EventInput[]),
     next: OpStateObj | null | ((cur: OpStateObj | null, nextSeq: Seq) => OpStateObj | null),
-    opts: { refineCaller?: boolean; commitCheck?: () => void } = {},
+    opts: Pick<AppendOptions, 'refineCaller' | 'beforeCommit' | 'commitCheck'> = {},
   ): Promise<Seq[]> {
     const expected = this.opSeq()
     const step: ChainStep = {
@@ -2104,7 +2108,9 @@ export class SessionImpl {
     }
     this.turnEndError = undefined
     const cancelled = () => opts.signal.aborted || this.abortRevision !== abortRevision
-    const onAbort = () => void this.abort().catch(bestEffort(this.d.logger, 'session-abort'))
+    const onAbort = () => {
+      if (opts.signal.reason !== 'closed') void this.abort().catch(bestEffort(this.d.logger, 'session-abort'))
+    }
     opts.signal.addEventListener('abort', onAbort, { once: true })
     // A phase edge that reports where it went without writing where it went leaves step() reading
     // the same phase forever. Bound consecutive edges without a committed program-counter change,
@@ -2702,7 +2708,7 @@ export class SessionImpl {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise
     this.closing = true
-    revokeChildLifecycle(this)
+    revokeChildLifecycle(this, 'closed')
     this.d.log.cancelHistoryVerification()
     const revocation = this.preparePermissionRevocation()
     void revocation.catch(() => undefined)
@@ -2716,15 +2722,9 @@ export class SessionImpl {
     this.loopChildren?.cancel()
     this.closePromise = Promise.resolve().then(async () => {
       const failures: unknown[] = []
-      const attempt = async (fn: () => unknown | Promise<unknown>) => {
-        try {
-          await fn()
-        } catch (error) {
-          failures.push(error)
-        }
-      }
+      const attempt = collectCloseFailures(failures)
       await attempt(() => revocation)
-      await attempt(() => persistChildLifecycleStop(this))
+      await attempt(() => persistChildLifecycleStop(this, { preserveRetained: true }))
       await attempt(() => this.loopDriver?.cancel())
       await Promise.all(this.runtimeInstances.map((instance) => attempt(() => instance.runtime.cancel())))
       await attempt(() => this.loopChildren?.close())
@@ -2737,7 +2737,10 @@ export class SessionImpl {
       await Promise.all(this.runtimeInstances.map((instance) => attempt(() => instance.runtime.dispose())))
       if (this.loopContext) disposeLoopContext(this.loopContext)
       // An inactive ledger continuation remains resumable after releasing its writer.
-      if (draining && this.op()) await attempt(() => finishAborted(this))
+      if (draining && this.op())
+        await attempt(async () => {
+          if (!(await this.controls.paused())) await finishAborted(this)
+        })
       await attempt(() => this.hooks.shutdown?.())
       await attempt(() => this.d.memory?.close?.())
       await attempt(() => this.d.log.close())

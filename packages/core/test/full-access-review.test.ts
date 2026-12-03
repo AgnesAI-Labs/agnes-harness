@@ -506,6 +506,49 @@ it('business consent: ambiguous and incompatible contracts remain pending with a
   }
 })
 
+it.each([
+  ['unattended', 'deny', { reason: 'unavailable', code: 'unattended-refused' }],
+  ['unattended with approval.park', 'park', null],
+  ['attended', 'deny', null],
+] as const)(
+  'business consent: an ambiguous contract in an %s turn under full access',
+  async (label, onUnavailable, expected) => {
+    const preset = presetDefaults()
+    preset.name = 'standard'
+    preset.permission = 'full-access'
+    preset.approval.onUnavailable = onUnavailable
+    const f = await openSession({ preset, provider: fakeProvider([toolTurn('read', {}), textTurn('done')]) })
+    let result: unknown
+    f.session.d.registry.add(
+      readTool(async (_args, ctx) => {
+        const handle = await ctx.decisions.request({ ...business, presentation: {}, key: 'ambiguous' })
+        result = (await ctx.decisions.get(handle)).result
+        return { content: [{ type: 'text', text: 'asked' }] }
+      }),
+      {
+        source: 'fixture/plugin',
+        trust: 'trusted',
+        packageIdentity: '@fixture/plugin',
+        packageVersion: '1.0.0',
+      },
+    )
+    try {
+      await f.session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'read' }],
+        actor: label === 'attended' ? actor : { ...actor, attrs: { interaction: 'unattended' } },
+      })
+      expect((await f.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      // Nobody can answer an unattended turn, so the waiting plugin reads an unavailable answer at once.
+      if (expected) expect(result).toMatchObject(expected)
+      else expect(result).toBeNull()
+    } finally {
+      await f.session.close()
+    }
+  },
+)
+
 it.each(['expiry', 'cancel', 'close'] as const)(
   'business consent: the consumed lease refuses %s before a write',
   async (change) => {

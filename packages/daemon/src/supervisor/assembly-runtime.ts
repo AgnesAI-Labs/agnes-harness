@@ -11,6 +11,7 @@ import {
   rebuildDesiredFromInventory,
   reconcileDesiredWebRows,
 } from '@agnes/daemon-foundation/composite-desired'
+import { workspaceIdFor } from '@agnes/daemon-foundation/storage/workspaces'
 import type { PublishChildEngines } from '@agnes/daemon-rpc/local/methods/config'
 import { coordinateSurfacesOnBoot } from '@agnes/daemon-surfaces/surfaces/boot-coordination'
 import {
@@ -20,15 +21,21 @@ import {
   createSecretsFile,
   overlayChildEngineTarget,
 } from '@agnes/host'
-import { isRuntimePackageEligible, releaseChildEngineOwner } from '@agnes/package-manager'
+import {
+  isConfigurationOnlyPackage,
+  isRuntimePackageEligible,
+  releaseChildEngineOwner,
+} from '@agnes/package-manager'
 import type { RuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
 import { HARNESS_VERSION } from '@agnes/protocol'
+import { nativeRealpathSync } from '@agnes/system-node/realpath'
 import type { DispatchState } from './assembly-client-dispatch.js'
 import type { AssemblyLifetime } from './assembly-lifetime.js'
 import type { AssemblyBase } from './assembly-options.js'
 import { secretsDirectory } from './assembly-secrets.js'
 import type { StoresState } from './assembly-stores.js'
 import type { WorkersState } from './assembly-workers.js'
+import { adminMcpReader, configuredMcpReader } from './configured-mcp.js'
 import { describeGenerationSessions } from './generation-sessions.js'
 import { readRunningGenerationStatus } from './generation-status-read.js'
 import { quietGrantPruner, releaseManagedSessions } from './managed-workspace-grants.js'
@@ -116,6 +123,8 @@ export async function initializeRuntime(
               ...(o.packageRuntime.catalog ? { catalog: o.packageRuntime.catalog } : {}),
               ...(compositeActivation ? { activation: compositeActivation } : {}),
               ...(compositePins ? { runtimePins: compositePins } : {}),
+              configuredMcp: configuredMcpReader(state.resourceControl.service),
+              adminMcp: adminMcpReader(o.profile),
               ...(runtimeStore ? { pluginTree: runtimeStore } : {}),
               ...(pluginTreePublisher ? { pluginTreePublisher } : {}),
               ...(pinCoordinator ? { revokeRuntimePackage: pinCoordinator.revokePackage } : {}),
@@ -257,6 +266,69 @@ async function openRuntimeSurfaces(state: PackageInput, lifetime: AssemblyLifeti
   })
 
   return { packageProfileDirectory, surfaceInventory, pinCoordinator, surfaceController, publishChildEngines }
+}
+
+function startLocalPluginWatcher(
+  state: Pick<
+    PackageInput & Awaited<ReturnType<typeof openRuntimeSurfaces>>,
+    'o' | 'packageRuntime' | 'packageProfileDirectory' | 'workspaceCatalog'
+  >,
+  compositeActivation: ReturnType<typeof createCompositeTargetActivation> | undefined,
+  lifetime: AssemblyLifetime,
+) {
+  const { o, packageRuntime, packageProfileDirectory, workspaceCatalog } = state
+  if (!packageRuntime.manager.localPluginRoots) return undefined
+  if (compositeActivation)
+    packageRuntime.manager.bindLocalPluginReload({
+      async reloadPlugin(id) {
+        const inventory = await packageRuntime.manager.inventory(packageProfileDirectory)
+        const plugin = inventory.packages.find((pkg) => pkg.id === id)
+        if (!plugin || plugin.localFailure)
+          throw new Error('E_PLUGIN_RELOAD_METADATA: local plugin is unavailable')
+        const result = await compositeActivation.reconcile({
+          profile: o.profile.name,
+          packageId: id,
+          operationId: `local-reload:${id}`,
+          operation: 'update',
+          signal: new AbortController().signal,
+        })
+        if (result.error) throw new Error(result.error.code)
+      },
+    })
+  const watcher = packageRuntime.manager.watchLocalPlugins(packageProfileDirectory, undefined, true)
+  const canonicalWorkspaceRoot = o.workspaceRoot
+    ? (() => {
+        try {
+          return nativeRealpathSync(o.workspaceRoot)
+        } catch {
+          return o.workspaceRoot
+        }
+      })()
+    : undefined
+  const launchWorkspaceIds = new Set(
+    [o.workspaceRoot, canonicalWorkspaceRoot]
+      .filter((root): root is string => Boolean(root))
+      .map(workspaceIdFor),
+  )
+  const stopRemoved = launchWorkspaceIds.size
+    ? workspaceCatalog.onRemoved?.((workspaceId) => {
+        if (launchWorkspaceIds.has(workspaceId)) watcher.unwatchWorkspace?.()
+      })
+    : undefined
+  const stopRegistered = launchWorkspaceIds.size
+    ? workspaceCatalog.onRegistered?.((workspaceId) => {
+        if (launchWorkspaceIds.has(workspaceId)) watcher.rewatchWorkspace?.()
+      })
+    : undefined
+  lifetime.own({
+    stop: () => {
+      stopRemoved?.()
+      stopRegistered?.()
+      return watcher.close()
+    },
+    dispose: () => undefined,
+  })
+  return watcher
 }
 
 async function openRuntimeActivation(
@@ -434,6 +506,8 @@ async function openRuntimeActivation(
           const pkg = latestInventory.packages.find((row) => row.id === packageId)
           return pkg !== undefined && isRuntimePackageEligible(pkg)
         },
+        configurationOnly: (id) =>
+          isConfigurationOnlyPackage(latestInventory.packages.find((row) => row.id === id)),
         deliver: (artifact) => deliverDesiredToWorkers(pool, artifact),
       })
     : undefined
@@ -446,30 +520,7 @@ async function openRuntimeActivation(
         ...(pinCoordinator ? { coordinator: pinCoordinator } : {}),
       })
     : undefined
-  const localPluginWatcher = packageRuntime.manager.localPluginRoots
-    ? (() => {
-        if (compositeActivation)
-          packageRuntime.manager.bindLocalPluginReload({
-            async reloadPlugin(id) {
-              const inventory = await packageRuntime?.manager.inventory(packageProfileDirectory)
-              const plugin = inventory.packages.find((pkg) => pkg.id === id)
-              if (!plugin || plugin.localFailure)
-                throw new Error('E_PLUGIN_RELOAD_METADATA: local plugin is unavailable')
-              const result = await compositeActivation.reconcile({
-                profile: o.profile.name,
-                packageId: id,
-                operationId: `local-reload:${id}`,
-                operation: 'update',
-                signal: new AbortController().signal,
-              })
-              if (result.error) throw new Error(result.error.code)
-            },
-          })
-        const watcher = packageRuntime.manager.watchLocalPlugins(packageProfileDirectory)
-        lifetime.own({ stop: () => watcher.close(), dispose: () => undefined })
-        return watcher
-      })()
-    : undefined
+  const localPluginWatcher = startLocalPluginWatcher(state, compositeActivation, lifetime)
 
   return { compositeActivation, compositePins, revertFailedDesired, localPluginWatcher }
 }

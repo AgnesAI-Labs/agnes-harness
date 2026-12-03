@@ -10,6 +10,6 @@ model: { prompt_sections: [persona, environment, tools-available, coding-doctrin
 # what makes that possible: the turn ends, the card waits, and whoever is in the channel answers it.
 approval: { on_unavailable: park }
 ext_ui: { input: prompt, unattended: decline }
-# Narrower fan-out than standard: every subagent's progress lands in the same conversation, and four
+# Narrower fan-out than standard: every subagent's progress lands in the same conversation, and eight
 # of them at once is a channel nobody can read.
 subagent: { max_depth: 1, max_fan_out: 2 }

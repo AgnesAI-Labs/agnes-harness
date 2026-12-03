@@ -55,6 +55,33 @@ function requireCapability(ok: boolean, message: string): void {
   if (!ok) throw new Error(message)
 }
 
+function promptResultText(result: unknown): string {
+  if (!result || typeof result !== 'object') return ''
+  const record = result as { text?: unknown; content?: unknown; message?: { content?: unknown } }
+  if (typeof record.text === 'string' && record.text) return record.text
+  for (const content of [record.content, record.message?.content]) {
+    if (typeof content === 'string' && content) return content
+    if (Array.isArray(content)) {
+      const joined = content
+        .filter((part): part is { type: 'text'; text: string } =>
+          Boolean(
+            part &&
+              typeof part === 'object' &&
+              (part as { type?: unknown }).type === 'text' &&
+              typeof (part as { text?: unknown }).text === 'string',
+          ),
+        )
+        .map((part) => part.text)
+        .join('')
+      if (joined) return joined
+    } else if (content && typeof content === 'object') {
+      const block = content as { type?: unknown; text?: unknown }
+      if (block.type === 'text' && typeof block.text === 'string' && block.text) return block.text
+    }
+  }
+  return ''
+}
+
 /**
  * Run an external ACP agent as a child. Missing capabilities are refused.
  * `result` settles when the process exits or the handle is disposed, not after each turn.
@@ -127,18 +154,23 @@ function openSession(
   const id = `acp:${randomUUID()}`
   const queue = createChildEventQueue()
   const pending: string[] = []
-  let text = ''
+  let turnText = ''
+  let lastText = ''
   let busy = false
   let disposed = false
   let disposal: Promise<void> | undefined
   let status: ChildAgentStatus = 'starting'
-  const listing = (): ChildAgentListing => ({
-    id,
-    providerId: ACP_CHILD_PROVIDER_ID,
-    status,
-    continuable: true,
-    ...(text ? { text } : {}),
-  })
+  const currentText = () => turnText || lastText
+  const listing = (): ChildAgentListing => {
+    const visible = busy && !disposed ? turnText : currentText()
+    return {
+      id,
+      providerId: ACP_CHILD_PROVIDER_ID,
+      status,
+      continuable: true,
+      ...(visible ? { text: visible } : {}),
+    }
+  }
   const publishListing = (next: ChildAgentStatus) => {
     const changed = status !== next
     status = next
@@ -155,30 +187,51 @@ function openSession(
   const finish = (next: 'completed' | 'failed' | 'cancelled') => {
     if (disposed) return
     disposed = true
-    untrack()
-    forget(options.sessionKey, id)
+    busy = false
+    publishListing(next)
     options.signal.removeEventListener('abort', onAbort)
-    queue.settle({ status: next, text })
+    queue.settle({ status: next, text: currentText() })
     void acp.kill().catch((error) => queue.fail(error))
+  }
+  const appendText = (chunk: string) => {
+    if (!chunk || disposed) return
+    turnText += chunk
+    queue.push({ type: 'text', text: chunk })
+    const current = listing()
+    remember(options.sessionKey, current)
+    updateExternalChild(options.sessionKey, id, current)
   }
   const pump = () => {
     if (disposed || busy) return
     const next = pending.shift()
     if (next === undefined) return
     busy = true
+    turnText = ''
+    let streamedChunks = false
+    let receivedMessage = false
+    let lastMessageText = ''
     publishListing('running')
-    acp.onChunk = (chunk) => {
-      text += chunk
-      queue.push({ type: 'text', text: chunk })
-      const current = listing()
-      remember(options.sessionKey, current)
-      updateExternalChild(options.sessionKey, id, current)
+    acp.onChunk = (chunk, kind) => {
+      if (kind === 'chunk') {
+        streamedChunks = true
+        appendText(chunk)
+      } else if (!streamedChunks) {
+        if (receivedMessage && chunk === lastMessageText) return
+        receivedMessage = true
+        lastMessageText = chunk
+        appendText(chunk)
+      }
     }
     void acp
       .request('session/prompt', { sessionId, prompt: [{ type: 'text', text: next }] })
       .then((result) => {
         acp.onChunk = undefined
         if (disposed) return
+        if (!streamedChunks && !receivedMessage) {
+          const fallback = promptResultText(result)
+          if (fallback) appendText(fallback)
+        }
+        if (turnText) lastText = turnText
         const stopReason = (result as { stopReason?: string }).stopReason
         busy = false
         publishListing(stopReason === 'cancelled' || stopReason === 'canceled' ? 'interrupted' : 'idle')
@@ -202,7 +255,11 @@ function openSession(
   }
   function stopTurn(): Promise<{ accepted: boolean }> {
     if (!busy || disposed) return Promise.resolve({ accepted: false })
-    acp.notify('session/cancel', { sessionId })
+    try {
+      acp.notify('session/cancel', { sessionId })
+    } catch {
+      return Promise.resolve({ accepted: false })
+    }
     return Promise.resolve({ accepted: true })
   }
   const handle: ChildAgentHandle = {
@@ -216,9 +273,17 @@ function openSession(
     dispose() {
       disposal ??= (async () => {
         if (!disposed) {
-          if (busy) acp.notify('session/cancel', { sessionId })
+          if (busy) {
+            try {
+              acp.notify('session/cancel', { sessionId })
+            } catch {
+              // Child process already closed during exit finalization.
+            }
+          }
           finish('cancelled')
         }
+        untrack()
+        forget(options.sessionKey, id)
         await acp.kill()
       })()
       return disposal

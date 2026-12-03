@@ -30,6 +30,7 @@ export type SkillWatcher = Readonly<{
     paths: string | readonly string[],
     options?: { refresh?: boolean },
   ): void
+  unwatchWorkspace?(workspaceId: string): void
   close(): Promise<void>
 }>
 
@@ -91,6 +92,50 @@ const nodeWatch: WatchFn = (path, recursive, onEvent, onError) => {
   return { close: () => watcher.close() }
 }
 
+function nearestExisting(path: string, exists: (path: string) => boolean): string {
+  let ancestor = dirname(path)
+  while (!exists(ancestor) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor)
+  return ancestor
+}
+
+function syncSkillLinks(
+  path: string,
+  followLinks: boolean,
+  listLinks: (root: string) => readonly SkillLink[],
+  linked: Map<string, WatchHandle>,
+  watch: WatchFn,
+  onChange: () => void,
+): void {
+  if (!followLinks) return
+  let found: readonly SkillLink[] = []
+  try {
+    found = listLinks(path)
+  } catch {
+    // An unreadable link list cannot authorize additional watches.
+  }
+  const wanted = new Map(found.map((link) => [link.path, link]))
+  for (const [linkPath, linkHandle] of linked)
+    if (!wanted.has(linkPath)) {
+      linkHandle.close()
+      linked.delete(linkPath)
+    }
+  for (const link of wanted.values()) {
+    if (linked.has(link.path)) continue
+    try {
+      const onEvent = (file: string | null) => {
+        if (!link.dir || isSkillChange(file === null ? null : `linked/${file}`)) onChange()
+      }
+      const drop = () => {
+        linked.get(link.path)?.close()
+        linked.delete(link.path)
+      }
+      linked.set(link.path, watch(link.path, link.dir, onEvent, drop))
+    } catch {
+      // Watch setup races with removal; the next scan retries.
+    }
+  }
+}
+
 /**
  * Watches Skill roots and refreshes the matching resource-control source after a change. Refreshes
  * are debounced per target and never overlap: changes seen while one runs trigger one follow-up.
@@ -110,6 +155,7 @@ export function createSkillWatcher(o: {
   const retryMs = o.retryMs ?? 5000
   const maxWorkspaces = o.maxWorkspaces ?? 128
   const watch = o.watch ?? nodeWatch
+  const avoidAncestorHold = !o.watch && process.platform === 'win32' // guards-allow-platform: Windows ReadDirectoryChangesW locks watched ancestor folders.
   const exists = o.exists ?? existsSync
   const lifetime = new AbortController()
   const roots = new Map<string, () => void>()
@@ -149,12 +195,6 @@ export function createSkillWatcher(o: {
     current.timer.unref?.()
   }
 
-  const nearestExisting = (path: string) => {
-    let ancestor = dirname(path)
-    while (!exists(ancestor) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor)
-    return ancestor
-  }
-
   const listLinks = o.links ?? nodeLinks
   // Watches `path` recursively when it exists, otherwise its nearest existing ancestor until it appears.
   // With `followLinks`, the target of each linked entry is watched too: a recursive watch stops at links.
@@ -163,37 +203,11 @@ export function createSkillWatcher(o: {
     let retry: ReturnType<typeof setTimeout> | undefined
     let stopped = false
     const linked = new Map<string, WatchHandle>()
-    const syncLinks = () => {
-      if (!followLinks) return
-      let found: readonly SkillLink[] = []
-      try {
-        found = listLinks(path)
-      } catch {
-        // An unreadable link list cannot authorize additional watches.
-      }
-      const wanted = new Map(found.map((link) => [link.path, link]))
-      for (const [linkPath, linkHandle] of linked)
-        if (!wanted.has(linkPath)) {
-          linkHandle.close()
-          linked.delete(linkPath)
-        }
-      for (const link of wanted.values()) {
-        if (linked.has(link.path)) continue
-        try {
-          const onEvent = (file: string | null) => {
-            if (!link.dir || isSkillChange(file === null ? null : `linked/${file}`)) schedule(target)
-          }
-          const drop = () => {
-            linked.get(link.path)?.close()
-            linked.delete(link.path)
-          }
-          linked.set(link.path, watch(link.path, link.dir, onEvent, drop))
-        } catch {
-          // Watch setup races with removal; the next scan retries.
-        }
-      }
-    }
+    const syncLinks = () =>
+      syncSkillLinks(path, followLinks, listLinks, linked, watch, () => schedule(target))
     const reset = () => {
+      clearTimeout(retry)
+      retry = undefined
       handle?.close()
       handle = undefined
       for (const linkHandle of linked.values()) linkHandle.close()
@@ -201,12 +215,13 @@ export function createSkillWatcher(o: {
     }
     const fail = (error: unknown) => {
       reset()
+      if (stopped || lifetime.signal.aborted) return
       o.log?.warn(`skill watcher: watching ${target.rootKey} failed: ${String(error)}`)
       retry = setTimeout(start, retryMs)
       retry.unref?.()
     }
-    function start() {
-      if (stopped || lifetime.signal.aborted) return
+    function start(): boolean {
+      if (stopped || lifetime.signal.aborted) return false
       reset()
       try {
         if (exists(path)) {
@@ -225,9 +240,17 @@ export function createSkillWatcher(o: {
             fail,
           )
           syncLinks()
-          return
+          return true
         }
-        const ancestor = nearestExisting(path)
+        if (avoidAncestorHold) {
+          retry = setTimeout(() => {
+            if (stopped || lifetime.signal.aborted) return
+            if (start()) schedule(target)
+          }, 1000)
+          retry.unref?.()
+          return false
+        }
+        const ancestor = nearestExisting(path, exists)
         handle = watch(
           ancestor,
           false,
@@ -242,10 +265,13 @@ export function createSkillWatcher(o: {
         if (exists(path)) {
           start()
           schedule(target)
-        } else if (nearestExisting(path) !== ancestor) start()
+          return true
+        }
+        if (nearestExisting(path, exists) !== ancestor) return start()
       } catch (error) {
         fail(error)
       }
+      return false
     }
     start()
     return () => {
@@ -291,6 +317,17 @@ export function createSkillWatcher(o: {
         if (workspaces.size <= maxWorkspaces) break
         stop()
         workspaces.delete(oldest)
+      }
+    },
+    unwatchWorkspace(workspaceId: string) {
+      workspaces.get(workspaceId)?.()
+      workspaces.delete(workspaceId)
+      const suffix = `\0${workspaceId}`
+      for (const [key, state] of pending) {
+        if (!key.endsWith(suffix)) continue
+        clearTimeout(state.timer)
+        state.dirty = false
+        if (!state.running) pending.delete(key)
       }
     },
     async close() {
@@ -379,6 +416,7 @@ export async function startSkillWatcher(o: {
   const stopBound = o.catalog.onBound((workspaceId, root) =>
     watcher.watchWorkspace(workspaceId, workspaceSkills(root)),
   )
+  const stopRemoved = o.catalog.onRemoved?.((workspaceId) => watcher.unwatchWorkspace?.(workspaceId))
   const stopPackages = o.packages?.subscribe((operation) => {
     if (operation.profile !== o.profile || operation.operation === 'inspect') return
     if (PACKAGE_SETTLED.has(operation.state)) watcher.changed({ rootKey: 'package' })
@@ -405,6 +443,7 @@ export async function startSkillWatcher(o: {
     close: () => {
       clearInterval(configPoll)
       stopBound()
+      stopRemoved?.()
       stopRegistered()
       stopPackages?.()
       return watcher.close()

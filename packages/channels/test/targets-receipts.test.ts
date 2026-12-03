@@ -253,11 +253,17 @@ it('session-bound chats still use claim.once', async () => {
 })
 
 it('service not running: the notice says it will be handed over, and the receipt stays pending', async () => {
+  vi.useFakeTimers()
   const { targets, adapter } = await paired()
+  // confirm() publishes the pairing before its reply has consumed the chat's first token.
+  await vi.waitFor(() => expect(adapter.sent).toHaveLength(1))
   targets.state.fail = 1
   adapter.emit(dm('while stopped', { eventId: 'm2' }))
+  await vi.waitFor(() => expect(targets.attempts).toEqual(['m2']))
+  // The notice is the chat's second reply and keeps the production one-message-per-second limit.
+  await vi.advanceTimersByTimeAsync(1_000)
   await vi.waitFor(() => expect(texts(adapter).some((text) => text.includes('自动转交'))).toBe(true))
-  await settle()
+  await vi.advanceTimersByTimeAsync(20)
   expect(
     texts(adapter).some((text) => text.includes('稍后再发')),
     'never ask for a resend',

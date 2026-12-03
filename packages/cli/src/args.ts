@@ -3,7 +3,7 @@ import { UsageError } from './errors.js'
 import { refuseFlagConflicts } from './flag-conflicts.js'
 import { parseModel } from './model-flag.js'
 import { takeNewSessionFlags } from './new-session-args.js'
-import { unknownFlagMessage } from './suggest.js'
+import { canBeFlag, unknownFlagMessage } from './suggest.js'
 import { readToolFlag } from './tool-filter.js'
 import { TURN_CAP_FLAGS } from './turn-caps.js'
 import type { Command, ParsedArgs } from './types.js'
@@ -255,9 +255,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
       const key = VALUE_FLAGS[a] as keyof ParsedArgs
       i += 1
       const v = argv[i]
-      // A value that looks like a flag is treated as a missing value rather than consumed: every
-      // value this grammar takes is a name, a path or a session key, none of which start with a dash.
-      if (v === undefined || (v.startsWith('-') && v !== '-')) throw new UsageError(`${a} needs a value`)
+      // A value that could be a flag is treated as a missing value rather than consumed, so a
+      // forgotten value does not swallow the next flag. `--prompt` is the exception: its value is
+      // task text, taken verbatim whatever it starts with.
+      if (v === undefined || (a !== '--prompt' && canBeFlag(v))) throw new UsageError(`${a} needs a value`)
       const allowed = Object.hasOwn(ENUMS, key) ? (ENUMS[key] as string[]) : null
       if (allowed && !allowed.includes(v)) throw new UsageError(`${a} must be one of ${allowed.join('|')}`)
       write(key, v)
@@ -267,8 +268,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
       write(BOOL_FLAGS[a] as keyof ParsedArgs, true)
       continue
     }
-    // A lone dash is data (stdin for queue), not a flag.
-    if (a.startsWith('-') && a !== '-') {
+    if (canBeFlag(a)) {
       throw new UsageError(unknownFlagMessage(a, [...Object.keys(VALUE_FLAGS), ...Object.keys(BOOL_FLAGS)]))
     }
     p.positional.push(a)

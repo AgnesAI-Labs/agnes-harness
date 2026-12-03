@@ -64,13 +64,25 @@ describe('presets/base.yaml', () => {
     for (const k of PRODUCT_KEYS) expect(doc, k).not.toHaveProperty(k)
   })
 
-  // The base core inventory retains the original default tools. The tools-web plugin also
-  // registers optional web_search, advertised by product presets and requiring a search provider.
+  // The base core inventory retains the original default eager tools. Tools-core also ships
+  // deferred memory tools (memory_recall, memory_delete), and tools-web registers optional
+  // web_search, advertised by product presets and requiring a search provider.
   // Check both lists exactly so additions cannot disappear from either assertion.
   it('names the default core tools and ships the optional web search tool', () => {
     expect(doc.tools).toHaveProperty('core')
     expect(TOOLS_WEB.map((tool) => tool.name)).toEqual(['web_fetch', 'web_search'])
-    const shipped = [...TOOLS_CORE, ...TOOLS_SEARCH, TOOLS_WEB[0]].map((t) => t.name).sort()
+    expect(
+      TOOLS_CORE.filter((tool) => tool.meta.deferLoading === true)
+        .map((t) => t.name)
+        .sort(),
+    ).toEqual(['memory_delete', 'memory_recall'])
+    const shipped = [
+      ...TOOLS_CORE.filter((tool) => tool.meta.deferLoading !== true),
+      ...TOOLS_SEARCH,
+      TOOLS_WEB[0],
+    ]
+      .map((t) => t.name)
+      .sort()
     expect([...(doc.tools as { core: string[] }).core].sort()).toEqual(shipped)
   })
 })
@@ -143,7 +155,14 @@ describe('every key the kernel reads is spelled the way the kernel spells it', (
       isolation: 'worktree',
       tools: {
         ...fromNothing.tools,
-        timeouts: { web_fetch: 30000, skill_helper_import: 240000, shell: 600000, job_output: 310000 },
+        timeouts: {
+          web_fetch: 30000,
+          skill_helper_import: 240000,
+          shell: 600000,
+          job_output: 310000,
+          generate_image: 180000,
+          generate_video: 900000,
+        },
       },
     })
   })

@@ -56,6 +56,7 @@ import { launchFailure } from './launch-failure.js'
 import { createPackageDocsBridge } from './package-docs.js'
 import { pluginStreamProxy } from './plugin-stream-proxy.js'
 import { profileServiceRelay } from './profile-service-relay.js'
+import { runtimeVersionAdmin } from './runtime-version-admin.js'
 
 const CLIENT_SERVICE_PATH = '/api/client-modules/service'
 const CLIENT_EFFECT_PATH = '/api/client-modules/effect'
@@ -515,6 +516,16 @@ export function localPackageAdmin(
       }))
     },
   })
+  const handleRuntimeVersion = runtimeVersionAdmin(origin, {
+    get: async () => {
+      await initialize()
+      return client.runtimeVersion.get()
+    },
+    check: async () => {
+      await initialize()
+      return client.runtimeVersion.check()
+    },
+  })
   const handleDoctor = doctorAdmin(origin, (input) => client.request('_agnes/v1/doctor.run', input))
   const handleContext = contextAdmin(
     origin,
@@ -544,6 +555,7 @@ export function localPackageAdmin(
       client.request('_agnes/v1/admin.plan', input),
     handle: async (request: IncomingMessage, response: ServerResponse) =>
       (await handleCloudAuthorization(request, response)) ||
+      (await handleRuntimeVersion(request, response)) ||
       (await handleDoctor(request, response)) ||
       (await handleContext(request, response)) ||
       (await surface.handle(request, response)),

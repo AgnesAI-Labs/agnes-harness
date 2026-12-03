@@ -247,6 +247,47 @@ describe('runPrint in text mode', () => {
       expect(o.out()).toBe(`parked ticket=tk-7 session=${FAKE_SESSION_ID}\n`)
     })
 
+    it.each(['json', 'stream-json'])(
+      'a forced exit writes one aborted result line, and the %s run then writes nothing after it',
+      async (mode) => {
+        const o = io()
+        const forced: Array<(code: number) => void> = []
+        const code = await runPrint(
+          await booted(scriptedEndpoint({ rowsAfterReply })),
+          parseArgs(['-p', 'q', '--mode', mode]),
+          {
+            ...o,
+            registerForcedResult: (write) => {
+              forced.push(write)
+              write(143)
+              write(143)
+            },
+          },
+        )
+        expect(code).toBe(0)
+        expect(forced).toHaveLength(1)
+        const lines = o.out().trimEnd().split('\n')
+        expect(lines).toHaveLength(1)
+        expect(JSON.parse(lines[0] as string)).toEqual({
+          v: 'agnes-cli-result/v1',
+          sessionId: FAKE_SESSION_ID,
+          reason: 'aborted',
+          exitCode: 143,
+          lastSeq: expect.any(Number),
+        })
+      },
+    )
+
+    it('text mode registers no forced result line', async () => {
+      const o = io()
+      const registered = vi.fn()
+      await runPrint(await booted(scriptedEndpoint({ rowsAfterReply })), parseArgs(['-p', 'q']), {
+        ...o,
+        registerForcedResult: registered,
+      })
+      expect(registered).not.toHaveBeenCalled()
+    })
+
     it('the json result line carries the same reason, exit code and position', async () => {
       const o = io()
       const ep = scriptedEndpoint({ reason: 'blocked', reply: 'nope', rowsAfterReply })
@@ -1035,18 +1076,26 @@ describe('result line helpers', () => {
   })
 })
 
-it('--new chooses an explicit fresh session without changing stdout', async () => {
-  const endpoint = scriptedEndpoint({ reply: 'fresh' })
-  const output = io()
-  await runPrint(await booted(endpoint), parseArgs(['--new', '-p', 'hello']), output)
-  expect(endpoint.calls.find((call) => call.method === 'session/new')?.params).toMatchObject({
-    _meta: {
-      'ai.agnes.harness': { sessionKey: expect.stringMatching(/^agnes:local:local-dev:cli:session:/) },
-    },
-  })
-  expect(output.out()).toBe('fresh\n')
-  expect(output.err()).toBe(`Session: ${FAKE_SESSION_ID}\n`)
-})
+it.each([[['--new', '-p', 'hello']], [['-p', 'hello']]])(
+  '%j starts a fresh session per run without changing stdout',
+  async (argv) => {
+    const keys: unknown[] = []
+    for (let run = 0; run < 2; run++) {
+      const endpoint = scriptedEndpoint({ reply: 'fresh' })
+      const output = io()
+      await runPrint(await booted(endpoint), parseArgs(argv), output)
+      const params = endpoint.calls.find((call) => call.method === 'session/new')?.params as {
+        _meta?: Record<string, { sessionKey?: unknown }>
+      }
+      keys.push(params._meta?.['ai.agnes.harness']?.sessionKey)
+      expect(output.out()).toBe('fresh\n')
+      expect(output.err()).toBe(`Session: ${FAKE_SESSION_ID}\n`)
+    }
+    for (const key of keys) expect(key).toMatch(/^agnes:local:local-dev:cli:session:/)
+    // Two runs in one directory are two conversations, not one continued.
+    expect(keys[0]).not.toBe(keys[1])
+  },
+)
 
 it.each([
   [

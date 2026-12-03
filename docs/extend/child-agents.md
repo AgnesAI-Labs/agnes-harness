@@ -69,7 +69,7 @@ retaining a child or collecting its result does not spend a lifetime quota. Alre
 work retains its reservation until drained. Approval waits retain the configured timeout; an unanswered
 request reports its actual unavailable reason.
 
-The default concurrent child cap is **4**, controlled by the selected preset’s `subagent.max_fan_out`; `subagent.max_depth` bounds nesting. The application roster limit of **64** `delegableAgents` is a catalogue limit, not permission to run 64 children concurrently.
+The default concurrent child cap is **8**, controlled by the selected preset’s `subagent.max_fan_out`; `subagent.max_depth` bounds nesting. The application roster limit of **64** `delegableAgents` is a catalogue limit, not permission to run 64 children concurrently.
 
 ## Tools
 
@@ -147,8 +147,11 @@ Continuable children also accept:
 - `subagent_list` lists in-process children and external children tracked for the session.
 - `subagent_send_message` delivers a follow-up. It resolves when the message is accepted.
 - `subagent_interrupt` stops the current turn and leaves the child open.
+- `subagent_pause` / `subagent_resume` pause a running child at a checkpoint boundary and resume it later.
+- `subagent_close` closes a continuable child cleanly.
+- `subagent_recap` summarizes verified backend state and results for one child or the session's child tree.
 
-`subagent_collect` reports `idle` when a continuable turn parks. `list_subagent_models` lists model selectors available to this parent, filtered by its allowlist. It leaves out every route whose credential did not resolve, except OAuth routes, which authenticate per request; starting a child on such a model, or on a name nothing publishes, is refused before a child is created, and the tool result names the model and the reason. The route is listed again once the model configuration is saved with its key. When a child ends `failed` because its turn ended in error, `subagent_spawn` with `wait: true` and `subagent_collect` return an error result that carries the error code and a clipped message (`details.error`), ahead of any text the child wrote. A child stopped at its budget or step cap is an error result that names the cap (`details.stopReason`). A cancelled child is `cancelled` in the answers of both `subagent_cancel` and `subagent_collect`, and is not an error result. Fork and spawn accept `toolFilter: { allow?, deny? }` with exact tool names. Deny takes precedence, and filters apply to both disclosure and execution, including late registrations and descendants. The official tools deny the four `schedule_*` management tools by default.
+`subagent_collect` reports `idle` when a continuable turn parks. `list_subagent_models` lists model selectors available to this parent, filtered by its allowlist. It leaves out every route whose credential did not resolve, except OAuth routes, which authenticate per request; starting a child on such a model, or on a name nothing publishes, is refused before a child is created, and the tool result names the model and the reason. The route is listed again once the model configuration is saved with its key. When a child ends `failed` because its turn ended in error, `subagent_spawn` with `wait: true` and `subagent_collect` return an error result that carries the error code and a clipped message (`details.error`), ahead of any text the child wrote. A child stopped at its budget or step cap is an error result that names the cap (`details.stopReason`). A cancelled child is `cancelled` in the answers of both `subagent_cancel` and `subagent_collect`, and is not an error result. Fork and spawn accept `toolFilter: { allow?, deny? }` with exact tool names. Deny takes precedence, and filters apply to both disclosure and execution, including late registrations and descendants. The official tools deny the four `schedule_*` management tools and the six interactive UI tools (`present`, `ui_guide`, `ui_render`, `ui_update`, `ui_close`, `ask_user_question`) by default.
 
 ## Completion notices
 

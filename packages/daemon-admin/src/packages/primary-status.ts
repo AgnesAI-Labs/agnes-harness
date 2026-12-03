@@ -1,4 +1,5 @@
 import type { PackageInstalledDescriptor, PluginGenerationStatus } from '@agnes/protocol'
+import { mcpIdList, missingMcp } from './mcp-requirements.js'
 
 type Status = NonNullable<PackageInstalledDescriptor['primaryStatus']>
 type Generation = PluginGenerationStatus['plugins'][number]
@@ -94,6 +95,20 @@ export function projectPluginPrimaryStatus(
       'The installed version is not yet active for new sessions.',
       '已安装版本尚未对新会话生效。',
     )
+  // Running, or idle until a session needs it: its agents stay listed and launchable, but the ones
+  // whose bundle needs a connection that is not set up are refused at launch, naming it. Setting it
+  // up is the next action; the state stays what it would be, and kept session versions are said.
+  const missing = item.actual === 'running' || item.actual === 'not-running' ? missingMcp(item) : []
+  if (missing.length) {
+    const kept = item.actual === 'running' && item.draining
+    return status(
+      item.actual === 'running' ? 'ready' : 'blocked',
+      'mcp-required',
+      'configure-mcp',
+      `Needs setup: configure, trust and enable MCP connection ${mcpIdList(missing, ', ')} in Plugins → Connections (MCP).${kept ? ' Existing sessions keep their versions.' : ''}`,
+      `需要配置：请在「插件 → 连接（MCP）」中配置、信任并启用 MCP 连接 ${mcpIdList(missing, '、')}。${kept ? '已有会话继续保留各自版本。' : ''}`,
+    )
+  }
   if (item.actual === 'running')
     return item.draining
       ? status(

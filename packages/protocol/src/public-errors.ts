@@ -63,11 +63,30 @@ export function publicErrorHelp(error: unknown, locale = 'en'): PublicErrorHelp 
   const code = publicErrorCode(error)
   const contract = publicErrorContract(code)
   if (!code || !contract) return undefined
-  return {
-    code,
-    ...publicErrorCopy(code, publicErrorReason(error))[
-      locale.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en'
-    ],
+  const zh = locale.toLowerCase().startsWith('zh')
+  const copy = publicErrorCopy(code, publicErrorReason(error))[zh ? 'zh-CN' : 'en']
+  const subjects = publicErrorSubjects(error)
+  // The fixed sentence names what it is about: "…not enabled: career-map." / "…未启用：career-map。"
+  const reason = subjects.length
+    ? `${copy.reason.replace(/[.。]$/, '')}${zh ? '：' : ': '}${subjects.join(zh ? '、' : ', ')}${zh ? '。' : '.'}`
+    : copy.reason
+  return { code, reason, action: copy.action }
+}
+
+const SUBJECT = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/
+
+/**
+ * The identifiers a refusal is about (a missing MCP connection id, say), from `data.subjects`.
+ * Only plain identifiers are read, at most 16; anything else is not shown.
+ */
+export function publicErrorSubjects(error: unknown): readonly string[] {
+  try {
+    const value = error as { subjects?: unknown; data?: { subjects?: unknown } } | null
+    const subjects = value?.data?.subjects ?? value?.subjects
+    if (!Array.isArray(subjects) || subjects.length > 16) return []
+    return subjects.every((item) => typeof item === 'string' && SUBJECT.test(item)) ? subjects : []
+  } catch {
+    return []
   }
 }
 

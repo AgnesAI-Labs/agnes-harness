@@ -264,7 +264,7 @@ describe('PM4 management contracts', () => {
     ).toBe(true)
   })
 
-  it('preserves reviewed client declarations and content digests through the browser row projection', () => {
+  it('preserves reviewed client declarations, content digests and authority availability in the browser projection', () => {
     const contentDigest = `sha256-${'a'.repeat(64)}`
     const intelligentComponents = [
       {
@@ -296,6 +296,7 @@ describe('PM4 management contracts', () => {
     const withRows = projectClientModuleRows({
       revision: 'roster-1',
       serverTime: '2026-09-22T00:00:00.000Z',
+      presentationAuthority: 'unavailable',
       modules: [module],
       statuses: [status],
       rowAliases: { 'web:acme/legacy': 'web:acme/ui' },
@@ -325,6 +326,7 @@ describe('PM4 management contracts', () => {
         },
       ],
     })
+    expect(withRows.presentationAuthority).toBe('unavailable')
     expect(withRows.modules[0]?.intelligentComponents).toEqual(intelligentComponents)
     expect(withRows.rows?.[0]?.intelligentComponents).toEqual(intelligentComponents)
     expect(withRows.modules[0]?.contentDigest).toBe(contentDigest)
@@ -339,13 +341,23 @@ describe('PM4 management contracts', () => {
     const compatibility = projectClientModuleRows({
       revision: 'roster-1',
       serverTime: '2026-09-22T00:00:00.000Z',
+      presentationAuthority: 'unavailable',
       modules: [module],
       statuses: [status],
       rowAliases: { 'web:acme/legacy': 'web:acme/ui' },
     })
+    expect(compatibility.presentationAuthority).toBe('unavailable')
     expect(compatibility.rows?.[0]?.intelligentComponents).toEqual(intelligentComponents)
     expect(compatibility.rows?.[0]?.contentDigest).toBe(contentDigest)
     expect(compatibility.rowAliases).toEqual({ 'web:acme/legacy': 'web:acme/ui' })
+    const method = '_agnes/v1/clientModules.list'
+    expect(validatePackageAdminCall(method, 'result', withRows).ok).toBe(true)
+    expect(validateMethod(method, 'result', withRows).ok).toBe(true)
+    for (const presentationAuthority of ['available', true, { message: 'internal failure' }]) {
+      const invalid = { ...withRows, presentationAuthority }
+      expect(validatePackageAdminCall(method, 'result', invalid).ok).toBe(false)
+      expect(validateMethod(method, 'result', invalid).ok).toBe(false)
+    }
   })
 })
 

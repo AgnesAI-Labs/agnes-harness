@@ -140,6 +140,10 @@ export async function readBody(
 ): Promise<{ bytes: Uint8Array; truncated: boolean }> {
   const reader = response.body?.getReader()
   if (!reader) return { bytes: new Uint8Array(), truncated: false }
+  if (signal.aborted) {
+    await reader.cancel().catch(() => undefined)
+    return { bytes: new Uint8Array(), truncated: false }
+  }
   const stop = () => void reader.cancel().catch(() => undefined)
   signal.addEventListener('abort', stop, { once: true })
   const parts: Uint8Array[] = []

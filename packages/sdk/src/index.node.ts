@@ -6,6 +6,7 @@ import { createExtensionClient, type ExtensionClient } from './extensions.node.j
 import { mintPortalIdentity, verifyPortalIdentity } from './identity.node.js'
 import { createPackageAdminClient, type PackageAdminClient } from './package-admin.node.js'
 import { createResourceControlClient, type ResourceControlClient } from './resource-control.node.js'
+import { createRuntimeVersionClient } from './runtime-version.node.js'
 import { sourceAuthProvider, surfaceAuthProvider } from './sign.node.js'
 import { stdioTransport } from './transport/stdio.node.js'
 import { unixTransport } from './transport/unix.node.js'
@@ -45,6 +46,7 @@ function normalizeNodeOptions(opts: CreateClientOptions): CreateClientOptions {
 }
 
 export class Client extends BaseClient {
+  readonly runtimeVersion: ReturnType<typeof createRuntimeVersionClient>
   readonly identity = Object.freeze({ mint: mintPortalIdentity, verify: verifyPortalIdentity })
   readonly packages: PackageAdminClient
   readonly resources: ResourceControlClient['resources']
@@ -54,6 +56,7 @@ export class Client extends BaseClient {
 
   constructor(opts: CreateClientOptions) {
     super(normalizeNodeOptions(opts))
+    this.runtimeVersion = createRuntimeVersionClient(this)
     this.packages = createPackageAdminClient(this)
     const resources = createResourceControlClient(this)
     this.resources = resources.resources

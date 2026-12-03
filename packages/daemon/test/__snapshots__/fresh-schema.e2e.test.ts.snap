@@ -98,6 +98,42 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "table",
       },
       {
+        "name": "docs_cjk",
+        "sql": "CREATE VIRTUAL TABLE docs_cjk USING fts5(tokens, tokenize='unicode61')",
+        "tbl_name": "docs_cjk",
+        "type": "table",
+      },
+      {
+        "name": "docs_cjk_config",
+        "sql": "CREATE TABLE 'docs_cjk_config'(k PRIMARY KEY, v) WITHOUT ROWID",
+        "tbl_name": "docs_cjk_config",
+        "type": "table",
+      },
+      {
+        "name": "docs_cjk_content",
+        "sql": "CREATE TABLE 'docs_cjk_content'(id INTEGER PRIMARY KEY, c0)",
+        "tbl_name": "docs_cjk_content",
+        "type": "table",
+      },
+      {
+        "name": "docs_cjk_data",
+        "sql": "CREATE TABLE 'docs_cjk_data'(id INTEGER PRIMARY KEY, block BLOB)",
+        "tbl_name": "docs_cjk_data",
+        "type": "table",
+      },
+      {
+        "name": "docs_cjk_docsize",
+        "sql": "CREATE TABLE 'docs_cjk_docsize'(id INTEGER PRIMARY KEY, sz BLOB)",
+        "tbl_name": "docs_cjk_docsize",
+        "type": "table",
+      },
+      {
+        "name": "docs_cjk_idx",
+        "sql": "CREATE TABLE 'docs_cjk_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID",
+        "tbl_name": "docs_cjk_idx",
+        "type": "table",
+      },
+      {
         "name": "docs_fts",
         "sql": "CREATE VIRTUAL TABLE docs_fts USING fts5(
       text,

@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defaultProcessIdentity } from '@agnes/host'
@@ -127,6 +127,9 @@ describe.skipIf(process.platform !== 'win32')('Windows generation-bound stop req
   })
   it('publishes privately and rejects missing, stale, malformed and oversized requests', () => {
     const { root, file } = setup()
+    const missing = join(root, 'missing-home')
+    expect(() => publishWindowsStopRequest(missing, owner)).toThrow()
+    expect(existsSync(missing)).toBe(false)
     expect(hasWindowsStopRequest(root, owner)).toBe(false)
     publishWindowsStopRequest(root, owner)
     expect(hasPrivateDaclSync(file)).toBe(true)
@@ -157,6 +160,19 @@ describe.skipIf(process.platform !== 'win32')('Windows generation-bound stop req
       windowsHide: true,
     })
     expect(hasWindowsStopRequest(root, owner)).toBe(false)
+  })
+  it('refuses a daemon directory without a protected private DACL without repairing it', () => {
+    const { root } = setup()
+    publishWindowsStopRequest(root, owner)
+    const dir = join(root, 'daemon')
+    const systemRoot = process.env.SystemRoot
+    if (!systemRoot) throw new Error('SystemRoot missing')
+    execFileSync(join(systemRoot, 'System32', 'icacls.exe'), [dir, '/grant', '*S-1-1-0:R'], {
+      windowsHide: true,
+    })
+    expect(hasPrivateDaclSync(dir)).toBe(false)
+    expect(hasWindowsStopRequest(root, owner)).toBe(false)
+    expect(hasPrivateDaclSync(dir)).toBe(false)
   })
   it('invokes shutdown once and stops observing after disposal', () => {
     vi.useFakeTimers()

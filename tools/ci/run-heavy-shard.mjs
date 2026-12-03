@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 const HEAVY = /\.(?:e2e|slow)\.test\.(?:ts|tsx|jsx)$/
 const BROWSER_HEAVY = [
+  'packages/web/test/mhs-embed.e2e.test.ts',
   'packages/web/test/multi-tab-transport.e2e.test.ts',
   'tools/e2e-web/agent-sweep.e2e.test.ts',
 ]

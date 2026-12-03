@@ -8,13 +8,33 @@ Use **Open memory files** to inspect or edit Markdown with the existing text edi
 
 ## Files and budgets
 
-Files live under `$AGH_HOME/memory/workspaces/<sha256-of-canonical-workspace-path>/`. `MEMORY.md` is the index; flat topic files such as `conventions.md` hold optional detail. Only the index goes into the existing context contribution path; the agent reads topics with normal read tools. Index and topic reads use one revision per turn, including repeated requests and retries. Human edits become visible next turn. An agent's just-committed change also becomes readable in that next revision; another change to the same file in the current turn conflicts.
+Files live under `$AGH_HOME/memory/workspaces/<sha256-of-canonical-workspace-path>/`. `MEMORY.md` is the index; flat topic files such as `conventions.md` hold optional detail. Only the index goes into the existing context contribution path; the agent reads topics with normal read tools. The injected index stays fixed for the turn. Once the agent commits an update or creates a topic, it can immediately read, recall and edit the new content in the same turn. Human edits and other sessions’ commits become visible next turn.
 
 Default storage limits are 16 KiB / 200 lines for the index, 32 KiB per topic and 256 KiB per workspace. The independent injection limits are counted in UTF-8 bytes: 8 KiB for workspace memory and 2 KiB for optional user memory by default (settings `tokenBudget` and `userTokenBudget`; the names are kept for compatibility). The fixed header lines are not counted, and each layer keeps its own limit, even when the other is shorter. A layer over its limit is cut at a whole line, and a closing line tells the agent how many paragraphs and about how many KB were left out and, for workspace memory, from which line of `MEMORY.md`, so it can read the rest; the stored file is never silently truncated. Settings stored with the earlier defaults (2,048 and 512) read as the new ones, so that exact pair cannot be chosen; any other pair is kept as set. Over-cap writes return `MEMORY_CONSOLIDATION_REQUIRED` and leave the file intact. Consolidate repeated or obsolete preferences, rather than appending indefinitely.
 
+A turn keeps any removal it has observed. If you restore an emptied or deleted file, renew a hidden paragraph, or raise the size limit for an omitted index, its newly readable content becomes available on the next turn.
+
 For optional read-only user preferences, create `$AGH_HOME/memory/user/MEMORY.md` yourself and enable `userEnabled` via the [SDK](../reference/api.md) admin method. User memory uses the same index storage limits and its separate context budget. Agent tools cannot change it or read another workspace's memory. With [Task experience](refinement.md#save-to-user-memory) on, lessons that hold in every workspace can be added to it automatically, as saved sections with marker lines like the paragraphs below; your own text always comes first in what the agent is shown, and a lesson that does not fit is not written.
 
-The supported SDK request `_agnes/v1/admin.memory` accepts `cwd`, an optional settings patch, or `file`, `content` and `baseHash` for an explicit human edit, or `saved` to manage saved task experience paragraphs (`{ action: 'list' | 'renew' | 'withdraw' | 'convert', paragraphId?, layer? }`, see below; `layer: 'user'` manages the lessons in user memory, without `convert`). Configure `indexMaxBytes`, `indexMaxLines`, `topicMaxBytes`, `totalMaxBytes`, `tokenBudget`, `userTokenBudget` and `userEnabled` here. Select an available workspace returned by `_agnes/v1/admin.context`. Settings and editor operations require local owner administration; plugin tools cannot self-enable memory.
+The supported SDK request `_agnes/v1/admin.memory` accepts `cwd`, an optional settings patch, or `file`, `content` and `baseHash` for an explicit human edit, or `deleteFile: { path, baseHash }` to delete a topic at its listed revision, or `saved` to manage saved task experience paragraphs (`{ action: 'list' | 'renew' | 'withdraw' | 'convert', paragraphId?, layer? }`, see below; `layer: 'user'` manages the lessons in user memory, without `convert`). Configure `indexMaxBytes`, `indexMaxLines`, `topicMaxBytes`, `totalMaxBytes`, `tokenBudget`, `userTokenBudget` and `userEnabled` here. Select an available workspace returned by `_agnes/v1/admin.context`. Settings and editor operations require local owner administration; plugin tools cannot self-enable memory.
+
+## Managing entries and topics
+
+In **Memory files**, each ordinary paragraph has expiry controls. Choose **Set expiry** or **Edit expiry** to select **+7d**, **+30d**, or a local date and time. **Clear expiry** removes the time limit. Other visibility rules still apply. **Delete entry** removes the paragraph. Editing a paragraph or changing its expiry marks it as human-authored and protects it from agent edits and deletion. Changes to a non-empty file become visible to agents on the next turn.
+
+To remove a topic, first remove its links from `MEMORY.md` and save the index. Choose **Delete** beside the topic and confirm. If the index still references the topic, the file stays intact. Owner controls work in every memory mode.
+
+The agent can call `memory_delete` with a flat topic filename or its workspace memory path. It can delete only an unreferenced topic. The index, empty topics, and topics containing hidden, managed or human-authored content are protected even in ask mode. After deletion the topic immediately disappears from the agent’s file reads, directory listings and `memory_recall` results in the same turn.
+
+The agent can recreate the topic starting on the next turn.
+
+The session checks tool permission for the destructive `memory_delete` call. In ask mode the memory provider also requires approval for the exact file revision.
+
+| Memory mode | Manual permission | Auto-review | Full access |
+| --- | --- | --- | --- |
+| Off | Denied | Denied | Denied |
+| Ask | Tool approval, then human approval for the revision | Tool review, then human approval for the revision | Automatically approves both |
+| Auto | Tool approval only | Tool review only | Automatically approves the tool call |
 
 ## Saved task experience
 
@@ -38,17 +58,17 @@ Do not start a line of your own with `<!-- refinement:` or `<!-- /refinement:`. 
 - the agent changes memory paragraph by paragraph: an edit is applied as exact replacements one at a time (under ask, one approval each);
 - a write of the whole file is refused while some text is hidden from the agent, or when it would change or drop a saved paragraph's text.
 
-**On the memory page.** In **Memory files**, the **Saved task experience** section lists each saved paragraph with whether the agent sees it, its review date and who saved it. For each one:
+**On the memory page.** In **Memory files**, the **Saved task experience** section lists each saved paragraph with whether the agent sees it, its review date and who saved it. The page refreshes at the review date or an earlier expiry annotation, including an annotation above the opening marker. A saved summary of a changed or deleted topic stays hidden until the summary is updated. Ordinary summary lines in `MEMORY.md` that have no prior link record stay visible in the memory note and are bound when you save `MEMORY.md`; once bound, editing the linked topic marks the summary as outdated until that summary line is updated (editing unrelated lines keeps the outdated warning). For each one:
 
 - **Renew** starts a new 30-day review period. The file is not changed.
-- **Withdraw** removes the paragraph from the file and records that you took it back: automatic and model saves of the same content are refused from then on. Only your own save brings it back.
+- **Withdraw** removes the paragraph from the file and records that you took it back: automatic and model saves of the same content are refused from then on. Only your own save brings it back. A withdrawal can preserve an unrelated credential-like line or broken topic link already in the index. It must leave that text intact and introduce no new invalid content.
 - **Make ordinary** takes the marker lines off and keeps the text as ordinary memory, with no review date.
 
 These work in every memory mode, like the editor, and also while task experience is off. Deleting a saved paragraph in the editor, markers and all, counts as taking it back as well; removing only the marker lines makes it ordinary memory. Both are recorded the next time a session opens in the workspace.
 
 **In user memory.** The same page shows **Task experience in user memory**: the lessons written to user memory, read in every workspace that turns user memory on, with their review dates and whether this workspace reads user memory. **Renew** and **Withdraw** work as above; there is no **Make ordinary** (write the text by hand if you want to keep it). Deleting a lesson from the user memory file by hand, or taking off or damaging its marker lines, counts as taking it back.
 
-**Edits by a person.** A save never replaces a paragraph a person edited in place; an automatic or model save of a new version is refused and your text stays. A change of spacing or letter case only counts as untouched.
+**Edits by a person.** If you edit a saved paragraph in place in workspace or user memory, later saves and promotions preserve your text, including changes to spacing or letter case. Use the Memory page to edit it again.
 
 **When memory is full.** A save that would go past the limits above ends with **memory full**, in every mode. Nothing is merged or dropped automatically: free space by withdrawing or editing paragraphs, then save again.
 
@@ -75,3 +95,28 @@ Memory stays in local files and the session ledger needed for tool execution. Fo
 The demo model performs no reasoning. `show remembered preferences` (or `显示记住的偏好`) displays the memory contribution actually received in that request. `call write {"path":"<memory-directory>/MEMORY.md","content":"Prefer concise summaries."}` uses the same normal tool and approval path as a configured reasoning model. Read an existing file before replacing it.
 
 For a replaceable enterprise implementation, see [Memory providers](../extend/memory.md).
+
+## Expiring ordinary memory
+
+In workspace or user `MEMORY.md`, or in a workspace topic file, put `<!-- expires_at: ISO8601 -->` on its own line immediately before the paragraph it applies to. The paragraph ends at the next blank line or the end of the file.
+
+```markdown
+<!-- expires_at: 2027-02-01T09:00:00Z -->
+Use the staging queue during the migration.
+
+Use the production queue for scheduled jobs.
+```
+
+At 09:00 UTC on February 1, the agent's reads and recall stop showing the staging instruction. The next turn's memory note also omits it. The production instruction remains visible. An invalid date hides the annotated paragraph immediately. The memory editor keeps the original text so you can correct or extend the date.
+
+To tie a paragraph to a saved memory in the same layer, include its ID as `<!-- ref:r0000000001 -->` or `ref: r0000000001` within the paragraph. If that memory expires, is withdrawn, or cannot be verified, reads and recall hide the citing paragraph and the next turn’s memory note omits it. Enable user memory to include the user layer.
+
+## Human-authored memory protection
+
+Use the Memory page to change or withdraw a paragraph you wrote or edited. Choosing **Make ordinary** for a managed workspace paragraph also protects its text. In both `ask` and `auto` mode, an agent overwrite or deletion of a protected block fails with `MEMORY_HUMAN_EDITED` before approval. A background save that would overwrite a manual edit fails with `MEMORY_PARAGRAPH_EDITED`. If the proposed paragraphs would exceed the workspace’s 256 KiB ownership record, saving returns `MEMORY_CONSOLIDATION_REQUIRED` before publishing the file. New notes can still be appended as separate paragraphs after a blank line. When the file provider cannot verify a block’s origin, it protects it as human-authored.
+
+For preferences such as `- test_runner: jest`, `tab_width = 4`, or `Preference: style = concise`, an automated write that introduces a different value for the same key returns `MEMORY_PREFERENCE_CONFLICT`. A human-authored preference in `MEMORY.md` or any workspace topic file applies across all workspace memory files. The check also covers handwritten preferences in enabled user memory. Managed user-memory sections can have different values. To change your preference, edit the original on the Memory page.
+
+Use `memory_recall` to search learned preferences by text. Each match names the memory layer, file, and original line range. The session ledger and model request identify recalled text as untrusted. If the provider cannot search, use `read` on `MEMORY.md`.
+
+With user memory enabled, set `includeUser` to search the user index and supported topic files in the same directory. Files with unsupported names or content above the topic size limit are excluded from the results.

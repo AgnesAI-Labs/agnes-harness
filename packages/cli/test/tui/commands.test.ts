@@ -521,8 +521,8 @@ describe('runSlash', () => {
     try {
       const rows = (await runSlash(app, '/jobs')).text?.split('\n') ?? []
       expect(rows).toHaveLength(2)
-      expect(rows[0]).toMatch(/^1\. npm run \[31mdev x{63}… \[running\] · shell · human$/)
-      expect(rows[1]).toMatch(/\[completed\] · shell · agent · 退出码 0$/)
+      expect(rows[0]).toMatch(/^1\. npm run \[31mdev x{47}… \[运行中\] · 命令 · 用户$/)
+      expect(rows[1]).toMatch(/\[已完成\] · 命令 · 智能体 · 退出码 0$/)
       expect((await runSlash(app, '/jobs stop 1')).text).toBe('已请求终止任务 dev')
       expect((await runSlash(app, '/jobs stop dev')).text).toBe('已请求终止任务 dev')
       const controls = ep.calls.filter((call) => call.method === '_agnes/v1/session.jobs.control')

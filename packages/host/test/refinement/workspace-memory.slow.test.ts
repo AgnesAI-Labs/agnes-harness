@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { fakeModel } from '@agnes/ai/testkit'
 import { defaultLoopPlugin, memoryPlugin } from '@agnes/base'
 import { operations as codeOperations } from '@agnes/code'
+import type { MemorySession } from '@agnes/extension-api'
 import {
   normalizedContentHash,
   REVIEW_AFTER_MS,
@@ -44,6 +45,25 @@ const plugins = [
   },
   entry: normalizePluginExport(entry),
 }))
+
+/**
+ * Opens a memory session, runs `work` on it and closes it: a session holds its SQLite index open until
+ * closed, and Windows cannot remove an open file.
+ */
+async function withMemory<T>(
+  host: Host,
+  root: string,
+  key: string,
+  work: (memory: MemorySession) => Promise<T>,
+): Promise<T> {
+  const memory = host.memory(root, key)
+  if (!memory) throw new Error('no memory provider assembled')
+  try {
+    return await work(memory)
+  } finally {
+    await memory.close?.()
+  }
+}
 
 const marked = (id: string, text: string) => `<!-- refinement:${id} -->\n${text}\n<!-- /refinement:${id} -->`
 const paragraph = (id: string, text: string, savedAt: number): RegistryParagraph => ({
@@ -89,6 +109,8 @@ async function setUp(enabled: boolean) {
 describe('workspace memory in the assembled host', () => {
   it('memory leaves out expired saved paragraphs and a session open reconciles a deleted one', async () => {
     const { host, dataDir, workspace } = await setUp(true)
+    let memory: MemorySession | undefined
+    let reader: MemorySession | undefined
     try {
       const now = Date.now()
       const registry = new RefinementRegistry(dataDir, workspace, Date.now)
@@ -99,7 +121,7 @@ describe('workspace memory in the assembled host', () => {
           paragraph('rc000000001', 'Deleted lesson.', now),
         )
       }, registry.read().revision)
-      const memory = host.memory(workspace, 'admin')
+      memory = host.memory(workspace, 'admin')
       if (!memory) throw new Error('no memory provider assembled')
       await memory.configure({ mode: 'auto' })
       const stored = await memory.readFile('MEMORY.md')
@@ -108,7 +130,7 @@ describe('workspace memory in the assembled host', () => {
         `Human line.\n\n${marked('ra000000001', 'Fresh lesson.')}\n\n${marked('rb000000001', 'Stale lesson.')}\n`,
         stored.hash,
       )
-      const reader = host.memory(workspace, 'reader')
+      reader = host.memory(workspace, 'reader')
       const snapshot = await reader?.snapshot(1)
       // A paragraph in force reaches the model through the task-experience snapshot, not the memory
       // note; the agent still sees it when it reads the file. An expired one is shown nowhere.
@@ -145,6 +167,8 @@ describe('workspace memory in the assembled host', () => {
         await session.close()
       }
     } finally {
+      await reader?.close?.()
+      await memory?.close?.()
       await host.close()
     }
   })
@@ -152,16 +176,15 @@ describe('workspace memory in the assembled host', () => {
   it('with refinement off a session open creates no registry and memory is unchanged', async () => {
     const { host, dataDir, workspace } = await setUp(false)
     try {
-      const memory = host.memory(workspace, 'admin')
-      if (!memory) throw new Error('no memory provider assembled')
-      await memory.configure({ mode: 'auto' })
-      const stored = await memory.readFile('MEMORY.md')
-      await memory.editFile('MEMORY.md', 'Prefer short answers.\n', stored.hash)
+      await withMemory(host, workspace, 'admin', async (memory) => {
+        await memory.configure({ mode: 'auto' })
+        const stored = await memory.readFile('MEMORY.md')
+        await memory.editFile('MEMORY.md', 'Prefer short answers.\n', stored.hash)
+      })
       const session = await host.createSession({ cwd: workspace })
       await session.close()
-      expect((await host.memory(workspace, 'reader')?.snapshot(1))?.content).toContain(
-        'Prefer short answers.',
-      )
+      const snapshot = await withMemory(host, workspace, 'reader', (reader) => reader.snapshot(1))
+      expect(snapshot?.content).toContain('Prefer short answers.')
       expect(existsSync(join(dataDir, 'refinement', 'workspaces'))).toBe(false)
     } finally {
       await host.close()
@@ -380,11 +403,11 @@ async function e2e(
       },
     })
     try {
-      const admin = host.memory(workspace, 'admin')
-      if (!admin) throw new Error('no memory provider assembled')
-      await admin.configure({ mode })
-      const stored = await admin.readFile('MEMORY.md')
-      await admin.editFile('MEMORY.md', 'Human preference line.\n', stored.hash)
+      await withMemory(host, workspace, 'admin', async (admin) => {
+        await admin.configure({ mode })
+        const stored = await admin.readFile('MEMORY.md')
+        await admin.editFile('MEMORY.md', 'Human preference line.\n', stored.hash)
+      })
       await run({
         host,
         workspace,
@@ -406,8 +429,10 @@ describe('saving task experience to the workspace in an assembled host', () => {
   it('a lesson confirmed twice is saved, read by the next session, left out after 30 days, and stays away once deleted', async () => {
     await e2e('auto', async ({ host, workspace, dataDir, main }) => {
       const registry = new RefinementRegistry(dataDir, workspace, Date.now)
-      const memoryFile = async () =>
-        (await host.memory(workspace, 'admin')?.readFile('MEMORY.md'))?.content ?? ''
+      const memoryFile = () =>
+        withMemory(host, workspace, 'admin', async (admin) => (await admin.readFile('MEMORY.md')).content)
+      const revisionOf = (key: string) =>
+        withMemory(host, workspace, key, async (probe) => (await probe.snapshot(1))?.revision)
 
       // Session 1 learns the lesson; the second confirmation saves it automatically.
       const first = await host.createSession({ cwd: workspace })
@@ -438,7 +463,7 @@ describe('saving task experience to the workspace in an assembled host', () => {
       const before = main().at(-1)
       expect(before?.raw).toContain(`[memory/ws.${saved?.id} v1] (saved) Notes file location`)
       expect(latestMemoryNote(before)).not.toContain('docs/notes.txt')
-      const revision = (await host.memory(workspace, 'probe-1')?.snapshot(1))?.revision
+      const revision = await revisionOf('probe-1')
 
       // Past its review date the next request withdraws it; the system prompt is unchanged.
       vi.setSystemTime(T0 + REVIEW_AFTER_MS + DAY)
@@ -448,13 +473,13 @@ describe('saving task experience to the workspace in an assembled host', () => {
       expect(latestMemoryNote(after)).not.toContain('docs/notes.txt')
       expect(latestMemoryNote(after)).toContain('Human preference line.')
       expect(systemOf(after)).toBe(systemOf(before))
-      expect((await host.memory(workspace, 'probe-2')?.snapshot(1))?.revision).not.toBe(revision)
+      expect(await revisionOf('probe-2')).not.toBe(revision)
 
       // The person deletes the paragraph: a third session learning the same lesson does not save it again.
-      const admin = host.memory(workspace, 'admin')
-      const file = await admin?.readFile('MEMORY.md')
-      if (!admin || !file) throw new Error('no memory')
-      await admin.editFile('MEMORY.md', 'Human preference line.\n', file.hash)
+      await withMemory(host, workspace, 'admin', async (admin) => {
+        const file = await admin.readFile('MEMORY.md')
+        await admin.editFile('MEMORY.md', 'Human preference line.\n', file.hash)
+      })
       const third = await host.createSession({ cwd: workspace, key: 'third-session' })
       await learn(third)
       await until('the automatic offer is judged', () => third.state.refinementSaves.size > 0)
@@ -477,9 +502,9 @@ describe('saving task experience to the workspace in an assembled host', () => {
       await until('the save waits for approval', () =>
         registry.read().receipts.some((r) => r.outcome === 'awaiting-approval'),
       )
-      expect((await host.memory(workspace, 'admin')?.readFile('MEMORY.md'))?.content).toBe(
-        'Human preference line.\n',
-      )
+      const memoryFile = () =>
+        withMemory(host, workspace, 'admin', async (admin) => (await admin.readFile('MEMORY.md')).content)
+      expect(await memoryFile()).toBe('Human preference line.\n')
       const services = host.profileServices
       if (!services) throw new Error('no profile services')
       const decisions = await services.listDecisions({ kind: 'local' })
@@ -497,7 +522,7 @@ describe('saving task experience to the workspace in an assembled host', () => {
       await until('the approved save is written', () =>
         registry.read().paragraphs.some((p) => p.state === 'active'),
       )
-      const content = (await host.memory(workspace, 'admin')?.readFile('MEMORY.md'))?.content ?? ''
+      const content = await memoryFile()
       expect(content).toContain(`Notes file location\n${ENTRY}`)
       expect(content.startsWith('Human preference line.\n\n<!-- refinement:')).toBe(true)
       await session.close()

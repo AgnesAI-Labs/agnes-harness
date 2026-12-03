@@ -431,6 +431,7 @@ describe('a host assembled from a profile naming @agnes/base', () => {
         'agnes/intelligent-ui',
         'agnes/goal',
         'agnes/deliverables',
+        'agnes/media-gen',
         'agnes/jobs',
         'agnes/jobs-web',
         'agnes/compaction',
@@ -486,9 +487,18 @@ describe('a host assembled from a profile naming @agnes/base', () => {
           .filter((t) => t.source.source === id)
           .map((t) => t.name)
           .sort()
-      expect(namesFrom('agnes/tools-core')).toEqual(['edit', 'read', 'shell', 'todo', 'write'])
+      expect(namesFrom('agnes/tools-core')).toEqual([
+        'edit',
+        'memory_delete',
+        'memory_recall',
+        'read',
+        'shell',
+        'todo',
+        'write',
+      ])
       expect(namesFrom('agnes/tools-search')).toEqual(['find', 'grep', 'ls'])
-      expect(namesFrom('agnes/tools-web')).toEqual(['web_fetch', 'web_search'])
+      // No search provider is configured here, so web_search is not registered.
+      expect(namesFrom('agnes/tools-web')).toEqual(['web_fetch'])
       expect(namesFrom('agnes/interaction')).toEqual(['ask_user_question'])
       expect(namesFrom('agnes/deliverables')).toEqual(['present'])
       expect(namesFrom('agnes/jobs')).toEqual([
@@ -508,10 +518,14 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       expect(namesFrom('agnes/subagent')).toEqual([
         'list_subagent_models',
         'subagent_cancel',
+        'subagent_close',
         'subagent_collect',
         'subagent_fork',
         'subagent_interrupt',
         'subagent_list',
+        'subagent_pause',
+        'subagent_recap',
+        'subagent_resume',
         'subagent_send_message',
         'subagent_spawn',
       ])
@@ -1301,18 +1315,26 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       packageDirs: { '@agnes/base': baseDir },
     })
     // The skills extension is loaded but inert until a daemon worker supplies a private runtime
-    // snapshot, and this host does not load code-mode. Count: tools-core 5, tools-search 3,
-    // tools-web 2, interaction 1, deliverables 1, jobs 10, compaction 1, refine 3 (registered; offered
-    // only to sessions that run task experience), subagent 8,
+    // snapshot, and this host does not load code-mode. Count: tools-core 7, tools-search 3,
+    // tools-web 1 (web_search waits for a usable search provider), interaction 1, intelligent-ui 5, deliverables 1, media-gen 2, jobs 10, compaction 1,
+    // refine 3 (registered; offered only to sessions that run task experience), subagent 12,
     // mcp-search 2, computer-use 1, plugin-creator 6, exit_plan_mode, and the three stable MCP
-    // resource tools, workflow and workflow_status, session-query 5, two goal tools, and the four
+    // resource tools, workflow and workflow_status, session-query 6, two goal tools, and the four
     // schedule reminders, plus the LSP diagnostics tool.
-    expect(host.kernel.tools.size).toBe(66)
+    expect(host.kernel.tools.size).toBe(74)
     for (const name of [
       'lsp_diagnostics',
+      'generate_image',
+      'generate_video',
+      'memory_recall',
+      'memory_delete',
       'subagent_list',
       'subagent_send_message',
       'subagent_interrupt',
+      'subagent_pause',
+      'subagent_resume',
+      'subagent_close',
+      'subagent_recap',
       'plugin_creator_guide',
       'plugin_scaffold',
       'plugin_test',

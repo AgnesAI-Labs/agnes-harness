@@ -63,7 +63,9 @@ export function PresetStatus({ value }: { value: string }) {
       normalized,
     )
       ? 'success'
-      : /^(warning|pending|paused|needs-review|review|待审核|待审批|待处理|需复核)$/.test(normalized)
+      : /^(warning|pending|paused|waiting_approval|disconnected|interrupted|needs-review|review|待审核|待审批|待处理|需复核)$/.test(
+            normalized,
+          )
         ? 'warning'
         : /^(error|failed|failure|rejected|blocked|出错|已失败|已拒绝|受阻)$/.test(normalized)
           ? 'error'

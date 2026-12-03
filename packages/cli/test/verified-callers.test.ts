@@ -16,6 +16,9 @@ vi.mock('@agnes/daemon', () => ({
   readDaemonDiscovery: vi.fn(),
   resolveDaemonScope: vi.fn(),
   createResourceAdminSurface: () => ({ handle() {}, close() {} }),
+  // The resource admin builds its skill feed eagerly; an empty catalog base keeps it offline.
+  remoteCatalogBase: () => '',
+  marketplaceSkillDocument: () => undefined,
 }))
 vi.mock('@agnes/daemon/packages', async (original) => ({
   ...(await original<typeof import('@agnes/daemon/packages')>()),

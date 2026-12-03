@@ -43,6 +43,14 @@ function errorsOf(r: ReturnType<typeof validateMethod>): ValidationError[] {
 }
 
 describe('methods (I1 set)', () => {
+  it('accepts a standalone memory deletion and preserves legacy memory management', () => {
+    const method = '_agnes/v1/admin.memory'
+    const deleteFile = { path: 'prefs.md', baseHash: '0'.repeat(64) }
+    for (const request of [{ cwd: '.' }, { cwd: '.', file: 'prefs.md' }, { cwd: '.', deleteFile }])
+      expect(validateMethod(method, 'params', request).ok).toBe(true)
+    expect(validateMethod(method, 'params', { cwd: '.', deleteFile, settings: {} }).ok).toBe(false)
+  })
+
   it('accepts profile decision invalidation and refuses decision payloads on that notice', () => {
     const notice = {
       kind: 'decisions_changed',
@@ -225,6 +233,8 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/clientModules.read',
         '_agnes/v1/clientModules.uiEntries',
         '_agnes/v1/computerUse.doctor',
+        '_agnes/v1/runtime.version.get',
+        '_agnes/v1/runtime.update.check',
         '_agnes/v1/doctor.run',
         '_agnes/v1/computerUse.operation.cancel',
         '_agnes/v1/computerUse.operation.start',

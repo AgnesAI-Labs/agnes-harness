@@ -23,7 +23,9 @@
               "write",
               "edit",
               "shell",
-              "todo"
+              "todo",
+              "memory_recall",
+              "memory_delete"
             ]
           },
           "hooks": [

@@ -5,6 +5,17 @@ import { Type } from '@sinclair/typebox'
 // no host-dependent defaults, and no properties beyond the ones listed.
 const Path = Type.String({ minLength: 1, maxLength: 4096 })
 
+export const MemoryDeleteParams = Type.Object({ path: Path }, { additionalProperties: false })
+
+export const MemoryRecallParams = Type.Object(
+  {
+    query: Type.String({ minLength: 1 }),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 32 })),
+    includeUser: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+)
+
 export const ReadParams = Type.Object(
   {
     path: Path,
@@ -69,6 +80,9 @@ export const EditParams = Type.Object(
   { additionalProperties: false },
 )
 
+/** The most context lines grep shows around a match; a larger request is clamped rather than refused. */
+export const GREP_MAX_CONTEXT = 10
+
 export const GrepParams = Type.Object(
   {
     pattern: Type.String({ minLength: 1 }),
@@ -76,7 +90,12 @@ export const GrepParams = Type.Object(
     glob: Type.Optional(Type.String()),
     ignoreCase: Type.Optional(Type.Boolean()),
     literal: Type.Optional(Type.Boolean()),
-    context: Type.Optional(Type.Integer({ minimum: 0, maximum: 10 })),
+    context: Type.Optional(
+      Type.Integer({
+        minimum: 0,
+        description: `Lines shown before and after each match. Values above ${GREP_MAX_CONTEXT} are treated as ${GREP_MAX_CONTEXT}.`,
+      }),
+    ),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000 })),
   },
   { additionalProperties: false },

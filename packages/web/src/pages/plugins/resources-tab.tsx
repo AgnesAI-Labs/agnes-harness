@@ -28,6 +28,7 @@ export function ResourcesTab({
   canSave,
   packageName,
   packageRevision,
+  onSkillsChanged,
 }: {
   tab: 'skills' | 'mcp'
   t: Text
@@ -36,11 +37,15 @@ export function ResourcesTab({
   /** The display name of an installed plugin, so a skill row can say where it comes from. */
   packageName(id: string): string | undefined
   packageRevision?: unknown
+  onSkillsChanged?: () => void
 }) {
   // MCP resources belong to the profile; only Skills follow the session workspace.
   const workspaceId = tab === 'skills' ? sessionWorkspaceId : undefined
   const names = useRef(packageName)
   names.current = packageName
+  const skillsChanged = useRef(onSkillsChanged)
+  skillsChanged.current = onSkillsChanged
+  const initialReportSeen = useRef(false)
   // A skill that is on can be run in a new session from its row's menu (this replaces Run skill in settings).
   const pages = usePushStack()
   const openPage = useRef(pages.open)
@@ -80,7 +85,10 @@ export function ResourcesTab({
         mounted.current = mountResourceAdmin({
           tab: current.tab,
           onSkillScanReport: (report) => {
-            if (alive) setScanReport(report)
+            if (!alive) return
+            setScanReport(report)
+            if (initialReportSeen.current) skillsChanged.current?.()
+            else initialReportSeen.current = true
           },
           ...(current.workspaceId ? { workspaceId: current.workspaceId } : {}),
           surface: {

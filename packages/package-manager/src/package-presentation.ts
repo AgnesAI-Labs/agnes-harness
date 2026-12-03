@@ -5,6 +5,7 @@ import {
   type PackagePresentation,
   validateExtensionManifest,
 } from '@agnes/protocol'
+import { bundleRequiredMcp } from './bundle-mcp-requirements.js'
 import { containedEntry } from './entry-path.js'
 import { readStaticJson } from './integrity.js'
 import { assertCurrentPackageFormat } from './package-format.js'
@@ -30,8 +31,12 @@ export function presentPluginRows(
   for (const entry of entries) assertCurrentPackageFormat(entry)
   const presets = bundles ? summarizeBundlePresets(bundles.packageId, bundles.bundles, entries) : []
   const includes = bundles ? summarizePackageIncludes({ ...bundles, plugins: entries }) : undefined
+  const requiredMcp = bundles
+    ? bundleRequiredMcp(bundles.packageId, bundles.bundles, includes?.provides.includes('mcp'))
+    : []
   return {
     ...(includes ? { includes } : {}),
+    ...(requiredMcp.length ? { requiredMcp } : {}),
     rows: entries.map((entry) => ({
       id: entry.id,
       ...(entry.metadata ? { metadata: entry.metadata } : {}),

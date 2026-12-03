@@ -730,6 +730,8 @@
 {"id":"bundled-origin-empty-valid","target":"config","name":"PackageBundledOrigin","kind":"valid","payload":{}}
 {"id":"bundled-origin-invalid-false","target":"config","name":"PackageBundledOrigin","kind":"invalid","payload":{"ownerApplication":false}}
 {"id":"bundled-origin-invalid-signature","target":"config","name":"PackageBundledOrigin","kind":"invalid","payload":{"signatureVerified":true}}
+{"id":"presentation-required-mcp-valid","target":"config","name":"PackagePresentation","kind":"valid","payload":{"rows":[],"requiredMcp":[{"id":"career-map","bundles":["@fixture/career#workflow"]}]}}
+{"id":"presentation-required-mcp-invalid-prefixed","target":"config","name":"PackagePresentation","kind":"invalid","payload":{"rows":[],"requiredMcp":[{"id":"mcp/career-map","bundles":["@fixture/career#workflow"]}]}}
 {"id":"package-docs-params","target":"method","name":"_agnes/v1/packages.docs.get","side":"params","kind":"valid","payload":{"profile":"test","id":"acme/plugin","expectedIntegrity":"sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","locale":"zh-CN"}}
 {"id":"package-docs-params-cannot-select-path","target":"method","name":"_agnes/v1/packages.docs.get","side":"params","kind":"invalid","payload":{"profile":"test","id":"acme/plugin","expectedIntegrity":"sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","locale":"en","path":"README.md"}}
 {"id":"package-docs-result-absent","target":"method","name":"_agnes/v1/packages.docs.get","side":"result","kind":"valid","payload":{"found":false}}

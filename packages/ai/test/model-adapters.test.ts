@@ -25,13 +25,14 @@ function registered(): Registration[] {
 }
 
 describe('the built-in model adapter registrations', () => {
-  it('registers every pi protocol and the three payload-only protocols', () => {
+  it('registers every pi protocol and the four payload-only protocols', () => {
     expect(registered().map((r) => r.id)).toEqual([
       ...PI_ADAPTER_APIS,
       'openai',
       'typesafe-systemone',
       'agnes-sys1',
       'openai-audio',
+      'agnes-media-image',
     ])
   })
 
@@ -41,7 +42,7 @@ describe('the built-in model adapter registrations', () => {
 
   it('leaves the pi registrations as chat adapters with no payload keys', () => {
     const pi = registered().filter(
-      (r) => !['typesafe-systemone', 'agnes-sys1', 'openai-audio'].includes(r.id),
+      (r) => !['typesafe-systemone', 'agnes-sys1', 'openai-audio', 'agnes-media-image'].includes(r.id),
     )
     expect(pi.length).toBe(PI_ADAPTER_APIS.length + 1)
     for (const r of pi) {

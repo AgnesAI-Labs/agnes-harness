@@ -7,10 +7,19 @@ import { bindComposerListbox } from './listbox-aria.js'
 type Commands = NonNullable<ComposerView['input']['commands']>
 type Command = Commands[number]
 
+const SLASH_LOCALE_KEY: Readonly<Record<Command, string>> = {
+  plan: 'composer.slash.plan',
+  goal: 'composer.slash.goal',
+  refine: 'composer.slash.refine',
+  'skill invoke': 'composer.slash.skillInvoke',
+}
+
+const commandOptionId = (listId: string, command: Command) => `${listId}-${command.replace(/\s+/g, '-')}`
+
 function commandWord(input: HTMLTextAreaElement): string | undefined {
   const { value, selectionStart, selectionEnd } = input
   if (selectionStart < 1 || selectionStart !== selectionEnd) return undefined
-  const match = /^\/([^\s/]*)$/u.exec(value)
+  const match = /^\/([^\n/]*)$/u.exec(value)
   // JavaScript's dollar anchor can also match before a trailing newline.
   return match?.[0] === value ? match[1] : undefined
 }
@@ -119,7 +128,7 @@ export function SlashPicker({
   useLayoutEffect(() => {
     const input = textarea.current
     if (!input || !selected) return
-    return bindComposerListbox(input, listId, `${listId}-${selected}`)
+    return bindComposerListbox(input, listId, commandOptionId(listId, selected))
   }, [listId, selected, textarea])
 
   if (!selected) return null
@@ -129,7 +138,7 @@ export function SlashPicker({
         {items.map((command) => (
           <Button
             key={command}
-            id={`${listId}-${command}`}
+            id={commandOptionId(listId, command)}
             appearance="ghost"
             className="slash-option"
             role="option"
@@ -140,7 +149,7 @@ export function SlashPicker({
             onClick={() => choose(command)}
           >
             <span translate="no">/{command}</span>
-            <small>{t(`composer.slash.${command}`)}</small>
+            <small>{t(SLASH_LOCALE_KEY[command])}</small>
           </Button>
         ))}
       </div>

@@ -36,7 +36,9 @@ function fixture(override: Partial<ResolvedPackage> = {}) {
     enabled: true,
     ...override,
   }
-  const module: PackageModule = { id: pkg.id, extensionEntry: join(directory, 'index.js') }
+  const module: PackageModule = readNamedExports(pkg.id, join(directory, 'index.js'), {
+    isMemoryPreEffectRefusal: () => true,
+  })
   const modules = new Map<string, PackageModule>([[pkg.id, module]])
   const authority = pinHostCapabilities([pkg], new Map([[pkg.id, directory]]))
   authority.bind(modules)
@@ -47,6 +49,10 @@ function fixture(override: Partial<ResolvedPackage> = {}) {
 describe('verified ext: row privilege grants', () => {
   it('keeps the complete official distribution grant set in one declaration', () => {
     const h = fixture()
+    expect(h.authority.memoryPreEffectProof()).toEqual({
+      sourcePackage: '@agnes/base',
+      verify: h.module.isMemoryPreEffectRefusal,
+    })
     expect(h.grants()).toEqual([
       { sessionTasks: true, childControl: true, searchProvider: true, hookRank: 3 },
       {
@@ -56,17 +62,17 @@ describe('verified ext: row privilege grants', () => {
         contextBlocking: true,
         isolatedHooks: true,
         governanceHooks: true,
-        hookRank: 15,
+        hookRank: 16,
       },
-      { sessionTasks: true, childControl: true, computerUse: true, hookRank: 13 },
+      { sessionTasks: true, childControl: true, computerUse: true, hookRank: 14 },
       {
         sessionTasks: true,
         childControl: true,
         privacyTrajectory: true,
         governanceHooks: true,
-        hookRank: 16,
+        hookRank: 17,
       },
-      { sessionTasks: true, childControl: true, skillDiscovery: true, hookRank: 18 },
+      { sessionTasks: true, childControl: true, skillDiscovery: true, hookRank: 19 },
     ])
     // The task scope goes to the goal plugin alone; the refine plugin gets the refinement switch.
     expect(h.authority.extension(h.pkg.id, 'agnes/goal', h.modules.get(h.pkg.id))).toMatchObject({
@@ -115,7 +121,7 @@ describe('verified ext: row privilege grants', () => {
       sessionTasks: true,
       childControl: true,
       computerUse: true,
-      hookRank: 13,
+      hookRank: 14,
     })
   })
   it.each([
@@ -128,6 +134,7 @@ describe('verified ext: row privilege grants', () => {
     ...ids.map((id) => ({ id, trust: 'trusted' as const, source: 'file:./spoof' })),
   ] satisfies Partial<ResolvedPackage>[])('refuses a named or untrusted lookalike: %j', (override) => {
     const h = fixture(override)
+    expect(h.authority.memoryPreEffectProof()).toBeUndefined()
     expect(h.grants()).toEqual(ids.map(() => ({})))
     expect(h.authority.seam(h.pkg.id, 'artifacts', h.modules.get(h.pkg.id))).toEqual({})
   })
@@ -202,6 +209,7 @@ describe('verified ext: row privilege grants', () => {
     'refuses all grants for linked/workspace lookalikes: %j',
     (override) => {
       const h = fixture(override)
+      expect(h.authority.memoryPreEffectProof()).toBeUndefined()
       expect(h.grants()).toEqual(ids.map(() => ({})))
       expect(h.authority.seam(h.pkg.id, 'artifacts', h.module)).toEqual({})
       expect(h.authority.governance()).toEqual([])

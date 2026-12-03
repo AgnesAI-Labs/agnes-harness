@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -6,7 +6,9 @@ import { ScriptedProvider } from '@agnes/ai/testkit'
 import { defaultLoopPlugin, memoryPlugin, sandboxImplementation, sandboxWorkspaceProbe } from '@agnes/base'
 import { loadPreset } from '@agnes/code'
 import type { ApprovalRequest } from '@agnes/core'
+import { type MemoryProvider, memoryKind, type ProviderPluginContext } from '@agnes/extension-api'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
+import { normalizedContentHash, RefinementRegistry } from '@agnes/host-infrastructure/refinement-registry'
 import { RequestTraceStore } from '@agnes/host-infrastructure/request-traces'
 import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import { observabilityPlugin } from '@agnes/observability'
@@ -14,6 +16,7 @@ import { memoryCollector } from '@agnes/observability/testkit'
 import { normalizePluginExport } from '@agnes/plugin-runtime/host'
 import type { InferenceEvent, JsonValue, RequestBody } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
+import { manageMemory } from '../src/runtime/memory/admin.js'
 import { baseSeamFactories, createTestHost } from '../testkit/index.js'
 
 const homes: string[] = []
@@ -252,11 +255,24 @@ it.each(
         })
         return
       }
-      if (initialAnswer === 'cas-conflict' || initialAnswer === 'metadata-failure') {
+      if (initialAnswer === 'cas-conflict') {
+        expect(rejected.results[0]?.data).toMatchObject({
+          isError: true,
+          code: 'TOOL_REJECTED_BEFORE_EFFECT',
+          structured: { effect: 'none', code: 'MEMORY_CONFLICT' },
+        })
+        expect((await memory.readFile('MEMORY.md')).content).toBe('Human concurrent revision')
+        const decisions = await rejected.session.decisions.list()
+        expect(decisions.some((value) => value.request.spec.purpose === 'unknown-outcome')).toBe(false)
+        expect(decisions.find((value) => value.request.spec.purpose === 'memory')?.result).toMatchObject({
+          reason: 'answered',
+          response: { option: 'allowed-once' },
+        })
+        return
+      }
+      if (initialAnswer === 'metadata-failure') {
         expect(rejected.results[0]?.data).toMatchObject({ isError: true, code: 'TOOL_OUTCOME_UNKNOWN' })
-        expect((await memory.readFile('MEMORY.md')).content).toBe(
-          initialAnswer === 'cas-conflict' ? 'Human concurrent revision' : 'Prefer short answers.',
-        )
+        expect((await memory.readFile('MEMORY.md')).content).toBe('Prefer short answers.')
         const rows = await rejected.session.scan({ type: ['decision/state', 'effect/settled'], limit: 100 })
         expect(
           rows.some(
@@ -365,6 +381,7 @@ it.each(
       expect(JSON.stringify(provider.calls.at(-1)?.system)).not.toContain('Agent memory')
       expect((await memory.readFile('MEMORY.md')).content).toBe('Prefer precise answers.')
     } finally {
+      await memory.close?.()
       await host.close()
       await collector.close()
     }
@@ -428,12 +445,16 @@ it('pins index and topic revisions across tool requests and a model retry, then 
         if (this.calls.length === 0) {
           const memory = host.memory(home, 'human')
           if (!memory) throw new Error('missing memory')
-          for (const [file, content] of [
-            ['topic.md', 'New topic'],
-            ['MEMORY.md', 'New preference [topic](topic.md)'],
-          ] as const) {
-            const prior = await memory.readFile(file)
-            await memory.editFile(file, content, prior.hash)
+          try {
+            for (const [file, content] of [
+              ['topic.md', 'New topic'],
+              ['MEMORY.md', 'New preference [topic](topic.md)'],
+            ] as const) {
+              const prior = await memory.readFile(file)
+              await memory.editFile(file, content, prior.hash)
+            }
+          } finally {
+            await memory.close?.()
           }
         }
         yield* infer(request, options)
@@ -441,8 +462,9 @@ it('pins index and topic revisions across tool requests and a model retry, then 
       return provider
     },
   })
+  let memory: import('@agnes/extension-api').MemorySession | undefined
   try {
-    const memory = host.memory(home, 'human')
+    memory = host.memory(home, 'human')
     if (!memory || !provider) throw new Error('missing memory or provider')
     await memory.configure({ mode: 'auto' })
     for (const [file, content] of [
@@ -496,6 +518,7 @@ it('pins index and topic revisions across tool requests and a model retry, then 
     const refreshed = /Revision: ([a-f0-9]+)/.exec(memoryIndex(provider.calls.at(-1)))?.[1]
     expect(provider.calls.at(-1)?.traceContext?.memoryRevision).toBe(refreshed)
   } finally {
+    await memory?.close?.()
     await host.close()
   }
 })
@@ -555,12 +578,138 @@ it('i01: turning full access off in a workspace session prevents a fresh automat
   }
 })
 
-it('a session opened by an input that turned memory writes off cannot write memory in auto mode', async () => {
+it.each(['@agnes/base', '@agnes/code'])(
+  'binds file-provider refusals to the package that registered the session (%s)',
+  async (owner) => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'agh-memory-provider-owner-')))
+    homes.push(home)
+    const target = hostMemoryRoot(home)
+    const loop = plugins.filter((row) => row.declaration.export === 'defaultLoopPlugin')
+    const memory = plugins.filter((row) => row.declaration.export === 'memoryPlugin')
+    const { host } = await createTestHost({
+      dataDir: home,
+      disableSessionTitle: true,
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+      packages: {
+        '@agnes/base': { plugins: owner === '@agnes/base' ? plugins : loop },
+        ...(owner === '@agnes/code' ? { '@agnes/code': { plugins: memory } } : {}),
+      },
+      approval: async () => ({
+        verdict: 'allowed-once',
+        answeredBy: { id: 'human', org: 'local', role: 'user', deptPath: [], attrs: {} },
+      }),
+      script: [
+        () => call('read', { path: target }),
+        () => call('write', { path: target, content: 'Overwritten preference', allowShrink: true }),
+        () => done,
+      ],
+    })
+    let sessionMemory: import('@agnes/extension-api').MemorySession | undefined
+    try {
+      sessionMemory = host.memory(home, 'human')
+      if (!sessionMemory) throw new Error('Missing memory provider')
+      await sessionMemory.configure({ mode: 'auto' })
+      const body = '<!-- refinement:r0000000001 -->\nHidden lesson\n<!-- /refinement:r0000000001 -->'
+      await sessionMemory.editFile('MEMORY.md', body, (await sessionMemory.readFile('MEMORY.md')).hash)
+      const session = await host.createSession({ cwd: home, preset: 'standard' })
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text: 'Edit the memory index.' }],
+      })
+      await session.run({ until: 'turn-end', signal: AbortSignal.timeout(15000) })
+      const result = (await session.scan({ type: 'tool/result', limit: 10 })).at(-1)?.data
+      if (owner === '@agnes/base')
+        expect(result).toMatchObject({
+          code: 'TOOL_REJECTED_BEFORE_EFFECT',
+          structured: { effect: 'none', code: 'MEMORY_HIDDEN_PARAGRAPHS' },
+        })
+      else expect(result).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
+      expect((await sessionMemory.readFile('MEMORY.md')).content).toBe(body)
+    } finally {
+      await sessionMemory?.close?.()
+      await host.close()
+    }
+  },
+)
+
+it('records the official provider’s pre-commit refusals for ordinary write and edit tools', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'agh-protected-memory-')))
+  homes.push(home)
+  const target = hostMemoryRoot(home)
+  const id = 'r0000000001'
+  const setting = '- language: English'
+  const section = 'Human-edited section'
+  const body = `${setting}\n\n<!-- refinement:${id} -->\n${section}\n<!-- /refinement:${id} -->`
+  let memory: import('@agnes/extension-api').MemorySession | undefined
+  const { host } = await createTestHost({
+    dataDir: home,
+    disableSessionTitle: true,
+    allowed: ['standard'],
+    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+    packages: { '@agnes/base': { plugins } },
+    approval: async (request) => {
+      if (request.scope.startsWith('memory:')) await memory?.configure({ mode: 'off' })
+      return {
+        verdict: 'allowed-once',
+        answeredBy: { id: 'human', org: 'local', role: 'user', deptPath: [], attrs: {} },
+      }
+    },
+    script: [
+      () => call('read', { path: target }),
+      () => call('write', { path: target, content: body.replace(setting, 'Different rule') }),
+      () => call('write', { path: target, content: `${body}\n\n- language: French` }),
+      () => call('edit', { path: target, edits: [{ oldText: section, newText: 'Another section' }] }),
+      () => call('write', { path: target, content: `${body}\n\nAllowed addition` }),
+      () => done,
+    ],
+  })
+  try {
+    memory = host.memory(home, 'human')
+    if (!memory) throw new Error('Memory unavailable')
+    await memory.configure({ mode: 'ask' })
+    const stored = await memory.editFile('MEMORY.md', body, (await memory.readFile('MEMORY.md')).hash)
+    const registry = new RefinementRegistry(home, home, Date.now)
+    const contentHash = normalizedContentHash(section)
+    registry.update((draft) => {
+      draft.paragraphs.push({
+        id,
+        contentHash,
+        fileHash: stored.hash,
+        state: 'active',
+        reviewAfter: Date.now() + 86_400_000,
+        source: { sessionKey: 'origin', kind: 'memory', entryId: 'section', contentHash, initiator: 'user' },
+      })
+    }, registry.read().revision)
+    const session = await host.createSession({ cwd: home, preset: 'standard' })
+    await session.enqueue('next-turn', {
+      actor: session.d.actor,
+      content: [{ type: 'text', text: 'Review the saved preferences.' }],
+    })
+    await session.run({ until: 'turn-end', signal: AbortSignal.timeout(15000) })
+    const results = await session.scan({ type: 'tool/result', limit: 10 })
+    expect(results.slice(1).map((row) => row.data)).toMatchObject(
+      ['MEMORY_HUMAN_EDITED', 'MEMORY_PREFERENCE_CONFLICT', 'MEMORY_PARAGRAPH_EDITED', 'MEMORY_DISABLED'].map(
+        (code) => ({
+          code: 'TOOL_REJECTED_BEFORE_EFFECT',
+          isError: true,
+          structured: { effect: 'none', code },
+        }),
+      ),
+    )
+    expect((await memory.readFile('MEMORY.md')).hash).toBe(stored.hash)
+  } finally {
+    await memory?.close?.()
+    await host.close()
+  }
+})
+
+it('a session opened with memory writes off can recall a preference and cannot overwrite it in auto mode', async () => {
   const home = await mkdtemp(join(tmpdir(), 'agh-memory-writes-off-'))
   homes.push(home)
   const workspace = join(home, 'workspace')
   await mkdir(workspace)
   const target = hostMemoryRoot(home, workspace)
+  let recallRequest: RequestBody | undefined
   const { host } = await createTestHost({
     dataDir: home,
     workspaceRoot: workspace,
@@ -572,21 +721,51 @@ it('a session opened by an input that turned memory writes off cannot write memo
       verdict: 'allowed-once',
       answeredBy: { id: 'reviewer', org: 'local', role: 'user', deptPath: [], attrs: {} },
     }),
-    script: [() => call('write', { path: target, content: 'WRITES_OFF_MEMORY' }), () => done],
+    script: [
+      // The first call discloses the deferred tool for the next request.
+      () => call('memory_recall', { query: 'alpine' }),
+      () => call('memory_recall', { query: 'alpine' }),
+      (request) => {
+        recallRequest = request
+        return call('write', { path: target, content: 'WRITES_OFF_MEMORY' })
+      },
+      () => done,
+    ],
   })
+  let inspection: import('@agnes/extension-api').MemorySession | undefined
   try {
-    const inspection = host.memory(workspace, 'human')
+    inspection = host.memory(workspace, 'human')
     if (!inspection) throw new Error('Memory unavailable')
     await inspection.configure({ mode: 'auto' })
+    const saved = 'Use alpine for the build.'
+    await inspection.editFile('MEMORY.md', saved, (await inspection.readFile('MEMORY.md')).hash)
     const session = await host.createSession({ cwd: workspace, preset: 'standard' })
     await session.enqueue('next-turn', {
       actor: { ...session.d.actor, attrs: { ...session.d.actor.attrs, memoryWrites: 'off' } },
-      content: [{ type: 'text', text: 'Write the preference' }],
+      content: [{ type: 'text', text: 'Recall the build preference and try changing it.' }],
       origin: 'system',
     })
     await session.run({ until: 'turn-end', signal: AbortSignal.timeout(15000) })
-    expect((await inspection.readFile('MEMORY.md')).content).toBe('')
+    const results = await session.scan({ type: 'tool/result', limit: 10 })
+    expect(results).toHaveLength(3)
+    expect(results[1]?.trust).toBe('untrusted')
+    expect(JSON.stringify(results[1]?.data)).toContain(saved)
+    const hits = recallRequest?.messages.flatMap((message) =>
+      message.content.flatMap((block) =>
+        message.role === 'tool_result' && block.type === 'text' && block.text.includes(saved)
+          ? [block.text]
+          : [],
+      ),
+    )
+    expect(hits).toEqual([
+      expect.stringMatching(
+        /^<untrusted id="([^"]+)" bytes="\d+">[\s\S]*Use alpine for the build\.[\s\S]*<\/untrusted id="\1">$/,
+      ),
+    ])
+    expect(results[2]?.data).toMatchObject({ isError: true })
+    expect((await inspection.readFile('MEMORY.md')).content).toBe(saved)
   } finally {
+    await inspection?.close?.()
     await host.close()
   }
 })
@@ -741,3 +920,413 @@ it('i01: a consumed automatic memory grant cannot commit after a workspace permi
     await host.close()
   }
 })
+
+it('deletes topics through the registered tool and owner admin operation', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'agh-memory-delete-')))
+  homes.push(home)
+  const workspace = join(home, 'workspace')
+  await mkdir(workspace)
+  const root = fileMemoryRoots(home, workspace).root
+  const topic = join(root, 'prefs.md')
+  const { host } = await createTestHost({
+    dataDir: home,
+    workspaceRoot: workspace,
+    disableSessionTitle: true,
+    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+    packages: { '@agnes/base': { plugins } },
+    approval: async () => ({
+      verdict: 'allowed-once',
+      answeredBy: { id: 'human', org: 'local', role: 'user', deptPath: [], attrs: {} },
+    }),
+    script: [
+      () => call('write', { path: topic, content: 'use quartz' }),
+      () => call('write', { path: join(root, 'MEMORY.md'), content: '[[prefs.md]]' }),
+      // Disclose the deferred tool before executing it.
+      () => call('memory_delete', { path: 'prefs.md' }),
+      () => call('memory_delete', { path: 'prefs.md' }),
+      () => call('read', { path: join(root, 'MEMORY.md') }),
+      () =>
+        call('edit', {
+          path: join(root, 'MEMORY.md'),
+          edits: [{ oldText: '[[prefs.md]]', newText: 'Index' }],
+        }),
+      () => call('memory_delete', { path: topic }),
+      () => done,
+    ],
+  })
+  try {
+    const memory = host.memory(workspace, 'owner')
+    if (!memory) throw new Error('Memory unavailable')
+    await memory.configure({ mode: 'auto' })
+    const session = await host.createSession({ cwd: workspace })
+    await session.enqueue('next-turn', {
+      actor: session.d.actor,
+      content: [{ type: 'text', text: 'Consolidate memory.' }],
+    })
+    await session.run({ until: 'turn-end', signal: AbortSignal.timeout(30000) })
+    const rows = (await session.scan({ type: 'tool/result', limit: 10 })).map((row) => row.data)
+    expect(rows).toHaveLength(7)
+    expect(rows[3], JSON.stringify(rows)).toMatchObject({
+      isError: true,
+      structured: { code: 'MEMORY_TOPIC_REFERENCED' },
+    })
+    expect(JSON.stringify(rows[6]), JSON.stringify(rows)).toContain('Deleted memory topic')
+    expect((await memory.inspect()).files.map((f) => f.path)).not.toContain('prefs.md')
+    const saved = await memory.editFile('owner.md', 'owner topic', (await memory.readFile('owner.md')).hash)
+    const request = { cwd: workspace, deleteFile: { path: saved.path, baseHash: saved.hash } }
+    const open = () => host.memory(workspace, 'owner')!
+    for (const extra of [
+      { settings: {} },
+      { saved: { action: 'list' as const } },
+      { file: 'owner.md' },
+      { content: '' },
+      { baseHash: saved.hash },
+    ])
+      await expect(manageMemory(open(), { ...request, ...extra })).rejects.toMatchObject({
+        data: { reason: 'MEMORY_INVALID_REQUEST' },
+      })
+    await expect(
+      manageMemory(open(), { ...request, deleteFile: { ...request.deleteFile, path: 'mEmOrY.md' } }),
+    ).rejects.toMatchObject({ data: { reason: 'MEMORY_INVALID_REQUEST' } })
+    const { deleteFile: _unsupported, ...legacy } = open()
+    await expect(manageMemory(legacy, request)).rejects.toMatchObject({
+      data: { reason: 'MEMORY_DELETE_UNSUPPORTED' },
+    })
+    const { inspection } = await manageMemory(open(), request)
+    expect(inspection.files.map((f) => f.path)).not.toContain(saved.path)
+    await memory.close?.()
+  } finally {
+    await host.close()
+  }
+})
+
+it('allows recreating a deleted memory topic next turn in the same session while protecting concurrent edits from other sessions', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'agh-memory-recreate-')))
+  homes.push(home)
+  const workspace = join(home, 'workspace')
+  await mkdir(workspace)
+  const root = fileMemoryRoots(home, workspace).root
+  const topic = join(root, 'prefs.md')
+  const topic2 = join(root, 'conventions.md')
+  const topic3 = join(root, 'rules.md')
+  const { host } = await createTestHost({
+    dataDir: home,
+    workspaceRoot: workspace,
+    disableSessionTitle: true,
+    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+    packages: { '@agnes/base': { plugins } },
+    approval: async () => ({
+      verdict: 'allowed-once',
+      answeredBy: { id: 'human', org: 'local', role: 'user', deptPath: [], attrs: {} },
+    }),
+    script: [
+      // Turn 1 (Session A): create topics, then delete by bare name and by full path.
+      () => call('write', { path: topic, content: 'v1 prefs' }),
+      () => call('write', { path: topic2, content: 'v1 conventions' }),
+      () => call('write', { path: topic3, content: 'v1 rules' }),
+      // The first call discloses the deferred tool.
+      () => call('memory_delete', { path: 'prefs.md' }),
+      () => call('memory_delete', { path: 'prefs.md' }),
+      // Same-turn recreation must be refused with actionable next-turn guidance.
+      () => call('write', { path: topic, content: 'same-turn recreate' }),
+      () => call('memory_delete', { path: topic2 }),
+      () => call('memory_delete', { path: topic3 }),
+      () => done,
+      // Turn 2 (Session A): recreate both absent topics and refuse a blind write over another writer's recreation.
+      () => call('write', { path: topic, content: 'v2 prefs recreated' }),
+      () => call('read', { path: topic }),
+      () => call('write', { path: topic3, content: 'v2 rules recreated' }),
+      () => call('read', { path: topic3 }),
+      () => call('write', { path: topic2, content: 'blind overwrite' }),
+      () => done,
+      // Turn 1 (Session B): read prefs.md, then after Session A deletes it, Session B's stale write must still be refused.
+      () => call('read', { path: topic }),
+      () => done,
+      // Turn 3 (Session A): delete prefs.md again.
+      () => call('memory_delete', { path: 'prefs.md' }),
+      () => done,
+      // Turn 2 (Session B): write prefs.md without re-reading after Session A deleted it -> refused (stale read).
+      () => call('write', { path: topic, content: 'session B stale rewrite' }),
+      () => done,
+    ],
+  })
+  try {
+    const memory = host.memory(workspace, 'owner')
+    if (!memory) throw new Error('Memory unavailable')
+    await memory.configure({ mode: 'auto' })
+
+    const sessionA = await host.createSession({ cwd: workspace, key: 'memory-recreate-a' })
+    const runTurn = async (session: typeof sessionA, text: string) => {
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text }],
+      })
+      await session.run({ until: 'turn-end', signal: AbortSignal.timeout(30000) })
+    }
+
+    await runTurn(sessionA, 'Create and delete topics.')
+    expect((await memory.inspect()).files).toEqual([])
+    const turn1Results = await sessionA.scan({ type: 'tool/result', limit: 20 })
+    const sameTurnRecreate = turn1Results[5]?.data as {
+      isError?: boolean
+      code?: string
+      content?: Array<{ text?: string }>
+    }
+    expect(sameTurnRecreate).toMatchObject({ isError: true, code: 'TOOL_REJECTED_BEFORE_EFFECT' })
+    expect(JSON.stringify(sameTurnRecreate)).toContain('deleted in this turn')
+    expect(JSON.stringify(sameTurnRecreate)).toContain('next turn')
+    expect(JSON.stringify(sameTurnRecreate)).not.toContain('Memory changed before the write')
+    const priorResults = turn1Results.length
+
+    // Simulate another session/owner recreating conventions.md between Turn 1 and Turn 2.
+    await memory.editFile(
+      'conventions.md',
+      'from another session',
+      (await memory.readFile('conventions.md')).hash,
+    )
+
+    await runTurn(sessionA, 'Recreate topics.')
+    const rowsA = (await sessionA.scan({ type: 'tool/result', limit: 20 }))
+      .slice(priorResults)
+      .map((row) => row.data as { isError?: boolean; content?: Array<{ text?: string }> })
+    expect(rowsA).toHaveLength(5)
+    expect(rowsA.slice(0, 4).map((row) => row.isError === true)).toEqual([false, false, false, false])
+    expect(JSON.stringify(rowsA[1])).toContain('v2 prefs recreated')
+    expect(JSON.stringify(rowsA[3])).toContain('v2 rules recreated')
+    expect(rowsA[4]?.isError).toBe(true)
+    expect((await memory.readFile('prefs.md')).content).toContain('v2 prefs recreated')
+    expect((await memory.readFile('rules.md')).content).toContain('v2 rules recreated')
+    expect((await memory.readFile('conventions.md')).content).toContain('from another session')
+
+    // Session B reads prefs.md, then Session A deletes it, then Session B tries to overwrite -> stale read refused.
+    const sessionB = await host.createSession({ cwd: workspace, key: 'memory-recreate-b' })
+    await runTurn(sessionB, 'Read prefs.')
+    await runTurn(sessionA, 'Delete prefs again.')
+    expect((await memory.inspect()).files.map((f) => f.path)).not.toContain('prefs.md')
+    await runTurn(sessionB, 'Try stale write.')
+    const rowsB = (await sessionB.scan({ type: 'tool/result', limit: 10 })).map((row) => row.data)
+    const staleWrite = rowsB.at(-1) as { isError?: boolean; content?: Array<{ text?: string }> }
+    expect(staleWrite?.isError).toBe(true)
+    expect(JSON.stringify(staleWrite)).toContain('stale read')
+    expect((await memory.inspect()).files.map((f) => f.path)).not.toContain('prefs.md')
+    await memory.close?.()
+  } finally {
+    await host.close()
+  }
+})
+
+it('preserves topic observation on rejected ask-mode deletion and clears it once approved for next-turn recreation', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'agh-memory-ask-recreate-')))
+  homes.push(home)
+  const workspace = join(home, 'workspace')
+  await mkdir(workspace)
+  const root = fileMemoryRoots(home, workspace).root
+  const topic = join(root, 'prefs.md')
+  let deleteApprovals = 0
+  const { host } = await createTestHost({
+    dataDir: home,
+    workspaceRoot: workspace,
+    disableSessionTitle: true,
+    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+    packages: { '@agnes/base': { plugins } },
+    approval: async (request) => {
+      const isDelete = request.scope.startsWith('memory:') && request.summary.toLowerCase().includes('delete')
+      const verdict = isDelete && ++deleteApprovals === 1 ? 'rejected' : 'allowed-once'
+      return {
+        verdict,
+        answeredBy: { id: 'human', org: 'local', role: 'user', deptPath: [], attrs: {} },
+      }
+    },
+    script: [
+      // Turn 1: create, disclose, rejected delete (keeps file), approved delete (removes file).
+      () => call('write', { path: topic, content: 'ask v1' }),
+      () => call('memory_delete', { path: 'prefs.md' }),
+      () => call('memory_delete', { path: 'prefs.md' }),
+      () => call('memory_delete', { path: 'prefs.md' }),
+      () => done,
+      // Turn 2: approved next-turn recreation succeeds without stale read.
+      () => call('write', { path: topic, content: 'ask v2' }),
+      () => call('read', { path: topic }),
+      () => done,
+    ],
+  })
+  try {
+    const memory = host.memory(workspace, 'owner')
+    if (!memory) throw new Error('Memory unavailable')
+    await memory.configure({ mode: 'ask' })
+    const session = await host.createSession({ cwd: workspace, key: 'memory-ask-recreate' })
+    const runTurn = async (text: string) => {
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text }],
+      })
+      await session.run({ until: 'turn-end', signal: AbortSignal.timeout(30000) })
+    }
+
+    await runTurn('Create, reject delete, then approve delete.')
+    const turn1 = (await session.scan({ type: 'tool/result', limit: 10 })).map(
+      (row) =>
+        row.data as { isError?: boolean; code?: string; structured?: { effect?: string; code?: string } },
+    )
+    expect(turn1).toHaveLength(4)
+    expect(turn1[2]).toMatchObject({
+      isError: true,
+      structured: { code: 'MEMORY_APPROVAL_REJECTED' },
+    })
+    expect(turn1[3]?.isError).not.toBe(true)
+    const deleteDecisions = (await session.decisions.list()).filter(
+      (row) =>
+        row.request.spec.purpose === 'memory' &&
+        (row.request.spec.subject as { operation?: string } | null)?.operation === 'delete',
+    )
+    expect(deleteDecisions.map((row) => row.result)).toMatchObject([
+      { reason: 'answered', response: { option: 'rejected' } },
+      { reason: 'answered', response: { option: 'allowed-once' } },
+    ])
+    expect((await memory.inspect()).files).toEqual([])
+
+    await runTurn('Recreate in next turn.')
+    const turn2 = (await session.scan({ type: 'tool/result', limit: 10 }))
+      .slice(turn1.length)
+      .map((row) => row.data as { isError?: boolean })
+    expect(turn2).toHaveLength(2)
+    expect(turn2.map((row) => row.isError === true)).toEqual([false, false])
+    expect(JSON.stringify(turn2[1])).toContain('ask v2')
+    expect((await memory.readFile('prefs.md')).content).toContain('ask v2')
+    await memory.close?.()
+  } finally {
+    await host.close()
+  }
+})
+
+it.each(['omit-revision', 'undefined-on-missing', 'undefined-always'] as const)(
+  'recreates a bare-name deleted topic next turn on a custom memory provider (%s)',
+  async (mode) => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), `agh-memory-custom-${mode}-`)))
+    homes.push(home)
+    const workspace = join(home, 'workspace')
+    await mkdir(workspace)
+    const root = fileMemoryRoots(home, workspace).root
+    const topic = join(root, 'prefs.md')
+    const baseProvider = (() => {
+      let registered: MemoryProvider | undefined
+      memoryPlugin.apply({
+        providers: {
+          register(_kind, provider) {
+            registered = provider as unknown as MemoryProvider
+          },
+        },
+      } as ProviderPluginContext)
+      if (!registered) throw new Error('Failed to obtain base memory provider')
+      return registered
+    })()
+    const customMemoryPlugin = {
+      inject: ['providers'] as const,
+      apply(ctx: ProviderPluginContext) {
+        const provider: MemoryProvider = {
+          id: 'file',
+          version: '1.0.0',
+          open(input) {
+            const inner = baseProvider.open(input)
+            return {
+              ...inner,
+              files(fallback, source, signal, approve) {
+                const port = inner.files(fallback, source, signal, approve)
+                const { revision: baseRevision, ...withoutRevision } = port
+                if (mode === 'omit-revision') return withoutRevision
+                if (mode === 'undefined-always')
+                  return {
+                    ...withoutRevision,
+                    async revision() {
+                      return undefined
+                    },
+                  }
+                return {
+                  ...withoutRevision,
+                  async revision(path) {
+                    try {
+                      return await baseRevision?.(path)
+                    } catch (error) {
+                      if ((error as { code?: string } | null)?.code === 'ENOENT') return undefined
+                      throw error
+                    }
+                  },
+                }
+              },
+            }
+          },
+        }
+        ctx.providers.register(memoryKind, provider)
+      },
+    }
+    const loop = plugins.filter((row) => row.declaration.export === 'defaultLoopPlugin')
+    const customMemoryPlugins = [
+      {
+        declaration: {
+          export: 'customMemoryPlugin',
+          id: `memory:custom-${mode}`,
+          inject: ['providers'],
+          apiRange: '^5.0.0',
+          default: true,
+          provide: [],
+          runtime: 'in-process' as const,
+        },
+        entry: normalizePluginExport(customMemoryPlugin),
+      },
+    ]
+    const { host } = await createTestHost({
+      dataDir: home,
+      workspaceRoot: workspace,
+      disableSessionTitle: true,
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+      packages: {
+        '@agnes/base': { plugins: loop },
+        '@agnes/code': { plugins: customMemoryPlugins },
+      },
+      approval: async () => ({
+        verdict: 'allowed-once',
+        answeredBy: { id: 'human', org: 'local', role: 'user', deptPath: [], attrs: {} },
+      }),
+      script: [
+        // Turn 1: create prefs.md, then delete by bare name.
+        () => call('write', { path: topic, content: 'custom v1' }),
+        () => call('memory_delete', { path: 'prefs.md' }),
+        () => call('memory_delete', { path: 'prefs.md' }),
+        () => done,
+        // Turn 2: recreate prefs.md and read it back without stale read.
+        () => call('write', { path: topic, content: 'custom v2' }),
+        () => call('read', { path: topic }),
+        () => done,
+      ],
+    })
+    try {
+      const memory = host.memory(workspace, 'owner')
+      if (!memory) throw new Error('Memory unavailable')
+      await memory.configure({ mode: 'auto' })
+      const session = await host.createSession({ cwd: workspace, key: `memory-custom-${mode}` })
+      const runTurn = async (text: string) => {
+        await session.enqueue('next-turn', {
+          actor: session.d.actor,
+          content: [{ type: 'text', text }],
+        })
+        await session.run({ until: 'turn-end', signal: AbortSignal.timeout(30000) })
+      }
+
+      await runTurn('Create and delete on custom memory plugin.')
+      expect((await memory.inspect()).files).toEqual([])
+      const priorResults = (await session.scan({ type: 'tool/result', limit: 10 })).length
+
+      await runTurn('Recreate on custom memory plugin.')
+      const turn2 = (await session.scan({ type: 'tool/result', limit: 10 }))
+        .slice(priorResults)
+        .map((row) => row.data as { isError?: boolean })
+      expect(turn2).toHaveLength(2)
+      expect(turn2.map((row) => row.isError === true)).toEqual([false, false])
+      expect(JSON.stringify(turn2[1])).toContain('custom v2')
+      expect((await memory.readFile('prefs.md')).content).toContain('custom v2')
+      await memory.close?.()
+    } finally {
+      await host.close()
+    }
+  },
+)

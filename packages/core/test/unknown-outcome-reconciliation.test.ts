@@ -1,4 +1,5 @@
 import { hostPortRequest } from '@agnes/core'
+import { presetDefaults } from '@agnes/core-common/step/preset'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ToolContext } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
@@ -53,18 +54,24 @@ async function open(
   run: Run,
   script: Script,
   ask?: Parameters<typeof fakeSeams>[0],
-  options: Pick<Parameters<typeof openSession>[0], 'fsOps'> = {},
+  options: Pick<Parameters<typeof openSession>[0], 'fsOps'> & { unattended?: 'refuse' | 'park' } = {},
 ) {
   const registry = new ToolRegistry()
   registry.add(remoteTool(run), { source: 's', trust: 'builtin' })
+  const preset = presetDefaults()
+  if (options.unattended === 'park') preset.approval.onUnavailable = 'park'
   const deps = {
     provider: fakeProvider([script, textTurn('done')]),
     registry,
     seams: fakeSeams(ask),
+    preset,
     ...(options.fsOps ? { fsOps: options.fsOps } : {}),
   }
   const s = await openSession(deps)
-  await s.session.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
+  await s.session.enqueue('next-turn', {
+    content: [{ type: 'text', text: 'go' }],
+    actor: options.unattended ? { ...actor, attrs: { interaction: 'unattended' } } : actor,
+  })
   await s.session.acceptInput()
   const fromSeq = s.log.lastSeq + 1
   await s.session.runInference()
@@ -169,6 +176,38 @@ describe('an unknown outcome the user answers', () => {
     ])
     expect(await s.log.scan({ type: 'turn/end', limit: 5 })).toEqual([])
   })
+
+  it.each([
+    ['refuse', false],
+    ['park', true],
+  ] as const)(
+    'in an unattended turn (%s) nobody can answer: parks=%s, and the call never runs again',
+    async (unattended, parks) => {
+      let ran = 0
+      const s = await open(
+        async () => {
+          ran++
+          return lost()
+        },
+        calls('status'),
+        { approval: { ask: async () => 'unavailable' as const } },
+        { unattended },
+      )
+      const phase = await s.session.runToolsPhase()
+      expect(ran).toBe(1)
+      const [status] = await results(s)
+      expect(status).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
+      expect(status?.content[0]?.text).toContain('the outcome of remote_action is unknown')
+      expect(status?.content[0]?.text.includes('Nobody could confirm whether it happened')).toBe(!parks)
+      if (parks) expect(phase).toEqual({ phase: 'terminal', reason: 'parked' })
+      else {
+        expect(phase).not.toEqual({ phase: 'terminal', reason: 'parked' })
+        expect(await reconciliations(s)).toEqual([
+          expect.objectContaining({ result: expect.objectContaining({ code: 'unattended-refused' }) }),
+        ])
+      }
+    },
+  )
 
   it('a "did not happen" answer is passed on as such', async () => {
     const s = await open(lost, calls('status'), {

@@ -1179,6 +1179,12 @@
             "$ref": "extension-manifest.json#/$defs/DeclaredAgent"
           }
         },
+        "mcpRequirements": {
+          "description": "Each MCP connection the package's bundles require and whether this profile has it configured, enabled and trusted now. Given only when the Host could read its MCP connections; it never blocks install.",
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/PackageMcpRequirement" }
+        },
         "preflight": {
           "type": "object",
           "additionalProperties": false,
@@ -1402,7 +1408,8 @@
                 "starting",
                 "not-running",
                 "observation-unavailable",
-                "policy-blocked"
+                "policy-blocked",
+                "mcp-required"
               ]
             },
             "reason": {
@@ -1430,11 +1437,18 @@
                 "install-dependency",
                 "restart",
                 "repin",
+                "configure-mcp",
                 "none"
               ]
             }
           },
           "required": ["state", "reasonCode", "reason", "nextAction"]
+        },
+        "mcpRequirements": {
+          "description": "Each MCP connection the package's bundles require and whether this profile has it configured, enabled and trusted now. Given only when the Host could read its MCP connections; it never blocks install.",
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/PackageMcpRequirement" }
         },
         "draining": {
           "type": "boolean"
@@ -3375,6 +3389,11 @@
           "minLength": 1,
           "maxLength": 64
         },
+        "presentationAuthority": {
+          "description": "The server could not verify current presentation authority. Approved-presentation rows are omitted; this is not a revocation or a grant.",
+          "const": "unavailable",
+          "type": "string"
+        },
         "rows": {
           "description": "Row-level projection for browser consumers. It carries only an explicit manifest publicConfig allow-list; runtime row config, credentials, secret references and opaque artifact fields are not permitted.",
           "type": "array",
@@ -4999,6 +5018,48 @@
       },
       "required": ["candidateId", "packageId", "candidateHash", "state"]
     },
+    "PackageMcpId": {
+      "description": "An MCP connection id, as in Plugins → Connections (MCP).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9._-]{0,127}$"
+    },
+    "PackageRequiredMcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "bundles"],
+      "properties": {
+        "id": { "$ref": "#/$defs/PackageMcpId" },
+        "bundles": {
+          "description": "The bundles (`<package>#<name>`) that need this connection.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 3, "maxLength": 512 }
+        }
+      }
+    },
+    "PackageMcpRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "bundles", "configured"],
+      "properties": {
+        "id": { "$ref": "#/$defs/PackageMcpId" },
+        "bundles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 3, "maxLength": 512 }
+        },
+        "configured": {
+          "description": "True when a connection with this id is configured, enabled and trusted.",
+          "type": "boolean"
+        }
+      }
+    },
     "PackagePresentation": {
       "description": "Read-only display data derived from the installed public author contract; it grants no capabilities.",
       "type": "object",
@@ -5007,6 +5068,12 @@
       "properties": {
         "origin": {
           "enum": ["official", "example", "local", "local-source", "third-party"]
+        },
+        "requiredMcp": {
+          "description": "MCP connections the package's agents (bundles with `launch`) require (`profile.mcp`, following `extends` within the package and the agent's launch preset), each with the agent bundles that need it. Launching one of those agents is refused until the connection is configured, enabled and trusted.",
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/PackageRequiredMcp" }
         },
         "optional": {
           "description": "True for a shipped package the user chose to install: it is not part of the product and can be uninstalled.",

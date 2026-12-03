@@ -53,6 +53,11 @@ export type CompositeTargetActivationOptions = Readonly<{
   packageIdentity?(packageId: string): Readonly<{ version?: string; integrity: string }> | undefined
   /** Re-check eligibility before a historical target can be replayed by rollback. */
   lifecycleEligible?(packageId: string): boolean
+  /**
+   * The package declares only Bundle configuration (presets, launch entries): no contributions and
+   * no plugin rows. It has nothing to start, so its readiness is the same proof static Skills use.
+   */
+  configurationOnly?(packageId: string): boolean
   /** The isolated worker probe that must accept an artifact before it becomes desired. */
   probe?(artifact: RuntimeTargetArtifact): Promise<void>
   /** `derivedFrom` is the desired target `artifact` was derived from; a changed one must refuse as stale. */
@@ -185,19 +190,20 @@ function observation(
     const desiredSurfaceRevision = options.desiredSurfaceRevision?.(packageId)
     const reportRows = options.store.report()?.rows ?? []
     const hasBackendRows = [...packageRowIds(options.store, packageId)].some((id) => !id.startsWith('web:'))
-    // Static Skill declarations have no executable row. Their activation proof is the validated,
-    // trusted and enabled inventory, plus the same qualified target required below for all backends.
-    const staticSkillsEligible =
-      !hasBackendRows &&
-      contributions.length > 0 &&
-      contributions.every((row) => row.kind === 'skill') &&
-      options.lifecycleEligible?.(packageId) === true
+    // Static Skill declarations and Bundle-only configuration have no executable row. Their
+    // activation proof is the validated, trusted and enabled inventory, plus the same qualified
+    // target required below for all backends.
+    const staticOnly =
+      contributions.length > 0
+        ? contributions.every((row) => row.kind === 'skill')
+        : options.configurationOnly?.(packageId) === true
+    const staticEligible = !hasBackendRows && staticOnly && options.lifecycleEligible?.(packageId) === true
     const readinessClass = classifyPackageContributions(contributions, hasBackendRows)
     // A package the tree does not want running, with nothing left running it, is simply not running.
     // Reporting it as starting would block removing a disabled package, which needs not-running.
     if (
       readinessClass === 'extension-only' &&
-      !staticSkillsEligible &&
+      !staticEligible &&
       packageStopped(options.store, options.workerGeneration?.(), packageId)
     )
       return { actual: 'not-running' }
@@ -206,7 +212,7 @@ function observation(
       desiredPublished: Boolean(options.store.desired()),
       treeQualified: view.actual,
       extensionRowsActive:
-        staticSkillsEligible ||
+        staticEligible ||
         (options.extensionRowsActive?.(packageId) ??
           packageExtensionRowsActive(packageId, reportRows, packageRowIds(options.store, packageId))),
       ...(surfaceRunningRevision === undefined ? {} : { surfaceRunningRevision }),

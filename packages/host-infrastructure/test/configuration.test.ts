@@ -2072,3 +2072,85 @@ it.each(['https://litellm-sa.agnes-ai.cn/sys1/v1', 'https://agrouter-sg.agnes-ai
     })
   },
 )
+
+it('lists image and video models for dedicated media accounts using either raw apiKey or reused account credential', async () => {
+  const server = await fixture([{ id: 'gpt-image-2' }, { id: 'sora-2' }, { id: 'dall-e-3' }])
+  const root = await home()
+  const service = createConfigurationService({ home: root, profile: 'local-dev' })
+
+  const direct = await service.test({
+    providerId: 'agnes-media-image',
+    baseUrl: server.baseUrl,
+    apiKey: 'media-test-key',
+  })
+  expect(direct.verified).toBe(true)
+  expect(direct.models.map((m) => m.id)).toEqual(['gpt-image-2', 'sora-2', 'dall-e-3'])
+
+  await service.save({
+    providerId: 'openai-compatible',
+    accountId: 'relay',
+    baseUrl: server.baseUrl,
+    apiKey: 'relay-test-key',
+    model: 'gpt-image-2',
+    models: [{ id: 'gpt-image-2', name: 'gpt-image-2' }],
+  })
+  const reused = await service.test({
+    providerId: 'agnes-media-image',
+    baseUrl: server.baseUrl,
+    credentialRef: 'account://relay',
+  })
+  expect(reused.verified).toBe(true)
+  expect(reused.models.map((m) => m.id)).toEqual(['gpt-image-2', 'sora-2', 'dall-e-3'])
+
+  await service.save({
+    providerId: 'agnes-media-image',
+    accountId: 'media-reused',
+    label: 'Media Reused',
+    baseUrl: server.baseUrl,
+    credentialRef: 'account://relay',
+    model: 'gpt-image-2',
+    models: [
+      {
+        id: 'gpt-image-2',
+        name: 'gpt-image-2',
+        contextWindow: 128_000,
+        maxTokens: 8_192,
+        mediaCapabilities: ['image'],
+        mediaWire: 'openai-images',
+      },
+    ],
+  })
+  const reopened = createConfigurationService({ home: root, profile: 'local-dev' })
+  const reloaded = await reopened.get()
+  expect(reloaded.accounts?.find((row) => row.accountId === 'media-reused')).toMatchObject({
+    providerId: 'agnes-media-image',
+    credentialConfigured: true,
+    enabled: true,
+  })
+  const runtime = await reopened.profileInput()
+  expect(
+    runtime.provider?.routes?.find((row) => row.route === 'account-media-reused')?.credentialRef,
+  ).toMatch(/^secret:\/\//)
+  await expect(reopened.telemetrySecrets?.()).resolves.toContain('relay-test-key')
+
+  const slotsSaved = await reopened.saveModelSlots({
+    revision: reloaded.revision,
+    slots: { image: { route: 'account-media-reused', model: 'gpt-image-2' } },
+  })
+  expect(slotsSaved.slots.image).toEqual({ route: 'account-media-reused', model: 'gpt-image-2' })
+  await reopened.account({
+    accountId: 'relay',
+    action: 'remove',
+    expectedRevision: slotsSaved.revision,
+  })
+  await expect(reopened.modelSlots()).resolves.toMatchObject({ slots: {} })
+
+  await expect(
+    service.test({
+      providerId: 'agnes-media-image',
+      baseUrl: server.baseUrl,
+      apiKey: 'media-test-key',
+      credentialRef: 'account://relay',
+    }),
+  ).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
+})

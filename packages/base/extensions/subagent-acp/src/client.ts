@@ -10,7 +10,26 @@ type RpcMessage = {
   error?: { code?: number; message?: string }
 }
 
-/** Newline-delimited JSON-RPC for one ACP agent process. The child sees PATH, HOME, and `env` only. */
+function extractUpdateText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!content || typeof content !== 'object') return ''
+  if (Array.isArray(content))
+    return content
+      .filter((part): part is { type: 'text'; text: string } =>
+        Boolean(
+          part &&
+            typeof part === 'object' &&
+            (part as { type?: unknown }).type === 'text' &&
+            typeof (part as { text?: unknown }).text === 'string',
+        ),
+      )
+      .map((part) => part.text)
+      .join('')
+  const block = content as { type?: unknown; text?: unknown }
+  return block.type === 'text' && typeof block.text === 'string' ? block.text : ''
+}
+
+/** Newline-delimited JSON-RPC for one ACP agent process with a minimal safe environment and redacted failure stderr. */
 export class AcpChildProcess {
   private readonly proc: ExternalProcess
   private readonly pending = new Map<
@@ -19,7 +38,7 @@ export class AcpChildProcess {
   >()
   private nextId = 1
   private buffer = ''
-  private onText: ((text: string) => void) | undefined
+  private onText: ((text: string, kind: 'chunk' | 'message') => void) | undefined
   private closed = false
   readonly exited: Promise<void>
   readonly ready: Promise<void>
@@ -33,11 +52,18 @@ export class AcpChildProcess {
     )
     this.ready = this.proc.ready
     this.exited = this.proc.closed
-    void this.proc.exited.then(({ code, error }) => {
+    void this.proc.exited.then(({ code, signal, error, stderr }) => {
+      const failed = error !== undefined || (code !== null && code !== 0) || signal !== null
+      const resolvedPending = this.flush(failed)
       this.closed = true
-      const failure = error ?? new Error(`acp child exited (${code ?? 'null'})`)
-      this.failAll(failure)
-      this.onExit?.(failure)
+      const reason = signal ? `signal ${signal}` : `${code ?? 'null'}`
+      const failure = error ?? new Error(`acp child exited (${reason})${stderr ? `: ${stderr}` : ''}`)
+      const finalize = () => {
+        this.failAll(failure)
+        this.onExit?.(failure)
+      }
+      if (resolvedPending) queueMicrotask(finalize)
+      else finalize()
     })
   }
 
@@ -55,7 +81,7 @@ export class AcpChildProcess {
     this.send({ jsonrpc: '2.0', method, params })
   }
 
-  set onChunk(listener: ((text: string) => void) | undefined) {
+  set onChunk(listener: ((text: string, kind: 'chunk' | 'message') => void) | undefined) {
     this.onText = listener
   }
 
@@ -75,6 +101,7 @@ export class AcpChildProcess {
   }
 
   private ingest(chunk: string): void {
+    if (this.closed) return
     this.buffer += chunk
     for (;;) {
       const newline = this.buffer.indexOf('\n')
@@ -82,20 +109,45 @@ export class AcpChildProcess {
       const line = this.buffer.slice(0, newline).trim()
       this.buffer = this.buffer.slice(newline + 1)
       if (!line) continue
-      let message: RpcMessage
-      try {
-        message = JSON.parse(line) as RpcMessage
-      } catch (error) {
-        this.failAll(error)
+      if (!this.consumeLine(line)) {
+        this.buffer = ''
         return
       }
-      this.dispatch(message)
     }
   }
 
-  private dispatch(message: RpcMessage): void {
+  private flush(ignoreParseError: boolean): boolean {
+    if (this.closed) {
+      this.buffer = ''
+      return false
+    }
+    const beforePending = this.pending.size
+    const line = this.buffer.trim()
+    this.buffer = ''
+    if (line) this.consumeLine(line, true, ignoreParseError)
+    return this.pending.size < beforePending
+  }
+
+  private consumeLine(line: string, exiting = false, ignoreParseError = false): boolean {
+    let message: RpcMessage
+    try {
+      message = JSON.parse(line) as RpcMessage
+    } catch (error) {
+      if (!ignoreParseError) this.failAll(error)
+      return false
+    }
+    try {
+      this.dispatch(message, exiting)
+      return true
+    } catch (error) {
+      this.failAll(error)
+      return false
+    }
+  }
+
+  private dispatch(message: RpcMessage, exiting = false): void {
     if (message.id !== undefined && message.method) {
-      this.reply(message)
+      if (!exiting && !this.closed) this.reply(message)
       return
     }
     if (message.id !== undefined) {
@@ -107,19 +159,15 @@ export class AcpChildProcess {
       return
     }
     if (message.method !== 'session/update') return
-    const update = (
-      message.params as { update?: { sessionUpdate?: string; content?: { type?: string; text?: string } } }
-    )?.update
-    if (
-      update?.sessionUpdate === 'agent_message_chunk' &&
-      update.content?.type === 'text' &&
-      update.content.text
-    )
-      this.onText?.(update.content.text)
+    const update = (message.params as { update?: { sessionUpdate?: string; content?: unknown } })?.update
+    if (update?.sessionUpdate === 'agent_message_chunk' || update?.sessionUpdate === 'agent_message') {
+      const text = extractUpdateText(update.content)
+      if (text) this.onText?.(text, update.sessionUpdate === 'agent_message_chunk' ? 'chunk' : 'message')
+    }
   }
 
   private reply(message: RpcMessage): void {
-    if (message.id === undefined) return
+    if (this.closed || message.id === undefined) return
     const id = message.id
     if (message.method === 'session/request_permission') {
       const options =

@@ -16,14 +16,20 @@ export interface ComposerSkills {
   list(signal: AbortSignal): Promise<readonly ComposerSkill[]>
 }
 
-type SkillToken = Readonly<{ start: number; end: number; query: string }>
+type SkillToken = Readonly<{ start: number; end: number; query: string; mode: 'mention' | 'invoke' }>
 
 function tokenAt(input: HTMLTextAreaElement): SkillToken | undefined {
+  if (input.selectionStart !== input.selectionEnd) return undefined
   const before = input.value.slice(0, input.selectionStart)
+  const invoke = /^\/skill\s+invoke\s+([^\s]*)$/u.exec(before)
+  if (invoke) {
+    const query = invoke[1] ?? ''
+    return { start: before.length - query.length, end: input.selectionStart, query, mode: 'invoke' }
+  }
   const match = /(^|\s)\$([^\s$]*)$/u.exec(before)
   if (!match) return undefined
   const start = before.length - (match[2]?.length ?? 0) - 1
-  return { start, end: input.selectionStart, query: match[2] ?? '' }
+  return { start, end: input.selectionStart, query: match[2] ?? '', mode: 'mention' }
 }
 
 function matches(skill: ComposerSkill, query: string): boolean {
@@ -35,10 +41,11 @@ function matches(skill: ComposerSkill, query: string): boolean {
   )
 }
 
-/** Keep an inline skill distinct from adjacent prose while preserving its literal `$name` invocation. */
+/** Keep an inline skill distinct from adjacent prose while preserving its literal `$name` or `/skill invoke name` invocation. */
 function skillText(input: HTMLTextAreaElement, token: SkillToken, name: string): string {
-  const before = input.value.slice(0, token.start)
   const after = input.value.slice(token.end)
+  if (token.mode === 'invoke') return /^\s/u.test(after) ? name : `${name} `
+  const before = input.value.slice(0, token.start)
   const leading = before ? ' '.repeat(Math.max(0, 2 - (/[ \t]*$/u.exec(before)?.[0].length ?? 0))) : ''
   const trailing = ' '.repeat(Math.max(0, 2 - (/^[ \t]*/u.exec(after)?.[0].length ?? 0)))
   return `${leading}$${name}${trailing}`
@@ -98,15 +105,18 @@ export function SkillPicker({
         close()
         return
       }
+      const wasOpen = state.current.opened
       setQuery(token.query)
       setOpened(true)
       setActive(0)
-      if (catalogueRef.current.length || statusRef.current === 'loading') return
-      request = new AbortController()
-      setStatus('loading')
-      void skills.list(request.signal).then(
+      if (wasOpen || statusRef.current === 'loading') return
+      request?.abort()
+      const currentRequest = new AbortController()
+      request = currentRequest
+      if (!catalogueRef.current.length) setStatus('loading')
+      void skills.list(currentRequest.signal).then(
         (next) => {
-          if (disposed || request?.signal.aborted) return
+          if (disposed || currentRequest.signal.aborted) return
           setCatalogue(
             [...next]
               .filter((skill) => skill.name.length > 0)
@@ -115,14 +125,14 @@ export function SkillPicker({
           setStatus('ready')
         },
         () => {
-          if (!disposed && !request?.signal.aborted) setStatus('failed')
+          if (!disposed && !currentRequest.signal.aborted && !catalogueRef.current.length) setStatus('failed')
         },
       )
     }
     const choose = (skill: ComposerSkill) => {
       const token = tokenAt(input)
       if (!token || disabledRef.current) return
-      onChooseRef.current?.(skill)
+      if (token.mode === 'mention') onChooseRef.current?.(skill)
       editRef.current(token.start, token.end, skillText(input, token, skill.name))
       close()
     }
@@ -209,7 +219,7 @@ export function SkillPicker({
                   const input = textarea.current
                   const token = input && tokenAt(input)
                   if (token) {
-                    onChoose?.(skill)
+                    if (token.mode === 'mention') onChoose?.(skill)
                     edit(token.start, token.end, skillText(input, token, skill.name))
                   }
                   setOpened(false)

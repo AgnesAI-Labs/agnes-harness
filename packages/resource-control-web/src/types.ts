@@ -8,6 +8,11 @@ import type {
   ResourceOperationReceipt,
   SkillDescriptor,
 } from '@agnes/protocol'
+import type {
+  SkillFeedEntry,
+  SkillFeedSource,
+  SkillFeedStatus,
+} from '@agnes/resource-control-contracts/skill-feed'
 
 export type ResourceAdminContext = Readonly<{
   profile: string
@@ -21,6 +26,11 @@ export type ResourceAdminError = Readonly<{
   message: string
 }>
 
+export type SkillFeedSnapshot = Readonly<{
+  entries: readonly SkillFeedEntry[]
+  status: SkillFeedStatus
+}>
+
 export type {
   McpServerDefinitionInput,
   McpServerDescriptor,
@@ -30,4 +40,7 @@ export type {
   ResourceOperation,
   ResourceOperationReceipt,
   SkillDescriptor,
+  SkillFeedEntry,
+  SkillFeedSource,
+  SkillFeedStatus,
 }

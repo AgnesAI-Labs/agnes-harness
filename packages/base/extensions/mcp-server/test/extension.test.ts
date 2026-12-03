@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { McpServerConfig } from '../../../src/mcp/config.js'
 import { mcpPublicToolName, mcpStablePrefix } from '../../../src/mcp/naming.js'
 import type { McpConnection, RemoteToolIndexRow } from '../../../src/mcp/register.js'
-import type { McpCatalogHub } from '../src/catalog-hub.js'
+import type { McpCatalogAdjustment, McpCatalogHub, McpServerReadiness } from '../src/catalog-hub.js'
 import { mcpServerExtension } from '../src/extension.js'
 
 function fakeApi() {
@@ -73,7 +73,23 @@ function fakeCatalogHub(): McpCatalogHub & {
   const upserts: { serverId: string; rows: readonly RemoteToolIndexRow[]; claimant?: object }[] = []
   const removed: string[] = []
   const removedBy: (object | undefined)[] = []
+  const states = new Map<string, McpServerReadiness>()
+  const adjusted = new Map<string, McpCatalogAdjustment>()
   return {
+    readiness(serverId, _claimant, value) {
+      if (value) states.set(serverId, value)
+      else states.delete(serverId)
+    },
+    unready() {
+      return [...states.values()].filter((value) => value.state !== 'ready')
+    },
+    adjusted(serverId, _claimant, value) {
+      if (value) adjusted.set(serverId, value)
+      else adjusted.delete(serverId)
+    },
+    adjustments() {
+      return [...adjusted.values()]
+    },
     upsert(serverId, rows, claimant) {
       upserts.push({ serverId, rows, ...(claimant ? { claimant } : {}) })
     },
@@ -146,6 +162,34 @@ describe('mcpServerExtension', () => {
     expect(catalogHub.upserts).toHaveLength(1)
     expect(catalogHub.upserts[0]?.serverId).toBe('gh')
     expect(catalogHub.upserts[0]?.rows.map((row) => row.name)).toEqual(catalogNames('gh', ['ping', 'pong']))
+  })
+
+  it('reports the connection to the catalog hub under the configured name, and drops it on dispose', async () => {
+    const { api, tools } = fakeApi()
+    let open!: (conn: McpConnection) => void
+    const connect = vi.fn(() => new Promise<McpConnection>((resolve) => (open = resolve)))
+    const catalogHub = fakeCatalogHub()
+    const dispose = extensionFactoryOf(
+      mcpServerExtension(cfg, { catalogHub, connect, displayName: 'GitHub' }),
+    )(api) as () => Promise<void>
+    expect(catalogHub.unready()).toEqual([{ name: 'GitHub', state: 'connecting' }])
+    open(fakeConnection('gh', ['ping']))
+    await vi.waitFor(() => expect(tools).toHaveLength(1))
+    await vi.waitFor(() => expect(catalogHub.unready()).toEqual([]))
+    await dispose()
+    await vi.waitFor(() => expect(catalogHub.removed).toEqual(['gh']))
+
+    const failing = fakeCatalogHub()
+    extensionFactoryOf(
+      mcpServerExtension(cfg, {
+        catalogHub: failing,
+        connect: async () => {
+          throw new Error('refused')
+        },
+        policy: { initialDelayMs: 1, maxDelayMs: 1, maxAttempts: 1 },
+      }),
+    )(fakeApi().api)
+    await vi.waitFor(() => expect(failing.unready()).toEqual([{ name: 'gh', state: 'failed' }]))
   })
 
   it('a non-deferred server never contributes rows to the catalog hub (eager tools are already disclosed directly)', async () => {
