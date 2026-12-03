@@ -32,6 +32,16 @@ export function sessionUnattended(s: Pick<SessionImpl, 'turn'>): boolean {
 }
 
 /**
+ * Whether a decision nobody answered is refused back to the model instead of parking the turn: the
+ * open turn is unattended and the preset does not park for approval (`limits."approval.park"` sets
+ * `approval.onUnavailable: 'park'`). Nobody will answer before such a run ends, so parking it only
+ * turns one refused step into a lost run.
+ */
+export function refusesUnanswered(s: Pick<SessionImpl, 'turn' | 'preset'>): boolean {
+  return sessionUnattended(s) && s.preset.approval.onUnavailable !== 'park'
+}
+
+/**
  * A turn that gets progress checks: they are on (preset `loop.progress_check_steps`, off unless set),
  * and nobody attends the turn or its prompt set a limit of its own (time, steps or credits). An
  * ordinary interactive turn never does.

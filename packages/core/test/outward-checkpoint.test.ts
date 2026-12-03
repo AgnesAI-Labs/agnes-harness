@@ -81,6 +81,8 @@ type Scenario = {
   replaceApproval?: boolean
   /** A tool-call hook and a plugin loop-event handler, each giving the strongest yes a hook has. */
   hooks?: 'allow' | 'deny'
+  /** The prompt declares that nobody attends the turn, as `agh -p` does; `park` also sets `approval.park`. */
+  unattended?: 'refuse' | 'park'
 }
 
 /** One session that runs the scripted calls to turn end, recording what reached a person and what ran. */
@@ -101,6 +103,7 @@ async function scenario(o: Scenario) {
   // `run_code` is offered only where code disclosure is on.
   if (name === 'run_code') preset.disclosure = 'hybrid'
   if (o.commandTable) preset.approval = { ...preset.approval, commandTable: o.commandTable }
+  if (o.unattended === 'park') preset.approval.onUnavailable = 'park'
   const policies = new ToolPolicyRegistry()
   if (o.policy) {
     policies.register('fixture', o.policy)
@@ -162,7 +165,10 @@ async function scenario(o: Scenario) {
       },
     }
   }
-  await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+  await h.session.enqueue('next-turn', {
+    actor: o.unattended ? { ...actor, attrs: { interaction: 'unattended' } } : actor,
+    content: [{ type: 'text', text: 'go' }],
+  })
   const run = async () =>
     (await h.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason
   const decisions = () => [...h.session.state.registers.decisionStates.values()].map((cell) => cell.value)
@@ -285,6 +291,34 @@ describe('outward checkpoint', () => {
       expect({ asked: t.asked.length, executed: t.executed.length }).toEqual({ asked: 0, executed: 1 })
     })
   }
+
+  it.each(OUTWARD_CALLS)(
+    '%s: in an unattended turn under full access it is refused back to the model, not parked',
+    async (_l, name, command, over) => {
+      const t = await scenario({
+        tool: name,
+        commands: [command],
+        permission: 'full-access',
+        unattended: 'refuse',
+        ...over,
+      })
+      expect(await t.run()).toBe('completed')
+      expect(t.asked).toHaveLength(1)
+      expect(t.executed).toHaveLength(0)
+      expect(await t.codes()).toEqual(['UNATTENDED_APPROVAL_REFUSED'])
+      expect(t.decisions()[0]?.result).toMatchObject({ reason: 'unavailable', code: 'unattended-refused' })
+      // With approval.park set the same turn parks, as before.
+      const parked = await scenario({
+        tool: name,
+        commands: [command],
+        permission: 'full-access',
+        unattended: 'park',
+        ...over,
+      })
+      expect(await parked.run()).toBe('parked')
+      expect(parked.executed).toHaveLength(0)
+    },
+  )
 
   it.each(OUTWARD_CALLS)(
     '%s: a hook and a plugin handler that allow are consulted and cannot approve it',

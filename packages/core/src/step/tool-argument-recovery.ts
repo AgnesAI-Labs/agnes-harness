@@ -53,7 +53,8 @@ export function toolArgumentsDisabled(s: SessionImpl, name: string): boolean {
   return !!(s.turn && states.get(s.turn)?.get(name)?.disabled)
 }
 
-/** Record validation, before any hook/policy/effect. Exhaustion is sticky for this turn. */
+/** Record validation, before any hook/policy/effect. Exhaustion is sticky for this turn, except for a
+ * read-only tool, which keeps answering with the validation error. */
 export function recordToolArgumentCheck(
   s: SessionImpl,
   def: ToolDef,
@@ -82,7 +83,11 @@ export function recordToolArgumentCheck(
   if (!error && !previous?.failures) return { events: [] }
   const limit = def.meta.invalidArgumentLimit ?? 2
   const failures = error ? (previous?.failures ?? 0) + 1 : 0
-  const row = { name: def.name, failures, limit, disabled: failures >= limit }
+  // A read-only tool is never disabled: a bad search pattern costs nothing but the failed call, and
+  // losing grep or read for the rest of a turn (all of a `-p` run) costs the task. The model gets the
+  // field-specific error each time and may retry, as with any other failed call.
+  const sticky = def.meta.isReadOnly !== true
+  const row = { name: def.name, failures, limit, disabled: sticky && failures >= limit }
   state.set(def.name, row)
   const events = [
     s.ev(
@@ -101,7 +106,9 @@ export function recordToolArgumentCheck(
       ? {
           error: row.disabled
             ? `${error.replace(' Retry with complete arguments matching the tool schema.', '')}\n${argumentFallback}`
-            : `${error} ${limit - failures} corrective attempt(s) remaining.`,
+            : sticky
+              ? `${error} ${limit - failures} corrective attempt(s) remaining.`
+              : error,
         }
       : {}),
     events,

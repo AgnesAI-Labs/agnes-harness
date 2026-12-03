@@ -222,7 +222,7 @@ import { effectiveToolPolicy, sessionFloor } from './tool-policy.js'
 import { runToolsPhase } from './tools.js'
 import { inboxBudget, rehydratedBudget } from './turn-budget.js'
 import { notifyCommittedTurnHook, notifyLoopTurnEnd } from './turn-observers.js'
-import { attend, attendRecovered, rehydratedCallState } from './turn-restore.js'
+import { attend, attendRecovered, refusesUnanswered, rehydratedCallState } from './turn-restore.js'
 
 /**
  * One phase edge of a chain committed as a single append. `nextSeq` is the seq this step's first row
@@ -823,6 +823,9 @@ export class SessionImpl {
       },
       get refuseApprovals() {
         return session.d.roleDelegation !== undefined
+      },
+      get refuseUnanswered() {
+        return refusesUnanswered(session)
       },
       get delegatedFullAccess() {
         return session.d.roleDelegation?.delegatedFullAccess === true

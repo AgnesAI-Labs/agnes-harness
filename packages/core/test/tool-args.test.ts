@@ -25,6 +25,7 @@ async function check(
   scripts?: Script[],
   limit?: number,
   pauseAfterFailures?: number,
+  isReadOnly = false,
 ) {
   const reached: string[] = []
   const registry = new ToolRegistry()
@@ -35,7 +36,7 @@ async function check(
     modelParameters: Type.Object({}, { additionalProperties: true }),
     meta: {
       ...(limit ? { invalidArgumentLimit: limit } : {}),
-      isReadOnly: true,
+      isReadOnly,
       isDestructive: false,
       isConcurrencySafe: true,
       isOpenWorld: false,
@@ -278,6 +279,34 @@ describe('tool argument boundary', () => {
       { disabled: true, presentational: false },
     ])
     expect(await out.session.decisions.list()).toEqual([])
+    await out.session.close()
+  })
+  it('never disables a read-only tool: each invalid call gets its error and a valid one still runs', async () => {
+    const out = await check(
+      {},
+      parameters,
+      [
+        toolTurn('checked', {}),
+        toolTurn('checked', {}),
+        toolTurn('checked', {}),
+        toolTurn('checked', good),
+        textTurn('done'),
+      ],
+      undefined,
+      undefined,
+      true,
+    )
+    expect(out.results.map((r) => r.code)).toEqual([
+      'TOOL_ARGS_INVALID',
+      'TOOL_ARGS_INVALID',
+      'TOOL_ARGS_INVALID',
+      undefined,
+    ])
+    for (const request of out.provider.requests) expect(request.tools.map((t) => t.name)).toContain('checked')
+    const wire = JSON.stringify(out.provider.requests[3]?.messages)
+    expect(wire).not.toContain('Disabled for the rest of this turn')
+    expect(wire).not.toContain('corrective attempt')
+    expect(out.reached).toContain('execute')
     await out.session.close()
   })
   it('resets consecutive failures on valid arguments and restores availability on the next turn', async () => {
