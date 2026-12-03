@@ -147,9 +147,7 @@ function SettingsBackCrumbs({
   const { entries, selected } = useSyncExternalStore(store.subscribe, store.snapshot)
   const t = translate ?? ((key: string) => key)
   const current = entries.find((entry) => entry.id === selected)
-  const groupKey = current ? settingsTabGroup(current) : ''
-  const peers = groupKey ? entries.filter((entry) => settingsTabGroup(entry) === groupKey) : []
-  const title = current ? (peers.length > 1 ? t(current.groupTitleKey) : t(current.titleKey)) : ''
+  const title = current ? (current.id === 'jobs' ? t(current.titleKey) : t(current.groupTitleKey)) : ''
   return (
     <PushCrumbs
       title={title}
