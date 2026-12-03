@@ -439,17 +439,85 @@ it('operates the React settings pane and account dialog without losing native fo
           'connection',
         ),
       )
-      baseUrl.value = 'https://custom-proxy.example.invalid/v1'
+      baseUrl.value = 'https://gateway.example.test/r4-local/v1'
       baseUrl.dispatchEvent(new Event('input', { bubbles: true }))
+      const readManualChips = () =>
+        [...dialog.querySelectorAll('#config-compatible-models span.agnes-settings-chip')].map((chip) =>
+          chip.textContent?.trim(),
+        )
+      const readListedChips = () =>
+        [...dialog.querySelectorAll('#config-compatible-models button.agnes-settings-chip')].map((chip) =>
+          chip.textContent?.trim(),
+        )
+      await vi.waitFor(() =>
+        expect(
+          dialog.querySelector<HTMLInputElement>('#config-compatible-models .agnes-settings-chip-input'),
+        ).not.toBeNull(),
+      )
+      // Trigger a successful endpoint listing (discovers `gpt`) before adding two manual model IDs.
+      const fetchButton = [
+        ...dialog.querySelectorAll<HTMLButtonElement>('#config-compatible-models button'),
+      ].find((button) => button.textContent?.trim() === zhT('accounts.compatible.fetch'))
+      fetchButton?.click()
+      await vi.waitFor(() =>
+        expect(dialog.querySelector<HTMLSelectElement>('#config-model')?.value).toBe('gpt'),
+      )
+      const manualInput = dialog.querySelector<HTMLInputElement>(
+        '#config-compatible-models .agnes-settings-chip-input',
+      )
+      if (!manualInput) throw new Error('missing compatible manual model input')
+      flushSync(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+          manualInput,
+          'audit-local-7b',
+        )
+        manualInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      flushSync(() => {
+        manualInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      flushSync(() => {
+        dialog
+          .querySelector<HTMLButtonElement>('[data-testid="compatible-quick-model-deepseek-chat"]')
+          ?.click()
+      })
+      await vi.waitFor(() => expect(readManualChips()).toEqual(['audit-local-7b', 'deepseek-chat']))
+      expect(readListedChips()).toEqual(['gpt'])
+      const modelSelect = dialog.querySelector<HTMLSelectElement>('#config-model')
+      const saveButton = dialog.querySelector<HTMLButtonElement>('#config-save')
+      expect(modelSelect?.value).toBe('gpt')
+      expect(saveButton?.disabled).toBe(false)
       dialog.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click()
       await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
       dialog.querySelector<HTMLButtonElement>('[data-settings-drill="add-account"]')?.click()
       await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
-      await vi.waitFor(() => expect(baseUrl.value).toBe('https://custom-proxy.example.invalid/v1'))
+      await vi.waitFor(() => expect(baseUrl.value).toBe('https://gateway.example.test/r4-local/v1'))
       expect(dialog.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe(
         'connection',
       )
       expect(dialog.querySelector<HTMLSelectElement>('#config-provider')?.value).toBe('openai-compatible')
+      // Restores ordered manual IDs without promoting the discovered `gpt` model into manual chips; Save stays enabled.
+      expect(readListedChips()).toEqual([])
+      expect(readManualChips()).toEqual(['audit-local-7b', 'deepseek-chat'])
+      expect(modelSelect?.value).toBe('audit-local-7b')
+      expect(saveButton?.disabled).toBe(false)
+      expect(advancedBox.getAttribute('data-open')).toBe('false')
+      expect(location.href).not.toContain('audit-local-7b')
+      expect(JSON.stringify({ ...localStorage })).not.toContain('audit-local-7b')
+      expect(JSON.stringify({ ...sessionStorage })).not.toContain('audit-local-7b')
+      // Selecting the second manual model as default and traversing Back -> Forward again preserves order, selection, and Save.
+      if (modelSelect) {
+        modelSelect.value = 'deepseek-chat'
+        modelSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      }
+      dialog.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
+      dialog.querySelector<HTMLButtonElement>('[data-settings-drill="add-account"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
+      await vi.waitFor(() => expect(readManualChips()).toEqual(['audit-local-7b', 'deepseek-chat']))
+      expect(modelSelect?.value).toBe('deepseek-chat')
+      expect(saveButton?.disabled).toBe(false)
+      expect(advancedBox.getAttribute('data-open')).toBe('false')
       // Confirming Discard after clicking Settings × closes the whole Settings dialog and clears the draft.
       dialog.querySelector<HTMLButtonElement>('#config-close')?.click()
       expect(dialog.open).toBe(true)

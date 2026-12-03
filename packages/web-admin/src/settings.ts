@@ -198,25 +198,6 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   const providerId = () => ui.provider.value.split(':')[0] ?? ''
   const isCompatible = () => providerId() === COMPATIBLE_PROVIDER
   const keyAuth = smart.createKeyTargetAuth(providerId, () => activePresetKey, ui, isCompatible)
-  const draftGuard = createAccountDraftGuard({
-    ui,
-    accountName,
-    advanced,
-    networkFields,
-    keyAuth,
-    state: () => ({
-      hasSelectedAccount: Boolean(selectedAccount()),
-      providerId: providerId(),
-      providers,
-      presetKey: activePresetKey,
-      suggestedAccountLabel,
-      compatibleModelIds: isCompatible() ? compatible.models().map((model) => model.id) : [],
-      modelInputsSignature: modelInputs.signature(),
-      isCompatible: isCompatible(),
-      isOAuth: isOAuth(),
-      onConnectionStep: accountStep === 'connection',
-    }),
-  })
   // An OpenAI-compatible account declares its models: listed ones picked, others typed by hand.
   const compatible = compatibleModelsPanel(
     dlg.optionalElement('config-compatible-models', 'div'),
@@ -229,6 +210,25 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       void test()
     },
   )
+  const draftGuard = createAccountDraftGuard({
+    ui,
+    accountName,
+    advanced,
+    networkFields,
+    compatible,
+    keyAuth,
+    state: () => ({
+      hasSelectedAccount: Boolean(selectedAccount()),
+      providerId: providerId(),
+      providers,
+      presetKey: activePresetKey,
+      suggestedAccountLabel,
+      modelInputsSignature: modelInputs.signature(),
+      isCompatible: isCompatible(),
+      isOAuth: isOAuth(),
+      onConnectionStep: accountStep === 'connection',
+    }),
+  })
   // A saved account has already been connected, so its models count as known even before a re-listing.
   const catalogueKnown = (): boolean =>
     isCompatible() && (compatible.hasListed() || !!selectedAccount()?.models.length)
@@ -371,7 +371,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
 
   const renderModels = (models: readonly ConfigModel[] = tested?.models ?? []): void => {
-    const previousModel = ui.models.value
+    const previousModel = draftGuard.preferredModel(models, ui.models.value)
     setSettingsSelectOptions(ui.models, [
       dlg.option(modelChoiceLabel(models.length, catalogueKnown()), ''),
       ...models.map((model) => dlg.option(model.name.trim() || model.id, model.id)),
@@ -757,8 +757,10 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     }
     accountStep = id || inlineHost || initialChoice ? 'connection' : 'provider'
     if (advanced) setDisclosureOpen(advanced, false)
-    if (restored && draftGuard.applyRestored(restored, kept, keptKey, presetKey, initialChoice).customLabel)
-      suggestedAccountLabel = undefined
+    if (restored) {
+      const applied = draftGuard.applyRestored(restored, kept, keptKey, presetKey, initialChoice)
+      suggestedAccountLabel = applied.suggestedLabel
+    }
     if (accountStep === 'provider') renderProviderChoices()
     if (!inlineHost) openAccountDialog()
     resetTest()
@@ -917,6 +919,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     clearOAuth: () => oauth.clear(),
     clearPreferredModelHint: () => {
       preferredModelHint = undefined
+      draftGuard.clearRestoredModel()
     },
     onResetFlags: (next) => {
       lastTestAuthFailed = false

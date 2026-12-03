@@ -145,6 +145,24 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
       probeVerified = false
       render()
     },
+    /** Ordered manually entered or quick-added model IDs, distinct from endpoint-discovered models. */
+    manualModels(): readonly string[] {
+      return chosen.filter((id) => manualIds.has(id))
+    },
+    /** Restore ordered manually added model IDs onto an in-memory connection draft for the same endpoint. */
+    restoreManual(ids: readonly string[], valid = endpointValid): void {
+      const clean = [...new Set(ids.filter((id) => MODEL_ID.test(id)))]
+      known.clear()
+      savedKnown.clear()
+      for (const id of clean) known.set(id, { id, name: id })
+      chosen = clean
+      manualIds = new Set(clean)
+      listed = []
+      error = undefined
+      probeVerified = false
+      endpointValid = valid
+      render()
+    },
     /** When the compatible endpoint changes, drop stale endpoint models and metadata while keeping manual IDs. */
     clearListed(): void {
       const kept = chosen.filter((id) => manualIds.has(id))

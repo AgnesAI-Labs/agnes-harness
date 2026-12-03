@@ -1,4 +1,4 @@
-import type { ConfigAccount, ConfigProvider } from '@agnes/protocol'
+import type { ConfigAccount, ConfigModel, ConfigProvider } from '@agnes/protocol'
 import {
   ACCOUNT_PAGE_IDS,
   isDisclosureOpen,
@@ -12,6 +12,7 @@ import type { WelcomeProviderChoice } from './account-selection.js'
 import {
   capturePreservedDraft,
   isSameDraftOrigin,
+  isValidCompatibleEndpoint,
   normalizeBaseUrl,
   type PreservedAccountDraft,
 } from './account-smart-defaults.js'
@@ -153,6 +154,8 @@ export type PreservedConnectionSnapshot = Readonly<{
   accountName: string
   customLabel: boolean
   networkTimeouts: Readonly<Record<string, number>>
+  compatibleManualModels: readonly string[]
+  selectedModel: string
   advancedOpen: boolean
   dirty: boolean
 }>
@@ -172,11 +175,22 @@ export function applyRestoredConnection(params: {
   accountNameInput: HTMLInputElement | undefined
   advancedEl: HTMLElement | undefined
   loadNetworkTimeouts(account: ConfigAccount | undefined): void
+  restoreCompatibleManual(ids: readonly string[], valid: boolean): void
   markCarried(sameOrigin: boolean, hasKey: boolean): void
-}): { customLabel: boolean } {
+}): { customLabel: boolean; suggestedLabel: string | undefined; selectedModel: string } {
   const { restored } = params
   params.baseUrlInput.value = restored.baseUrl
   if (params.accountNameInput) params.accountNameInput.value = restored.accountName
+  const sameCompatibleEndpoint =
+    params.isCompatible &&
+    params.providerId === restored.choice.id &&
+    normalizeBaseUrl(params.baseUrlInput.value) === normalizeBaseUrl(restored.baseUrl)
+  if (sameCompatibleEndpoint && restored.compatibleManualModels.length > 0) {
+    params.restoreCompatibleManual(
+      restored.compatibleManualModels,
+      isValidCompatibleEndpoint(params.baseUrlInput.value),
+    )
+  }
   const hasTimeoutEdit = Object.keys(restored.networkTimeouts).length > 0
   if (hasTimeoutEdit)
     params.loadNetworkTimeouts({ networkTimeouts: restored.networkTimeouts } as ConfigAccount)
@@ -201,7 +215,11 @@ export function applyRestoredConnection(params: {
       restored.advancedOpen || restored.customLabel || hasTimeoutEdit || baseUrlChanged,
     )
   }
-  return { customLabel: restored.customLabel }
+  return {
+    customLabel: restored.customLabel,
+    suggestedLabel: restored.customLabel ? undefined : restored.accountName || undefined,
+    selectedModel: sameCompatibleEndpoint || !params.isCompatible ? restored.selectedModel : '',
+  }
 }
 
 /** In-memory guard for unsaved account drafts across Settings close and Back/Forward navigation. */
@@ -216,6 +234,11 @@ export function createAccountDraftGuard(ctx: {
     load(account: ConfigAccount | undefined): void
     values(): Readonly<Record<string, number>>
   }
+  compatible: {
+    models(): readonly ConfigModel[]
+    manualModels(): readonly string[]
+    restoreManual(ids: readonly string[], valid: boolean): void
+  }
   keyAuth: { allowed(): boolean; markCarried(sameOrigin: boolean, hasKey: boolean): void }
   state(): {
     hasSelectedAccount: boolean
@@ -223,7 +246,6 @@ export function createAccountDraftGuard(ctx: {
     providers: readonly ConfigProvider[]
     presetKey: string
     suggestedAccountLabel: string | undefined
-    compatibleModelIds: readonly string[]
     modelInputsSignature: string
     isCompatible: boolean
     isOAuth: boolean
@@ -233,6 +255,7 @@ export function createAccountDraftGuard(ctx: {
   let draft: PreservedAccountDraft | undefined
   let choice: WelcomeProviderChoice | undefined
   let snapshot: PreservedConnectionSnapshot | undefined
+  let restoredModel: string | undefined
   let preset: RelayPreset | undefined
   let pendingClose = false
   let baseline = ''
@@ -241,7 +264,7 @@ export function createAccountDraftGuard(ctx: {
     return `${buildDraftSignature({
       ui: ctx.ui,
       accountName: ctx.accountName?.value,
-      compatibleModelIds: s.compatibleModelIds,
+      compatibleModelIds: s.isCompatible ? ctx.compatible.models().map((model) => model.id) : [],
       modelInputsSignature: s.modelInputsSignature,
     })}|${JSON.stringify(ctx.networkFields.values())}`
   }
@@ -258,6 +281,19 @@ export function createAccountDraftGuard(ctx: {
     clearSnapshot(): void {
       snapshot = undefined
     },
+    clearRestoredModel(): void {
+      restoredModel = undefined
+    },
+    preferredModel(models: readonly ConfigModel[], current: string): string {
+      if (current) {
+        restoredModel = undefined
+        return current
+      }
+      const candidate = restoredModel
+      if (!candidate || models.length === 0) return ''
+      restoredModel = undefined
+      return models.some((model) => model.id === candidate) ? candidate : ''
+    },
     setPreset(next: RelayPreset | undefined): void {
       preset = next
     },
@@ -265,6 +301,7 @@ export function createAccountDraftGuard(ctx: {
       draft = undefined
       choice = undefined
       snapshot = undefined
+      restoredModel = undefined
       preset = undefined
       pendingClose = false
     },
@@ -273,6 +310,7 @@ export function createAccountDraftGuard(ctx: {
         draft = undefined
         choice = undefined
         snapshot = undefined
+        restoredModel = undefined
       }
       preset = undefined
       pendingClose = false
@@ -304,9 +342,9 @@ export function createAccountDraftGuard(ctx: {
       keptKey: string,
       presetKey: string,
       initialChoice: WelcomeProviderChoice | undefined,
-    ): { customLabel: boolean } {
+    ): { customLabel: boolean; suggestedLabel: string | undefined } {
       const s = ctx.state()
-      return applyRestoredConnection({
+      const applied = applyRestoredConnection({
         restored,
         kept,
         keptKey,
@@ -320,8 +358,11 @@ export function createAccountDraftGuard(ctx: {
         accountNameInput: ctx.accountName,
         advancedEl: ctx.advanced,
         loadNetworkTimeouts: ctx.networkFields.load,
+        restoreCompatibleManual: ctx.compatible.restoreManual,
         markCarried: ctx.keyAuth.markCarried,
       })
+      restoredModel = applied.selectedModel || undefined
+      return { customLabel: applied.customLabel, suggestedLabel: applied.suggestedLabel }
     },
     capture(captureSnapshot = true): PreservedAccountDraft | undefined {
       const s = ctx.state()
@@ -349,6 +390,8 @@ export function createAccountDraftGuard(ctx: {
           accountName: ctx.accountName?.value ?? '',
           customLabel: Boolean(ctx.accountName && ctx.accountName.value !== s.suggestedAccountLabel),
           networkTimeouts: { ...ctx.networkFields.values() },
+          compatibleManualModels: s.isCompatible ? [...ctx.compatible.manualModels()] : [],
+          selectedModel: ctx.ui.models.value,
           advancedOpen: isDisclosureOpen(ctx.advanced),
           dirty: true,
         }
