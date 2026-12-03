@@ -1,16 +1,20 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
+import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
+import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolDef } from '@agnes/extension-api'
-import { mcpPublicToolName, mcpServerExtensionId } from '@agnes/extension-api/mcp-naming'
+import { mcpPublicToolName, mcpServerExtensionId, mcpStablePrefix } from '@agnes/extension-api/mcp-naming'
 import { describe, expect, it } from 'vitest'
 import {
   admitTurnMcpCatalog,
-  ensureTurnMcpBaseline,
   mcpCatalogAuthorized,
   restoreTurnMcpCatalog,
+  turnMcpBaselineEvent,
 } from '../src/execution/turn/mcp-catalog.js'
+import { createLoopContext } from '../src/loop/ports.js'
 import { ToolRegistry } from '../src/registry/tools.js'
-import { filteredTools, toolFilterRule } from '../src/step/tool-filter.js'
+import { filteredTools, restoreToolFilter, toolFilterRule } from '../src/step/tool-filter.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool } from './helpers/open-session.js'
 
 const ownerOf = (serverId: string) => ({
@@ -19,9 +23,9 @@ const ownerOf = (serverId: string) => ({
   packageIdentity: '@agnes/base',
 })
 
-function pingTool(name: string, description: string): ToolDef {
+function pingTool(name: string, description: string, readOnly = true): ToolDef {
   const base = readTool(async () => ({ content: [{ type: 'text', text: 'pong' }] })) as ToolDef
-  return { ...base, name, description }
+  return { ...base, name, description, meta: { ...base.meta, isReadOnly: readOnly } }
 }
 
 describe('turn MCP catalog admission', () => {
@@ -107,7 +111,10 @@ describe('turn MCP catalog admission', () => {
     turn.snapshot = session.currentTools().snapshot(session.lastSeq)
     await restoreTurnMcpCatalog(session, op, turn)
     expect(turn.snapshot.byName.has(early)).toBe(true)
-    await ensureTurnMcpBaseline(session)
+    expect(await session.scan({ type: 'x/core/mcp-catalog-baseline', toSeq: session.lastSeq })).toEqual([])
+    const event = await turnMcpBaselineEvent(session)
+    if (!event) throw new Error('expected a baseline')
+    await session.append([event])
     registry.add(pingTool(late, 'Late'), ownerOf('late'))
     turn.snapshot = session.currentTools().snapshot(session.lastSeq)
     await restoreTurnMcpCatalog(session, op, turn)
@@ -136,5 +143,350 @@ describe('turn MCP catalog admission', () => {
     const implicit = filteredTools(registry, () => filter)
     expect(view.snapshot(1).defs.find((tool) => tool.name === 'later')?.meta.deferLoading).toBe(false)
     expect(implicit.snapshot(1).defs.find((tool) => tool.name === 'later')?.meta.deferLoading).toBe(false)
+  })
+
+  it('authorizes only the effective intersection of one owned server', async () => {
+    const presetName = mcpPublicToolName('lookup', 'alpha')
+    const sessionName = mcpPublicToolName('lookup', 'beta')
+    const other = mcpPublicToolName('other', 'ping')
+    const application = mcpPublicToolName('application', 'ping')
+    const app = mcpPublicToolName('app', 'ping')
+    const preset = presetDefaults()
+    const opened = await openSession({
+      provider: fakeProvider([]),
+      preset: { ...preset, tools: { ...preset.tools, allow: [presetName, other, application] } },
+    })
+    const { session } = opened
+    expect(application.startsWith(mcpStablePrefix('app'))).toBe(false)
+    expect(app.startsWith(mcpStablePrefix('app'))).toBe(true)
+    expect(mcpCatalogAuthorized(session, 'lookup')).toBe(true)
+    expect(mcpCatalogAuthorized(session, 'app')).toBe(false)
+    expect(mcpCatalogAuthorized(session, 'application')).toBe(true)
+    session.toolFilter = { allow: [sessionName] }
+    expect(mcpCatalogAuthorized(session, 'lookup')).toBe(false)
+    expect(mcpCatalogAuthorized(session, 'other')).toBe(false)
+    session.toolFilter = { allow: [presetName], deny: [presetName] }
+    expect(mcpCatalogAuthorized(session, 'lookup')).toBe(false)
+    await session.close()
+    const open = await openSession({ provider: fakeProvider([]) })
+    open.session.toolFilter = { deny: [presetName] }
+    expect(mcpCatalogAuthorized(open.session, 'lookup')).toBe(true)
+    await open.session.close()
+
+    const roleTool = mcpPublicToolName('rolebox', 'ping')
+    const delegated = await openSession({
+      provider: fakeProvider([]),
+      preset: { ...preset, tools: { ...preset.tools, allow: [presetName] } },
+      roleDelegation: {
+        role: { ref: '@fixture/roles#reader', title: { en: 'Reader' } },
+        parentKey: 'parent',
+        actor,
+        tools: [roleTool],
+        generationLimit: 3,
+        maxFanOut: 2,
+        permission: 'read-only',
+        approvalPolicy: 'never',
+        parentPolicy: 'default',
+        parentTainted: false,
+        sandboxRequired: true,
+        filesystem: fakeSeams().sandbox.fsPolicy(),
+      },
+    })
+    expect(mcpCatalogAuthorized(delegated.session, 'rolebox')).toBe(true)
+    expect(mcpCatalogAuthorized(delegated.session, 'lookup')).toBe(false)
+    await delegated.session.close()
+    const emptyRole = await openSession({
+      provider: fakeProvider([]),
+      preset: { ...preset, tools: { ...preset.tools, allow: [presetName] } },
+      roleDelegation: {
+        role: { ref: '@fixture/roles#reader', title: { en: 'Reader' } },
+        parentKey: 'parent',
+        actor,
+        tools: [],
+        generationLimit: 3,
+        maxFanOut: 2,
+        permission: 'read-only',
+        approvalPolicy: 'never',
+        parentPolicy: 'default',
+        parentTainted: false,
+        sandboxRequired: true,
+        filesystem: fakeSeams().sandbox.fsPolicy(),
+      },
+    })
+    expect(mcpCatalogAuthorized(emptyRole.session, 'lookup')).toBe(false)
+    await emptyRole.session.close()
+  })
+})
+
+async function copyOf(opened: Awaited<ReturnType<typeof openSession>>) {
+  const rows = await scanAll((query) => opened.log.scan(query), { fromSeq: 1, toSeq: opened.log.lastSeq })
+  const opCells = structuredClone(opened.log.allRegisters().filter((row) => row.register === 'op.state'))
+  return MemoryStorage.fromEvents('k', rows, { opCells })
+}
+
+async function holdLog(session: Awaited<ReturnType<typeof openSession>>['session']) {
+  let release!: () => void
+  let entered!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const started = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const pending = session.d.log.append(
+    [session.ev('x/core/mcp-catalog-baseline', { turn: 0, tools: [] }, { ignorable: true })],
+    {
+      beforeCommit: async () => {
+        entered()
+        await gate
+      },
+    },
+  )
+  await started
+  return { release: () => release(), pending }
+}
+
+describe('MCP catalog durability', () => {
+  it('keeps a markerless turn on the legacy fallback and drops a tool registered after an empty baseline', async () => {
+    const registry = new ToolRegistry()
+    const early = mcpPublicToolName('early', 'ping')
+    const late = mcpPublicToolName('late', 'ping')
+    registry.add(pingTool(early, 'Early'), ownerOf('early'))
+    const opened = await openSession({ provider: fakeProvider([textTurn('later')]), registry })
+    const { session } = opened
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })
+    expect(await session.acceptInput()).toBe(true)
+    const historic = await copyOf(opened)
+    const reopened = await openSession({
+      provider: fakeProvider([textTurn('later')]),
+      registry: (() => {
+        const next = new ToolRegistry()
+        next.add(pingTool(early, 'Early'), ownerOf('early'))
+        return next
+      })(),
+      storage: historic,
+      key: 'k',
+      writerRunId: 'reopened',
+    })
+    await reopened.session.resume()
+    expect(reopened.session.turn?.snapshot.byName.has(early)).toBe(true)
+    await reopened.session.close()
+
+    const event = await turnMcpBaselineEvent(session)
+    expect(event?.data).toMatchObject({ tools: [{ name: early }] })
+    if (!event) throw new Error('expected a baseline')
+    await session.append([event])
+    registry.add(pingTool(late, 'Late'), ownerOf('late'))
+    const turn = session.turn
+    const op = session.op()
+    if (!turn || !op) throw new Error('expected an open turn')
+    turn.snapshot = session.currentTools().snapshot(session.lastSeq)
+    await restoreTurnMcpCatalog(session, op, turn)
+    expect(turn.snapshot.byName.has(early)).toBe(true)
+    expect(turn.snapshot.byName.has(late)).toBe(false)
+    await session.close()
+  })
+
+  it('shows a streamed model call the same tools after restart, including a later admission and a deny', async () => {
+    const registry = new ToolRegistry()
+    const early = mcpPublicToolName('early', 'ping')
+    const late = mcpPublicToolName('late', 'ping')
+    const admitted = mcpPublicToolName('admitted', 'ping')
+    registry.add(pingTool(early, 'Early'), ownerOf('early'))
+    const opened = await openSession({ provider: fakeProvider([textTurn('done')]), registry })
+    const { session } = opened
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })
+    expect(await session.acceptInput()).toBe(true)
+    const ctx = await createLoopContext(session)
+    const request = await ctx.prepareRequest({})
+    const events = []
+    for await (const event of ctx.model.stream(request, new AbortController().signal)) events.push(event)
+    expect(events.some((event) => event.type === 'done')).toBe(true)
+    registry.add(pingTool(late, 'Late'), ownerOf('late'))
+    registry.add(pingTool(admitted, 'Admitted'), ownerOf('admitted'))
+    await admitTurnMcpCatalog(session, 'admitted', new AbortController().signal)
+    const baseline = await session.scan({ type: 'x/core/mcp-catalog-baseline', toSeq: session.lastSeq })
+    expect(baseline).toHaveLength(1)
+    expect(baseline[0]?.data).toMatchObject({ tools: [{ name: early }] })
+    const stored = await copyOf(opened)
+    const restarted = await openSession({
+      provider: fakeProvider([textTurn('after')]),
+      registry: (() => {
+        const next = new ToolRegistry()
+        next.add(pingTool(early, 'Early'), ownerOf('early'))
+        next.add(pingTool(late, 'Late'), ownerOf('late'))
+        next.add(pingTool(admitted, 'Admitted'), ownerOf('admitted'))
+        return next
+      })(),
+      storage: stored,
+      key: 'k',
+      writerRunId: 'reopened',
+    })
+    await restarted.session.resume()
+    expect(restarted.session.turn?.snapshot.byName.has(early)).toBe(true)
+    expect(restarted.session.turn?.snapshot.byName.has(admitted)).toBe(true)
+    expect(restarted.session.turn?.snapshot.byName.has(late)).toBe(false)
+    await restarted.session.close()
+    await session.setToolFilter({ deny: [early] })
+    const deniedStore = await copyOf(opened)
+    const denied = await openSession({
+      provider: fakeProvider([textTurn('after')]),
+      registry: (() => {
+        const next = new ToolRegistry()
+        next.add(pingTool(early, 'Early'), ownerOf('early'))
+        next.add(pingTool(admitted, 'Admitted'), ownerOf('admitted'))
+        return next
+      })(),
+      storage: deniedStore,
+      key: 'k',
+      writerRunId: 'denied',
+    })
+    await restoreToolFilter(denied.session)
+    await denied.session.resume()
+    expect(denied.session.turn?.snapshot.byName.has(early)).toBe(false)
+    expect(denied.session.turn?.snapshot.byName.has(admitted)).toBe(true)
+    await denied.session.close()
+    await session.close()
+  })
+
+  it('does not restore an admission refused before it commits, and keeps one that did', async () => {
+    const registry = new ToolRegistry()
+    const name = mcpPublicToolName('lookup', 'ping')
+    const opened = await openSession({ provider: fakeProvider([textTurn('later')]), registry })
+    const { session } = opened
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })
+    expect(await session.acceptInput()).toBe(true)
+    const baseline = await turnMcpBaselineEvent(session)
+    if (!baseline) throw new Error('expected an empty baseline')
+    expect(baseline.data).toMatchObject({ tools: [] })
+    await session.append([baseline])
+    registry.add(pingTool(name, 'Ping'), ownerOf('lookup'))
+    const held = await holdLog(session)
+    const controller = new AbortController()
+    const admission = admitTurnMcpCatalog(session, 'lookup', controller.signal)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    controller.abort()
+    held.release()
+    await expect(admission).rejects.toMatchObject({ name: 'AbortError' })
+    await held.pending
+    expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
+    expect(session.turn?.snapshot.byName.has(name)).toBe(false)
+    const refused = await copyOf(opened)
+    const reopened = await openSession({
+      provider: fakeProvider([textTurn('later')]),
+      registry: (() => {
+        const next = new ToolRegistry()
+        next.add(pingTool(name, 'Ping'), ownerOf('lookup'))
+        return next
+      })(),
+      storage: refused,
+      key: 'k',
+      writerRunId: 'reopened',
+    })
+    await reopened.session.resume()
+    expect(reopened.session.turn?.snapshot.byName.has(name)).toBe(false)
+    await reopened.session.close()
+    await session.close()
+
+    const positive = new AbortController()
+    const storage = new MemoryStorage()
+    const proxy = new Proxy(storage, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver) as unknown
+        if (property !== 'commit') return typeof value === 'function' ? value.bind(target) : value
+        return async (key: string, tx: { events?: Array<{ type?: string }> }) => {
+          const committed = await (value as MemoryStorage['commit']).call(target, key, tx as never)
+          if (tx.events?.some((event) => event.type === 'x/core/mcp-catalog-admitted')) positive.abort()
+          return committed
+        }
+      },
+    }) as MemoryStorage
+    const live = new ToolRegistry()
+    const committed = await openSession({
+      provider: fakeProvider([textTurn('later')]),
+      registry: live,
+      storage: proxy,
+    })
+    await committed.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })
+    expect(await committed.session.acceptInput()).toBe(true)
+    const empty = await turnMcpBaselineEvent(committed.session)
+    if (!empty) throw new Error('expected an empty baseline')
+    await committed.session.append([empty])
+    live.add(pingTool(name, 'Ping'), ownerOf('lookup'))
+    await expect(admitTurnMcpCatalog(committed.session, 'lookup', positive.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(committed.session.turn?.snapshot.byName.has(name)).toBe(true)
+    expect(
+      await committed.session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: committed.session.lastSeq }),
+    ).toHaveLength(1)
+    const kept = await copyOf(committed)
+    const restored = await openSession({
+      provider: fakeProvider([textTurn('later')]),
+      registry: (() => {
+        const next = new ToolRegistry()
+        next.add(pingTool(name, 'Ping'), ownerOf('lookup'))
+        return next
+      })(),
+      storage: kept,
+      key: 'k',
+      writerRunId: 'reopened',
+    })
+    await restored.session.resume()
+    expect(restored.session.turn?.snapshot.byName.has(name)).toBe(true)
+    await restored.session.close()
+    await committed.session.close()
+  })
+
+  it('drops an admission whose turn or eligibility changed before commit and leaves the log usable', async () => {
+    const registry = new ToolRegistry()
+    const name = mcpPublicToolName('lookup', 'ping')
+    const preset = presetDefaults()
+    const opened = await openSession({
+      provider: fakeProvider([textTurn('later')]),
+      registry,
+      preset: { ...preset, tools: { ...preset.tools, allow: [name, 'read'] } },
+    })
+    const { session } = opened
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })
+    expect(await session.acceptInput()).toBe(true)
+    const baseline = await turnMcpBaselineEvent(session)
+    if (!baseline) throw new Error('expected a baseline')
+    await session.append([baseline])
+    const remove = registry.add(pingTool(name, 'Ping one', true), ownerOf('lookup'))
+    const held = await holdLog(session)
+    const changed = admitTurnMcpCatalog(session, 'lookup', new AbortController().signal)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    remove()
+    registry.add(pingTool(name, 'Ping two', false), ownerOf('lookup'))
+    held.release()
+    await changed
+    await held.pending
+    expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
+    expect(session.turn?.snapshot.byName.has(name)).toBe(false)
+
+    const saved = session.turn
+    const again = await holdLog(session)
+    const replaced = admitTurnMcpCatalog(session, 'lookup', new AbortController().signal)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    session.turn = null
+    again.release()
+    await replaced
+    await again.pending
+    session.turn = saved
+    expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
+
+    const narrowed = await holdLog(session)
+    const hidden = admitTurnMcpCatalog(session, 'lookup', new AbortController().signal)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    session.toolFilter = { deny: [name] }
+    narrowed.release()
+    await hidden
+    await narrowed.pending
+    expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
+    await session.append([
+      session.ev('x/core/mcp-catalog-baseline', { turn: 0, tools: [] }, { ignorable: true }),
+    ])
+    await session.close()
   })
 })

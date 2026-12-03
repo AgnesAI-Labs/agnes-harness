@@ -3,6 +3,7 @@ import { MemNamespace, MemTable } from '@agnes/base/testkit'
 import type { McpServerDefinitionInput } from '@agnes/protocol'
 import * as workerResources from '@agnes/resource-control-worker'
 import { describe, expect, it, vi } from 'vitest'
+import { explicitTurnTools } from '../src/explicit-turn-tools.js'
 import { withMcpCatalogReadScope } from '../src/mcp-catalog-scope.js'
 import { leaseMcpConnection } from '../src/mcp-connection-pool.js'
 import { createMcpInitialCatalogs } from '../src/mcp-initial-catalogs.js'
@@ -650,5 +651,78 @@ describe('createMcpInitialCatalogs', () => {
     expect(joined).toBe(true)
     catalogs.track(new Promise(() => undefined), 0)
     await catalogs.settle()
+  })
+})
+
+describe('explicitTurnTools', () => {
+  const source = { layer: 'session' as const, name: 'tool-filter' }
+  const capability = (id: string, enabled: boolean, rule: string) => ({
+    id,
+    enabled,
+    reasons: [{ source, rule }],
+  })
+  const host = (tools: ReturnType<typeof capability>[] = []) =>
+    ({ sessionCapabilities: () => ({ tools }) }) as never
+  const session = (over: Record<string, unknown> = {}) =>
+    ({ key: 'k', preset: { tools: {} }, toolFilter: {}, ...over }) as never
+
+  it('waits on the effective intersection and a real capability deny', () => {
+    const preset = mcpPublicToolName('lookup', 'alpha')
+    const narrowed = mcpPublicToolName('lookup', 'beta')
+    const role = mcpPublicToolName('rolebox', 'ping')
+    const hidden = mcpPublicToolName('lookup', 'hidden')
+    const denied = mcpPublicToolName('lookup', 'denied')
+    expect(
+      explicitTurnTools(
+        session({
+          preset: { tools: { allow: [preset, narrowed, hidden] } },
+          toolFilter: { allow: [narrowed, hidden] },
+        }),
+        host([capability(hidden, false, 'tool-unavailable')]),
+      ),
+    ).toEqual([narrowed, hidden])
+    expect(
+      explicitTurnTools(
+        session({
+          preset: { tools: { allow: [preset] } },
+          toolFilter: { allow: [narrowed] },
+        }),
+        host(),
+      ),
+    ).toEqual([])
+    expect(
+      explicitTurnTools(
+        session({
+          preset: { tools: { allow: [preset] } },
+          roleAuthority: { tools: { ids: [role] } },
+        }),
+        host(),
+      ),
+    ).toEqual([role])
+    expect(
+      explicitTurnTools(
+        session({
+          preset: { tools: { allow: [preset] } },
+          roleAuthority: { tools: { ids: [] } },
+        }),
+        host([capability(preset, false, 'tool-unavailable')]),
+      ),
+    ).toEqual([])
+    expect(explicitTurnTools(session(), host([capability(hidden, false, 'tool-unavailable')]))).toEqual([
+      hidden,
+    ])
+    expect(explicitTurnTools(session(), host([capability(denied, false, 'session-deny')]))).toEqual([])
+    expect(
+      explicitTurnTools(
+        session({ preset: { tools: { allow: [preset, denied] } } }),
+        host([capability(denied, false, 'session-deny')]),
+      ),
+    ).toEqual([preset])
+    expect(
+      explicitTurnTools(
+        session({ preset: { tools: { allow: [preset] } }, toolFilter: { deny: [preset] } }),
+        host(),
+      ),
+    ).toEqual([])
   })
 })

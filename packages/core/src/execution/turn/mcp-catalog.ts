@@ -1,5 +1,6 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
+import type { EventInput } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import { mcpServerExtensionId, mcpStablePrefix } from '@agnes/extension-api/mcp-naming'
 import type { RegisteredTool, RegistrySnapshot } from '../../registry/tools.js'
@@ -26,18 +27,30 @@ function isOwnedMcpTool(tool: RegisteredTool, owner: string): boolean {
   return isMcpTool(tool) && tool.source.source === owner
 }
 
-function allowsPrefix(names: readonly string[] | undefined, prefix: string): boolean {
-  return names === undefined || names.some((name) => name.startsWith(prefix))
+/**
+ * Names a turn may wait on. A role ceiling replaces the preset allow. A session allow only narrows.
+ * Denies apply whenever an allow list exists. No allow list leaves discovery open; dispatch still gates.
+ */
+function effectiveCatalogNames(s: SessionImpl): readonly string[] | undefined {
+  const role = s.roleAuthority?.tools.ids
+  const preset = s.preset.tools.allow
+  const sessionAllow = s.toolFilter.allow
+  if (role === undefined && preset === undefined && sessionAllow === undefined) return undefined
+  const base = role ?? preset ?? sessionAllow ?? []
+  const narrowed =
+    (role !== undefined || preset !== undefined) && sessionAllow !== undefined
+      ? base.filter((name) => sessionAllow.includes(name))
+      : base
+  const deny = new Set(s.toolFilter.deny ?? [])
+  return deny.size ? narrowed.filter((name) => !deny.has(name)) : narrowed
 }
 
-/** Deny lists name exact tools and do not block waiting for a server. An absent allow list permits it. */
+/** A server is waited on only when the effective tool set names that server's own prefix. */
 export function mcpCatalogAuthorized(s: SessionImpl, serverId: string): boolean {
+  const names = effectiveCatalogNames(s)
+  if (names === undefined) return true
   const prefix = mcpStablePrefix(serverId)
-  return (
-    allowsPrefix(s.preset.tools.allow, prefix) &&
-    allowsPrefix(s.toolFilter.allow, prefix) &&
-    allowsPrefix(s.roleAuthority?.tools.ids, prefix)
-  )
+  return names.some((name) => name.startsWith(prefix))
 }
 
 /** Ports handed only to the attested built-in discovery tool. */
@@ -98,11 +111,15 @@ function trustedTurnRows(rows: readonly { origin?: string; trust?: string; data?
   })
 }
 
-/** Record the MCP tools this turn can already see, once, before the first model request. */
-export async function ensureTurnMcpBaseline(s: SessionImpl): Promise<void> {
+/**
+ * The first MCP visibility for this turn, including an unambiguous empty list.
+ * Undefined when this turn already has a baseline or has no open operation.
+ * The caller writes it in the same transaction as the model request.
+ */
+export async function turnMcpBaselineEvent(s: SessionImpl): Promise<EventInput | undefined> {
   const turn = s.turn
   const op = s.op()
-  if (!turn || !op) return
+  if (!turn || !op) return undefined
   const rows = trustedTurnRows(
     await scanAll((query) => s.d.log.scan(query), {
       type: BASELINE,
@@ -112,12 +129,20 @@ export async function ensureTurnMcpBaseline(s: SessionImpl): Promise<void> {
     }),
     op.meta.turn,
   )
-  if (rows.length) return
+  if (rows.length) return undefined
   const tools = [...turn.snapshot.byName.values()]
     .filter((tool) => isMcpTool(tool))
     .map((tool) => ({ name: tool.name, fingerprint: tool.definitionFingerprint, owner: tool.source.source }))
     .sort((a, b) => a.name.localeCompare(b.name))
-  await s.d.log.append([s.ev(BASELINE, { turn: op.meta.turn, tools }, { ignorable: true })])
+  return s.ev(BASELINE, { turn: op.meta.turn, tools }, { ignorable: true })
+}
+
+/** A refusal observed before storage. It is not an admission and does not fault the ledger. */
+class CatalogAdmissionRefused extends Error {
+  constructor() {
+    super('mcp catalog admission refused before commit')
+    this.name = 'CatalogAdmissionRefused'
+  }
 }
 
 /** Admit one server's tools into the open turn after discovery waited for that server's catalog. */
@@ -145,13 +170,39 @@ export async function admitTurnMcpCatalog(
   }))
   if (!tools.length) return
   const fingerprints = new Map(tools.map((tool) => [tool.name, tool.fingerprint]))
-  await s.d.log.append([s.ev(ADMITTED, { turn: op.meta.turn, serverId, tools }, { ignorable: true })])
+  const stillEligible = () => {
+    const now = eligible().map((tool) => ({
+      name: tool.name,
+      fingerprint: tool.definitionFingerprint,
+      owner,
+    }))
+    return (
+      now.length === tools.length && now.every((tool) => fingerprints.get(tool.name) === tool.fingerprint)
+    )
+  }
+  try {
+    await s.d.log.append([s.ev(ADMITTED, { turn: op.meta.turn, serverId, tools }, { ignorable: true })], {
+      commitCheck: () => {
+        signal.throwIfAborted()
+        if (
+          s.turn !== turn ||
+          s.op()?.meta.turn !== op.meta.turn ||
+          !mcpCatalogAuthorized(s, serverId) ||
+          !stillEligible()
+        )
+          throw new CatalogAdmissionRefused()
+      },
+    })
+  } catch (error) {
+    if (error instanceof CatalogAdmissionRefused) return
+    throw error
+  }
+  if (s.turn === turn && s.op()?.meta.turn === op.meta.turn)
+    turn.snapshot = merge(
+      turn.snapshot,
+      eligible().filter((tool) => fingerprints.get(tool.name) === tool.definitionFingerprint),
+    )
   signal.throwIfAborted()
-  if (s.turn !== turn || s.op()?.meta.turn !== op.meta.turn) return
-  turn.snapshot = merge(
-    turn.snapshot,
-    eligible().filter((tool) => fingerprints.get(tool.name) === tool.definitionFingerprint),
-  )
 }
 
 function legacyRestore(turn: Turn, rows: readonly { data?: unknown }[], turnId: number): void {

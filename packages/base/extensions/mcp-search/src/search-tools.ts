@@ -82,13 +82,8 @@ async function joinDiscoveredCatalog(
   }
   ctx.signal.throwIfAborted()
   if (match.state() !== 'ready') return
-  try {
-    // Core drops the call when every new tool is already visible or ineligible.
-    await ctx.tools.admitMcpCatalog(match.id)
-  } catch (error) {
-    if (hardCatalogError(error)) throw error
-    // A revoked or filtered catalog stays soft; search continues with what is visible.
-  }
+  // Core drops a call that committed nothing. An unexpected admission failure is not that case.
+  await ctx.tools.admitMcpCatalog(match.id)
 }
 
 const asksForSkills = (query: string): boolean => {
