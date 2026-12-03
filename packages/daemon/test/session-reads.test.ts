@@ -15,7 +15,13 @@ import { createExtensionActivationBarrier } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
 import { hashDirectory, type RuntimePluginSnapshot } from '@agnes/package-manager'
 import { buildRuntimeTarget, createPluginRow } from '@agnes/plugin-runtime/host'
-import { attachmentLink, type EventEnvelope, rpcError, sessionArtifactRoots } from '@agnes/protocol'
+import {
+  attachmentLink,
+  type EventEnvelope,
+  rpcError,
+  sessionArtifactRoots,
+  workerGeneration,
+} from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
 import { DEFAULT_LIMITS } from '../src/supervisor/config.js'
@@ -938,6 +944,176 @@ describe('session channels resilient unbind and offline archive detach', () => {
       spawnedWithPid.exitCode = 1
       spawnedWithPid.emit('exit', 1, null)
       expect(pool8Pid.hasLiveHostProcess('@shared')).toBe(false)
+
+      // 9. Entering waitForExitRecovery(), waitForGenerationExit(), or startWorker() BEFORE an async
+      //    spawn() 'error' fires on an unspawned child (pid === undefined) must settle immediately on
+      //    'error' instead of deadlocking/timing out, while a live child (pid !== undefined) emitting
+      //    'error' must still wait for 'exit'.
+      const pool9Enoent = new WorkerPool({
+        workerEntry: '/unused/worker.js',
+        execPath: join(tmpdir(), `agh-missing-node-binary-race-${process.pid}-${Date.now()}`),
+        config: {
+          profileName: 'p',
+          dataDir: '/unused',
+          socketPath: '/unused/client.sock',
+          workersSocketPath: '/unused/worker.sock',
+          limits: DEFAULT_LIMITS,
+        },
+        profile: { name: 'p', hash: 'h-enoent-race' } as never,
+        profileFile: '/unused/profile.json',
+        clock: () => 0,
+        onEvent: () => undefined,
+        onRequest: async () => undefined,
+        notices: { emit() {} },
+      })
+      const acquiringEnoent = pool9Enoent.acquireSharedWorker().catch((error: unknown) => error)
+      // Advance one microtask so acquireWorker() has called real node:child_process.spawn() and
+      // stored slot.child BEFORE nextTick delivers the async ENOENT 'error' event.
+      await Promise.resolve()
+      expect(pool9Enoent.hasHostActivity('@shared')).toBe(true)
+      expect(pool9Enoent.hasLiveHostProcess('@shared')).toBe(true)
+      const recoveryEnoent = pool9Enoent.waitForExitRecovery()
+      const genExitEnoent = pool9Enoent.waitForGenerationExit('@shared', workerGeneration(1), 500)
+      let recoveryTimer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await expect(
+          Promise.race([
+            recoveryEnoent.then(() => 'settled'),
+            new Promise<string>((resolve) => {
+              recoveryTimer = setTimeout(() => resolve('timeout'), 250)
+            }),
+          ]),
+        ).resolves.toBe('settled')
+      } finally {
+        clearTimeout(recoveryTimer)
+      }
+      await expect(genExitEnoent).resolves.toBe(true)
+      const enoentErr = await acquiringEnoent
+      expect(enoentErr).toBeInstanceOf(Error)
+      expect((enoentErr as Error).message).toMatch(/failed to spawn/)
+
+      // Live child (pid !== undefined) emitting 'error' must keep waiting for 'exit'.
+      const livePidChild = Object.assign(new EventEmitter(), {
+        pid: 424243,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        stdio: [null, null, null, null],
+        kill: vi.fn(() => true),
+      }) as unknown as ChildProcess &
+        EventEmitter & { pid: number; exitCode: number | null; signalCode: NodeJS.Signals | null }
+      const pool9Pid = new WorkerPool({
+        workerEntry: '/unused/worker.js',
+        config: {
+          profileName: 'p',
+          dataDir: '/unused',
+          socketPath: '/unused/client.sock',
+          workersSocketPath: '/unused/worker.sock',
+          limits: DEFAULT_LIMITS,
+        },
+        profile: { name: 'p', hash: 'h-pid-wait' } as never,
+        profileFile: '/unused/profile.json',
+        clock: () => 0,
+        onEvent: () => undefined,
+        onRequest: async () => undefined,
+        notices: { emit() {} },
+        spawn: (() => livePidChild) as never,
+      })
+      const acquiringPid = pool9Pid.acquireSharedWorker().catch((error: unknown) => error)
+      await Promise.resolve()
+      expect(pool9Pid.hasLiveHostProcess('@shared')).toBe(true)
+      let pidRecoverySettled = false
+      const pidRecovery = pool9Pid.waitForExitRecovery().then(() => {
+        pidRecoverySettled = true
+      })
+      const pidGenExit = pool9Pid.waitForGenerationExit('@shared', workerGeneration(1), 50)
+      livePidChild.emit('error', new Error('EPIPE ipc error'))
+      const pidErr = await acquiringPid
+      expect(pidErr).toBeInstanceOf(Error)
+      expect((pidErr as Error).message).toMatch(/EPIPE ipc error/)
+      await expect(pidGenExit).resolves.toBe(false)
+      expect(pidRecoverySettled).toBe(false)
+      livePidChild.exitCode = 1
+      livePidChild.emit('exit', 1, null)
+      await pidRecovery
+      expect(pidRecoverySettled).toBe(true)
+      await expect(pool9Pid.waitForGenerationExit('@shared', workerGeneration(1), 50)).resolves.toBe(true)
+
+      // startWorker() re-entry while prior unspawned slot.child (pid === undefined) has not yet
+      // emitted async 'error' must wake up via waitForWorkerExit(cur.child) instead of deadlocking.
+      const delayedUnspawned = Object.assign(new EventEmitter(), {
+        pid: undefined as number | undefined,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        stdio: [null, null, null, null],
+        kill: vi.fn(() => false),
+      }) as unknown as ChildProcess & EventEmitter
+      const replacementChild = Object.assign(new EventEmitter(), {
+        pid: 424244,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        stdio: [null, null, null, null],
+        kill: vi.fn(() => true),
+      }) as unknown as ChildProcess &
+        EventEmitter & { exitCode: number | null; signalCode: NodeJS.Signals | null }
+      const [retryPoolSide, retryWorkerSide] = duplexPair()
+      let spawnCount = 0
+      const pool9Retry = new WorkerPool({
+        workerEntry: '/unused/worker.js',
+        config: {
+          profileName: 'p',
+          dataDir: '/unused',
+          socketPath: '/unused/client.sock',
+          workersSocketPath: '/unused/worker.sock',
+          limits: { ...DEFAULT_LIMITS, workerStartupMs: 25 },
+        },
+        profile: { name: 'p', hash: 'h-start-race' } as never,
+        profileFile: '/unused/profile.json',
+        clock: () => 0,
+        onEvent: () => undefined,
+        onRequest: async () => undefined,
+        notices: { emit() {} },
+        spawn: ((_cmd: string, _args: readonly string[], opts: { env?: NodeJS.ProcessEnv }) => {
+          spawnCount++
+          if (spawnCount === 1) return delayedUnspawned
+          const token = opts.env?.AGNES_WORKER_TOKEN ?? ''
+          queueMicrotask(() => {
+            pool9Retry.adopt(retryPoolSide)
+            retryWorkerSide.write(
+              encodeFrame({
+                kind: 'hello',
+                token,
+                workerKey: '@shared',
+                workerKind: 'session',
+                workerGeneration: 2,
+                profileHash: 'h-start-race',
+              }),
+            )
+          })
+          return replacementChild
+        }) as never,
+      })
+      let retryTimer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await expect(pool9Retry.acquireSharedWorker()).rejects.toThrow(/did not hello/)
+        const retryAcquire = pool9Retry.acquireSharedWorker()
+        await Promise.resolve()
+        await Promise.resolve()
+        delayedUnspawned.emit('error', Object.assign(new Error('spawn EAGAIN'), { code: 'EAGAIN' }))
+        const retryOutcome = await Promise.race([
+          retryAcquire.then(() => 'acquired'),
+          new Promise<string>((resolve) => {
+            retryTimer = setTimeout(() => resolve('timeout'), 250)
+          }),
+        ])
+        expect(retryOutcome).toBe('acquired')
+        expect(spawnCount).toBe(2)
+      } finally {
+        clearTimeout(retryTimer)
+        replacementChild.exitCode = 0
+        replacementChild.emit('exit', 0, null)
+        retryPoolSide.destroy()
+        retryWorkerSide.destroy()
+      }
     } finally {
       await tables.close()
     }

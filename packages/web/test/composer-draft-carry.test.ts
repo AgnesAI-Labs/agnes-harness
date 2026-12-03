@@ -1450,7 +1450,8 @@ it('preserves bindInFlight across edits, clears same-target draft on confirmed b
   expect(draftChannelState.getSnapshot().pendingSessionId).toBeUndefined()
   expect(draftChannelState.getSnapshot().bindInFlight).toBeUndefined()
 
-  // 1b. Editing mode while channels.sessionList is in flight and returns alreadyBound clears same-session/target draft cleanly.
+  // 1b. Round 6 #4: editing mode or cancelling while channels.sessionList is in flight MUST check epoch BEFORE
+  // treating refreshed.alreadyBound as a confirmed match — aborting fail-closed and preserving the edited selection.
   resetDraftChannelRuntime()
   draftChannelState.setWorkspace('/work/r4')
   draftChannelState.select({
@@ -1491,12 +1492,51 @@ it('preserves bindInFlight across edits, clears same-target draft on confirmed b
   expect(draftChannelState.getSnapshot().bindInFlight).toBe(true)
 
   resolveAlreadyList(makeListResponse(5, true))
-  await expect(alreadyPromise).resolves.toBe(true)
+  await expect(alreadyPromise).rejects.toThrow('Draft channel binding cancelled')
   expect(alreadyCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(0)
-  expect(draftChannelState.getSnapshot().selection).toBeUndefined()
-  expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
-  expect(draftChannelState.getSnapshot().pendingSessionId).toBeUndefined()
+  expect(draftChannelState.getSnapshot().selection?.mode).toBe('notify-approve')
+  expect(draftChannelState.getSnapshot().pendingSessionId).toBe('sess-r4-already')
   expect(draftChannelState.getSnapshot().bindInFlight).toBeUndefined()
+
+  // Also verify mid-refresh cancellation (clear()) rejects fail-closed even when sessionList returns alreadyBound: true.
+  let resolveCancelAlreadyList!: (value: unknown) => void
+  const cancelAlreadyCall = vi.fn(async (method: string) => {
+    if (method === 'channels.sessionList') {
+      return new Promise((resolve) => {
+        resolveCancelAlreadyList = resolve
+      })
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const cancelAlreadyPromise = bindPendingDraftChannel({
+    sessionId: 'sess-r4-already',
+    createdInThisSubmit: false,
+    channelCall: cancelAlreadyCall as unknown as ChannelCaller,
+  })
+  await vi.waitFor(() => expect(resolveCancelAlreadyList).toBeTypeOf('function'))
+  draftChannelState.clear()
+  resolveCancelAlreadyList({
+    channels: [
+      {
+        extension: 'plugin/feishu',
+        providerId: 'feishu',
+        instances: [
+          {
+            id: 'bot-r4',
+            label: 'R4 Bot',
+            version: 5,
+            connection: { channel: 'connected', daemon: 'connected' },
+            targets: [{ id: targetId, label: 'R4 Chat', confirmed: true, unavailable: false }],
+            bindings: [
+              { targetId, label: 'R4 Chat', mode: 'notify-approve', verbosity: 'concise', state: 'active' },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+  await expect(cancelAlreadyPromise).rejects.toThrow('Draft channel binding cancelled')
+  expect(cancelAlreadyCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(0)
 
   // 1c. Safety invariant: settling a confirmed bind for sess-r4-old MUST NOT clear a brand-new draft even with the same target.
   resetDraftChannelRuntime()
@@ -1941,4 +1981,376 @@ it('preserves bindInFlight across edits, clears same-target draft on confirmed b
   await expect(newerPromise).resolves.toBe(true)
   expect(draftChannelState.getSnapshot().bindInFlight).toBeUndefined()
   expect(draftChannelState.getSnapshot().bindInFlightSessionId).toBeUndefined()
+})
+
+it('preserves active draft binds across clear/workspace/select and concurrent sessions, eliminates submit-retry microtask window fail-closed, and scopes banner create-now retrying state by sessionId', async () => {
+  document.documentElement.lang = 'en'
+  const targetId = 'a'.repeat(32)
+
+  // 1. Round 6 #1: active draft binds survive clear(), setWorkspace(), resetForWorkspace(), select(), and concurrent S2 bind.
+  resetDraftChannelRuntime()
+  draftChannelState.setWorkspace('/work/r6-a')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r6',
+    targetId,
+    targetLabel: 'R6 Chat S1',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 1,
+  })
+  draftChannelState.attachPendingSession('sess-r6-1')
+
+  let resolveS1!: () => void
+  let resolveS2!: () => void
+  const multiCall = vi.fn(async (method: string, params: { sessionId?: string }) => {
+    if (method === 'channels.sessionBind') {
+      await new Promise<void>((resolve) => {
+        if (params.sessionId === 'sess-r6-1') resolveS1 = resolve
+        else resolveS2 = resolve
+      })
+      return { version: 2, bindings: [] }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+
+  const bindS1 = bindPendingDraftChannel({
+    sessionId: 'sess-r6-1',
+    createdInThisSubmit: false,
+    channelCall: multiCall as unknown as ChannelCaller,
+  })
+  await vi.waitFor(() => expect(resolveS1).toBeTypeOf('function'))
+  expect(draftChannelState.isDraftBindInFlight('sess-r6-1')).toBe(true)
+  expect(draftChannelState.getSnapshot().activeDraftBindSessionIds).toContain('sess-r6-1')
+
+  draftChannelState.clear()
+  expect(draftChannelState.isDraftBindInFlight('sess-r6-1')).toBe(true)
+  expect(draftChannelState.getSnapshot().activeDraftBindSessionIds).toContain('sess-r6-1')
+
+  draftChannelState.setWorkspace('/work/r6-b')
+  expect(draftChannelState.isDraftBindInFlight('sess-r6-1')).toBe(true)
+  expect(draftChannelState.getSnapshot().activeDraftBindSessionIds).toContain('sess-r6-1')
+
+  draftChannelState.resetForWorkspace('/work/r6-c')
+  expect(draftChannelState.isDraftBindInFlight('sess-r6-1')).toBe(true)
+  expect(draftChannelState.getSnapshot().activeDraftBindSessionIds).toContain('sess-r6-1')
+
+  // Start a second concurrent draft bind on sess-r6-2 while sess-r6-1 is still in flight.
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r6',
+    targetId: 'b'.repeat(32),
+    targetLabel: 'R6 Chat S2',
+    mode: 'notify-approve',
+    verbosity: 'concise',
+    expectedVersion: 2,
+  })
+  expect(draftChannelState.isDraftBindInFlight('sess-r6-1')).toBe(true)
+  const bindS2 = bindPendingDraftChannel({
+    sessionId: 'sess-r6-2',
+    createdInThisSubmit: true,
+    channelCall: multiCall as unknown as ChannelCaller,
+  })
+  await vi.waitFor(() => expect(resolveS2).toBeTypeOf('function'))
+  expect(draftChannelState.isDraftBindInFlight('sess-r6-1')).toBe(true)
+  expect(draftChannelState.isDraftBindInFlight('sess-r6-2')).toBe(true)
+  expect(draftChannelState.getSnapshot().activeDraftBindSessionIds).toEqual(
+    expect.arrayContaining(['sess-r6-1', 'sess-r6-2']),
+  )
+
+  // Settle S2 first -> S2 unlocks while S1 stays locked!
+  resolveS2()
+  await expect(bindS2).resolves.toBe(true)
+  expect(draftChannelState.isDraftBindInFlight('sess-r6-2')).toBe(false)
+  expect(draftChannelState.isDraftBindInFlight('sess-r6-1')).toBe(true)
+  expect(draftChannelState.getSnapshot().activeDraftBindSessionIds).toEqual(['sess-r6-1'])
+
+  // User starts a newer draft on S3 (even with same targetId) before S1 settles -> S1 completion must NOT clear S3.
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r6',
+    targetId,
+    targetLabel: 'R6 Chat S3',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 3,
+  })
+  draftChannelState.attachPendingSession('sess-r6-3')
+  resolveS1()
+  await expect(bindS1).resolves.toBe(true)
+  expect(draftChannelState.isDraftBindInFlight('sess-r6-1')).toBe(false)
+  expect(draftChannelState.getSnapshot().activeDraftBindSessionIds).toBeUndefined()
+  expect(draftChannelState.getSnapshot().selection?.targetLabel).toBe('R6 Chat S3')
+  expect(draftChannelState.getSnapshot().pendingSessionId).toBe('sess-r6-3')
+
+  // 2. Round 6 #3: same-tick submit-mode Retry + Cancel / programmatic clear() fails closed with zero microtask gap.
+  resetDraftChannelRuntime()
+  const binding3 = new SessionBindingOwner()
+  const submissions3 = new SubmissionOwner(binding3)
+  const prompt3 = vi.fn(async () => ({ reason: 'completed' }))
+  const session3 = {
+    id: 'sess-r6-retry',
+    prompt: prompt3,
+    pendingCommands: vi.fn(async () => []),
+    setModel: vi.fn(async () => ({ effectiveFromSeq: 1 })),
+    setYolo: vi.fn(async () => ({ effectiveFromSeq: 1 })),
+  } as unknown as Session
+  const sessionNew3 = vi.fn(async () => session3)
+  let failOnce3 = true
+  let resolveRetryList3!: (value: unknown) => void
+  const retryCall3 = vi.fn(async (method: string) => {
+    if (method === 'channels.sessionBind') {
+      if (failOnce3) {
+        failOnce3 = false
+        throw new Error('Transient error')
+      }
+      return { version: 4, bindings: [] }
+    }
+    if (method === 'channels.sessionList') {
+      return new Promise((resolve) => {
+        resolveRetryList3 = resolve
+      })
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  let draft3 = 'Must stay fail-closed'
+  const ctx3 = {
+    submissions: submissions3,
+    client: { session: { new: sessionNew3 } },
+    clientModules: { locale: { getSnapshot: () => 'en' } },
+    composerDraftKey: 'draft-r6-key',
+    composerRuntime: {
+      getDraft: () => draft3,
+      setDraft: (next: string) => {
+        draft3 = next
+      },
+      getAttachmentBlocks: () => [],
+      clearImageBlocks: () => {},
+      restoreAttachmentBlocks: () => {},
+      hasPendingImages: () => false,
+    },
+    configured: true,
+    connected: true,
+    get current() {
+      return binding3.session
+    },
+    draftBundles: [],
+    draftLoop: undefined,
+    draftLoopAvailable: () => true,
+    draftSessionRequest: () => ({}),
+    draftingNew: true,
+    initialModelPending: undefined,
+    initialPermissionPending: undefined,
+    intentionalClose: false,
+    knownSessionModel: undefined,
+    live: undefined,
+    loopCatalogPending: false,
+    modelSelectionSeq: 0,
+    notice: { setText: vi.fn(), setKind: vi.fn() },
+    open: async () => {
+      ctx3.draftingNew = false
+      ctx3.sessionYoloEnabled = false
+      binding3.attach(binding3.capture(), { session: session3 })
+    },
+    pendingSessionKey: undefined as string | undefined,
+    permissionChangePending: false,
+    permissionConnectionEpoch: 0,
+    permissionMode: 'workspace' as const,
+    permissionRefreshPending: false,
+    permissionSelectionSeq: 0,
+    projection: undefined,
+    recoveredReturns: new Set<string>(),
+    references: { getSnapshot: () => [], clear: () => {}, restore: () => {} },
+    render: () => {},
+    renderControls: () => {},
+    renderer: { pinToBottom: () => {} },
+    runtimeCatalog: undefined,
+    runtimeModels: [],
+    selectedModelAvailable: () => true,
+    selectedWorkspace: { path: '/work/r6-retry', available: true },
+    sessionBinding: binding3,
+    sessionControls: undefined,
+    sessionPending: false,
+    sessionTitles: new Map(),
+    sessionYoloEnabled: undefined as boolean | undefined,
+    settingsText: (key: string) => key,
+    showError: vi.fn(),
+    stopping: false,
+    t: (key: string) => key,
+    titleRefresh: { start: () => {} },
+  }
+  registerDraftChannelBridge({ channelCall: retryCall3 as unknown as ChannelCaller })
+  const controller3 = createSubmissionController(
+    ctx3 as unknown as Parameters<typeof createSubmissionController>[0],
+  )
+  const retrySessionSvc = new SessionService(new Context())
+  draftChannelState.setWorkspace('/work/r6-retry')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r6',
+    targetId,
+    targetLabel: 'R6 Retry Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 3,
+  })
+  await act(async () => root.render(createElement(DraftChannelBindBanner, { session: retrySessionSvc })))
+
+  // 2a: First-time New Draft Send + same-tick draftChannelState.clear() aborts fail-closed without session.new or session.prompt.
+  await act(async () => {
+    controller3.submitComposer()
+    draftChannelState.clear()
+  })
+  await vi.waitFor(() => expect(draft3).toBe('Must stay fail-closed'))
+  expect(sessionNew3).not.toHaveBeenCalled()
+  expect(prompt3).not.toHaveBeenCalled()
+
+  // Trigger real first submit failure so session exists and submit-mode bindError is shown.
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r6',
+    targetId,
+    targetLabel: 'R6 Retry Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 3,
+  })
+  await act(async () => controller3.submitComposer())
+  await vi.waitFor(() => expect(draftChannelState.getSnapshot().bindError).toBeDefined())
+  await act(async () => retrySessionSvc.setSession('sess-r6-retry'))
+  expect(prompt3).not.toHaveBeenCalled()
+
+  // 2b: Same-tick Retry click + Cancel click: lock is acquired synchronously so Cancel click is blocked.
+  const retryBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')!
+  const cancelBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-cancel"]')!
+  let syncInFlightAfterRetry = false
+  await act(async () => {
+    retryBtn.click()
+    syncInFlightAfterRetry = draftChannelState.isDraftBindInFlight('sess-r6-retry')
+    cancelBtn.click()
+  })
+  expect(syncInFlightAfterRetry).toBe(true)
+  expect(draftChannelState.getSnapshot().selection).toBeDefined()
+  expect(draftChannelState.getSnapshot().bindError).toBeDefined()
+
+  // Now programmatically clear() while channels.sessionList is still pending, then resolve with alreadyBound: true ->
+  // must STILL abort fail-closed (no prompt, no 2nd bind, draft restored)!
+  await act(async () => draftChannelState.clear())
+  await act(async () =>
+    resolveRetryList3({
+      channels: [
+        {
+          extension: 'plugin/feishu',
+          providerId: 'feishu',
+          instances: [
+            {
+              id: 'bot-r6',
+              label: 'R6 Bot',
+              version: 3,
+              connection: { channel: 'connected', daemon: 'connected' },
+              targets: [{ id: targetId, label: 'R6 Retry Chat', confirmed: true, unavailable: false }],
+              bindings: [
+                { targetId, label: 'R6 Retry Chat', mode: 'sync', verbosity: 'concise', state: 'active' },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+  )
+  await vi.waitFor(() => expect(draft3).toBe('Must stay fail-closed'))
+  expect(prompt3).not.toHaveBeenCalled()
+  expect(retryCall3.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(1)
+
+  // 3. Round 6 #5: DraftChannelBindBanner local create-now retrying state/ref is scoped by sessionId.
+  resetDraftChannelRuntime()
+  const bannerSvc = new SessionService(new Context())
+  bannerSvc.setSession('sess-banner-1')
+  const listResolvers = new Map<string, (value: unknown) => void>()
+  const bannerCall = vi.fn(async (method: string, params: { sessionId?: string }) => {
+    if (method === 'channels.sessionList') {
+      return new Promise((resolve) => {
+        listResolvers.set(params.sessionId ?? '', resolve)
+      })
+    }
+    if (method === 'channels.sessionBind') return { version: 2, bindings: [] }
+    throw new Error(`unexpected ${method}`)
+  })
+  registerDraftChannelBridge({ channelCall: bannerCall as unknown as ChannelCaller })
+  draftChannelState.setWorkspace('/work/r6-banner')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-r6',
+    targetId,
+    targetLabel: 'Banner Chat 1',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 1,
+  })
+  draftChannelState.setBindError({
+    message: 'Create-now failed S1',
+    sessionId: 'sess-banner-1',
+    commandId: 'cmd-b1',
+    mode: 'create-now',
+  })
+  await act(async () => root.render(createElement(DraftChannelBindBanner, { session: bannerSvc })))
+
+  // Click create-now Retry on S1 -> S1 banner is disabled.
+  const b1Retry = host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')!
+  await act(async () => b1Retry.click())
+  await vi.waitFor(() => expect(listResolvers.has('sess-banner-1')).toBe(true))
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.disabled).toBe(true)
+
+  // Switch to S2 with its own create-now bindError while S1 is STILL in flight -> S2 banner MUST stay enabled!
+  await act(async () => {
+    bannerSvc.setSession('sess-banner-2')
+    draftChannelState.select({
+      extension: 'plugin/feishu',
+      instanceId: 'bot-r6',
+      targetId: 'b'.repeat(32),
+      targetLabel: 'Banner Chat 2',
+      mode: 'sync',
+      verbosity: 'concise',
+      expectedVersion: 1,
+    })
+    draftChannelState.setBindError({
+      message: 'Create-now failed S2',
+      sessionId: 'sess-banner-2',
+      commandId: 'cmd-b2',
+      mode: 'create-now',
+    })
+  })
+  const b2Retry = host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')!
+  expect(b2Retry.disabled).toBe(false)
+  await act(async () => b2Retry.click())
+  await vi.waitFor(() => expect(listResolvers.has('sess-banner-2')).toBe(true))
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.disabled).toBe(true)
+
+  // Settle S1 and S2 cleanly.
+  const emptyList = {
+    channels: [
+      {
+        extension: 'plugin/feishu',
+        providerId: 'feishu',
+        instances: [
+          {
+            id: 'bot-r6',
+            label: 'R6 Bot',
+            version: 1,
+            connection: { channel: 'connected', daemon: 'connected' },
+            targets: [
+              { id: targetId, label: 'Banner Chat 1', confirmed: true, unavailable: false },
+              { id: 'b'.repeat(32), label: 'Banner Chat 2', confirmed: true, unavailable: false },
+            ],
+            bindings: [],
+          },
+        ],
+      },
+    ],
+  }
+  await act(async () => {
+    listResolvers.get('sess-banner-1')?.(emptyList)
+    listResolvers.get('sess-banner-2')?.(emptyList)
+  })
+  await vi.waitFor(() => expect(draftChannelState.isDraftBindInFlight()).toBe(false))
 })

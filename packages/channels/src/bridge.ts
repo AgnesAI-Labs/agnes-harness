@@ -17,6 +17,7 @@ import {
   bindingScopeFingerprint,
   deleteInstanceBindings,
   instanceStorageKey,
+  legacyBindingKey,
   legacyInstanceFingerprint,
   loadStableBindings,
   pruneOrphanedBindings,
@@ -130,123 +131,126 @@ export async function startChannelBridge(
   }
 
   const applyReconfigure = async (nextConfig: ChannelConfiguration) => {
-    reconfiguringCount++
-    try {
+    assertCurrent()
+    if (stopped) throw new Error('Channel resource is stopping')
+    if (unconfirmed.size > 0) throw new Error('channel shutdown could not be confirmed')
+    const nextById = new Map(nextConfig.instances.map((instance) => [instance.id, instance]))
+    const currentById = new Map(running.map((row) => [row.id, row]))
+
+    const removed = running.filter((row) => !nextById.has(row.id))
+    for (const row of removed) {
+      currentById.delete(row.id)
+      await stopManagedRow(row)
       assertCurrent()
       if (stopped) throw new Error('Channel resource is stopping')
-      if (unconfirmed.size > 0) throw new Error('channel shutdown could not be confirmed')
-      const nextById = new Map(nextConfig.instances.map((instance) => [instance.id, instance]))
-      const currentById = new Map(running.map((row) => [row.id, row]))
-
-      const removed = running.filter((row) => !nextById.has(row.id))
-      for (const row of removed) {
-        currentById.delete(row.id)
-        await stopManagedRow(row)
-        assertCurrent()
-        if (stopped) throw new Error('Channel resource is stopping')
-        deleteInstanceBindings(init.store, row.key)
-      }
-
-      const toRestart = new Set<string>()
-      for (const instance of nextConfig.instances) {
-        const existing = currentById.get(instance.id)
-        const needsRestart =
-          existing?.failed !== undefined || existing?.active?.status().channel === 'auth-expired'
-        if (
-          !existing ||
-          (!needsRestart && !existing.policyDirty && isDeepStrictEqual(existing.instance, instance))
-        )
-          continue
-        if (!needsRestart && sameNonPolicyFields(existing.instance, instance) && existing.cfg) {
-          let nextWorkspace: string | undefined
-          let nextAllowedWorkspaces: string[] | undefined
-          let resolvedPaths = true
-          try {
-            if (instance.workspace !== undefined) nextWorkspace = await realpath(instance.workspace)
-            if (instance.allowedWorkspaces !== undefined) {
-              nextAllowedWorkspaces = await Promise.all(
-                instance.allowedWorkspaces.map((entry) => realpath(entry)),
-              )
-            }
-          } catch {
-            resolvedPaths = false
-          }
-          assertCurrent()
-          if (stopped) throw new Error('Channel resource is stopping')
-          if (resolvedPaths) {
-            const nextInstance = structuredClone(instance)
-            if (nextWorkspace !== undefined) existing.workspace = nextWorkspace
-            else delete existing.workspace
-            if (nextAllowedWorkspaces !== undefined) existing.allowedWorkspaces = nextAllowedWorkspaces
-            else delete existing.allowedWorkspaces
-            existing.cfg.allowFrom = [...instance.allowFrom]
-            existing.cfg.requireMention = instance.requireMention
-            existing.cfg.unboundPolicy = instance.unboundPolicy ?? 'silent'
-            existing.cfg.workspace = nextWorkspace ?? ''
-            if (instance.agent && instance.agent !== 'default') existing.cfg.launchAgent = instance.agent
-            else delete existing.cfg.launchAgent
-            existing.instance = nextInstance
-            existing.policyDirty = true
-            await existing.bindings.reconcileWorkspacePolicy()
-            existing.policyDirty = false
-            continue
-          }
-        }
-        toRestart.add(instance.id)
-        currentById.delete(instance.id)
-        await stopManagedRow(existing)
-        assertCurrent()
-        if (stopped) throw new Error('Channel resource is stopping')
-      }
-
-      for (const instance of nextConfig.instances) {
-        if (currentById.has(instance.id)) continue
-        const key = instanceStorageKey(options.owner, instance.id)
-        const legacyWorkspace = await resolveLegacyWorkspace(instance)
-        assertCurrent()
-        if (stopped) throw new Error('Channel resource is stopping')
-        loadStableBindings(
-          init.store,
-          key,
-          bindingScopeFingerprint(instance),
-          legacyInstanceFingerprint(instance),
-          legacyWorkspace !== undefined ? { legacyWorkspace } : undefined,
-        )
-      }
-      options.targets?.retain(
-        nextConfig.instances.map((instance) => ({
-          id: instance.id,
-          credentials: credentialFingerprint(instance.credentialRefs),
-        })),
-      )
-
-      const ordered: RunningInstanceRow[] = []
-      for (const instance of nextConfig.instances) {
-        const kept = currentById.get(instance.id)
-        if (kept && !toRestart.has(instance.id)) {
-          ordered.push(kept)
-          continue
-        }
-        assertCurrent()
-        if (stopped) throw new Error('Channel resource is stopping')
-        const started = await startInstanceRow({
-          provider,
-          instance,
-          init,
-          options,
-          assertCurrent,
-          isStopped: () => stopped,
-          inFlight,
-          ensurePrivateDirectory: privateDirectory,
-          onUnconfirmedShutdown: (row) => unconfirmed.add(row),
-        })
-        running.push(started)
-        ordered.push(started)
-      }
-      running.splice(0, running.length, ...ordered)
-    } finally {
-      reconfiguringCount--
+      deleteInstanceBindings(init.store, row.key, legacyInstanceFingerprint(row.instance))
     }
+
+    const toRestart = new Set<string>()
+    for (const instance of nextConfig.instances) {
+      const existing = currentById.get(instance.id)
+      const needsRestart =
+        existing?.failed !== undefined || existing?.active?.status().channel === 'auth-expired'
+      if (
+        !existing ||
+        (!needsRestart && !existing.policyDirty && isDeepStrictEqual(existing.instance, instance))
+      )
+        continue
+      if (!needsRestart && sameNonPolicyFields(existing.instance, instance) && existing.cfg) {
+        let nextWorkspace: string | undefined
+        let nextAllowedWorkspaces: string[] | undefined
+        let resolvedPaths = true
+        try {
+          if (instance.workspace !== undefined) nextWorkspace = await realpath(instance.workspace)
+          if (instance.allowedWorkspaces !== undefined) {
+            nextAllowedWorkspaces = await Promise.all(
+              instance.allowedWorkspaces.map((entry) => realpath(entry)),
+            )
+          }
+        } catch {
+          resolvedPaths = false
+        }
+        assertCurrent()
+        if (stopped) throw new Error('Channel resource is stopping')
+        if (resolvedPaths) {
+          const nextInstance = structuredClone(instance)
+          if (nextWorkspace !== undefined) existing.workspace = nextWorkspace
+          else delete existing.workspace
+          if (nextAllowedWorkspaces !== undefined) existing.allowedWorkspaces = nextAllowedWorkspaces
+          else delete existing.allowedWorkspaces
+          existing.cfg.allowFrom = [...instance.allowFrom]
+          existing.cfg.requireMention = instance.requireMention
+          existing.cfg.unboundPolicy = instance.unboundPolicy ?? 'silent'
+          existing.cfg.workspace = nextWorkspace ?? ''
+          if (instance.agent && instance.agent !== 'default') existing.cfg.launchAgent = instance.agent
+          else delete existing.cfg.launchAgent
+          existing.instance = nextInstance
+          existing.policyDirty = true
+          await existing.bindings.reconcileWorkspacePolicy()
+          existing.policyDirty = false
+          continue
+        }
+      }
+      toRestart.add(instance.id)
+      currentById.delete(instance.id)
+      await stopManagedRow(existing)
+      assertCurrent()
+      if (stopped) throw new Error('Channel resource is stopping')
+      const oldLegacyFp = legacyInstanceFingerprint(existing.instance)
+      if (existing.failed !== undefined && oldLegacyFp !== legacyInstanceFingerprint(instance)) {
+        init.store.delete(legacyBindingKey(existing.key, oldLegacyFp))
+      }
+    }
+
+    for (const instance of nextConfig.instances) {
+      if (currentById.has(instance.id)) continue
+      const key = instanceStorageKey(options.owner, instance.id)
+      const legacyWorkspace = await resolveLegacyWorkspace(instance)
+      assertCurrent()
+      if (stopped) throw new Error('Channel resource is stopping')
+      const deferLegacyMigration = instance.workspace !== undefined && legacyWorkspace === undefined
+      loadStableBindings(
+        init.store,
+        key,
+        bindingScopeFingerprint(instance),
+        legacyInstanceFingerprint(instance),
+        {
+          ...(legacyWorkspace !== undefined ? { legacyWorkspace } : {}),
+          ...(deferLegacyMigration ? { deferLegacyMigration: true } : {}),
+        },
+      )
+    }
+    options.targets?.retain(
+      nextConfig.instances.map((instance) => ({
+        id: instance.id,
+        credentials: credentialFingerprint(instance.credentialRefs),
+      })),
+    )
+
+    const ordered: RunningInstanceRow[] = []
+    for (const instance of nextConfig.instances) {
+      const kept = currentById.get(instance.id)
+      if (kept && !toRestart.has(instance.id)) {
+        ordered.push(kept)
+        continue
+      }
+      assertCurrent()
+      if (stopped) throw new Error('Channel resource is stopping')
+      const started = await startInstanceRow({
+        provider,
+        instance,
+        init,
+        options,
+        assertCurrent,
+        isStopped: () => stopped,
+        inFlight,
+        ensurePrivateDirectory: privateDirectory,
+        onUnconfirmedShutdown: (row) => unconfirmed.add(row),
+      })
+      running.push(started)
+      ordered.push(started)
+    }
+    running.splice(0, running.length, ...ordered)
   }
 
   let stage = 'state-directory'
@@ -255,22 +259,23 @@ export async function startChannelBridge(
     privateDirectory(options.stateDirectory)
     stage = 'binding-store'
     const activeKeys = new Set<string>()
+    const deferredLegacyKeys = new Set<string>()
     for (const instance of config.instances) {
       assertCurrent()
       const key = instanceStorageKey(options.owner, instance.id)
       activeKeys.add(key)
       const legacyWorkspace = await resolveLegacyWorkspace(instance)
       assertCurrent()
-      loadStableBindings(
-        init.store,
-        key,
-        bindingScopeFingerprint(instance),
-        legacyInstanceFingerprint(instance),
-        legacyWorkspace !== undefined ? { legacyWorkspace } : undefined,
-      )
+      const deferLegacyMigration = instance.workspace !== undefined && legacyWorkspace === undefined
+      const legacyFp = legacyInstanceFingerprint(instance)
+      const loaded = loadStableBindings(init.store, key, bindingScopeFingerprint(instance), legacyFp, {
+        ...(legacyWorkspace !== undefined ? { legacyWorkspace } : {}),
+        ...(deferLegacyMigration ? { deferLegacyMigration: true } : {}),
+      })
+      if (loaded.deferred) deferredLegacyKeys.add(legacyBindingKey(key, legacyFp))
     }
     // Removed connections must never resurrect an earlier session binding.
-    pruneOrphanedBindings(init.store, activeKeys, assertCurrent)
+    pruneOrphanedBindings(init.store, activeKeys, assertCurrent, deferredLegacyKeys)
     options.targets?.retain(
       config.instances.map((instance) => ({
         id: instance.id,
@@ -392,15 +397,20 @@ export async function startChannelBridge(
         if (unconfirmed.size > 0) throw new Error('channel shutdown could not be confirmed')
         validateChannelConfiguration(provider, nextConfig, options.stateDirectory)
         const desired = structuredClone(nextConfig)
-        const task = reconcileQueue
-          .catch(() => undefined)
-          .then(async () => {
-            assertCurrent()
-            if (stopped) throw new Error('Channel resource is stopping')
-            await applyReconfigure(desired)
-          })
-        reconcileQueue = task
-        await task
+        reconfiguringCount++
+        try {
+          const task = reconcileQueue
+            .catch(() => undefined)
+            .then(async () => {
+              assertCurrent()
+              if (stopped) throw new Error('Channel resource is stopping')
+              await applyReconfigure(desired)
+            })
+          reconcileQueue = task
+          await task
+        } finally {
+          reconfiguringCount--
+        }
       },
       ...(typeof provider.startAuth === 'function'
         ? {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChannelInstance, ChannelProvider, ProfileManagedInit } from '@agnes/extension-api'
@@ -5020,25 +5020,110 @@ it('avoids v1->v2 reconfigure split-brain, marks allowed context-only bindings f
       instances: [{ id: 'first', bindings: [{ targetId: targetId2, state: 'waiting' }] }],
     })
     await f2.stop()
+
+    // Deferred v1->v2 migration: startup with temporarily missing workspace fails channel-workspace WITHOUT
+    // writing an unstamped stableKey or deleting legacyKey; once workspace exists, restart stamps & restores cleanly.
+    const f3 = await fixture()
+    const mountParent = await mkdtemp(join(tmpdir(), 'agnes-chan-unmounted-'))
+    cleanups.push(() => rm(mountParent, { recursive: true, force: true }))
+    const unmountedWs = join(mountParent, 'unmounted-ws')
+    const v1Unmounted: ChannelInstance = {
+      id: 'first',
+      workspace: unmountedWs,
+      agent: '@example/agent#main',
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    const key3 = createHash('sha256')
+      .update(`${f3.options.owner}\0${v1Unmounted.id}`)
+      .digest('hex')
+      .slice(0, 32)
+    const legacyFp3 = createHash('sha256').update(JSON.stringify(v1Unmounted)).digest('hex')
+    const legacyKey3 = `bindings:${key3}:${legacyFp3}`
+    const staleLegacyKey3 = `bindings:${key3}:stale-other-legacy`
+    const route3 = `agnes:${key3}:default:fake:dm:dm-unmounted`
+    const targetId3 = createHash('sha256').update(`account\0${route3}`).digest('hex').slice(0, 32)
+    const legacyPayload3 = {
+      version: 2,
+      targets: [
+        {
+          id: targetId3,
+          key: route3,
+          accountId: 'account',
+          chatType: 'dm',
+          chatId: 'dm-unmounted',
+          label: 'Unmounted',
+        },
+      ],
+      bindings: [{ sessionId: 'sess-unmounted', targetId: targetId3, afterSeq: 0, state: 'active' }],
+    }
+    f3.init.store.set(legacyKey3, legacyPayload3)
+    f3.init.store.set(staleLegacyKey3, legacyPayload3)
+
+    Object.assign(f3.init, { config: { instances: [v1Unmounted] } })
+    await expect(startChannelBridge(f3.provider, f3.init, f3.options)).rejects.toMatchObject({
+      code: 'channel-workspace',
+    })
+    expect(f3.init.store.get(`bindings:${key3}`)).toBeUndefined()
+    expect(f3.init.store.get(legacyKey3)).toEqual(legacyPayload3)
+    expect(f3.init.store.get(staleLegacyKey3)).toBeUndefined()
+    expect(
+      channelBindingSnapshot(f3.provider, { instances: [v1Unmounted] }, f3.init.store, f3.options.owner),
+    ).toMatchObject({
+      instances: [{ id: 'first', bindings: [{ targetId: targetId3, sessionId: 'sess-unmounted' }] }],
+    })
+
+    // Create the workspace and restart with [v1Unmounted]: migrates, stamps canonical workspace, and restores!
+    await mkdir(unmountedWs, { recursive: true })
+    const recovered = await startChannelBridge(f3.provider, f3.init, f3.options)
+    cleanups.push(f3.stop)
+    const realUnmountedWs = await realpath(unmountedWs)
+    expect(f3.init.store.get(legacyKey3)).toBeUndefined()
+    expect(f3.init.store.get(`bindings:${key3}`)).toMatchObject({
+      bindings: [{ sessionId: 'sess-unmounted', targetId: targetId3, workspace: realUnmountedWs }],
+    })
+    expect(recovered.sessionAttachments!('sess-unmounted')).toHaveLength(1)
+    expect(await recovered.session!({ id: 'sess-unmounted', workspace: unmountedWs })).toMatchObject({
+      instances: [{ id: 'first', bindings: [{ targetId: targetId3, state: 'active' }] }],
+    })
+    await f3.stop()
+
+    // Changing config to a different workspace still prunes the old deferred legacyKey on startup.
+    const f4 = await fixture()
+    const key4 = createHash('sha256')
+      .update(`${f4.options.owner}\0${v1Unmounted.id}`)
+      .digest('hex')
+      .slice(0, 32)
+    const oldLegacyKey4 = `bindings:${key4}:${legacyFp3}`
+    f4.init.store.set(oldLegacyKey4, legacyPayload3)
+    Object.assign(f4.init, { config: { instances: [v1WsB] } })
+    const differentWsRuntime = await startChannelBridge(f4.provider, f4.init, f4.options)
+    cleanups.push(f4.stop)
+    expect(f4.init.store.get(oldLegacyKey4)).toBeUndefined()
+    expect(differentWsRuntime.sessionAttachments!('sess-unmounted')).toEqual([])
+    await f4.stop()
   }
 
-  // Part D (Cross-Package Prerequisite #6): runtime.status().reconfiguring is true while applyReconfigure awaits startInstanceRow, and absent once settled.
+  // Part D (Cross-Package Prerequisite #6): runtime.status().reconfiguring is true synchronously on reconfigure(),
+  // stays true across queued reconfigure() transitions without a gap, and is absent once all settle.
   {
     const f = await fixture()
-    let holdSecondStart = false
-    let markStartEntered!: () => void
-    let releaseStart!: () => void
-    const startEntered = new Promise<void>((resolve) => {
-      markStartEntered = resolve
-    })
+    let holdStartCount = 0
+    const startReleases: Array<() => void> = []
+    const startMarks: Array<() => void> = []
+    const nextStartEntered = () =>
+      new Promise<void>((resolve) => {
+        startMarks.push(resolve)
+      })
     const provider: ChannelProvider = {
       ...f.provider,
       async create() {
-        if (holdSecondStart) {
-          holdSecondStart = false
-          markStartEntered()
+        if (holdStartCount > 0) {
+          holdStartCount--
+          startMarks.shift()?.()
           await new Promise<void>((resolve) => {
-            releaseStart = resolve
+            startReleases.push(resolve)
           })
         }
         const a = new FakeChannel()
@@ -5060,6 +5145,13 @@ it('avoids v1->v2 reconfigure split-brain, marks allowed context-only bindings f
       allowFrom: [],
       requireMention: true,
     }
+    const third: ChannelInstance = {
+      id: 'third',
+      mode: 'shared',
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
     Object.assign(f.init, { config: { instances: [first] } })
     const runtime = await startChannelBridge(provider, f.init, f.options)
     cleanups.push(f.stop)
@@ -5068,13 +5160,30 @@ it('avoids v1->v2 reconfigure split-brain, marks allowed context-only bindings f
     expect(beforeStatus.reconfiguring).toBeUndefined()
     expect('reconfiguring' in beforeStatus).toBe(false)
 
-    holdSecondStart = true
-    const reconfiguring = runtime.reconfigure!({ instances: [first, second] })
-    await startEntered
+    // 1) Synchronously right after calling reconfigure(cfg1), status().reconfiguring MUST already be true.
+    holdStartCount = 2
+    const firstEntered = nextStartEntered()
+    const r1 = runtime.reconfigure!({ instances: [first, second] })
+    expect((runtime.status() as Record<string, unknown>).reconfiguring).toBe(true)
+    await firstEntered
     expect((runtime.status() as Record<string, unknown>).reconfiguring).toBe(true)
 
-    releaseStart()
-    await reconfiguring
+    // 2) Queue r2 while r1 is in flight: status().reconfiguring MUST remain true right as r1 settles until r2 settles!
+    const secondEntered = nextStartEntered()
+    const r2 = runtime.reconfigure!({ instances: [first, second, third] })
+    let statusAtR1Settle: unknown
+    const r1Observed = r1.then(() => {
+      statusAtR1Settle = (runtime.status() as Record<string, unknown>).reconfiguring
+    })
+    startReleases.shift()!()
+    await r1Observed
+    expect(statusAtR1Settle).toBe(true)
+    expect((runtime.status() as Record<string, unknown>).reconfiguring).toBe(true)
+
+    await secondEntered
+    expect((runtime.status() as Record<string, unknown>).reconfiguring).toBe(true)
+    startReleases.shift()!()
+    await r2
     const afterStatus = runtime.status() as Record<string, unknown>
     expect(afterStatus.reconfiguring).toBeUndefined()
     expect('reconfiguring' in afterStatus).toBe(false)

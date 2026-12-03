@@ -1,7 +1,11 @@
 /** @vitest-environment happy-dom */
 
+import type { Session } from '@agnes/sdk/browser'
 import { act, createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SessionBindingOwner } from '../src/app/session-owner.js'
+import { createSubmissionController } from '../src/app/submission-controller.js'
+import { SubmissionOwner } from '../src/app/submission-owner.js'
 import {
   bindPendingDraftChannel,
   type ChannelCaller,
@@ -1352,5 +1356,387 @@ describe('rendered conversation region', () => {
       resolveBind?.()
       await bindForUnbindGuard
     })
+  })
+
+  it('keeps S1 locked across S1->S2->S1 switches during draft bind, acquires session lock in handleUpdateBinding & handleUnbind, and blocks same-tick submit Retry + live Attach', async () => {
+    document.documentElement.lang = 'en'
+    const targetId = '7'.repeat(32)
+    const activeTargetId = '6'.repeat(32)
+    let version = 4
+    let showActiveBinding = true
+    const bindResolvers = new Map<string, () => void>()
+    let resolveUpdate: (() => void) | undefined
+    let rejectUpdate: ((err: Error) => void) | undefined
+    let resolveUnbind: (() => void) | undefined
+    let resolveRetryList: ((value: unknown) => void) | undefined
+    let deferSessionList = false
+    const provider = {
+      extension: 'plugin/feishu',
+      packageId: '@test/feishu',
+      rowId: 'feishu',
+      bindingAvailable: true,
+      configSchema: {},
+      manifest: {
+        id: 'feishu',
+        displayName: 'Feishu',
+        credentials: { required: [], optional: [] },
+      },
+    }
+    const listResponse = () => ({
+      channels: [
+        {
+          extension: 'plugin/feishu',
+          providerId: 'feishu',
+          instances: [
+            {
+              id: 'bot-r6-ui',
+              label: 'R6 Bot',
+              version,
+              connection: { channel: 'connected', daemon: 'connected' },
+              targets: [
+                { id: targetId, label: 'R6 Chat', confirmed: true, unavailable: false },
+                { id: activeTargetId, label: 'Bound R6 Chat', confirmed: true, unavailable: false },
+              ],
+              bindings: showActiveBinding
+                ? [
+                    {
+                      targetId: activeTargetId,
+                      label: 'Bound R6 Chat',
+                      mode: 'sync',
+                      verbosity: 'concise',
+                      state: 'active',
+                    },
+                  ]
+                : [],
+            },
+          ],
+        },
+      ],
+    })
+    const channelCall = vi.fn(async (method: string, params?: { sessionId?: string }) => {
+      if (method === 'channels.availability') {
+        return {
+          providers: [provider],
+          installedChannels: [{ packageId: '@test/feishu', state: 'active', displayName: 'Feishu' }],
+        }
+      }
+      if (method === 'channels.sessionList') {
+        if (deferSessionList) {
+          return new Promise((resolve) => {
+            resolveRetryList = resolve
+          })
+        }
+        return listResponse()
+      }
+      if (method === 'channels.sessionBind') {
+        await new Promise<void>((resolve) => {
+          bindResolvers.set(params?.sessionId ?? '', resolve)
+        })
+        return { version: ++version, bindings: [] }
+      }
+      if (method === 'channels.sessionUpdate') {
+        await new Promise<void>((resolve, reject) => {
+          resolveUpdate = resolve
+          rejectUpdate = reject
+        })
+        return { version: ++version, bindings: [] }
+      }
+      if (method === 'channels.sessionUnbind') {
+        await new Promise<void>((resolve) => {
+          resolveUnbind = resolve
+        })
+        showActiveBinding = false
+        return { version: ++version, bindings: [] }
+      }
+      if (method === 'channels.overview') return { channels: [], sessions: [] }
+      throw new Error(`unexpected ${method}`)
+    })
+
+    registerDraftChannelBridge({ channelCall: channelCall as unknown as ChannelCaller })
+    runtime = await mountRenderedIndex()
+    runtime.session.setSession('sess-r6-ui-1')
+
+    const getCapsule = () =>
+      document.querySelector<HTMLButtonElement>('[data-testid="session-channel-capsule"]')!
+    await vi.waitFor(() => expect(getCapsule()?.textContent).toContain('Bound R6 Chat'), committed)
+
+    // 1. Round 6 #1 in UI: S1 starts draft bind -> switch S1 -> S2 (calls clear()) -> start draft bind on S2 -> switch back to S1.
+    // S1 capsule must remain aria-busy="true" and block live Attach until S1's draft bind settles!
+    await act(async () => {
+      draftChannelState.setWorkspace('/work/r6-ui')
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-r6-ui',
+        targetId,
+        targetLabel: 'R6 Chat',
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: version,
+      })
+      draftChannelState.attachPendingSession('sess-r6-ui-1')
+    })
+    let bindS1!: Promise<boolean>
+    await act(async () => {
+      bindS1 = bindPendingDraftChannel({
+        sessionId: 'sess-r6-ui-1',
+        createdInThisSubmit: false,
+        channelCall: channelCall as unknown as ChannelCaller,
+      })
+    })
+    await vi.waitFor(() => expect(bindResolvers.has('sess-r6-ui-1')).toBe(true), committed)
+    expect(getCapsule().getAttribute('aria-busy')).toBe('true')
+
+    // Switch S1 -> S2 (clears draft snapshot) and start a concurrent draft bind on S2.
+    await act(async () => {
+      draftChannelState.clear()
+      runtime?.session.setSession('sess-r6-ui-2')
+    })
+    expect(getCapsule().getAttribute('aria-busy')).toBeNull()
+    let bindS2!: Promise<boolean>
+    await act(async () => {
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-r6-ui',
+        targetId,
+        targetLabel: 'R6 Chat S2',
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: version,
+      })
+      bindS2 = bindPendingDraftChannel({
+        sessionId: 'sess-r6-ui-2',
+        createdInThisSubmit: true,
+        channelCall: channelCall as unknown as ChannelCaller,
+      })
+    })
+    await vi.waitFor(() => expect(bindResolvers.has('sess-r6-ui-2')).toBe(true), committed)
+
+    // Switch back S2 -> S1 (calling clear() as sessionController.open does) -> S1 MUST STILL be aria-busy="true"!
+    await act(async () => {
+      draftChannelState.clear()
+      runtime?.session.setSession('sess-r6-ui-1')
+    })
+    expect(getCapsule().getAttribute('aria-busy')).toBe('true')
+
+    // Settle S2 while S1 is still pending -> S1 MUST STILL stay aria-busy="true"!
+    await act(async () => {
+      bindResolvers.get('sess-r6-ui-2')?.()
+      await bindS2
+    })
+    expect(getCapsule().getAttribute('aria-busy')).toBe('true')
+
+    // Settle S1 -> S1 unlocks cleanly!
+    await act(async () => {
+      bindResolvers.get('sess-r6-ui-1')?.()
+      await bindS1
+    })
+    await vi.waitFor(() => expect(getCapsule().getAttribute('aria-busy')).toBeNull(), committed)
+
+    // 2. Round 6 #2: handleUpdateBinding & handleUnbind acquire beginSessionBind(sessionId), locking banner & S1->S2->S1 remounts!
+    await act(async () => {
+      draftChannelState.select({
+        extension: 'plugin/feishu',
+        instanceId: 'bot-r6-ui',
+        targetId,
+        targetLabel: 'R6 Chat',
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: version,
+      })
+      draftChannelState.setBindError({
+        message: 'Previous bind failed',
+        sessionId: 'sess-r6-ui-1',
+        commandId: 'cmd-r6-upd',
+        mode: 'submit',
+      })
+    })
+    await vi.waitFor(
+      () => expect(document.querySelector('[data-testid="draft-channel-bind-error"]')).not.toBeNull(),
+      committed,
+    )
+
+    await act(async () => getCapsule().click())
+    const notifyRadio = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLInputElement>('[data-testid="channel-mode-notify-approve"]')
+      expect(node).toBeTruthy()
+      return node!
+    }, committed)
+    await act(async () => notifyRadio.click())
+    await vi.waitFor(() => expect(rejectUpdate).toBeTypeOf('function'), committed)
+    expect(draftChannelState.isSessionBindInFlight('sess-r6-ui-1')).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.disabled).toBe(
+      true,
+    )
+    await expect(
+      bindPendingDraftChannel({
+        sessionId: 'sess-r6-ui-1',
+        createdInThisSubmit: false,
+        channelCall: channelCall as unknown as ChannelCaller,
+      }),
+    ).rejects.toThrow()
+
+    // Switch S1 -> S2 -> S1 while sessionUpdate is still in flight -> S1 stays busy!
+    await act(async () => {
+      runtime?.session.setSession('sess-r6-ui-2')
+    })
+    expect(getCapsule().getAttribute('aria-busy')).toBeNull()
+    await act(async () => {
+      runtime?.session.setSession('sess-r6-ui-1')
+    })
+    expect(getCapsule().getAttribute('aria-busy')).toBe('true')
+
+    // Reject sessionUpdate -> releases session lock in finally!
+    await act(async () => rejectUpdate?.(new Error('Update failed')))
+    await vi.waitFor(
+      () => expect(draftChannelState.isSessionBindInFlight('sess-r6-ui-1')).toBe(false),
+      committed,
+    )
+    expect(getCapsule().getAttribute('aria-busy')).toBeNull()
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.disabled).toBe(
+      false,
+    )
+    void resolveUpdate
+
+    // Now test handleUnbind acquiring beginSessionBind(sessionId)!
+    await act(async () => getCapsule().click())
+    const unbindBtn = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>('[data-testid="channel-binding-unbind"]')
+      expect(node).toBeTruthy()
+      return node!
+    }, committed)
+    await act(async () => unbindBtn.click())
+    await vi.waitFor(() => expect(resolveUnbind).toBeTypeOf('function'), committed)
+    expect(draftChannelState.isSessionBindInFlight('sess-r6-ui-1')).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.disabled).toBe(
+      true,
+    )
+    await expect(
+      bindPendingDraftChannel({
+        sessionId: 'sess-r6-ui-1',
+        createdInThisSubmit: false,
+        channelCall: channelCall as unknown as ChannelCaller,
+      }),
+    ).rejects.toThrow()
+
+    // Switch S1 -> S2 -> S1 while sessionUnbind is still in flight -> S1 stays busy!
+    await act(async () => runtime?.session.setSession('sess-r6-ui-2'))
+    expect(getCapsule().getAttribute('aria-busy')).toBeNull()
+    await act(async () => runtime?.session.setSession('sess-r6-ui-1'))
+    expect(getCapsule().getAttribute('aria-busy')).toBe('true')
+
+    await act(async () => resolveUnbind?.())
+    await vi.waitFor(
+      () => expect(draftChannelState.isSessionBindInFlight('sess-r6-ui-1')).toBe(false),
+      committed,
+    )
+    expect(getCapsule().getAttribute('aria-busy')).toBeNull()
+
+    // 3. Round 6 #3 in UI: same-tick submit-mode Retry + live Attach click does NOT dispatch concurrent live sessionBind!
+    const binding = new SessionBindingOwner()
+    const submissions = new SubmissionOwner(binding)
+    const promptSpy = vi.fn(async () => ({ reason: 'completed' }))
+    const liveSession = {
+      id: 'sess-r6-ui-1',
+      prompt: promptSpy,
+      pendingCommands: vi.fn(async () => []),
+      setModel: vi.fn(async () => ({ effectiveFromSeq: 1 })),
+      setYolo: vi.fn(async () => ({ effectiveFromSeq: 1 })),
+    } as unknown as Session
+    binding.attach(binding.capture(), { session: liveSession })
+    let draftText = 'Retry race prompt'
+    const submitCtx = {
+      submissions,
+      client: { session: { new: vi.fn(async () => liveSession) } },
+      clientModules: { locale: { getSnapshot: () => 'en' } },
+      composerDraftKey: 'draft-r6-ui',
+      composerRuntime: {
+        getDraft: () => draftText,
+        setDraft: (next: string) => {
+          draftText = next
+        },
+        getAttachmentBlocks: () => [],
+        clearImageBlocks: () => {},
+        restoreAttachmentBlocks: () => {},
+        hasPendingImages: () => false,
+      },
+      configured: true,
+      connected: true,
+      get current() {
+        return binding.session
+      },
+      draftBundles: [],
+      draftLoop: undefined,
+      draftLoopAvailable: () => true,
+      draftSessionRequest: () => ({}),
+      draftingNew: false,
+      initialModelPending: undefined,
+      initialPermissionPending: undefined,
+      intentionalClose: false,
+      knownSessionModel: undefined,
+      live: undefined,
+      loopCatalogPending: false,
+      modelSelectionSeq: 0,
+      notice: { setText: vi.fn(), setKind: vi.fn() },
+      open: async () => {},
+      pendingSessionKey: undefined as string | undefined,
+      permissionChangePending: false,
+      permissionConnectionEpoch: 0,
+      permissionMode: 'workspace' as const,
+      permissionRefreshPending: false,
+      permissionSelectionSeq: 0,
+      projection: undefined,
+      recoveredReturns: new Set<string>(),
+      references: { getSnapshot: () => [], clear: () => {}, restore: () => {} },
+      render: () => {},
+      renderControls: () => {},
+      renderer: { pinToBottom: () => {} },
+      runtimeCatalog: undefined,
+      runtimeModels: [],
+      selectedModelAvailable: () => true,
+      selectedWorkspace: { path: '/work/r6-ui', available: true },
+      sessionBinding: binding,
+      sessionControls: undefined,
+      sessionPending: false,
+      sessionTitles: new Map(),
+      sessionYoloEnabled: false,
+      settingsText: (key: string) => key,
+      showError: vi.fn(),
+      stopping: false,
+      t: (key: string) => key,
+      titleRefresh: { start: () => {} },
+    }
+    createSubmissionController(submitCtx as unknown as Parameters<typeof createSubmissionController>[0])
+
+    await act(async () => getCapsule().click())
+    const liveTarget = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>(
+        `[data-testid="channel-live-target-${targetId}"]`,
+      )
+      expect(node).toBeTruthy()
+      return node!
+    }, committed)
+    await act(async () => liveTarget.click())
+    const attachBtn = document.querySelector<HTMLButtonElement>('[data-testid="channel-live-attach"]')!
+    const retryBtn = document.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')!
+    expect(attachBtn.disabled).toBe(false)
+    expect(retryBtn.disabled).toBe(false)
+
+    deferSessionList = true
+    bindResolvers.clear()
+    const bindCountBefore = channelCall.mock.calls.filter(([m]) => m === 'channels.sessionBind').length
+    await act(async () => {
+      retryBtn.click()
+      attachBtn.click()
+    })
+    // Live Attach must NOT have fired a concurrent channels.sessionBind while submit-mode Retry's sessionList is pending!
+    expect(channelCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(bindCountBefore)
+    expect(draftChannelState.isDraftBindInFlight('sess-r6-ui-1')).toBe(true)
+    expect(resolveRetryList).toBeTypeOf('function')
+
+    deferSessionList = false
+    await act(async () => resolveRetryList?.(listResponse()))
+    await vi.waitFor(() => expect(bindResolvers.has('sess-r6-ui-1')).toBe(true), committed)
+    await act(async () => bindResolvers.get('sess-r6-ui-1')?.())
+    await vi.waitFor(() => expect(promptSpy).toHaveBeenCalledTimes(1), committed)
   })
 })

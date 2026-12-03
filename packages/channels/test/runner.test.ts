@@ -2607,6 +2607,94 @@ describe('createRunner', () => {
       expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
       await runner.stop()
     }
+
+    // Part C: approval.handleText() suspended in session.projectUI() MUST NOT call client.approval.decide
+    // when the route is revoked, downgraded, rebound, or enters auth-expired while suspended.
+    {
+      let resolved:
+        | { sessionId: string; afterSeq: number; mode?: 'sync' | 'notify-approve' | 'context-only' }
+        | undefined = { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' }
+      const client = createFakeClient()
+      client.setTimeline('sess-1', {
+        sessionId: 'sess-1',
+        upto: 1,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [
+          {
+            kind: 'approval',
+            id: 'appr-text-1',
+            seq: 1,
+            state: 'pending',
+            summary: 'run tool',
+            options: ['allow_once', 'reject_once'],
+            decisionRef: { sessionId: 'sess-1', id: 'abcdef12', revision: 1 },
+          } as never,
+        ],
+      })
+      const adapter = new FakeChannel()
+      let reportState: NonNullable<import('../src/adapter.js').ConnectOptions['onStateChange']> | undefined
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = async (options) => {
+        reportState = options.onStateChange
+        return origConnect(options)
+      }
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) => (route === key1 ? resolved : undefined),
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.activate(key1, { chatId: 'dm-1' })
+
+      const session = runner.cache.current(key1)!
+      const origProjectUI = session.projectUI.bind(session)
+      let holdProjectUI = false
+      let markProjectUI!: () => void
+      let releaseProjectUI!: () => void
+      session.projectUI = async (cursor, options) => {
+        if (holdProjectUI) {
+          holdProjectUI = false
+          markProjectUI()
+          await new Promise<void>((resolve) => {
+            releaseProjectUI = resolve
+          })
+        }
+        return origProjectUI(cursor, options)
+      }
+
+      const sentBefore = adapter.sent.length
+      for (const [label, mutate] of [
+        ['revoked', () => (resolved = undefined)],
+        ['downgraded', () => (resolved = { sessionId: 'sess-1', afterSeq: 0, mode: 'notify-approve' })],
+        ['context-only', () => (resolved = { sessionId: 'sess-1', afterSeq: 0, mode: 'context-only' })],
+        ['rebound', () => (resolved = { sessionId: 'sess-2', afterSeq: 0, mode: 'sync' })],
+        ['auth-expired', () => reportState?.({ status: 'auth-expired', code: 'token-revoked' })],
+      ] as const) {
+        resolved = { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' }
+        const projectEntered = new Promise<void>((resolve) => {
+          markProjectUI = resolve
+        })
+        holdProjectUI = true
+        const work = runner.inbound.handle(dmEvent('dm-1', '同意 abcdef12', `ev-handletext-mid-${label}`))
+        await projectEntered
+        mutate()
+        releaseProjectUI()
+        await work
+      }
+
+      expect(client.calls.filter((call) => call.method === 'approval.decide')).toHaveLength(0)
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+      expect(adapter.sent).toHaveLength(sentBefore)
+      await runner.stop()
+    }
   })
 
   it('re-checks bindings.resolve before admitting cardAction interactions, approvals, and slot actions across revoked, context-only, and rebound states', async () => {
@@ -2873,6 +2961,223 @@ describe('createRunner', () => {
         await new Promise((resolve) => setTimeout(resolve, 40))
       }
       expect(client.calls.filter((call) => call.method === 'approval.decide')).toHaveLength(0)
+
+      // Already-rebound / cross-session decisionKey MUST NOT call client.approval.decide or fall through to inbound.
+      for (const mode of ['notify-approve', 'sync'] as const) {
+        resolved = { sessionId: 'sess-2', afterSeq: 0, mode }
+        adapter.emit(cardEvent(`appr:${parkedKey}:allow_once`, `ev-direct-appr-cross-${mode}`, 'card-old'))
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      }
+      expect(client.calls.filter((call) => call.method === 'approval.decide')).toHaveLength(0)
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+
+      // Matching bound session decisionKey is still admitted cleanly.
+      resolved = { sessionId: 'sess-2', afterSeq: 0, mode: 'notify-approve' }
+      adapter.emit(cardEvent('appr:sess-2/appr-direct-ok/1:allow_once', 'ev-direct-appr-ok', 'card-ok'))
+      await vi.waitFor(() =>
+        expect(client.calls.filter((call) => call.method === 'approval.decide')).toHaveLength(1),
+      )
+      await runner.stop()
+    }
+    // E1: handleInteraction() + receive() suspended in outbound.flush() -> auth-expired blocks surface/approval admission and fallback approval.handleAction.
+    for (const actionCase of ['surface', 'approval'] as const) {
+      const client = createFakeClient()
+      const surfaceAdmit = vi.fn(
+        async () => ({ seq: 1, revision: 1, commandId: 'c', digest: '0'.repeat(64) }) as never,
+      )
+      const approvalAdmit = vi.fn(
+        async () => ({ seq: 1, revision: 1, commandId: 'c', digest: '0'.repeat(64) }) as never,
+      )
+      let reportState: NonNullable<import('../src/adapter.js').ConnectOptions['onStateChange']> | undefined
+      const adapter = Object.assign(new FakeChannel(), {
+        onSurfaceAction: (event: ChannelEvent) =>
+          event.kind === 'cardAction' && event.value === 'surface:q:submit'
+            ? {
+                sessionId: 'sess-1',
+                surfaceId: 'q',
+                revision: 1,
+                actionId: 'submit',
+                input: { answers: { pick: 'A' } },
+                selection: {},
+              }
+            : null,
+      })
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = async (options) => {
+        reportState = options.onStateChange
+        return origConnect(options)
+      }
+      client.setSurfaces('sess-1', {
+        sessionId: 'sess-1',
+        lastSeq: 1,
+        actions: [],
+        surfaces: [
+          {
+            surface: choiceSurface('q'),
+            status: 'open',
+            owner: 'agnes/intelligent-ui',
+            lane: 'main',
+            taskId: 'task',
+            createdSeq: 1,
+            updatedSeq: 1,
+          },
+        ],
+      })
+      client.setTimeline('sess-1', {
+        sessionId: 'sess-1',
+        upto: 2,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [
+          {
+            kind: 'approval',
+            id: 'appr-parked-auth',
+            seq: 2,
+            state: 'pending',
+            summary: 'run tool',
+            options: ['allow_once', 'reject_once'],
+            decisionRef: { sessionId: 'sess-1', id: 'appr-parked-auth', revision: 1 },
+          } as never,
+        ],
+      })
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        interactions: { surface: surfaceAdmit, approval: approvalAdmit },
+        bindings: {
+          resolve: (route) =>
+            route === key ? { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' } : undefined,
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.activate(key, { chatId: 'chat-1', accountId: 'account', chatType: 'group' })
+      const surfaceRef = adapter.sent.find((s) => s.msg.blocks[0]?.kind === 'surface')!.ref
+      const approvalRef = adapter.sent.find((s) => s.msg.blocks[0]?.kind === 'approval')!.ref
+
+      const session = runner.cache.current(key)!
+      const origProject = session.projectUI.bind(session)
+      let markFlush!: () => void
+      let releaseFlush!: () => void
+      const flushEntered = new Promise<void>((resolve) => {
+        markFlush = resolve
+      })
+      let held = false
+      session.projectUI = async (cursor, options) => {
+        if (!held) {
+          held = true
+          markFlush()
+          await new Promise<void>((resolve) => {
+            releaseFlush = resolve
+          })
+        }
+        return origProject(cursor, options)
+      }
+
+      if (actionCase === 'surface') {
+        const handling = runner.handleInteraction(
+          cardEvent('surface:q:submit', 'ev-auth-surf', surfaceRef.messageId),
+          [key],
+        )
+        await flushEntered
+        reportState?.({ status: 'auth-expired', code: 'token-revoked' })
+        releaseFlush()
+        expect(await handling).toBe(false)
+      } else {
+        // Emit through receive() so a false return from handleInteraction also proves approval.handleAction is blocked.
+        adapter.emit(
+          cardEvent('appr:sess-1/appr-parked-auth/1:allow_once', 'ev-auth-appr', approvalRef.messageId),
+        )
+        await flushEntered
+        reportState?.({ status: 'auth-expired', code: 'token-revoked' })
+        releaseFlush()
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      }
+
+      expect(surfaceAdmit).not.toHaveBeenCalled()
+      expect(approvalAdmit).not.toHaveBeenCalled()
+      expect(client.calls.filter((call) => call.method === 'approval.decide')).toHaveLength(0)
+      await runner.stop()
+    }
+
+    // E2: createSlotActionValidator() suspended in session.projectUI() -> auth-expired blocks ext.ui.response.
+    {
+      const client = createFakeClient()
+      const callSpy = vi.fn(async () => ({ seq: 1 }))
+      Object.assign(client, { call: callSpy as unknown as Client['call'] })
+      let reportState: NonNullable<import('../src/adapter.js').ConnectOptions['onStateChange']> | undefined
+      const adapter = new FakeChannel()
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = async (options) => {
+        reportState = options.onStateChange
+        return origConnect(options)
+      }
+      client.setTimeline('sess-1', {
+        sessionId: 'sess-1',
+        upto: 1,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [
+          {
+            kind: 'slot',
+            id: 'slot-node-auth',
+            seq: 1,
+            fill: {
+              slot: 'tool.card.inline',
+              extId: 'ext',
+              requestSeq: 7,
+              payload: { title: 'Panel', body: 'Body', actions: [{ id: 'export', label: 'Export' }] },
+            },
+          } as never,
+        ],
+      })
+      const runner = createRunner({
+        adapter,
+        cfg: config,
+        secrets: {},
+        client,
+        log: logger(),
+        bindings: {
+          resolve: (route) =>
+            route === key ? { sessionId: 'sess-1', afterSeq: 0, mode: 'sync' } : undefined,
+          observe() {},
+        },
+      })
+      await runner.start()
+      await runner.activate(key, { chatId: 'chat-1', accountId: 'account', chatType: 'group' })
+      const slotRef = adapter.sent.find((s) => s.msg.blocks[0]?.kind === 'card')!.ref
+
+      const session = runner.cache.current(key)!
+      const origProject = session.projectUI.bind(session)
+      let markSlot!: () => void
+      let releaseSlot!: () => void
+      const slotEntered = new Promise<void>((resolve) => {
+        markSlot = resolve
+      })
+      let held = false
+      session.projectUI = async (cursor, options) => {
+        if (!held) {
+          held = true
+          markSlot()
+          await new Promise<void>((resolve) => {
+            releaseSlot = resolve
+          })
+        }
+        return origProject(cursor, options)
+      }
+
+      adapter.emit(cardEvent('slot:7:export', 'ev-auth-slot', slotRef.messageId))
+      await slotEntered
+      reportState?.({ status: 'auth-expired', code: 'token-revoked' })
+      releaseSlot()
+      await new Promise((resolve) => setTimeout(resolve, 40))
+
+      expect(callSpy).not.toHaveBeenCalled()
       await runner.stop()
     }
   })

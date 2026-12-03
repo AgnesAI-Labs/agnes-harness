@@ -42,6 +42,13 @@ function isDraftBindInFlightForSession(
   snapshot: DraftChannelSnapshot,
   sessionId: string | undefined,
 ): boolean {
+  if (
+    sessionId &&
+    (snapshot.activeDraftBindSessionIds?.includes(sessionId) ||
+      draftChannelState.isDraftBindInFlight(sessionId))
+  ) {
+    return true
+  }
   const inFlightSession =
     snapshot.bindInFlightSessionId ?? snapshot.pendingSessionId ?? snapshot.bindError?.sessionId
   return Boolean(snapshot.bindInFlight && (!sessionId || !inFlightSession || inFlightSession === sessionId))
@@ -268,6 +275,7 @@ export function SessionChannelCapsule({
     busyRef.current = true
     setBusy(true)
     setError('')
+    const releaseLiveBind = draftChannelState.beginSessionBind(sessionId)
     try {
       await channelCall('channels.sessionUpdate', {
         sessionId,
@@ -285,6 +293,7 @@ export function SessionChannelCapsule({
     } catch {
       if (alive.current) setError(channelText('channel.popover.mutateError', undefined, lang))
     } finally {
+      releaseLiveBind()
       busyRef.current = false
       if (alive.current) setBusy(false)
     }
@@ -303,6 +312,7 @@ export function SessionChannelCapsule({
     busyRef.current = true
     setBusy(true)
     setError('')
+    const releaseLiveBind = draftChannelState.beginSessionBind(sessionId)
     try {
       await channelCall('channels.sessionUnbind', {
         sessionId,
@@ -317,6 +327,7 @@ export function SessionChannelCapsule({
     } catch {
       if (alive.current) setError(channelText('channel.popover.mutateError', undefined, lang))
     } finally {
+      releaseLiveBind()
       busyRef.current = false
       if (alive.current) setBusy(false)
     }
@@ -443,8 +454,8 @@ export function DraftChannelBindBanner(props: {
   )
   const draft = useSyncExternalStore(draftChannelState.subscribe, draftChannelState.getSnapshot)
   const { selection, bindError } = draft
-  const [retrying, setRetrying] = useState(false)
-  const retryingRef = useRef(false)
+  const [retryingSessionId, setRetryingSessionId] = useState<string | undefined>(undefined)
+  const retryingSessionRef = useRef<string | undefined>(undefined)
   const aliveRef = useRef(true)
   useEffect(() => {
     aliveRef.current = true
@@ -468,13 +479,18 @@ export function DraftChannelBindBanner(props: {
       (draft.liveBindSessionId === bannerSessionId ||
         draftChannelState.isSessionBindInFlight(bannerSessionId)),
   )
-  const isRetrying = retrying || isDraftBindInFlightForSession(draft, bannerSessionId) || liveBindBusy
+  const isRetrying =
+    Boolean(bannerSessionId && retryingSessionId === bannerSessionId) ||
+    isDraftBindInFlightForSession(draft, bannerSessionId) ||
+    liveBindBusy
   const isBannerBusyNow = () => {
     const latest = draftChannelState.getSnapshot()
     const targetSession = activeSessionId ?? latest.bindError?.sessionId
     return (
-      isRetrying ||
-      retryingRef.current ||
+      Boolean(
+        targetSession &&
+          (retryingSessionId === targetSession || retryingSessionRef.current === targetSession),
+      ) ||
       isDraftBindInFlightForSession(latest, targetSession) ||
       Boolean(targetSession && draftChannelState.isSessionBindInFlight(targetSession))
     )
@@ -482,18 +498,23 @@ export function DraftChannelBindBanner(props: {
   const handleRetry = () => {
     if (isBannerBusyNow()) return
     if (isCreateNow) {
-      if (!bindError.sessionId) return
-      retryingRef.current = true
-      setRetrying(true)
+      const retrySessionId = bindError.sessionId
+      if (!retrySessionId) return
+      retryingSessionRef.current = retrySessionId
+      setRetryingSessionId(retrySessionId)
       void bindPendingDraftChannel({
-        sessionId: bindError.sessionId,
+        sessionId: retrySessionId,
         createdInThisSubmit: false,
         mode: 'create-now',
       })
         .catch(() => undefined)
         .finally(() => {
-          retryingRef.current = false
-          if (aliveRef.current) setRetrying(false)
+          if (retryingSessionRef.current === retrySessionId) {
+            retryingSessionRef.current = undefined
+          }
+          if (aliveRef.current) {
+            setRetryingSessionId((current) => (current === retrySessionId ? undefined : current))
+          }
         })
       return
     }

@@ -307,6 +307,7 @@ export function createSlotActionValidator(deps: {
   managed: ReadonlyMap<string, unknown>
   currentSession: (key: string) => { id: string; projectUI: BoundSession['projectUI'] } | undefined
   resolve: ((key: string) => ResolvedBindingLike | undefined) | undefined
+  isAvailable?: () => boolean
 }) {
   return async (
     sessionKey: string,
@@ -315,11 +316,13 @@ export function createSlotActionValidator(deps: {
     actionId: string,
   ): Promise<string | false> => {
     if (event.kind !== 'cardAction') return false
+    if (deps.isAvailable && !deps.isAvailable()) return false
     const session = deps.currentSession(sessionKey)
     if (session === undefined) return false
     if (!deps.managed.has(sessionKey) && !bindingAllowsSession(deps.resolve, sessionKey, session.id))
       return false
     const timeline = await session.projectUI(undefined, { surface: 'channel' })
+    if (deps.isAvailable && !deps.isAvailable()) return false
     if (deps.currentSession(sessionKey) !== session) return false
     if (!deps.managed.has(sessionKey) && !bindingAllowsSession(deps.resolve, sessionKey, session.id))
       return false

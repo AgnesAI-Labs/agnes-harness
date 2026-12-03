@@ -466,12 +466,30 @@ export function createSubmissionController(
     context.renderControls()
     // A prompt can remain pending for the entire run. Controls follow daemon state, not this promise.
     const createdInThisSubmit = !session
+    const startDraftEpoch = draftChannelState.epoch()
+    const requiredDraftSelection = draftChannelState.hasPendingForSession(session?.id, createdInThisSubmit)
+    const pendingBind =
+      session && requiredDraftSelection
+        ? bindPendingDraftChannel({ sessionId: session.id, createdInThisSubmit: false, mode: 'submit' })
+        : undefined
+    pendingBind?.catch(() => undefined)
     const work = submission.run(async () => {
       if (!session) {
+        if (requiredDraftSelection && draftChannelState.epoch() !== startDraftEpoch) {
+          throw new Error('Draft channel binding cancelled')
+        }
         session = await prepareComposerSession()
       }
       if (!session) throw new Error(context.t('app.session.createFailed'))
-      await bindPendingDraftChannel({ sessionId: session.id, createdInThisSubmit, mode: 'submit' })
+      if (!pendingBind && requiredDraftSelection && draftChannelState.epoch() !== startDraftEpoch) {
+        throw new Error('Draft channel binding cancelled')
+      }
+      const bound = pendingBind
+        ? await pendingBind
+        : await bindPendingDraftChannel({ sessionId: session.id, createdInThisSubmit, mode: 'submit' })
+      if (requiredDraftSelection && !bound) {
+        throw new Error('Draft channel binding cancelled')
+      }
       if (!context.submissions.isCurrent(submission, session))
         throw new Error(context.t('app.error.sessionChanged'))
       if (context.initialModelPending) {

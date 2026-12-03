@@ -127,7 +127,7 @@ export class Approval {
     }
   }
 
-  async handleAction(event: ChannelEvent): Promise<boolean> {
+  async handleAction(event: ChannelEvent, canDecide?: (sessionId: string) => boolean): Promise<boolean> {
     if (event.kind === 'cardAction' && event.value.length > MAX_CALLBACK_CHARS) {
       await this.notice(chatOf(event), '无效操作')
       return true
@@ -144,6 +144,12 @@ export class Approval {
         await this.notice(actionChat, '无权审批')
         return true
       }
+      const decision = decisionRef(action.decisionKey)
+      if (!decision) {
+        await this.notice(actionChat, '审批无效')
+        return true
+      }
+      if (canDecide && !canDecide(decision.sessionId)) return true
       return this.decideParked(action.decisionKey, action.verdict, event, actionChat)
     }
     const requestSeq = action.requestSeq
@@ -199,11 +205,13 @@ export class Approval {
     _sessionKey: string,
     session: Pick<Session, 'projectUI'>,
     event: MessageEvent,
+    isRouteLive?: () => boolean,
   ): Promise<boolean> {
     const match = APPROVAL_TEXT.exec(event.text.trim())
     if (!match) return false
     const prefix = match[2] as string
     const timeline = await session.projectUI(undefined, { surface: 'channel' })
+    if (isRouteLive && !isRouteLive()) return true
     const decisionKeys = new Set<string>()
     for (const node of timeline.nodes) {
       if (node.kind === 'approval' && node.state === 'pending' && node.decisionRef?.id.startsWith(prefix)) {

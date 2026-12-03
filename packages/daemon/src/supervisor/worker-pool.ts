@@ -333,7 +333,7 @@ export class WorkerPool {
     }
     if (cur?.starting) return cur.starting
     if (cur?.child?.exitCode === null && cur.child.signalCode === null) {
-      await new Promise<void>((resolve) => cur.child?.once('exit', () => resolve()))
+      await waitForWorkerExit(cur.child)
       await cur.exitRecovery
       return this.startWorker(workerKey, opts)
     }

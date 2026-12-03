@@ -52,14 +52,19 @@ export function waitForWorkerExit(child: ChildProcess | undefined, timeoutMs?: n
     let settled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const onExit = (): void => finish(true)
+    const onError = (): void => {
+      if (child.pid === undefined) finish(true)
+    }
     const finish = (exited: boolean): void => {
       if (settled) return
       settled = true
       if (timer !== undefined) clearTimeout(timer)
-      if (!exited) child.off('exit', onExit)
+      child.off('exit', onExit)
+      child.off('error', onError)
       resolve(exited)
     }
-    child.once('exit', onExit)
+    child.on('exit', onExit)
+    child.on('error', onError)
     if (timeoutMs !== undefined) {
       timer = setTimeout(() => finish(false), timeoutMs)
       timer.unref()

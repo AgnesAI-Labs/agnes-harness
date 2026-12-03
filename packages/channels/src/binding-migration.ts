@@ -67,8 +67,8 @@ export function loadStableBindings(
   instanceKey: string,
   credentialFp: string,
   legacyInstanceFp: string,
-  opts?: { readOnly?: boolean; legacyWorkspace?: string },
-): { key: string; migrated: boolean; invalidated?: boolean } {
+  opts?: { readOnly?: boolean; legacyWorkspace?: string; deferLegacyMigration?: boolean },
+): { key: string; migrated: boolean; invalidated?: boolean; deferred?: boolean } {
   const stableKey = stableBindingKey(instanceKey)
   const credKey = bindingCredentialKey(instanceKey)
   const legacyKey = legacyBindingKey(instanceKey, legacyInstanceFp)
@@ -88,6 +88,7 @@ export function loadStableBindings(
 
   let migrated = false
   let invalidated = false
+  let deferred = false
   store.transaction(() => {
     const existing = store.get(stableKey)
     const storedCred = store.get(credKey)
@@ -103,6 +104,10 @@ export function loadStableBindings(
     }
     const legacy = store.get(legacyKey)
     if (legacy !== undefined && (storedCred === undefined || storedCred === credentialFp)) {
+      if (opts?.deferLegacyMigration === true) {
+        deferred = true
+        return
+      }
       store.set(stableKey, stampLegacyBindingsWorkspace(legacy, opts?.legacyWorkspace))
       store.set(credKey, credentialFp)
       store.delete(legacyKey)
@@ -115,13 +120,23 @@ export function loadStableBindings(
       store.set(credKey, credentialFp)
     }
   })
-  return { key: stableKey, migrated, ...(invalidated ? { invalidated: true } : {}) }
+  return {
+    key: stableKey,
+    migrated,
+    ...(invalidated ? { invalidated: true } : {}),
+    ...(deferred ? { deferred: true } : {}),
+  }
 }
 
-export function deleteInstanceBindings(store: OwnedStore, instanceKey: string): void {
+export function deleteInstanceBindings(
+  store: OwnedStore,
+  instanceKey: string,
+  legacyInstanceFp?: string,
+): void {
   store.transaction(() => {
     store.delete(stableBindingKey(instanceKey))
     store.delete(bindingCredentialKey(instanceKey))
+    if (legacyInstanceFp !== undefined) store.delete(legacyBindingKey(instanceKey, legacyInstanceFp))
     store.delete(checkpointStorageKey(instanceKey))
   })
 }
@@ -130,8 +145,9 @@ export function pruneOrphanedBindings(
   store: OwnedStore,
   activeInstanceKeys: ReadonlySet<string>,
   assertCurrent: () => void,
+  keepExtraBindingKeys?: ReadonlySet<string>,
 ): void {
-  const keepBindings = new Set<string>()
+  const keepBindings = new Set<string>(keepExtraBindingKeys)
   const keepCheckpoints = new Set<string>()
   for (const key of activeInstanceKeys) {
     keepBindings.add(stableBindingKey(key))

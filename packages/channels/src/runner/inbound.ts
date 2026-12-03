@@ -50,6 +50,7 @@ export type InboundDeps = {
     key: string,
     session: BoundSession,
     event: Extract<ChannelEvent, { kind: 'message' }>,
+    isRouteLive: () => boolean,
   ) => Promise<boolean>
   onNewSession?: (oldKey: string) => Promise<void>
   onHistoryRefused?: (key: string) => void
@@ -204,27 +205,21 @@ export class Inbound {
     }
 
     const { session, created } = await this.dependencies.cache.get(intent.sessionKey)
-    if (
-      !this.canSendAdapter() ||
-      this.paused.has(intent.sessionKey) ||
-      this.refused.has(intent.sessionKey) ||
-      !this.canRoute(intent.sessionKey, session)
-    )
-      return
+    const isRouteLive = () =>
+      this.canSendAdapter() &&
+      !this.paused.has(intent.sessionKey) &&
+      !this.refused.has(intent.sessionKey) &&
+      this.dependencies.cache.current(intent.sessionKey) === session &&
+      this.canRoute(intent.sessionKey, session)
+    if (!isRouteLive()) return
     if (
       possibleApproval &&
       event.kind === 'message' &&
-      (await this.dependencies.handleText?.(intent.sessionKey, session, event))
+      (await this.dependencies.handleText?.(intent.sessionKey, session, event, isRouteLive))
     ) {
       return
     }
-    if (
-      !this.canSendAdapter() ||
-      this.paused.has(intent.sessionKey) ||
-      this.refused.has(intent.sessionKey) ||
-      !this.canRoute(intent.sessionKey, session)
-    )
-      return
+    if (!isRouteLive()) return
     if (attention !== 'respond') return
     if (created) this.dependencies.onCreated?.(intent.sessionKey, session)
     const credential = whitelistCredential(
@@ -254,14 +249,7 @@ export class Inbound {
         this.safeWarn('channel participant join failed', { sessionKey: intent.sessionKey })
       }
     }
-    if (
-      !this.canSendAdapter() ||
-      this.paused.has(intent.sessionKey) ||
-      this.refused.has(intent.sessionKey) ||
-      this.dependencies.cache.current(intent.sessionKey) !== session ||
-      !this.canRoute(intent.sessionKey, session)
-    )
-      return
+    if (!isRouteLive()) return
 
     if (intent.kind === 'command' && intent.command !== undefined) {
       const command = parseCommand(`/${intent.command.name} ${intent.command.args.join(' ')}`)

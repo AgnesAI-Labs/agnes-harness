@@ -173,6 +173,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       if (phase === 'running') void dependencies.adapter.disconnect().catch(() => undefined)
     },
   })
+  const isLive = () => !abort.signal.aborted && !transport.isAuthExpired()
   const sentEchoes = createSentEchoTracker()
   const outbound = new Outbound({
     adapter: dependencies.adapter,
@@ -207,6 +208,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       managed,
       currentSession: (key) => cache.current(key),
       resolve: resolveBinding,
+      isAvailable: isLive,
     }),
   })
   const degraded = new Map<string, Set<string>>()
@@ -265,7 +267,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
             bindingAllowsInbound(resolveBinding, key, session),
         }
       : {}),
-    handleText: (key, session, event) => approval.handleText(key, session, event),
+    handleText: (key, session, event, isRouteLive) => approval.handleText(key, session, event, isRouteLive),
     onNewSession: async (key) => {
       if (abort.signal.aborted || transport.isAuthExpired()) return
       const session = await cache.renew(key)
@@ -456,8 +458,9 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       }
     },
     async handleInteraction(event, keys) {
-      if (!dependencies.interactions || event.kind !== 'cardAction') return false
+      if (!dependencies.interactions || event.kind !== 'cardAction' || !isLive()) return false
       await Promise.all(keys.map((key) => outbound.flush(key)))
+      if (!isLive()) return false
       return handleInteraction({
         event,
         adapter: dependencies.adapter,
@@ -551,26 +554,26 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     let task: Promise<void>
     task = Promise.resolve()
       .then(async () => {
-        if (abort.signal.aborted || transport.isAuthExpired()) return
+        if (!isLive()) return
         if (unboundTask) {
           await unboundTask()
           return
         }
-        if (!bindingAllowsEvent(resolveBinding, routeKey, expectedSessionId, event.kind)) return
+        const eventAllowed = (sessionId = expectedSessionId) =>
+          isLive() && bindingAllowsEvent(resolveBinding, routeKey, sessionId, event.kind)
+        if (!eventAllowed()) return
         if (await runner.handleInteraction(event, [routeKey])) return
-        if (!bindingAllowsEvent(resolveBinding, routeKey, expectedSessionId, event.kind)) return
-        if (await approval.handleAction(event)) return
+        if (!eventAllowed()) return
+        const canDecide = resolveBinding
+          ? (sessionId: string) => sessionId === expectedSessionId && eventAllowed(sessionId)
+          : undefined
+        if (await approval.handleAction(event, canDecide)) return
         if (event.kind === 'cardAction') {
-          if (!bindingAllowsEvent(resolveBinding, routeKey, expectedSessionId, event.kind)) return
-          if (
-            await approval.handleSlotAction(
-              slotSessionKeyFor(dependencies.adapter, dependencies.cfg, event),
-              event,
-            )
-          )
-            return
+          if (!eventAllowed()) return
+          const slotKey = slotSessionKeyFor(dependencies.adapter, dependencies.cfg, event)
+          if (await approval.handleSlotAction(slotKey, event)) return
         }
-        if (bindingMode === 'notify-approve') return
+        if (bindingMode === 'notify-approve' || !isLive()) return
         if (
           resolveBinding &&
           (expectedSessionId === undefined ||
