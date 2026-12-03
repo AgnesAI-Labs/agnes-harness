@@ -174,113 +174,73 @@ async function blobFromRanges(
   mime: string,
   signal?: AbortSignal,
 ): Promise<Blob> {
+  // A paused reader holds the readable lock, and writer.abort waits forever on that write.
+  // error() settles both sides and drops bytes already queued, without the consumer releasing its reader.
+  let errorStream: (reason: unknown) => void = () => {}
   const stream = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>(
-    {},
+    {
+      start(controller) {
+        errorStream = (reason) => {
+          try {
+            controller.error(reason)
+          } catch {
+            // A later stop finds the stream already closed or errored.
+          }
+        }
+      },
+    },
     { highWaterMark: 0 },
     { highWaterMark: 0 },
   )
   const writer = stream.writable.getWriter()
   const transfer = new AbortController()
   let cause: unknown
-  let stopping: Promise<void> | undefined
-  // writer.abort waits for an outstanding write, and that write waits for a sink that is not
-  // reading, so abort never settles. Cancel the readable while it is still unlocked instead.
   const stop = (error: unknown) => {
     if (cause === undefined) cause = error
     if (!transfer.signal.aborted) transfer.abort(cause)
-    stopping ??= (async () => {
-      if (!stream.readable.locked) await stream.readable.cancel(cause).catch(() => undefined)
-      else if ((writer.desiredSize ?? 0) >= 0) await writer.abort(cause).catch(() => undefined)
-    })()
-    return stopping
+    errorStream(cause)
   }
-  const onCallerAbort = () => void stop(abortReason(signal))
+  const onCallerAbort = () => stop(abortReason(signal))
   signal?.addEventListener('abort', onCallerAbort, { once: true })
   if (signal?.aborted) onCallerAbort()
-
   const ready = new Response(stream.readable, { headers: { 'content-type': mime } }).blob()
   const consumed = ready.then(
     (blob) => blob,
     (error: unknown) => {
-      void stop(error)
+      stop(error)
       throw error
     },
   )
   void consumed.catch(() => undefined)
   const hash = new IncrementalSha256()
-  const writeChunk = async (chunk: Uint8Array<ArrayBuffer>) => {
-    if (transfer.signal.aborted) throw cause
-    let onAbort: (() => void) | undefined
-    const aborted = new Promise<never>((_, reject) => {
-      onAbort = () => reject(cause)
-      if (transfer.signal.aborted) onAbort()
-      else transfer.signal.addEventListener('abort', onAbort, { once: true })
-    })
-    const written = writer.write(chunk)
-    void written.catch(() => undefined)
-    try {
-      await Promise.race([written, aborted])
-    } finally {
-      if (onAbort) transfer.signal.removeEventListener('abort', onAbort)
-    }
-    if (transfer.signal.aborted) throw cause
-  }
-  const produced = (async () => {
-    try {
-      await consumeArtifactChunks(
-        client,
-        sessionId,
-        laneId,
-        artifact,
-        async (chunk) => {
-          hash.update(chunk)
-          await writeChunk(chunk)
-        },
-        transfer.signal,
-      )
-      if (transfer.signal.aborted) throw cause
-      if (hash.digest() !== artifact.sha256) throw new Error('deliverable digest mismatch')
-      await writer.close()
-    } catch (error) {
-      await stop(error)
-      throw cause
-    }
-  })()
-  void produced.catch(() => undefined)
-
   try {
-    const streamed = await new Promise<Blob>((resolve, reject) => {
-      const onAbort = () => {
-        transfer.signal.removeEventListener('abort', onAbort)
-        reject(cause)
-      }
-      if (transfer.signal.aborted) onAbort()
-      else transfer.signal.addEventListener('abort', onAbort)
-      consumed.then(
-        (blob) => {
-          transfer.signal.removeEventListener('abort', onAbort)
-          if (cause === undefined) resolve(blob)
-          else reject(cause)
-        },
-        (error: unknown) => {
-          transfer.signal.removeEventListener('abort', onAbort)
-          reject(cause ?? error)
-        },
-      )
-    })
-    await produced
+    await consumeArtifactChunks(
+      client,
+      sessionId,
+      laneId,
+      artifact,
+      async (chunk) => {
+        if (transfer.signal.aborted) throw cause
+        hash.update(chunk)
+        await writer.write(chunk)
+      },
+      transfer.signal,
+    )
+    if (transfer.signal.aborted) throw cause
+    if (hash.digest() !== artifact.sha256) throw new Error('deliverable digest mismatch')
+    await writer.close()
+    const streamed = await consumed
     if (cause !== undefined) throw cause
     return streamed.type === mime ? streamed : new Blob([streamed], { type: mime })
   } catch (error) {
-    await stop(error)
-    await produced.catch(() => undefined)
+    stop(error)
     throw cause ?? error
   } finally {
     signal?.removeEventListener('abort', onCallerAbort)
     try {
       writer.releaseLock()
     } catch {
-      // Cancelling the readable releases the writer lock on its own.
+      // error() releases the writer lock.
     }
   }
 }

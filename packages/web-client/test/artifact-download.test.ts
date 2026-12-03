@@ -282,6 +282,7 @@ it('stops a blocked download and keeps the first stream or artifact failure', as
   }
   const realBlob = Response.prototype.blob
   let releaseGate = () => {}
+  let releaseHeld = () => {}
   const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:blocked')
   try {
     let calls = 0
@@ -328,6 +329,53 @@ it('stops a blocked download and keeps the first stream or artifact failure', as
     releaseGate()
     expect(await settled).toMatchObject({ name: 'AbortError' })
 
+    const heldGate = new Promise<void>((resolve) => {
+      releaseHeld = resolve
+    })
+    let held: ReadableStreamDefaultReader<Uint8Array> | undefined
+    Response.prototype.blob = async function (this: Response) {
+      const body = this.body
+      if (!body) throw new Error('missing download body')
+      held = body.getReader()
+      await heldGate
+      return new Blob([])
+    }
+    calls = 0
+    pendingWrites = 0
+    const paused = new AbortController()
+    const pausedDownload = downloadArtifact(client, 'session', 'main', artifact, paused.signal)
+    const pausedSettled = pausedDownload.then(
+      () => 'published' as const,
+      (error: unknown) => error,
+    )
+    await vi.waitFor(() => expect(pendingWrites).toBe(1))
+    expect(held).toBeDefined()
+    paused.abort()
+    await vi.waitFor(() => expect(pendingWrites).toBe(0))
+    const pausedResult = await Promise.race([
+      pausedSettled,
+      new Promise((resolve) => setTimeout(() => resolve('pending'), 300)),
+    ])
+    const closed = await Promise.race([
+      held?.closed.then(
+        () => 'open' as const,
+        (error: unknown) => error,
+      ),
+      new Promise((resolve) => setTimeout(() => resolve('pending'), 200)),
+    ])
+    const read = await held?.read().then(
+      (next) => ({ done: next.done, bytes: next.value?.byteLength ?? 0 }),
+      (error: unknown) => error,
+    )
+    expect(pausedResult).toMatchObject({ name: 'AbortError' })
+    expect(closed).toMatchObject({ name: 'AbortError' })
+    expect(read).toMatchObject({ name: 'AbortError' })
+    expect(calls).toBe(1)
+    expect(active).toBe(0)
+    expect(create).not.toHaveBeenCalled()
+    releaseHeld()
+    expect(await pausedSettled).toMatchObject({ name: 'AbortError' })
+
     Response.prototype.blob = () => Promise.reject(new Error('fixture Blob reader failed before reading'))
     let readerActive = 0
     const stalled = vi.fn((_method: string, _args: unknown, options?: { signal?: AbortSignal }) => {
@@ -367,6 +415,7 @@ it('stops a blocked download and keeps the first stream or artifact failure', as
   } finally {
     writerProto.write = originalWrite
     releaseGate()
+    releaseHeld()
     Response.prototype.blob = realBlob
   }
 })
