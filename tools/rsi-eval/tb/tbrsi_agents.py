@@ -77,30 +77,37 @@ class AghRsiAgent(AghAgent):
     async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
         try:
             await self._run(instruction, environment)
+            await self._keep_state(environment)
         finally:
             self._disconnect(environment)
-            self._keep_state(environment)
 
     def _state(self, environment: BaseEnvironment) -> Path:
         return Path(os.environ["TBRSI_STATE_DIR"]) / self._task(environment)
 
-    def _keep_state(self, environment: BaseEnvironment) -> None:
-        """On arm: the home and /app/.agh this attempt left become the next attempt's start."""
+    async def _keep_state(self, environment: BaseEnvironment) -> None:
+        """On arm: the home and /app/.agh this attempt left become the next attempt's start. The files are
+        fetched from the container here: Harbor copies /logs/agent out only after the agent phase."""
         if self._arm() != "on":
             return
         logs = Path(self.logs_dir)
         state = self._state(environment)
-        if (logs / "agh-home.tgz").is_file() and (logs / "saved-ok").is_file():
-            state.mkdir(parents=True, exist_ok=True)
-            for name in ("agh-home.tgz", "app-agh.tgz"):
-                if (logs / name).is_file():
-                    shutil.copy2(logs / name, state / f".{name}.tmp")
-                    os.replace(state / f".{name}.tmp", state / name)
-                elif name == "app-agh.tgz":
-                    (state / name).unlink(missing_ok=True)
-            (state / "last-job.txt").write_text(str(logs) + "\n")
-        else:
+        state.mkdir(parents=True, exist_ok=True)
+        check = await self.exec_as_root(
+            environment,
+            command="test -f /logs/agent/saved-ok && echo SAVED; test -f /logs/agent/app-agh.tgz && echo APP; true",
+        )
+        flags = getattr(check, "stdout", "") or ""
+        if "SAVED" not in flags:
             (logs / "state-not-kept").write_text("the attempt did not finish its save; the next one starts from the earlier state\n")
+            return
+        await environment.download_file("/logs/agent/agh-home.tgz", state / ".agh-home.tgz.tmp")
+        os.replace(state / ".agh-home.tgz.tmp", state / "agh-home.tgz")
+        if "APP" in flags:
+            await environment.download_file("/logs/agent/app-agh.tgz", state / ".app-agh.tgz.tmp")
+            os.replace(state / ".app-agh.tgz.tmp", state / "app-agh.tgz")
+        else:
+            (state / "app-agh.tgz").unlink(missing_ok=True)
+        (state / "last-job.txt").write_text(str(logs) + "\n")
 
     async def _run(self, instruction: str, environment: BaseEnvironment) -> None:
         base, key, model = _model()
