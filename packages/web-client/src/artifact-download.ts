@@ -1,9 +1,4 @@
-import {
-  ARTIFACT_READ_RPC_MAX_BYTES,
-  type ArtifactReadResult,
-  type ArtifactRef,
-  IncrementalSha256,
-} from '@agnes/protocol'
+import { ARTIFACT_READ_RPC_MAX_BYTES, type ArtifactReadResult, type ArtifactRef } from '@agnes/protocol'
 import type { HostAgnesClient } from './services.js'
 
 type ArtifactClient = Pick<HostAgnesClient, 'call'>
@@ -34,7 +29,16 @@ function decodeChunk(base64: string, length: number): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
-/** Hash each authorized range as it arrives. The hasher keeps one 64-byte block, not the file. */
+async function digestHex(bytes: BufferSource): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function verifyDigest(bytes: ArrayBuffer, expected: string): Promise<void> {
+  if ((await digestHex(bytes)) !== expected) throw new Error('deliverable digest mismatch')
+}
+
+/** Read each authorized range. The next range waits until `consume` accepts this one. */
 async function consumeArtifactChunks(
   client: ArtifactClient,
   sessionId: string,
@@ -43,7 +47,6 @@ async function consumeArtifactChunks(
   consume: (chunk: Uint8Array<ArrayBuffer>) => void | Promise<void>,
   signal?: AbortSignal,
 ) {
-  const digest = new IncrementalSha256()
   let received = 0
   for (let start = 0; start < artifact.size || start === 0; start += ARTIFACT_READ_RPC_MAX_BYTES) {
     signal?.throwIfAborted()
@@ -73,16 +76,12 @@ async function consumeArtifactChunks(
     )
       throw new Error('deliverable identity mismatch')
     const bytes = decodeChunk(result.base64, length)
-    digest.update(bytes)
     await consume(bytes)
     received += bytes.byteLength
     if (!artifact.size) break
   }
   signal?.throwIfAborted()
-  if (received !== artifact.size || digest.digest() !== artifact.sha256)
-    throw new Error(
-      received !== artifact.size ? 'deliverable length mismatch' : 'deliverable digest mismatch',
-    )
+  if (received !== artifact.size) throw new Error('deliverable length mismatch')
 }
 
 /** Download through the existing session/lane-authorized bounded RPC. No raw path or URL input. */
@@ -101,7 +100,7 @@ export async function downloadArtifact(
     : 'application/octet-stream'
   const blob =
     snapshot.size > ARTIFACT_READ_RPC_MAX_BYTES
-      ? await streamArtifactBlob(client, sessionId, laneId, snapshot, mime, signal)
+      ? await blobFromRanges(client, sessionId, laneId, snapshot, mime, signal)
       : await blobFromChunks(client, sessionId, laneId, snapshot, mime, signal)
   signal?.throwIfAborted()
   if (blob.size !== snapshot.size) throw new Error('deliverable length mismatch')
@@ -128,11 +127,14 @@ async function blobFromChunks(
     },
     signal,
   )
-  return new Blob(parts, { type: mime })
+  const chunk = parts.length === 1 ? parts[0] : undefined
+  if (!chunk) throw new Error('deliverable length mismatch')
+  await verifyDigest(chunk.buffer, artifact.sha256)
+  return new Blob([chunk], { type: mime })
 }
 
-/** A multi-range file is hashed per range. The next range waits until this range is accepted. */
-async function streamArtifactBlob(
+/** Bounded ranges fill one buffer. The native digest runs once, after the last range. */
+async function blobFromRanges(
   client: ArtifactClient,
   sessionId: string,
   laneId: string,
@@ -140,44 +142,19 @@ async function streamArtifactBlob(
   mime: string,
   signal?: AbortSignal,
 ): Promise<Blob> {
-  const lifetime = new AbortController()
-  const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
-  const { readable, writable } = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>(
-    undefined,
-    undefined,
-    { highWaterMark: 0 },
-  )
-  const writer = writable.getWriter()
-  const blob = new Response(readable, { headers: { 'Content-Type': mime } })
-    .blob()
-    .catch((error: unknown) => {
-      lifetime.abort(error)
-      throw error
-    })
-  const abort = () => {
-    void writer.abort(active.reason).catch(() => undefined)
-  }
-  active.addEventListener('abort', abort, { once: true })
-  const transfer = consumeArtifactChunks(
+  const assembled = new Uint8Array(artifact.size)
+  let offset = 0
+  await consumeArtifactChunks(
     client,
     sessionId,
     laneId,
     artifact,
-    (chunk) => writer.write(chunk),
-    active,
+    (chunk) => {
+      assembled.set(chunk, offset)
+      offset += chunk.byteLength
+    },
+    signal,
   )
-    .then(() => writer.close())
-    .catch(async (error: unknown) => {
-      await writer.abort(error).catch(() => undefined)
-      throw error
-    })
-  try {
-    const [written, result] = await Promise.allSettled([transfer, blob])
-    if (written.status === 'rejected') throw written.reason
-    if (result.status === 'rejected') throw result.reason
-    return result.value
-  } finally {
-    active.removeEventListener('abort', abort)
-    writer.releaseLock()
-  }
+  await verifyDigest(assembled.buffer, artifact.sha256)
+  return new Blob([assembled], { type: mime })
 }

@@ -39,8 +39,8 @@ it('downloads bounded authorized ranges, checks identity/digest, and releases th
   ])
   expect((create.mock.calls[0]?.[0] as Blob | undefined)?.type).toBe('application/octet-stream')
   expect((create.mock.calls[0]?.[0] as Blob | undefined)?.size).toBe(bytes.length)
-  // The fixture digest ran before this spy. The download must not hash the assembled file again.
-  expect(wholeFileDigest).not.toHaveBeenCalled()
+  // The fixture digest ran before this spy. The sealed file is hashed once, natively, after the ranges.
+  expect(wholeFileDigest).toHaveBeenCalledTimes(1)
   loaded.release()
   expect(revoke).toHaveBeenCalledWith('blob:deliverable')
   call.mockImplementation(async () => ({
@@ -74,26 +74,19 @@ it('downloads bounded authorized ranges, checks identity/digest, and releases th
   expect(create).toHaveBeenCalledTimes(1)
 })
 
-it('reads the next range only after the previous chunk is accepted', async () => {
-  // Before: one Uint8Array(size), then crypto.subtle.digest of that buffer, then a Blob copy.
-  // After: each range updates IncrementalSha256 (one 64-byte block) and is written into the Blob
-  // before the next range is requested. Recipe: download N > ARTIFACT_READ_RPC_MAX_BYTES while
-  // Response.blob is held. The second artifact.read must not start, and subtle.digest stays idle.
+it('hashes a multi-range file once, after every bounded range is accepted', async () => {
   const window = ARTIFACT_READ_RPC_MAX_BYTES
   const bytes = new Uint8Array(window + 1).fill(120)
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
   const artifact = { sha256, size: bytes.length, mime: 'application/pdf' }
   const encode = (data: Uint8Array) => btoa(Array.from(data, (byte) => String.fromCharCode(byte)).join(''))
-  let openedResolve: () => void = () => undefined
-  const opened = new Promise<void>((resolve) => {
-    openedResolve = resolve
-  })
+  const hashed = vi.spyOn(crypto.subtle, 'digest')
   const call = vi.fn(async (_method: string, args: { range?: string }) => {
+    expect(hashed).not.toHaveBeenCalled()
     const match = /^bytes=(\d+)-(\d+)$/.exec(args.range ?? '')
     const start = Number(match?.[1] ?? 0)
     const end = Number(match?.[2] ?? bytes.length - 1) + 1
-    if (start === 0) openedResolve()
     return {
       ok: true as const,
       status: 206 as const,
@@ -103,31 +96,14 @@ it('reads the next range only after the previous chunk is accepted', async () =>
       base64: encode(bytes.subarray(start, end)),
     }
   })
-  let drainResolve: () => void = () => undefined
-  const drain = new Promise<void>((resolve) => {
-    drainResolve = resolve
-  })
-  const materialize = Response.prototype.blob
-  vi.spyOn(Response.prototype, 'blob').mockImplementationOnce(async function (this: Response) {
-    await drain
-    return materialize.call(this)
-  })
-  const hashed = vi.spyOn(crypto.subtle, 'digest')
   const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:streamed')
-  const download = downloadArtifact(
-    { call } as unknown as Pick<HostAgnesClient, 'call'>,
-    'session',
-    'main',
-    artifact,
-  )
-  await opened
-  await new Promise<void>((resolve) => setTimeout(resolve, 0))
-  expect(call).toHaveBeenCalledTimes(1)
-  expect(create).not.toHaveBeenCalled()
-  expect(hashed).not.toHaveBeenCalled()
-  drainResolve()
-  await download
+  await downloadArtifact({ call } as unknown as Pick<HostAgnesClient, 'call'>, 'session', 'main', artifact)
   expect(call).toHaveBeenCalledTimes(2)
+  expect(call.mock.calls.map((row) => row[1]?.range)).toEqual([
+    `bytes=0-${window - 1}`,
+    `bytes=${window}-${bytes.length - 1}`,
+  ])
+  expect(hashed).toHaveBeenCalledTimes(1)
   expect((create.mock.calls[0]?.[0] as Blob | undefined)?.size).toBe(bytes.length)
   expect((create.mock.calls[0]?.[0] as Blob | undefined)?.type).toBe('application/pdf')
 })
