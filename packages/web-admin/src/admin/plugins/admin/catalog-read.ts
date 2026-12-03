@@ -41,6 +41,7 @@ export class CatalogReads {
         publish((state) => ({
           ...state,
           catalog: cursor ? [...state.catalog, ...page.items] : page.items,
+          catalogCollections: page.collections,
           ...(communityGeneration === this.#communityGeneration
             ? {
                 community: page.community,

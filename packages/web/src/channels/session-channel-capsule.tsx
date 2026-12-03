@@ -23,6 +23,7 @@ import {
   normalizeDraftInstances,
   normalizeSessionChannels,
   type SessionChannelBinding,
+  type SessionChannelCapabilities,
   type SessionChannelInstance,
   type SessionChannelsListResponse,
 } from './session-channel-types.js'
@@ -196,7 +197,11 @@ export function SessionChannelCapsule({
 
   const handleUpdateBinding = async (
     binding: SessionChannelBinding,
-    patch: { mode?: AttachmentMode; verbosity?: AttachmentVerbosity },
+    patch: {
+      mode?: AttachmentMode
+      verbosity?: AttachmentVerbosity
+      capabilities?: Partial<SessionChannelCapabilities>
+    },
   ) => {
     if (!sessionId || !channelCall) return
     setBusy(true)
@@ -209,6 +214,7 @@ export function SessionChannelCapsule({
         targetId: binding.targetId,
         ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
         ...(patch.verbosity !== undefined ? { verbosity: patch.verbosity } : {}),
+        ...(patch.capabilities !== undefined ? { capabilities: patch.capabilities } : {}),
         expectedVersion: binding.version,
         commandId: crypto.randomUUID(),
       })

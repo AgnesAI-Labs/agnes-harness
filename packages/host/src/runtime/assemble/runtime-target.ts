@@ -116,6 +116,7 @@ function createSessionViews(
   ctx: AssemblyContext,
   skillState: SkillState,
   publisher: Late<Publisher>,
+  sessionChannelHub: ProcessServices['sessionChannelHub'],
 ): SessionViews {
   const generationViews = new Map<string, GenerationRegistries>()
   const rawSessionRuntime = (sessionKey: string, runtimeRegistryRevision?: string): CurrentSessionRuntime => {
@@ -132,7 +133,10 @@ function createSessionViews(
       seed: { tools: kernel.tools, resources: kernel.resources },
       ...(skillState.promptPreloader ? { runtimePromptPreloader: skillState.promptPreloader } : {}),
     })
-    return runtime
+    return {
+      ...runtime,
+      tools: sessionChannelHub.sessionTools(runtime.tools, sessionKey),
+    }
   }
   const sessionRuntimeView = (
     sessionKey: string,
@@ -407,7 +411,7 @@ export async function mountRuntimeTarget(
   const shared: Shared = {
     candidateMounting: false,
     publisher: publisherRef,
-    views: createSessionViews(ctx, input.skillState, publisherRef),
+    views: createSessionViews(ctx, input.skillState, publisherRef, input.proc.sessionChannelHub),
     extensionServices: {},
     intelligentUi: new Late('intelligent ui'),
   }

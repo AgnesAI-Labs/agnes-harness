@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseSemver } from '@agnes/extension-api'
 import { afterEach, expect, it, vi } from 'vitest'
-import { projectCommunitySnapshot } from '../src/packages/community-catalog.js'
+import { CHANNEL_SUITE_COLLECTION_ID, projectCommunitySnapshot } from '../src/packages/community-catalog.js'
 import { openCommunityDiscovery } from '../src/packages/community-discovery.js'
-import { COMMUNITY_INDEX_URL } from '../src/packages/community-index.js'
+import { COMMUNITY_INDEX_URL, indexedCommunityCatalog } from '../src/packages/community-index.js'
 
 /**
  * Fake timers and the clock of `Date`, but not the monotonic clocks (`performance`, `hrtime`). On Windows a cache write
@@ -458,4 +458,118 @@ it.each([
   await vi.waitFor(() => expect(owner.read().state).toBe('failed'))
   expect(owner.read()).toMatchObject({ error: 'invalid-data', lastSuccessAt, items })
   expect(network).toHaveBeenCalledTimes(2)
+})
+
+it('projects a logical channel-suite collection from format-1 indexes without collections while preserving v2 compatibility', async () => {
+  fakeTimers()
+  const channelEntry = (slug: string, name: string, author = 'Channel Author') => ({
+    ...entry(`https://github.com/acme/${slug}`, name),
+    author,
+    versions: [
+      {
+        version: '1.0.0',
+        source: { type: 'git', url: `https://github.com/acme/${slug}`, commit: 'b'.repeat(40) },
+        provides: ['channel'],
+        engines: { agh: '^1.0.0' },
+      },
+    ],
+  })
+  const rawIndex = index([
+    channelEntry('channel-feishu', '@acme/channel-feishu'),
+    channelEntry('channel-dingtalk', '@acme/channel-dingtalk'),
+    channelEntry('community-telegram', '@community/channel-telegram', 'Community Dev'),
+    entry('https://github.com/acme/search-tool', '@acme/search-tool'),
+  ])
+
+  const parsed = indexedCommunityCatalog(rawIndex)
+  expect(parsed.items).toHaveLength(4)
+  expect(parsed.collections).toEqual([
+    expect.objectContaining({
+      id: CHANNEL_SUITE_COLLECTION_ID,
+      provides: ['channel'],
+      memberIds: ['@acme/channel-feishu', '@acme/channel-dingtalk', '@community/channel-telegram'],
+    }),
+  ])
+
+  const { owner } = await setup(async () => Response.json(rawIndex))
+  owner.start()
+  await vi.advanceTimersByTimeAsync(10_000)
+  await vi.waitFor(() => expect(owner.read().state).toBe('ready'))
+
+  const v3 = projectCommunitySnapshot(owner.read(), 3, parseSemver('1.2.0'))
+  expect(v3.items.map((item) => item.id)).toEqual([
+    '@acme/channel-feishu',
+    '@acme/channel-dingtalk',
+    '@community/channel-telegram',
+    '@acme/search-tool',
+  ])
+  expect(v3.collections).toEqual([
+    expect.objectContaining({
+      id: CHANNEL_SUITE_COLLECTION_ID,
+      provides: ['channel'],
+      memberIds: ['@acme/channel-feishu', '@acme/channel-dingtalk', '@community/channel-telegram'],
+    }),
+  ])
+
+  const v2 = projectCommunitySnapshot(owner.read(), 2)
+  expect(v2).not.toHaveProperty('collections')
+})
+
+it('preserves valid declared collections, filters unknown members, and keeps third-party channel plugins listed equally', () => {
+  const channelEntry = (slug: string, name: string) => ({
+    ...entry(`https://github.com/acme/${slug}`, name),
+    versions: [
+      {
+        version: '1.0.0',
+        source: { type: 'git', url: `https://github.com/acme/${slug}`, commit: 'c'.repeat(40) },
+        provides: ['channel'],
+      },
+    ],
+  })
+  const rawIndex = {
+    format: 1,
+    plugins: [
+      channelEntry('channel-feishu', '@acme/channel-feishu'),
+      channelEntry('channel-wecom', '@acme/channel-wecom'),
+      channelEntry('community-slack', '@community/channel-slack'),
+    ],
+    collections: [
+      {
+        id: 'channel-suite',
+        name: 'Official Messaging Channels',
+        description: 'Curated IM connectors.',
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu', '@acme/channel-wecom', '@ghost/missing-channel'],
+        curated: true,
+      },
+      {
+        id: 'empty-after-filter',
+        name: 'Ghost Suite',
+        provides: ['channel'],
+        memberIds: ['@ghost/only-missing'],
+      },
+      {
+        id: 'INVALID ID!',
+        name: 'Bad',
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu'],
+      },
+    ],
+  }
+  const parsed = indexedCommunityCatalog(rawIndex)
+  expect(parsed.items.map((item) => item.id)).toEqual([
+    '@acme/channel-feishu',
+    '@acme/channel-wecom',
+    '@community/channel-slack',
+  ])
+  expect(parsed.collections).toEqual([
+    {
+      id: 'channel-suite',
+      name: 'Official Messaging Channels',
+      description: 'Curated IM connectors.',
+      provides: ['channel'],
+      memberIds: ['@acme/channel-feishu', '@acme/channel-wecom'],
+      curated: true,
+    },
+  ])
 })

@@ -16,6 +16,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createCredentialAdmin } from '../../daemon-admin/src/credentials.js'
 import type { LocalBackend } from './backend.js'
+import { channelRelay } from './channel-relay.js'
 
 const mocks = vi.hoisted(() => {
   const listeners = new Map<string, Set<(payload: unknown) => void>>()
@@ -785,7 +786,10 @@ it('relays only a same-origin typed browser service request and strips page-supp
     mocks.request.mockResolvedValueOnce({ providers: [{ extension: dedicated.extension }] } as never)
     const availability = await sendChannel({ method: 'channels.availability', params: {} })
     expect(availability.status).toBe(200)
-    expect(await availability.json()).toEqual({ providers: [{ extension: dedicated.extension }] })
+    expect(await availability.json()).toEqual({
+      providers: [{ extension: dedicated.extension }],
+      installedChannels: [],
+    })
     expect((await sendChannel({ method: 'channels.availability', params: { extra: true } })).status).toBe(400)
 
     const sessionBindParams = {
@@ -1054,4 +1058,72 @@ it('fits production catalog/defaults relays without an injected provider', async
   } finally {
     await admin.close()
   }
+})
+
+it('relays capabilities on channels.sessionBind and channels.sessionUpdate and rejects unknown capability keys', async () => {
+  const origin = 'http://127.0.0.1:4180'
+  const call = vi.fn(async () => ({ version: 2, bindings: [] }))
+  const replies: { status: number; value: unknown }[] = []
+  const invoke = async (payload: Record<string, unknown>) => {
+    replies.length = 0
+    const handler = channelRelay({
+      client: { call } as unknown as import('@agnes/sdk').Client,
+      origin,
+      profile: 'local-dev',
+      initialize: async () => undefined,
+      body: async () => payload,
+      reply: (_res, status, value) => {
+        replies.push({ status, value })
+      },
+    })
+    await handler(
+      {
+        url: '/api/channels',
+        method: 'POST',
+        headers: { host: '127.0.0.1:4180', origin },
+        resume: () => undefined,
+      } as unknown as import('node:http').IncomingMessage,
+      {} as import('node:http').ServerResponse,
+    )
+    return replies[0]!
+  }
+  const bindParams = {
+    sessionId: 'session-cap',
+    extension: 'plugin/feishu',
+    instanceId: 'bot-feishu-1',
+    targetId: 'a'.repeat(32),
+    mode: 'context-only',
+    capabilities: { readHistory: true, postMessage: false },
+    expectedVersion: 0,
+    commandId: 'bind-cap-1',
+  }
+  const updateParams = {
+    sessionId: 'session-cap',
+    extension: 'plugin/feishu',
+    instanceId: 'bot-feishu-1',
+    targetId: 'a'.repeat(32),
+    capabilities: { readHistory: true, postMessage: true },
+    expectedVersion: 1,
+    commandId: 'update-cap-1',
+  }
+  expect((await invoke({ method: 'channels.sessionBind', params: bindParams })).status).toBe(200)
+  expect(call).toHaveBeenCalledWith('_agnes/v1/session.channels.bind', bindParams)
+  expect((await invoke({ method: 'channels.sessionUpdate', params: updateParams })).status).toBe(200)
+  expect(call).toHaveBeenCalledWith('_agnes/v1/session.channels.update', updateParams)
+  expect(
+    (
+      await invoke({
+        method: 'channels.sessionUpdate',
+        params: { ...updateParams, capabilities: { readHistory: true, extra: true } },
+      })
+    ).status,
+  ).toBe(400)
+  expect(
+    (
+      await invoke({
+        method: 'channels.sessionBind',
+        params: { ...bindParams, capabilities: { postMessage: 'yes' } },
+      })
+    ).status,
+  ).toBe(400)
 })

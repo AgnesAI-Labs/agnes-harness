@@ -25,6 +25,7 @@ import { Outbound } from './outbound.js'
 import { RefStore } from './ref-store.js'
 import {
   cancelled,
+  createSentEchoTracker,
   isDaemonNotice,
   nodeHasSlotAction,
   remaining,
@@ -163,6 +164,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       if (phase === 'running') void dependencies.adapter.disconnect().catch(() => undefined)
     },
   })
+  const sentEchoes = createSentEchoTracker()
   const outbound = new Outbound({
     adapter: dependencies.adapter,
     nativeInteractions: !!dependencies.interactions,
@@ -173,6 +175,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     limits: dependencies.adapter.manifest.limits,
     log: dependencies.log,
     assertSendable: () => transport.assertSendable(),
+    onSent: (ref) => sentEchoes.remember(ref),
     ...(dependencies.readArtifact ? { readArtifact: dependencies.readArtifact } : {}),
     onHistoryRefused: async (key, error) => {
       const target = targets.get(key)
@@ -480,7 +483,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   }
 
   const receive = (event: ChannelEvent): void => {
-    if (!intake || transport.isAuthExpired() || abort.signal.aborted) return
+    if (!intake || transport.isAuthExpired() || abort.signal.aborted || sentEchoes.isEcho(event)) return
     dependencies.bindings?.observe(event)
     if (dependencies.bindings?.intercept?.(event)) {
       lastEventAt = new Date().toISOString()

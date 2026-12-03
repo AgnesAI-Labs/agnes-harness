@@ -1,4 +1,14 @@
-import { Banner, Button, Icon, MetaText, Segmented, Select, SettingsInput, Tag } from '@agnes/web-ui'
+import {
+  Banner,
+  Button,
+  Icon,
+  MetaText,
+  Segmented,
+  Select,
+  SettingsCheckbox,
+  SettingsInput,
+  Tag,
+} from '@agnes/web-ui'
 import { useEffect, useMemo, useState } from 'react'
 import { ChannelStatus, channelConnectionState } from '../pages/channel-presentation.js'
 import { openPlugins } from '../pages/plugins/route.js'
@@ -10,6 +20,7 @@ import {
   flattenBindings,
   instanceKey,
   type SessionChannelBinding,
+  type SessionChannelCapabilities,
   type SessionChannelInstance,
 } from './session-channel-types.js'
 
@@ -94,11 +105,16 @@ function ActiveBindingItem({
   zh: boolean
   onUpdate(
     binding: SessionChannelBinding,
-    patch: { mode?: AttachmentMode; verbosity?: AttachmentVerbosity },
+    patch: {
+      mode?: AttachmentMode
+      verbosity?: AttachmentVerbosity
+      capabilities?: Partial<SessionChannelCapabilities>
+    },
   ): void
   onUnbind(binding: SessionChannelBinding): void
 }) {
   const lang = zh ? 'zh-CN' : 'en'
+  const controlsDisabled = busy || binding.state !== 'active'
   return (
     <div className="channel-popover-binding" data-testid="channel-active-binding">
       <div className="channel-popover-binding-head">
@@ -134,7 +150,7 @@ function ActiveBindingItem({
       <ModeControls
         mode={binding.mode}
         verbosity={binding.verbosity}
-        disabled={busy || binding.state !== 'active'}
+        disabled={controlsDisabled}
         zh={zh}
         onMode={(mode) => {
           if (mode !== binding.mode) onUpdate(binding, { mode })
@@ -143,6 +159,27 @@ function ActiveBindingItem({
           if (verbosity !== binding.verbosity) onUpdate(binding, { verbosity })
         }}
       />
+      <div className="channel-popover-capabilities">
+        <SettingsCheckbox
+          data-testid="channel-capability-read-history"
+          label={channelText('channel.popover.capability.readHistory', undefined, lang)}
+          checked={binding.capabilities.readHistory}
+          disabled={controlsDisabled || !binding.adapterSupportsRead}
+          onChange={(event) => onUpdate(binding, { capabilities: { readHistory: event.target.checked } })}
+        />
+        {!binding.adapterSupportsRead && (
+          <p className="channel-popover-hint" data-testid="channel-capability-read-unsupported">
+            {channelText('channel.popover.capability.readHistoryUnsupported', undefined, lang)}
+          </p>
+        )}
+        <SettingsCheckbox
+          data-testid="channel-capability-post-message"
+          label={channelText('channel.popover.capability.postMessage', undefined, lang)}
+          checked={binding.capabilities.postMessage}
+          disabled={controlsDisabled}
+          onChange={(event) => onUpdate(binding, { capabilities: { postMessage: event.target.checked } })}
+        />
+      </div>
     </div>
   )
 }
@@ -223,7 +260,11 @@ export interface SessionChannelPopoverProps {
   }): void
   onUpdateBinding(
     binding: SessionChannelBinding,
-    patch: { mode?: AttachmentMode; verbosity?: AttachmentVerbosity },
+    patch: {
+      mode?: AttachmentMode
+      verbosity?: AttachmentVerbosity
+      capabilities?: Partial<SessionChannelCapabilities>
+    },
   ): void
   onUnbind(binding: SessionChannelBinding): void
   onSelectDraft(selection: DraftChannelSelection): void

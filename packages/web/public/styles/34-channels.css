@@ -704,10 +704,16 @@
   .channel-popover-binding,
   .channel-popover-draft,
   .channel-popover-modes,
+  .channel-popover-capabilities,
   .channel-popover-targets,
   .channel-popover-manual {
     display: grid;
     gap: var(--s8);
+  }
+  .channel-popover-capabilities {
+    padding-top: var(--s4);
+    border-top: 1px solid var(--agnes-line-primary);
+    font-size: var(--font-size-xs);
   }
   .channel-popover-binding,
   .channel-popover-draft {

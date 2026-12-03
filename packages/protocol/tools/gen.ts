@@ -123,6 +123,7 @@ const TARGETS: Array<{
           'PackageOperationReceipt',
           'PackageOperation',
           'PackageCatalogPage',
+          'PackageCollectionSummary',
           'PackageCommunityVersionV2',
           'PackageCommunityVersionV3',
           'PackageCommunityProvides',

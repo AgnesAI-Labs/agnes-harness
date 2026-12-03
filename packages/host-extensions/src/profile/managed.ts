@@ -18,6 +18,7 @@ import { type ChannelTargets, deniedChannelTargets } from './channel-targets.js'
 import { writeManagedConfiguration } from './managed-configuration.js'
 import {
   type ActiveManagedResource,
+  type ActiveResourceRow,
   allocateListeners,
   automaticReconciliation,
   bundledAppFence,
@@ -53,6 +54,7 @@ type Resource = ManagedPredecessor & {
   id: string
   lifetime: AbortController
   value: Promise<unknown>
+  resolvedValue?: unknown
   stop(reason: Reason): Promise<void>
   status: {
     state: 'starting' | 'ready' | 'stopping' | 'failed' | 'stopped'
@@ -63,6 +65,8 @@ type Resource = ManagedPredecessor & {
   bundledApp?: true
   /** Channel plugin also declared the 3 legacy session services (channel.session/bind/unbind). */
   legacyChannelServices?: true
+  /** Host-recorded channel provider metadata populated only by `registerChannel`. */
+  channelMeta?: Readonly<{ providerId: string; platformName: string }>
   /** A publication or a dropped row retired it: never retained, and a retry may not take its slot. */
   retired?: true
   /** The instance a retry or reconcile installed in this slot; a pending publication keeps that one. */
@@ -110,20 +114,31 @@ export class ProfileManagedResources {
     assert()
     return value as T
   }
+  private isResourceLive(row: ActiveResourceRow): boolean {
+    return (
+      !this.closed &&
+      !row.retired &&
+      profiles.get(this.key)?.resources.includes(row as Resource) === true &&
+      !row.lifetime.signal.aborted &&
+      (!this.current || Boolean(this.current(row.owner, row.integrity, row.revision)))
+    )
+  }
   /** Resolve the current live ready resource for `(owner, id)` in this profile, across generations. */
   activeResource<T>(owner: string, id: string): ActiveManagedResource<T> | undefined {
     const resource = profiles
       .get(this.key)
       ?.resources.find((row) => row.owner === owner && row.id === id && !row.retired)
-    return createActiveResourceHandle<T>(
-      resource,
-      (row) =>
-        !this.closed &&
-        !row.retired &&
-        profiles.get(this.key)?.resources.includes(row as Resource) === true &&
-        !row.lifetime.signal.aborted &&
-        (!this.current || Boolean(this.current(row.owner, row.integrity, row.revision))),
-    )
+    return createActiveResourceHandle<T>(resource, (row) => this.isResourceLive(row))
+  }
+  /** Resolve all live ready resources for `id` in this profile, across generations. */
+  activeResources<T>(id: string): readonly ActiveManagedResource<T>[] {
+    const out: ActiveManagedResource<T>[] = []
+    for (const resource of profiles.get(this.key)?.resources ?? []) {
+      if (resource.id !== id || resource.retired) continue
+      const handle = createActiveResourceHandle<T>(resource, (row) => this.isResourceLive(row))
+      if (handle) out.push(handle)
+    }
+    return out
   }
   private readonly definitions: {
     owner: string
@@ -135,6 +150,7 @@ export class ProfileManagedResources {
     store: OwnedStore
     wakesAllowed?: boolean
     legacyChannelServices?: boolean
+    channelMeta?: Readonly<{ providerId: string; platformName: string }>
     bundledApp?: BundledAppProvision
     assert(): void
   }[] = []
@@ -157,6 +173,7 @@ export class ProfileManagedResources {
     store: OwnedStore
     wakesAllowed?: boolean
     legacyChannelServices?: boolean
+    channelMeta?: Readonly<{ providerId: string; platformName: string }>
     /** Release-assembly grant, decided by the caller from Host grants; never from the definition. */
     bundledApp?: BundledAppProvision
     assert(): void
@@ -375,6 +392,7 @@ export class ProfileManagedResources {
       revision: input.revision,
       id: input.definition.id,
       ...(input.legacyChannelServices ? { legacyChannelServices: true } : {}),
+      ...(input.channelMeta ? { channelMeta: input.channelMeta } : {}),
       lifetime,
       status: { state: 'starting' },
       value: Promise.resolve(undefined),
@@ -508,6 +526,7 @@ export class ProfileManagedResources {
       })
       lifetime.signal.throwIfAborted()
       if (!ready) throw new Error('readiness-required')
+      r.resolvedValue = value
       r.status = { state: 'ready', endpoints: listeners }
       startupComplete = true
       return value

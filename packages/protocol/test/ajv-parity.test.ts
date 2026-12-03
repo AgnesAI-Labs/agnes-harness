@@ -7920,6 +7920,55 @@ Object.assign(PackageAdminSamples, {
     ],
     note: 'Compatibility branches enforce their range requirements',
   },
+  PackageCollectionSummary: {
+    valid: {
+      id: 'channel-suite',
+      name: 'Messaging Channels',
+      description: 'Independent messaging channel connectors.',
+      provides: ['channel'],
+      memberIds: ['@acme/channel-feishu', '@acme/channel-dingtalk'],
+      curated: true,
+    },
+    invalid: [
+      { id: '', name: 'Messaging Channels', provides: ['channel'], memberIds: ['@acme/channel-feishu'] },
+      {
+        id: 'Invalid ID',
+        name: 'Messaging Channels',
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu'],
+      },
+      { id: 'channel-suite', name: '', provides: ['channel'], memberIds: ['@acme/channel-feishu'] },
+      {
+        id: 'channel-suite',
+        name: 'a'.repeat(257),
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu'],
+      },
+      {
+        id: 'channel-suite',
+        name: 'Messaging Channels',
+        description: 'a'.repeat(2049),
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu'],
+      },
+      { id: 'channel-suite', name: 'Messaging Channels', provides: [], memberIds: ['@acme/channel-feishu'] },
+      { id: 'channel-suite', name: 'Messaging Channels', provides: ['channel'], memberIds: [] },
+      {
+        id: 'channel-suite',
+        name: 'Messaging Channels',
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu', '@acme/channel-feishu'],
+      },
+      {
+        id: 'channel-suite',
+        name: 'Messaging Channels',
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu'],
+        extra: true,
+      },
+    ],
+    note: 'Logical catalog collections are closed, bounded and list unique member IDs',
+  },
 } satisfies Record<string, Sample>)
 AGNES_SAMPLES.AuthoringFile = PackageAdminSamples.AuthoringFile as Sample
 AGNES_SAMPLES.AuthoringOrigin = PackageAdminSamples.AuthoringOrigin as Sample
@@ -8914,6 +8963,16 @@ const AppSamples: Record<string, Sample> = {
     invalid: [{}, { channels: [{ extension: 'plugin/0a1b' }] }, { channels: 'invalid' }],
     note: 'Session channels list result',
   },
+  SessionChannelBindingCapabilities: {
+    valid: { readHistory: true, postMessage: false },
+    invalid: [
+      { readHistory: 'yes' },
+      { postMessage: 1 },
+      { readHistory: true, unknownFlag: true },
+      'invalid',
+    ],
+    note: 'Session channel binding capabilities',
+  },
   SessionChannelsBindParams: {
     valid: {
       sessionId: 'session-1',
@@ -9507,6 +9566,7 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     PackageOperationReceipt: PackageAdminGen.PackageOperationReceipt,
     PackageOperation: PackageAdminGen.PackageOperation,
     PackageCatalogPage: PackageAdminGen.PackageCatalogPage,
+    PackageCollectionSummary: PackageAdminGen.PackageCollectionSummary,
     PackageCommunityCompatibility: PackageAdminGen.PackageCommunityCompatibility,
     PackageCommunityProvides: PackageAdminGen.PackageCommunityProvides,
     PackageCommunityPublishTimestamp: PackageAdminGen.PackageCommunityPublishTimestamp,

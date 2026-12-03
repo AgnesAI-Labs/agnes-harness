@@ -1,8 +1,13 @@
-import { validateAgainst, validatePackageAdminData } from '@agnes/protocol'
-import { PackageCommunityProvides, PackageCommunityPublishTimestamp } from '@agnes/protocol/gen/package-admin'
+import { type PackageCollectionSummary, validateAgainst, validatePackageAdminData } from '@agnes/protocol'
+import {
+  PackageCollectionSummary as PackageCollectionSummarySchema,
+  PackageCommunityProvides,
+  PackageCommunityPublishTimestamp,
+} from '@agnes/protocol/gen/package-admin'
 import {
   type CommunityItem,
   type CommunityVersion,
+  projectCatalogCollections,
   projectCommunitySnapshot,
   readAghEngine,
 } from './community-catalog.js'
@@ -27,8 +32,45 @@ function localized(value: unknown): CommunityItem['summary'] {
   return value as Record<string, string>
 }
 
-/** Project the complete format-1 index, without topic searches or entry-count truncation. */
-export function indexedCommunityPlugins(value: unknown): CommunityItem[] {
+function plainLocalized(value: unknown): string | undefined {
+  if (typeof value === 'string') return value
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (Object.values(record).some((text) => typeof text !== 'string')) return undefined
+  const map = record as Record<string, string>
+  return map.en ?? Object.values(map)[0]
+}
+
+function declaredCollections(raw: unknown, knownNames: ReadonlySet<string>): PackageCollectionSummary[] {
+  if (!Array.isArray(raw)) return []
+  const result: PackageCollectionSummary[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const row = entry as Record<string, unknown>
+    const name = plainLocalized(row.name)
+    const description = row.description === undefined ? undefined : plainLocalized(row.description)
+    const memberIds = Array.isArray(row.memberIds)
+      ? [...new Set(row.memberIds.filter((id): id is string => typeof id === 'string' && knownNames.has(id)))]
+      : []
+    const candidate = {
+      id: row.id,
+      name,
+      ...(description === undefined ? {} : { description }),
+      provides: row.provides,
+      memberIds,
+      ...(typeof row.curated === 'boolean' ? { curated: row.curated } : {}),
+    }
+    const checked = validateAgainst<PackageCollectionSummary>(PackageCollectionSummarySchema, candidate)
+    if (checked.ok) result.push(checked.value)
+  }
+  return result
+}
+
+/** Project the complete format-1 index, including optional/synthesized collections without truncation. */
+export function indexedCommunityCatalog(value: unknown): {
+  items: CommunityItem[]
+  collections?: PackageCollectionSummary[]
+} {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid index')
   const index = value as Record<string, unknown>
   if (index.format !== 1 || !Array.isArray(index.plugins)) throw new Error('invalid index')
@@ -97,23 +139,36 @@ export function indexedCommunityPlugins(value: unknown): CommunityItem[] {
       versions: sources,
     }
   })
+  const collections = projectCatalogCollections(
+    items.map((item) => ({ id: item.id, provides: item.versions?.[0]?.provides })),
+    declaredCollections(index.collections, names),
+  )
+  const snapshot = {
+    state: 'ready' as const,
+    lastSuccessAt: null,
+    nextAttemptAt: null,
+    error: null,
+    totalReported: items.length,
+    items,
+    ...(collections?.length ? { collections } : {}),
+  }
   if (
     !validatePackageAdminData('PackageCatalogPage', {
       items: [],
       nextCursor: null,
-      communityIndex: projectCommunitySnapshot(
-        {
-          state: 'ready',
-          lastSuccessAt: null,
-          nextAttemptAt: null,
-          error: null,
-          totalReported: items.length,
-          items,
-        },
-        2,
-      ),
+      communityIndex: projectCommunitySnapshot(snapshot, 2),
+    }).ok ||
+    !validatePackageAdminData('PackageCatalogPage', {
+      items: [],
+      nextCursor: null,
+      communityIndex: projectCommunitySnapshot(snapshot, 3),
     }).ok
   )
     throw new Error('invalid index projection')
-  return items
+  return { items, ...(collections?.length ? { collections } : {}) }
+}
+
+/** Project the complete format-1 index, without topic searches or entry-count truncation. */
+export function indexedCommunityPlugins(value: unknown): CommunityItem[] {
+  return indexedCommunityCatalog(value).items
 }

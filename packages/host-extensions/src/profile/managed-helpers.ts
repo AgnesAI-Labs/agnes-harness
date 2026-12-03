@@ -10,8 +10,11 @@ export type ActiveManagedResource<T> = {
   integrity: string
   revision: string
   legacyChannelServices: boolean
+  channelMeta?: Readonly<{ providerId: string; platformName: string }>
   signal: AbortSignal
   assertCurrent(): void
+  /** Synchronously returns the live resolved resource when ready, or undefined while starting/retired. */
+  current(): T | undefined
   get(): Promise<T>
 }
 
@@ -21,10 +24,12 @@ export type ActiveResourceRow = {
   integrity: string
   revision: string
   legacyChannelServices?: true
+  channelMeta?: Readonly<{ providerId: string; platformName: string }>
   retired?: true
   lifetime: AbortController
   status: { state: 'starting' | 'ready' | 'stopping' | 'failed' | 'stopped' }
   value: Promise<unknown>
+  resolvedValue?: unknown
 }
 
 export function createActiveResourceHandle<T>(
@@ -45,8 +50,12 @@ export function createActiveResourceHandle<T>(
     integrity: resource.integrity,
     revision: resource.revision,
     legacyChannelServices: resource.legacyChannelServices === true,
+    ...(resource.channelMeta ? { channelMeta: resource.channelMeta } : {}),
     signal: resource.lifetime.signal,
     assertCurrent,
+    current(): T | undefined {
+      return isReady() ? (resource.resolvedValue as T) : undefined
+    },
     async get(): Promise<T> {
       if (!isUsable()) throw rpcError('CAPABILITY_DENIED')
       const value = await resource.value

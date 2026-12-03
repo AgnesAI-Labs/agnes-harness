@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DEFAULT_ENABLED_BUNDLED_PACKAGES, OPTIONAL_BUNDLED_PACKAGES } from '@agnes/package-manager'
 import { afterEach, expect, it, vi } from 'vitest'
+import { CHANNEL_SUITE_COLLECTION_ID, projectCatalogCollections } from '../src/packages/community-catalog.js'
 import { discoverLocalExamples } from '../src/packages/local-examples.js'
 
 const optionalFixture = vi.hoisted(() => ({
@@ -160,3 +161,27 @@ it.each([
     if (broken) expect(status(expired, 'local-examples')).toBe('unavailable')
   },
 )
+
+it('projects logical channel-suite collections only when channel packages exist without hardcoding official IDs', () => {
+  expect(
+    projectCatalogCollections([
+      { id: '@agnes/skill-helper', provides: ['skills'] },
+      { id: '@acme/search-tool', provides: ['tool'] },
+    ]),
+  ).toBeUndefined()
+
+  expect(
+    projectCatalogCollections([
+      { id: '@acme/channel-feishu', provides: ['channel'] },
+      { id: '@community/channel-matrix', provides: ['channel', 'tool'] },
+      { id: '@agnes/skill-helper', provides: ['skills'] },
+    ]),
+  ).toEqual([
+    expect.objectContaining({
+      id: CHANNEL_SUITE_COLLECTION_ID,
+      provides: ['channel'],
+      memberIds: ['@acme/channel-feishu', '@community/channel-matrix'],
+      curated: false,
+    }),
+  ])
+})

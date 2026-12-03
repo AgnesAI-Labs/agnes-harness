@@ -2547,3 +2547,175 @@ it('wires ChannelBridgeOptions.readArtifact into managed instance outbound deliv
     signal: expect.any(AbortSignal),
   })
 })
+
+it('persists per-binding capabilities (fail-closed), exposes adapterCapabilities and sessionAttachments, delivers deterministic deliveryKey posts, and suppresses echo loops', async () => {
+  const f = await fixture()
+  const historyEvents: import('../src/adapter.js').MessageEvent[] = [
+    {
+      kind: 'message',
+      eventId: 'h-1',
+      messageId: 'hist-1',
+      accountId: 'acct',
+      text: 'earlier chat line',
+      attachments: [],
+      at: '2026-12-03T09:00:00.000Z',
+      chat: { id: 'dm-user-1', type: 'dm' },
+      sender: { userId: 'user-1', displayName: 'Alice', raw: {} },
+      mentions: { bot: false, replyToBot: false, quoteBot: false },
+    },
+  ]
+  const listHistory = vi.fn(async () => ({ events: historyEvents }))
+  const provider: ChannelProvider = {
+    ...f.provider,
+    create() {
+      const a = new FakeChannel()
+      const baseCaps = a.capabilities.bind(a)
+      a.capabilities = () => ({ ...baseCaps(), read: { history: true, members: true } })
+      Object.assign(a, {
+        listHistory,
+        listMembers: async () => ({ members: [{ userId: 'user-1', displayName: 'Alice' }] }),
+      })
+      f.adapters.push(a)
+      return a
+    },
+  }
+  Object.assign(f.init, { config: { instances: [f.instance] } })
+  const runtime = await startChannelBridge(provider, f.init, f.options)
+  cleanups.push(f.stop)
+  const adapter = f.adapters[0]!
+  const client = f.clients[0]!
+  const session = { id: 'sess-caps', workspace: f.root }
+  client.setTimeline(session.id, {
+    sessionId: session.id,
+    upto: 0,
+    generation: 1,
+    opState: null,
+    turns: [],
+    nodes: [],
+  })
+
+  // Seed target via inbound DM message
+  adapter.emit(dm('seed-caps', { eventId: 'seed-caps-1', chat: { id: 'dm-user-1', type: 'dm' } }))
+  const view1 = (await runtime.session!(session)) as {
+    instances: Array<{
+      id: string
+      version: number
+      adapterCapabilities?: {
+        read?: { history?: boolean; threads?: boolean; members?: boolean }
+        send?: boolean
+      }
+      targets: Array<{ id: string }>
+      bindings: Array<{ targetId: string; capabilities?: { readHistory: boolean; postMessage: boolean } }>
+    }>
+  }
+  expect(view1.instances[0]?.adapterCapabilities).toMatchObject({
+    read: { history: true, threads: false, members: true },
+    send: true,
+  })
+  const targetId = view1.instances[0]!.targets[0]!.id
+
+  // Bind in context-only mode without explicit capabilities -> defaults fail-closed to false/false
+  const bound = (await runtime.binding!(
+    'bind',
+    {
+      instanceId: 'first',
+      targetId,
+      mode: 'context-only',
+      expectedVersion: view1.instances[0]!.version,
+    },
+    session,
+  )) as {
+    version: number
+    bindings: Array<{ capabilities?: { readHistory: boolean; postMessage: boolean } }>
+  }
+  expect(bound.bindings[0]?.capabilities).toEqual({ readHistory: false, postMessage: false })
+  expect(runtime.sessionAttachments?.(session.id)?.[0]?.capabilities).toEqual({
+    readHistory: false,
+    postMessage: false,
+  })
+
+  // Enable readHistory and postMessage via update
+  const updated = (await runtime.binding!(
+    'update',
+    {
+      instanceId: 'first',
+      targetId,
+      capabilities: { readHistory: true, postMessage: true },
+      expectedVersion: bound.version,
+    },
+    session,
+  )) as {
+    version: number
+    bindings: Array<{ capabilities?: { readHistory: boolean; postMessage: boolean } }>
+  }
+  expect(updated.bindings[0]?.capabilities).toEqual({ readHistory: true, postMessage: true })
+
+  const attachments = runtime.sessionAttachments?.(session.id) ?? []
+  expect(attachments).toHaveLength(1)
+  expect(attachments[0]!.chatId).toBe('dm-user-1')
+  expect(attachments[0]!.capabilities).toEqual({ readHistory: true, postMessage: true })
+  expect(runtime.sessionAttachments?.('other-session')).toEqual([])
+
+  // Read via attachment.reads()
+  const readRes = await attachments[0]!.reads().listHistory!('dm-user-1', {
+    start: '2026-12-03T00:00:00.000Z',
+    end: '2026-12-03T23:59:59.000Z',
+  })
+  expect(readRes.events).toHaveLength(1)
+
+  // Switch binding to sync mode so inbound messages WOULD trigger turns if not echo-suppressed
+  const synced = (await runtime.binding!(
+    'update',
+    {
+      instanceId: 'first',
+      targetId,
+      mode: 'sync',
+      expectedVersion: updated.version,
+    },
+    session,
+  )) as { version: number }
+  const syncedAttachment = runtime.sessionAttachments?.(session.id)?.[0]
+  if (!syncedAttachment) throw new Error('expected synced attachment')
+  expect(syncedAttachment.capabilities).toEqual({ readHistory: true, postMessage: true })
+
+  // Post via attachment.post() with deterministic deliveryKey
+  const sentRef = await syncedAttachment.post('Agent update from tool', 'tool:det-key-42')
+  expect(adapter.sent.at(-1)?.target.deliveryKey).toBe('tool:det-key-42')
+  expect(adapter.sent.at(-1)?.msg.blocks).toEqual([{ kind: 'text', markdown: 'Agent update from tool' }])
+
+  // Platform echoes back the sent message WITHOUT sender.kind = 'bot' -> MUST be suppressed (zero inbound prompt)
+  const inboundCount = () =>
+    client.calls.filter((call) => call.method === 'followUp' || call.method === 'steer').length
+  const promptsBefore = inboundCount()
+  adapter.emit(
+    dm('Agent update from tool', {
+      eventId: 'echo-ev-1',
+      messageId: sentRef.messageId,
+      chat: { id: sentRef.chatId, type: 'dm' },
+    }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  expect(inboundCount()).toBe(promptsBefore)
+  // A distinct real human message on the same chat still arrives normally
+  adapter.emit(
+    dm('Thanks!', {
+      eventId: 'real-human-1',
+      messageId: 'human-msg-99',
+      chat: { id: sentRef.chatId, type: 'dm' },
+    }),
+  )
+  await vi.waitFor(() => expect(inboundCount()).toBe(promptsBefore + 1))
+
+  // Unbind immediately invalidates sessionAttachments and retained post closure
+  await runtime.binding!(
+    'unbind',
+    {
+      instanceId: 'first',
+      targetId,
+      expectedVersion: synced.version,
+    },
+    session,
+  )
+  expect(runtime.sessionAttachments?.(session.id)).toEqual([])
+  await expect(syncedAttachment.post('Late post', 'tool:late-1')).rejects.toThrow(/unavailable/i)
+})

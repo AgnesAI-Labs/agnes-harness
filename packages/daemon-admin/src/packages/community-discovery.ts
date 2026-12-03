@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { replaceFileAtomicSync } from '@agnes/system-node'
 import { deploymentFetch } from '@agnes/system-node/deployment-network'
 import { type CommunitySnapshot, isCommunitySnapshot } from './community-catalog.js'
-import { COMMUNITY_INDEX_URL, indexedCommunityPlugins } from './community-index.js'
+import { COMMUNITY_INDEX_URL, indexedCommunityCatalog } from './community-index.js'
 
 export type { CommunitySnapshot } from './community-catalog.js'
 
@@ -173,11 +173,15 @@ export async function openCommunityDiscovery(options: {
     }
     return boundedJson(response)
   }
-  async function collect(): Promise<{ items: Repository[]; totalReported: number }> {
+  async function collect(): Promise<{
+    items: Repository[]
+    totalReported: number
+    collections?: CommunitySnapshot['collections']
+  }> {
     const index = await request(COMMUNITY_INDEX_URL)
     try {
-      const items = indexedCommunityPlugins(index)
-      return { items, totalReported: items.length }
+      const { items, collections } = indexedCommunityCatalog(index)
+      return { items, totalReported: items.length, ...(collections?.length ? { collections } : {}) }
     } catch {
       throw new SyncFailure('invalid-data')
     }
@@ -193,7 +197,9 @@ export async function openCommunityDiscovery(options: {
         const data = await collect()
         if (stopped) return
         const next: CommunitySnapshot = {
-          ...data,
+          items: data.items,
+          totalReported: data.totalReported,
+          ...(data.collections?.length ? { collections: data.collections } : {}),
           state: 'ready',
           error: null,
           lastSuccessAt: new Date(now()).toISOString(),

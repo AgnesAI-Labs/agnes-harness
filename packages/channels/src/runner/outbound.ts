@@ -40,6 +40,7 @@ type OutboundDeps = {
   nativeInteractions?: boolean
   onHistoryRefused?: (key: string, error: unknown) => Promise<boolean>
   assertSendable?: () => void
+  onSent?: (ref: MessageRef) => void
   readArtifact?: ReadChannelArtifact
 }
 
@@ -190,10 +191,12 @@ export class Outbound {
     await this.takeTokens(bucket, this.direct.signal)
     this.dependencies.assertSendable?.()
     const { deliveryKey: _replaced, ...target } = chat
-    return this.dependencies.adapter.send(
+    const ref = await this.dependencies.adapter.send(
       deliveryKey === undefined ? target : { ...target, deliveryKey },
       message,
     )
+    this.dependencies.onSent?.(ref)
+    return ref
   }
 
   async updateDirect(ref: MessageRef, block: Block): Promise<void> {

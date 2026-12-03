@@ -45,7 +45,7 @@ export { AdminApiError } from './api-response.js'
 
 export const ADMIN_API_ROOT = '/admin/plugins/api'
 
-export type AdminCatalogPage = Pick<PackageCatalogPage, 'items' | 'nextCursor'> & {
+export type AdminCatalogPage = Pick<PackageCatalogPage, 'items' | 'nextCursor' | 'collections'> & {
   community?: PackageCatalogPage['communityIndex']
   communityVersion?: 2 | 3 | undefined
 }

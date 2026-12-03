@@ -5,11 +5,13 @@ import type {
   ChannelConfiguration,
   ChannelProvider,
   ChannelRuntime,
+  ChannelSessionAttachment,
   OwnedStore,
   ProfileManagedInit,
 } from '@agnes/extension-api'
 import { channelKind } from '@agnes/extension-api'
 import { createPrivateDirectorySync, hasPrivateDaclSync } from '@agnes/system-node'
+import type { ChannelAdapter, ChatTarget } from './adapter.js'
 import {
   bindingScopeFingerprint,
   deleteInstanceBindings,
@@ -293,10 +295,15 @@ export async function startChannelBridge(
               mode: row.instance.mode ?? 'shared',
               unboundPolicy: row.instance.unboundPolicy ?? 'silent',
               connection: row.active?.status() ?? null,
+              adapterCapabilities: adapterCapabilitiesOf(row),
               ...(row.failed ? { recovery: true, failed: row.failed } : {}),
               ...row.bindings.view(session.id),
             })),
         }
+      },
+      sessionAttachments(sessionId) {
+        assertCurrent()
+        return stopped ? [] : buildSessionAttachments(liveRows(), sessionId, assertCurrent, () => stopped)
       },
       async binding(action, input, session) {
         assertCurrent()
@@ -365,4 +372,90 @@ function privateDirectory(path: string): void {
     const stat = lstatSync(path)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !hasPrivateDaclSync(path)) throw error
   }
+}
+
+function adapterCapabilitiesOf(row: RunningInstanceRow) {
+  const adapter = row.adapter
+  const live = Boolean(adapter && !row.failed && !row.rowStopping && !row.rowEnded)
+  const caps = live && adapter ? adapter.capabilities() : undefined
+  return {
+    read: {
+      messages: caps?.read?.messages === true && typeof adapter?.fetchMessages === 'function',
+      threads: caps?.read?.threads === true && typeof adapter?.listThread === 'function',
+      history: caps?.read?.history === true && typeof adapter?.listHistory === 'function',
+      chats: caps?.read?.chats === true && typeof adapter?.listChats === 'function',
+      members: caps?.read?.members === true && typeof adapter?.listMembers === 'function',
+    },
+    send: live,
+  }
+}
+
+const SESSION_READ_METHODS = ['fetchMessages', 'listThread', 'listHistory', 'listMembers'] as const
+
+function buildSessionAttachments(
+  rows: readonly RunningInstanceRow[],
+  sessionId: string,
+  assertCurrent: () => void,
+  isStopped: () => boolean,
+): readonly ChannelSessionAttachment[] {
+  const out: ChannelSessionAttachment[] = []
+  for (const row of rows) {
+    if (row.failed || !row.adapter || !row.active) continue
+    const activeBindings = row.bindings.activeForSession(sessionId)
+    if (activeBindings.length === 0) continue
+    const adapterCapabilities = row.adapter.capabilities()
+    for (const binding of activeBindings) {
+      out.push({
+        instanceId: row.id,
+        ...(row.instance.label !== undefined ? { instanceLabel: row.instance.label } : {}),
+        targetId: binding.targetId,
+        chatId: binding.chatId,
+        chatLabel: binding.chatLabel,
+        ...(binding.chatType ? { chatType: binding.chatType } : {}),
+        ...(binding.accountId ? { accountId: binding.accountId } : {}),
+        ...(binding.threadId ? { threadId: binding.threadId } : {}),
+        mode: binding.mode,
+        capabilities: binding.capabilities,
+        adapterCapabilities,
+        connected: () =>
+          !isStopped() &&
+          !row.rowStopping &&
+          !row.rowEnded &&
+          !row.failed &&
+          row.active?.status().channel === 'connected',
+        reads() {
+          const current = row.adapter
+          if (!current || isStopped() || row.failed || row.rowStopping || row.rowEnded) return {}
+          const reads: Partial<Pick<ChannelAdapter, (typeof SESSION_READ_METHODS)[number]>> = {}
+          for (const name of SESSION_READ_METHODS) {
+            const fn = current[name]
+            if (typeof fn === 'function') Object.assign(reads, { [name]: fn.bind(current) })
+          }
+          return reads
+        },
+        async post(text, deliveryKey) {
+          assertCurrent()
+          if (isStopped() || row.rowStopping || row.rowEnded || row.failed || !row.active)
+            throw new Error('Channel instance is unavailable')
+          const live = row.bindings
+            .activeForSession(sessionId)
+            .find((item) => item.targetId === binding.targetId && item.capabilities.postMessage)
+          if (!live) throw new Error('Channel binding is unavailable')
+          const target: ChatTarget = {
+            chatId: live.chatId,
+            ...(live.accountId ? { accountId: live.accountId } : {}),
+            ...(live.chatType ? { chatType: live.chatType } : {}),
+            ...(live.threadId ? { threadId: live.threadId } : {}),
+            deliveryKey,
+          }
+          return await row.active.sendMessage(
+            target,
+            { blocks: [{ kind: 'text', markdown: text }] },
+            deliveryKey,
+          )
+        },
+      })
+    }
+  }
+  return out
 }

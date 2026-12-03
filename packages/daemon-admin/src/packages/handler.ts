@@ -63,7 +63,11 @@ import {
   createClientModuleRegistry,
   defaultClientModuleSnapshotDirectory,
 } from './client-modules.js'
-import { type CommunitySnapshot, projectCommunitySnapshot } from './community-catalog.js'
+import {
+  type CommunitySnapshot,
+  projectCatalogCollections,
+  projectCommunitySnapshot,
+} from './community-catalog.js'
 import {
   assertDependentBaselines,
   dependentUpdatesApplied,
@@ -1054,9 +1058,11 @@ class Service implements PackageAdminService {
     const last = items.at(-1)
     const version = params.communityVersion
     const community = version === undefined ? undefined : this.options.community?.(params.profile)
+    const collections = projectCatalogCollections(visible)
     return {
       items,
       nextCursor: last && start + items.length < visible.length ? `${last.id}@${last.version}` : null,
+      ...(collections?.length ? { collections } : {}),
       ...(community && version !== undefined
         ? { communityIndex: projectCommunitySnapshot(community, version, this.daemonVersion) }
         : {}),

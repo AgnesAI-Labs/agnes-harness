@@ -57,6 +57,7 @@ export function installProfileRuntime(
       store: import('@agnes/extension-api').OwnedStore,
     ) => import('@agnes/protocol').JsonValue
   >()
+  const channelMeta = new WeakMap<object, Readonly<{ providerId: string; platformName: string }>>()
   const resolve = (context: Context) => {
     let fiber: Fiber = context.fiber
     while (!origins.lookup(fiber) && fiber !== fiber.parent.fiber) fiber = fiber.parent.fiber
@@ -175,6 +176,11 @@ export function installProfileRuntime(
             row.owner,
           ),
         )
+      const displayName =
+        typeof registered.manifest.displayName === 'string' && registered.manifest.displayName.trim()
+          ? registered.manifest.displayName.trim()
+          : registered.id
+      channelMeta.set(definition, Object.freeze({ providerId: registered.id, platformName: displayName }))
       const handle = (this.ctx.get('profileRuntime') as PluginProfileRuntimePort).register(definition)
       const capabilities = channelServiceCapabilities()
       const bindingAvailable = capabilities.every((cap) =>
@@ -265,11 +271,13 @@ export function installProfileRuntime(
         channelServiceCapabilities().every((cap) =>
           row.capabilities?.services?.some((d) => d.name === cap.name && d.scope === 'session'),
         )
+      const meta = channelMeta.get(definition)
       const handle = deps.managed.register({
         ...row,
         packageId: row.origin.packageId,
         wakesAllowed: row.capabilities?.wake === true,
         ...(legacyChannelServices ? { legacyChannelServices: true } : {}),
+        ...(meta ? { channelMeta: meta } : {}),
         ...(bundledApp ? { bundledApp } : {}),
         definition,
         descriptor,

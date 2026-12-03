@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto'
-import type { ChannelAttachmentMode, ChannelAttachmentVerbosity, OwnedStore } from '@agnes/extension-api'
+import type {
+  ChannelAttachmentCapabilities,
+  ChannelAttachmentMode,
+  ChannelAttachmentVerbosity,
+  OwnedStore,
+} from '@agnes/extension-api'
 import type { ChannelEvent } from './adapter.js'
 import type { Runner } from './runner/runner.js'
 
@@ -29,12 +34,34 @@ type Binding = {
   state: 'active' | 'pending'
   mode?: ChannelAttachmentMode
   verbosity?: ChannelAttachmentVerbosity
+  capabilities?: ChannelAttachmentCapabilities
   workspace?: string
 }
 type State = { version: number; targets: Target[]; bindings: Binding[] }
 
 const effectiveMode = (binding: Binding): ChannelAttachmentMode => binding.mode ?? 'sync'
 const effectiveVerbosity = (binding: Binding): ChannelAttachmentVerbosity => binding.verbosity ?? 'verbose'
+const effectiveCapabilities = (binding: Binding): { readHistory: boolean; postMessage: boolean } => ({
+  readHistory: binding.capabilities?.readHistory === true,
+  postMessage: binding.capabilities?.postMessage === true,
+})
+
+function parseCapabilities(value: unknown): ChannelAttachmentCapabilities | undefined {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('Invalid channel binding capabilities')
+  const record = value as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (key !== 'readHistory' && key !== 'postMessage')
+      throw new Error('Invalid channel binding capabilities')
+    if (record[key] !== undefined && typeof record[key] !== 'boolean')
+      throw new Error('Invalid channel binding capabilities')
+  }
+  return {
+    ...(record.readHistory !== undefined ? { readHistory: record.readHistory as boolean } : {}),
+    ...(record.postMessage !== undefined ? { postMessage: record.postMessage as boolean } : {}),
+  }
+}
 
 /** The chat target id: the same chat on the same platform account always gets the same id. */
 export const chatTargetId = (accountId: string, route: string) =>
@@ -305,6 +332,7 @@ export class ChannelBindings {
           label: this.state.targets.find((t) => t.id === b.targetId)?.label ?? b.targetId,
           mode: effectiveMode(b),
           verbosity: effectiveVerbosity(b),
+          capabilities: effectiveCapabilities(b),
           ...(b.workspace !== undefined ? { workspace: b.workspace } : {}),
           state:
             b.state === 'pending'
@@ -316,6 +344,43 @@ export class ChannelBindings {
                   : 'waiting',
         })),
     }
+  }
+
+  activeForSession(sessionId: string) {
+    this.assertCurrent()
+    const out: Array<{
+      targetId: string
+      chatId: string
+      chatLabel: string
+      chatType?: 'dm' | 'group'
+      accountId?: string
+      threadId?: string
+      mode: ChannelAttachmentMode
+      capabilities: { readHistory: boolean; postMessage: boolean }
+    }> = []
+    for (const binding of this.state.bindings) {
+      if (
+        binding.sessionId !== sessionId ||
+        binding.state !== 'active' ||
+        this.paired(binding.targetId) ||
+        !this.fresh.has(binding.targetId) ||
+        !this.bindingWorkspaceAllowed(binding.workspace)
+      )
+        continue
+      const target = this.state.targets.find((item) => item.id === binding.targetId)
+      if (!target) continue
+      out.push({
+        targetId: binding.targetId,
+        chatId: target.chatId,
+        chatLabel: target.label,
+        ...(target.chatType ? { chatType: target.chatType } : {}),
+        ...(target.accountId ? { accountId: target.accountId } : {}),
+        ...(target.threadId ? { threadId: target.threadId } : {}),
+        mode: effectiveMode(binding),
+        capabilities: effectiveCapabilities(binding),
+      })
+    }
+    return out
   }
 
   /** Profile administration; the workbench filters session identities by authenticated read access. */
@@ -343,6 +408,7 @@ export class ChannelBindings {
         label: this.state.targets.find((target) => target.id === binding.targetId)?.label ?? binding.targetId,
         mode: effectiveMode(binding),
         verbosity: effectiveVerbosity(binding),
+        capabilities: effectiveCapabilities(binding),
         ...(binding.workspace !== undefined ? { workspace: binding.workspace } : {}),
         state:
           binding.state === 'pending'
@@ -388,6 +454,7 @@ export class ChannelBindings {
       targetId?: string
       mode?: ChannelAttachmentMode
       verbosity?: ChannelAttachmentVerbosity
+      capabilities?: ChannelAttachmentCapabilities
       expectedVersion: number
     },
     sessionId: string,
@@ -399,6 +466,7 @@ export class ChannelBindings {
         throw new Error('Invalid channel binding mode')
       if (input.verbosity !== undefined && !VALID_VERBOSITIES.has(input.verbosity))
         throw new Error('Invalid channel binding verbosity')
+      const parsedCaps = parseCapabilities(input.capabilities)
       if (this.state.version !== input.expectedVersion)
         throw new Error('Channel binding changed; refresh before retrying')
       const old =
@@ -416,8 +484,22 @@ export class ChannelBindings {
         if (old?.state !== 'active') throw new Error('Channel binding is not active')
         const prevMode = effectiveMode(old)
         const prevVerbosity = effectiveVerbosity(old)
+        const prevCaps = effectiveCapabilities(old)
         const nextMode = input.mode ?? prevMode
         const nextVerbosity = input.verbosity ?? prevVerbosity
+        const nextCaps = {
+          readHistory: parsedCaps?.readHistory ?? prevCaps.readHistory,
+          postMessage: parsedCaps?.postMessage ?? prevCaps.postMessage,
+        }
+        if (
+          nextMode === prevMode &&
+          nextVerbosity === prevVerbosity &&
+          (workspace === undefined || workspace === old.workspace)
+        ) {
+          old.capabilities = nextCaps
+          this.save()
+          return this.view(sessionId)
+        }
         const escalate =
           MODE_RANK[nextMode] > MODE_RANK[prevMode] ||
           (nextMode === 'sync' && prevVerbosity === 'concise' && nextVerbosity === 'verbose')
@@ -431,6 +513,7 @@ export class ChannelBindings {
         }
         old.mode = nextMode
         old.verbosity = nextVerbosity
+        old.capabilities = nextCaps
         if (workspace !== undefined) old.workspace = workspace
         old.state = 'active'
         this.save()
@@ -471,6 +554,10 @@ export class ChannelBindings {
         this.assertCurrent()
         pending.mode = input.mode ?? old?.mode ?? 'sync'
         pending.verbosity = input.verbosity ?? old?.verbosity ?? 'concise'
+        pending.capabilities = {
+          readHistory: parsedCaps?.readHistory ?? old?.capabilities?.readHistory ?? false,
+          postMessage: parsedCaps?.postMessage ?? old?.capabilities?.postMessage ?? false,
+        }
         if (workspace !== undefined) pending.workspace = workspace
         pending.state = 'active'
         this.save()

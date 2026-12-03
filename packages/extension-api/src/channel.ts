@@ -70,6 +70,31 @@ export const channelKind = defineKind<ChannelProvider>({
 })
 export type ChannelAttachmentMode = 'sync' | 'notify-approve' | 'context-only'
 export type ChannelAttachmentVerbosity = 'concise' | 'verbose'
+export type ChannelAttachmentCapabilities = {
+  readHistory?: boolean
+  postMessage?: boolean
+}
+export type ChannelSessionAttachment = {
+  instanceId: string
+  instanceLabel?: string
+  targetId: string
+  chatId: string
+  chatLabel: string
+  chatType?: 'dm' | 'group'
+  accountId?: string
+  threadId?: string
+  mode: ChannelAttachmentMode
+  capabilities: { readHistory: boolean; postMessage: boolean }
+  adapterCapabilities: import('./channel-contract.js').ChannelCapabilities
+  connected(): boolean
+  reads(): Partial<
+    Pick<
+      import('./channel-contract.js').ChannelAdapter,
+      'fetchMessages' | 'listThread' | 'listHistory' | 'listMembers'
+    >
+  >
+  post(text: string, deliveryKey: string): Promise<import('./channel-contract.js').MessageRef>
+}
 export type ChannelUnboundPolicy = 'guide' | 'auto-create' | 'silent'
 
 export interface ChannelInstance {
@@ -100,12 +125,14 @@ export interface ChannelRuntime {
       targetId?: string
       mode?: ChannelAttachmentMode
       verbosity?: ChannelAttachmentVerbosity
+      capabilities?: ChannelAttachmentCapabilities
       expectedVersion: number
     },
     session: { id: string; workspace: string },
   ): Promise<JsonValue>
   reconfigure?(next: ChannelConfiguration): Promise<void>
   startAuth?(input: ChannelAuthStartInput): Promise<ChannelAuthFlow>
+  sessionAttachments?(sessionId: string): readonly ChannelSessionAttachment[]
 }
 
 /** Current-session binding uses the normal session effect journal and backend session identity. */

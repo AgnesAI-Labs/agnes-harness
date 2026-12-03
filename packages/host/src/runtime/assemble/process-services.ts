@@ -13,6 +13,7 @@ import {
 } from '@agnes/host-extensions/profile/channel-auth'
 import { ChannelTargets } from '@agnes/host-extensions/profile/channel-targets'
 import { ProfileManagedResources } from '@agnes/host-extensions/profile/managed'
+import type { SessionChannelHub } from '@agnes/host-extensions/profile/session-channel-hub'
 import { ProfileStreams } from '@agnes/host-extensions/profile/streams'
 import { ProfileWakeBindings } from '@agnes/host-extensions/profile/wakes'
 import { createCredentialStore } from '@agnes/host-infrastructure/adapters/credential-store'
@@ -27,6 +28,7 @@ import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { type AdapterBundle, openAdapters } from '../adapters/index.js'
 import type { AssemblyContext } from './context.js'
 import type { PackageSet } from './packages.js'
+import { createProcessSessionChannelHub } from './session-channel-hub.js'
 
 /**
  * Process scope: what is opened against the host's own storage, platform and secrets, and is
@@ -40,6 +42,8 @@ export type ProcessServices = Readonly<{
   channelAuth: ChannelAuthManager
   /** Pairings of channel chats to managed services; one per profile in this process. */
   channelTargets: ChannelTargets
+  /** Host-owned session channel tool hub exposing opt-in read/post tools per session. */
+  sessionChannelHub: SessionChannelHub
   profileManaged: ProfileManagedResources
   profileStreams: ProfileStreams
   profileWakes: ProfileWakeBindings
@@ -205,14 +209,17 @@ export async function openProcessServices(ctx: AssemblyContext, pkgs: PackageSet
     channelTargets.targets,
   )
   rollback.push('profile-managed', () => profileManaged.close())
+  const channelDirectory = new Map<string, () => import('@agnes/protocol').JsonValue>()
+  const sessionChannelHub = createProcessSessionChannelHub(profileManaged)
   const channelAuthProviders = new Map<string, () => ChannelAuthProviderEntry>()
   const channelAuth = openChannelAuth(ctx, channelAuthProviders)
   rollback.push('channel-auth', () => channelAuth.close())
   return {
-    channelDirectory: new Map(),
+    channelDirectory,
     channelAuthProviders,
     channelAuth,
     channelTargets: channelTargets.targets,
+    sessionChannelHub,
     profileManaged,
     profileStreams: new ProfileStreams(ctx.profile.name, profileActivations),
     profileActivations,

@@ -382,6 +382,14 @@
         }
       }
     },
+    "SessionChannelBindingCapabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "readHistory": { "type": "boolean" },
+        "postMessage": { "type": "boolean" }
+      }
+    },
     "SessionChannelsBindParams": {
       "type": "object",
       "additionalProperties": false,
@@ -393,6 +401,7 @@
         "targetId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
         "mode": { "type": "string", "enum": ["sync", "notify-approve", "context-only"] },
         "verbosity": { "type": "string", "enum": ["concise", "verbose"] },
+        "capabilities": { "$ref": "#/$defs/SessionChannelBindingCapabilities" },
         "expectedVersion": { "type": "integer", "minimum": 0 },
         "commandId": { "type": "string", "minLength": 1, "maxLength": 128 }
       }
@@ -408,6 +417,7 @@
         "targetId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
         "mode": { "type": "string", "enum": ["sync", "notify-approve", "context-only"] },
         "verbosity": { "type": "string", "enum": ["concise", "verbose"] },
+        "capabilities": { "$ref": "#/$defs/SessionChannelBindingCapabilities" },
         "expectedVersion": { "type": "integer", "minimum": 0 },
         "commandId": { "type": "string", "minLength": 1, "maxLength": 128 }
       }

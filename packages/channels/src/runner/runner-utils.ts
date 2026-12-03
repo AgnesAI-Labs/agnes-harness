@@ -87,3 +87,31 @@ export function settlePromises(tasks: Promise<unknown>[], timeoutMs: number): Pr
 export function remaining(deadline: number): number {
   return Math.max(0, deadline - Date.now())
 }
+
+const MAX_SENT_ECHOES = 1024
+
+/** Bounded tracker of recent outbound `(chatId, messageId)` pairs to suppress platform echo loops. */
+export function createSentEchoTracker() {
+  const seen = new Set<string>()
+  const keyOf = (chatId: string, messageId: string) => `${chatId}\0${messageId}`
+  return {
+    remember(ref: { chatId?: string; messageId?: string } | undefined): void {
+      if (!ref?.chatId || !ref.messageId) return
+      const key = keyOf(ref.chatId, ref.messageId)
+      seen.delete(key)
+      seen.add(key)
+      if (seen.size > MAX_SENT_ECHOES) {
+        const oldest = seen.values().next().value
+        if (oldest !== undefined) seen.delete(oldest)
+      }
+    },
+    isEcho(event: { kind: string; chat?: { id?: string }; messageId?: string }): boolean {
+      return (
+        event.kind === 'message' &&
+        typeof event.chat?.id === 'string' &&
+        typeof event.messageId === 'string' &&
+        seen.has(keyOf(event.chat.id, event.messageId))
+      )
+    },
+  }
+}

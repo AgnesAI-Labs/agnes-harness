@@ -1,5 +1,10 @@
 import { validateChannelManifest } from '@agnes/protocol'
 import { describe, expect, expectTypeOf, it } from 'vitest'
+import type {
+  ChannelAttachmentCapabilities,
+  ChannelRuntime,
+  ChannelSessionAttachment,
+} from '../src/channel.js'
 import type { ChannelAdapter, ChannelCapabilities, MessageEvent, Sender } from '../src/channel-contract.js'
 
 type ReadMethod = 'fetchMessages' | 'listThread' | 'listHistory' | 'listChats' | 'listMembers'
@@ -71,5 +76,19 @@ describe('channel read contract', () => {
     expect(validateChannelManifest(manifest).ok).toBe(true)
     const declared = { ...manifest, capabilities: { ...manifest.capabilities, read: { history: true } } }
     expect(validateChannelManifest(declared).ok).toBe(false)
+  })
+
+  it('exposes optional per-binding capabilities and Host-internal sessionAttachments on ChannelRuntime', () => {
+    expectTypeOf<ChannelAttachmentCapabilities>().toEqualTypeOf<{
+      readHistory?: boolean
+      postMessage?: boolean
+    }>()
+    expectTypeOf<ChannelRuntime['sessionAttachments']>().toEqualTypeOf<
+      ((sessionId: string) => readonly ChannelSessionAttachment[]) | undefined
+    >()
+    expectTypeOf<ChannelSessionAttachment['capabilities']>().toEqualTypeOf<{
+      readHistory: boolean
+      postMessage: boolean
+    }>()
   })
 })

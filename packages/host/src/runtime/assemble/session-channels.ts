@@ -1,5 +1,6 @@
 import type { Kernel, SeamImplementations } from '@agnes/core'
 import {
+  type ChannelAttachmentCapabilities,
   type ChannelAttachmentMode,
   type ChannelAttachmentVerbosity,
   type ChannelRuntime,
@@ -349,6 +350,7 @@ export function createSessionChannels(input: {
       targetId?: string
       mode?: ChannelAttachmentMode
       verbosity?: ChannelAttachmentVerbosity
+      capabilities?: ChannelAttachmentCapabilities
       expectedVersion: number
       commandId: string
     },
@@ -378,6 +380,7 @@ export function createSessionChannels(input: {
       ...(params.targetId !== undefined ? { targetId: params.targetId } : {}),
       ...(params.mode !== undefined ? { mode: params.mode } : {}),
       ...(params.verbosity !== undefined ? { verbosity: params.verbosity } : {}),
+      ...(params.capabilities !== undefined ? { capabilities: params.capabilities } : {}),
       expectedVersion: params.expectedVersion,
     })
     const prev = completed.get(key)
@@ -403,6 +406,7 @@ export function createSessionChannels(input: {
             ...(params.targetId !== undefined ? { targetId: params.targetId } : {}),
             ...(params.mode !== undefined ? { mode: params.mode } : {}),
             ...(params.verbosity !== undefined ? { verbosity: params.verbosity } : {}),
+            ...(params.capabilities !== undefined ? { capabilities: params.capabilities } : {}),
             expectedVersion: params.expectedVersion,
           },
           session,

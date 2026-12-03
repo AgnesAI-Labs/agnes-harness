@@ -10,6 +10,7 @@ import {
   registerDraftChannelBridge,
   resetDraftChannelRuntime,
 } from '../src/channels/draft-channel-state.js'
+import { SessionChannelCapsule } from '../src/channels/session-channel-capsule.js'
 import { callChannel } from '../src/pages/channel-api.js'
 import { ChannelDialogHost } from '../src/pages/channel-dialog.js'
 import { closeChannelDialog } from '../src/pages/channel-dialog-state.js'
@@ -899,6 +900,220 @@ it('renders localized degraded and auth-expired status badges with re-authentica
       }),
     ).toBeTruthy()
   } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    document.documentElement.lang = language
+  }
+})
+
+it('renders default-off readHistory and postMessage capability toggles in the session channel popover, sends sessionUpdate on toggle, and disables readHistory when adapter lacks read capability', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  let version = 2
+  const feishuCaps = { readHistory: false, postMessage: false }
+  const targetA = 'a'.repeat(32)
+  const targetB = 'b'.repeat(32)
+  const channelCall = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'channels.availability') {
+      return {
+        providers: [
+          {
+            extension: 'plugin/feishu',
+            packageId: '@test/feishu',
+            rowId: 'feishu',
+            bindingAvailable: true,
+            configSchema: {},
+            manifest: { id: 'feishu', displayName: 'Feishu', credentials: { required: [], optional: [] } },
+          },
+          {
+            extension: 'plugin/webhook',
+            packageId: '@test/webhook',
+            rowId: 'webhook',
+            bindingAvailable: true,
+            configSchema: {},
+            manifest: { id: 'webhook', displayName: 'Webhook', credentials: { required: [], optional: [] } },
+          },
+        ],
+        installedChannels: [
+          { packageId: '@test/feishu', state: 'active', displayName: 'Feishu' },
+          { packageId: '@test/webhook', state: 'active', displayName: 'Webhook' },
+        ],
+      }
+    }
+    if (method === 'channels.sessionList') {
+      return {
+        channels: [
+          {
+            extension: 'plugin/feishu',
+            providerId: 'feishu',
+            instances: [
+              {
+                id: 'bot-feishu-1',
+                label: 'Ops Bot',
+                version,
+                connection: { channel: 'connected', daemon: 'connected' },
+                adapterCapabilities: {
+                  read: { messages: false, threads: false, history: true, chats: true, members: false },
+                  send: true,
+                },
+                targets: [],
+                bindings: [
+                  {
+                    targetId: targetA,
+                    label: 'Release Room',
+                    mode: 'context-only',
+                    verbosity: 'concise',
+                    capabilities: { ...feishuCaps },
+                    state: 'active',
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            extension: 'plugin/webhook',
+            providerId: 'webhook',
+            instances: [
+              {
+                id: 'bot-webhook-1',
+                label: 'Notify Bot',
+                version: 1,
+                connection: { channel: 'connected', daemon: 'connected' },
+                adapterCapabilities: {
+                  read: { messages: false, threads: false, history: false, chats: false, members: false },
+                  send: true,
+                },
+                targets: [],
+                bindings: [
+                  {
+                    targetId: targetB,
+                    label: 'Alert Hook',
+                    mode: 'notify-approve',
+                    verbosity: 'concise',
+                    state: 'active',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }
+    }
+    if (method === 'channels.sessionUpdate') {
+      version++
+      const nextCaps = params?.capabilities as { readHistory?: boolean; postMessage?: boolean } | undefined
+      if (nextCaps?.readHistory !== undefined) feishuCaps.readHistory = nextCaps.readHistory
+      if (nextCaps?.postMessage !== undefined) feishuCaps.postMessage = nextCaps.postMessage
+      return { version, bindings: [] }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const data = {
+    call: channelCall,
+    channelCall,
+  } as unknown as Pick<HomePageData, 'call' | 'channelCall'>
+  try {
+    await act(async () =>
+      root.render(createElement(SessionChannelCapsule, { sessionId: 'sess-cap-1', data })),
+    )
+    const capsule = await vi.waitFor(() => {
+      const btn = host.querySelector<HTMLButtonElement>('[data-testid="session-channel-capsule"]')
+      expect(btn).not.toBeNull()
+      expect(btn?.textContent).toContain('Release Room')
+      return btn!
+    })
+    await act(async () => capsule.click())
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="session-channel-popover"]')).not.toBeNull(),
+    )
+
+    const bindingCards = [...document.querySelectorAll<HTMLElement>('[data-testid="channel-active-binding"]')]
+    expect(bindingCards).toHaveLength(2)
+    const [feishuCard, webhookCard] = bindingCards as [HTMLElement, HTMLElement]
+
+    // English labels & default-off checkboxes for Feishu (adapter supports readHistory)
+    expect(feishuCard.textContent).toContain('Allow agent to read chat context')
+    expect(feishuCard.textContent).toContain('Allow agent to request posting')
+    const feishuRead = feishuCard.querySelector<HTMLInputElement>(
+      '[data-testid="channel-capability-read-history"]',
+    )
+    const feishuPost = feishuCard.querySelector<HTMLInputElement>(
+      '[data-testid="channel-capability-post-message"]',
+    )
+    expect(feishuRead).not.toBeNull()
+    expect(feishuPost).not.toBeNull()
+    expect(feishuRead?.checked).toBe(false)
+    expect(feishuRead?.disabled).toBe(false)
+    expect(feishuPost?.checked).toBe(false)
+    expect(feishuPost?.disabled).toBe(false)
+
+    // Webhook adapter does not support read -> readHistory checkbox disabled with hint, postMessage still enabled
+    const webhookRead = webhookCard.querySelector<HTMLInputElement>(
+      '[data-testid="channel-capability-read-history"]',
+    )
+    const webhookPost = webhookCard.querySelector<HTMLInputElement>(
+      '[data-testid="channel-capability-post-message"]',
+    )
+    expect(webhookRead?.checked).toBe(false)
+    expect(webhookRead?.disabled).toBe(true)
+    expect(webhookCard.querySelector('[data-testid="channel-capability-read-unsupported"]')).not.toBeNull()
+    expect(webhookPost?.disabled).toBe(false)
+
+    // Toggling readHistory sends channels.sessionUpdate with capabilities: { readHistory: true }
+    await act(async () => feishuRead!.click())
+    await vi.waitFor(() =>
+      expect(channelCall).toHaveBeenCalledWith(
+        'channels.sessionUpdate',
+        expect.objectContaining({
+          sessionId: 'sess-cap-1',
+          extension: 'plugin/feishu',
+          instanceId: 'bot-feishu-1',
+          targetId: targetA,
+          capabilities: { readHistory: true },
+          expectedVersion: 2,
+        }),
+      ),
+    )
+
+    // Toggling postMessage sends channels.sessionUpdate with capabilities: { postMessage: true }
+    await vi.waitFor(() => {
+      const updated = document.querySelector<HTMLInputElement>(
+        '[data-testid="channel-active-binding"] [data-testid="channel-capability-read-history"]',
+      )
+      expect(updated?.checked).toBe(true)
+      expect(updated?.disabled).toBe(false)
+    })
+    const postNow = document.querySelector<HTMLInputElement>(
+      '[data-testid="channel-active-binding"] [data-testid="channel-capability-post-message"]',
+    )
+    await act(async () => postNow!.click())
+    await vi.waitFor(() =>
+      expect(channelCall).toHaveBeenCalledWith(
+        'channels.sessionUpdate',
+        expect.objectContaining({
+          sessionId: 'sess-cap-1',
+          extension: 'plugin/feishu',
+          instanceId: 'bot-feishu-1',
+          targetId: targetA,
+          capabilities: { postMessage: true },
+          expectedVersion: 3,
+        }),
+      ),
+    )
+
+    // Localized zh-CN labels
+    await act(async () => {
+      document.documentElement.lang = 'zh-CN'
+    })
+    await vi.waitFor(() => {
+      const popover = document.querySelector('[data-testid="session-channel-popover"]')
+      expect(popover?.textContent).toContain('允许智能体读取聊天上下文')
+      expect(popover?.textContent).toContain('允许智能体请求发送消息')
+    })
+  } finally {
+    resetDraftChannelRuntime()
     await act(async () => root.unmount())
     host.remove()
     document.documentElement.lang = language

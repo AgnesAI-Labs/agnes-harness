@@ -4,6 +4,22 @@ import type { ChannelOverview, Provider } from '../pages/channel-types.js'
 export type AttachmentMode = 'sync' | 'notify-approve' | 'context-only'
 export type AttachmentVerbosity = 'concise' | 'verbose'
 
+export type SessionChannelCapabilities = {
+  readHistory: boolean
+  postMessage: boolean
+}
+
+export type SessionChannelAdapterCapabilities = {
+  read?: {
+    messages?: boolean
+    threads?: boolean
+    history?: boolean
+    chats?: boolean
+    members?: boolean
+  }
+  send?: boolean
+}
+
 export type SessionChannelTarget = {
   id: string
   label: string
@@ -23,6 +39,8 @@ export type SessionChannelBinding = {
   label: string
   mode: AttachmentMode
   verbosity: AttachmentVerbosity
+  capabilities: SessionChannelCapabilities
+  adapterSupportsRead: boolean
   state: string
 }
 
@@ -34,6 +52,8 @@ export type SessionChannelInstance = {
   label: string
   version: number
   connection: { channel: string; daemon: string } | null
+  adapterCapabilities?: SessionChannelAdapterCapabilities
+  adapterSupportsRead: boolean
   recovery: boolean
   targets: SessionChannelTarget[]
   bindings: SessionChannelBinding[]
@@ -72,6 +92,42 @@ function parseConnection(raw: unknown): { channel: string; daemon: string } | nu
   const record = asRecord(raw)
   if (!record || typeof record.channel !== 'string' || typeof record.daemon !== 'string') return null
   return { channel: record.channel, daemon: record.daemon }
+}
+
+function parseCapabilities(raw: unknown): SessionChannelCapabilities {
+  const record = asRecord(raw)
+  return {
+    readHistory: record?.readHistory === true,
+    postMessage: record?.postMessage === true,
+  }
+}
+
+function parseAdapterCapabilities(raw: unknown): {
+  adapterCapabilities?: SessionChannelAdapterCapabilities
+  adapterSupportsRead: boolean
+} {
+  const record = asRecord(raw)
+  if (!record) return { adapterSupportsRead: false }
+  const read = asRecord(record.read)
+  const parsedRead = read
+    ? {
+        messages: read.messages === true,
+        threads: read.threads === true || read.thread === true,
+        history: read.history === true,
+        chats: read.chats === true,
+        members: read.members === true,
+      }
+    : undefined
+  const adapterSupportsRead = Boolean(
+    parsedRead && (parsedRead.history || parsedRead.messages || parsedRead.threads || parsedRead.members),
+  )
+  return {
+    adapterCapabilities: {
+      ...(parsedRead ? { read: parsedRead } : {}),
+      ...(typeof record.send === 'boolean' ? { send: record.send } : {}),
+    },
+    adapterSupportsRead,
+  }
 }
 
 function parseTargets(raw: unknown): SessionChannelTarget[] {
@@ -124,6 +180,9 @@ export function normalizeSessionChannels(
       const instanceLabel = typeof record.label === 'string' && record.label.trim() ? record.label : record.id
       const version =
         typeof record.version === 'number' && Number.isSafeInteger(record.version) ? record.version : 0
+      const { adapterCapabilities, adapterSupportsRead } = parseAdapterCapabilities(
+        record.adapterCapabilities,
+      )
       const rawBindings = Array.isArray(record.bindings) ? record.bindings : []
       const bindings: SessionChannelBinding[] = []
       for (const item of rawBindings) {
@@ -140,6 +199,8 @@ export function normalizeSessionChannels(
           label: typeof b.label === 'string' && b.label ? b.label : b.targetId,
           mode: normalizeMode(b.mode),
           verbosity: normalizeVerbosity(b.verbosity),
+          capabilities: parseCapabilities(b.capabilities),
+          adapterSupportsRead,
           state: typeof b.state === 'string' ? b.state : 'active',
         })
       }
@@ -151,6 +212,8 @@ export function normalizeSessionChannels(
         label: instanceLabel,
         version,
         connection: parseConnection(record.connection),
+        ...(adapterCapabilities ? { adapterCapabilities } : {}),
+        adapterSupportsRead,
         recovery: record.recovery === true,
         targets: parseTargets(record.targets),
         bindings,
@@ -186,6 +249,7 @@ export function normalizeDraftInstances(
         label,
         version: instance.version ?? 0,
         connection: instance.connection,
+        adapterSupportsRead: false,
         recovery: false,
         targets: parseTargets(instance.targets),
         bindings: [],
