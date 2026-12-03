@@ -39,6 +39,60 @@ type SubpageFrame = {
 }
 const SubpageContext = createContext<SubpageFrame | undefined>(undefined)
 
+/** Pressing Escape inside an open subpage pops one subpage level instead of closing the dialog. */
+function useSubpageEscape(root: { current: HTMLDivElement | null }, depth: number, back: () => void): void {
+  useEffect(() => {
+    const dialog = root.current?.closest('dialog')
+    if (!dialog || !depth) return
+    let poppedOnKeyDown = false
+    const hasNestedOverlay = () =>
+      Boolean(
+        dialog.querySelector('dialog[open]') ||
+          document.querySelector(
+            '.ant-modal-wrap, .ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-popover:not(.ant-popover-hidden), .agh-popover, .agh-menu-popup',
+          ),
+      )
+    const popSubpage = () => {
+      const node = root.current
+      if (!node || node.closest('[hidden]') || hasNestedOverlay()) return false
+      const accountCancel = node.querySelector<HTMLButtonElement>('.account-page-host #config-account-cancel')
+      if (accountCancel && !accountCancel.closest('[hidden]')) {
+        accountCancel.click()
+        return true
+      }
+      back()
+      return true
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || !dialog.open) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('dialog') && target.closest('dialog') !== dialog) return
+      if (!popSubpage()) return
+      poppedOnKeyDown = true
+      queueMicrotask(() => {
+        poppedOnKeyDown = false
+      })
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    // Chromium's modal <dialog> CloseWatcher fires `cancel` even when Escape is handled on keydown
+    // or when focus fell to <body>; intercept it so Escape never closes the whole Settings dialog.
+    const onCancel = (event: Event) => {
+      if (event.target !== dialog || !dialog.open) return
+      if (poppedOnKeyDown || popSubpage()) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    dialog.addEventListener('cancel', onCancel, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      dialog.removeEventListener('cancel', onCancel, true)
+    }
+  }, [depth, back, root])
+}
+
 /**
  * A settings page that can drill into subpages: `header` is the page's own header, shown while no
  * subpage is open. A subpage replaces the header and the body in the same dialog; its header line is
@@ -88,35 +142,7 @@ export function SettingsSubpageFrame({
     const shell = root.current?.closest<HTMLElement>('#config-form')
     if (shell) shell.dataset.settingsView = 'detail'
   }, [stack.length, root])
-  // Pressing Escape inside an open subpage pops one subpage level instead of closing the dialog.
-  useEffect(() => {
-    const dialog = root.current?.closest('dialog')
-    if (!dialog || !stack.length) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
-      const node = root.current
-      if (!node || node.closest('[hidden]')) return
-      const target = event.target instanceof Element ? event.target : null
-      if (target?.closest('dialog') && target.closest('dialog') !== dialog) return
-      if (
-        dialog.querySelector('dialog[open]') ||
-        document.querySelector(
-          '.ant-modal-wrap, .ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-popover:not(.ant-popover-hidden), .agh-popover, .agh-menu-popup',
-        )
-      )
-        return
-      event.preventDefault()
-      event.stopPropagation()
-      const accountCancel = node.querySelector<HTMLButtonElement>('.account-page-host #config-account-cancel')
-      if (accountCancel && !accountCancel.closest('[hidden]')) {
-        accountCancel.click()
-        return
-      }
-      nav.back()
-    }
-    dialog.addEventListener('keydown', onKeyDown)
-    return () => dialog.removeEventListener('keydown', onKeyDown)
-  }, [stack.length, nav.back, root])
+  useSubpageEscape(root, stack.length, nav.back)
   // A subpage that finished by itself (a saved form) closes at once.
   useEffect(() => {
     const node = root.current

@@ -1793,6 +1793,10 @@
     min-width: 0;
     max-width: 100%;
   }
+  .account-field-head > .agh-field {
+    width: auto;
+    flex: 0 1 auto;
+  }
   .account-field-head > .agh-btn {
     height: auto;
     padding: 0;
