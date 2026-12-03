@@ -17,6 +17,11 @@ import {
 } from '../../tools-core/src/shell-guidance.js'
 import type { ShellJobs } from './registry.js'
 
+// The same advice the tools-core shell gives. The command's stdout and [stderr] are already above
+// it, so it points there: sending the model to job_output for a finished command only repeats them.
+const COMMAND_FAILED =
+  'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
+
 export async function runShellJob(
   jobs: ShellJobs,
   args: {
@@ -105,7 +110,7 @@ export async function runShellJob(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${packageLists ? `\n${packageLists}` : ''}${networkNote ? `\n${networkNote}` : ''}${ended}${kept}${code === 0 ? '' : '\nCommand failed; inspect job_output and current state, correct the command/arguments before retrying.'}\n[exit ${code}]${job.truncated ? ' [capture limit reached]' : ''}`,
+          )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${packageLists ? `\n${packageLists}` : ''}${networkNote ? `\n${networkNote}` : ''}${ended}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code}]${job.truncated ? ' [capture limit reached]' : ''}`,
       )),
       ...(code === 0 ? {} : { isError: true }),
       details: {

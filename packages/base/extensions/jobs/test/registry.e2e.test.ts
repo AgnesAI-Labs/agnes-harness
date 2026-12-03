@@ -175,6 +175,11 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       Object.assign(ctx.session, { toolUseId: 'plain' })
       const plain = await shell.execute({ command: 'echo out; echo err >&2; false' }, ctx)
       expect((plain.content[0] as { text: string }).text).toMatch(/^out\n\n\[stderr\]\nerr\n/)
+      // The output is already above the advice, so it points there rather than at job_output.
+      expect((plain.content[0] as { text: string }).text).toContain(
+        '\nCommand failed; inspect the output and current state, correct the command/arguments, then retry.\n[exit 1]',
+      )
+      expect((plain.content[0] as { text: string }).text).not.toContain('job_output')
       expect(JSON.stringify(plain)).not.toContain('AGH_FG')
       expect(plain.details).toMatchObject({ status: 'failed', code: 1 })
     } finally {
