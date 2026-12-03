@@ -672,16 +672,24 @@
     .settings-shell #settings-section-tabs:not([hidden]) {
       padding: var(--s4) var(--s16) var(--s10);
     }
-    .settings-shell .settings-content .agnes-settings-page-top {
+    .settings-shell .settings-content .agnes-settings-page-top,
+    #config-form.settings-shell #settings-sections-pane .agnes-settings-page-top {
       justify-content: center;
       padding: 0 5.5rem;
       flex-wrap: nowrap;
     }
-    .settings-shell .settings-content .agnes-settings-page-top:has(.agnes-settings-actions > *) {
+    .settings-shell .settings-content .agnes-settings-page-top:has(.agnes-settings-actions > *),
+    #config-form.settings-shell
+      #settings-sections-pane
+      .agnes-settings-page-top:has(.agnes-settings-actions > *) {
       justify-content: space-between;
       padding: 0 var(--settings-header-end) 0 5.5rem;
     }
-    .settings-shell .settings-content .agnes-settings-subpage-header .agnes-settings-page-top {
+    .settings-shell .settings-content .agnes-settings-subpage-header .agnes-settings-page-top,
+    #config-form.settings-shell
+      #settings-sections-pane
+      .agnes-settings-subpage-header
+      .agnes-settings-page-top {
       justify-content: space-between;
       padding: 0 var(--settings-header-end) 0 var(--settings-gutter);
     }

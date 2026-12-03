@@ -198,6 +198,15 @@ function SettingsBuiltinImpl(
       }
       const returnFocusMap = new Map<string, ReturnFocusTarget>()
       let pendingFocusRestore: (() => void) | undefined
+      let lastContentClick: { el: HTMLElement; at: number } | undefined
+      const onCaptureClick = (event: Event) => {
+        const clicked = (event.target as Element | null)?.closest<HTMLElement>('button, a[href]')
+        if (!clicked || !root.contains(clicked)) return
+        if (clicked.closest('.settings-rail, #settings-section-tabs')) return
+        lastContentClick = { el: clicked, at: Date.now() }
+      }
+      root.addEventListener('click', onCaptureClick, true)
+      listeners.push(() => root.removeEventListener('click', onCaptureClick, true))
       const cssEscape = (value: string) =>
         typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
           ? CSS.escape(value)
@@ -260,59 +269,73 @@ function SettingsBuiltinImpl(
         sectionId: string,
         panel: Element | null,
         nativeBrowser: boolean,
+        priorActive: Element | null,
       ) => {
         pendingFocusRestore?.()
         pendingFocusRestore = undefined
         const modal = root.closest('dialog')
         if (modal && !modal.open) return
         const saved = returnFocusMap.get(routeKey) ?? returnFocusMap.get(sectionId)
-        const tryRestore = (): boolean => {
+        const canRestore = () => isFocusLost() || document.activeElement === priorActive
+        const tryRestoreSaved = (): boolean => {
           if (modal && !modal.open) return true
-          if (!isFocusLost()) return true
-          if (saved) {
-            const match = resolveReturnFocus(saved)
-            if (match) {
-              returnFocusMap.delete(routeKey)
-              returnFocusMap.delete(sectionId)
-              match.focus({ preventScroll: true })
-              return true
-            }
-            return false
+          if (!saved) return false
+          if (!canRestore()) return true
+          const match = resolveReturnFocus(saved)
+          if (match && match !== priorActive) {
+            returnFocusMap.delete(routeKey)
+            returnFocusMap.delete(sectionId)
+            match.focus({ preventScroll: true })
+            return true
           }
-          focusHeadingFallback(panel)
-          return true
+          return false
         }
         const begin = () => {
-          if (tryRestore()) return
-          // Destination panels may render asynchronously after route commit (e.g. React admin pages).
-          const observer = new MutationObserver(() => {
-            if (!tryRestore()) return
-            stop()
-          })
-          const timer = setTimeout(() => {
-            stop()
-            if (isFocusLost() && (!modal || modal.open)) focusHeadingFallback(panel)
-          }, 1500)
-          const stop = () => {
-            observer.disconnect()
-            clearTimeout(timer)
-            if (pendingFocusRestore === stop) pendingFocusRestore = undefined
+          if (saved) {
+            if (tryRestoreSaved()) return
+            // Destination React panel may mount asynchronously after route commit; wait for the opener.
+            const observer = new MutationObserver(() => {
+              if (!tryRestoreSaved()) return
+              stop()
+            })
+            const timer = setTimeout(() => {
+              stop()
+              if (canRestore() && (!modal || modal.open)) focusHeadingFallback(panel)
+            }, 1500)
+            const stop = () => {
+              observer.disconnect()
+              clearTimeout(timer)
+              if (pendingFocusRestore === stop) pendingFocusRestore = undefined
+            }
+            pendingFocusRestore = stop
+            observer.observe(root, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['hidden'],
+            })
+            return
           }
-          pendingFocusRestore = stop
-          observer.observe(root, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['hidden'],
-          })
+          if (isFocusLost() && (!modal || modal.open)) focusHeadingFallback(panel)
         }
         if (nativeBrowser) {
-          const frame = requestAnimationFrame(() => {
-            if (pendingFocusRestore === cancelFrame) pendingFocusRestore = undefined
-            begin()
+          // Wait two frames when no saved opener is pending so React finishes unmounting the prior section.
+          let frame2: number | undefined
+          const frame1 = requestAnimationFrame(() => {
+            if (saved && tryRestoreSaved()) {
+              if (pendingFocusRestore === cancelFrames) pendingFocusRestore = undefined
+              return
+            }
+            frame2 = requestAnimationFrame(() => {
+              if (pendingFocusRestore === cancelFrames) pendingFocusRestore = undefined
+              begin()
+            })
           })
-          const cancelFrame = () => cancelAnimationFrame(frame)
-          pendingFocusRestore = cancelFrame
+          const cancelFrames = () => {
+            cancelAnimationFrame(frame1)
+            if (frame2 !== undefined) cancelAnimationFrame(frame2)
+          }
+          pendingFocusRestore = cancelFrames
         } else {
           begin()
         }
@@ -322,6 +345,7 @@ function SettingsBuiltinImpl(
         pendingNav = undefined
         pendingFocusRestore?.()
         pendingFocusRestore = undefined
+        const priorActive = document.activeElement
         const hadPendingNavUpdate = cancelPendingNavUpdate()
         const route = settingsRoute(requested)
         const id = route.id
@@ -354,7 +378,15 @@ function SettingsBuiltinImpl(
         const changeAddress =
           notify && (levels[0] !== id || ((!preserveRoute || Boolean(route.anchor)) && levels.length > 1))
         if (changeAddress && originSection && originSection !== id) {
-          captureReturnFocus(levels.join('/'), originSection, document.activeElement)
+          const recentClick =
+            lastContentClick && Date.now() - lastContentClick.at < 1500 ? lastContentClick.el : null
+          const opener =
+            priorActive instanceof HTMLElement &&
+            root.contains(priorActive) &&
+            !priorActive.closest('.settings-rail, #settings-section-tabs')
+              ? priorActive
+              : recentClick
+          captureReturnFocus(levels.join('/'), originSection, opener)
         }
         if (changeAddress) history.pushState(null, '', address.href([id]))
         const target = settingsEntryPane(selected)
@@ -472,7 +504,7 @@ function SettingsBuiltinImpl(
           else focusBack()
         } else if (notify && !tabFocused && !route.anchor) {
           const destRouteKey = searchParamRoute('settings').read().join('/')
-          scheduleReturnFocus(destRouteKey, id, panel, nativeBrowser)
+          scheduleReturnFocus(destRouteKey, id, panel, nativeBrowser, priorActive)
         }
         if (tabFocused) {
           const nextTab = [...(tabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])].find(

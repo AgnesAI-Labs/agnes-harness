@@ -1037,18 +1037,24 @@
       gap: var(--s2);
       flex-wrap: nowrap;
     }
-    .composer-controls #composer-attach {
+    .composer-controls #composer-attach,
+    .composer-controls .composer-voice-button {
       width: 1.75rem;
+      min-width: 1.75rem;
+      height: 1.75rem;
       min-height: 1.75rem;
+      padding: 0;
     }
     .composer-controls .composer-permission {
       flex: 0 1 auto;
+      gap: 2px;
       padding-inline: 0.25rem;
       font-size: var(--font-size-xs);
     }
     .composer-controls .model-trigger,
     .composer-controls #model {
-      max-width: min(12rem, 42cqw);
+      max-width: min(12rem, 40cqw);
+      gap: 2px;
       padding-inline: 0.25rem;
       font-size: var(--font-size-xs);
     }
