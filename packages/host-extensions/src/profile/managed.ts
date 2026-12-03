@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { createServer } from 'node:net'
-import { decisionSubjectDigest } from '@agnes/core'
 import type {
   BoundWakes,
   OwnedStore,
@@ -18,6 +16,14 @@ import { SupersededProfileResourceError } from './activation.js'
 import { type BundledAppProvision, openBundledApp } from './bundled-app.js'
 import { type ChannelTargets, deniedChannelTargets } from './channel-targets.js'
 import { writeManagedConfiguration } from './managed-configuration.js'
+import {
+  allocateListeners,
+  automaticReconciliation,
+  bundledAppFence,
+  deadline,
+  managedRevision,
+  startupErrorCode,
+} from './managed-helpers.js'
 import {
   confirmManagedShutdown,
   handoverManagedMarker,
@@ -59,6 +65,10 @@ type Resource = ManagedPredecessor & {
   successor?: Resource
   /** When its own start failed (not a retirement); see `FAILED_RESTART_BACKOFF_MS`. */
   failedAt?: number
+  /** Configuration revision this live slot booted with or last reconfigured to. */
+  configRevision?: string
+  /** Serializes in-place reconfigure calls on this live slot and fences shutdown against them. */
+  reconfiguring?: Promise<void>
 }
 /** A failed service is not started again by a publication within this long of its last failure. */
 export const FAILED_RESTART_BACKOFF_MS = 30_000
@@ -214,7 +224,8 @@ export class ProfileManagedResources {
         return this.restartSlot(input, r)
       },
       configure: async (config: JsonValue, expectedRevision?: string) => {
-        resource()
+        const r = resource()
+        this.assertOwner(input)
         if (!validate(config)) throw rpcError('INVALID_PARAMS')
         // A refused comparison throws before anything is written or published.
         writeManagedConfiguration(
@@ -224,7 +235,29 @@ export class ProfileManagedResources {
           config,
           expectedRevision,
         )
-        await this.publish('upgrade', true)
+        const writtenRevision = configurationRevision(config)
+        if (await this.reconfigureSlot(input, r, config, writtenRevision)) return null
+        if (r.retired) await this.settle().catch(() => undefined)
+        this.assertOwner(input)
+        const latestRevision = configurationRevision(
+          input.store.get(configKey) ?? input.definition.defaultConfig,
+        )
+        const current = profiles
+          .get(this.key)
+          ?.resources.find(
+            (slot) =>
+              slot.owner === input.owner &&
+              slot.revision === input.revision &&
+              slot.integrity === input.integrity &&
+              slot.id === input.definition.id,
+          )
+        if (
+          !current ||
+          current === r ||
+          current.retired ||
+          (current.configRevision !== writtenRevision && current.configRevision !== latestRevision)
+        )
+          await this.publishResource(input.owner, input.definition.id, 'upgrade')
         return null
       },
       check: async (value: JsonValue, signal: AbortSignal) => {
@@ -300,6 +333,7 @@ export class ProfileManagedResources {
       if (!shutdownResult) {
         const ownConfirmation = startupComplete ? r.shutdownConfirmation : undefined
         const work = Promise.resolve()
+          .then(() => r.reconfiguring?.catch(() => undefined))
           .then(() => appFence.shutdown(() => shutdown?.(reason)))
           .then((result) => {
             if (result?.state === 'settled' && ownConfirmation) confirmManagedShutdown(ownConfirmation)
@@ -362,26 +396,8 @@ export class ProfileManagedResources {
         markShutdown(input.store, r.id, false)
       }
       const config = input.store.get(`managed-config:${r.id}`) ?? input.definition.defaultConfig
-      const overrides =
-        config &&
-        typeof config === 'object' &&
-        !Array.isArray(config) &&
-        config.listenerPorts &&
-        typeof config.listenerPorts === 'object' &&
-        !Array.isArray(config.listenerPorts)
-          ? config.listenerPorts
-          : {}
-      const listeners: Record<string, { host: '127.0.0.1'; port: number }> = {}
-      for (const listener of input.descriptor.listeners) {
-        const port = overrides[listener.name] ?? listener.port
-        if (
-          (port !== 'auto' &&
-            (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)) ||
-          (listener.port !== 'auto' && port !== listener.port)
-        )
-          throw new Error('invalid-listener-config')
-        listeners[listener.name] = { host: listener.host, port: port === 'auto' ? await freePort() : port }
-      }
+      r.configRevision = configurationRevision(config)
+      const listeners = await allocateListeners(input.descriptor, config)
       lifetime.signal.throwIfAborted()
       if (input.bundledApp) app = openBundledApp(input.bundledApp, appFence, input.integrity, r.incarnation)
       const owner = await managedProcessOwner(process.pid, this.processIdentity)
@@ -475,23 +491,7 @@ export class ProfileManagedResources {
       return value
     }
     r.value = deadline(run(), input.descriptor.startupTimeoutMs).catch(async (error) => {
-      let code =
-        error?.code === 'EADDRINUSE'
-          ? 'port-in-use'
-          : error?.message === 'shutdown-unconfirmed' ||
-              (!started && input.store.get(`managed-shutdown:${r.id}`) === true)
-            ? 'shutdown-unconfirmed'
-            : [
-                  'channel-state-directory',
-                  'channel-binding-store',
-                  'channel-workspace',
-                  'channel-credentials',
-                  'channel-adapter',
-                  'channel-backend',
-                  'channel-platform',
-                ].includes(error?.code)
-              ? error.code
-              : 'unavailable'
+      let code = startupErrorCode(error, started, input.store, r.id)
       lifetime.abort('failed')
       if (started) {
         const result = await shut('exit')
@@ -507,7 +507,76 @@ export class ProfileManagedResources {
     void r.value.catch(() => undefined)
     return r
   }
-  publish(reason: Reason = 'upgrade', force = false): Promise<void> {
+  private assertOwner(input: (typeof this.definitions)[number]): void {
+    if (
+      this.closed ||
+      profiles.get(this.key)?.manager !== this ||
+      (this.current && !this.current(input.owner, input.integrity, input.revision))
+    )
+      throw rpcError('CAPABILITY_DENIED')
+    input.assert()
+  }
+  private reconfigureSlot(
+    input: (typeof this.definitions)[number],
+    r: Resource,
+    config: JsonValue,
+    targetRevision: string,
+  ): Promise<boolean> {
+    const reconfigure = input.definition.reconfigure
+    const ready = () =>
+      !this.closed &&
+      profiles.get(this.key)?.manager === this &&
+      !r.retired &&
+      !r.lifetime.signal.aborted &&
+      r.status.state === 'ready' &&
+      profiles.get(this.key)?.resources.includes(r) === true
+    if (!reconfigure || !ready()) return Promise.resolve(false)
+    const previous = r.reconfiguring ?? Promise.resolve()
+    let releaseActual!: () => void
+    const actualDone = new Promise<void>((resolve) => {
+      releaseActual = resolve
+    })
+    const marker = previous.catch(() => undefined).then(() => actualDone)
+    r.reconfiguring = marker
+    void marker.finally(() => {
+      if (r.reconfiguring === marker) delete r.reconfiguring
+    })
+    return previous
+      .catch(() => undefined)
+      .then(async () => {
+        let launched = false
+        try {
+          this.assertOwner(input)
+          if (!ready()) return false
+          const instance = await r.value
+          this.assertOwner(input)
+          if (!ready()) return false
+          const attemptAbort = new AbortController()
+          const signal = AbortSignal.any([r.lifetime.signal, attemptAbort.signal])
+          const underlying = Promise.resolve().then(() =>
+            reconfigure(instance, structuredClone(config), signal),
+          )
+          launched = true
+          void underlying.catch(() => undefined).finally(releaseActual)
+          await deadline(underlying, input.descriptor.startupTimeoutMs, () =>
+            attemptAbort.abort('reconfigure-timeout'),
+          )
+          this.assertOwner(input)
+          r.configRevision = targetRevision
+          return ready()
+        } finally {
+          if (!launched) releaseActual()
+        }
+      })
+      .catch(() => {
+        this.assertOwner(input)
+        return false
+      })
+  }
+  publishResource(owner: string, id: string, reason: Reason = 'upgrade'): Promise<void> {
+    return this.publish(reason, false, { owner, id })
+  }
+  publish(reason: Reason = 'upgrade', force = false, target?: { owner: string; id: string }): Promise<void> {
     if (this.closed) return Promise.reject(rpcError('CAPABILITY_DENIED'))
     const previous = profiles.get(this.key)
     const definitions = this.definitions.filter(
@@ -528,13 +597,21 @@ export class ProfileManagedResources {
         (r.status.state === 'failed' &&
           r.lifetime.signal.reason === 'failed' &&
           now - (r.failedAt ?? 0) < FAILED_RESTART_BACKOFF_MS))
-    if (previous?.manager === this && previous.stamp === stamp && !force && previous.resources.every(live))
+    const targeted = (r: Resource) => target !== undefined && r.owner === target.owner && r.id === target.id
+    if (
+      previous?.manager === this &&
+      previous.stamp === stamp &&
+      !force &&
+      !target &&
+      previous.resources.every(live)
+    )
       return previous.draining
     const retained =
       previous?.manager === this && !force
         ? previous.resources.filter(
             (r) =>
-              live(r) &&
+              !targeted(r) &&
+              (target !== undefined ? !r.retired : live(r)) &&
               definitions.some(
                 (d) =>
                   d.owner === r.owner &&
@@ -717,89 +794,5 @@ export class ProfileManagedResources {
     } finally {
       if (profiles.get(this.key) === current) profiles.delete(this.key)
     }
-  }
-}
-async function freePort(): Promise<number> {
-  const server = createServer()
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
-  })
-  const address = server.address()
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  if (!address || typeof address === 'string') throw new Error('listener-unavailable')
-  return address.port
-}
-
-async function deadline<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('managed-timeout')), ms)
-        timer.unref()
-      }),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-function automaticReconciliation(prepared: PreparedServiceEffect) {
-  const value = prepared.presentation
-  return (
-    !!value &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    (value.identityState === 'dead' || value.cleanupConfirmed === true)
-  )
-}
-
-function managedRevision(
-  store: OwnedStore,
-  resource: Pick<Resource, 'id' | 'incarnation'>,
-  generation: string,
-  integrity: string,
-) {
-  return decisionSubjectDigest({
-    incarnation: resource.incarnation,
-    generation,
-    integrity,
-    shutdown: store.get(`managed-shutdown:${resource.id}`) ?? null,
-    marker: store.get(`managed-marker-revision:${resource.id}`) ?? null,
-    identity: store.get(`managed-process:${resource.id}`) ?? null,
-    instance: store.get(`managed-incarnation:${resource.id}`) ?? null,
-    ...managedMarkerBinding(store, resource.id),
-  })
-}
-
-/**
- * A bundled app's grant has its own fence. The resource's lifetime aborts before `onShutdown` runs, and
- * the shutdown needs the grant's client to stop what the app started: only while the shutdown handler
- * runs does the grant pass without being current. `close` ends the grant for good, once the shutdown
- * returned or its deadline passed.
- */
-function bundledAppFence(lifetime: AbortSignal, assertCurrent: () => void) {
-  const fence = new AbortController()
-  let shuttingDown = false
-  return {
-    signal: fence.signal,
-    assertCurrent() {
-      if (shuttingDown && !fence.signal.aborted) return
-      lifetime.throwIfAborted()
-      assertCurrent()
-    },
-    async shutdown<T>(handler: () => T | Promise<T>): Promise<T> {
-      shuttingDown = true
-      try {
-        return await handler()
-      } finally {
-        shuttingDown = false
-      }
-    },
-    close() {
-      fence.abort()
-    },
   }
 }

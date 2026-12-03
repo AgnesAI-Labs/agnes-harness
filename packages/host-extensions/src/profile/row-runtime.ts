@@ -155,6 +155,12 @@ export function installProfileRuntime(
         async check(value) {
           return value.status()
         },
+        async reconfigure(runtime, nextConfig) {
+          if (!runtime.reconfigure) throw new Error('Channel runtime does not support reconfigure')
+          await runtime.reconfigure(
+            nextConfig as unknown as import('@agnes/extension-api').ChannelConfiguration,
+          )
+        },
       }
       if (deps.channelRuntime.snapshot)
         recoveries.set(definition, (config, store) =>

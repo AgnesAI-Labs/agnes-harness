@@ -52,6 +52,7 @@ export interface ChannelRuntime {
     input: { instanceId: string; targetId?: string; expectedVersion: number },
     session: { id: string; workspace: string },
   ): Promise<JsonValue>
+  reconfigure?(next: ChannelConfiguration): Promise<void>
 }
 
 /** Current-session binding uses the normal session effect journal and backend session identity. */
