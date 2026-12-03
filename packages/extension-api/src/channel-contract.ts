@@ -12,6 +12,7 @@ import type {
 } from '@agnes/protocol'
 
 export type { ApprovalAction, ChannelManifest, DirectoryEntry } from '@agnes/protocol'
+export * from './channel-helpers.js'
 
 /**
  * What a connected adapter supports. `read` is declared by `capabilities()` at run time only: the

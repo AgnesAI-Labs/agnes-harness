@@ -4,7 +4,7 @@ English | [简体中文](channel-bridge-integration.zh-CN.md)
 
 [Author kit](README.md) · [Channel overview](channel-plugins.md) · [Architecture](../develop/channel-plugins.md)
 
-This implementation guide targets new Feishu, WeCom, WeChat and other messaging adapters. It describes the current worktree's Extension API **5.11.0** and channel bridge, including lessons from the independent DingTalk adapter. It does not certify every platform, protocol or operating system. The recipient needs a Harness build containing the bridge, not just a matching version label.
+This implementation guide targets new Feishu, WeCom, WeChat and other messaging adapters. It describes the current worktree's Extension API **5.26.0** and channel bridge (backward compatible with `^5.11.0+` adapters), including lessons from the independent DingTalk adapter. It does not certify every platform, protocol or operating system. The recipient needs a Harness build containing the bridge, not just a matching version label.
 
 ## 1. Ownership and delivery
 
@@ -25,7 +25,17 @@ Agent projection / new AGH user text → durable outbound queue → plugin send/
 3. Start with text; enable images, documents, voice/video, threads, editing, cards and directories independently. Downloadable media does not establish model understanding.
 4. Implement the actual platform payload and identity mapping. Do not copy DingTalk field names or API assumptions; do not assume an automatically available official WeChat bot protocol.
 
-## 3. Layout and public dependencies
+## 3. Scaffold, layout and public dependencies
+
+Scaffold a ready-to-run connector starter (with zero-build `--local` mode or distributable build mode) using [create-agh-plugin.mjs](../../templates/create-agh-plugin.mjs):
+
+```sh
+node templates/create-agh-plugin.mjs channel @your-org/channel-example ./channel-example --local
+```
+
+The `channel` starter generates `package.json` (with `agnes.provides: ["channel"]`, `managedServices[id="channel"]`, and `hostProvidedExternals`), `src/channel-manifest.json` (with `credentials.fields`), `src/adapter.ts`, `src/index.ts`, `build.mjs`, and a `test/adapter.test.mjs` suite wired to `channelConformance`.
+
+Recommended layout for a full platform connector:
 
 ```text
 channel-example/
@@ -46,7 +56,7 @@ channel-example/
 
 Use author SDK artifacts matching the recipient. For this source preview follow [quickstart](quickstart.md); do not assume a current published npm SDK. Development links must not become machine-specific runtime paths in the tarball.
 
-Import channel contracts from `@agnes/plugin-runtime/channel-contract`, general author types and `managedServiceCapabilities` from `@agnes/plugin-runtime`, and message content from `@agnes/protocol`. Private Host or `@agnes/channels/src/...` imports are not an author API.
+Import channel contracts and helpers (`CHANNEL_CONFIG_SCHEMA`, `sessionKeyFor`, `whitelistCredential`, `safeFetchPublicMedia`, `splitChannelText`, `ChannelMediaFetchError`) from `@agnes/plugin-runtime/channel-contract`, general author types and `managedServiceCapabilities` from `@agnes/plugin-runtime`, conformance tests (`channelConformance`) from `@agnes/extension-api/testkit`, and message content from `@agnes/protocol`. Private Host or `@agnes/channels/src/...` imports are not an author API.
 
 ## 4. Start with an honest text-only manifest
 
@@ -133,13 +143,15 @@ pkg.exports = './dist/index.mjs'
 pkg.files = ['dist', 'assets', 'README.md', 'LICENSE', 'NOTICE']
 pkg.agnes = {
   hostProvidedExternals: {
+    '@agnes/plugin-runtime': '0.0.0',
     '@agnes/plugin-runtime/channel-contract': '0.0.0',
+    '@agnes/extension-api': '^5.26.0',
     '@agnes/protocol': '0.0.0',
   },
-  provides: ['service'],
+  provides: ['channel'],
   metadata: { displayName: 'Example Chat', summary: 'Independent Example Chat channel' },
   plugins: [{
-    id: 'ext:your-org.channel-example', export: 'main', apiRange: '^5.11.0',
+    id: 'ext:your-org.channel-example', export: 'main', apiRange: '^5.26.0',
     runtime: 'in-process', default: true,
     inject: ['profileRuntime', 'services', 'providers'],
     configSchema: CHANNEL_CONFIG_SCHEMA, config: { instances: [] }, configReload: 'live',
@@ -153,7 +165,6 @@ pkg.agnes = {
       }],
       services: [
         ...managedServiceCapabilities('channel', CHANNEL_CONFIG_SCHEMA),
-        ...channelServiceCapabilities(),
       ],
     },
   }],
@@ -163,7 +174,7 @@ await writeFile('package.json', JSON.stringify(pkg, null, 2) + '\n')
 
 Replace the `.invalid` API, stream and media hosts with actual reviewed host patterns. Network entries are hostnames/patterns, not full URLs. Secret grants must cover the namespace actually selected by the user; generic credentials need an explicit matching grant. Do not default to all network or all credentials.
 
-The profile facade supplies channel.status/configuration/check/retry/reconcile/configure. The session facade supplies channel.session/bind/unbind. Declare both. Configuration retains native approval. Session binding's requiresApproval: never does not bypass session, workspace, identity, target or version checks.
+Declare `provides: ['channel']` so AGH dynamically enables the Plugins → Channels hub and conversation-header channel capsule once any channel package is installed (even when disabled or failed so users can recover or remove connections). The profile facade supplies `channel.status/configuration/check/retry/reconcile/configure` with native approval. On Extension API **5.26.0**, session attachment (`_agnes/v1/session.channels.*`) is routed natively by the Host, so new plugins do not need to declare `...channelServiceCapabilities()` unless maintaining compatibility with older AGH builds. Configuration retains native approval. Optional `credentials.fields` metadata in `channel-manifest.json` lets the shared setup UI render localized field labels, placeholders and HTTPS documentation links for each credential slot.
 
 The empty listeners example is for an outbound stream. healthPath is managed metadata, not an instruction to open another health server. Webhook implementations need reviewed listeners and lifecycle as described in [managed transports](transports.md); changing the manifest mode alone is insufficient.
 
@@ -243,6 +254,22 @@ Bound bytes per file/message, count, pixels and timeout. DingTalk currently down
 
 Validate scheme, userinfo, host and all resolved DNS addresses. Reject loopback, private, link-local and reserved destinations; pin validated DNS answers to the connection. No unchecked redirects or platform tokens sent to a CDN. HTTP compatibility must upgrade to validated HTTPS with no plaintext download. Distinguish DNS failure from a non-public destination instead of disabling checks for proxy DNS.
 
+Extension API **5.26.0** exports `safeFetchPublicMedia` and `splitChannelText` from `@agnes/plugin-runtime/channel-contract` so connectors do not have to hand-roll SSRF filtering or surrogate-safe text chunking:
+
+```ts
+import { safeFetchPublicMedia, splitChannelText } from '@agnes/plugin-runtime/channel-contract'
+
+const { bytes, mime } = await safeFetchPublicMedia(mediaUrl, {
+  maxBytes: 10 * 1024 * 1024,
+  timeoutMs: 15_000,
+  signal,
+})
+
+const chunks = splitChannelText(markdownReply, manifest.limits.textChars)
+```
+
+`safeFetchPublicMedia` enforces HTTPS-only URLs without credentials, fails closed if any DNS record resolves to a non-public IPv4/IPv6 range (including IPv4-mapped `::ffff:0:0/96`, NAT64, link-local, RFC1918 and loopback), pins resolved IP addresses to the TLS connection while preserving SNI, refuses `3xx` redirects, aborts oversized streams at `maxBytes`, and throws `ChannelMediaFetchError` with fixed sanitized codes that never echo URLs or headers. `splitChannelText` splits outbound text on paragraph, newline, or whitespace boundaries without splitting UTF-16 surrogate pairs.
+
 The bridge may degrade a definitive native image data/MIME/pixel refusal to an ordinary file with a separate stable correlation and notice. Uncertainty, authorization, quota or storage failures do not trigger that retry. The notice does not mean vision processed the image. Current inline intake checks approximately 2.12 million pixels before resizing, so large screenshots may degrade; this is an implementation limit, not a platform specification. Model declarations and media support still matter.
 
 ## 10. Outbound delivery and echo prevention
@@ -304,7 +331,20 @@ Inspect the tarball: dist, required assets and licenses belong inside; node_modu
 
 ## 15. Acceptance gates
 
-1. Schema/identity/capability ceilings and both service facades; refusal for missing grants or mismatched manifests.
+Run `channelConformance` from `@agnes/extension-api/testkit` in your package tests against an in-memory fake gateway before live platform testing:
+
+```ts
+import { channelConformance } from '@agnes/extension-api/testkit'
+
+await channelConformance({
+  createProvider: () => createMyProvider(gateway),
+  fakeGateway,
+})
+```
+
+`channelConformance` checks manifest schema validity, `adapter.manifest` identity, capability ceilings, multi-instance isolation, abort/disconnect epoch fencing, duplicate `eventId` preservation, credential-exposes whitelisting, and credential-safe logging/error handling.
+
+1. Schema/identity/capability ceilings and managed service declarations; refusal for missing grants or mismatched manifests.
 2. Independent enterprise instances; credential replacement, startup cancellation, disable/uninstall and stale callbacks.
 3. DM, group mention/no mention, unauthorized sender, threads, duplicate IDs, malformed payload and object/string content.
 4. Real image/document/audio/video and mixed text/media; exact original-byte reads after native storage; forged reference rejection; missing/expired codes, permissions, limits, DNS/private destinations and partial success.
@@ -327,9 +367,10 @@ Inspect the tarball: dist, required assets and licenses belong inside; node_modu
 
 ## 17. Source index
 
-- [Author/provider contract](../../packages/extension-api/src/channel.ts), [adapter contract](../../packages/extension-api/src/channel-contract.ts), [managed facade declarations](../../packages/extension-api/src/profile-runtime.ts).
+- [Author/provider contract](../../packages/extension-api/src/channel.ts), [adapter contract](../../packages/extension-api/src/channel-contract.ts), [channel helpers](../../packages/extension-api/src/channel-helpers.ts), [Node media fetch helper](../../packages/plugin-runtime/src/channel-helpers.ts), [managed facade declarations](../../packages/extension-api/src/profile-runtime.ts).
+- [Channel conformance testkit](../../packages/extension-api/testkit/channel-conformance.ts), [channel starter template](../../templates/channel/src/adapter.ts), [scaffolder CLI](../../templates/create-agh-plugin.mjs).
 - [Schema](../../packages/protocol/schema/channel.json), [bridge assembly](../../packages/channels/src/bridge.ts), [inbound](../../packages/channels/src/runner/inbound.ts).
 - [Attachment admission](../../packages/core/src/request/attachment-admission.ts), [original reads](../../packages/core/src/request/session-files.ts).
-- [Bridge tests](../../packages/channels/test/bridge.test.ts), [inbound tests](../../packages/channels/test/inbound.test.ts), [native original persistence tests](../../packages/core/test/attachment-admission.test.ts).
+- [Bridge tests](../../packages/channels/test/bridge.test.ts), [inbound tests](../../packages/channels/test/inbound.test.ts), [conformance tests](../../packages/channels/test/testkit.test.ts), [media helper tests](../../packages/plugin-runtime/test/channel-helpers.test.ts), [native original persistence tests](../../packages/core/test/attachment-admission.test.ts).
 
 The examples are an authoring starting point. Authors still implement the actual gateway, verification, media conversion and delivery. Keep new platform protocols in independent plugins rather than moving them back into the foundation.

@@ -1,7 +1,13 @@
+import { type ChannelProvider, splitChannelText } from '@agnes/extension-api'
+import {
+  type ChannelConformanceGateway,
+  type ChannelConformanceInboundMessage,
+  channelConformance,
+} from '@agnes/extension-api/testkit'
 import type { DaemonNotice, EventEnvelope, HarnessMeta, UITimeline } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
-import type { MessageEvent } from '../src/adapter.js'
-import { createFakeClient, FakeChannel } from '../testkit/index.js'
+import type { ChannelAdapter, ChannelEvent, MessageEvent } from '../src/adapter.js'
+import { createFakeClient, FAKE_MANIFEST, FakeChannel } from '../testkit/index.js'
 
 const message = (text = '@bot hello'): MessageEvent => ({
   kind: 'message',
@@ -179,3 +185,264 @@ function meta(): HarnessMeta {
     phase: 'event',
   }
 }
+
+describe('splitChannelText', () => {
+  it('returns empty array for empty text and single chunk when within limit', () => {
+    expect(splitChannelText('', 10)).toEqual([])
+    expect(splitChannelText('hello', 5)).toEqual(['hello'])
+    expect(splitChannelText('hello', 100)).toEqual(['hello'])
+  })
+
+  it('prefers paragraph, newline, and whitespace boundaries while preserving exact text', () => {
+    expect(splitChannelText('para1\n\npara2\n\npara3', 10)).toEqual(['para1\n\n', 'para2\n\n', 'para3'])
+    expect(splitChannelText('line1\nline2\nline3', 8)).toEqual(['line1\n', 'line2\n', 'line3'])
+    expect(splitChannelText('alpha beta gamma', 10)).toEqual(['alpha ', 'beta gamma'])
+    expect(splitChannelText('abcdefghij', 4)).toEqual(['abcd', 'efgh', 'ij'])
+  })
+
+  it('never splits surrogate pairs (emojis / astral chars), even at tight boundaries', () => {
+    const cases: readonly [string, number][] = [
+      ['😀😀😀', 3],
+      ['😀😀😀', 2],
+      ['a🙂b🙂c', 2],
+      ['🙂a', 1],
+      ['hello 😀 world 😀 end', 8],
+    ]
+    for (const [text, max] of cases) {
+      const chunks = splitChannelText(text, max)
+      expect(chunks.join('')).toBe(text)
+      for (const chunk of chunks) {
+        expect(chunk.length).toBeGreaterThan(0)
+        // Must be valid well-formed UTF-16 with zero lone surrogates.
+        for (let i = 0; i < chunk.length; i++) {
+          const code = chunk.charCodeAt(i)
+          if (code >= 0xd800 && code <= 0xdbff) {
+            const next = chunk.charCodeAt(i + 1)
+            expect(next >= 0xdc00 && next <= 0xdfff).toBe(true)
+            i++
+          } else {
+            expect(code >= 0xdc00 && code <= 0xdfff).toBe(false)
+          }
+        }
+        if (max >= 2) expect(chunk.length).toBeLessThanOrEqual(max)
+      }
+    }
+  })
+
+  it('rejects invalid maxChars', () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => splitChannelText('hello', bad)).toThrow(RangeError)
+    }
+  })
+})
+
+describe('channelConformance', () => {
+  function toEvent(msg: ChannelConformanceInboundMessage): MessageEvent {
+    return {
+      kind: 'message',
+      eventId: msg.eventId,
+      messageId: msg.messageId ?? `m-${msg.eventId}`,
+      accountId: msg.accountId ?? 'acct-1',
+      at: '2026-12-01T00:00:00Z',
+      chat: {
+        id: msg.chatId,
+        type: msg.chatType ?? 'dm',
+        ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+      },
+      sender: {
+        userId: msg.userId ?? 'u-1',
+        ...(msg.displayName !== undefined ? { displayName: msg.displayName } : {}),
+        raw: { staffId: msg.userId ?? 'u-1', disallowedPrivateField: 'must-be-dropped' },
+      },
+      text: msg.text,
+      attachments: [],
+      mentions: { bot: msg.mentionsBot ?? false, replyToBot: false, quoteBot: false },
+    }
+  }
+
+  function createWellBehavedFixture(overrides?: {
+    manifest?: typeof FAKE_MANIFEST
+    createAdapter?: (config: unknown) => ChannelAdapter
+    staleLeak?: boolean
+    crossBleed?: boolean
+    randomizeEventId?: boolean
+    leakSecretToLog?: boolean
+    leakSecretInError?: boolean
+  }) {
+    const manifest = overrides?.manifest ?? {
+      ...FAKE_MANIFEST,
+      credentials: { required: ['token'], optional: [], exposes: ['staffId'] },
+    }
+    const lastHandlers = new Map<ChannelAdapter, (event: ChannelEvent) => void>()
+    const allLiveOnEvents = new Set<(event: ChannelEvent) => void>()
+    const adaptersByToken = new Map<string, ChannelAdapter>()
+    const staleHandlers = new Map<string, (event: ChannelEvent) => void>()
+    const seenEventIds = new Set<string>()
+
+    const createProvider = (): ChannelProvider => ({
+      id: manifest.id,
+      version: '1.0.0',
+      manifest,
+      create({ config }) {
+        if (overrides?.createAdapter) return overrides.createAdapter(config)
+        const inner = new FakeChannel({ manifest })
+        let tokenValue = ''
+        let liveOnEvent: ((event: ChannelEvent) => void) | undefined
+        const adapter: ChannelAdapter = {
+          manifest: inner.manifest,
+          async connect(options) {
+            tokenValue = options.credentials.token ?? ''
+            liveOnEvent = options.onEvent
+            if (overrides?.leakSecretToLog) {
+              options.log.info(`connected using ${tokenValue}`)
+            }
+            const deliver = (event: ChannelEvent) => {
+              let out: ChannelEvent = event
+              if (overrides?.randomizeEventId && event.kind === 'message') {
+                if (seenEventIds.has(event.eventId)) {
+                  out = { ...event, eventId: `rand-${Math.random()}` }
+                } else {
+                  seenEventIds.add(event.eventId)
+                }
+              }
+              if (overrides?.crossBleed) {
+                for (const listener of allLiveOnEvents) listener(out)
+              } else {
+                options.onEvent(out)
+              }
+            }
+            lastHandlers.set(adapter, deliver)
+            allLiveOnEvents.add(options.onEvent)
+            adaptersByToken.set(tokenValue, adapter)
+            await inner.connect({
+              ...options,
+              onEvent: deliver,
+            })
+            if (overrides?.staleLeak) {
+              staleHandlers.set(tokenValue, deliver)
+            }
+          },
+          async disconnect() {
+            if (liveOnEvent) allLiveOnEvents.delete(liveOnEvent)
+            lastHandlers.delete(adapter)
+            await inner.disconnect()
+          },
+          toSession: (event, ctx) => inner.toSession(event, ctx),
+          resolveScope: (event) => inner.resolveScope(event),
+          render: (node, ctx) => inner.render(node, ctx),
+          send: async (target, msg) => {
+            if (overrides?.leakSecretInError && target.chatId === 'error-chat') {
+              throw new Error(`upstream rejected ${tokenValue}`)
+            }
+            return inner.send(target, msg)
+          },
+          update: (ref, msg) => inner.update(ref, msg),
+          renderApproval: (req, key) => inner.renderApproval(req, key),
+          onApprovalAction: (ev) => inner.onApprovalAction(ev),
+          credentialOf: (ev) => inner.credentialOf(ev),
+          capabilities: () => inner.capabilities(),
+        }
+        return adapter
+      },
+    })
+
+    const fakeGateway: ChannelConformanceGateway = {
+      credentials: (instanceId) => ({ token: ['tok', instanceId, 'value'].join('-') }),
+      emitMessage(instanceId, msg, adapter) {
+        const token = ['tok', instanceId, 'value'].join('-')
+        const target = adapter ?? adaptersByToken.get(token)
+        if (!target) return
+        const event = toEvent(msg)
+        const fake = target as unknown as { emit?: (ev: ChannelEvent) => void }
+        if (typeof fake.emit === 'function') {
+          fake.emit(event)
+          return
+        }
+        // Trigger through FakeChannel inner state via registered handler only when connected,
+        // or stale handler when testing staleLeak.
+        const stale = staleHandlers.get(token)
+        if (overrides?.staleLeak && stale) {
+          stale(event)
+          return
+        }
+        const handler = lastHandlers.get(target)
+        if (handler) handler(event)
+      },
+      emitStaleMessage(instanceId, msg) {
+        const token = ['tok', instanceId, 'value'].join('-')
+        const stale = staleHandlers.get(token)
+        if (stale) stale(toEvent(msg))
+      },
+      ...(overrides?.leakSecretInError
+        ? {
+            triggerSendError: async (adapter: ChannelAdapter) => {
+              await adapter.send({ chatId: 'error-chat' }, { blocks: [{ kind: 'text', markdown: 'x' }] })
+            },
+          }
+        : {}),
+    }
+
+    return { createProvider, fakeGateway }
+  }
+
+  it('passes for a well-behaved ChannelProvider and returns every completed check name', async () => {
+    const passed = await channelConformance(createWellBehavedFixture())
+    expect(passed).toEqual([
+      'manifest',
+      'manifest-identity',
+      'capabilities',
+      'multi-instance-isolation',
+      'epoch-fencing',
+      'duplicate-event-id',
+      'outbound-and-safe-errors',
+    ])
+  })
+
+  it('fails when adapter.manifest differs from provider.manifest', async () => {
+    const base = createWellBehavedFixture({
+      createAdapter: () => new FakeChannel({ manifest: { ...FAKE_MANIFEST, displayName: 'Different' } }),
+    })
+    await expect(channelConformance(base)).rejects.toThrow(/manifest/i)
+  })
+
+  it('fails when adapter.capabilities() exceeds provider.manifest.capabilities', async () => {
+    const limited = {
+      ...FAKE_MANIFEST,
+      capabilities: { ...FAKE_MANIFEST.capabilities, edit: false, card: false },
+      events: { supported: ['message' as const] },
+      credentials: { required: ['token'], optional: [], exposes: ['staffId'] },
+    }
+    const base = createWellBehavedFixture({
+      manifest: limited,
+      createAdapter: () => new FakeChannel({ manifest: limited, caps: { edit: true } }),
+    })
+    await expect(channelConformance(base)).rejects.toThrow(/capabilit/i)
+  })
+
+  it('fails when an adapter leaks stale-epoch callbacks after disconnect', async () => {
+    await expect(channelConformance(createWellBehavedFixture({ staleLeak: true }))).rejects.toThrow(
+      /stale|epoch|disconnect/i,
+    )
+  })
+
+  it('fails when concurrent instances bleed inbound events across each other', async () => {
+    await expect(channelConformance(createWellBehavedFixture({ crossBleed: true }))).rejects.toThrow(
+      /isolation|instance/i,
+    )
+  })
+
+  it('fails when an adapter replaces duplicate eventIds with random values', async () => {
+    await expect(channelConformance(createWellBehavedFixture({ randomizeEventId: true }))).rejects.toThrow(
+      /eventId|duplicate/i,
+    )
+  })
+
+  it('fails when an adapter leaks credential values to logs or errors', async () => {
+    await expect(channelConformance(createWellBehavedFixture({ leakSecretToLog: true }))).rejects.toThrow(
+      /credential|secret|leak/i,
+    )
+    await expect(channelConformance(createWellBehavedFixture({ leakSecretInError: true }))).rejects.toThrow(
+      /credential|secret|leak/i,
+    )
+  })
+})

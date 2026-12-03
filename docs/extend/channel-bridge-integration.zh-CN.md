@@ -4,7 +4,7 @@
 
 [作者工具包](README.zh-CN.md) · [渠道插件概览](channel-plugins.zh-CN.md) · [架构与兼容性](../develop/channel-plugins.zh-CN.md)
 
-本手册面向开发飞书、企业微信、微信及其他聊天平台适配器的作者。依据当前工作树的 Extension API **5.11.0**、统一渠道桥和独立钉钉插件接入经验编写。它描述已实现的合同，不代表所有平台、协议或操作系统均已完成真实账号验收。接收方的底座必须包含渠道桥实现，不能只检查版本号。
+本手册面向开发飞书、企业微信、微信及其他聊天平台适配器的作者。依据当前工作树的 Extension API **5.26.0**、统一渠道桥（向后兼容 `^5.11.0+` 适配器）和独立钉钉插件接入经验编写。它描述已实现的合同，不代表所有平台、协议或操作系统均已完成真实账号验收。接收方的底座必须包含渠道桥实现，不能只检查版本号。
 
 ## 1. 接入目标与职责
 
@@ -27,9 +27,17 @@
 3. 先实现纯文本收发，再逐项启用图片、文件、音视频、线程、编辑、卡片或目录。平台允许下载不代表模型支持直接理解该媒体。
 4. 每个平台实现自己的回调解析；不要照搬钉钉的字段名、下载码接口或应用凭据映射。不要假设存在自动可用的微信官方机器人协议。
 
-## 3. 目录和公开依赖
+## 3. 脚手架、目录和公开依赖
 
-建议目录：
+可使用 [create-agh-plugin.mjs](../../templates/create-agh-plugin.mjs) 一键生成开箱即用的渠道插件骨架（支持零构建 `--local` 本地开发模式或可分发构建模式）：
+
+```sh
+node templates/create-agh-plugin.mjs channel @your-org/channel-example ./channel-example --local
+```
+
+`channel` 模板会生成包含 `agnes.provides: ["channel"]`、`managedServices[id="channel"]` 与 `hostProvidedExternals` 的 `package.json`，带 `credentials.fields` 示例的 `src/channel-manifest.json`、`src/adapter.ts`、`src/index.ts`、`build.mjs`，以及内置 `channelConformance` 一致性测试的 `test/adapter.test.mjs`。
+
+完整平台连接器建议目录：
 
 ```text
 channel-example/
@@ -50,7 +58,7 @@ channel-example/
 
 使用与目标 Harness 匹配的作者 SDK；当前源码预览环境的准备方式见[快速上手](quickstart.zh-CN.md)。不要假设 npm 上存在可直接安装的最新公开 SDK。开发依赖可链接源码，分发包必须依赖公开出口与宿主提供的运行合同，不能包含机器专属 SDK 路径。
 
-渠道合同统一从 `@agnes/plugin-runtime/channel-contract` 导入。通用作者类型和 `managedServiceCapabilities` 从 `@agnes/plugin-runtime` 导入；消息内容类型可从 `@agnes/protocol` 导入。不要导入 `@agnes/channels/src/...` 或私有 Host 模块。
+渠道合同与辅助函数（`CHANNEL_CONFIG_SCHEMA`、`sessionKeyFor`、`whitelistCredential`、`safeFetchPublicMedia`、`splitChannelText`、`ChannelMediaFetchError`）统一从 `@agnes/plugin-runtime/channel-contract` 导入；通用作者类型和 `managedServiceCapabilities` 从 `@agnes/plugin-runtime` 导入；一致性测试套件（`channelConformance`）从 `@agnes/extension-api/testkit` 导入；消息内容类型可从 `@agnes/protocol` 导入。不要导入 `@agnes/channels/src/...` 或私有 Host 模块。
 
 ## 4. 定义渠道清单
 
@@ -180,13 +188,15 @@ pkg.exports = './dist/index.mjs'
 pkg.files = ['dist', 'assets', 'README.md', 'LICENSE', 'NOTICE']
 pkg.agnes = {
   hostProvidedExternals: {
+    '@agnes/plugin-runtime': '0.0.0',
     '@agnes/plugin-runtime/channel-contract': '0.0.0',
+    '@agnes/extension-api': '^5.26.0',
     '@agnes/protocol': '0.0.0',
   },
-  provides: ['service'],
+  provides: ['channel'],
   metadata: { displayName: 'Example Chat', summary: 'Independent Example Chat channel' },
   plugins: [{
-    id: 'ext:your-org.channel-example', export: 'main', apiRange: '^5.11.0',
+    id: 'ext:your-org.channel-example', export: 'main', apiRange: '^5.26.0',
     runtime: 'in-process', default: true,
     inject: ['profileRuntime', 'services', 'providers'],
     configSchema: CHANNEL_CONFIG_SCHEMA, config: { instances: [] }, configReload: 'live',
@@ -200,7 +210,6 @@ pkg.agnes = {
       }],
       services: [
         ...managedServiceCapabilities('channel', CHANNEL_CONFIG_SCHEMA),
-        ...channelServiceCapabilities(),
       ],
     },
   }],
@@ -210,7 +219,7 @@ await writeFile('package.json', JSON.stringify(pkg, null, 2) + '\n')
 
 把 `.invalid` 域名替换成实际 API、长连接、媒体 CDN 主机范围；`network` 使用主机名或已审核通配符，不是完整 URL。`secrets` 范围必须覆盖用户实际选择的凭据命名空间。不要为省事默认要求全部网络或全部密钥。
 
-生成的 profile 服务包括 `channel.status/configuration/check/retry/reconcile/configure`；session 服务包括 `channel.session/bind/unbind`。两组声明都要保留。前者管资源及原生配置审批，后者管当前会话绑定。`requiresApproval: never` 不表示绕过授权，绑定仍校验当前会话、工作区、聊天目标、版本和插件身份。
+声明 `provides: ['channel']` 后，只要安装了任意渠道插件（包括禁用或启动失败的恢复状态），AGH 便会动态显示“插件 → 渠道”中心与会话头部渠道胶囊。生成的 profile 服务包括 `channel.status/configuration/check/retry/reconcile/configure`，保留原生审批。在 Extension API **5.26.0** 中，会话级渠道绑定（`_agnes/v1/session.channels.*`）由 Host 原生路由接管，新插件无需再声明旧版 `...channelServiceCapabilities()`（仅需兼容旧版 AGH 构建时再附加）。在 `channel-manifest.json` 中可选配置 `credentials.fields` 元数据，可为每个凭据槽提供中英文标签、占位符和 HTTPS 文档链接。
 
 `managedServices.listeners: []` 是主动连接型适配器的示例；`healthPath` 只是受管声明的一部分，不要求插件另开一个 HTTP 健康端口。需要入站监听的 Webhook 应按[受管传输](transports.zh-CN.md)声明监听与生命周期，不能把示例的 stream 清单直接当作 Webhook 部署方案。
 
@@ -292,6 +301,22 @@ export function pngContent(bytes: Uint8Array): ContentBlock {
 
 下载临时链接要校验协议、凭据字段、域名及 DNS 的所有地址。不得访问 loopback、内网、链路本地或保留地址；请求应固定已校验的 DNS 结果。禁止自动跟随未经逐跳校验的重定向，也不能把平台 access token 带往 CDN。若支持 HTTP 地址，先升级为 HTTPS 并重新校验，全程不要明文下载。DNS 失败应与不允许的地址分别诊断；不要以关闭地址校验来修复代理 DNS 问题。
 
+Extension API **5.26.0** 通过 `@agnes/plugin-runtime/channel-contract` 提供 `safeFetchPublicMedia` 与 `splitChannelText` 公共辅助函数，免去各渠道重复手写 SSRF 防护与 UTF-16 安全分段：
+
+```ts
+import { safeFetchPublicMedia, splitChannelText } from '@agnes/plugin-runtime/channel-contract'
+
+const { bytes, mime } = await safeFetchPublicMedia(mediaUrl, {
+  maxBytes: 10 * 1024 * 1024,
+  timeoutMs: 15_000,
+  signal,
+})
+
+const chunks = splitChannelText(markdownReply, manifest.limits.textChars)
+```
+
+`safeFetchPublicMedia` 仅允许不含凭据的 HTTPS 地址，对所有解析出的 IPv4/IPv6 地址（含 IPv4 映射 `::ffff:0:0/96`、NAT64、链路本地、RFC1918 内网与回环）实施 fail-closed 拦截，将已校验 IP 固定到 TLS 连接并保留 SNI，拒绝所有 `3xx` 重定向，按 `maxBytes` 流式中止超限响应，并抛出固定脱敏错误码的 `ChannelMediaFetchError`（不回显 URL 或请求头）。`splitChannelText` 优先在段落、换行或空白边界分段，且绝不拆断 UTF-16 代理对（如 emoji）。
+
 当前桥在原生图片准入明确返回数据、MIME 或像素拒绝时，可降级为普通文件并附带说明；未知结果、授权、配额与存储失败不触发这种重试。降级成功不等于图片已作为视觉输入识别。当前 inline 图片路径存在缩放前约 212 万像素校验，较大截图可能降级；不要把这段实现限制写成平台图片规格，也不要承诺一定展示缩略图。图片识别还取决于模型声明、格式及图片处理能力。
 
 ## 10. 出站、回执与防回环
@@ -361,9 +386,22 @@ npm pack
 
 ## 15. 验收门槛
 
+在进行真实平台联调前，请先在插件测试中通过 `@agnes/extension-api/testkit` 运行 `channelConformance`：
+
+```ts
+import { channelConformance } from '@agnes/extension-api/testkit'
+
+await channelConformance({
+  createProvider: () => createMyProvider(gateway),
+  fakeGateway,
+})
+```
+
+`channelConformance` 自动校验清单 schema、`adapter.manifest` 一致性、能力上限、多实例事件隔离、断连/中止后的 epoch 隔离、重复 `eventId` 保留、`credentials.exposes` 白名单以及日志/错误不泄露凭据。
+
 至少覆盖下列可观察行为；优先扩展现有测试，不以内部调用次数代替合同验证。
 
-1. 清单/包声明：schema、提供者 ID、能力上限、服务声明齐全；缺网络/凭据范围或清单不一致时拒绝。
+1. 清单/包声明：schema、提供者 ID、能力上限、受管服务声明齐全；缺网络/凭据范围或清单不一致时拒绝。
 2. 连接：两实例不同企业隔离；认证更新、禁用、卸载和启动中取消后，旧回调不再生效。
 3. 入站：私聊、群 @、无 @、陌生用户、线程、重复消息、畸形回调，以及对象/字符串 content。
 4. 附件：真实 PNG/JPEG、文档、音视频、图文混排；原件保存后逐字节读回；拒绝伪造产物引用；缺码、过期、权限失败、超限、DNS 失败、非公网地址、部分成功均有明确结果。
@@ -386,9 +424,10 @@ npm pack
 
 ## 17. 合同与实现索引
 
-- [作者合同与公开 helper](../../packages/extension-api/src/channel.ts)、[适配器完整接口](../../packages/extension-api/src/channel-contract.ts)、[受管服务声明生成](../../packages/extension-api/src/profile-runtime.ts)。
+- [作者合同与公开 helper](../../packages/extension-api/src/channel.ts)、[适配器完整接口](../../packages/extension-api/src/channel-contract.ts)、[渠道辅助类型与分段](../../packages/extension-api/src/channel-helpers.ts)、[Node 安全媒体下载实现](../../packages/plugin-runtime/src/channel-helpers.ts)、[受管服务声明生成](../../packages/extension-api/src/profile-runtime.ts)。
+- [渠道一致性测试套件](../../packages/extension-api/testkit/channel-conformance.ts)、[渠道插件脚手架模板](../../templates/channel/src/adapter.ts)、[脚手架 CLI](../../templates/create-agh-plugin.mjs)。
 - [协议 schema](../../packages/protocol/schema/channel.json)、[桥接装配](../../packages/channels/src/bridge.ts)、[入站处理](../../packages/channels/src/runner/inbound.ts)。
 - [原生附件准入](../../packages/core/src/request/attachment-admission.ts)、[附件读取](../../packages/core/src/request/session-files.ts)。
-- [桥接回归](../../packages/channels/test/bridge.test.ts)、[入站回归](../../packages/channels/test/inbound.test.ts)、[原件持久化回归](../../packages/core/test/attachment-admission.test.ts)。
+- [桥接回归](../../packages/channels/test/bridge.test.ts)、[入站回归](../../packages/channels/test/inbound.test.ts)、[一致性测试回归](../../packages/channels/test/testkit.test.ts)、[媒体下载辅助回归](../../packages/plugin-runtime/test/channel-helpers.test.ts)、[原件持久化回归](../../packages/core/test/attachment-admission.test.ts)。
 
 本手册的代码片段是开发起点，平台 gateway、验签、媒体转换与发送实现仍需作者补齐。新渠道应作为独立插件交付，遵守相同公开合同，不把平台协议重新写回底座。
