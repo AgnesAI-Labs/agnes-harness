@@ -3,20 +3,24 @@
 # (both arms) and, for the on arm, task experience on with automatic reviews, the way a user does it.
 # Env: AGH_HOME, TBRSI_ARM (off|on), AGNES_SECRET_TB_PK_KEY (conversation key, for the daemon),
 #      TBRSI_REVIEW_KEY (on arm), NODE_EXTRA_CA_CERTS (CA of the review gateway proxy).
-# Prints one status line per step; never prints a key.
+# Prints one status line per step; never prints a key. Every agh call has a time limit (coreutils timeout).
 set -u
 A="--profile local-dev --permission full-access"
 L=${TBRSI_LOG:-/logs/agent}
 say() { echo "rsi-setup $(date -u +%H:%M:%S) $*"; }
 
-# The daemon is started on its own first: a fresh home here can take longer than the CLI's readiness deadline.
+# The daemon is started on its own first: a fresh home on an emulated, CPU-limited container can take longer
+# than the CLI's 30 s readiness deadline, and the start gives up then. Each try leaves the next one less to do
+# (packages unpacked, tables made), so it is tried again, up to six times.
 start_daemon() {
-  (setsid nohup agh daemon start --profile local-dev > "$L/daemon-start.log" 2>&1 &)
-  for i in $(seq 1 60); do
-    sleep 3
-    case "$(agh daemon status --profile local-dev 2>&1)" in
-      *'"socketReachable":true'*) say "daemon ready after $((i * 3))s"; return 0 ;;
-    esac
+  for try in 1 2 3 4 5 6; do
+    timeout 90 agh daemon start --profile local-dev >> "$L/daemon-start.log" 2>&1
+    for i in $(seq 1 10); do
+      case "$(timeout 20 agh daemon status --profile local-dev 2>&1)" in
+        *'"socketReachable":true'*) say "daemon ready (try $try)"; return 0 ;;
+      esac
+      sleep 3
+    done
   done
   say "daemon NOT ready"
   return 1
@@ -25,12 +29,12 @@ start_daemon || exit 1
 
 # Memory: automatic, user memory read too (what the memory settings page saves).
 printf '{"settings":{"mode":"auto","userEnabled":true}}' |
-  agh settings memory set --file - --cwd /app $A > "$L/memory-set.log" 2>&1 && say "memory set" ||
+  timeout 120 agh settings memory set --file - --cwd /app $A > "$L/memory-set.log" 2>&1 && say "memory set" ||
   say "memory set FAILED: $(head -c 300 "$L/memory-set.log")"
-agh settings memory get --cwd /app --json $A > "$L/memory-settings.json" 2>&1
+timeout 120 agh settings memory get --cwd /app --json $A > "$L/memory-settings.json" 2>&1
 
 if [ "${TBRSI_ARM:-off}" = on ]; then
-  st=$(agh api refinement.get --json $A 2>&1)
+  st=$(timeout 120 agh api refinement.get --json $A 2>&1)
   case "$st" in
     *'"enabled":true'*) say "rsi already on" ;;
     *)
@@ -47,10 +51,10 @@ if [ "${TBRSI_ARM:-off}" = on ]; then
       rev=$(echo "$st" | sed -E 's/.*"revision":"([0-9a-f]+)".*/\1/')
       printf '{"settings":{"enabled":true,"mode":"auto","credentialRef":"secret://generic/%s","model":"%s","baseUrl":"https://api.llm.sg/v1"},"expectedRevision":"%s"}' \
         "$u" "${TBRSI_REVIEW_MODEL:-deepseek-v4.1-flash-1017}" "$rev" |
-        agh api refinement.save --params - $A > "$L/rsi-save.log" 2>&1 && say "rsi on" ||
+        timeout 120 agh api refinement.save --params - $A > "$L/rsi-save.log" 2>&1 && say "rsi on" ||
         say "rsi save FAILED: $(head -c 300 "$L/rsi-save.log")"
       ;;
   esac
-  agh api refinement.get --json $A > "$L/rsi-settings.json" 2>&1
+  timeout 120 agh api refinement.get --json $A > "$L/rsi-settings.json" 2>&1
 fi
 exit 0

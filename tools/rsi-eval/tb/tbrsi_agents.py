@@ -130,12 +130,12 @@ date -u +%s > $L/agh-end
 if [ "$TBRSI_ARM" = on ]; then
   S=$(tail -n 5 $L/agh.jsonl | grep -o '"sessionId":"[^"]*"' | tail -1 | cut -d'"' -f4)
   if [ -n "$S" ]; then
-    printf '{{"sessionId":"%s","saveTo":"workspace","allowUnpriced":true}}' "$S" | agh api session.refine --params - $A > $L/refine.log 2>&1
+    printf '{{"sessionId":"%s","saveTo":"workspace","allowUnpriced":true}}' "$S" | timeout 120 agh api session.refine --params - $A > $L/refine.log 2>&1
     # Wait for the review and its save: the session's last seq stops moving (or 240 s).
     prev=""; same=0
     for i in $(seq 1 48); do
       sleep 5
-      cur=$(agh sessions show "$S" --json $A 2>/dev/null | grep -o '"lastSeq":[0-9]*')
+      cur=$(timeout 20 agh sessions show "$S" --json $A 2>/dev/null | grep -o '"lastSeq":[0-9]*')
       if [ "$cur" = "$prev" ]; then same=$((same + 1)); else same=0; fi
       prev=$cur
       [ $i -ge 4 ] && [ $same -ge 3 ] && break
@@ -144,7 +144,7 @@ if [ "$TBRSI_ARM" = on ]; then
   fi
 fi
 date -u +%s > $L/review-end
-agh daemon stop --profile local-dev > /dev/null 2>&1; sleep 2
+timeout 60 agh daemon stop --profile local-dev > /dev/null 2>&1; sleep 2
 cp -r $AGH_HOME/memory $L/after/ 2>/dev/null; ls -R /app/.agh > $L/after/app-agh.txt 2>/dev/null
 cp $AGH_HOME/data/sessions.db $L/sessions.db 2>/dev/null
 if [ "$TBRSI_ARM" = on ]; then
