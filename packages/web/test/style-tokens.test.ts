@@ -440,10 +440,14 @@ describe('style.css token 门禁', () => {
       ['--agnes-input-border-focus', '--agnes-input-surface'],
       ['--agnes-input-border-focus', '--agnes-input-surface-focus'],
       ['--agnes-switch-checked-knob', '--agnes-switch-checked-bg'],
+      ['--agnes-switch-knob', '--agnes-switch-track'],
+      ['--agnes-switch-track', '--agnes-bg-surface'],
+      ['--agnes-brand-primary', '--agnes-bg-selected'],
     ]
     const controlTextPairs: Array<[string, string]> = [
       ['--agnes-text-primary', '--agnes-bg-control'],
       ['--agnes-text-primary', '--agnes-bg-control-hover'],
+      ['--agnes-text-primary', '--agnes-bg-selected'],
       ['--agnes-status-danger-text', '--agnes-status-danger-bg'],
       ['--agnes-text-emphasis', '--agnes-brand-emphasis-soft'],
       ['--agnes-input-content-strong', '--agnes-input-surface'],

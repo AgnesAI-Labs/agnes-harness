@@ -448,6 +448,12 @@ export function registerJobsSettingsContribution(): () => void {
     runtimeCatalog: false,
     titleKey: 'settings-shell.jobs',
     groupTitleKey: 'settings-shell.advanced',
-    component: () => <JobsPanel />,
+    component: ({ context }) => (
+      <JobsPanel
+        onBackToDiagnostics={() =>
+          (context.data as RuntimeSettingsContext | undefined)?.navigate('diagnostics')
+        }
+      />
+    ),
   })
 }

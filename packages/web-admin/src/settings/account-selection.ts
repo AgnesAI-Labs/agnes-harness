@@ -40,6 +40,7 @@ export function createAccountSelectionActions(ctx: {
   setPreserving(value: boolean): void
   renderKeyHint(): void
   updateButtons(): void
+  resetDraftBaseline?(hasKeptKey: boolean): void
   say(text: string, tone?: '' | 'progress' | 'ok' | 'warn'): void
   runAutoTest(): void
   tr: Translator
@@ -116,6 +117,7 @@ export function createAccountSelectionActions(ctx: {
     ctx.setAccountStep('connection')
     ctx.renderKeyHint()
     ctx.updateButtons()
+    ctx.resetDraftBaseline?.(Boolean(keptKey))
     finishProviderPick(kept, keptKey, presetKey, Boolean(preset))
   }
 

@@ -9,6 +9,7 @@ import { ChannelStatus, channelConnectionState } from './channel-presentation.js
 import { ChannelSetup } from './channel-setup.js'
 import type { ManagedInstance } from './channel-types.js'
 import type { HomePageData } from './host.js'
+import { openPlugins } from './plugins/route.js'
 
 export function ChannelDialogHost({ data }: { data: HomePageData }) {
   const request = useSyncExternalStore(channelDialogState.subscribe, channelDialogState.getSnapshot)
@@ -132,9 +133,24 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
             </div>
             {!overview.channels.length && (
               <div className="channel-empty">
-                {zh
-                  ? '暂无可用渠道，请先安装并启用渠道插件。'
-                  : 'Install and enable a channel plugin to get started.'}
+                <p>
+                  {zh
+                    ? '暂无可用渠道，请先安装并启用渠道插件。'
+                    : 'Install and enable a channel plugin to get started.'}
+                </p>
+                <div className="channel-empty-actions">
+                  <Button
+                    appearance="primary"
+                    size="small"
+                    data-testid="channel-empty-browse-plugins"
+                    onClick={() => {
+                      closeChannelDialog()
+                      openPlugins('market')
+                    }}
+                  >
+                    {zh ? '浏览消息渠道插件' : 'Browse channel plugins'}
+                  </Button>
+                </div>
               </div>
             )}
             {extension && (

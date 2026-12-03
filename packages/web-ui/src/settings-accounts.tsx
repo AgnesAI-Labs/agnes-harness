@@ -104,9 +104,17 @@ export function SettingsAccounts({
   onCancelRemove,
   t = fallbackT,
 }: SettingsAccountsProps) {
-  const hasEnabledDefault = Boolean(
-    defaultAccountId && accounts.some((account) => account.accountId === defaultAccountId && account.enabled),
-  )
+  const defaultAccount = defaultAccountId
+    ? accounts.find((account) => account.accountId === defaultAccountId)
+    : undefined
+  const enabledAccounts = accounts.filter((account) => account.enabled)
+  const hasEnabledDefault = Boolean(defaultAccount?.enabled)
+  const unsetDefault = !defaultAccount && enabledAccounts.length > 0
+  const pickableDefaults = enabledAccounts.filter((account) => account.credentialConfigured)
+  const textOr = (key: string, fallbackKey: string) => {
+    const value = t(key)
+    return value === key ? fallbackT(fallbackKey) : value
+  }
   const rows = accounts.map((account) => {
     const isDefault = defaultAccountId === account.accountId
     const canTransferDefault = accounts.some(
@@ -244,10 +252,7 @@ export function SettingsAccounts({
       </div>
     )
   })
-  const primaryAccount =
-    accounts.find((account) => account.accountId === defaultAccountId) ??
-    accounts.find((account) => account.enabled) ??
-    accounts[0]
+  const primaryAccount = defaultAccount ?? (unsetDefault ? undefined : accounts[0])
   const primaryStatus = primaryAccount ? accountStatus(primaryAccount, unverifiedAccountIds) : undefined
   const primaryModelName = primaryAccount
     ? (primaryAccount.models.find((entry) => entry.id === primaryAccount.model)?.name ?? primaryAccount.model)
@@ -291,6 +296,74 @@ export function SettingsAccounts({
       )}
       {(rows.length > 0 || phase === 'ready') && (
         <>
+          {unsetDefault && (
+            <div
+              className="config-accounts-summary"
+              data-state="unset"
+              data-testid="accounts-primary-summary"
+            >
+              <span className="agnes-settings-logo" aria-hidden="true">
+                <Icon name="route" />
+              </span>
+              <div className="config-accounts-summary-copy">
+                <span className="config-accounts-summary-eyebrow">
+                  <StatusDot tone="neutral" />
+                  {textOr('accounts.summaryUnsetEyebrow', 'accounts.summaryUnsetEyebrow')}
+                </span>
+                <div className="config-accounts-summary-headline">
+                  <strong>{textOr('accounts.summaryUnsetTitle', 'accounts.summaryUnsetTitle')}</strong>
+                </div>
+                <p data-testid="accounts-primary-summary-note">
+                  {textOr('accounts.summaryUnsetHint', 'accounts.summaryUnsetHint')}
+                </p>
+              </div>
+              {pickableDefaults.length > 0 && (
+                <div className="config-accounts-summary-controls">
+                  {pickableDefaults.length === 1 && pickableDefaults[0] ? (
+                    <Button
+                      size="small"
+                      appearance="primary"
+                      htmlType="button"
+                      data-testid="accounts-primary-summary-action"
+                      disabled={disabled}
+                      onClick={() => {
+                        const first = pickableDefaults[0]
+                        if (first) onAction(first, 'default')
+                      }}
+                    >
+                      {textOr('accounts.selectDefault', 'accounts.selectDefault')}
+                    </Button>
+                  ) : (
+                    <SettingsPickerSelect
+                      id="accounts-default-account-select"
+                      data-testid="accounts-default-account-select"
+                      label={textOr('accounts.selectDefault', 'accounts.selectDefault')}
+                      aria-label={textOr('accounts.selectDefault', 'accounts.selectDefault')}
+                      value=""
+                      disabled={disabled}
+                      onChange={(event) => {
+                        const chosen = pickableDefaults.find(
+                          (account) => account.accountId === event.target.value,
+                        )
+                        if (chosen) onAction(chosen, 'default')
+                      }}
+                    >
+                      <option value="">{textOr('accounts.selectDefault', 'accounts.selectDefault')}</option>
+                      {pickableDefaults.map((account) => {
+                        const modelLabel =
+                          account.models.find((entry) => entry.id === account.model)?.name ?? account.model
+                        return (
+                          <option key={account.accountId} value={account.accountId}>
+                            {modelLabel ? `${account.label} · ${modelLabel}` : account.label}
+                          </option>
+                        )
+                      })}
+                    </SettingsPickerSelect>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {primaryAccount && primaryStatus && (
             <div
               className="config-accounts-summary"

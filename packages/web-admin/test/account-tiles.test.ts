@@ -163,6 +163,21 @@ it('filters providers across direct, relay, and folded groups via live search', 
   })
   host.querySelector<HTMLButtonElement>('[data-provider="groq"]')?.click()
   expect(select).toHaveBeenCalledWith('groq')
+  setValue?.call(search, 'Ollama')
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  await vi.waitFor(() => {
+    expect(
+      host.querySelector('[data-testid="account-search-results"] [data-provider="openai-compatible"]'),
+    ).not.toBeNull()
+  })
+  // Pressing Escape inside a non-empty search input clears the query before bubbling to subpage Escape.
+  const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+  search.dispatchEvent(esc)
+  await vi.waitFor(() => {
+    expect(search.value).toBe('')
+    expect(host.querySelector('[data-testid="account-gateways"]')).not.toBeNull()
+  })
+  expect(esc.defaultPrevented).toBe(true)
   setValue?.call(search, 'does-not-exist')
   search.dispatchEvent(new Event('input', { bubbles: true }))
   await vi.waitFor(() => {

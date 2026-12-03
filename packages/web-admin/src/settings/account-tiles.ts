@@ -107,13 +107,14 @@ function createCatalogItem(
   hint: string,
   onClick: () => void,
   badgeText?: string,
+  keywords = '',
 ): ProviderItem {
   return {
     key,
     name,
     hint,
     badgeText: badgeText ?? (name.trim()[0] ?? '?').toUpperCase(),
-    searchText: `${key} ${name} ${hint}`.toLocaleLowerCase(),
+    searchText: `${key} ${name} ${hint} ${keywords}`.toLocaleLowerCase(),
     onClick,
   }
 }
@@ -176,6 +177,7 @@ function buildRelayItems(
             tr('accounts.customHint'),
             () => select(COMPATIBLE_PROVIDER),
             'API',
+            'ollama lm studio lmstudio vllm local self-hosted 本地 本地模型 私有化',
           ),
         ]
       : []),

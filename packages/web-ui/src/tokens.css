@@ -56,7 +56,7 @@
     --agnes-bg-fill: #ecece8;
     --agnes-bg-user-bubble: #eaeae6;
     --agnes-bg-hover: rgb(32 33 31 / 4.5%);
-    --agnes-bg-selected: #e5e6e3;
+    --agnes-bg-selected: #dcddd9;
     --agnes-bg-fill-hover: rgb(32 33 31 / 7.5%);
     --agnes-bg-scrim: rgb(25 26 25 / 34%);
     --agnes-segment-track: rgb(32 33 31 / 5.5%);
@@ -77,7 +77,7 @@
     --agnes-control-border-hover: rgb(32 33 31 / 18%);
     --agnes-danger-border: rgb(136 61 54 / 22%);
     --agnes-danger-border-hover: rgb(136 61 54 / 34%);
-    --agnes-switch-track: rgb(32 33 31 / 14%);
+    --agnes-switch-track: #888b86;
     --agnes-switch-knob: #ffffff;
     --agnes-switch-checked-bg: #454c50;
     --agnes-switch-checked-knob: #ffffff;
@@ -203,7 +203,7 @@
     --agnes-control-border-hover: rgb(255 255 255 / 19%);
     --agnes-danger-border: rgb(231 181 173 / 24%);
     --agnes-danger-border-hover: rgb(231 181 173 / 36%);
-    --agnes-switch-track: rgb(255 255 255 / 16%);
+    --agnes-switch-track: #6c706b;
     --agnes-switch-knob: #f2f3ee;
     --agnes-switch-checked-bg: #bdc8c9;
     --agnes-switch-checked-knob: #202524;
@@ -294,13 +294,14 @@
     --agnes-bg-code: #f3f0e9;
     --agnes-bg-fill: #eeeae1;
     --agnes-bg-user-bubble: #ece8de;
-    --agnes-bg-selected: #eae6da;
+    --agnes-bg-selected: #e0dbcd;
 
     --agnes-line-primary: #d8d1c4;
     --agnes-input-surface: #fafaf4;
     --agnes-input-surface-focus: #fffdf8;
     --agnes-input-content-strong: #292820;
     --agnes-input-border-focus: #495344;
+    --agnes-switch-track: #8b897d;
     --agnes-switch-knob: #fffff8;
     --agnes-switch-checked-bg: #515f4d;
     --agnes-switch-checked-knob: #fffff8;
@@ -361,6 +362,7 @@
     --agnes-input-surface-focus: #32332b;
     --agnes-input-content-strong: #f1f0e7;
     --agnes-input-border-focus: #cad2b9;
+    --agnes-switch-track: #6f7064;
     --agnes-switch-knob: #f1f0e7;
     --agnes-switch-checked-bg: #bfcbad;
     --agnes-switch-checked-knob: #22261f;
@@ -415,13 +417,14 @@
     --agnes-bg-code: #eef2f2;
     --agnes-bg-fill: #e9eeee;
     --agnes-bg-user-bubble: #e7ecec;
-    --agnes-bg-selected: #e2e9e9;
+    --agnes-bg-selected: #d6e0e1;
 
     --agnes-line-primary: #cbd2d3;
     --agnes-input-surface: #f6f8f8;
     --agnes-input-surface-focus: #fdfefe;
     --agnes-input-content-strong: #222b2f;
     --agnes-input-border-focus: #375461;
+    --agnes-switch-track: #7d8c90;
     --agnes-switch-knob: #ffffff;
     --agnes-switch-checked-bg: #405b65;
     --agnes-switch-checked-knob: #ffffff;
@@ -482,6 +485,7 @@
     --agnes-input-surface-focus: #2b363b;
     --agnes-input-content-strong: #eaf0f0;
     --agnes-input-border-focus: #b4cbd4;
+    --agnes-switch-track: #637278;
     --agnes-switch-knob: #eaf0f0;
     --agnes-switch-checked-bg: #abc5ce;
     --agnes-switch-checked-knob: #1a262b;
@@ -1281,7 +1285,7 @@
   }
   .agnes-settings-section-tabs button[aria-selected="true"]:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
-    font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-medium);
     background: transparent;
   }
   .agnes-settings-section-tabs-track:not([data-tab-indicator])

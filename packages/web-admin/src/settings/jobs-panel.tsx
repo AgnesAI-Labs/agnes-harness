@@ -30,9 +30,11 @@ const SESSION_STORAGE_KEY = 'agnes.jobs.session'
 export function JobsPanel({
   api = defaultApi,
   sessions = defaultSessions,
+  onBackToDiagnostics,
 }: {
   api?: ReturnType<typeof sessionJobsApi>
   sessions?: JobsSessionSource
+  onBackToDiagnostics?: () => void
 }) {
   const { t, locale } = useUiText(JOBS_NAMESPACE, jobsCatalog)
   const [choices, setChoices] = useState<SessionOption[]>()
@@ -205,11 +207,18 @@ export function JobsPanel({
             <>
               <Button
                 data-testid="jobs-back-diagnostics"
-                onClick={() =>
-                  window.dispatchEvent(
-                    new CustomEvent('agnes:settings-route', { detail: { id: 'diagnostics' } }),
+                onClick={(event) => {
+                  if (onBackToDiagnostics) {
+                    onBackToDiagnostics()
+                    return
+                  }
+                  const target =
+                    event.currentTarget.closest('#config-form, [data-settings-section]') ??
+                    event.currentTarget
+                  target.dispatchEvent(
+                    new CustomEvent('agnes:settings-route', { detail: 'diagnostics', bubbles: true }),
                   )
-                }
+                }}
               >
                 {t('backToDiagnostics')}
               </Button>

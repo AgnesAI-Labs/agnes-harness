@@ -150,7 +150,12 @@ function SettingsBackCrumbs({
   return (
     <PushCrumbs
       title={current ? t(current.titleKey) : ''}
-      crumbs={[t('settings-shell.root')]}
+      crumbs={[
+        <Fragment key="root">
+          <Icon name="chevron-left" className="settings-back-chevron" />
+          <span>{t('settings-shell.root')}</span>
+        </Fragment>,
+      ]}
       backId="settings-back"
       backTestId="settings-back"
       // The settings controller handles the click on #settings-back.

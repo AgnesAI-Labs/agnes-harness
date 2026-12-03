@@ -281,6 +281,9 @@ it('operates the React settings pane and account dialog without losing native fo
     )
     expect(baseUrl.getAttribute('aria-describedby')).toContain('config-base-url-error')
     expect(baseUrl.closest('.account-connection-step')).not.toBeNull()
+    expect(baseUrl.closest('#config-account-advanced')).not.toBeNull()
+    expect(baseUrl.required).toBe(false)
+    expect(baseUrl.getAttribute('aria-required')).toBeNull()
     expect(dialog.querySelector('#config-account-advanced')?.getAttribute('data-open')).toBe('true')
     expect(dialog.querySelector('#config-error')?.textContent).toBe('')
     dialog.querySelector<HTMLButtonElement>('#config-save')?.click()
@@ -304,10 +307,59 @@ it('operates the React settings pane and account dialog without losing native fo
     expect(dialog.querySelector('label[for="config-api-key"]')).toBeTruthy()
     // The page shows the two steps in place, starting at choosing a provider.
     expect(dialog.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe('provider')
-    // 返回 leaves the page and gives the form back.
-    dialog.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click()
+    // Choosing a provider without editing fields is a clean draft: Escape closes without discard prompt.
+    dialog.querySelector<HTMLButtonElement>('#config-provider-choices [data-provider="openai"]')?.click()
+    await vi.waitFor(() =>
+      expect(dialog.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe(
+        'connection',
+      ),
+    )
+    expect(baseUrl.closest('#config-account-advanced')).not.toBeNull()
+    expect(baseUrl.required).toBe(false)
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
     await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
     expect(dialog.querySelector('#account-dialog #config-provider')).not.toBeNull()
+    // Typing a key makes the draft dirty; Escape shows the discard bar even if a retained 0px Ant modal sits in the DOM.
+    const ghostModal = document.createElement('div')
+    ghostModal.className = 'ant-modal-wrap'
+    ghostModal.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0)
+    dialog.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600)
+    document.body.append(ghostModal)
+    try {
+      dialog.querySelector<HTMLButtonElement>('#config-add-account')?.click()
+      await vi.waitFor(() =>
+        expect(dialog.querySelector('#config-provider-choices [data-provider="openai"]')).not.toBeNull(),
+      )
+      dialog.querySelector<HTMLButtonElement>('#config-provider-choices [data-provider="openai"]')?.click()
+      await vi.waitFor(() =>
+        expect(dialog.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe(
+          'connection',
+        ),
+      )
+      const apiKeyInput = dialog.querySelector<HTMLInputElement>('#config-api-key')
+      if (!apiKeyInput) throw new Error('missing #config-api-key')
+      apiKeyInput.value = 'sk-unsaved-draft'
+      apiKeyInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      expect(dialog.open).toBe(true)
+      expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(false)
+      // Escape while discard bar is visible keeps editing without closing the subpage.
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(true)
+      expect(dialog.querySelector('[data-testid="account-page-add"]')).not.toBeNull()
+      // Back leaves the page and returns the form to #account-dialog.
+      dialog.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
+      expect(dialog.querySelector('#account-dialog #config-provider')).not.toBeNull()
+    } finally {
+      ghostModal.remove()
+    }
   } finally {
     controller.close()
     for (const host of dialog.querySelectorAll<HTMLElement>(

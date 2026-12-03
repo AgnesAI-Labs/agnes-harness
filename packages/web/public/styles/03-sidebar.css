@@ -580,6 +580,9 @@
     align-items: center;
     overflow: visible;
   }
+  .session-conversations .session-row {
+    position: relative;
+  }
   .session-row :where(.session) {
     flex: 1;
     width: auto;
@@ -592,14 +595,29 @@
     background: var(--agnes-bg-hover);
   }
   /* Single-highlight rule: when a conversation is active, its row carries the same Apple elevated
-   pill as an active home entry; when a home page is showing, the background session yields cleanly. */
+   pill and inset leading accent mark as an active home entry; when a home page is showing, it yields cleanly. */
   .session-conversations .session-row[data-active="true"] {
     background: var(--agnes-bg-selected);
     box-shadow: none;
   }
+  .session-conversations .session-row[data-active="true"]::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 2px;
+    top: 50%;
+    width: 3px;
+    height: 0.875rem;
+    border-radius: var(--radius-pill);
+    background: var(--agnes-brand-primary);
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
   body:has(main[data-home-page]) .session-conversations .session-row[data-active="true"] {
     background: transparent;
     box-shadow: none;
+  }
+  body:has(main[data-home-page]) .session-conversations .session-row[data-active="true"]::before {
+    display: none;
   }
   body:has(main[data-home-page]) .session-conversations .session-row[data-active="true"]:hover,
   body:has(main[data-home-page])

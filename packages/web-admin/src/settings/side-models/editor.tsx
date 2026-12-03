@@ -8,7 +8,7 @@ import {
   SettingsSelect,
   useUiText,
 } from '@agnes/web-ui'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { SIDE_MODELS_NAMESPACE, sideModelsCatalog } from '../side-models-locale.js'
 import {
   type AdapterPreset,
@@ -75,13 +75,41 @@ export function SideModelEditor(props: SideModelEditorProps) {
     setNewValue('')
     setCreating(false)
   }
+  const rootRef = useRef<HTMLDivElement>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const scrollVisible = () => {
+      root.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    }
+    const focusInitial = () => {
+      scrollVisible()
+      const firstControl =
+        root.querySelector<HTMLElement>(
+          '[data-testid="side-label"]:not([disabled]), [data-testid="side-adapter"]:not([disabled]), input:not([disabled]), select:not([disabled])',
+        ) ?? headingRef.current
+      firstControl?.focus({ preventScroll: true })
+    }
+    const frame =
+      typeof requestAnimationFrame === 'function' ? requestAnimationFrame(focusInitial) : undefined
+    if (frame === undefined) focusInitial()
+    // Re-check scroll after ExpandTrack finishes animating height so the editor sits fully above the modal fold.
+    const settleTimer = setTimeout(scrollVisible, 220)
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      clearTimeout(settleTimer)
+    }
+  }, [])
   const heading = draft.isNew
     ? t(voice ? 'side.voiceList.add' : 'side.add')
     : t('side.editAria', { label: draft.label || t(voice ? 'side.voiceList.title' : 'side.title') })
   return (
-    <div className="side-editor" data-testid="side-editor">
+    <div ref={rootRef} className="side-editor" data-testid="side-editor">
       <div className="side-editor-header">
-        <h4 className="side-editor-title">{heading}</h4>
+        <h4 ref={headingRef} tabIndex={-1} className="side-editor-title">
+          {heading}
+        </h4>
         <Button appearance="ghost" size="small" onClick={props.onCancel}>
           {t('side.cancel')}
         </Button>

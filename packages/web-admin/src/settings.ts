@@ -676,6 +676,9 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     setPreserving,
     renderKeyHint,
     updateButtons,
+    resetDraftBaseline: (hasKeptKey) => {
+      draftBaseline = hasKeptKey ? '' : draftSignature()
+    },
     say,
     runAutoTest: () => void test(true),
     tr,

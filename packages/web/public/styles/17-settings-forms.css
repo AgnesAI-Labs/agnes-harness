@@ -1899,41 +1899,13 @@
     min-width: 0;
     max-width: 100%;
   }
-  .account-connection-step > .account-provider-card {
-    order: 0;
-  }
   .account-connection-step > .account-connect-hint {
-    order: 1;
     margin: 0;
   }
-  .account-connection-step > .account-endpoint {
-    order: 2;
-  }
-  .account-connection-step > .account-connection {
-    order: 3;
-  }
-  .account-connection-step > #config-model-fields {
-    order: 4;
-  }
-  .account-connection-step > #config-account-advanced {
-    order: 5;
-  }
-  .account-connection-step > #config-account-guard {
-    order: 7;
-  }
-  /* Optional Base URL stays tucked with Advanced options for direct/gateway providers; OAuth hides it entirely. */
-  .account-dialog-body[data-oauth="true"] .account-endpoint,
-  .account-dialog-body:not([data-compatible="true"])
-    .account-connection-step:has(#config-account-advanced[data-open="false"])
-    > .account-endpoint {
+  .account-endpoint-slot:empty,
+  .account-dialog-body[data-oauth="true"] .account-endpoint-host,
+  .account-dialog-body[data-oauth="true"] .account-endpoint {
     display: none;
-  }
-  .account-dialog-body:not([data-compatible="true"]) .account-connection-step > .account-endpoint {
-    order: 6;
-    padding: var(--s12) var(--s16);
-    border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-md);
-    background: var(--agnes-bg-surface);
   }
   :is(#account-dialog, .account-page-host) .account-dialog-body,
   :is(#account-dialog, .account-page-host) .config-detail-grid {

@@ -37,7 +37,7 @@
     gap: var(--s8);
     min-height: 2.75rem;
     padding: 0 var(--s12) 0 var(--s16);
-    border-bottom: var(--hairline) solid var(--agnes-line-subtle);
+    border-bottom: var(--hairline) solid var(--agnes-line-hairline);
     background: var(--agnes-bg-canvas);
   }
   .topbar {

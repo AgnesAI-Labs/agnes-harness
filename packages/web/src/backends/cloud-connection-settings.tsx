@@ -95,7 +95,11 @@ export function CloudConnectionSettings({
             ))}
           </SettingsSelect>
           <SettingsToolbar>
-            <Button appearance="ghost" onClick={() => onAction({ action: 'manage-credentials' })}>
+            <Button
+              appearance="ghost"
+              data-testid="cloud-manage-credentials"
+              onClick={() => onAction({ action: 'manage-credentials' })}
+            >
               {t('manageCredentials')}
             </Button>
             <Button appearance="ghost" onClick={() => onAction({ action: 'refresh-credentials' })}>

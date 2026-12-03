@@ -470,6 +470,11 @@
     margin: var(--s8) 0 0;
     font-size: 0.875rem;
   }
+  .channel-empty-actions {
+    margin-top: var(--s16);
+    display: flex;
+    justify-content: center;
+  }
   .channel-empty--compact {
     padding: var(--s24);
     border: 0;

@@ -191,9 +191,137 @@ function SettingsBuiltinImpl(
         pendingNavUpdate = undefined
         return true
       }
+      type ReturnFocusTarget = {
+        element: HTMLElement
+        selector?: string
+        buttonText?: string
+      }
+      const returnFocusMap = new Map<string, ReturnFocusTarget>()
+      let pendingFocusRestore: (() => void) | undefined
+      const cssEscape = (value: string) =>
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(value)
+          : value.replace(/["\\]/g, '\\$&')
+      const captureReturnFocus = (originRoute: string, originSection: string, candidate: Element | null) => {
+        if (!(candidate instanceof HTMLElement) || !root.contains(candidate)) return
+        if (candidate.closest('.settings-rail, #settings-section-tabs')) return
+        let selector: string | undefined
+        if (candidate.id) selector = `#${cssEscape(candidate.id)}`
+        else if (candidate.getAttribute('data-testid'))
+          selector = `[data-testid="${cssEscape(candidate.getAttribute('data-testid') ?? '')}"]`
+        else if (candidate.getAttribute('data-settings-drill'))
+          selector = `[data-settings-drill="${cssEscape(candidate.getAttribute('data-settings-drill') ?? '')}"]`
+        else if (candidate instanceof HTMLAnchorElement && candidate.getAttribute('href'))
+          selector = `a[href="${cssEscape(candidate.getAttribute('href') ?? '')}"]`
+        const buttonText =
+          candidate.tagName === 'BUTTON' ? candidate.textContent?.trim() || undefined : undefined
+        const target: ReturnFocusTarget = {
+          element: candidate,
+          ...(selector ? { selector } : {}),
+          ...(buttonText ? { buttonText } : {}),
+        }
+        if (originRoute) returnFocusMap.set(originRoute, target)
+        if (originSection) returnFocusMap.set(originSection, target)
+      }
+      const isFocusLost = (): boolean => {
+        const active = document.activeElement
+        return (
+          !active ||
+          active === document.body ||
+          active === document.documentElement ||
+          !active.isConnected ||
+          Boolean(active.closest('[hidden]'))
+        )
+      }
+      const resolveReturnFocus = (entry: ReturnFocusTarget): HTMLElement | null => {
+        if (entry.element.isConnected && root.contains(entry.element) && !entry.element.closest('[hidden]'))
+          return entry.element
+        if (entry.selector) {
+          const found = root.querySelector<HTMLElement>(entry.selector)
+          if (found && !found.closest('[hidden]')) return found
+        }
+        if (entry.buttonText) {
+          for (const button of root.querySelectorAll<HTMLButtonElement>('.settings-content button')) {
+            if (!button.closest('[hidden]') && button.textContent?.trim() === entry.buttonText) return button
+          }
+        }
+        return null
+      }
+      const focusHeadingFallback = (panel: Element | null) => {
+        const heading =
+          panel?.querySelector<HTMLElement>('h2:not([hidden]), h3:not([hidden])') ??
+          root.querySelector<HTMLElement>('#settings-group-title')
+        if (!heading || heading.closest('[hidden]')) return
+        if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
+        heading.focus({ preventScroll: true })
+      }
+      const scheduleReturnFocus = (
+        routeKey: string,
+        sectionId: string,
+        panel: Element | null,
+        nativeBrowser: boolean,
+      ) => {
+        pendingFocusRestore?.()
+        pendingFocusRestore = undefined
+        const modal = root.closest('dialog')
+        if (modal && !modal.open) return
+        const saved = returnFocusMap.get(routeKey) ?? returnFocusMap.get(sectionId)
+        const tryRestore = (): boolean => {
+          if (modal && !modal.open) return true
+          if (!isFocusLost()) return true
+          if (saved) {
+            const match = resolveReturnFocus(saved)
+            if (match) {
+              returnFocusMap.delete(routeKey)
+              returnFocusMap.delete(sectionId)
+              match.focus({ preventScroll: true })
+              return true
+            }
+            return false
+          }
+          focusHeadingFallback(panel)
+          return true
+        }
+        const begin = () => {
+          if (tryRestore()) return
+          // Destination panels may render asynchronously after route commit (e.g. React admin pages).
+          const observer = new MutationObserver(() => {
+            if (!tryRestore()) return
+            stop()
+          })
+          const timer = setTimeout(() => {
+            stop()
+            if (isFocusLost() && (!modal || modal.open)) focusHeadingFallback(panel)
+          }, 1500)
+          const stop = () => {
+            observer.disconnect()
+            clearTimeout(timer)
+            if (pendingFocusRestore === stop) pendingFocusRestore = undefined
+          }
+          pendingFocusRestore = stop
+          observer.observe(root, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['hidden'],
+          })
+        }
+        if (nativeBrowser) {
+          const frame = requestAnimationFrame(() => {
+            if (pendingFocusRestore === cancelFrame) pendingFocusRestore = undefined
+            begin()
+          })
+          const cancelFrame = () => cancelAnimationFrame(frame)
+          pendingFocusRestore = cancelFrame
+        } else {
+          begin()
+        }
+      }
       const navigate = (requested: string, notify = true, preserveRoute = false) => {
         pendingNav?.()
         pendingNav = undefined
+        pendingFocusRestore?.()
+        pendingFocusRestore = undefined
         const hadPendingNavUpdate = cancelPendingNavUpdate()
         const route = settingsRoute(requested)
         const id = route.id
@@ -222,8 +350,12 @@ function SettingsBuiltinImpl(
         }
         const address = searchParamRoute('settings')
         const levels = address.read()
+        const originSection = root.dataset.settingsSection ?? levels[0] ?? ''
         const changeAddress =
           notify && (levels[0] !== id || ((!preserveRoute || Boolean(route.anchor)) && levels.length > 1))
+        if (changeAddress && originSection && originSection !== id) {
+          captureReturnFocus(levels.join('/'), originSection, document.activeElement)
+        }
         if (changeAddress) history.pushState(null, '', address.href([id]))
         const target = settingsEntryPane(selected)
         const pane = target === 'sections' ? activePane.current : target
@@ -332,17 +464,15 @@ function SettingsBuiltinImpl(
             observer.observe(document.body, { childList: true, subtree: true })
           })
         }
-        if (notify && !tabFocused && window.matchMedia('(max-width: 767px)').matches) {
+        const isMobile = window.matchMedia('(max-width: 767px)').matches
+        if (notify && !tabFocused && isMobile) {
           const focusBack = () =>
             root.querySelector<HTMLButtonElement>('#settings-back')?.focus({ preventScroll: true })
-          if (
-            typeof requestAnimationFrame === 'function' &&
-            typeof navigator === 'object' &&
-            !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
-            /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
-          )
-            requestAnimationFrame(focusBack)
+          if (nativeBrowser) requestAnimationFrame(focusBack)
           else focusBack()
+        } else if (notify && !tabFocused && !route.anchor) {
+          const destRouteKey = searchParamRoute('settings').read().join('/')
+          scheduleReturnFocus(destRouteKey, id, panel, nativeBrowser)
         }
         if (tabFocused) {
           const nextTab = [...(tabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])].find(
@@ -367,6 +497,8 @@ function SettingsBuiltinImpl(
       listeners.push(() => {
         pendingNav?.()
         pendingNav = undefined
+        pendingFocusRestore?.()
+        pendingFocusRestore = undefined
         cancelPendingNavUpdate()
         back?.removeEventListener('click', onBack)
         navigateRef.current = undefined
@@ -421,6 +553,12 @@ function SettingsBuiltinImpl(
         if (!id) return
         event.preventDefault()
         if (interceptNavigation(id, event)) return
+        const currentLevels = searchParamRoute('settings').read()
+        captureReturnFocus(
+          currentLevels.join('/'),
+          root.dataset.settingsSection ?? currentLevels[0] ?? '',
+          target,
+        )
         history.pushState(null, '', url)
         const page = searchParamRoute('settings').read()[0]
         if (page) navigate(page, true, true)
@@ -436,7 +574,11 @@ function SettingsBuiltinImpl(
         requestAnimationFrame(() => revealSettingsAnchor(fragment))
       }
       const onRoute = (event: Event) => {
-        const id = String((event as CustomEvent).detail)
+        const raw = (event as CustomEvent).detail
+        const id =
+          typeof raw === 'object' && raw !== null && 'id' in raw
+            ? String((raw as { id: unknown }).id)
+            : String(raw)
         // The embedded hub echoes its canonical page after mounting. Keep the
         // requested subsection through that echo.
         const requested = requestedPage.current

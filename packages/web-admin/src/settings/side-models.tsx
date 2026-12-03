@@ -172,8 +172,34 @@ function SideModels({
       ...presetFields(preset),
     }
   }
+  const editorTriggerRef = useRef<HTMLElement | null>(null)
+  const editorReturnSelectorRef = useRef<string | null>(null)
+  const wasEditorOpenRef = useRef(false)
+  useEffect(() => {
+    const wasOpen = wasEditorOpenRef.current
+    wasEditorOpenRef.current = editorOpen
+    if (!wasOpen || editorOpen) return
+    const trigger = editorTriggerRef.current
+    const selector = editorReturnSelectorRef.current
+    editorTriggerRef.current = null
+    editorReturnSelectorRef.current = null
+    if (trigger?.isConnected && !trigger.closest('[hidden]')) {
+      trigger.focus({ preventScroll: true })
+      return
+    }
+    if (selector) {
+      const found = document.querySelector<HTMLElement>(selector)
+      if (found && !found.closest('[hidden]')) found.focus({ preventScroll: true })
+    }
+  }, [editorOpen])
   /** Expand the editor inline inside the card so adding or editing never pushes away the model page. */
   const show = (next: EditorDraft) => {
+    const active = document.activeElement
+    editorTriggerRef.current = active instanceof HTMLElement ? active : null
+    const testId = active instanceof HTMLElement ? active.getAttribute('data-testid') : null
+    editorReturnSelectorRef.current = testId
+      ? `[data-testid="${testId.replace(/["\\]/g, '\\$&')}"]`
+      : '[data-testid="side-model-add"]'
     editorEpoch.current++
     setBusy(false)
     resetMessages()

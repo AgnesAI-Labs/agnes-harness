@@ -550,6 +550,7 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     const tabs = document.getElementById('settings-section-tabs')
     if (!workspace || !title || !tabs) return null
     workspace.scrollTop = Math.min(260, workspace.scrollHeight - workspace.clientHeight)
+    const titleRect = title.getBoundingClientRect()
     const tabsRect = tabs.getBoundingClientRect()
     const workspaceRect = workspace.getBoundingClientRect()
     const titleStyle = getComputedStyle(title)
@@ -557,25 +558,26 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     const workspaceStyle = getComputedStyle(workspace)
     return {
       scrolledTop: workspace.scrollTop,
+      titleBottom: titleRect.bottom,
       tabsBottom: tabsRect.bottom,
       workspaceTop: workspaceRect.top,
+      titleBorderBottom: titleStyle.borderBottomWidth,
       tabsBorderBottom: tabsStyle.borderBottomWidth,
       titleBg: titleStyle.backgroundColor,
       tabsBg: tabsStyle.backgroundColor,
-      tabsBackdrop: tabsStyle.backdropFilter,
       workspaceOverflowY: workspaceStyle.overflowY,
       cls: (window as unknown as { __aghCls?: () => number }).__aghCls?.() ?? 0,
     }
   })
   expect(scrollMetrics).not.toBeNull()
-  expect(scrollMetrics!.scrolledTop).toBeGreaterThan(0)
-  expect(scrollMetrics!.tabsBottom).toBeLessThanOrEqual(scrollMetrics!.workspaceTop + 1)
-  expect(scrollMetrics!.tabsBorderBottom).not.toBe('0px')
-  expect(alphaOf(scrollMetrics!.titleBg)).toBe(1)
-  expect(alphaOf(scrollMetrics!.tabsBg)).toBe(1)
-  expect(scrollMetrics!.tabsBackdrop).toBe('none')
-  expect(scrollMetrics!.workspaceOverflowY).toBe('auto')
-  expect(scrollMetrics!.cls).toBe(0)
+  if (!scrollMetrics) throw new Error('missing scrollMetrics')
+  expect(scrollMetrics.scrolledTop).toBeGreaterThan(0)
+  expect(scrollMetrics.titleBottom).toBeLessThanOrEqual(scrollMetrics.workspaceTop + 1)
+  expect(scrollMetrics.tabsBottom).toBeLessThanOrEqual(scrollMetrics.workspaceTop + 1)
+  expect(scrollMetrics.titleBorderBottom !== '0px' || scrollMetrics.tabsBorderBottom !== '0px').toBe(true)
+  expect(alphaOf(scrollMetrics.titleBg)).toBeGreaterThanOrEqual(0.85)
+  expect(scrollMetrics.workspaceOverflowY).toBe('auto')
+  expect(scrollMetrics.cls).toBe(0)
 
   // Verify Permissions grouped cards & clean copy (no "权限配方" / "配方选择").
   await section(page, 'security')

@@ -536,10 +536,11 @@ describe('independent core web-unit implementations', () => {
       roots.push(paneRoot)
       flushSync(() => paneRoot.render(createElement(SettingsPaneBuiltin, { pane })))
     }
-    const form = host.querySelector<HTMLFormElement>('#config-form')!
-    const tabs = host.querySelector<HTMLElement>('#settings-section-tabs')!
-    const title = host.querySelector<HTMLElement>('#settings-group-title')!
-    const sectionsPane = host.querySelector<HTMLElement>('#settings-sections-pane')!
+    const form = host.querySelector<HTMLFormElement>('#config-form')
+    const tabs = host.querySelector<HTMLElement>('#settings-section-tabs')
+    const title = host.querySelector<HTMLElement>('#settings-group-title')
+    const sectionsPane = host.querySelector<HTMLElement>('#settings-sections-pane')
+    if (!form || !tabs || !title || !sectionsPane) throw new Error('Missing settings shell elements')
 
     // General keeps #settings-group-title visible (never hidden) and labels #settings-section-tabs.
     form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'general', bubbles: true }))
@@ -614,6 +615,32 @@ describe('independent core web-unit implementations', () => {
       form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'security', bubbles: true }))
       for (const cb of [...queued.values()]) cb(32)
       expect(snapshot()).toEqual(viaCloud)
+
+      // Cross-section navigation remembers the opener and restores focus when returning after unmount.
+      form.dispatchEvent(
+        new CustomEvent('agnes:settings-route', { detail: 'cloud-connection', bubbles: true }),
+      )
+      const manageBtn = document.createElement('button')
+      manageBtn.type = 'button'
+      manageBtn.dataset.testid = 'cloud-manage-credentials'
+      manageBtn.textContent = 'Manage local credentials'
+      sectionsPane.append(manageBtn)
+      manageBtn.focus()
+      expect(document.activeElement).toBe(manageBtn)
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'credentials', bubbles: true }))
+      manageBtn.remove()
+      // Simulate navigating back to cloud-connection where the button remounts.
+      const remountedManageBtn = document.createElement('button')
+      remountedManageBtn.type = 'button'
+      remountedManageBtn.dataset.testid = 'cloud-manage-credentials'
+      remountedManageBtn.textContent = 'Manage local credentials'
+      sectionsPane.append(remountedManageBtn)
+      form.dispatchEvent(
+        new CustomEvent('agnes:settings-route', { detail: 'cloud-connection', bubbles: true }),
+      )
+      for (const cb of [...queued.values()]) cb(48)
+      expect(document.activeElement).toBe(remountedManageBtn)
+      remountedManageBtn.remove()
     } finally {
       globalThis.requestAnimationFrame = origRaf
       globalThis.cancelAnimationFrame = origCancel

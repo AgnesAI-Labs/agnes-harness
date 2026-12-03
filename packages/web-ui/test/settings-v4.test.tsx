@@ -518,6 +518,58 @@ it.each([
   },
 )
 
+it('renders an honest unset-default summary when enabled accounts exist with defaultAccountId = null', async () => {
+  const { SettingsAccounts } = await import('../src/index.js')
+  const prevLang = document.documentElement.lang
+  try {
+    for (const locale of ['en', 'zh-CN'] as const) {
+      document.documentElement.lang = locale
+      const actions: string[] = []
+      const host = await render(
+        createElement(SettingsAccounts, {
+          accounts: [
+            {
+              accountId: 'acc-1',
+              label: 'DeepSeek',
+              providerId: 'deepseek',
+              route: 'deepseek',
+              baseUrl: 'https://api.deepseek.com/v1',
+              model: 'deepseek-chat',
+              models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              enabled: true,
+              credentialConfigured: true,
+            },
+          ] as never,
+          defaultAccountId: null,
+          disabled: false,
+          onEdit: () => {},
+          onSelectPrimaryModel: () => {},
+          onAction: (row: { accountId: string }, action: string) =>
+            actions.push(`${action}:${row.accountId}`),
+          onCancelRemove: () => {},
+        }),
+      )
+      const summary = host.querySelector<HTMLElement>('[data-testid="accounts-primary-summary"]')
+      expect(summary?.getAttribute('data-state')).toBe('unset')
+      expect(summary?.textContent).toContain(
+        locale === 'zh-CN' ? '尚未设置默认模型' : 'No default model selected',
+      )
+      expect(summary?.textContent).not.toContain(locale === 'zh-CN' ? '当前主对话模型' : 'Primary chat model')
+      expect(summary?.querySelector('[data-tone="success"]')).toBeNull()
+      expect(summary?.querySelector('[data-tone="neutral"]')).not.toBeNull()
+      expect(host.querySelector('[data-testid="accounts-primary-model-select"]')).toBeNull()
+      const action = summary?.querySelector<HTMLButtonElement>(
+        '[data-testid="accounts-primary-summary-action"]',
+      )
+      expect(action).not.toBeNull()
+      await act(async () => action?.click())
+      expect(actions).toEqual(['default:acc-1'])
+    }
+  } finally {
+    document.documentElement.lang = prevLang
+  }
+})
+
 /** A whole-object setting whose saves settle only when the test says so. */
 function deferredSaves() {
   const calls: { value: string; resolve(): void; reject(): void }[] = []
@@ -803,4 +855,65 @@ it('restores nested settings pages from a deep link, reload, back and forward', 
   })
   expect(new URL(location.href).searchParams.get('settings')).toBe('diagnostics')
   expect(completed.querySelector('[data-testid="settings-subpage-otlp"]')).toBeNull()
+})
+
+it('ignores retained 0px Ant modal portals on Escape and clears non-empty search inputs before popping a subpage', async () => {
+  const { SearchBar } = await import('../src/ui/search-bar.js')
+  function SearchSubpage() {
+    const [query, setQuery] = useState('')
+    return createElement(SearchBar, {
+      label: 'Search providers',
+      value: query,
+      onChange: setQuery,
+      'data-testid': 'subpage-search',
+    })
+  }
+  const dialog = document.createElement('dialog')
+  dialog.open = true
+  dialog.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600)
+  document.body.append(dialog)
+  const ghostModal = document.createElement('div')
+  ghostModal.className = 'ant-modal-wrap'
+  ghostModal.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0)
+  document.body.append(ghostModal)
+  const root = createRoot(dialog)
+  cleanups.push(() => {
+    root.unmount()
+    dialog.remove()
+    ghostModal.remove()
+  })
+  await act(async () =>
+    root.render(
+      createElement(
+        SettingsPage,
+        { title: 'Accounts' },
+        createElement(SettingsDrill, { id: 'picker', label: 'Add account' }, createElement(SearchSubpage)),
+      ),
+    ),
+  )
+  await act(async () => $(dialog, '[data-testid="settings-drill-picker"]').click())
+  const search = dialog.querySelector<HTMLInputElement>('[data-testid="subpage-search"] input')
+  expect(search).not.toBeNull()
+  if (!search) return
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+  await act(async () => {
+    setValue?.call(search, 'deep')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(search.value).toBe('deep')
+  // First Escape clears the non-empty search query and keeps the subpage open.
+  await act(async () => {
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    const cancel = new Event('cancel', { cancelable: true })
+    dialog.dispatchEvent(cancel)
+    expect(cancel.defaultPrevented).toBe(true)
+  })
+  expect(search.value).toBe('')
+  expect(dialog.querySelector('[data-testid="settings-subpage-picker"]')).not.toBeNull()
+  // Second Escape pops the subpage even with a retained 0px .ant-modal-wrap in the DOM.
+  await act(async () => {
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  expect(dialog.querySelector('[data-testid="settings-subpage-picker"]')).toBeNull()
+  expect(dialog.open).toBe(true)
 })

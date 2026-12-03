@@ -38,6 +38,11 @@ export const accountsLocaleCatalog: LocaleCatalog = {
     'accounts.summaryEmpty': 'No primary model configured yet',
     'accounts.summaryEmptyHint': 'Choose an aggregator gateway or direct provider below to get started.',
     'accounts.summaryEdit': 'Configure',
+    'accounts.summaryUnsetEyebrow': 'Default model',
+    'accounts.summaryUnsetTitle': 'No default model selected',
+    'accounts.summaryUnsetHint':
+      'Connected accounts are listed below. Choose one to use as the default for new chats.',
+    'accounts.selectDefault': 'Choose default model',
   },
   'zh-CN': {
     'accounts.keepEditing': '继续编辑',
@@ -73,5 +78,9 @@ export const accountsLocaleCatalog: LocaleCatalog = {
     'accounts.summaryEmpty': '尚未配置主对话模型',
     'accounts.summaryEmptyHint': '在下方选择聚合网关或模型原厂，填入密钥即可开始对话。',
     'accounts.summaryEdit': '管理',
+    'accounts.summaryUnsetEyebrow': '默认模型',
+    'accounts.summaryUnsetTitle': '尚未设置默认模型',
+    'accounts.summaryUnsetHint': '已连接的账号如下，请选择一个作为新对话的默认模型。',
+    'accounts.selectDefault': '选择默认模型',
   },
 }

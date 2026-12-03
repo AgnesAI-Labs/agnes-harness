@@ -151,11 +151,7 @@ export function accountForm(ui: SettingsElements) {
         describedBy(control, slotId, true)
         // A select is operated through its picker; the picker's trigger is what can take focus.
         const target = byId(`${control.id}-trigger`) ?? control
-        if (
-          advanced &&
-          (advanced.contains(target) || (field === 'baseUrl' && provider?.id !== COMPATIBLE_PROVIDER))
-        )
-          setDisclosureOpen(advanced, true)
+        if (advanced && advanced.contains(target)) setDisclosureOpen(advanced, true)
         target.focus()
       }
       return slotId === 'config-error'
@@ -179,6 +175,14 @@ export function accountForm(ui: SettingsElements) {
         body.dataset.compatible = String(compatible)
         body.dataset.oauth = String(state.oauth)
       }
+      const endpointHost = byId('config-endpoint-host')
+      const endpointSlot = byId(compatible ? 'config-endpoint-top-slot' : 'config-endpoint-advanced-slot')
+      if (endpointHost && endpointSlot && endpointHost.parentElement !== endpointSlot) {
+        endpointSlot.appendChild(endpointHost)
+      }
+      ui.baseUrl.required = compatible
+      if (compatible) ui.baseUrl.setAttribute('aria-required', 'true')
+      else ui.baseUrl.removeAttribute('aria-required')
       const logo = byId('config-provider-logo')
       if (logo) logo.textContent = (displayLabel.trim()[0] ?? '').toUpperCase()
       const title = byId('config-provider-name')

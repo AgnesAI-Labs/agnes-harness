@@ -570,8 +570,11 @@ describe('bindAppearance 主题色组', () => {
   it('默认回填 graphite，切换 linen / fjord 立即写存储并同步 data-agnes-palette', () => {
     const storage = fakeStorage()
     const controller = bindAppearance({ scope: document, root: document.documentElement, storage })
-    const paletteRadio = (value: string) =>
-      document.querySelector<HTMLInputElement>(`input[name="agnes-palette"][value="${value}"]`)!
+    const paletteRadio = (value: string): HTMLInputElement => {
+      const radio = document.querySelector<HTMLInputElement>(`input[name="agnes-palette"][value="${value}"]`)
+      if (!radio) throw new Error(`Missing palette radio: ${value}`)
+      return radio
+    }
     expect(paletteRadio('graphite').checked).toBe(true)
     paletteRadio('linen').checked = true
     paletteRadio('linen').dispatchEvent(new Event('change'))

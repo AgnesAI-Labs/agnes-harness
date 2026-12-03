@@ -280,3 +280,41 @@ it('passes the launcher refusal code and reason to the page', async () => {
     vi.unstubAllGlobals()
   }
 })
+
+it('offers a Browse channel plugins action in ChannelDialog empty state that closes and opens plugins marketplace', async () => {
+  const { homeNavigation } = await import('@agnes/web-client')
+  const { openChannelDialog } = await import('../src/pages/channel-dialog-state.js')
+  const credentials = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'zh-CN'
+  const data = {
+    call: vi.fn(async () => ({ channels: [], sessions: [] })),
+    sessionId: () => undefined,
+  } as unknown as HomePageData
+  try {
+    homeNavigation.close()
+    await act(async () => root.render(createElement(ChannelDialogHost, { data })))
+    await act(async () => openChannelDialog({ dedicated: true }))
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="channel-empty-browse-plugins"]')).not.toBeNull(),
+    )
+    const browseBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-empty-browse-plugins"]',
+    )
+    expect(browseBtn?.textContent).toBe('浏览消息渠道插件')
+    await act(async () => browseBtn?.click())
+    expect(homeNavigation.getSnapshot()).toEqual({ id: 'plugins', selection: { tab: 'market' } })
+    expect(document.querySelector('[data-testid="channel-empty-browse-plugins"]')).toBeNull()
+  } finally {
+    await act(async () => {
+      closeChannelDialog()
+      root.unmount()
+    })
+    homeNavigation.close()
+    host.remove()
+    document.documentElement.lang = language
+    credentials.mockRestore()
+  }
+})

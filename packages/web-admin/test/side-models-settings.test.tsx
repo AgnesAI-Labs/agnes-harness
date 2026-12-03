@@ -244,10 +244,28 @@ it('shows a calm single-row empty state with a compact header add action and no 
   expect(empty?.textContent).not.toContain('payload')
   expect(empty?.textContent).not.toContain('Jev loop')
   // The add action sits cleanly in the block header actions without a dashed full-width box.
-  const add = host.querySelector('[data-testid="side-model-add"]')
+  const add = host.querySelector<HTMLButtonElement>('[data-testid="side-model-add"]')
   expect(add?.classList.contains('side-models-add-btn')).toBe(true)
   expect(add?.classList.contains('config-account-add')).toBe(false)
   expect(add?.classList.contains('agh-btn--primary')).toBe(false)
+  // Opening the inline editor scrolls it into view and moves focus inside; Cancel restores focus to the trigger.
+  const scrollIntoView = vi.fn()
+  const origScroll = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = scrollIntoView
+  try {
+    add?.focus()
+    await click(host, 'side-model-add')
+    await vi.waitFor(() => {
+      expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }))
+      expect(host.querySelector('[data-testid="side-editor"]')?.contains(document.activeElement)).toBe(true)
+    })
+    await click(host, 'side-cancel')
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(host.querySelector('[data-testid="side-model-add"]')),
+    )
+  } finally {
+    HTMLElement.prototype.scrollIntoView = origScroll
+  }
   expect(add?.querySelector('svg')).not.toBeNull()
   // The empty state replaces the group note instead of repeating it.
   expect(host.querySelector('[data-testid="side-models-note"]')).toBeNull()

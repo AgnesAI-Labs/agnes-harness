@@ -39,22 +39,70 @@ type SubpageFrame = {
 }
 const SubpageContext = createContext<SubpageFrame | undefined>(undefined)
 
+/** An overlay blocks subpage Escape only when genuinely visible on screen (never a retained 0px/hidden portal). */
+function isOverlayVisible(el: Element, hasLayout: boolean): boolean {
+  if (el.getAttribute('aria-hidden') === 'true' || el.closest('[hidden], [aria-hidden="true"]')) return false
+  const style = window.getComputedStyle(el)
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
+  if (hasLayout) {
+    const rect = el.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return false
+    if (el.classList.contains('ant-modal-wrap')) {
+      const modal = el.querySelector('.ant-modal')
+      if (modal) {
+        const modalStyle = window.getComputedStyle(modal)
+        if (
+          modalStyle.display === 'none' ||
+          modalStyle.visibility === 'hidden' ||
+          modalStyle.opacity === '0'
+        ) {
+          return false
+        }
+        const modalRect = modal.getBoundingClientRect()
+        if (modalRect.width <= 0 || modalRect.height <= 0) return false
+      }
+    }
+  }
+  return true
+}
+
 /** Pressing Escape inside an open subpage pops one subpage level instead of closing the dialog. */
 function useSubpageEscape(root: { current: HTMLDivElement | null }, depth: number, back: () => void): void {
   useEffect(() => {
     const dialog = root.current?.closest('dialog')
     if (!dialog || !depth) return
     let poppedOnKeyDown = false
-    const hasNestedOverlay = () =>
-      Boolean(
-        dialog.querySelector('dialog[open]') ||
-          document.querySelector(
-            '.ant-modal-wrap, .ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-popover:not(.ant-popover-hidden), .agh-popover, .agh-menu-popup',
-          ),
-      )
+    let handledSearchClear = false
+    let searchClearTimer: ReturnType<typeof setTimeout> | undefined
+    const clearSearchFlag = () => {
+      handledSearchClear = false
+      if (searchClearTimer !== undefined) {
+        clearTimeout(searchClearTimer)
+        searchClearTimer = undefined
+      }
+    }
+    const hasNestedOverlay = () => {
+      const dialogRect = dialog.getBoundingClientRect()
+      const hasLayout = dialogRect.width > 0 && dialogRect.height > 0
+      const overlays = [
+        ...dialog.querySelectorAll('dialog[open]'),
+        ...document.querySelectorAll(
+          '.ant-modal-wrap, .ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-popover:not(.ant-popover-hidden), .agh-popover, .agh-menu-popup',
+        ),
+      ]
+      return overlays.some((el) => isOverlayVisible(el, hasLayout))
+    }
     const popSubpage = () => {
       const node = root.current
       if (!node || node.closest('[hidden]') || hasNestedOverlay()) return false
+      const discardPrompt = node.querySelector<HTMLElement>('.account-page-host #config-account-discard')
+      if (discardPrompt && !discardPrompt.hidden && !discardPrompt.closest('[hidden]')) {
+        const keep = discardPrompt.querySelector<HTMLButtonElement>('#config-account-keep')
+        if (keep) {
+          keep.click()
+          return true
+        }
+      }
       const accountCancel = node.querySelector<HTMLButtonElement>('.account-page-host #config-account-cancel')
       if (accountCancel && !accountCancel.closest('[hidden]')) {
         accountCancel.click()
@@ -65,8 +113,20 @@ function useSubpageEscape(root: { current: HTMLDivElement | null }, depth: numbe
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || !dialog.open) return
+      clearSearchFlag()
       const target = event.target instanceof Element ? event.target : null
       if (target?.closest('dialog') && target.closest('dialog') !== dialog) return
+      // Inside a search input with text, let Escape clear the query first without popping the subpage.
+      if (
+        target instanceof HTMLInputElement &&
+        (target.type === 'search' || target.type === 'text') &&
+        target.closest('[role="search"], .account-provider-search') &&
+        target.value.length > 0
+      ) {
+        handledSearchClear = true
+        searchClearTimer = setTimeout(clearSearchFlag, 250)
+        return
+      }
       if (!popSubpage()) return
       poppedOnKeyDown = true
       queueMicrotask(() => {
@@ -79,6 +139,12 @@ function useSubpageEscape(root: { current: HTMLDivElement | null }, depth: numbe
     // or when focus fell to <body>; intercept it so Escape never closes the whole Settings dialog.
     const onCancel = (event: Event) => {
       if (event.target !== dialog || !dialog.open) return
+      if (handledSearchClear) {
+        clearSearchFlag()
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        return
+      }
       if (poppedOnKeyDown || popSubpage()) {
         event.preventDefault()
         event.stopImmediatePropagation()
@@ -87,6 +153,7 @@ function useSubpageEscape(root: { current: HTMLDivElement | null }, depth: numbe
     window.addEventListener('keydown', onKeyDown, true)
     dialog.addEventListener('cancel', onCancel, true)
     return () => {
+      clearSearchFlag()
       window.removeEventListener('keydown', onKeyDown, true)
       dialog.removeEventListener('cancel', onCancel, true)
     }
@@ -176,10 +243,54 @@ export function SettingsSubpageFrame({
       setTitles((known) => (known[id] === title ? known : { ...known, [id]: title })),
     [],
   )
+  /** Openers for pushed subpage levels, restored when a level pops via Back, Escape, or browser history. */
+  const openersRef = useRef(new Map<string, HTMLElement>())
+  const prevStackRef = useRef(stack)
+  const openWithFocus = useCallback(
+    (id: string) => {
+      const active = document.activeElement
+      if (active instanceof HTMLElement && root.current?.contains(active)) {
+        openersRef.current.set(id, active)
+      }
+      nav.open(id)
+    },
+    [nav.open, root],
+  )
+  useEffect(() => {
+    const prev = prevStackRef.current
+    prevStackRef.current = stack
+    if (stack.length >= prev.length) return
+    const popped = prev[stack.length]
+    if (!popped) return
+    const saved = openersRef.current.get(popped)
+    openersRef.current.delete(popped)
+    const restore = () => {
+      const node = root.current
+      if (!node || node.closest('[hidden]')) return
+      const dialog = node.closest('dialog')
+      if (dialog && !dialog.open) return
+      const active = document.activeElement
+      const lost =
+        !active || active === document.body || !active.isConnected || Boolean(active.closest('[hidden]'))
+      if (!lost) return
+      const target =
+        saved?.isConnected && !saved.closest('[hidden]')
+          ? saved
+          : node.querySelector<HTMLElement>(
+              `[data-settings-drill="${popped.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`,
+            )
+      if (target && !target.closest('[hidden]')) target.focus({ preventScroll: true })
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      const frame = requestAnimationFrame(restore)
+      return () => cancelAnimationFrame(frame)
+    }
+    restore()
+  }, [stack, root])
   const frame = useMemo<SubpageFrame>(
     () => ({
       stack,
-      open: nav.open,
+      open: openWithFocus,
       back: nav.back,
       backTo: nav.backTo,
       finish: nav.finish,
@@ -189,7 +300,7 @@ export function SettingsSubpageFrame({
       header: headerHost,
       host: (id) => (stack.includes(id) ? (hosts[id] ?? null) : null),
     }),
-    [stack, nav.open, nav.back, nav.backTo, nav.finish, rootTitle, titles, setTitle, headerHost, hosts],
+    [stack, openWithFocus, nav.back, nav.backTo, nav.finish, rootTitle, titles, setTitle, headerHost, hosts],
   )
   const top = stack.at(-1)
   // Register each empty slot with its navigation row. Known pages then mount their content

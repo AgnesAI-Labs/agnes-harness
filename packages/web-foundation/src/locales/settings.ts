@@ -63,6 +63,10 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.summaryEmpty': 'No primary model configured yet',
     'accounts.summaryEmptyHint': 'Choose an aggregator gateway or direct provider below to get started.',
     'accounts.summaryEdit': 'Configure',
+    'accounts.summaryUnsetEyebrow': 'Default model',
+    'accounts.summaryUnsetTitle': 'No default model selected',
+    'accounts.summaryUnsetHint':
+      'Connected accounts are listed below. Choose one to use as the default for new chats.',
     'accounts.relayGuide.title': 'This looks like an aggregator gateway token',
     'accounts.relayGuide.body':
       'This key looks like an aggregator gateway token (such as Agnes AI, llm.sg, or an OpenAI-compatible relay), rather than a direct {provider} official key. Click below to switch while keeping your key:',
@@ -91,7 +95,8 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.preset.volcengine-ark': 'Volcengine Ark',
     'accounts.preset.dashscope': 'Alibaba Cloud Model Studio',
     'accounts.keyOptional': 'Optional: leave empty if the endpoint needs no key',
-    'accounts.compatible.urlHint': 'The endpoint address, usually ending in /v1',
+    'accounts.compatible.urlHint':
+      'Required. Endpoint URL starting with http:// or https://, usually ending in /v1.',
     'accounts.input.types': 'Input types',
     'accounts.input.text': 'Text',
     'accounts.input.image': 'Image',
@@ -350,6 +355,9 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.summaryEmpty': '尚未配置主对话模型',
     'accounts.summaryEmptyHint': '在下方选择聚合网关或模型原厂，填入密钥即可开始对话。',
     'accounts.summaryEdit': '管理',
+    'accounts.summaryUnsetEyebrow': '默认模型',
+    'accounts.summaryUnsetTitle': '尚未设置默认模型',
+    'accounts.summaryUnsetHint': '已连接的账号如下，请选择一个作为新对话的默认模型。',
     'accounts.relayGuide.title': '检测到这可能是聚合网关令牌',
     'accounts.relayGuide.body':
       '这把密钥看起来是聚合网关令牌（如 Agnes AI / llm.sg / 兼容中转），而非 {provider} 官网直连密钥。点下方按钮可直接切换并保留当前密钥：',
@@ -378,7 +386,7 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.preset.volcengine-ark': '火山方舟',
     'accounts.preset.dashscope': '阿里百炼',
     'accounts.keyOptional': '可留空：接口不需要 Key 时不填',
-    'accounts.compatible.urlHint': '接口地址，通常以 /v1 结尾',
+    'accounts.compatible.urlHint': '必填。以 http:// 或 https:// 开头的接口地址，通常以 /v1 结尾。',
     'accounts.input.types': '输入类型',
     'accounts.input.text': '文本',
     'accounts.input.image': '图片',

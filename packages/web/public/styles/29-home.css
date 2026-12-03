@@ -10,13 +10,14 @@
   }
   /* 30px macOS HIG sidebar rows with a 15px icon and unified translucent active pill. */
   .home-entry {
+    position: relative;
     width: 100%;
     min-width: 0;
     height: 1.875rem;
     min-height: 1.875rem;
     justify-content: flex-start;
     gap: 0.5625rem;
-    padding: 0 0.625rem;
+    padding: 0 0.625rem 0 0.75rem;
     border-color: transparent;
     border-radius: var(--radius-sm);
     color: var(--agnes-text-secondary);
@@ -47,6 +48,18 @@
     background: var(--agnes-bg-selected);
     box-shadow: none;
     font-weight: var(--font-weight-medium, 500);
+  }
+  .home-entry[aria-current="page"]::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 3px;
+    top: 50%;
+    width: 3px;
+    height: 0.875rem;
+    border-radius: var(--radius-pill);
+    background: var(--agnes-brand-primary);
+    transform: translateY(-50%);
+    pointer-events: none;
   }
   .home-entry > .icon {
     width: 0.9375rem;

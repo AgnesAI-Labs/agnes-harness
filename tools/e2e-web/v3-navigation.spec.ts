@@ -704,8 +704,13 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   await page.reload()
   await expect(local.locator('#model-settings-pane')).toBeVisible()
   await expect(addAccount).toHaveCount(0)
-  await local.locator('.config-accounts-welcome [data-provider="deepseek"]').click()
+  await local.locator('#config-add-account').click()
   await expect(addAccount).toBeVisible()
+  await local.locator('#config-provider-choices [data-provider="deepseek"]').click()
+  await expect(local.locator('.account-dialog-body[data-page="add"]')).toHaveAttribute(
+    'data-account-step',
+    'connection',
+  )
   await page.goBack()
   await expect.poll(route).toBe('model')
   await expect(addAccount).toHaveCount(0)
