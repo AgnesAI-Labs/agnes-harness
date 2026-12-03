@@ -343,7 +343,8 @@ const verdict = (g: GroupReport, arm: TransferArm): string => {
   if (d.tasks < MIN_TASKS_FOR_INTERVAL)
     return `点估计 ${signedPct(d.estimate)}；仅 ${d.tasks} 题，题数太少，不做显著性判断`
   if (d.ci95[0] > 0) return `正向且显著（${signedPct(d.estimate)}，95% CI 不含 0）`
-  if (d.estimate > 0) return `点估计为正（${signedPct(d.estimate)}），但 95% CI 含 0，不显著`
+  // Means of thirds do not cancel exactly in floating point: a difference below 0.05 pp shows as +0.0.
+  if (d.estimate > 5e-4) return `点估计为正（${signedPct(d.estimate)}），但 95% CI 含 0，不显著`
   if (d.ci95[1] < 0) return `负向且显著（${signedPct(d.estimate)}）`
   return `未见提升（${signedPct(d.estimate)}，95% CI 含 0）`
 }
