@@ -281,10 +281,10 @@ export class ClientResourceService extends Service {
           return handle.readToolDetail(callSeq, resultSeq)
         },
         async (ref) => {
-          const asset = await this.readArtifact(sessionId, input.laneId, ref)
-          if (!asset.bytes) throw new Error('document resource length mismatch')
-          // The data URL is encoded from these bytes. The transport base64 is not kept beside them.
-          return { bytes: asset.bytes }
+          const asset = await this.readArtifact(sessionId, input.laneId, ref, undefined, false)
+          if (!asset.base64) throw new Error('document resource length mismatch')
+          // Media keeps this transport string. CSS decodes it once per preview.
+          return { base64: asset.base64 }
         },
       )
     }

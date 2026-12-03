@@ -35,6 +35,18 @@ it('uses durable source paths rather than display names and replaces an SVG obje
   expect(read).toHaveBeenCalledWith(svgRef)
 })
 
+it('reuses one transport data URL when the same asset is referenced twice', async () => {
+  const read = vi.fn(async () => ({ base64: btoa(svg) }))
+  const content = await prepareHtmlPreview(
+    '<img src="animation.svg"><img src="animation.svg">',
+    htmlRef,
+    async () => detail() as never,
+    read,
+  )
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(content.split(`data:image/svg+xml;base64,${btoa(svg)}`)).toHaveLength(3)
+})
+
 it.each(['missing.svg', '../animation.svg', '/admin/credentials', '%2e%2e/animation.svg'])(
   'refuses an unregistered or outside-directory dependency: %s',
   async (url) => {

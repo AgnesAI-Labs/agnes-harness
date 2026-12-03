@@ -353,7 +353,7 @@ describe('ClientResourceService', () => {
   it('resolves an old inline HTML card to one durable present result and refuses ambiguous history', async () => {
     const ctx = new Context(),
       session = new SessionService(ctx, 'session-a')
-    const html = '<object data="image.svg"></object>',
+    const html = '<object data="image.svg"></object><img src="image.svg">',
       svg = '<svg xmlns="http://www.w3.org/2000/svg"/>'
     const artifact = { sha256: 'a'.repeat(64), size: html.length, mime: 'text/html' },
       image = { sha256: 'b'.repeat(64), size: svg.length, mime: 'application/octet-stream' }
@@ -385,6 +385,7 @@ describe('ClientResourceService', () => {
     )
     const result = await service.documents.load({ laneId: 'main', kind: 'html', artifact })
     expect(result.content).toContain('data:image/svg+xml;base64,')
+    expect(call).toHaveBeenCalledTimes(2)
     expect(readToolDetail).toHaveBeenCalledWith(4, 6)
     deliverables.mockResolvedValue({
       items: [item, { ...item, callSeq: 8, resultSeq: 9 }],

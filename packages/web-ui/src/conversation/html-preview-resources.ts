@@ -29,25 +29,28 @@ type Detail = { call: ToolCall; result?: ToolResult }
 type Element = DefaultTreeAdapterTypes.Element
 type Location = NonNullable<Element['sourceCodeLocation']>
 type Edit = { start: number; end: number; value: string }
-const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+type PreviewAsset = { bytes?: ArrayBuffer; base64?: string }
 
-/** Encode already-decoded bytes. Callers do not also keep the transport base64 string. */
+/** One native or bounded encode. Repeated references reuse the string this returns. */
 function encodeBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer)
-  const parts: string[] = []
-  for (let index = 0; index < bytes.length; index += 3) {
-    const a = bytes[index] ?? 0
-    const b = index + 1 < bytes.length ? (bytes[index + 1] ?? 0) : 0
-    const c = index + 2 < bytes.length ? (bytes[index + 2] ?? 0) : 0
-    const triple = (a << 16) | (b << 8) | c
-    parts.push(
-      (alphabet[triple >> 18] ?? '') +
-        (alphabet[(triple >> 12) & 63] ?? '') +
-        (index + 1 < bytes.length ? (alphabet[(triple >> 6) & 63] ?? '') : '=') +
-        (index + 2 < bytes.length ? (alphabet[triple & 63] ?? '') : '='),
-    )
+  const bufferApi = (
+    globalThis as { Buffer?: { from(data: Uint8Array): { toString(encoding: 'base64'): string } } }
+  ).Buffer
+  if (bufferApi) return bufferApi.from(bytes).toString('base64')
+  let binary = ''
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    const slice = bytes.subarray(index, index + 0x8000)
+    binary += String.fromCharCode(...slice)
   }
-  return parts.join('')
+  return btoa(binary)
+}
+
+function bytesFromBase64(value: string): Uint8Array<ArrayBuffer> {
+  const binary = globalThis.atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+  return bytes
 }
 
 const object = (value: unknown): Record<string, unknown> =>
@@ -124,7 +127,7 @@ export async function prepareHtmlPreview(
   html: string,
   artifact: ArtifactRef,
   detail: () => Promise<Detail>,
-  read: (ref: ArtifactRef) => Promise<{ bytes: ArrayBuffer }>,
+  read: (ref: ArtifactRef) => Promise<PreviewAsset>,
 ): Promise<string> {
   try {
     if (artifact.size > LIMIT || html.length > LIMIT) throw Error('preview limit')
@@ -179,7 +182,10 @@ export async function prepareHtmlPreview(
       if (files.has(path)) throw Error('ambiguous snapshot')
       files.set(path, snapshot)
     }
-    const cached = new Map<string, { bytes: ArrayBuffer }>()
+    const cached = new Map<
+      string,
+      { base64: string; bytes?: ArrayBuffer; text?: string; dataUrl?: string; type: string; target: URL }
+    >()
     let size = artifact.size
     let expanded = html.length
     const bounded = (value: string) => {
@@ -198,17 +204,28 @@ export async function prepareHtmlPreview(
       if (!data) {
         if (!Number.isSafeInteger(file.ref?.size) || file.ref.size < 0 || size + file.ref.size > LIMIT)
           throw Error('preview limit')
-        data = await read(file.ref)
-        size += data.bytes.byteLength
+        const loaded = await read(file.ref)
+        const byteLength = loaded.bytes?.byteLength ?? file.ref.size
+        size += byteLength
         if (size > LIMIT) throw Error('preview limit')
+        const base64 = loaded.base64 ?? (loaded.bytes ? encodeBase64(loaded.bytes) : '')
+        if (!base64) throw Error('preview bytes')
+        data = { base64, ...(loaded.bytes ? { bytes: loaded.bytes } : {}), type, target }
         cached.set(target.pathname, data)
       }
-      return { ...data, type, target }
+      return data
+    }
+    const textOf = (data: { base64: string; bytes?: ArrayBuffer; text?: string }) => {
+      data.text ??= new TextDecoder().decode(
+        data.bytes ? new Uint8Array(data.bytes) : bytesFromBase64(data.base64),
+      )
+      return data.text
     }
     const dataUrl = async (url: string, relativeTo = base) => {
       if (!local(url)) return url
       const data = await resource(url, relativeTo)
-      return bounded(`data:${data.type};base64,${encodeBase64(data.bytes)}${data.target.hash}`)
+      data.dataUrl ??= `data:${data.type};base64,${data.base64}${data.target.hash}`
+      return bounded(data.dataUrl)
     }
     const css = async (text: string, relativeTo = base) => {
       const edits: Edit[] = []
@@ -256,7 +273,7 @@ export async function prepareHtmlPreview(
       if (element.tagName === 'link' && attribute(element, 'rel') === 'stylesheet' && local(href)) {
         const data = await resource(href)
         if (data.type !== 'text/css') throw Error('stylesheet type')
-        const text = bounded(await css(new TextDecoder().decode(data.bytes), data.target))
+        const text = bounded(await css(textOf(data), data.target))
         if (/<\/style(?=[\t\n\f\r />]|$)/i.test(text)) throw Error('stylesheet end tag')
         const media = attribute(element, 'media')
         const tag = media === undefined ? '<style>' : `<style ${attributeText('media', media)}>`
