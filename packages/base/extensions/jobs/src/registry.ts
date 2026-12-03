@@ -37,6 +37,8 @@ interface Job {
   done: Promise<ShellJobView>
   /** Settles when the command itself has ended, even while processes it backgrounded still run. */
   foreground: Promise<void>
+  /** The command's shell has waited for what it backgrounded and is exiting; only output may remain. */
+  shellExiting?: boolean
   finish(code: number | null): void
   endForeground(code: number): void
   stop(): Promise<void>
@@ -280,7 +282,8 @@ export class ShellJobs {
     // from /dev/null makes it fail at once instead of leaving a process nobody can answer.
     // The process group is stopped when the shell exits, so the shell's exit trap reports the
     // command's own code on stderr and then waits for what the command started with & or nohup:
-    // those stay this job, under job_kill and session close, instead of being reaped at once.
+    // those stay this job, under job_kill and session close, instead of being reaped at once. A
+    // second mark says that wait is over and the shell is exiting.
     const mark = `AGH_FG_${randomUUID().slice(0, 8)}:`
     const argv =
       ctx.platform.shell === 'powershell'
@@ -288,7 +291,7 @@ export class ShellJobs {
         : [
             'sh',
             '-c',
-            `exec </dev/null; trap '__agh_rc=$?; printf "\\n${mark}%s\\n" "$__agh_rc" >&2; wait; exit "$__agh_rc"' EXIT\n${command}`,
+            `exec </dev/null; trap '__agh_rc=$?; printf "\\n${mark}%s\\n" "$__agh_rc" >&2; wait; printf "${mark}exit\\n" >&2; exit "$__agh_rc"' EXIT\n${command}`,
           ]
     const handle = await this.open(ctx, argv, cwd)
     let job: Job
@@ -300,15 +303,20 @@ export class ShellJobs {
     }
     this.calls.set(call, job.view.id)
     const ended = new RegExp(`\\n?${mark}(-?\\d+)\\n?`)
+    const exiting = `${mark}exit\n`
     const off = handle.onOutput((chunk) => {
       const found = chunk.stream === 'stderr' ? ended.exec(chunk.text) : null
-      if (!found) return this.append(job, chunk)
-      this.append(job, { stream: 'stderr', text: chunk.text.replace(found[0], '') })
-      job.endForeground(Number(found[1]))
+      const exits = chunk.stream === 'stderr' && chunk.text.includes(exiting)
+      if (!found && !exits) return this.append(job, chunk)
+      const text = found ? chunk.text.replace(found[0], '') : chunk.text
+      this.append(job, { stream: 'stderr', text: text.replace(exiting, '') })
+      if (found) job.endForeground(Number(found[1]))
+      if (exits) job.shellExiting = true
     })
-    void handle.exited.then(({ code, error, stoppedProcesses, signal }) => {
+    void handle.exited.then(({ code, error, stoppedProcesses, signal, detachedOutput }) => {
       off()
       if (stoppedProcesses !== undefined) job.view.stoppedProcesses = stoppedProcesses
+      if (detachedOutput) job.view.detachedOutput = true
       if (code === null && signal && !error) job.view.signal = signal
       job.cleanupPending = error !== undefined
       if (error) this.append(job, { stream: 'stderr', text: String(error) })
@@ -643,13 +651,15 @@ export class ShellJobs {
       if (ctx.signal.aborted) abort()
       // bash also runs the exit trap when a signal ends the shell, then dies of that signal; the
       // brief settle lets that exit, or a plain one with nothing in the background, win the report.
-      void (
-        opts.foreground
-          ? job.foreground.then(() =>
-              Promise.race([job.done, new Promise((r) => setTimeout(r, FOREGROUND_SETTLE_MS))]),
-            )
-          : job.done
-      ).then(finish)
+      // A shell that has said it is exiting is waited for: when a detached process still holds the
+      // output, the Host stops reading it about a second later and the job ends then.
+      const settled = () =>
+        new Promise((r) => setTimeout(r, FOREGROUND_SETTLE_MS)).then(() =>
+          job.shellExiting ? job.done : undefined,
+        )
+      void (opts.foreground ? job.foreground.then(() => Promise.race([job.done, settled()])) : job.done).then(
+        finish,
+      )
     })
   }
   async kill(ctx: JobOwner, id: string): Promise<ShellJobView> {

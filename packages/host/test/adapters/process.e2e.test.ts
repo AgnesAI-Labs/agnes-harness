@@ -99,4 +99,37 @@ describe.skipIf(process.platform === 'win32')('Host interactive processes', () =
     ).rejects.toThrow('E_FS_DENIED')
     await exec.killAll()
   })
+  // A daemon such as nginx forks, moves to its own session and keeps the command's output open.
+  // Stopping the process group cannot reach it, and 'close' waited for its end of file forever.
+  it.each([
+    ['ends by itself', ''],
+    ['is closed while running', '; sleep 30'],
+  ])(
+    'lets go of output a detached daemon still holds when the command %s',
+    async (_case, rest) => {
+      const daemon = `perl -e 'use POSIX; $| = 1; if (my $pid = fork) { print "daemon:$pid\\n"; exit 0 } POSIX::setsid(); sleep 30'`
+      const handle = await openLocalProcess({ argv: ['/bin/sh', '-c', `${daemon}${rest}`], cwd: tmpdir() })
+      let output = ''
+      handle.onOutput((chunk) => {
+        output += chunk.text
+      })
+      try {
+        await expect.poll(() => output, { timeout: 5_000 }).toMatch(/daemon:\d+/)
+        const started = Date.now()
+        if (rest) await handle.close()
+        expect(await handle.exited).toMatchObject({ detachedOutput: true })
+        await handle.close()
+        expect(Date.now() - started).toBeLessThan(2_500)
+      } finally {
+        const pid = Number(/daemon:(\d+)/.exec(output)?.[1])
+        try {
+          if (pid) process.kill(pid, 'SIGKILL')
+        } catch {
+          /* Already gone. */
+        }
+        await handle.close()
+      }
+    },
+    10_000,
+  )
 })

@@ -7,6 +7,12 @@ export type ProcessExit = Readonly<{
   signal?: string
   error?: Error
   stoppedProcesses?: number
+  /**
+   * The process exited, but something outside the process tree it stopped (such as a daemon that
+   * moved to its own session) still held the output open. The Host stopped reading the output about
+   * a second after the exit and left that process running.
+   */
+  detachedOutput?: true
 }>
 /** Open is invocation-authorized; the returned process is owned by the session, not the call. */
 export type SandboxProcessRequest = SandboxExecRequest &

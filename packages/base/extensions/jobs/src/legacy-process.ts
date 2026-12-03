@@ -2,6 +2,9 @@ import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import type { SandboxProcess, ToolContext } from '@agnes/extension-api'
 
+/** How long output may still arrive after the shell exits, before a pipe held elsewhere is let go. */
+const OUTPUT_DRAIN_MS = 1_000
+
 /** Compatibility for older Hosts: still goes through the public confine port. No PTY fallback. */
 export async function legacyProcess(
   ctx: Pick<ToolContext, 'signal' | 'sandbox'>,
@@ -30,7 +33,16 @@ export async function legacyProcess(
     }
     if (signal === 'SIGKILL') killed = true
   }
+  let drain: ReturnType<typeof setTimeout> | undefined,
+    detachedOutput = false
   child.once('exit', () => {
+    // As the Host's process port does: a process that left the group (a daemon that called setsid)
+    // can hold the pipes open for good, so the output is let go a moment after the exit.
+    drain = setTimeout(() => {
+      detachedOutput = true
+      child.stdout.destroy()
+      child.stderr.destroy()
+    }, OUTPUT_DRAIN_MS)
     try {
       signalGroup('SIGKILL')
     } catch (error) {
@@ -40,7 +52,13 @@ export async function legacyProcess(
   const exited = new Promise<import('@agnes/extension-api').ProcessExit>((resolve) =>
     child.once('close', (code, signal) => {
       ended = true
-      resolve({ code, ...(signal ? { signal } : {}), ...(cleanupError ? { error: cleanupError } : {}) })
+      clearTimeout(drain)
+      resolve({
+        code,
+        ...(signal ? { signal } : {}),
+        ...(cleanupError ? { error: cleanupError } : {}),
+        ...(detachedOutput ? { detachedOutput: true as const } : {}),
+      })
     }),
   )
   await new Promise<void>((resolve, reject) => {

@@ -212,6 +212,14 @@ export function jobToolsHint(ctx: Pick<ToolContext, 'tools'>, jobId: string): st
 }
 
 /**
+ * A job whose command ended while a process it detached into its own session (a daemon such as
+ * nginx) still held its output. Stopping the command's process group does not reach that process,
+ * so it keeps running, and its identity is unknown to AGH.
+ */
+export const DETACHED_OUTPUT_NOTE =
+  '[after the command ended, a process it detached into its own session (such as a daemon) still held its output; AGH stopped reading that output and left the process running. Find it with ps and stop it by PID if it should not keep running.]'
+
+/**
  * A shell that ended on a signal AGH did not send. `pkill -f` and `killall` match their own shell's
  * command line, which holds the pattern, so a command that uses them most likely ended itself.
  */

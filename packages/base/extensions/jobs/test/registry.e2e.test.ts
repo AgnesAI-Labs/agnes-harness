@@ -186,6 +186,55 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       await jobs.dispose()
     }
   })
+  // A daemon such as nginx forks, moves to its own session and keeps the command's stderr. The
+  // command's shell ended, yet its output never reached end of file: the call said the job kept
+  // running and job_kill waited out the tool's time limit.
+  it('ends a command whose detached daemon keeps its output, and job_kill returns quickly', async () => {
+    const jobs = new ShellJobs()
+    // Long enough a foreground wait for the output to be let go a second after the shell exits.
+    const ctx = fakeToolContext({ cwd: tmpdir(), sessionKey: 'daemon', timeoutMs: 5_000 })
+    ctx.sandbox.confine = async (argv) => ['/bin/sh', ...argv.slice(1)]
+    ctx.sandbox.openProcess = async ({ argv, cwd }) => legacyProcess(ctx, [...argv], cwd ?? ctx.cwd)
+    const daemon = `perl -e 'use POSIX; $| = 1; if (my $pid = fork) { print "daemon:$pid\\n"; exit 0 } POSIX::setsid(); sleep 30'`
+    const [, , kill] = createJobTools(jobs)
+    const text = (result: { content: unknown[] }) => (result.content[0] as { text: string }).text
+    const pids: number[] = []
+    try {
+      let started = Date.now()
+      const ended = text(await createShellTool(jobs).execute({ command: daemon }, ctx))
+      pids.push(Number(/daemon:(\d+)/.exec(ended)?.[1]))
+      expect(Date.now() - started).toBeLessThan(2_500)
+      expect(ended).toContain('[exit 0]')
+      expect(ended).toContain('still held its output')
+      expect(ended).not.toContain('keep running as background job')
+      expect(ended).not.toContain('AGH_FG')
+      const [done] = jobs.list(ctx)
+      expect(done).toMatchObject({ status: 'completed', code: 0, detachedOutput: true })
+      started = Date.now()
+      expect(text(await kill!.execute({ jobId: done!.id }, ctx))).toContain(`${done!.id}: completed`)
+      expect(Date.now() - started).toBeLessThan(500)
+
+      // Stopping a command that is still running ends at once too, though the daemon keeps the pipe.
+      Object.assign(ctx.session, { toolUseId: 'running' })
+      await createShellTool(jobs).execute({ command: `${daemon}; sleep 30`, background: true }, ctx)
+      const running = jobs.list(ctx).find((job) => job.id !== done!.id)!
+      await vi.waitFor(() => expect(jobs.output(ctx, running.id).stdout).toMatch(/daemon:\d+/))
+      pids.push(Number(/daemon:(\d+)/.exec(jobs.output(ctx, running.id).stdout)?.[1]))
+      started = Date.now()
+      const killed = text(await kill!.execute({ jobId: running.id }, ctx))
+      expect(Date.now() - started).toBeLessThan(2_500)
+      expect(killed).toContain(`${running.id}: killed`)
+      expect(killed).toContain('left the process running')
+    } finally {
+      for (const pid of pids)
+        try {
+          if (pid) process.kill(pid, 'SIGKILL')
+        } catch {
+          /* Already gone. */
+        }
+      await jobs.dispose()
+    }
+  }, 15_000)
   it('says when a command ended its own shell with a signal', async () => {
     const jobs = new ShellJobs()
     const ctx = context('self-kill')
