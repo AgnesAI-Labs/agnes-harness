@@ -151,16 +151,33 @@ function reason(bytes: number, lines: number, limits: OutputLimits): string {
 }
 
 /**
- * How to read a stored full output, naming only the tools this request offers: a subagent may have
- * neither read nor grep, and a tool named here that is not offered is called and fails. A runtime
- * that cannot say keeps naming read and grep. A shell cannot open an artifact:// path.
+ * How a stored output can be reached with `name` in this request. Only a definite exclusion (not
+ * selected, policy, outside the catalog, model capability) rules a tool out: a code-mode preset
+ * reports read and grep as `mode`-unavailable to the model though run_code calls them, and a
+ * runtime with no request snapshot (`unknown`), or none at all, cannot say.
+ */
+function reach(ctx: Pick<ToolContext, 'tools'>, name: string): 'callable' | 'deferred' | 'absent' {
+  const state = ctx.tools?.availability?.(name)
+  if (!state || state.status === 'offered') return 'callable'
+  if (state.status === 'deferred') return 'deferred'
+  return state.reason === 'mode' || state.reason === 'unknown' ? 'callable' : 'absent'
+}
+
+/**
+ * How to read a stored full output, naming only tools that can reach it: a subagent may have
+ * neither read nor grep, and a tool named here that is not offered is called and fails. A deferred
+ * tool is loaded with tool_describe first. A shell cannot open an artifact:// path.
  */
 function storedOutputHint(ctx: Pick<ToolContext, 'tools'>, what: 'it' | 'the rest', paged: boolean): string {
-  const availability = ctx.tools?.availability
-  const offered = (name: string) => !availability || availability(name).status === 'offered'
-  if (offered('read'))
-    return `To read ${what}, call read with that full path, ?size= included${paged ? `, and an offset/limit${offered('grep') ? ', or grep that full path to search it' : ''}` : ''}`
-  if (offered('grep')) return 'To search it, grep that full path, ?size= included'
+  const read = reach(ctx, 'read'),
+    grep = reach(ctx, 'grep')
+  const readWith = `with that full path, ?size= included${paged ? ', and an offset/limit' : ''}`
+  if (read === 'callable')
+    return `To read ${what}, call read ${readWith}${paged && grep === 'callable' ? ', or grep that full path to search it' : ''}`
+  if (grep === 'callable') return 'To search it, grep that full path, ?size= included'
+  if (read === 'deferred') return `To read ${what}, load read with tool_describe, then call it ${readWith}`
+  if (grep === 'deferred')
+    return 'To search it, load grep with tool_describe, then grep that full path, ?size= included'
   return 'No tool offered in this request can read it: work from what is shown here, and say what was left out if it matters'
 }
 

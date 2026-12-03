@@ -106,6 +106,50 @@ describe('web_fetch tool', () => {
     if (!offered.includes('read')) expect(text).not.toContain('call read')
     if (!offered.includes('grep')) expect(text).not.toContain('grep that')
   })
+  // A code-mode preset (ptc) reports read and grep as `mode`-unavailable though run_code calls
+  // them, and was told nothing could read the stored page.
+  type Reach =
+    | 'deferred'
+    | 'mode'
+    | 'unknown'
+    | 'request_selection'
+    | 'policy'
+    | 'catalog'
+    | 'model_capability'
+  it.each<[Reach, Reach, string]>([
+    ['mode', 'mode', 'call read with that full path, ?size= included, and an offset/limit, or grep'],
+    ['unknown', 'unknown', 'call read with that full path, ?size= included, and an offset/limit, or grep'],
+    ['policy', 'mode', 'To search it, grep that full path, ?size= included]'],
+    [
+      'deferred',
+      'request_selection',
+      'load read with tool_describe, then call it with that full path, ?size= included, and an offset/limit]',
+    ],
+    ['catalog', 'deferred', 'load grep with tool_describe, then grep that full path, ?size= included]'],
+    ['request_selection', 'model_capability', 'No tool offered in this request can read it'],
+  ])('reads a truncated page with read %s and grep %s', async (read, grep, hint) => {
+    const base = fakeToolContext({ outputMaxBytes: 8192 })
+    const state = (reach: Reach) =>
+      reach === 'deferred'
+        ? { status: 'deferred' as const, message: 'deferred' }
+        : { status: 'unavailable' as const, reason: reach, message: 'unavailable' }
+    const ctx = {
+      ...base,
+      net: { ...base.net, fetchPublic: async () => result('正文'.repeat(10_000), 'text') },
+      tools: {
+        ...base.tools,
+        availability: (name: string) =>
+          name === 'read'
+            ? state(read)
+            : name === 'grep'
+              ? state(grep)
+              : { status: 'offered' as const, message: 'offered' },
+      },
+    }
+    const output = await webFetchTool.execute({ url: 'https://example.com' }, ctx)
+    const text = output.content.map((v) => (v.type === 'text' ? v.text : '')).join('')
+    expect(text).toContain(hint)
+  })
   it('does not fall back to ambient fetch when the host is old', async () => {
     const output = await webFetchTool.execute({ url: 'https://example.com' }, fakeToolContext())
     expect(output.isError).toBe(true)
