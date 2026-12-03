@@ -464,7 +464,7 @@ describe('independent core web-unit implementations', () => {
     expect(disposed).toBe(1)
   })
 
-  it('keeps rail, header, tabs, URL, and pane atomic across Cloud -> Manage Local Credentials and tabbed general header', () => {
+  it('keeps rail, header, tabs, URL, and pane atomic across Cloud -> Manage Local Credentials and tabbed general header', async () => {
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
@@ -508,6 +508,14 @@ describe('independent core web-unit implementations', () => {
         order: 11,
       },
       {
+        id: 'auxiliary',
+        group: 'accounts',
+        titleKey: 'Auxiliary models',
+        groupTitleKey: 'Models & accounts',
+        icon: 'agent',
+        order: 12,
+      },
+      {
         id: 'security',
         group: 'security',
         titleKey: 'Permissions & credentials',
@@ -526,7 +534,7 @@ describe('independent core web-unit implementations', () => {
     ]
     const options = {
       sections: { entries: () => entries, subscribe: () => () => undefined },
-      translate: (key: string) => key,
+      translate: (key: string) => (key === 'settings-shell.railTitle' ? 'Settings' : key),
     }
     flushSync(() => root.render(createElement(SettingsBuiltin, { ref: region, options })))
     for (const pane of ['model', 'appearance'] as const) {
@@ -541,6 +549,9 @@ describe('independent core web-unit implementations', () => {
     const title = host.querySelector<HTMLElement>('#settings-group-title')
     const sectionsPane = host.querySelector<HTMLElement>('#settings-sections-pane')
     if (!form || !tabs || !title || !sectionsPane) throw new Error('Missing settings shell elements')
+
+    // Permanent Settings dialog title is always available for aria-labelledby regardless of active section.
+    expect(host.querySelector('#settings-dialog-title')?.textContent).toBe('Settings')
 
     // General keeps #settings-group-title visible (never hidden) and labels #settings-section-tabs.
     form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'general', bubbles: true }))
@@ -641,6 +652,85 @@ describe('independent core web-unit implementations', () => {
       for (const cb of [...queued.values()]) cb(48)
       expect(document.activeElement).toBe(remountedManageBtn)
       remountedManageBtn.remove()
+
+      // Desktop Browser Back to a subpage restores the recorded opener even if PushHeader auto-focused its h2.
+      history.pushState(null, '', '/?settings=security/auto-review')
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'security', bubbles: true }))
+      const autoReviewLink = document.createElement('button')
+      autoReviewLink.type = 'button'
+      autoReviewLink.dataset.testid = 'auto-review-model-link'
+      autoReviewLink.textContent = 'Configure auxiliary models'
+      sectionsPane.append(autoReviewLink)
+      autoReviewLink.click()
+      autoReviewLink.focus()
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'auxiliary', bubbles: true }))
+      autoReviewLink.remove()
+      // Simulate Browser Back: URL returns to security/auto-review, PushHeader mounts & auto-focuses H2 before opener mounts.
+      const pushHeader = document.createElement('header')
+      pushHeader.className = 'agh-push-header'
+      const subHeading = document.createElement('h2')
+      subHeading.tabIndex = -1
+      subHeading.textContent = 'Auto-review'
+      pushHeader.append(subHeading)
+      sectionsPane.append(pushHeader)
+      history.replaceState(null, '', '/?settings=security/auto-review')
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'security', bubbles: true }))
+      subHeading.focus()
+      expect(document.activeElement).toBe(subHeading)
+      // Opener mounts on the next commit; MutationObserver overrides transient H2 autofocus and restores opener.
+      const remountedAutoReview = document.createElement('button')
+      remountedAutoReview.type = 'button'
+      remountedAutoReview.dataset.testid = 'auto-review-model-link'
+      remountedAutoReview.textContent = 'Configure auxiliary models'
+      sectionsPane.append(remountedAutoReview)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(document.activeElement).toBe(remountedAutoReview)
+      pushHeader.remove()
+      remountedAutoReview.remove()
+
+      // Mobile (390px) Browser Back restores the recorded visible opener instead of stopping on #settings-back.
+      const origMatchMedia = window.matchMedia
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes('767px'),
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia
+      try {
+        form.dispatchEvent(
+          new CustomEvent('agnes:settings-route', { detail: 'cloud-connection', bubbles: true }),
+        )
+        const backBtn = host.querySelector<HTMLButtonElement>('#settings-back')
+        expect(document.activeElement).toBe(backBtn)
+        const mobileManage = document.createElement('button')
+        mobileManage.type = 'button'
+        mobileManage.dataset.testid = 'cloud-manage-credentials'
+        mobileManage.textContent = 'Manage local credentials'
+        sectionsPane.append(mobileManage)
+        // Simulate pointer click where activeElement may still be #settings-back when click fires.
+        mobileManage.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'credentials', bubbles: true }))
+        mobileManage.remove()
+        const remountedMobileManage = document.createElement('button')
+        remountedMobileManage.type = 'button'
+        remountedMobileManage.dataset.testid = 'cloud-manage-credentials'
+        remountedMobileManage.textContent = 'Manage local credentials'
+        sectionsPane.append(remountedMobileManage)
+        history.replaceState(null, '', '/?settings=cloud-connection')
+        form.dispatchEvent(
+          new CustomEvent('agnes:settings-route', { detail: 'cloud-connection', bubbles: true }),
+        )
+        for (const cb of [...queued.values()]) cb(96)
+        expect(document.activeElement).toBe(remountedMobileManage)
+        remountedMobileManage.remove()
+      } finally {
+        window.matchMedia = origMatchMedia
+      }
     } finally {
       globalThis.requestAnimationFrame = origRaf
       globalThis.cancelAnimationFrame = origCancel

@@ -614,15 +614,24 @@
     .admin-page {
       --settings-gutter: var(--s16);
     }
-    /* Single compact 52px mobile header row: ‹ 设置 on the left, title centered, × on the right. */
+    /* On narrow viewports #config-close lives in the hidden rail; reclaim the phantom right gutter. */
+    #config-form.settings-shell {
+      --settings-header-end: var(--s16);
+    }
+    /* Single 52px mobile header row: content-sized ‹ Settings and section title in adjacent non-overlapping columns. */
     .settings-shell #settings-content-slots > .agh-push-crumbs {
-      position: absolute;
-      top: 0;
-      inset-inline-start: var(--s8);
-      z-index: 4;
+      flex: 0 0 auto;
       display: flex;
       align-items: center;
-      height: var(--settings-header-height);
+      box-sizing: border-box;
+      width: 100%;
+      min-height: var(--settings-header-height);
+      padding: 0 var(--s16) 0 var(--s8);
+      border-bottom: 1px solid var(--agnes-line-subtle);
+      background: var(--agnes-bg-page);
+    }
+    .settings-shell #settings-content-slots:has(> #settings-section-tabs:not([hidden])) > .agh-push-crumbs {
+      border-bottom: 0;
     }
     .settings-shell
       #settings-content-slots:has(
@@ -632,11 +641,34 @@
       > .agh-push-crumbs {
       display: none;
     }
-    .settings-shell
-      #settings-content-slots
-      > .agh-push-crumbs
-      :is(.agh-push-crumb-current, .agh-push-crumb-separator) {
+    .settings-shell #settings-content-slots > .agh-push-crumbs ol {
+      display: flex;
+      align-items: center;
+      gap: var(--s8);
+      width: 100%;
+      min-width: 0;
+    }
+    .settings-shell #settings-content-slots > .agh-push-crumbs li:first-child {
+      flex: 0 0 auto;
+      max-width: none;
+    }
+    .settings-shell #settings-content-slots > .agh-push-crumbs .agh-push-crumb-separator {
       display: none;
+    }
+    .settings-shell #settings-content-slots > .agh-push-crumbs .agh-push-crumb-current {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .settings-shell #settings-content-slots > .agh-push-crumbs .agh-push-crumb-current h2 {
+      margin: 0;
+      overflow: hidden;
+      color: var(--agnes-text-primary);
+      font-size: 1rem;
+      font-weight: var(--font-weight-semibold);
+      line-height: 1.5rem;
+      letter-spacing: 0;
+      white-space: nowrap;
+      text-overflow: ellipsis;
     }
     .settings-shell #settings-back {
       display: inline-flex;
@@ -644,6 +676,7 @@
       gap: 2px;
       min-width: var(--control-height-touch);
       min-height: var(--control-height-touch);
+      max-width: none;
       margin: 0;
       padding: 0 var(--s8);
       border-radius: var(--radius-sm);
@@ -651,9 +684,14 @@
       font-size: var(--font-size-sm);
       font-weight: var(--font-weight-medium);
     }
+    /* Solid palette focus ink (>= 3:1 across all light/dark palettes); silent on pointer click. */
     .settings-shell #settings-back:focus-visible {
-      outline: var(--focus-outline);
+      outline: 2px solid var(--agnes-brand-focus-ring);
       outline-offset: -2px;
+      box-shadow: none;
+    }
+    .settings-shell #settings-back:focus:not(:focus-visible) {
+      outline: none;
       box-shadow: none;
     }
     .settings-shell #settings-back .settings-back-chevron {
@@ -662,36 +700,13 @@
       color: var(--agnes-brand-primary);
     }
     .settings-shell #settings-group-title:not([hidden]) {
-      justify-content: center;
-      padding: 0 5.5rem;
-      text-align: center;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      display: none;
     }
     .settings-shell #settings-section-tabs:not([hidden]) {
       padding: var(--s4) var(--s16) var(--s10);
     }
-    .settings-shell .settings-content .agnes-settings-page-top,
-    #config-form.settings-shell #settings-sections-pane .agnes-settings-page-top {
-      justify-content: center;
-      padding: 0 5.5rem;
-      flex-wrap: nowrap;
-    }
-    .settings-shell .settings-content .agnes-settings-page-top:has(.agnes-settings-actions > *),
-    #config-form.settings-shell
-      #settings-sections-pane
-      .agnes-settings-page-top:has(.agnes-settings-actions > *) {
-      justify-content: space-between;
-      padding: 0 var(--settings-header-end) 0 5.5rem;
-    }
-    .settings-shell .settings-content .agnes-settings-subpage-header .agnes-settings-page-top,
-    #config-form.settings-shell
-      #settings-sections-pane
-      .agnes-settings-subpage-header
-      .agnes-settings-page-top {
-      justify-content: space-between;
-      padding: 0 var(--settings-header-end) 0 var(--settings-gutter);
+    .settings-shell .agnes-settings-subpage-main-header:not(:has(.agnes-settings-actions > *)) {
+      display: none;
     }
     .runtime-settings .agnes-settings-page:not([data-nested]) .agnes-settings-page-top {
       flex-wrap: wrap;

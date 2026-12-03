@@ -382,7 +382,7 @@
     text-decoration: none;
   }
   .agh-push-crumb:focus-visible {
-    outline: var(--focus-outline);
+    outline: 2px solid var(--agnes-brand-focus-ring);
     outline-offset: 2px;
     box-shadow: none;
     border-radius: var(--radius-xs);
@@ -410,10 +410,12 @@
   }
   .agh-push-header--line > .agh-push-heading {
     flex: 1 1 auto;
+    min-width: 0;
     display: flex;
     align-items: center;
   }
   .agh-push-crumbs--title {
+    width: 100%;
     min-width: 0;
   }
   .agh-push-crumbs--title ol {
@@ -425,16 +427,22 @@
   }
   .agh-push-crumbs--title li {
     gap: var(--s4);
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
   }
   .agh-push-crumbs--title .agh-push-crumb {
+    display: block;
     max-width: 14rem;
+    min-width: 0;
     margin-inline-start: calc(-1 * var(--s4));
     padding: var(--s2) var(--s4);
     border-radius: var(--radius-sm);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .agh-push-crumbs--title .agh-push-crumb-separator {
+    flex: 0 0 auto;
   }
   .agh-push-crumbs--title .agh-push-crumb:hover:not(:disabled) {
     background: var(--agnes-bg-hover);
@@ -444,6 +452,17 @@
   .agh-push-crumbs--title .agh-push-crumb-current {
     flex: 1 1 auto;
     min-width: 0;
+  }
+  @media (max-width: 767px) {
+    /* On narrow viewports, let parent breadcrumb ellipsize first so the active subpage title stays readable. */
+    .agh-push-crumbs--title li:not(.agh-push-crumb-current) {
+      flex: 0 10 auto;
+      min-width: 3.5rem;
+      max-width: 42%;
+    }
+    .agh-push-crumbs--title li:not(.agh-push-crumb-current) .agh-push-crumb {
+      max-width: 100%;
+    }
   }
   .agh-push-header--line .agh-push-crumbs--title .agh-push-crumb-current h2 {
     margin: 0;

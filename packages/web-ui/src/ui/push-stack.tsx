@@ -336,7 +336,19 @@ export function PushHeader({
   const descriptionId = useId()
   // biome-ignore lint/correctness/useExhaustiveDependencies: focus once, when the page opens.
   useEffect(() => {
-    if (autoFocus) heading.current?.focus({ preventScroll: true })
+    if (!autoFocus) return
+    const titleEl = heading.current
+    if (!titleEl) return
+    const frame = titleEl.closest('.agh-push-page, [data-subpage]')
+    const active = document.activeElement
+    if (
+      active instanceof HTMLElement &&
+      active !== titleEl &&
+      frame?.contains(active) &&
+      !active.closest('.agh-push-header, [hidden]')
+    )
+      return
+    titleEl.focus({ preventScroll: true })
   }, [])
   const backId = testIds.back ?? 'push-back'
   const actionsHost = (actions || actionsRef) && (

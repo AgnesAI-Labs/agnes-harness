@@ -598,6 +598,18 @@ it('keeps sidebar action menus neutral on hover/focus and reveals project action
   expect(css).toMatch(
     /\.workspace-heading-row:hover \.workspace-row-actions,[^}]+\.workspace-heading-row:has\(:focus-visible\) \.workspace-row-actions[^}]+opacity: 1/,
   )
+  // Mobile Settings Back & push-crumb keyboard focus must use solid >= 3:1 palette focus ink, never soft alpha.
+  expect(css).toMatch(
+    /\.settings-shell #settings-back:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--agnes-brand-focus-ring\)/,
+  )
+  expect(css).toMatch(/\.settings-shell #settings-back:focus:not\(:focus-visible\)\s*\{[^}]*outline:\s*none/)
+  const componentsCss = readUiCss(resolve(packageDirectory, '../web-ui/src/components.css'))
+  expect(componentsCss).toMatch(
+    /\.agh-push-crumb:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--agnes-brand-focus-ring\)/,
+  )
+  // Settings dialog must always be labelled by its permanent localized Settings title, not the Models pane heading.
+  const appShell = readFileSync(resolve(packageDirectory, 'src/app-shell.tsx'), 'utf8')
+  expect(appShell).toMatch(/id="config"\s+aria-labelledby="settings-dialog-title"/)
 })
 
 it('puts every sidebar row on one inset and hangs project sessions on a guide line', () => {

@@ -42,6 +42,8 @@ export const accountsLocaleCatalog: LocaleCatalog = {
     'accounts.summaryUnsetTitle': 'No default model selected',
     'accounts.summaryUnsetHint':
       'Connected accounts are listed below. Choose one to use as the default for new chats.',
+    'accounts.summaryUnsetNoEnabledHint':
+      'Enable a saved account below or add a new account to choose a default model.',
     'accounts.selectDefault': 'Choose default model',
   },
   'zh-CN': {
@@ -81,6 +83,7 @@ export const accountsLocaleCatalog: LocaleCatalog = {
     'accounts.summaryUnsetEyebrow': '默认模型',
     'accounts.summaryUnsetTitle': '尚未设置默认模型',
     'accounts.summaryUnsetHint': '已连接的账号如下，请选择一个作为新对话的默认模型。',
+    'accounts.summaryUnsetNoEnabledHint': '启用下方已有账号，或添加新账号后选择默认模型。',
     'accounts.selectDefault': '选择默认模型',
   },
 }

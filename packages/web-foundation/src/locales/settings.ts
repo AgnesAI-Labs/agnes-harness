@@ -67,6 +67,8 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.summaryUnsetTitle': 'No default model selected',
     'accounts.summaryUnsetHint':
       'Connected accounts are listed below. Choose one to use as the default for new chats.',
+    'accounts.summaryUnsetNoEnabledHint':
+      'Enable a saved account below or add a new account to choose a default model.',
     'accounts.relayGuide.title': 'This looks like an aggregator gateway token',
     'accounts.relayGuide.body':
       'This key looks like an aggregator gateway token (such as Agnes AI, llm.sg, or an OpenAI-compatible relay), rather than a direct {provider} official key. Click below to switch while keeping your key:',
@@ -358,6 +360,7 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.summaryUnsetEyebrow': '默认模型',
     'accounts.summaryUnsetTitle': '尚未设置默认模型',
     'accounts.summaryUnsetHint': '已连接的账号如下，请选择一个作为新对话的默认模型。',
+    'accounts.summaryUnsetNoEnabledHint': '启用下方已有账号，或添加新账号后选择默认模型。',
     'accounts.relayGuide.title': '检测到这可能是聚合网关令牌',
     'accounts.relayGuide.body':
       '这把密钥看起来是聚合网关令牌（如 Agnes AI / llm.sg / 兼容中转），而非 {provider} 官网直连密钥。点下方按钮可直接切换并保留当前密钥：',

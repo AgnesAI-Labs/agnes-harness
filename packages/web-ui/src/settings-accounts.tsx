@@ -108,15 +108,16 @@ export function SettingsAccounts({
     ? accounts.find((account) => account.accountId === defaultAccountId)
     : undefined
   const enabledAccounts = accounts.filter((account) => account.enabled)
-  const hasEnabledDefault = Boolean(defaultAccount?.enabled)
-  const unsetDefault = !defaultAccount && enabledAccounts.length > 0
+  const effectiveDefault = defaultAccount?.enabled ? defaultAccount : undefined
+  const hasEnabledDefault = Boolean(effectiveDefault)
+  const unsetDefault = accounts.length > 0 && !effectiveDefault
   const pickableDefaults = enabledAccounts.filter((account) => account.credentialConfigured)
   const textOr = (key: string, fallbackKey: string) => {
     const value = t(key)
     return value === key ? fallbackT(fallbackKey) : value
   }
   const rows = accounts.map((account) => {
-    const isDefault = defaultAccountId === account.accountId
+    const isDefault = effectiveDefault?.accountId === account.accountId
     const canTransferDefault = accounts.some(
       (other) => other.enabled && other.accountId !== account.accountId,
     )
@@ -252,7 +253,7 @@ export function SettingsAccounts({
       </div>
     )
   })
-  const primaryAccount = defaultAccount ?? (unsetDefault ? undefined : accounts[0])
+  const primaryAccount = effectiveDefault
   const primaryStatus = primaryAccount ? accountStatus(primaryAccount, unverifiedAccountIds) : undefined
   const primaryModelName = primaryAccount
     ? (primaryAccount.models.find((entry) => entry.id === primaryAccount.model)?.name ?? primaryAccount.model)
@@ -314,7 +315,9 @@ export function SettingsAccounts({
                   <strong>{textOr('accounts.summaryUnsetTitle', 'accounts.summaryUnsetTitle')}</strong>
                 </div>
                 <p data-testid="accounts-primary-summary-note">
-                  {textOr('accounts.summaryUnsetHint', 'accounts.summaryUnsetHint')}
+                  {pickableDefaults.length > 0
+                    ? textOr('accounts.summaryUnsetHint', 'accounts.summaryUnsetHint')
+                    : textOr('accounts.summaryUnsetNoEnabledHint', 'accounts.summaryUnsetNoEnabledHint')}
                 </p>
               </div>
               {pickableDefaults.length > 0 && (

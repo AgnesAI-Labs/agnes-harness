@@ -394,10 +394,22 @@ it.each([
     { enabled: false, credentialConfigured: true },
     'acc-1',
     false,
-    'inactive',
+    'unset',
     {
-      en: 'Disabled · turn on below to use for new chats',
-      'zh-CN': '已停用 · 在下方开启后即可用于新对话',
+      en: 'Enable a saved account below or add a new account to choose a default model.',
+      'zh-CN': '启用下方已有账号，或添加新账号后选择默认模型。',
+    },
+    null,
+  ],
+  [
+    'inactive-null-default',
+    { enabled: false, credentialConfigured: true },
+    null,
+    false,
+    'unset',
+    {
+      en: 'Enable a saved account below or add a new account to choose a default model.',
+      'zh-CN': '启用下方已有账号，或添加新账号后选择默认模型。',
     },
     null,
   ],
@@ -406,10 +418,10 @@ it.each([
     { enabled: false, credentialConfigured: false },
     null,
     false,
-    'inactive',
+    'unset',
     {
-      en: 'Disabled and missing credentials · repair credentials before enabling',
-      'zh-CN': '已停用且缺少凭据 · 先修复凭据再启用',
+      en: 'Enable a saved account below or add a new account to choose a default model.',
+      'zh-CN': '启用下方已有账号，或添加新账号后选择默认模型。',
     },
     { en: 'Re-enter API key', 'zh-CN': '重新填写 API key' },
   ],
@@ -424,10 +436,10 @@ it.each([
     },
     null,
     false,
-    'inactive',
+    'unset',
     {
-      en: 'Disabled and missing credentials · repair credentials before enabling',
-      'zh-CN': '已停用且缺少凭据 · 先修复凭据再启用',
+      en: 'Enable a saved account below or add a new account to choose a default model.',
+      'zh-CN': '启用下方已有账号，或添加新账号后选择默认模型。',
     },
     { en: 'Sign in again', 'zh-CN': '重新登录' },
   ],
@@ -488,13 +500,36 @@ it.each([
         const note = summary?.querySelector('[data-testid="accounts-primary-summary-note"]')
         if (expectedNote === null) expect(note).toBeNull()
         else expect(note?.textContent).toBe(expectedNote[locale])
-        if (expectedState === 'inactive') expect(summary?.textContent).not.toContain('verified on first chat')
+        if (expectedState === 'unset') {
+          expect(summary?.textContent).toContain(
+            locale === 'zh-CN' ? '尚未设置默认模型' : 'No default model selected',
+          )
+          expect(summary?.textContent).not.toContain(
+            locale === 'zh-CN' ? '当前主对话模型' : 'Primary chat model',
+          )
+          expect(summary?.textContent).not.toContain('GPT-5')
+          expect(summary?.textContent).not.toContain('verified on first chat')
+        }
         const summaryAction = summary?.querySelector<HTMLButtonElement>(
           '[data-testid="accounts-primary-summary-action"]',
         )
         const rowRepair = host.querySelector<HTMLButtonElement>('[data-testid="account-repair-acc-1"]')
         const modelPicker = host.querySelector('[data-testid="accounts-primary-model-select"]')
-        if (expectedRepair) {
+        if (expectedState === 'unset') {
+          expect(summaryAction).toBeNull()
+          expect(modelPicker).toBeNull()
+          if (expectedRepair) {
+            expect(rowRepair?.textContent).toBe(expectedRepair[locale])
+            if ('authType' in overrides && overrides.authType === 'oauth') {
+              expect(rowRepair?.textContent).not.toMatch(/API key/i)
+            }
+            await act(async () => rowRepair?.click())
+            expect(edits).toEqual(['acc-1'])
+            expect(actions).toEqual([])
+          } else {
+            expect(rowRepair).toBeNull()
+          }
+        } else if (expectedRepair) {
           expect(summaryAction?.textContent).toBe(expectedRepair[locale])
           expect(rowRepair?.textContent).toBe(expectedRepair[locale])
           expect(modelPicker).toBeNull()
@@ -564,6 +599,56 @@ it('renders an honest unset-default summary when enabled accounts exist with def
       expect(action).not.toBeNull()
       await act(async () => action?.click())
       expect(actions).toEqual(['default:acc-1'])
+
+      // A stale defaultAccountId pointing to a disabled account must also stay unset and offer the enabled row.
+      const staleActions: string[] = []
+      const staleHost = await render(
+        createElement(SettingsAccounts, {
+          accounts: [
+            {
+              accountId: 'acc-disabled',
+              label: 'Disabled Audit',
+              providerId: 'openai',
+              route: 'openai',
+              baseUrl: 'https://api.openai.com/v1',
+              model: 'gpt-5',
+              models: [{ id: 'gpt-5', name: 'GPT-5' }],
+              enabled: false,
+              credentialConfigured: true,
+            },
+            {
+              accountId: 'acc-enabled',
+              label: 'DeepSeek',
+              providerId: 'deepseek',
+              route: 'deepseek',
+              baseUrl: 'https://api.deepseek.com/v1',
+              model: 'deepseek-chat',
+              models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              enabled: true,
+              credentialConfigured: true,
+            },
+          ] as never,
+          defaultAccountId: 'acc-disabled',
+          disabled: false,
+          onEdit: () => {},
+          onSelectPrimaryModel: () => {},
+          onAction: (row: { accountId: string }, actionName: string) =>
+            staleActions.push(`${actionName}:${row.accountId}`),
+          onCancelRemove: () => {},
+        }),
+      )
+      const staleSummary = staleHost.querySelector<HTMLElement>('[data-testid="accounts-primary-summary"]')
+      expect(staleSummary?.getAttribute('data-state')).toBe('unset')
+      expect(staleSummary?.textContent).toContain(
+        locale === 'zh-CN' ? '尚未设置默认模型' : 'No default model selected',
+      )
+      expect(staleSummary?.textContent).not.toContain('Disabled Audit')
+      expect(staleHost.querySelector('.config-account-status')).toBeNull()
+      const staleAction = staleSummary?.querySelector<HTMLButtonElement>(
+        '[data-testid="accounts-primary-summary-action"]',
+      )
+      await act(async () => staleAction?.click())
+      expect(staleActions).toEqual(['default:acc-enabled'])
     }
   } finally {
     document.documentElement.lang = prevLang

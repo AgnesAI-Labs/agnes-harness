@@ -5,6 +5,9 @@ import {
   SUBPAGE_CLOSE_EVENT,
   setSettingsAccountPage,
 } from '@agnes/web-ui'
+import type { WelcomeProviderChoice } from './account-selection.js'
+import { capturePreservedDraft, type PreservedAccountDraft } from './account-smart-defaults.js'
+import type { RelayPreset } from './account-tiles.js'
 import { optionalElement } from './dialog.js'
 
 /**
@@ -132,4 +135,92 @@ export function showAccountDiscard(show: boolean): void {
   if (prompt) prompt.hidden = !show
   if (actions) actions.hidden = show
   if (show) optionalElement('config-account-keep', 'button')?.focus()
+}
+
+/** In-memory guard for unsaved account drafts across Settings close and Back/Forward navigation. */
+export function createAccountDraftGuard() {
+  let draft: PreservedAccountDraft | undefined
+  let choice: WelcomeProviderChoice | undefined
+  let preset: RelayPreset | undefined
+  let pendingClose = false
+  return {
+    draft: () => draft,
+    setDraft(next: PreservedAccountDraft | undefined): void {
+      draft = next
+      if (!next) choice = undefined
+    },
+    setPreset(next: RelayPreset | undefined): void {
+      preset = next
+    },
+    clearAll(): void {
+      draft = undefined
+      choice = undefined
+      preset = undefined
+      pendingClose = false
+    },
+    resetChrome(keepDraft: boolean): void {
+      if (!keepDraft) {
+        draft = undefined
+        choice = undefined
+      }
+      preset = undefined
+      pendingClose = false
+    },
+    clearPendingClose(): void {
+      pendingClose = false
+    },
+    clearOnEmptyKey(): void {
+      draft = undefined
+      choice = undefined
+    },
+    restoreChoice(): WelcomeProviderChoice | undefined {
+      if (!draft?.key) return undefined
+      return choice ?? (draft.originProviderId ? { id: draft.originProviderId } : undefined)
+    },
+    capture(params: {
+      hasSelectedAccount: boolean
+      rawKey: string
+      providerId: string
+      presetKey: string
+      baseUrl: string
+      isCompatible: boolean
+      keyAuthorized: boolean
+      onConnectionStep: boolean
+    }): PreservedAccountDraft | undefined {
+      draft = capturePreservedDraft({ ...params, previous: draft })
+      if (draft?.key) {
+        if (params.onConnectionStep && params.providerId) choice = { id: params.providerId, preset }
+      } else {
+        choice = undefined
+      }
+      return draft
+    },
+    requestCloseAccount(dirty: boolean, discard: () => void): void {
+      pendingClose = false
+      if (dirty) showAccountDiscard(true)
+      else discard()
+    },
+    requestCloseSettings(closing: boolean, visible: boolean, dirty: boolean, closeShell: () => void): void {
+      if (closing) return
+      if (visible && dirty) {
+        pendingClose = true
+        showAccountDiscard(true)
+        return
+      }
+      pendingClose = false
+      closeShell()
+    },
+    keepEditing(onConnectionStep: boolean, apiKey: HTMLInputElement): void {
+      pendingClose = false
+      showAccountDiscard(false)
+      if (onConnectionStep) apiKey.focus()
+      else optionalElement('config-account-cancel', 'button')?.focus()
+    },
+    confirmDiscard(discard: () => void, closeShell: () => void): void {
+      const shouldClose = pendingClose
+      pendingClose = false
+      if (shouldClose) closeShell()
+      else discard()
+    },
+  }
 }

@@ -151,7 +151,7 @@ export function accountForm(ui: SettingsElements) {
         describedBy(control, slotId, true)
         // A select is operated through its picker; the picker's trigger is what can take focus.
         const target = byId(`${control.id}-trigger`) ?? control
-        if (advanced && advanced.contains(target)) setDisclosureOpen(advanced, true)
+        if (advanced?.contains(target)) setDisclosureOpen(advanced, true)
         target.focus()
       }
       return slotId === 'config-error'

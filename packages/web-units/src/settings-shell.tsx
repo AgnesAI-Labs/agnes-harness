@@ -147,9 +147,13 @@ function SettingsBackCrumbs({
   const { entries, selected } = useSyncExternalStore(store.subscribe, store.snapshot)
   const t = translate ?? ((key: string) => key)
   const current = entries.find((entry) => entry.id === selected)
+  const groupKey = current ? settingsTabGroup(current) : ''
+  const peers = groupKey ? entries.filter((entry) => settingsTabGroup(entry) === groupKey) : []
+  const title = current ? (peers.length > 1 ? t(current.groupTitleKey) : t(current.titleKey)) : ''
   return (
     <PushCrumbs
-      title={current ? t(current.titleKey) : ''}
+      title={title}
+      heading={{}}
       crumbs={[
         <Fragment key="root">
           <Icon name="chevron-left" className="settings-back-chevron" />
@@ -260,7 +264,9 @@ export function SettingsShell({
         >
           <div className="settings-rail-heading">
             <div>
-              <p className="settings-rail-title">{t('settings-shell.railTitle')}</p>
+              <p id="settings-dialog-title" className="settings-rail-title">
+                {t('settings-shell.railTitle')}
+              </p>
             </div>
             <Button id="config-close" appearance="ghost" aria-label={t('settings-shell.close')}>
               <Icon name="x" />
@@ -328,7 +334,9 @@ export function SettingsLegacyRail({
       <div className="settings-rail-heading">
         <div>
           <p className="eyebrow">{text('settings-shell.workbenchBrand', 'Agnes Workbench')}</p>
-          <p className="settings-rail-title">{text('settings-shell.railTitle', '设置')}</p>
+          <p id="settings-dialog-title" className="settings-rail-title">
+            {text('settings-shell.railTitle', '设置')}
+          </p>
         </div>
         <Button
           id="config-close"

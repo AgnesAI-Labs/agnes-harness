@@ -202,7 +202,10 @@ function SettingsBuiltinImpl(
       const onCaptureClick = (event: Event) => {
         const clicked = (event.target as Element | null)?.closest<HTMLElement>('button, a[href]')
         if (!clicked || !root.contains(clicked)) return
-        if (clicked.closest('.settings-rail, #settings-section-tabs')) return
+        if (clicked.closest('.settings-rail, #settings-section-tabs, .agh-push-crumbs')) {
+          lastContentClick = undefined
+          return
+        }
         lastContentClick = { el: clicked, at: Date.now() }
       }
       root.addEventListener('click', onCaptureClick, true)
@@ -213,7 +216,7 @@ function SettingsBuiltinImpl(
           : value.replace(/["\\]/g, '\\$&')
       const captureReturnFocus = (originRoute: string, originSection: string, candidate: Element | null) => {
         if (!(candidate instanceof HTMLElement) || !root.contains(candidate)) return
-        if (candidate.closest('.settings-rail, #settings-section-tabs')) return
+        if (candidate.closest('.settings-rail, #settings-section-tabs, .agh-push-crumbs')) return
         let selector: string | undefined
         if (candidate.id) selector = `#${cssEscape(candidate.id)}`
         else if (candidate.getAttribute('data-testid'))
@@ -264,19 +267,31 @@ function SettingsBuiltinImpl(
         if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
         heading.focus({ preventScroll: true })
       }
+      const isTransientAutoFocus = (): boolean => {
+        const active = document.activeElement
+        if (!(active instanceof HTMLElement)) return false
+        if (active.id === 'settings-back') return true
+        return (
+          active.tabIndex === -1 &&
+          /^H[1-6]$/.test(active.tagName) &&
+          Boolean(active.closest('.agh-push-header, .agnes-settings-page-top'))
+        )
+      }
       const scheduleReturnFocus = (
         routeKey: string,
         sectionId: string,
         panel: Element | null,
         nativeBrowser: boolean,
         priorActive: Element | null,
+        fallbackFocus: () => void = () => focusHeadingFallback(panel),
       ) => {
         pendingFocusRestore?.()
         pendingFocusRestore = undefined
         const modal = root.closest('dialog')
         if (modal && !modal.open) return
         const saved = returnFocusMap.get(routeKey) ?? returnFocusMap.get(sectionId)
-        const canRestore = () => isFocusLost() || document.activeElement === priorActive
+        const canRestore = () =>
+          isFocusLost() || document.activeElement === priorActive || isTransientAutoFocus()
         const tryRestoreSaved = (): boolean => {
           if (modal && !modal.open) return true
           if (!saved) return false
@@ -300,7 +315,7 @@ function SettingsBuiltinImpl(
             })
             const timer = setTimeout(() => {
               stop()
-              if (canRestore() && (!modal || modal.open)) focusHeadingFallback(panel)
+              if (canRestore() && (!modal || modal.open)) fallbackFocus()
             }, 1500)
             const stop = () => {
               observer.disconnect()
@@ -316,7 +331,7 @@ function SettingsBuiltinImpl(
             })
             return
           }
-          if (isFocusLost() && (!modal || modal.open)) focusHeadingFallback(panel)
+          if (isFocusLost() && (!modal || modal.open)) fallbackFocus()
         }
         if (nativeBrowser) {
           // Wait two frames when no saved opener is pending so React finishes unmounting the prior section.
@@ -381,11 +396,12 @@ function SettingsBuiltinImpl(
           const recentClick =
             lastContentClick && Date.now() - lastContentClick.at < 1500 ? lastContentClick.el : null
           const opener =
-            priorActive instanceof HTMLElement &&
+            recentClick ??
+            (priorActive instanceof HTMLElement &&
             root.contains(priorActive) &&
-            !priorActive.closest('.settings-rail, #settings-section-tabs')
+            !priorActive.closest('.settings-rail, #settings-section-tabs, .agh-push-crumbs')
               ? priorActive
-              : recentClick
+              : null)
           captureReturnFocus(levels.join('/'), originSection, opener)
         }
         if (changeAddress) history.pushState(null, '', address.href([id]))
@@ -498,10 +514,19 @@ function SettingsBuiltinImpl(
         }
         const isMobile = window.matchMedia('(max-width: 767px)').matches
         if (notify && !tabFocused && isMobile) {
-          const focusBack = () =>
-            root.querySelector<HTMLButtonElement>('#settings-back')?.focus({ preventScroll: true })
-          if (nativeBrowser) requestAnimationFrame(focusBack)
-          else focusBack()
+          const destRouteKey = searchParamRoute('settings').read().join('/')
+          const focusBack = () => {
+            const backBtn = root.querySelector<HTMLButtonElement>('#settings-back')
+            if (backBtn && !backBtn.closest('[hidden]')) backBtn.focus({ preventScroll: true })
+            else focusHeadingFallback(panel)
+          }
+          if (!route.anchor && (returnFocusMap.has(destRouteKey) || returnFocusMap.has(id))) {
+            scheduleReturnFocus(destRouteKey, id, panel, nativeBrowser, priorActive, focusBack)
+          } else if (nativeBrowser) {
+            requestAnimationFrame(focusBack)
+          } else {
+            focusBack()
+          }
         } else if (notify && !tabFocused && !route.anchor) {
           const destRouteKey = searchParamRoute('settings').read().join('/')
           scheduleReturnFocus(destRouteKey, id, panel, nativeBrowser, priorActive)

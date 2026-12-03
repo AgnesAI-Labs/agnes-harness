@@ -353,10 +353,49 @@ it('operates the React settings pane and account dialog without losing native fo
       })
       expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(true)
       expect(dialog.querySelector('[data-testid="account-page-add"]')).not.toBeNull()
-      // Back leaves the page and returns the form to #account-dialog.
+      // Clicking Settings × or backdrop with an unsaved draft asks Keep/Discard instead of silently closing.
+      dialog.querySelector<HTMLButtonElement>('#config-close')?.click()
+      expect(dialog.open).toBe(true)
+      expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(false)
+      expect(apiKeyInput.value).toBe('sk-unsaved-draft')
+      dialog.querySelector<HTMLButtonElement>('#config-account-keep')?.click()
+      expect(dialog.open).toBe(true)
+      expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(true)
+      expect(document.activeElement).toBe(apiKeyInput)
+      expect(apiKeyInput.value).toBe('sk-unsaved-draft')
+      dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      expect(dialog.open).toBe(true)
+      expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(false)
+      dialog.querySelector<HTMLButtonElement>('#config-account-keep')?.click()
+      expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(true)
+      // Back leaves the page and returns the form to #account-dialog while keeping the draft in memory only.
       dialog.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click()
       await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
       expect(dialog.querySelector('#account-dialog #config-provider')).not.toBeNull()
+      expect(location.href).not.toContain('sk-unsaved-draft')
+      expect(JSON.stringify({ ...localStorage })).not.toContain('sk-unsaved-draft')
+      expect(JSON.stringify({ ...sessionStorage })).not.toContain('sk-unsaved-draft')
+      // Forward / re-entering the add-account route restores the unsaved draft in memory without storage leaks.
+      const addDrill = dialog.querySelector<HTMLButtonElement>('[data-settings-drill="add-account"]')
+      expect(addDrill).not.toBeNull()
+      addDrill?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
+      await vi.waitFor(() =>
+        expect(dialog.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe(
+          'connection',
+        ),
+      )
+      await vi.waitFor(() => expect(apiKeyInput.value).toBe('sk-unsaved-draft'))
+      expect(location.href).not.toContain('sk-unsaved-draft')
+      expect(JSON.stringify({ ...localStorage })).not.toContain('sk-unsaved-draft')
+      expect(JSON.stringify({ ...sessionStorage })).not.toContain('sk-unsaved-draft')
+      // Confirming Discard after clicking Settings × closes the whole Settings dialog and clears the key.
+      dialog.querySelector<HTMLButtonElement>('#config-close')?.click()
+      expect(dialog.open).toBe(true)
+      expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(false)
+      dialog.querySelector<HTMLButtonElement>('#config-account-discard-confirm')?.click()
+      expect(dialog.open).toBe(false)
+      expect(apiKeyInput.value).toBe('')
     } finally {
       ghostModal.remove()
     }
