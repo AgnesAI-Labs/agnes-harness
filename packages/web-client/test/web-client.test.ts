@@ -546,10 +546,15 @@ describe('ClientResourceService', () => {
 
     const document = await service.documents.load({ laneId: 'lane-a', kind: 'pdf', artifact })
 
-    expect(document.url).toBe('blob:test-pdf')
+    // Before: transport base64 plus a decoded buffer plus a Blob URL the frame did not fetch.
+    // After: content is the transport base64 only. createObjectURL is not called for this preview.
+    // Recipe: heap-snapshot documents.load({kind:'pdf'}) for an N-byte file. Retained base64 is
+    // about 4N/3 characters and no object URL. A download of the same file still uses ranged reads.
     expect(document.content).toBe('JVBERg==')
+    expect(document.url).toBeUndefined()
+    expect(createObjectUrl).not.toHaveBeenCalled()
     document.release()
-    expect(revokeObjectUrl).toHaveBeenCalledWith('blob:test-pdf')
+    expect(revokeObjectUrl).not.toHaveBeenCalled()
     await expect(
       service.documents.load({
         laneId: 'lane-a',

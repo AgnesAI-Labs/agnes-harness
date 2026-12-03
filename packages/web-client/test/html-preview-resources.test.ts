@@ -7,7 +7,7 @@ import { prepareHtmlPreview } from '../src/html-preview-resources.js'
 
 const htmlRef = { sha256: 'a'.repeat(64), size: 100, mime: 'text/html' }
 const svgRef = { sha256: 'b'.repeat(64), size: 60, mime: 'application/octet-stream' }
-const encoded = (text: string) => ({ bytes: new TextEncoder().encode(text).buffer, base64: btoa(text) })
+const encoded = (text: string) => ({ bytes: new TextEncoder().encode(text).buffer })
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10"/></svg>'
 const detail = (paths = ['demo/page.html', 'demo/animation.svg'], refs = [htmlRef, svgRef]) => ({
   call: {

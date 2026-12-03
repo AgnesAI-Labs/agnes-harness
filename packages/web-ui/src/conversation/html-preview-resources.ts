@@ -29,6 +29,27 @@ type Detail = { call: ToolCall; result?: ToolResult }
 type Element = DefaultTreeAdapterTypes.Element
 type Location = NonNullable<Element['sourceCodeLocation']>
 type Edit = { start: number; end: number; value: string }
+const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+/** Encode already-decoded bytes. Callers do not also keep the transport base64 string. */
+function encodeBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer)
+  const parts: string[] = []
+  for (let index = 0; index < bytes.length; index += 3) {
+    const a = bytes[index] ?? 0
+    const b = index + 1 < bytes.length ? (bytes[index + 1] ?? 0) : 0
+    const c = index + 2 < bytes.length ? (bytes[index + 2] ?? 0) : 0
+    const triple = (a << 16) | (b << 8) | c
+    parts.push(
+      (alphabet[triple >> 18] ?? '') +
+        (alphabet[(triple >> 12) & 63] ?? '') +
+        (index + 1 < bytes.length ? (alphabet[(triple >> 6) & 63] ?? '') : '=') +
+        (index + 2 < bytes.length ? (alphabet[triple & 63] ?? '') : '='),
+    )
+  }
+  return parts.join('')
+}
+
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 const address = (path: string) =>
@@ -103,7 +124,7 @@ export async function prepareHtmlPreview(
   html: string,
   artifact: ArtifactRef,
   detail: () => Promise<Detail>,
-  read: (ref: ArtifactRef) => Promise<{ base64: string; bytes: ArrayBuffer }>,
+  read: (ref: ArtifactRef) => Promise<{ bytes: ArrayBuffer }>,
 ): Promise<string> {
   try {
     if (artifact.size > LIMIT || html.length > LIMIT) throw Error('preview limit')
@@ -158,7 +179,7 @@ export async function prepareHtmlPreview(
       if (files.has(path)) throw Error('ambiguous snapshot')
       files.set(path, snapshot)
     }
-    const cached = new Map<string, { base64: string; bytes: ArrayBuffer }>()
+    const cached = new Map<string, { bytes: ArrayBuffer }>()
     let size = artifact.size
     let expanded = html.length
     const bounded = (value: string) => {
@@ -187,7 +208,7 @@ export async function prepareHtmlPreview(
     const dataUrl = async (url: string, relativeTo = base) => {
       if (!local(url)) return url
       const data = await resource(url, relativeTo)
-      return bounded(`data:${data.type};base64,${data.base64}${data.target.hash}`)
+      return bounded(`data:${data.type};base64,${encodeBase64(data.bytes)}${data.target.hash}`)
     }
     const css = async (text: string, relativeTo = base) => {
       const edits: Edit[] = []
