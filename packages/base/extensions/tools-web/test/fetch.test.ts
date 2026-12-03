@@ -77,6 +77,35 @@ describe('web_fetch tool', () => {
     expect(text).toContain('stored text is also partial')
     expect(output.structured).toBeUndefined()
   })
+  // A subagent child offered no read or grep was told to call read for the rest of a long page.
+  it.each([
+    [['read', 'grep'], 'call read with that full path, ?size= included, and an offset/limit, or grep'],
+    [['read'], 'call read with that full path, ?size= included, and an offset/limit]'],
+    [['grep'], 'To search it, grep that full path, ?size= included]'],
+    [['shell'], 'No tool offered in this request can read it: work from what is shown here'],
+  ])('names only offered tools to read the rest of a truncated page: %j', async (offered, hint) => {
+    const base = fakeToolContext({ outputMaxBytes: 8192 })
+    const ctx = {
+      ...base,
+      net: {
+        ...base.net,
+        fetchPublic: async () => result('正文'.repeat(10_000), 'text'),
+      },
+      tools: {
+        ...base.tools,
+        availability: (name: string) =>
+          (offered as string[]).includes(name)
+            ? { status: 'offered' as const, message: 'offered' }
+            : { status: 'unavailable' as const, message: 'not offered' },
+      },
+    }
+    const output = await webFetchTool.execute({ url: 'https://example.com' }, ctx)
+    const text = output.content.map((v) => (v.type === 'text' ? v.text : '')).join('')
+    expect(text).toContain('full output stored at artifact://')
+    expect(text).toContain(hint)
+    if (!offered.includes('read')) expect(text).not.toContain('call read')
+    if (!offered.includes('grep')) expect(text).not.toContain('grep that')
+  })
   it('does not fall back to ambient fetch when the host is old', async () => {
     const output = await webFetchTool.execute({ url: 'https://example.com' }, fakeToolContext())
     expect(output.isError).toBe(true)
