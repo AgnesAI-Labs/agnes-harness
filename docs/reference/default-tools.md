@@ -74,7 +74,7 @@ The provider owns credentials, transport and vendor selection. The tool receives
 
 ## Persistent goal tools
 
-goal_get {} reads the session goal and its round/credit usage. goal_update accepts status "complete" or "blocked" and a nonempty reason. The model cannot create or resume goals. Use the Web goal card or /goal controls described in [sessions](../guide/sessions.md#persistent-goals).
+goal_get {} reads the session goal and its round/credit usage. With no goal it replies that none is set, that only the user can create one and that `todo` plans the model's own steps; its details stay `{ goal: null }`. goal_update accepts status "complete" or "blocked" and a nonempty reason. The model cannot create or resume goals. Use the Web goal card or /goal controls described in [sessions](../guide/sessions.md#persistent-goals).
 
 Stored attachments use artifact references in inboxes and messages. Core checks exact session/lane authority, MIME, size and digest before admission; fork reads include only the visible parent prefix. Ordinary CAS objects are eligible for collection only after 24 hours and a complete, locked ledger/receipt proof of unreachability. Originals, thumbnails and derived artifact references remain roots; damaged or incomplete indexes prohibit deletion.
 
