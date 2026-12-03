@@ -35,9 +35,10 @@ export function createToolsWebExtension(provider?: SearchProvider) {
           disposeSearch = undefined
         }
       }
+      const disposeFetch = ctx.tools.register(webFetchTool)
       sync()
       const disposers = [
-        ctx.tools.register(webFetchTool),
+        disposeFetch,
         ctx.hooks.register('session_start', async () => sync()),
         ctx.hooks.register('turn_end', async () => sync()),
       ]

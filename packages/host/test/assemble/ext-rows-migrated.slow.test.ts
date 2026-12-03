@@ -56,7 +56,8 @@ const SUPPLIED: Record<string, string[]> = {
     'hook:shutdown',
   ],
   'agnes/tools-search': ['tool:grep', 'tool:find', 'tool:ls'],
-  'agnes/tools-web': ['tool:web_fetch', 'tool:web_search'],
+  // web_search is registered only once a search provider is ready; this host configures none.
+  'agnes/tools-web': ['tool:web_fetch', 'hook:session_start', 'hook:turn_end'],
   'agnes/compaction': ['tool:compact'],
   // Registered whatever the switch says (off by default): Core offers them only to sessions opened
   // while it is on (test/refinement/switch.slow.test.ts).
@@ -85,7 +86,7 @@ const SUPPLIED: Record<string, string[]> = {
     'tool:plugin_candidate_write',
     'tool:plugin_candidate_read',
   ],
-  'agnes/mcp-search': ['tool:tool_search', 'tool:tool_describe'],
+  'agnes/mcp-search': ['tool:tool_search', 'tool:tool_describe', 'hook:context'],
   'agnes/hooks-runner': [
     'hook:session_start',
     'hook:shutdown',
