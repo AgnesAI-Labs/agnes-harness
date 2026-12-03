@@ -200,13 +200,14 @@ it('operates the React settings pane and account dialog without losing native fo
     effect: 'new-sessions',
   }
   const save = vi.fn(async () => snapshot)
+  const test = vi.fn(async () => ({ verified: true, models: snapshot.accounts?.[0]?.models ?? [] }))
   let blocked = true
   const controller = createSettingsController({
     client: {
       config: {
         get: async () => snapshot,
         save,
-        test: async () => ({ verified: true, models: snapshot.accounts?.[0]?.models ?? [] }),
+        test,
         providers: async () => ({
           providers: [
             {
@@ -518,6 +519,123 @@ it('operates the React settings pane and account dialog without losing native fo
       expect(modelSelect?.value).toBe('deepseek-chat')
       expect(saveButton?.disabled).toBe(false)
       expect(advancedBox.getAttribute('data-open')).toBe('false')
+      // R6 regression (Finding 2): explicitly choosing a listed default (`audit-listed-two`) alongside manual models
+      // keeps it pending across Back -> Forward without silent substitution, then restores it on refetch.
+      test.mockResolvedValue({
+        verified: true,
+        models: [
+          { id: 'audit-listed-one', name: 'audit-listed-one' },
+          { id: 'audit-listed-two', name: 'audit-listed-two' },
+        ],
+      })
+      const clickFetchModels = () =>
+        [...dialog.querySelectorAll<HTMLButtonElement>('#config-compatible-models button')]
+          .find((button) => button.textContent?.trim() === zhT('accounts.compatible.fetch'))
+          ?.click()
+      clickFetchModels()
+      await vi.waitFor(() => expect(readListedChips()).toEqual(['audit-listed-one', 'audit-listed-two']))
+      // Toggle the second listed model on, then explicitly pick it as default.
+      flushSync(() => {
+        ;[
+          ...dialog.querySelectorAll<HTMLButtonElement>(
+            '#config-compatible-models button.agnes-settings-chip',
+          ),
+        ]
+          .find((button) => button.textContent?.trim() === 'audit-listed-two')
+          ?.click()
+      })
+      if (modelSelect) {
+        modelSelect.value = 'audit-listed-two'
+        modelSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      }
+      expect(modelSelect?.value).toBe('audit-listed-two')
+      expect(saveButton?.disabled).toBe(false)
+      // First and second Back -> Forward keep manual chips distinct and refuse silent default substitution.
+      dialog.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
+      dialog.querySelector<HTMLButtonElement>('[data-settings-drill="add-account"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
+      await vi.waitFor(() => expect(readManualChips()).toEqual(['audit-local-7b', 'deepseek-chat']))
+      expect(readListedChips()).toEqual([])
+      expect(modelSelect?.value).toBe('')
+      expect(saveButton?.disabled).toBe(true)
+      dialog.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
+      dialog.querySelector<HTMLButtonElement>('[data-settings-drill="add-account"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
+      await vi.waitFor(() => expect(readManualChips()).toEqual(['audit-local-7b', 'deepseek-chat']))
+      expect(modelSelect?.value).toBe('')
+      expect(saveButton?.disabled).toBe(true)
+      // Refetch confirms `audit-listed-two` and restores it automatically while keeping manual chips separate.
+      clickFetchModels()
+      await vi.waitFor(() => expect(modelSelect?.value).toBe('audit-listed-two'))
+      expect(readListedChips()).toEqual(['audit-listed-one', 'audit-listed-two'])
+      expect(readManualChips()).toEqual(['audit-local-7b', 'deepseek-chat'])
+      expect(saveButton?.disabled).toBe(false)
+      // R6 regression (Finding 1): a typed model that later appears in a fetched listing keeps its manual origin
+      // even after quick-adding another model.
+      dialog.querySelector<HTMLButtonElement>('#config-account-cancel')?.click()
+      dialog.querySelector<HTMLButtonElement>('#config-account-discard-confirm')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
+      dialog.querySelector<HTMLButtonElement>('#config-add-account')?.click()
+      await vi.waitFor(() =>
+        expect(
+          dialog.querySelector('#config-provider-choices [data-provider="openai-compatible"]'),
+        ).not.toBeNull(),
+      )
+      dialog
+        .querySelector<HTMLButtonElement>('#config-provider-choices [data-provider="openai-compatible"]')
+        ?.click()
+      await vi.waitFor(() =>
+        expect(dialog.querySelector('.account-dialog-body')?.getAttribute('data-account-step')).toBe(
+          'connection',
+        ),
+      )
+      baseUrl.value = 'https://gateway.example.test/r6-overlap/v1'
+      baseUrl.dispatchEvent(new Event('input', { bubbles: true }))
+      await vi.waitFor(() =>
+        expect(
+          dialog.querySelector<HTMLInputElement>('#config-compatible-models .agnes-settings-chip-input'),
+        ).not.toBeNull(),
+      )
+      const overlapInput = dialog.querySelector<HTMLInputElement>(
+        '#config-compatible-models .agnes-settings-chip-input',
+      )
+      if (!overlapInput) throw new Error('missing overlap manual model input')
+      flushSync(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+          overlapInput,
+          'audit-local-7b',
+        )
+        overlapInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      flushSync(() => {
+        overlapInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      await vi.waitFor(() => expect(readManualChips()).toEqual(['audit-local-7b']))
+      test.mockResolvedValue({
+        verified: true,
+        models: [
+          { id: 'audit-listed-one', name: 'audit-listed-one' },
+          { id: 'audit-local-7b', name: 'audit-local-7b' },
+        ],
+      })
+      clickFetchModels()
+      await vi.waitFor(() => expect(readListedChips()).toEqual(['audit-listed-one', 'audit-local-7b']))
+      flushSync(() => {
+        dialog
+          .querySelector<HTMLButtonElement>('[data-testid="compatible-quick-model-deepseek-chat"]')
+          ?.click()
+      })
+      await vi.waitFor(() => expect(readManualChips()).toEqual(['deepseek-chat']))
+      expect(modelSelect?.value).toBe('audit-local-7b')
+      dialog.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).toBeNull())
+      dialog.querySelector<HTMLButtonElement>('[data-settings-drill="add-account"]')?.click()
+      await vi.waitFor(() => expect(dialog.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
+      await vi.waitFor(() => expect(readManualChips()).toEqual(['audit-local-7b', 'deepseek-chat']))
+      expect(modelSelect?.value).toBe('audit-local-7b')
+      expect(saveButton?.disabled).toBe(false)
       // Confirming Discard after clicking Settings × closes the whole Settings dialog and clears the draft.
       dialog.querySelector<HTMLButtonElement>('#config-close')?.click()
       expect(dialog.open).toBe(true)

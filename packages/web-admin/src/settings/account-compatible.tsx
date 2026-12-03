@@ -33,11 +33,11 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
   let endpointValid = true
   let shown = false
   let disabled = false
-  const choose = (next: readonly string[], nextManual?: readonly string[]) => {
+  const choose = (next: readonly string[], addedManual: readonly string[] = []) => {
     const clean = [...new Set(next.filter((id) => MODEL_ID.test(id)))]
+    const nextManual = new Set(addedManual.filter((id) => MODEL_ID.test(id)))
     chosen = clean
-    if (nextManual) manualIds = new Set(nextManual.filter((id) => MODEL_ID.test(id)))
-    else manualIds = new Set(clean.filter((id) => !listed.includes(id) || manualIds.has(id)))
+    manualIds = new Set(clean.filter((id) => !listed.includes(id) || manualIds.has(id) || nextManual.has(id)))
     render()
     changed()
   }
@@ -59,7 +59,7 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
               size="small"
               htmlType="button"
               disabled={disabled}
-              onClick={() => choose([...listed, ...manual], manual)}
+              onClick={() => choose([...listed, ...manual])}
             >
               {tr('accounts.compatible.selectAll')}
             </Button>
@@ -85,7 +85,7 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
             options={listed.map((id) => ({ value: id, label: id }))}
             values={chosen.filter((id) => listed.includes(id))}
             disabled={disabled}
-            onChange={(next) => choose([...next, ...manual], manual)}
+            onChange={(next) => choose([...next, ...manual])}
           />
         )}
         <SettingsChips
@@ -108,7 +108,7 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
                   htmlType="button"
                   disabled={disabled}
                   data-testid={`compatible-quick-model-${id}`}
-                  onClick={() => choose([...chosen, id], [...manual, id])}
+                  onClick={() => choose([...chosen, id], [id])}
                 >
                   {tr('accounts.compatible.addChip', { model: id })}
                 </Button>
@@ -187,7 +187,7 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
       probeVerified = false
     },
     /** What a listing returned: its ids to pick from, or why there were none. */
-    listed(result: ConfigTestResult): void {
+    listed(result: ConfigTestResult, preferredListedId?: string): void {
       for (const model of result.models) {
         const savedInput = model.input === undefined ? savedKnown.get(model.id)?.input : undefined
         known.set(model.id, { ...model, ...(savedInput === undefined ? {} : { input: [...savedInput] }) })
@@ -198,8 +198,10 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
       // A draft with nothing chosen offers everything the endpoint listed: the account is ready to
       // save, and each model can be picked in a conversation without a trip back here. Models the
       // person already chose, on a saved account or earlier in this draft, are left as they are;
-      // "Select all" adds the rest.
+      // a pending explicit listed default is re-selected on confirmation without marking it manual.
       if (chosen.length === 0) chosen = [...listed]
+      else if (preferredListedId && listed.includes(preferredListedId) && !chosen.includes(preferredListedId))
+        chosen = [preferredListedId, ...chosen]
       render()
     },
     /** Whether the endpoint has listed models in this draft, so the form can name the next step. */

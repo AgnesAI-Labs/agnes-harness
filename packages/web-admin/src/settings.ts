@@ -371,16 +371,17 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
 
   const renderModels = (models: readonly ConfigModel[] = tested?.models ?? []): void => {
-    const previousModel = draftGuard.preferredModel(models, ui.models.value)
+    const current = ui.models.value
     setSettingsSelectOptions(ui.models, [
       dlg.option(modelChoiceLabel(models.length, catalogueKnown()), ''),
       ...models.map((model) => dlg.option(model.name.trim() || model.id, model.id)),
     ])
-    ui.models.value = smart.pickDefaultModel(models, {
-      previous: previousModel,
-      saved: savedProvider()?.model,
-      preferredHint: preferredModelHint,
-    })
+    ui.models.value = draftGuard.resolveModelSelection(
+      models,
+      current,
+      savedProvider()?.model,
+      preferredModelHint,
+    )
     renderModelSettings()
     updateButtons()
   }
@@ -562,7 +563,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         lastTestAuthFailed = value
       },
       onCompatibleListed: (result) => {
-        compatible.listed(result)
+        compatible.listed(result, draftGuard.pendingModelFor(providerId(), ui.baseUrl.value))
         return compatible.tested()
       },
       getCompatibleTested: () => compatible.tested(),
@@ -720,14 +721,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     restored?: PreservedConnectionSnapshot,
   ): void => {
     if (savePending || testPending) return
-    if (
-      keepPreservedDraft &&
-      !id &&
-      !selectedAccount() &&
-      !draftGuard.draft() &&
-      smart.cleanApiKey(ui.apiKey.value)
-    )
-      captureDraftOnLeave()
+    if (draftGuard.needsKeyCapture(keepPreservedDraft, id)) captureDraftOnLeave()
     const kept = initialChoice && !id ? draftGuard.draft() : undefined
     const presetKey = initialChoice ? smart.presetKeyFor(initialChoice.id, initialChoice.preset) : ''
     modelDrafts.clear()
@@ -942,6 +936,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     onAccountNameInput: updateButtons,
     onBaseUrlInput: () => {
       lastTestAuthFailed = false
+      draftGuard.clearRestoredModel()
       if (isCompatible()) {
         compatible.clearListed()
         modelInputs.reset()
@@ -972,6 +967,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       }
     },
     onModelChange: () => {
+      draftGuard.markExplicitModel(ui.models.value)
       renderModelSettings()
       if (isOAuth() && !oauth.operation() && tested) tested = { ...tested, verified: false }
       updateButtons()

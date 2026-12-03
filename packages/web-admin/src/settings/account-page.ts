@@ -11,10 +11,12 @@ import { buildDraftSignature } from './account-controller-helpers.js'
 import type { WelcomeProviderChoice } from './account-selection.js'
 import {
   capturePreservedDraft,
+  cleanApiKey,
   isSameDraftOrigin,
   isValidCompatibleEndpoint,
   normalizeBaseUrl,
   type PreservedAccountDraft,
+  pickDefaultModel,
 } from './account-smart-defaults.js'
 import type { RelayPreset } from './account-tiles.js'
 import { optionalElement, type SettingsElements } from './dialog.js'
@@ -156,6 +158,7 @@ export type PreservedConnectionSnapshot = Readonly<{
   networkTimeouts: Readonly<Record<string, number>>
   compatibleManualModels: readonly string[]
   selectedModel: string
+  selectedModelExplicit: boolean
   advancedOpen: boolean
   dirty: boolean
 }>
@@ -256,6 +259,8 @@ export function createAccountDraftGuard(ctx: {
   let choice: WelcomeProviderChoice | undefined
   let snapshot: PreservedConnectionSnapshot | undefined
   let restoredModel: string | undefined
+  let explicitModel: string | undefined
+  let pendingExplicit: Readonly<{ modelId: string; providerId: string; baseUrl: string }> | undefined
   let preset: RelayPreset | undefined
   let pendingClose = false
   let baseline = ''
@@ -271,6 +276,15 @@ export function createAccountDraftGuard(ctx: {
   const isDirty = () => signature() !== baseline
   return {
     draft: () => draft,
+    needsKeyCapture(keepPreservedDraft: boolean, id: string | undefined): boolean {
+      return Boolean(
+        keepPreservedDraft &&
+          !id &&
+          !ctx.state().hasSelectedAccount &&
+          !draft &&
+          cleanApiKey(ctx.ui.apiKey.value),
+      )
+    },
     resetBaseline(forceDirty = false): void {
       baseline = forceDirty ? '' : signature()
     },
@@ -283,16 +297,54 @@ export function createAccountDraftGuard(ctx: {
     },
     clearRestoredModel(): void {
       restoredModel = undefined
+      explicitModel = undefined
+      pendingExplicit = undefined
     },
-    preferredModel(models: readonly ConfigModel[], current: string): string {
+    markExplicitModel(modelId: string): void {
+      restoredModel = undefined
+      pendingExplicit = undefined
+      explicitModel = modelId || undefined
+    },
+    pendingModelFor(providerId: string, baseUrl: string): string | undefined {
+      if (!pendingExplicit || pendingExplicit.providerId !== providerId) return undefined
+      if (pendingExplicit.baseUrl && normalizeBaseUrl(baseUrl) !== pendingExplicit.baseUrl) return undefined
+      return pendingExplicit.modelId
+    },
+    resolveModelSelection(
+      models: readonly ConfigModel[],
+      current: string,
+      saved?: string,
+      preferredHint?: string,
+    ): string {
+      const pick = (previous: string) => pickDefaultModel(models, { previous, saved, preferredHint })
       if (current) {
+        if (!pendingExplicit || pendingExplicit.modelId === current) pendingExplicit = undefined
         restoredModel = undefined
-        return current
+        return pick(current)
+      }
+      if (pendingExplicit) {
+        const s = ctx.state()
+        const sameTarget =
+          s.providerId === pendingExplicit.providerId &&
+          (!s.isCompatible || normalizeBaseUrl(ctx.ui.baseUrl.value) === pendingExplicit.baseUrl)
+        if (!sameTarget) {
+          pendingExplicit = undefined
+        } else if (models.some((model) => model.id === pendingExplicit?.modelId)) {
+          const confirmed = pendingExplicit.modelId
+          pendingExplicit = undefined
+          restoredModel = undefined
+          explicitModel = confirmed
+          return confirmed
+        } else {
+          return ''
+        }
       }
       const candidate = restoredModel
-      if (!candidate || models.length === 0) return ''
-      restoredModel = undefined
-      return models.some((model) => model.id === candidate) ? candidate : ''
+      if (candidate && models.length > 0) {
+        restoredModel = undefined
+        return pick(models.some((model) => model.id === candidate) ? candidate : '')
+      }
+      return pick('')
     },
     setPreset(next: RelayPreset | undefined): void {
       preset = next
@@ -302,6 +354,8 @@ export function createAccountDraftGuard(ctx: {
       choice = undefined
       snapshot = undefined
       restoredModel = undefined
+      explicitModel = undefined
+      pendingExplicit = undefined
       preset = undefined
       pendingClose = false
     },
@@ -310,8 +364,10 @@ export function createAccountDraftGuard(ctx: {
         draft = undefined
         choice = undefined
         snapshot = undefined
-        restoredModel = undefined
       }
+      restoredModel = undefined
+      explicitModel = undefined
+      pendingExplicit = undefined
       preset = undefined
       pendingClose = false
     },
@@ -361,7 +417,21 @@ export function createAccountDraftGuard(ctx: {
         restoreCompatibleManual: ctx.compatible.restoreManual,
         markCarried: ctx.keyAuth.markCarried,
       })
-      restoredModel = applied.selectedModel || undefined
+      restoredModel = undefined
+      explicitModel = undefined
+      pendingExplicit = undefined
+      if (applied.selectedModel) {
+        if (restored.selectedModelExplicit) {
+          explicitModel = applied.selectedModel
+          pendingExplicit = {
+            modelId: applied.selectedModel,
+            providerId: s.providerId,
+            baseUrl: s.isCompatible ? normalizeBaseUrl(ctx.ui.baseUrl.value) : '',
+          }
+        } else {
+          restoredModel = applied.selectedModel
+        }
+      }
       return { customLabel: applied.customLabel, suggestedLabel: applied.suggestedLabel }
     },
     capture(captureSnapshot = true): PreservedAccountDraft | undefined {
@@ -383,6 +453,16 @@ export function createAccountDraftGuard(ctx: {
       }
       const dirty = isDirty() || Boolean(draft?.key)
       if (!s.hasSelectedAccount && captureSnapshot && s.onConnectionStep && s.providerId && dirty) {
+        const pendingId =
+          pendingExplicit &&
+          pendingExplicit.providerId === s.providerId &&
+          (!s.isCompatible || pendingExplicit.baseUrl === normalizeBaseUrl(ctx.ui.baseUrl.value))
+            ? pendingExplicit.modelId
+            : ''
+        const activeSelected = ctx.ui.models.value || pendingId
+        const selectedModelExplicit = Boolean(
+          pendingId || (explicitModel && explicitModel === ctx.ui.models.value),
+        )
         snapshot = {
           choice: { id: s.providerId, preset },
           authMethod: ctx.ui.authMethod.value,
@@ -391,7 +471,8 @@ export function createAccountDraftGuard(ctx: {
           customLabel: Boolean(ctx.accountName && ctx.accountName.value !== s.suggestedAccountLabel),
           networkTimeouts: { ...ctx.networkFields.values() },
           compatibleManualModels: s.isCompatible ? [...ctx.compatible.manualModels()] : [],
-          selectedModel: ctx.ui.models.value,
+          selectedModel: activeSelected,
+          selectedModelExplicit,
           advancedOpen: isDisclosureOpen(ctx.advanced),
           dirty: true,
         }
