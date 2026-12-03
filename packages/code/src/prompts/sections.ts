@@ -50,6 +50,8 @@ export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSection
   { id: 'tools-available', order: 115, source: 'dynamic', owner: 'code' },
   // Background jobs that ended since the model was last told, from the official jobs extension.
   { id: 'jobs:completed', order: 117, source: 'dynamic', owner: 'base' },
+  // Configured MCP servers still connecting or failed, from the official MCP search extension.
+  { id: 'mcp:readiness', order: 118, source: 'dynamic', owner: 'base' },
   // Live repository rules contributed by the official context-rules extension.
   { id: 'agents-md', order: 120, source: 'dynamic', owner: 'base' },
   { id: 'coding-doctrine', order: 130, source: 'file', owner: 'code' },

@@ -18,7 +18,7 @@ import { timingMark } from '../timing.js'
 import { parseTimeoutMs, parseTurnCaps, requireTurnCaps, timeLimitCap } from '../turn-caps.js'
 import type { Booted, ParsedArgs } from '../types.js'
 import { resolveAppendSystemPrompt, verifyAppendApplied } from './append-system-prompt.js'
-import { readPromptInput } from './prompt-input.js'
+import { promptWords, readPromptInput } from './prompt-input.js'
 import { cliEventLine, cliResultLine, findParkedTicket, lastAssistantText } from './result-line.js'
 import { applyToolFilter } from './tool-filter.js'
 
@@ -41,6 +41,12 @@ export type PrintIO = {
   signal?: () => SignalName | undefined
   /** This terminal pane's memory of its last session; absent over --connect and without a pane id. */
   breadcrumb?: Breadcrumb
+  /**
+   * How a forced exit (shutdown past its grace, or a second signal) still leaves a machine-mode
+   * result line. The function writes an `aborted` line with the exit code, once, and only if the
+   * run has not written its own result line.
+   */
+  registerForcedResult?: (write: (exitCode: number) => void) => void
 }
 
 /**
@@ -158,9 +164,9 @@ async function openSession(
     ...(p.loop ? { loop: p.loop } : {}),
     ...(p.agent ? { agent: p.agent } : {}),
     ...(append === undefined ? {} : { systemPromptAppend: append }),
-    ...(p.agent || p.loop || p.newSession || append !== undefined
-      ? { sessionKey: `agnes:local:${booted.profileName}:cli:${p.loop ? 'loop' : 'session'}:${randomUUID()}` }
-      : {}),
+    // Every `-p` run without --continue or --resume is a new conversation, as the TUI's is: a key
+    // derived from the workspace would quietly carry one run's history into the next.
+    sessionKey: `agnes:local:${booted.profileName}:cli:${p.loop ? 'loop' : 'session'}:${randomUUID()}`,
   })
   if (append !== undefined) {
     try {
@@ -228,11 +234,13 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
   const machine = p.mode === 'json' || p.mode === 'stream-json'
   // Switched off before the result line so a late row cannot land after it.
   let streaming = p.mode === 'stream-json'
+  // One result line per run: the normal writer and a forced exit both check and set it.
+  let resultWritten = false
 
   // Before anything is sent: a schema that cannot be used is a usage error, not a failed run.
   const outputSchema = p.outputSchema === undefined ? undefined : loadOutputSchema(p.outputSchema, io.cwd)
   const blocks = await readPromptInput({
-    positional: (p.command === 'resume' ? p.positional.slice(1) : p.positional).join(' '),
+    positional: promptWords(p).join(' '),
     stdin: io.stdin,
     stdinIsTTY: io.stdin.isTTY === true,
     ...(machine
@@ -280,6 +288,16 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
     // to land before the one prompt this invocation is about to send, not race it.
     if (p.model) await session.setModel(p.model)
     io.registerCancel?.(() => session.cancel())
+    const events: EventEnvelope[] = []
+    if (machine)
+      io.registerForcedResult?.((code) => {
+        if (resultWritten) return
+        resultWritten = true
+        // The result line is last: no event the collector receives after it is written.
+        streaming = false
+        const lastSeq = Math.max(session.lastServerSeq, events.at(-1)?.seq ?? 0)
+        io.stdout.write(cliResultLine({ sessionId: session.id, reason: 'aborted', exitCode: code, lastSeq }))
+      })
     await session.attach({ filter: { acpUpdates: false } })
     // Everything at or below this is history: a fresh session has its session/start row, and a
     // resumed one replays its whole transcript through the same attach. Without the watermark the
@@ -295,7 +313,6 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
     // is the join that gets a name and a duration onto the same printed line.
     const toolNames = new Map<string, string>()
     const toolEffects = new Map<string, string>()
-    const events: EventEnvelope[] = []
     let sawToken = false
     const collector = (async () => {
       for await (const e of session.events()) {
@@ -424,6 +441,9 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
       }
     }
     if (machine) {
+      // A forced exit that already wrote the aborted line leaves nothing more to write.
+      if (resultWritten) return exitCode
+      resultWritten = true
       // The result line is last in both machine modes; stream-json has already written the events.
       io.stdout.write(
         cliResultLine({

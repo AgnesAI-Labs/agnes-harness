@@ -1,4 +1,5 @@
 import { checkToolDef, type ToolContext, type ToolResult } from '@agnes/extension-api'
+import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
 import { type FakeToolContext, fakeToolContext } from '../../../testkit/tool-context.js'
 
@@ -24,6 +25,7 @@ const ctxOf = (o: Parameters<typeof fakeToolContext>[0] = {}) => {
 
 import { spillLocator } from '../../tools-core/src/guards/output.js'
 import { MAX_READ_BYTES, readTool } from '../../tools-core/src/tools/read.js'
+import { GREP_MAX_CONTEXT, GrepParams } from '../../tools-core/src/tools/schemas.js'
 import { TOOLS_SEARCH } from '../src/index.js'
 import { grepTool } from '../src/tools/grep.js'
 import { lsTool } from '../src/tools/ls.js'
@@ -160,6 +162,19 @@ describe('grep', () => {
     const ctx = ctxOf({ files: { 'c.ts': 'one\ntwo\nHIT\nfour\nfive' } })
     const r = await grepTool.execute({ pattern: 'HIT', context: 1 }, ctx)
     expect(textOf(r).split('\n').slice(0, 3)).toEqual(['c.ts-2-two', 'c.ts:3:HIT', 'c.ts-4-four'])
+  })
+
+  it('clamps context above the maximum instead of refusing the call', async () => {
+    const lines = Array.from({ length: 31 }, (_, i) => (i === 15 ? 'HIT' : `line${i + 1}`))
+    const ctx = ctxOf({ files: { 'c.ts': lines.join('\n') } })
+    expect(Value.Check(GrepParams, { pattern: 'HIT', context: 50 })).toBe(true)
+    const r = await grepTool.execute({ pattern: 'HIT', context: 50 }, ctx)
+    const shown = textOf(r)
+      .split('\n')
+      .filter((l) => l.startsWith('c.ts'))
+    expect(shown).toHaveLength(2 * GREP_MAX_CONTEXT + 1)
+    expect(shown[0]).toBe('c.ts-6-line6')
+    expect(shown.at(-1)).toBe('c.ts-26-line26')
   })
 
   it('clips a very long matching line instead of pasting the whole of it', async () => {

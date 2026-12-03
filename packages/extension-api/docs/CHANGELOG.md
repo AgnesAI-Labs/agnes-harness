@@ -4,6 +4,24 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ## Unreleased
 
+- `SearchProvider` may implement `ready()`. When it answers false, the official `agnes/tools-web`
+  extension does not register `web_search`, so the model is not offered a tool that can only fail;
+  readiness is checked again at session start and at each turn end. A provider without `ready()` is
+  treated as ready. The official search provider is ready when a default provider is selected,
+  enabled, and has its key.
+- Tool argument recovery no longer disables a tool with `meta.isReadOnly: true`: each invalid call
+  gets its field-specific error and the model may retry. `meta.invalidArgumentLimit` still applies to
+  every other tool.
+- A decision nobody answers in an unattended turn (`agh -p`, `agh run`, `runHeadless`) whose preset
+  does not park for approval (`limits."approval.park"`) is refused instead of parking the turn. A
+  tool permission request or outward checkpoint is withdrawn after delivery and the call's result is
+  `UNATTENDED_APPROVAL_REFUSED`; a `business.confirm` request that full access cannot answer is
+  answered at once with `{ reason: 'unavailable', code: 'unattended-refused' }`, which
+  `decisions.get` and `decisions.wait` return as resolved. An unknown-outcome question refused this
+  way no longer parks: the call's result stays `TOOL_OUTCOME_UNKNOWN`, says nobody could confirm it,
+  and the turn continues (the call is never run again). This also applies to scheduled and webhook
+  runs whose input sets `unattendedApproval: 'refuse'`, and to a child session (not opened for a
+  role) started from an unattended turn, which refuses unanswered approvals instead of parking.
 - Persistence providers can record an unbounded child's admission reservation in
   `ChildTaskRecord.unboundedFloorMicro`. This optional field keeps the original
   grant available when another caller uses a different fan-out limit.

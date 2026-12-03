@@ -497,7 +497,8 @@ describe('a host assembled from a profile naming @agnes/base', () => {
         'write',
       ])
       expect(namesFrom('agnes/tools-search')).toEqual(['find', 'grep', 'ls'])
-      expect(namesFrom('agnes/tools-web')).toEqual(['web_fetch', 'web_search'])
+      // No search provider is configured here, so web_search is not registered.
+      expect(namesFrom('agnes/tools-web')).toEqual(['web_fetch'])
       expect(namesFrom('agnes/interaction')).toEqual(['ask_user_question'])
       expect(namesFrom('agnes/deliverables')).toEqual(['present'])
       expect(namesFrom('agnes/jobs')).toEqual([
@@ -1315,12 +1316,12 @@ describe('a host assembled from a profile naming @agnes/base', () => {
     })
     // The skills extension is loaded but inert until a daemon worker supplies a private runtime
     // snapshot, and this host does not load code-mode. Count: tools-core 7, tools-search 3,
-    // tools-web 2, interaction 1, intelligent-ui 5, deliverables 1, media-gen 2, jobs 10, compaction 1,
+    // tools-web 1 (web_search waits for a usable search provider), interaction 1, intelligent-ui 5, deliverables 1, media-gen 2, jobs 10, compaction 1,
     // refine 3 (registered; offered only to sessions that run task experience), subagent 12,
     // mcp-search 2, computer-use 1, plugin-creator 6, exit_plan_mode, and the three stable MCP
     // resource tools, workflow and workflow_status, session-query 6, two goal tools, and the four
     // schedule reminders, plus the LSP diagnostics tool.
-    expect(host.kernel.tools.size).toBe(75)
+    expect(host.kernel.tools.size).toBe(74)
     for (const name of [
       'lsp_diagnostics',
       'generate_image',
