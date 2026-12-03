@@ -18,7 +18,7 @@ import { timingMark } from '../timing.js'
 import { parseTimeoutMs, parseTurnCaps, requireTurnCaps, timeLimitCap } from '../turn-caps.js'
 import type { Booted, ParsedArgs } from '../types.js'
 import { resolveAppendSystemPrompt, verifyAppendApplied } from './append-system-prompt.js'
-import { readPromptInput } from './prompt-input.js'
+import { promptWords, readPromptInput } from './prompt-input.js'
 import { cliEventLine, cliResultLine, findParkedTicket, lastAssistantText } from './result-line.js'
 import { applyToolFilter } from './tool-filter.js'
 
@@ -158,9 +158,9 @@ async function openSession(
     ...(p.loop ? { loop: p.loop } : {}),
     ...(p.agent ? { agent: p.agent } : {}),
     ...(append === undefined ? {} : { systemPromptAppend: append }),
-    ...(p.agent || p.loop || p.newSession || append !== undefined
-      ? { sessionKey: `agnes:local:${booted.profileName}:cli:${p.loop ? 'loop' : 'session'}:${randomUUID()}` }
-      : {}),
+    // Every `-p` run without --continue or --resume is a new conversation, as the TUI's is: a key
+    // derived from the workspace would quietly carry one run's history into the next.
+    sessionKey: `agnes:local:${booted.profileName}:cli:${p.loop ? 'loop' : 'session'}:${randomUUID()}`,
   })
   if (append !== undefined) {
     try {
@@ -232,7 +232,7 @@ export async function runPrint(booted: Booted, p: ParsedArgs, io: PrintIO): Prom
   // Before anything is sent: a schema that cannot be used is a usage error, not a failed run.
   const outputSchema = p.outputSchema === undefined ? undefined : loadOutputSchema(p.outputSchema, io.cwd)
   const blocks = await readPromptInput({
-    positional: (p.command === 'resume' ? p.positional.slice(1) : p.positional).join(' '),
+    positional: promptWords(p).join(' '),
     stdin: io.stdin,
     stdinIsTTY: io.stdin.isTTY === true,
     ...(machine

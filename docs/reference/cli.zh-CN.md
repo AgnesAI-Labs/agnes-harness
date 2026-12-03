@@ -14,7 +14,7 @@
 | --- | --- |
 | `agh run --bundle ID_OR_PATH --input FILE_OR_DASH --json [--batch]` | 新会话无界面运行和版本化 JSONL，见[指南](../guide/headless.zh-CN.md) |
 | `agh [prompt]` | TTY 为 TUI；非 TTY 为 print |
-| `agh -p [prompt]` | 一次性任务，读取管道输入 |
+| `agh -p [prompt]` / `agh -p --prompt TEXT` | 一次性任务，读取管道输入；除非给出 `--continue` 或 `--resume`，每次运行都新建会话。`--prompt` 原样读取下一个参数，提示词可以以短横线开头；以短横线开头、且在任何 `=` 之前含空格的参数也按提示词读取 |
 | `agh -p --output-schema FILE` | 要求最终回复是一个符合 `FILE` 里 JSON Schema（2020-12，最大 64 KiB）的 JSON 值并加以校验；不符合时退出码 6，文件不可用时退出码 2 |
 | `agh --mode text\|json\|stream-json` | 自动 print（`stream-json`：每个事件一行，最后是结果行）；ACP 为单独模式 |
 | `agh --model main=ROUTE/MODEL` | 显式槽位与运行目录中的路由/模型 |

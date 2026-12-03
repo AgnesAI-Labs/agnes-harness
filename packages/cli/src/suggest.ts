@@ -5,6 +5,16 @@ import type { ParsedArgs } from './types.js'
 const HAND_PARSED = ['--agent', '--loop', '--model', '--include', '--skip']
 
 /**
+ * Whether a dash-leading argument can be a flag at all. Every flag is one token: one or two dashes,
+ * then a name with no whitespace, then the end or `=`. A task that begins with a Markdown list item
+ * (`- You are given…`) or any other dash-leading sentence fails that test and is prompt text, so it
+ * needs no `--` in front of it. A lone dash is data (stdin for queue), never a flag.
+ */
+export function canBeFlag(a: string): boolean {
+  return /^--?[^\s=-][^\s=]*(=|$)/.test(a)
+}
+
+/**
  * `unknown flag --x`, plus `; did you mean --y?` when a long flag is close. Only a plainly shaped
  * name is echoed or matched: a short flag is one edit from every other, and the rest is untrusted.
  */
